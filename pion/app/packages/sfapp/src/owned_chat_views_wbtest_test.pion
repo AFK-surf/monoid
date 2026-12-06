@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "signals"
@@ -42,27 +42,27 @@ test "two view sources share a chat and the remaining view follows its next valu
   }, loc="src/sfapp/owned_chat_views_wbtest.mbt:28:11-33:5@stillfail")
   t.draw()
   let sub = collections::opt_unwrap(client.peek_topic("chat", params=params))
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("first value")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("first value")), ("messages", codec::Json::Array([]))])))])))
   t.draw()
-  { let __mbt_aa_1 = seen_first.v; let __mbt_aa_2 = "first value"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:38") } }
-  { let __mbt_aa_3 = seen_second.v; let __mbt_aa_4 = "first value"; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:39") } }
+  if !(seen_first.v == "first value") { panic("assert_eq failed at owned_chat_views_wbtest.mbt:38") }
+  if !(seen_second.v == "first value") { panic("assert_eq failed at owned_chat_views_wbtest.mbt:39") }
   draw_first.v = false
   watch_first.stop()
   first_tree.dispose()
-  { let __mbt_aa_5 = physical_equal(sub, collections::opt_unwrap(client.peek_topic("chat", params=params))); let __mbt_aa_6 : String = "the second view keeps the same subscription"; if !(__mbt_aa_5) { panic("assertion failed at owned_chat_views_wbtest.mbt:43: " + __mbt_aa_6) } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("second value")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
+  if !(physical_equal(sub, collections::opt_unwrap(client.peek_topic("chat", params=params)))) { panic("assertion failed at owned_chat_views_wbtest.mbt:43: the second view keeps the same subscription") }
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("second value")), ("messages", codec::Json::Array([]))])))])))
   t.draw()
-  { let __mbt_aa_7 = seen_second.v; let __mbt_aa_8 = "second value"; let __mbt_aa_9 : String = "the surviving view sees updates after the other owner ends"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:46" + ": " + __mbt_aa_9) } }
+  if !(seen_second.v == "second value") { panic("assert_eq failed at owned_chat_views_wbtest.mbt:46: the surviving view sees updates after the other owner ends") }
   watch_second.stop()
   second_tree.dispose()
   sfbase::chat_inputs_left(r)
-  { let __mbt_aa_10 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_11 : String = "the last view releases the subscription"; if !(__mbt_aa_10) { panic("assertion failed at owned_chat_views_wbtest.mbt:50: " + __mbt_aa_11) } }
-  { let __mbt_aa_12 = collections::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_13 = 1; if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:51") } }
+  if !(client.peek_topic("chat", params=params) is Option::None) { panic("assertion failed at owned_chat_views_wbtest.mbt:50: the last view releases the subscription") }
+  if !(collections::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length() == 1) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:51") }
   let ended = collections::arr_filter(sent, fn(s) {
-    let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_125) => Some(__mbt_ok_125), Err(_) => None }
+    let message = match codec::parse_json(s) { Ok(x) => Some(x), Err(_) => None }
     settings::flag(message, "unsubscribe") && settings::number(message, "id") == sub.id.to_double()
   })
-  { let __mbt_aa_14 = ended.length(); let __mbt_aa_15 = 1; if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:56") } }
+  if !(ended.length() == 1) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:56") }
   ui::run_let_go()
 }
 
@@ -73,14 +73,14 @@ test "chat views with different projections do not share the first projection's 
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = chat_client_source(client)
   let projected = fn(title : String) -> sfbase::Source {
-    { let __mbt_su_b_16 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let topic = (base.topic_read)(name, params)
       if name == "chat" && topic.value is Some(_) {
-        { let __mbt_su_b_17 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String(title)), ("messages", mbt_compat::MbtJson::Array([]))]))), error: __mbt_su_b_17.error, version: __mbt_su_b_17.version } }
+        sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String(title)), ("messages", codec::Json::Array([]))]))) }
       } else {
         topic
       }
-    }, topic_key: __mbt_su_b_16.topic_key, topic_keyed: __mbt_su_b_16.topic_keyed, topic_scope: __mbt_su_b_16.topic_scope, topic_alive: __mbt_su_b_16.topic_alive, topic_lease_own: __mbt_su_b_16.topic_lease_own, waits: __mbt_su_b_16.waits, generation: __mbt_su_b_16.generation, call: __mbt_su_b_16.call, call_bytes: __mbt_su_b_16.call_bytes, read_bytes: __mbt_su_b_16.read_bytes, read_going: __mbt_su_b_16.read_going, stream: __mbt_su_b_16.stream, cancel: __mbt_su_b_16.cancel, sign_in: __mbt_su_b_16.sign_in, signing_in: __mbt_su_b_16.signing_in, sign_in_step: __mbt_su_b_16.sign_in_step, picture: __mbt_su_b_16.picture, picture_waits: __mbt_su_b_16.picture_waits, fatal: __mbt_su_b_16.fatal, file: __mbt_su_b_16.file, poster: __mbt_su_b_16.poster, draft_picture: __mbt_su_b_16.draft_picture, images: __mbt_su_b_16.images, now: __mbt_su_b_16.now, leave: __mbt_su_b_16.leave, release: __mbt_su_b_16.release, refresh: __mbt_su_b_16.refresh, read_only: __mbt_su_b_16.read_only, reads_ahead: __mbt_su_b_16.reads_ahead, asks_devices: __mbt_su_b_16.asks_devices, asks_outline: __mbt_su_b_16.asks_outline, switches_ahead: __mbt_su_b_16.switches_ahead, asks_station_updates: __mbt_su_b_16.asks_station_updates, asks_station_move: __mbt_su_b_16.asks_station_move, asks_station_workspaces: __mbt_su_b_16.asks_station_workspaces, asks_terminals: __mbt_su_b_16.asks_terminals, asks_agent_rates: __mbt_su_b_16.asks_agent_rates, swr_views: __mbt_su_b_16.swr_views, gates_opens: __mbt_su_b_16.gates_opens } }
+    } }
   }
   let first : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let second : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
@@ -98,22 +98,22 @@ test "chat views with different projections do not share the first projection's 
   }, loc="src/sfapp/owned_chat_views_wbtest.mbt:89:11-92:5@stillfail")
   t.draw()
   let sub = collections::opt_unwrap(client.peek_topic("chat", params=params))
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("wire value")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("wire value")), ("messages", codec::Json::Array([]))])))])))
   t.draw()
-  { let __mbt_aa_18 = seen_first.v; let __mbt_aa_19 = "first projection"; if !(__mbt_aa_18 == __mbt_aa_19) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:97") } }
-  { let __mbt_aa_20 = seen_second.v; let __mbt_aa_21 = "second projection"; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:98") } }
+  if !(seen_first.v == "first projection") { panic("assert_eq failed at owned_chat_views_wbtest.mbt:97") }
+  if !(seen_second.v == "second projection") { panic("assert_eq failed at owned_chat_views_wbtest.mbt:98") }
   watch_first.stop()
   watch_second.stop()
   first_tree.dispose()
   second_tree.dispose()
   sfbase::chat_inputs_left(r)
-  { let __mbt_aa_22 = client.peek_topic("chat", params=params) is Option::None; if !(__mbt_aa_22) { panic("assertion failed at owned_chat_views_wbtest.mbt:104: expected true") } }
-  { let __mbt_aa_23 = collections::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_24 = 1; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:105") } }
+  if !(client.peek_topic("chat", params=params) is Option::None) { panic("assertion failed at owned_chat_views_wbtest.mbt:104: expected true") }
+  if !(collections::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length() == 1) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:105") }
   let ended = collections::arr_filter(sent, fn(s) {
-    let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_126) => Some(__mbt_ok_126), Err(_) => None }
+    let message = match codec::parse_json(s) { Ok(x) => Some(x), Err(_) => None }
     settings::flag(message, "unsubscribe") && settings::number(message, "id") == sub.id.to_double()
   })
-  { let __mbt_aa_25 = ended.length(); let __mbt_aa_26 = 1; if !(__mbt_aa_25 == __mbt_aa_26) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:110") } }
+  if !(ended.length() == 1) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:110") }
   ui::run_let_go()
 }
 
@@ -122,23 +122,23 @@ fn chat_left_projection_case(reverse : Bool, second_has_value : Bool) -> Unit {
   new_run()
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let source = chat_client_source(client)
-  let base : sfbase::Source = { let __mbt_su_b_27 : sfbase::Source = source; sfbase::Source::{ topic_read: __mbt_su_b_27.topic_read, topic_key: __mbt_su_b_27.topic_key, topic_keyed: __mbt_su_b_27.topic_keyed, topic_scope: __mbt_su_b_27.topic_scope, topic_alive: __mbt_su_b_27.topic_alive, topic_lease_own: __mbt_su_b_27.topic_lease_own, waits: __mbt_su_b_27.waits, generation: __mbt_su_b_27.generation, call: fn(name, params, done) {
+  let base : sfbase::Source = sfbase::Source::{ ..source, call: fn(name, params, done) {
     calls.push((name, params))
-    done(Ok(mbt_compat::MbtJson::Null))
-  }, call_bytes: __mbt_su_b_27.call_bytes, read_bytes: __mbt_su_b_27.read_bytes, read_going: __mbt_su_b_27.read_going, stream: __mbt_su_b_27.stream, cancel: __mbt_su_b_27.cancel, sign_in: __mbt_su_b_27.sign_in, signing_in: __mbt_su_b_27.signing_in, sign_in_step: __mbt_su_b_27.sign_in_step, picture: __mbt_su_b_27.picture, picture_waits: __mbt_su_b_27.picture_waits, fatal: __mbt_su_b_27.fatal, file: __mbt_su_b_27.file, poster: __mbt_su_b_27.poster, draft_picture: __mbt_su_b_27.draft_picture, images: __mbt_su_b_27.images, now: __mbt_su_b_27.now, leave: __mbt_su_b_27.leave, release: __mbt_su_b_27.release, refresh: __mbt_su_b_27.refresh, read_only: __mbt_su_b_27.read_only, reads_ahead: __mbt_su_b_27.reads_ahead, asks_devices: __mbt_su_b_27.asks_devices, asks_outline: __mbt_su_b_27.asks_outline, switches_ahead: __mbt_su_b_27.switches_ahead, asks_station_updates: __mbt_su_b_27.asks_station_updates, asks_station_move: __mbt_su_b_27.asks_station_move, asks_station_workspaces: __mbt_su_b_27.asks_station_workspaces, asks_terminals: __mbt_su_b_27.asks_terminals, asks_agent_rates: __mbt_su_b_27.asks_agent_rates, swr_views: __mbt_su_b_27.swr_views, gates_opens: __mbt_su_b_27.gates_opens } }
+    done(Ok(codec::Json::Null))
+  } }
   let projected = fn(thread : Double, has_value : Bool) -> sfbase::Source {
-    { let __mbt_su_b_28 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let topic = (base.topic_read)(name, params)
       if name == "chat" && topic.value is Some(_) {
-        { let __mbt_su_b_29 : sfbase::Topic = topic; sfbase::Topic::{ value: if has_value {
-          Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(thread, Option::None))]))), ("title", mbt_compat::MbtJson::String(settings::text(topic.value, "title"))), ("messages", mbt_compat::MbtJson::Array([]))])))
-        } else { Option::None }, error: __mbt_su_b_29.error, version: __mbt_su_b_29.version } }
+        sfbase::Topic::{ ..topic, value: if has_value {
+          Some(codec::Json::Object(collections::ordered_map_from_array([("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(thread, Option::None))]))), ("title", codec::Json::String(settings::text(topic.value, "title"))), ("messages", codec::Json::Array([]))])))
+        } else { Option::None } }
       } else {
         topic
       }
-    }, topic_key: __mbt_su_b_28.topic_key, topic_keyed: __mbt_su_b_28.topic_keyed, topic_scope: __mbt_su_b_28.topic_scope, topic_alive: __mbt_su_b_28.topic_alive, topic_lease_own: __mbt_su_b_28.topic_lease_own, waits: __mbt_su_b_28.waits, generation: __mbt_su_b_28.generation, call: __mbt_su_b_28.call, call_bytes: __mbt_su_b_28.call_bytes, read_bytes: __mbt_su_b_28.read_bytes, read_going: __mbt_su_b_28.read_going, stream: __mbt_su_b_28.stream, cancel: __mbt_su_b_28.cancel, sign_in: __mbt_su_b_28.sign_in, signing_in: __mbt_su_b_28.signing_in, sign_in_step: __mbt_su_b_28.sign_in_step, picture: __mbt_su_b_28.picture, picture_waits: __mbt_su_b_28.picture_waits, fatal: __mbt_su_b_28.fatal, file: __mbt_su_b_28.file, poster: __mbt_su_b_28.poster, draft_picture: __mbt_su_b_28.draft_picture, images: __mbt_su_b_28.images, now: __mbt_su_b_28.now, leave: __mbt_su_b_28.leave, release: __mbt_su_b_28.release, refresh: __mbt_su_b_28.refresh, read_only: __mbt_su_b_28.read_only, reads_ahead: __mbt_su_b_28.reads_ahead, asks_devices: __mbt_su_b_28.asks_devices, asks_outline: __mbt_su_b_28.asks_outline, switches_ahead: __mbt_su_b_28.switches_ahead, asks_station_updates: __mbt_su_b_28.asks_station_updates, asks_station_move: __mbt_su_b_28.asks_station_move, asks_station_workspaces: __mbt_su_b_28.asks_station_workspaces, asks_terminals: __mbt_su_b_28.asks_terminals, asks_agent_rates: __mbt_su_b_28.asks_agent_rates, swr_views: __mbt_su_b_28.swr_views, gates_opens: __mbt_su_b_28.gates_opens } }
+    } }
   }
   let first : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let second : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
@@ -158,7 +158,7 @@ fn chat_left_projection_case(reverse : Bool, second_has_value : Bool) -> Unit {
   }, loc="src/sfapp/owned_chat_views_wbtest.mbt:154:11-158:5@stillfail")
   t.draw()
   let sub = collections::opt_unwrap(client.peek_topic("chat", params=params))
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("before")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("before")), ("messages", codec::Json::Array([]))])))])))
   t.draw()
   let rd = sfbase::reading_of(r.station + "\u{1}" + r.session)
   rd.placed = true
@@ -166,32 +166,32 @@ fn chat_left_projection_case(reverse : Bool, second_has_value : Bool) -> Unit {
   chat_left(collections::opt_unwrap(first.v), r)
   let focus = collections::arr_filter(calls, fn(call) { call.0 == "client.focus" })
   let place = collections::arr_filter(calls, fn(call) { call.0 == "chat.place" })
-  { let __mbt_aa_30 = focus.length(); let __mbt_aa_31 = 1; if !(__mbt_aa_30 == __mbt_aa_31) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:169") } }
-  { let __mbt_aa_32 = settings::number(settings::field(Some(focus[0].1), "left"), "thread"); let __mbt_aa_33 = 101.0; let __mbt_aa_34 : String = "leaving tells the first source's thread"; if !(__mbt_aa_32 == __mbt_aa_33) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:170" + ": " + __mbt_aa_34) } }
-  { let __mbt_aa_35 = place.length(); let __mbt_aa_36 = 1; if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:171") } }
-  { let __mbt_aa_37 = settings::number(Some(place[0].1), "thread"); let __mbt_aa_38 = 101.0; let __mbt_aa_39 : String = "the place belongs to the first source's thread"; if !(__mbt_aa_37 == __mbt_aa_38) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:172" + ": " + __mbt_aa_39) } }
-  { let __mbt_aa_40 = sent.length(); let __mbt_aa_41 = before; let __mbt_aa_42 : String = "checking the kept view does not subscribe or leave another reader"; if !(__mbt_aa_40 == __mbt_aa_41) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:173" + ": " + __mbt_aa_42) } }
+  if !(focus.length() == 1) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:169") }
+  if !(settings::number(settings::field(Some(focus[0].1), "left"), "thread") == 101.0) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:170: leaving tells the first source's thread") }
+  if !(place.length() == 1) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:171") }
+  if !(settings::number(Some(place[0].1), "thread") == 101.0) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:172: the place belongs to the first source's thread") }
+  if !(sent.length() == before) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:173: checking the kept view does not subscribe or leave another reader") }
   draw_first.v = false
   watch_first.stop()
   first_tree.dispose()
-  { let __mbt_aa_43 = physical_equal(sub, collections::opt_unwrap(client.peek_topic("chat", params=params))); if !(__mbt_aa_43) { panic("assertion failed at owned_chat_views_wbtest.mbt:177: expected true") } }
+  if !(physical_equal(sub, collections::opt_unwrap(client.peek_topic("chat", params=params)))) { panic("assertion failed at owned_chat_views_wbtest.mbt:177: expected true") }
   let already_stale = watch_second.is_stale()
   let marked_before = marked_second.v
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("after")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
-  { let __mbt_aa_44 = already_stale || marked_second.v > marked_before; let __mbt_aa_45 : String = "the other view is stale before another frame"; if !(__mbt_aa_44) { panic("assertion failed at owned_chat_views_wbtest.mbt:181: " + __mbt_aa_45) } }
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("after")), ("messages", codec::Json::Array([]))])))])))
+  if !(already_stale || marked_second.v > marked_before) { panic("assertion failed at owned_chat_views_wbtest.mbt:181: the other view is stale before another frame") }
   t.draw()
-  if second_has_value { { let __mbt_aa_46 = seen_second.v; let __mbt_aa_47 = "after"; let __mbt_aa_48 : String = "the other view reads the new value"; if !(__mbt_aa_46 == __mbt_aa_47) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:183" + ": " + __mbt_aa_48) } } }
-  { let __mbt_aa_49 = physical_equal(sub, collections::opt_unwrap(client.peek_topic("chat", params=params))); if !(__mbt_aa_49) { panic("assertion failed at owned_chat_views_wbtest.mbt:184: expected true") } }
+  if second_has_value { { if !(seen_second.v == "after") { panic("assert_eq failed at owned_chat_views_wbtest.mbt:183: the other view reads the new value") } } }
+  if !(physical_equal(sub, collections::opt_unwrap(client.peek_topic("chat", params=params)))) { panic("assertion failed at owned_chat_views_wbtest.mbt:184: expected true") }
   watch_second.stop()
   second_tree.dispose()
   sfbase::chat_inputs_left(r)
-  { let __mbt_aa_50 = client.peek_topic("chat", params=params) is Option::None; if !(__mbt_aa_50) { panic("assertion failed at owned_chat_views_wbtest.mbt:188: expected true") } }
-  { let __mbt_aa_51 = collections::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_52 = 1; if !(__mbt_aa_51 == __mbt_aa_52) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:189") } }
+  if !(client.peek_topic("chat", params=params) is Option::None) { panic("assertion failed at owned_chat_views_wbtest.mbt:188: expected true") }
+  if !(collections::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length() == 1) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:189") }
   let ended = collections::arr_filter(sent, fn(s) {
-    let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_127) => Some(__mbt_ok_127), Err(_) => None }
+    let message = match codec::parse_json(s) { Ok(x) => Some(x), Err(_) => None }
     settings::flag(message, "unsubscribe") && settings::number(message, "id") == sub.id.to_double()
   })
-  { let __mbt_aa_53 = ended.length(); let __mbt_aa_54 = 1; if !(__mbt_aa_53 == __mbt_aa_54) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:194") } }
+  if !(ended.length() == 1) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:194") }
   ui::run_let_go()
 }
 

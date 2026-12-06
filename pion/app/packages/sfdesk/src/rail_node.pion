@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "settings"
@@ -134,7 +134,7 @@ fn rail_menu_from(place : String, src : sfbase::Source) -> Option[(Double, Doubl
 /// What the rail (rail_node) shows of a workspace as it opens, asked of `ask` (sfbase's opens_answered): the core's
 /// marks (its places' tones, the workspaces' at its foot: one topic whichever workspace is shown), what it reads of it but
 /// the prefs, which are the app's whole.
-fn rail_opens(ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+fn rail_opens(ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Bool {
   sfbase::opens_answered(ask("workspaceMarks", sfbase::marks_asked()))
 }
 
@@ -341,12 +341,12 @@ struct RailKey {
 /// the others, or gliding into its slot over them: what the rail stands on, rail_ground_under), so what it passes over
 /// is not seen through it. Its node.
 fn rail_key_node(parent : view::View, tips : sf::TipLayer, at : () -> RailAt, on : () -> Bool, label : () -> String, press : () -> Unit, body : (RailKey) -> Unit, tipped? : Bool, disabled? : () -> Bool, square? : Bool, rest? : () -> Bool, lit? : Bool, cover? : (view::View) -> Unit, cover_on? : () -> Bool, solid_under? : () -> Int64) -> view::View {
-  let tipped = match tipped { Some(__mbt_v) => __mbt_v, None => true }
-  let square = match square { Some(__mbt_v) => __mbt_v, None => false }
-  let rest = match rest { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let lit = match lit { Some(__mbt_v) => __mbt_v, None => true }
-  let cover_on = match cover_on { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let solid_under = match solid_under { Some(__mbt_v) => __mbt_v, None => fn() { 0L } }
+  let tipped = match tipped { Some(v) => v, None => true }
+  let square = match square { Some(v) => v, None => false }
+  let rest = match rest { Some(v) => v, None => fn() { false } }
+  let lit = match lit { Some(v) => v, None => true }
+  let cover_on = match cover_on { Some(v) => v, None => fn() { true } }
+  let solid_under = match solid_under { Some(v) => v, None => fn() { 0L } }
 
   // (the library's block pressed as a whole, @headless.button's: read out a button, Enter and Space pressing it, its
   // focus ring round it)

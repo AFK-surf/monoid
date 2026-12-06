@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -16,7 +16,7 @@ import "view"
 
 ///|
 pub fn viz_tr(key : String, args? : Array[(String, String)]) -> String {
-  let args = match args { Some(__mbt_v) => __mbt_v, None => [] }
+  let args = match args { Some(v) => v, None => [] }
 
   fill(key, args)
 }
@@ -144,11 +144,11 @@ fn viz_origin(url : String) -> String {
 
 ///|
 pub fn viz_tokens_json(dark : Bool) -> String {
-  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   for t in viz_tokens(dark) {
-    m.set(t.0, mbt_compat::MbtJson::String(t.1))
+    m.set(t.0, codec::Json::String(t.1))
   }
-  mbt_compat::MbtJson::Object(m).stringify()
+  codec::Json::Object(m).stringify()
 }
 
 ///|
@@ -156,7 +156,7 @@ pub fn viz_tokens_json(dark : Bool) -> String {
 
 ///|
 pub fn viz_csp(sheets? : Array[String]) -> String {
-  let sheets = match sheets { Some(__mbt_v) => __mbt_v, None => [] }
+  let sheets = match sheets { Some(v) => v, None => [] }
 
   let faces = StringBuilder()
   let seen : Array[String] = []
@@ -229,14 +229,14 @@ pub fn viz_is_fragment(html : String) -> Bool {
 ///|
 /// The page: the content in the stylesheet, the bridge (and what the widget kept) ahead of it, the theme as the app
 /// shows it now.
-pub fn viz_document(html : String, state : Option[mbt_compat::MbtJson], dark : Bool, ground : Int64, scroll? : Bool) -> String {
-  let scroll = match scroll { Some(__mbt_v) => __mbt_v, None => false }
+pub fn viz_document(html : String, state : Option[codec::Json], dark : Bool, ground : Int64, scroll? : Bool) -> String {
+  let scroll = match scroll { Some(v) => v, None => false }
 
   // (one with no value left out: an empty one would stand in place of the stylesheet's own)
   let vars = collections::arr_map(collections::arr_filter(viz_tokens(dark), fn(t) { t.1 != "" }), fn(t) { t.0 + ":" + t.1.replace("<", "").replace(">", "") }).join(";")
   let sheets = viz_sheets()
   let theme = if dark { "dark" } else { "light" }
-  let kept = mbt_compat::MbtJson::Object(({ let __mbt_pairs_229_27 : Array[(String, mbt_compat::MbtJson)] = [("widgetState", state.unwrap_or(mbt_compat::MbtJson::Null))]; collections::ordered_map_from_array(__mbt_pairs_229_27) })).stringify().replace("<", "\\u003c")
+  let kept = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("widgetState", state.unwrap_or(codec::Json::Null))]; collections::ordered_map_from_array(pairs) })).stringify().replace("<", "\\u003c")
   "<!doctype html><html data-theme=\"" +
   theme +
   "\"><head><meta charset=\"utf-8\">" +
@@ -322,7 +322,7 @@ pub fn viz_page_document(html : String) -> String {
 /// A visualization's document as a page of the preview serves it: the file in the stylesheet with
 /// what its widget kept (a whole page as written), and `script` (the preview's own page script) inline ahead of the
 /// rest, as the page's CSP lets no script of the page's host in.
-pub fn viz_served(html : String, state : Option[mbt_compat::MbtJson], dark : Bool, ground : Int64, script : String) -> String {
+pub fn viz_served(html : String, state : Option[codec::Json], dark : Bool, ground : Int64, script : String) -> String {
   let doc = if viz_is_fragment(html) { viz_document(html, state, dark, ground) } else { viz_page_document(html) }
   let tag = "<script>" + script.replace("</script", "<\\/script") + "</script>"
   let at = match viz_tag_end(doc, "<head") {
@@ -350,7 +350,7 @@ pub fn is_viz(name : String) -> Bool {
 /// changes.
 pub struct VizLoad {
   pub html : signals::Signal[Option[String]]
-  pub state : signals::Signal[Option[mbt_compat::MbtJson]]
+  pub state : signals::Signal[Option[codec::Json]]
   pub state_read : signals::Signal[Bool]
   pub failed : signals::Signal[Bool]
   pub mut asked : Bool
@@ -369,8 +369,8 @@ pub fn viz_id(station : String, key : String, path : String) -> String {
 ///|
 /// The file's page and what it kept for a node of the window's tree `v`: asked as it is made (where not asked yet),
 /// read as it comes (a reader of its signals).
-pub fn viz_load_node(v : view::View, src : Source, station : String, key : String, path : String, size? : Double) -> () -> Option[Result[(String, Option[mbt_compat::MbtJson]), Unit]] {
-  let size = match size { Some(__mbt_v) => __mbt_v, None => 0.0 }
+pub fn viz_load_node(v : view::View, src : Source, station : String, key : String, path : String, size? : Double) -> () -> Option[Result[(String, Option[codec::Json]), Unit]] {
+  let size = match size { Some(x) => x, None => 0.0 }
 
   let l = viz_load_of(viz_id(station, key, path))
   // (asked in a handler, as it is made: its answer may come at once)
@@ -385,24 +385,24 @@ pub fn viz_load_node(v : view::View, src : Source, station : String, key : Strin
 
 ///|
 /// The current saved widget state for `(station, key, path)` if loaded.
-pub fn viz_state_of(station : String, key : String, path : String) -> Option[mbt_compat::MbtJson] {
+pub fn viz_state_of(station : String, key : String, path : String) -> Option[codec::Json] {
   viz_load_of(viz_id(station, key, path)).state.get()
 }
 
 ///|
 /// Ensures `widget.state` has been requested for `(station, key, path)` and returns its signal.
-pub fn viz_ensure_state(src : Source, station : String, key : String, path : String) -> signals::Signal[Option[mbt_compat::MbtJson]] {
+pub fn viz_ensure_state(src : Source, station : String, key : String, path : String) -> signals::Signal[Option[codec::Json]] {
   let l = viz_load_of(viz_id(station, key, path))
   if !l.state_asked && station != "" && key != "" && path != "" {
     l.state_asked = true
     (src.call)(
       "widget.state",
-      mbt_compat::MbtJson::Object(({ let __mbt_pairs_396_20 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("path", mbt_compat::MbtJson::String(path))]; collections::ordered_map_from_array(__mbt_pairs_396_20) })),
+      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(pairs) })),
       fn(r) {
         match r {
           Ok(v) =>
           l.state.set(match settings::field(Some(v), "state") {
-            Some(mbt_compat::MbtJson::Null) | Option::None => Option::None
+            Some(codec::Json::Null) | Option::None => Option::None
             Some(s) => Some(s)
           })
           Err(_) => ()
@@ -429,7 +429,7 @@ fn viz_load_of(id : String) -> VizLoad {
 
 ///|
 /// What `l` has come to (viz_load's answer).
-fn viz_loaded(l : VizLoad) -> Option[Result[(String, Option[mbt_compat::MbtJson]), Unit]] {
+fn viz_loaded(l : VizLoad) -> Option[Result[(String, Option[codec::Json]), Unit]] {
   if l.failed.get() {
     return Some(Err(()))
   }
@@ -442,11 +442,11 @@ fn viz_loaded(l : VizLoad) -> Option[Result[(String, Option[mbt_compat::MbtJson]
 ///|
 /// The file's page and what it kept asked of the core, into `l` (viz_load's).
 fn viz_ask(src : Source, l : VizLoad, station : String, key : String, path : String, size : Double) -> Unit {
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(viz_base_name(path)))])
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("name", codec::Json::String(viz_base_name(path)))])
   chat_keep(p, size)
   (src.read_bytes)(
     "station.file",
-    mbt_compat::MbtJson::Object(p),
+    codec::Json::Object(p),
     fn(r) {
       match r {
         Ok((_, bytes)) => {
@@ -465,12 +465,12 @@ fn viz_ask(src : Source, l : VizLoad, station : String, key : String, path : Str
     l.state_asked = true
     (src.call)(
       "widget.state",
-      mbt_compat::MbtJson::Object(({ let __mbt_pairs_472_20 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("path", mbt_compat::MbtJson::String(path))]; collections::ordered_map_from_array(__mbt_pairs_472_20) })),
+      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(pairs) })),
       fn(r) {
         match r {
           Ok(v) =>
           l.state.set(match settings::field(Some(v), "state") {
-            Some(mbt_compat::MbtJson::Null) | Option::None => Option::None
+            Some(codec::Json::Null) | Option::None => Option::None
             Some(s) => Some(s)
           })
           Err(_) => ()
@@ -483,11 +483,11 @@ fn viz_ask(src : Source, l : VizLoad, station : String, key : String, path : Str
 
 ///|
 /// Keeps what a visualization's widget keeps next: here at once, on its station after.
-pub fn viz_keep(src : Source, station : String, key : String, path : String, state : mbt_compat::MbtJson) -> Unit {
+pub fn viz_keep(src : Source, station : String, key : String, path : String, state : codec::Json) -> Unit {
   match collections::ordered_map_get_mapkey(viz_loads, viz_id(station, key, path)) {
     Some(l) => {
       l.state.set(match state {
-        mbt_compat::MbtJson::Null => Option::None
+        codec::Json::Null => Option::None
         s => Some(s)
       })
       l.state_read.set(true)
@@ -496,7 +496,7 @@ pub fn viz_keep(src : Source, station : String, key : String, path : String, sta
   }
   (src.call)(
     "widget.setState",
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_503_18 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("path", mbt_compat::MbtJson::String(path)), ("state", state)]; collections::ordered_map_from_array(__mbt_pairs_503_18) })),
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("path", codec::Json::String(path)), ("state", state)]; collections::ordered_map_from_array(pairs) })),
     fn(_) { },
   )
 }
@@ -535,9 +535,9 @@ pub fn file_serve(f : FilePage, req : ui::SiteRequest, reply : ui::SiteReply) ->
 ///|
 /// What a visualization's page says to the app: here only what its widget keeps.
 pub fn file_said(src : Source, f : FilePage, words : String) -> Unit {
-  match (match mbt_compat::mbt_json_parse(words) { Ok(__mbt_ok_19) => Some(__mbt_ok_19), Err(_) => None }) {
-    Some(.Object(m)) if collections::ordered_map_get_mapkey(m, "type") == Some(mbt_compat::MbtJson::String("state")) => {
-      let s = collections::ordered_map_get_mapkey(m, "state").unwrap_or(mbt_compat::MbtJson::Null)
+  match (match codec::parse_json(words) { Ok(v) => Some(v), Err(_) => None }) {
+    Some(.Object(m)) if collections::ordered_map_get_mapkey(m, "type") == Some(codec::Json::String("state")) => {
+      let s = collections::ordered_map_get_mapkey(m, "state").unwrap_or(codec::Json::Null)
       if utf16::len(s.stringify()) <= viz_max_state {
         f.state = match s {
           .Null => Option::None

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 
 // A folder as a place shows it, as the core says (client/core-ts views/browse.ts, drive-browse.ts: the `driveBrowse`
@@ -58,20 +58,20 @@ pub fn arrangement_none() -> Arrangement {
 }
 
 ///|
-pub fn arrangement_of(v : Option[mbt_compat::MbtJson]) -> Arrangement {
+pub fn arrangement_of(v : Option[codec::Json]) -> Arrangement {
   match v {
-    Some(mbt_compat::MbtJson::Object(_)) => Arrangement::{ by: if settings::text(v, "by") == "" { "name" } else { settings::text(v, "by") }, down: settings::flag(v, "down"), hidden: settings::flag(v, "hidden") }
+    Some(codec::Json::Object(_)) => Arrangement::{ by: if settings::text(v, "by") == "" { "name" } else { settings::text(v, "by") }, down: settings::flag(v, "down"), hidden: settings::flag(v, "hidden") }
     _ => arrangement_none()
   }
 }
 
 ///|
-fn words_of(v : mbt_compat::MbtJson) -> Array[String] {
+fn words_of(v : codec::Json) -> Array[String] {
   match v {
-    mbt_compat::MbtJson::Array(a) =>
+    codec::Json::Array(a) =>
     collections::arr_map(a, fn(x) {
       match x {
-        mbt_compat::MbtJson::String(s) => s
+        codec::Json::String(s) => s
         _ => ""
       }
     })
@@ -80,10 +80,10 @@ fn words_of(v : mbt_compat::MbtJson) -> Array[String] {
 }
 
 ///|
-pub fn chosen_of(v : Option[mbt_compat::MbtJson]) -> Chosen {
+pub fn chosen_of(v : Option[codec::Json]) -> Chosen {
   Chosen::{
     folder: settings::text(v, "folder"),
-    names: words_of(settings::field(v, "names").unwrap_or(mbt_compat::MbtJson::Null)),
+    names: words_of(settings::field(v, "names").unwrap_or(codec::Json::Null)),
     anchor: settings::opt_text(v, "anchor"),
     lead: settings::opt_text(v, "lead"),
   }
@@ -91,23 +91,23 @@ pub fn chosen_of(v : Option[mbt_compat::MbtJson]) -> Chosen {
 
 ///|
 /// The topic's value read (None while the core has not said it).
-pub fn browse_view_of(v : Option[mbt_compat::MbtJson]) -> Option[BrowseView] {
+pub fn browse_view_of(v : Option[codec::Json]) -> Option[BrowseView] {
   match v {
-    Some(mbt_compat::MbtJson::Object(_)) => {
+    Some(codec::Json::Object(_)) => {
       let folders : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
       match settings::field(v, "folders") {
-        Some(mbt_compat::MbtJson::Object(m)) =>
-        { { let __mbt_mit_95 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_95.next)() { Some((k, x)) => {
+        Some(codec::Json::Object(m)) =>
+        { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, x)) => {
           folders.set(k, words_of(x))
         }, None => break } } } }
         _ => ()
       }
       let widths : collections::OrderedMap[String, Double] = collections::ordered_map_new()
       match settings::field(v, "widths") {
-        Some(mbt_compat::MbtJson::Object(m)) =>
-        { { let __mbt_mit_103 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_103.next)() { Some((k, x)) => {
+        Some(codec::Json::Object(m)) =>
+        { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, x)) => {
           match x {
-            mbt_compat::MbtJson::Number(n, _) => widths.set(k, n)
+            codec::Json::Number(n, _) => widths.set(k, n)
             _ => ()
           }
         }, None => break } } } }
@@ -118,9 +118,9 @@ pub fn browse_view_of(v : Option[mbt_compat::MbtJson]) -> Option[BrowseView] {
         folders: folders,
         count_text: settings::opt_text(v, "countText"),
         chosen: chosen_of(settings::field(v, "chosen")),
-        open: words_of(settings::field(v, "open").unwrap_or(mbt_compat::MbtJson::Null)),
+        open: words_of(settings::field(v, "open").unwrap_or(codec::Json::Null)),
         widths: widths,
-        keys: words_of(settings::field(v, "keys").unwrap_or(mbt_compat::MbtJson::Null)),
+        keys: words_of(settings::field(v, "keys").unwrap_or(codec::Json::Null)),
       })
     }
     _ => Option::None
@@ -130,19 +130,19 @@ pub fn browse_view_of(v : Option[mbt_compat::MbtJson]) -> Option[BrowseView] {
 ///|
 /// Where a place is, as its topic and its calls say it (`owner`: page or tab; `place`: the client's own name for this
 /// one; `view`: columns, tree or list; `write`: names changed and things deleted there).
-pub fn browse_where(owner : String, place : String, view : String, station : String, root : String, path : String, write? : Bool) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  let write = match write { Some(__mbt_v) => __mbt_v, None => false }
+pub fn browse_where(owner : String, place : String, view : String, station : String, root : String, path : String, write? : Bool) -> collections::OrderedMap[String, codec::Json] {
+  let write = match write { Some(v) => v, None => false }
 
-  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("owner", mbt_compat::MbtJson::String(owner)), ("place", mbt_compat::MbtJson::String(place)), ("view", mbt_compat::MbtJson::String(view)), ("station", mbt_compat::MbtJson::String(station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(path))])
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("owner", codec::Json::String(owner)), ("place", codec::Json::String(place)), ("view", codec::Json::String(view)), ("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path))])
   if write {
-    o.set("write", mbt_compat::MbtJson::True)
+    o.set("write", codec::Json::True)
   }
   o
 }
 
 ///|
 /// The place's topic as it stands.
-pub fn browse_topic(src : Source, where_ : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[BrowseView] {
+pub fn browse_topic(src : Source, where_ : collections::OrderedMap[String, codec::Json]) -> Option[BrowseView] {
   match browse_read.value(src, where_) {
     Some(v) => v
     Option::None => Option::None
@@ -180,20 +180,20 @@ pub fn dv_in_order(names : Option[Array[String]], entries : Array[DvEntry]) -> O
 ///|
 /// The order and whether hidden files show, changed (`drive.arrange`: what is not said stays).
 pub fn dv_arrange(src : Source, by? : String, down? : Bool, hidden? : Bool) -> Unit {
-  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   match by {
-    Some(b) => o.set("by", mbt_compat::MbtJson::String(b))
+    Some(b) => o.set("by", codec::Json::String(b))
     Option::None => ()
   }
   match down {
-    Some(d) => o.set("down", (if d { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+    Some(d) => o.set("down", (if d { codec::Json::True } else { codec::Json::False }))
     Option::None => ()
   }
   match hidden {
-    Some(h) => o.set("hidden", (if h { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
+    Some(h) => o.set("hidden", (if h { codec::Json::True } else { codec::Json::False }))
     Option::None => ()
   }
-  (src.call)("drive.arrange", mbt_compat::MbtJson::Object(o), answer_unread)
+  (src.call)("drive.arrange", codec::Json::Object(o), answer_unread)
 }
 
 ///|

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 
@@ -13,7 +13,7 @@ import "sffixture"
 /// Someone says `words` in the fixture's chat a moment from now (said while it shows: new to the list).
 fn said_by_ana(seq : Int, words : String) -> Unit {
   sffixture::fix_later(fix_said_ms, fn() {
-    sffixture::fix_chat("s-c1").sent.push(sffixture::msg(seq, "person", sffixture::by_person("安娜"), words, "刚刚", ({ let __mbt_pairs_11_64 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("ana\{seq}")), ("said", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_11_64) })))
+    sffixture::fix_chat("s-c1").sent.push(sffixture::msg(seq, "person", sffixture::by_person("安娜"), words, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("ana\{seq}")), ("said", codec::Json::True)]; collections::ordered_map_from_array(pairs) })))
   })
 }
 
@@ -59,20 +59,20 @@ test "followed at its end, a message said over the agent's line: the line stays 
           let end = t.time() + 800.0
           while t.time() < end {
             let (_, y) = collections::opt_unwrap(t.drawn_of(working))
-            { let __mbt_aa_3 = (y - y0).abs() < 1.0; let __mbt_aa_4 : String = "at \{dmath::format_double_shortest(t.time())} the line at \{dmath::format_double_shortest(y)}, from \{dmath::format_double_shortest(y0)}"; if !(__mbt_aa_3) { panic("assertion failed at makes_way_wbtest.mbt:54: " + __mbt_aa_4) } }
+            if !((y - y0).abs() < 1.0) { panic("assertion failed at makes_way_wbtest.mbt:54: at \{dmath::format_double_shortest(t.time())} the line at \{dmath::format_double_shortest(y)}, from \{dmath::format_double_shortest(y0)}") }
             t.frame()
           }
           match t.drawn_of(words) {
             Some((_, wy)) => {
 
-              { let __mbt_aa_6 = wy < y0; let __mbt_aa_7 : String = "the message at \{dmath::format_double_shortest(wy)}, the line at \{dmath::format_double_shortest(y0)}"; if !(__mbt_aa_6) { panic("assertion failed at makes_way_wbtest.mbt:58: " + __mbt_aa_7) } }
+              if !(wy < y0) { panic("assertion failed at makes_way_wbtest.mbt:58: the message at \{dmath::format_double_shortest(wy)}, the line at \{dmath::format_double_shortest(y0)}") }
             }
-            _ => { { let __mbt_aa_5 = "「\{words}」 gone"; panic("abort: fail at makes_way_wbtest.mbt:57: " + __mbt_aa_5) } }
+            _ => { { panic("abort: fail at makes_way_wbtest.mbt:57: 「\{words}」 gone") } }
           }
         }
-        _ => { { let __mbt_aa_2 = "「\{words}」 never came in"; panic("abort: fail at makes_way_wbtest.mbt:49: " + __mbt_aa_2) } }
+        _ => { { panic("abort: fail at makes_way_wbtest.mbt:49: 「\{words}」 never came in") } }
       }
     }
-    _ => { { let __mbt_aa_1 = "no \{working} at \{dmath::format_double_shortest(t.time())}"; panic("abort: fail at makes_way_wbtest.mbt:40: " + __mbt_aa_1) } }
+    _ => { { panic("abort: fail at makes_way_wbtest.mbt:40: no \{working} at \{dmath::format_double_shortest(t.time())}") } }
   }
 }

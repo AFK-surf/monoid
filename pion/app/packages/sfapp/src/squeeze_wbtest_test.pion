@@ -40,12 +40,12 @@ fn test_window_corner(platform : Int) -> Double {
 /// (motion_bars.sh skips every bar of a file a Tester not judged was made in). Judged, made here as ever.
 
 fn screen_in(mode : String, win : (String, Double, Double, Int, String), lang : String, said? : Bool, dark? : Bool, font_scale? : Double, moves_held? : Bool, latin? : Option[(FixedArray[Double], FixedArray[Double])], window_inset? : Bool, loc~ : String = "") -> ui::Tester {
-  let said = match said { Some(__mbt_v) => __mbt_v, None => false }
-  let dark = match dark { Some(__mbt_v) => __mbt_v, None => false }
-  let font_scale = match font_scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let moves_held = match moves_held { Some(__mbt_v) => __mbt_v, None => true }
-  let latin = match latin { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let window_inset = match window_inset { Some(__mbt_v) => __mbt_v, None => false }
+  let said = match said { Some(x) => x, None => false }
+  let dark = match dark { Some(x) => x, None => false }
+  let font_scale = match font_scale { Some(x) => x, None => 1.0 }
+  let moves_held = match moves_held { Some(x) => x, None => true }
+  let latin = match latin { Some(x) => x, None => Option::None }
+  let window_inset = match window_inset { Some(x) => x, None => false }
 
   let (_, w, h, platform, width) = win
   let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
@@ -131,6 +131,6 @@ fn squeeze_wrong(at : String, faults : Array[String]) -> Option[String] {
 test "squeeze: every window it measures is among the corner test's" {
   let missing = collections::arr_filter(squeeze_windows, fn(w) { !collections::arr_iter(corner_windows).any(fn(c) { c.0 == w }) })
   if missing.length() > 0 {
-    { let __mbt_aa_1 = "not in corner_windows (corners_wbtest.mbt), so never measured: \{missing.join(", ")}"; panic("abort: fail at squeeze_wbtest.mbt:152: " + __mbt_aa_1) }
+    panic("abort: fail at squeeze_wbtest.mbt:152: not in corner_windows (corners_wbtest.mbt), so never measured: \{missing.join(", ")}")
   }
 }

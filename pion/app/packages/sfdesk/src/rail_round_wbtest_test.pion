@@ -34,7 +34,7 @@ test "a rail ground made off the tape is as round as one made on it once the fra
   t.draw()
   let on = collections::opt_unwrap(fresh.v).corners_said()
   // (the two differ, or this holds nothing)
-  { let __mbt_aa_1 = on != off; let __mbt_aa_2 : String = "off the tape \{repr_tuple([dmath::format_double_shortest(off.0), dmath::format_double_shortest(off.1), dmath::format_double_shortest(off.2), dmath::format_double_shortest(off.3)])}, on it \{repr_tuple([dmath::format_double_shortest(on.0), dmath::format_double_shortest(on.1), dmath::format_double_shortest(on.2), dmath::format_double_shortest(on.3)])}"; if !(__mbt_aa_1) { panic("assertion failed at rail_round_wbtest.mbt:31: " + __mbt_aa_2) } }
-  { let __mbt_aa_3 = collections::opt_unwrap(kept.v).corners_said(); let __mbt_aa_4 = on; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at rail_round_wbtest.mbt:32") } }
+  if !(on != off) { panic("assertion failed at rail_round_wbtest.mbt:31: off the tape \{repr_tuple([dmath::format_double_shortest(off.0), dmath::format_double_shortest(off.1), dmath::format_double_shortest(off.2), dmath::format_double_shortest(off.3)])}, on it \{repr_tuple([dmath::format_double_shortest(on.0), dmath::format_double_shortest(on.1), dmath::format_double_shortest(on.2), dmath::format_double_shortest(on.3)])}") }
+  if !(collections::opt_unwrap(kept.v).corners_said() == on) { panic("assert_eq failed at rail_round_wbtest.mbt:32") }
   wide.tape.set(false)
 }

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -17,13 +17,13 @@ import "view"
 
 ///|
 /// The reports of chat `r` the team replied on, newest first, as the core has them now.
-fn feedback_reports(src : sfbase::Source, r : sfbase::ChatRef) -> Array[mbt_compat::MbtJson] {
+fn feedback_reports(src : sfbase::Source, r : sfbase::ChatRef) -> Array[codec::Json] {
   settings::items(src.topic("chatFeedback", sfbase::chat_params(r)).get().value, "reports")
 }
 
 ///|
 /// The latest reply's id on `report`: `latestId` from the core, or its last team reply's id.
-fn report_latest_id(report : mbt_compat::MbtJson) -> String {
+fn report_latest_id(report : codec::Json) -> String {
   let given = settings::text(Some(report), "latestId")
   if given != "" {
     return given
@@ -34,7 +34,7 @@ fn report_latest_id(report : mbt_compat::MbtJson) -> String {
 
 ///|
 /// Whether `report`'s notice has been dismissed up to its latest reply (`chatFeedback` or `feedback_dismissed`).
-fn report_dismissed(report : mbt_compat::MbtJson) -> Bool {
+fn report_dismissed(report : codec::Json) -> Bool {
   if settings::flag(Some(report), "dismissed") {
     return true
   }
@@ -79,7 +79,7 @@ fn feedback_doing(id : String) -> String {
 
 ///|
 /// The report `id` of chat `r` as the core has it now (None once it is not).
-fn feedback_report(src : sfbase::Source, r : sfbase::ChatRef, id : String) -> Option[mbt_compat::MbtJson] {
+fn feedback_report(src : sfbase::Source, r : sfbase::ChatRef, id : String) -> Option[codec::Json] {
   let reps = feedback_reports(src, r)
   for let mut i = 0; i < reps.length(); i = i + 1 {
     if settings::text(Some(reps[i]), "id") == id {
@@ -110,7 +110,7 @@ pub fn open_feedback(src : sfbase::Source, r : sfbase::ChatRef, id : String) -> 
 ///|
 /// The replies of report `report`, oldest first, in node `v` (the panel's body's): who and when over what they said;
 /// the team's with 交给 agent, which quotes it into chat `r`'s draft and closes the panel (`close`).
-fn feedback_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, report : () -> Option[mbt_compat::MbtJson], close : () -> Unit) -> Unit {
+fn feedback_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, report : () -> Option[codec::Json], close : () -> Unit) -> Unit {
   v.box(fn(list) {
     // (in from a sheet's edges as its words are: a dialog's body has its own)
     sf::style_node(list, fn() { feedback_list.then(sf::panel_words_in_node(list)) }, loc="src/sfpages/feedback_replies.mbt:115:5-115:85@stillfail")
@@ -147,15 +147,15 @@ fn feedback_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, repo
 ///|
 /// The team's reply `x` on report `report` into chat `r`'s draft as a quote (as a passage of a message is), headed with
 /// whose it is and on what: the agent reads it only once the person sends it.
-fn feedback_hand_on(src : sfbase::Source, r : sfbase::ChatRef, report : Option[mbt_compat::MbtJson], x : mbt_compat::MbtJson) -> Unit {
+fn feedback_hand_on(src : sfbase::Source, r : sfbase::ChatRef, report : Option[codec::Json], x : codec::Json) -> Unit {
   let author = settings::text(Some(x), "who") + " · " + settings::text(report, "label")
-  sfbase::writing_quote(src, sfbase::writing(src, r.station + ":" + r.session), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String(author)), ("text", mbt_compat::MbtJson::String(settings::text(Some(x), "text")))])))
+  sfbase::writing_quote(src, sfbase::writing(src, r.station + ":" + r.session), codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String(author)), ("text", codec::Json::String(settings::text(Some(x), "text")))])))
 }
 
 ///|
 /// The field to answer the team in and 回复, turning while it goes, in node `v` (the panel's foot's). Sent as the
 /// person, its field emptied once it is there.
-fn feedback_foot(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, report : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn feedback_foot(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, report : () -> Option[codec::Json]) -> Unit {
   ignore(r)
   let f = feedback_field(id)
   let words = signals::signal(f.text())
@@ -168,7 +168,7 @@ fn feedback_foot(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
         let said = f.text().trim()
         guard said != "" else { return }
         let r0 = report()
-        let params : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("account", mbt_compat::MbtJson::String(settings::text(r0, "account"))), ("workspace", mbt_compat::MbtJson::String(settings::text(r0, "workspace"))), ("id", mbt_compat::MbtJson::String(id)), ("text", mbt_compat::MbtJson::String(said))]))
+        let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(settings::text(r0, "account"))), ("workspace", codec::Json::String(settings::text(r0, "workspace"))), ("id", codec::Json::String(id)), ("text", codec::Json::String(said))]))
         sfbase::act(src, sf::t("web-main.feedback.sending"), feedback_doing(id), "workspace.feedbackReply", params, ok=fn(_) {
           f.set("")
           words.set("")

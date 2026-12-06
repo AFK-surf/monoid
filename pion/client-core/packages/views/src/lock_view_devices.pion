@@ -308,6 +308,7 @@ pub fn lock_device_uses(metadata : Array[base_codec::Json], may_see : (String) -
 
 fn lock_members_view(
   st : lock::LockState, inp : SafeModeInput, signs : Bool, now : Double, lang : String, origin : String, metadata : Option[Array[base_codec::Json]],
+  people : Map[String, base_codec::Json],
 ) -> (Array[base_codec::Json], Array[base_codec::Json]) {
   let seen = lock_device_uses(metadata.unwrap_or([]), fn(sub) { sub == inp.viewer_sub || inp.viewer_role == "owner" || inp.viewer_role == "admin" })
   let devices : Map[String, Array[lock::Device]] = Map::new()
@@ -339,12 +340,26 @@ fn lock_members_view(
     if web > 0 { counts.push(i18n::tr(lang, "web-pages.security.memberWebDevices", [("n", web.to_string())])) }
     let summary = if counts.length() > 0 { counts.join(" · ") } else { i18n::tr(lang, "web-pages.security.memberNoDevices") }
     let groups = lock_device_groups(rows, lang, renew, m.sub == inp.viewer_sub)
-    out.push(base_codec::json_obj([
-      ("sub", base_codec::json_str(m.sub)), ("email", base_codec::json_str(m.email)), ("name", base_codec::json_str(m.email)),
+    // (their name and picture as the workspace's view says them, `people`: `views/lock.ts` `lockView`)
+    let person = people.get(m.sub)
+    let said = fn(k : String) -> Option[String] {
+      match person {
+        Some(p) => match base_codec::json_get(p, k) { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+        None => None
+      }
+    }
+    let name = said("name").unwrap_or("")
+    let fields : Array[(String, base_codec::Json)] = [
+      ("sub", base_codec::json_str(m.sub)), ("email", base_codec::json_str(m.email)), ("name", base_codec::json_str(name)),
       ("role", base_codec::json_str(m.role)), ("you", base_codec::json_bool(m.sub == inp.viewer_sub)),
-      ("nameText", base_codec::json_str(m.email)), ("roleText", base_codec::json_str(role_text(m.role, lang))),
+      ("nameText", base_codec::json_str(if name.length() > 0 { name } else { m.email })), ("roleText", base_codec::json_str(role_text(m.role, lang))),
       ("groups", base_codec::json_arr(groups)), ("devicesText", base_codec::json_str(summary)),
-    ]))
+    ]
+    match said("picture") {
+      Some(pic) if pic.length() > 0 => fields.push(("picture", base_codec::json_str(pic)))
+      _ => ()
+    }
+    out.push(base_codec::json_obj(fields))
   }
   (out, renew)
 }

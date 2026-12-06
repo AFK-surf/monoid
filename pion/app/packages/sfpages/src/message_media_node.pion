@@ -32,8 +32,8 @@ import "view"
 /// change in which it is sent, how its picture flies from where it stood in the composer then (sent_flies:
 /// image_reveal_node's `flies`).
 fn message_image_node(parent : view::View, src : sfbase::Source, place : MessageFilesAt, a : () -> sfbase::Attachment, by : () -> Option[(String, String, String)], at : () -> String, w : () -> Double, h : () -> Double, corner? : Double, flies? : Option[(view::View) -> Unit]) -> Unit {
-  let corner = match corner { Some(__mbt_v) => __mbt_v, None => sf::message_file_corner }
-  let flies = match flies { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let corner = match corner { Some(v2) => v2, None => sf::message_file_corner }
+  let flies = match flies { Some(v2) => v2, None => Option::None }
 
   let station = fn() { (place.station)() }
   let owner = fn() { owner_of(place.here(), a()) }

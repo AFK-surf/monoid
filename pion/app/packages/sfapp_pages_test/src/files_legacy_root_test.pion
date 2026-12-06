@@ -5,8 +5,8 @@ import "sfapptest"
 ///|
 test "a station without a home still opens its folders without a pin management action" {
   let t = sfapptest::drive_tester("drive-roots", loc="src/sfapp_pages_test/files_legacy_root_test.mbt:5:11-5:38@stillfail")
-  { let __mbt_aa_1 = t.find("文档") is Some(_); let __mbt_aa_2 : String = "the old folder remains reachable"; if !(__mbt_aa_1) { panic("assertion failed at files_legacy_root_test.mbt:6: " + __mbt_aa_2) } }
+  if !(t.find("文档") is Some(_)) { panic("assertion failed at files_legacy_root_test.mbt:6: the old folder remains reachable") }
   for label in ["管理 pin 的文件夹", "管理文件夹", "Pin 文件夹"] {
-    { let __mbt_aa_3 = t.all(.Button, label=label).is_empty(); let __mbt_aa_4 : String = label; if !(__mbt_aa_3) { panic("assertion failed at files_legacy_root_test.mbt:8: " + __mbt_aa_4) } }
+    if !(t.all(.Button, label=label).is_empty()) { panic("assertion failed at files_legacy_root_test.mbt:8: " + label) }
   }
 }

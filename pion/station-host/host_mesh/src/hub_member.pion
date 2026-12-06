@@ -31,6 +31,7 @@ struct HubMember {
   mut parts : Array[Bytes]
   mut part_at : Int
   mut pending_bytes : Int
+  cancel : host_runtime::CancelToken
 }
 
 struct HubInbound {
@@ -71,6 +72,7 @@ fn Plane::hub_bad_frame(self : Plane, id : Int64, flags : Int) -> Unit {
 
 fn Plane::hub_remove_member(self : Plane, id : Int64) -> Unit {
   let stream = match self.hub.streams.get(id) { Some(st) => st; None => return }
+  host_runtime::cancel(stream.cancel)
   let _ = self.hub.streams.remove(id)
   let _ = self.hub.members.remove(stream.token)
   // The shell still owns an in-flight decoder's wire bytes and output room until its completion.
@@ -200,6 +202,7 @@ fn Plane::hub_member_open(self : Plane, id : Int64, flags : Int, ws : String, st
     id, token, viewer, expires, issued, sid, priority, meta, credit: station_mesh::HubCredit::new(), chunks: [], size: 0,
     unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: [],
     res: false, ending: false, sent_fin: false, want: false, parts: [], part_at: 0, pending_bytes: 0,
+    cancel: host_runtime::CancelToken::new(),
   }
   self.hub.streams.set(id, stream)
   self.hub.members.set(token, id)
@@ -293,7 +296,7 @@ fn Plane::hub_use_body(self : Plane, stream : HubMember, body : Bytes, fin : Boo
   let ask = MemberAsk::{
     viewer: stream.viewer, method: stream.meta.method, path, body: request, inbox: self.inbox,
     // The sessions actor registers both transports in its OnceBook after checking the viewer and target.
-    token: stream.token, headers, once: None,
+    token: stream.token, headers, once: None, cancel: stream.cancel,
   }
   if queue.full() { self.hub_reset(stream.id, stream.priority, station_mesh::HUB_STATION_OFFLINE, "station is busy"); return }
   let note = MemberNote::Asked(ask)

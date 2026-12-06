@@ -42,7 +42,7 @@ import "ui"
 /// One of those two (`style`) where it stands in the window's corner: its 12 clear of a corner too square for its
 /// round buttons (@sf.window_corner_clear, a Mac's 16), and past what the system has at the sides turned sideways.
 fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
-  let top = match top { Some(__mbt_v) => __mbt_v, None => false }
+  let top = match top { Some(v) => v, None => false }
 
   let in_ = sf::window_corner_clear(ui::Space::S3.px())
   let base = style.then(ui::style(p=sf::room_of(in_))).then(sf::sides_clear(in_))

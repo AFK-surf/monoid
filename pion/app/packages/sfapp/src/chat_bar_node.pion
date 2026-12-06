@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -583,7 +583,7 @@ fn bar_archivable(view : () -> Option[sfbase::ChatView]) -> Bool {
 
 ///|
 /// Whether a chat has current web services (its bar's key to them), its jobs' summary `jobs` as the core says it.
-fn bar_has_jobs(jobs : () -> Option[mbt_compat::MbtJson]) -> Bool {
+fn bar_has_jobs(jobs : () -> Option[codec::Json]) -> Bool {
   sfbase::chat_jobs_has_services(jobs())
 }
 
@@ -716,7 +716,7 @@ fn small_glass_capsule(b : view::View) -> Unit {
 ///|
 /// Compact station offline / updating status inline inside a composer-top station capsule on Small screens.
 fn small_station_status_node(parent : view::View, is_offline : () -> Bool, is_updating : () -> Bool, moving? : () -> String) -> Unit {
-  let moving = match moving { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let moving = match moving { Some(v) => v, None => fn() { "" } }
 
   parent.show(fn() { moving() != "" || is_updating() || is_offline() }, at_once=true, fn(st) {
     st.row(.Is(true), loc="src/sfapp/chat_bar_node.mbt:779:5-779:21@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.mbt:779:5-779:48@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfapp/chat_bar_node.mbt:779:5-779:76@stillfail").shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.mbt:779:5-779:92@stillfail").drops(.Is(5), loc="src/sfapp/chat_bar_node.mbt:779:5-779:105@stillfail") |> ignore
@@ -743,7 +743,7 @@ fn small_station_status_node(parent : view::View, is_offline : () -> Bool, is_up
 ///|
 /// The station's tag above the composer while no agent is in the chat: single-layer 30pt liquid glass capsule.
 fn station_chip_node(v : view::View, address : String, s : sfbase::Station, via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, stint : () -> Int, moving? : () -> String) -> Unit {
-  let moving = match moving { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let moving = match moving { Some(x) => x, None => fn() { "" } }
 
   v.box(fn(k) {
     sf::presses_node(k, fn() {
@@ -958,7 +958,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   // (going to another station: where, "" none)
   let moving = fn() {
     match view() {
-      Option::Some(__mbt_sp_1) if (match __mbt_sp_1.moving { Some((to, _)) => true, _ => false }) => match __mbt_sp_1.moving { Some((to, _)) => to, _ => panic("unreachable") }
+      Option::Some(pos) if (match pos.moving { Some((to, _)) => true, _ => false }) => match pos.moving { Some((to, _)) => to, _ => panic("unreachable") }
       _ => ""
     }
   }

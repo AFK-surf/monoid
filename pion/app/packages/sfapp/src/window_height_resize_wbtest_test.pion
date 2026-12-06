@@ -49,5 +49,5 @@ test "the window made shorter alone: a chat's page wakes no binding of its width
       was = h
     }
   }
-  { let __mbt_aa_1 = faults.join("\n"); let __mbt_aa_2 = ""; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at window_height_resize_wbtest.mbt:48") } }
+  if !(faults.join("\n") == "") { panic("assert_eq failed at window_height_resize_wbtest.mbt:48") }
 }

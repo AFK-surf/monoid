@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -30,10 +30,10 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   // (how many changes of each tab are asked, by its part ("" none chosen): the page's own, a page at first)
   let limits : signals::Signal[collections::OrderedMap[String, Int]] = signals::signal(collections::ordered_map_new())
   let limit_of = fn(part : String) { collections::ordered_map_get_mapkey(limits.get(), part).unwrap_or(changelog_page) }
-  let asked_of = fn(part : String, limit : Int) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-    let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("limit", mbt_compat::MbtJson::Number(limit.to_double(), Option::None))])
+  let asked_of = fn(part : String, limit : Int) -> collections::OrderedMap[String, codec::Json] {
+    let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("limit", codec::Json::Number(limit.to_double(), Option::None))])
     if part != "" {
-      p.set("part", mbt_compat::MbtJson::String(part))
+      p.set("part", codec::Json::String(part))
     }
     p
   }
@@ -42,11 +42,11 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
     let part = changelog_part.get()
     asked_of(part, limit_of(part))
   }
-  let read = fn(p : collections::OrderedMap[String, mbt_compat::MbtJson]) { (core.topic)("changelog", p).get() }
+  let read = fn(p : collections::OrderedMap[String, codec::Json]) { (core.topic)("changelog", p).get() }
   let answered = fn(r : settings::Read) { r.value is Some(_) || r.error is Some(_) }
   // (what was last shown that the core had answered: shown while what is asked now has not come, as chats_shown keeps
   // a list's rows for a page more; let go of, no longer read, once it has)
-  let showing : signals::Signal[Option[collections::OrderedMap[String, mbt_compat::MbtJson]]] = signals::signal(Option::None)
+  let showing : signals::Signal[Option[collections::OrderedMap[String, codec::Json]]] = signals::signal(Option::None)
   let shown = fn() {
     let a = asked()
     if answered(read(a)) {
@@ -60,7 +60,7 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   v.reacts(fn() {
     let a = asked()
     if answered(read(a)) {
-      mbt_compat::MbtJson::Object(a).stringify()
+      codec::Json::Object(a).stringify()
     } else {
       ""
     }
@@ -73,7 +73,7 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   let value = fn() { topic().value }
   let news_now = fn() {
     match settings::field(value(), "news") {
-      Some(mbt_compat::MbtJson::Null) | Option::None => ""
+      Some(codec::Json::Null) | Option::None => ""
       Some(n) => n.stringify()
     }
   }
@@ -107,7 +107,7 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   let at = signals::computed(fn(_) { index_of(changelog_part.get()) }, loc="src/sfpages/changelog_node.mbt:112:12-112:71@stillfail")
   let shown_at = signals::computed(fn(_) {
     match collections::ordered_map_get_mapkey(shown(), "part") {
-      Some(mbt_compat::MbtJson::String(p)) => index_of(p)
+      Some(codec::Json::String(p)) => index_of(p)
       _ => 0
     }
   }, loc="src/sfpages/changelog_node.mbt:113:18-118:5@stillfail")
@@ -157,7 +157,7 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   }, loc="src/sfpages/changelog_node.mbt:145:16-161:5@stillfail")
   let lead_now = signals::computed(fn(_) {
     let v = value()
-    if settings::has(v, "build") && !(settings::field(v, "build") is Some(mbt_compat::MbtJson::Null)) {
+    if settings::has(v, "build") && !(settings::field(v, "build") is Some(codec::Json::Null)) {
       sf::t("web-pages.changelog.build", args=[("build", sfbase::count(v, "build").to_string())])
     } else {
       ""
@@ -171,7 +171,7 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   let ask_more = fn() {
     let part = signals::untracked(fn() { changelog_part.get() })
     let limit = signals::untracked(fn() { limit_of(part) })
-    if mbt_compat::MbtJson::Object(signals::untracked(shown)) == mbt_compat::MbtJson::Object(asked_of(part, limit)) {
+    if codec::Json::Object(signals::untracked(shown)) == codec::Json::Object(asked_of(part, limit)) {
       let next = signals::untracked(fn() { limits.get() }).copy()
       next.set(part, limit + changelog_page)
       limits.set(next)
@@ -255,15 +255,15 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
 #derive(Eq)
 enum ListedPart {
   DayHeading(String)
-  DayChange(mbt_compat::MbtJson, sf::CardPiece)
+  DayChange(codec::Json, sf::CardPiece)
 }
 
 ///|
 /// Which day `d` (the `i`th listed) is: the core's (`day`: which day it is where the device is, the same whatever else
 /// that day lists or the list leaves off; its label only says it); where it is where it has none (one made up).
-fn day_key(d : mbt_compat::MbtJson, i : Int) -> String {
+fn day_key(d : codec::Json, i : Int) -> String {
   match settings::field(Some(d), "day") {
-    Some(mbt_compat::MbtJson::Number(_, _)) => "d" + sfbase::count(Some(d), "day").to_string()
+    Some(codec::Json::Number(_, _)) => "d" + sfbase::count(Some(d), "day").to_string()
     _ => "at" + i.to_string()
   }
 }
@@ -271,9 +271,9 @@ fn day_key(d : mbt_compat::MbtJson, i : Int) -> String {
 ///|
 /// Which change `e` (the `j`th of day `dk`) is: its version (the core's: a change the same change whatever is said of
 /// it); where it is on its day where it has none (one made up).
-fn change_key(e : mbt_compat::MbtJson, dk : String, j : Int) -> String {
+fn change_key(e : codec::Json, dk : String, j : Int) -> String {
   match settings::field(Some(e), "version") {
-    Some(mbt_compat::MbtJson::Number(_, _)) => "v" + sfbase::count(Some(e), "version").to_string()
+    Some(codec::Json::Number(_, _)) => "v" + sfbase::count(Some(e), "version").to_string()
     _ => dk + "/at" + j.to_string()
   }
 }
@@ -285,7 +285,7 @@ fn changelog_sample_node(s : view::View) -> Unit {
   for d, lines in changelog_sample_lines {
     sf::day_heading_node(s, fn() { sf::sample_words(if d == 0 { 2 } else { 5 }) }, loc="src/sfpages/changelog_node.mbt:307:5-307:83@stillfail")
     for i, n in lines {
-      let e : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("lines", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String(sf::sample_words(2))), ("text", mbt_compat::MbtJson::String(sf::sample_words(n)))]))])), ("versionName", mbt_compat::MbtJson::String(sf::sample_words(5)))]))
+      let e : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("lines", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String(sf::sample_words(2))), ("text", codec::Json::String(sf::sample_words(n)))]))])), ("versionName", codec::Json::String(sf::sample_words(5)))]))
       let piece = sf::card_piece_of(i, lines.length())
       change_node(s, fn() { Some(e) }, fn() { piece })
     }
@@ -296,7 +296,7 @@ fn changelog_sample_node(s : view::View) -> Unit {
 /// One change of a day (@sf.day_change_node), `e` as it is now, the piece of its day's card `piece` says: its lines,
 /// each led by its kind (the accent's for something new), its version, what is not out yet (in the accent where an
 /// update would bring it).
-fn change_node(parent : view::View, e : () -> Option[mbt_compat::MbtJson], piece : () -> sf::CardPiece) -> Unit {
+fn change_node(parent : view::View, e : () -> Option[codec::Json], piece : () -> sf::CardPiece) -> Unit {
   let lines = signals::computed(fn(_) {
     collections::arr_map(settings::items(e(), "lines"), fn(l) {
       let lv = Some(l)
@@ -304,5 +304,5 @@ fn change_node(parent : view::View, e : () -> Option[mbt_compat::MbtJson], piece
       line
     })
   }, same=fn(a, b) { a == b }, loc="src/sfpages/changelog_node.mbt:324:15-333:4@stillfail")
-  sf::day_change_node(parent, piece, fn() { lines.get() }, fn() { settings::text(e(), "versionName") }, fn() { settings::text(e(), "note") }, fn() { settings::field(e(), "has") is Some(mbt_compat::MbtJson::False) }, loc="src/sfpages/changelog_node.mbt:334:3-341:4@stillfail")
+  sf::day_change_node(parent, piece, fn() { lines.get() }, fn() { settings::text(e(), "versionName") }, fn() { settings::text(e(), "note") }, fn() { settings::field(e(), "has") is Some(codec::Json::False) }, loc="src/sfpages/changelog_node.mbt:334:3-341:4@stillfail")
 }

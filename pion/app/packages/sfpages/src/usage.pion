@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -68,14 +68,14 @@ fn usage_reset() -> Unit {
 /// What the page asks of the core (a topic and its params): its `usage` view of its workspace's `days`, `split` ("" the
 /// core's choice), of the one picked alone (`only`: its list and key), of the day picked (`day`). The chart's is asked
 /// with neither: it keeps the whole period and all its parts, so picks do not replace its legend or scale.
-fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String, String), day? : String, all? : Bool) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
-  let only = match only { Some(__mbt_v) => __mbt_v, None => ("", "") }
-  let day = match day { Some(__mbt_v) => __mbt_v, None => "" }
-  let all = match all { Some(__mbt_v) => __mbt_v, None => false }
+fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String, String), day? : String, all? : Bool) -> (String, collections::OrderedMap[String, codec::Json]) {
+  let only = match only { Some(v) => v, None => ("", "") }
+  let day = match day { Some(v) => v, None => "" }
+  let all = match all { Some(v) => v, None => false }
 
-  let args : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", settings::str(here.workspace)), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None))])
+  let args : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", settings::str(here.workspace)), ("days", codec::Json::Number(days.to_double(), Option::None))])
   if only.0 != "" {
-    args.set("only", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("list", settings::str(only.0)), ("key", settings::str(only.1))])))
+    args.set("only", codec::Json::Object(collections::ordered_map_from_array([("list", settings::str(only.0)), ("key", settings::str(only.1))])))
   }
   if split != "" {
     args.set("split", settings::str(split))
@@ -84,18 +84,18 @@ fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String,
     args.set("day", settings::str(day))
   }
   if all {
-    args.set("all", mbt_compat::MbtJson::True)
+    args.set("all", codec::Json::True)
   }
   ("usage", args)
 }
 
 ///|
 /// Synchronized concurrency and machine resource workload subscription (`usageWorkload`).
-fn usage_workload_ask(here : settings::Here, days : Int, day? : String, station? : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
-  let day = match day { Some(__mbt_v) => __mbt_v, None => "" }
-  let station = match station { Some(__mbt_v) => __mbt_v, None => "" }
+fn usage_workload_ask(here : settings::Here, days : Int, day? : String, station? : String) -> (String, collections::OrderedMap[String, codec::Json]) {
+  let day = match day { Some(v) => v, None => "" }
+  let station = match station { Some(v) => v, None => "" }
 
-  let args : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", settings::str(here.workspace)), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None))])
+  let args : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", settings::str(here.workspace)), ("days", codec::Json::Number(days.to_double(), Option::None))])
   if day != "" {
     args.set("day", settings::str(day))
   }
@@ -107,7 +107,7 @@ fn usage_workload_ask(here : settings::Here, days : Int, day? : String, station?
 
 ///|
 /// What the page reads as it is drawn with these picks (usage_ask's): what was spent, then the chart's, and the workload's.
-fn usage_reads(here : settings::Here, days : Int, split : String, only : (String, String), day : String, station : String, all? : Bool) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
+fn usage_reads(here : settings::Here, days : Int, split : String, only : (String, String), day : String, station : String, all? : Bool) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   let out = [usage_ask(here, days, split, only=only, day=day, all?=all), usage_ask(here, days, split)]
   if (sfbase::usage_workload_enabled.v)() {
     out.push(usage_workload_ask(here, days, day=day, station=station))
@@ -123,7 +123,7 @@ fn usage_reads(here : settings::Here, days : Int, split : String, only : (String
 
 ///|
 /// The part picked in this chart, if the pick belongs to its split.
-fn usage_chart_only(v : Option[mbt_compat::MbtJson]) -> String {
+fn usage_chart_only(v : Option[codec::Json]) -> String {
   let (list, key) = usage_pick.only.get()
   if list != "" && list == settings::text(v, "split") { key } else { "" }
 }
@@ -131,31 +131,31 @@ fn usage_chart_only(v : Option[mbt_compat::MbtJson]) -> String {
 ///|
 /// What was spent, made up, for what the page shows while it is read (usage_shown in its bones): the totals, a week's
 /// days, a few chats and the makeup.
-fn usage_sample() -> mbt_compat::MbtJson {
-  let w = fn(n : Int) { mbt_compat::MbtJson::String(sf::sample_words(n)) }
+fn usage_sample() -> codec::Json {
+  let w = fn(n : Int) { codec::Json::String(sf::sample_words(n)) }
   let costs = [3.0, 5.0, 2.0, 6.0, 4.0, 7.0, 5.0]
   let top = 8.0
   let items = fn(n : Int) {
-    mbt_compat::MbtJson::Array(collections::arr_mapi([0.5, 0.3, 0.15, 0.05], fn(i, share) {
-      mbt_compat::MbtJson::Object(({ let __mbt_pairs_150_22 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String("sample\{n}/\{i}")), ("title", w(4)), ("sub", w(6)), ("costText", w(3)), ("shareText", w(2)), ("share", mbt_compat::MbtJson::Number(share, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_150_22) }))
+    codec::Json::Array(collections::arr_mapi([0.5, 0.3, 0.15, 0.05], fn(i, share) {
+      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("sample\{n}/\{i}")), ("title", w(4)), ("sub", w(6)), ("costText", w(3)), ("shareText", w(2)), ("share", codec::Json::Number(share, Option::None))]; collections::ordered_map_from_array(pairs) }))
     }))
   }
   let list = fn(key : String, n : Int) {
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_162_18 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String(key)), ("title", w(2)), ("items", items(n)), ("parts", items(n))]; collections::ordered_map_from_array(__mbt_pairs_162_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key)), ("title", w(2)), ("items", items(n)), ("parts", items(n))]; collections::ordered_map_from_array(pairs) }))
   }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("tiles", mbt_compat::MbtJson::Array(collections::arr_map([0, 1, 2, 3], fn(_) { mbt_compat::MbtJson::Object(({ let __mbt_pairs_165_64 : Array[(String, mbt_compat::MbtJson)] = [("label", w(2)), ("value", w(4)), ("sub", w(5))]; collections::ordered_map_from_array(__mbt_pairs_165_64) })) }))), ("daily", mbt_compat::MbtJson::Array(collections::arr_mapi(costs, fn(i, cost) {
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_168_22 : Array[(String, mbt_compat::MbtJson)] = [("day", mbt_compat::MbtJson::String("sample" + i.to_string())), ("name", w(3)), ("tick", w(3)), ("costText", w(4)), ("callsText", w(3)), ("cost", mbt_compat::MbtJson::Number(cost, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_168_22) }))
-  }))), ("top", mbt_compat::MbtJson::Number(top, Option::None)), ("ticks", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("value", mbt_compat::MbtJson::Number(top / 2.0, Option::None)), ("label", w(2))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("value", mbt_compat::MbtJson::Number(top, Option::None)), ("label", w(2))]))])), ("lists", mbt_compat::MbtJson::Array([list("people", 0), list("chats", 1), list("profiles", 2), list("models", 3)])), ("basis", w(24))]))
+  codec::Json::Object(collections::ordered_map_from_array([("tiles", codec::Json::Array(collections::arr_map([0, 1, 2, 3], fn(_) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("label", w(2)), ("value", w(4)), ("sub", w(5))]; collections::ordered_map_from_array(pairs) })) }))), ("daily", codec::Json::Array(collections::arr_mapi(costs, fn(i, cost) {
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("day", codec::Json::String("sample" + i.to_string())), ("name", w(3)), ("tick", w(3)), ("costText", w(4)), ("callsText", w(3)), ("cost", codec::Json::Number(cost, Option::None))]; collections::ordered_map_from_array(pairs) }))
+  }))), ("top", codec::Json::Number(top, Option::None)), ("ticks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Number(top / 2.0, Option::None)), ("label", w(2))])), codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Number(top, Option::None)), ("label", w(2))]))])), ("lists", codec::Json::Array([list("people", 0), list("chats", 1), list("profiles", 2), list("models", 3)])), ("basis", w(24))]))
 }
 
 ///|
 /// A list of numbers of `v`'s at `key` (none where it is not one).
-fn numbers(v : Option[mbt_compat::MbtJson], key : String) -> Array[Double] {
+fn numbers(v : Option[codec::Json], key : String) -> Array[Double] {
   match settings::field(v, key) {
-    Some(mbt_compat::MbtJson::Array(xs)) =>
+    Some(codec::Json::Array(xs)) =>
     collections::arr_map(xs, fn(x) {
       match x {
-        mbt_compat::MbtJson::Number(n, _) => n
+        codec::Json::Number(n, _) => n
         _ => 0.0
       }
     })
@@ -165,7 +165,7 @@ fn numbers(v : Option[mbt_compat::MbtJson], key : String) -> Array[Double] {
 
 ///|
 /// A part's colour: the first four's own, the rest's (其他, no key) the theme's grey.
-fn usage_series_ink(series : Array[mbt_compat::MbtJson], i : Int) -> Int64 {
+fn usage_series_ink(series : Array[codec::Json], i : Int) -> Int64 {
   if i < series.length() && settings::text(Some(series[i]), "key") == "" {
     sf::theme().p.subtle
   } else {
@@ -404,7 +404,7 @@ fn wl_parse_b64(s : String) -> Option[Int64] {
     return Option::None
   }
   let mut acc : Int64 = 0L
-  { let __mbt_s_441 = s; let __mbt_sn_441 = __mbt_s_441.length(); let mut __mbt_sp_441 = 0; while __mbt_sp_441 < __mbt_sn_441 { let (__mbt_ch_441, __mbt_spn_441) = utf16::cursor_step(__mbt_s_441, __mbt_sp_441); __mbt_sp_441 = __mbt_spn_441; let ch = __mbt_ch_441;
+  { let str = s; let n = str.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     let code = ch.to_int()
     let d = if code >= 48 && code <= 57 {
       code - 48
@@ -444,7 +444,7 @@ fn wl_nth_csv(s : String, target : Int) -> String {
 
 ///|
 /// Formats `(peak_text, cpu_text, cpu_warn, mem_text, mem_warn)` for station `st_idx` while scrubbing `bucket`.
-fn wl_station_scrub_display(bucket : mbt_compat::MbtJson, st_idx : Int, sv : Option[mbt_compat::MbtJson], selected_single : Bool) -> (String, String, Bool, String, Bool) {
+fn wl_station_scrub_display(bucket : codec::Json, st_idx : Int, sv : Option[codec::Json], selected_single : Bool) -> (String, String, Bool, String, Bool) {
   if !settings::flag(sv, "reported") {
     return ("—", "—", false, "—", false)
   }
@@ -548,9 +548,9 @@ fn wl_fmt_mem(kib : Double) -> String {
 }
 
 ///|
-fn wl_opt_number(v : Option[mbt_compat::MbtJson], key : String) -> Option[Double] {
+fn wl_opt_number(v : Option[codec::Json], key : String) -> Option[Double] {
   match settings::field(v, key) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => Some(n)
+    Some(codec::Json::Number(n, _)) => Some(n)
     _ => Option::None
   }
 }
@@ -595,7 +595,7 @@ fn wl_cursor_shapes(shapes : Array[paint::Shape], w : Double, h : Double, count 
 
 ///|
 /// Vector stacked bar geometry for Row 1 (`并行任务`: Agent + 后台任务 + 跨站任务 + optional single-station peak ticks).
-fn wl_conc_shapes(buckets : Array[mbt_compat::MbtJson], top : Double, w : Double, h : Double, active : Int) -> Array[paint::Shape] {
+fn wl_conc_shapes(buckets : Array[codec::Json], top : Double, w : Double, h : Double, active : Int) -> Array[paint::Shape] {
   let n = buckets.length()
   if n == 0 || w <= 0.0 {
     return []
@@ -666,7 +666,7 @@ fn wl_conc_shapes(buckets : Array[mbt_compat::MbtJson], top : Double, w : Double
 ///|
 /// Vector step-area + stroke geometry for Row 2 (`整机 CPU`) and Row 3 (`整机内存`).
 /// Breaks cleanly across buckets where `val_key` is absent so incomplete/unrecorded ranges remain blank.
-fn wl_metric_shapes(buckets : Array[mbt_compat::MbtJson], val_key : String, peak_key : String, top : Double, cap : Option[Double], w : Double, h : Double, ink : Int64, active : Int) -> Array[paint::Shape] {
+fn wl_metric_shapes(buckets : Array[codec::Json], val_key : String, peak_key : String, top : Double, cap : Option[Double], w : Double, h : Double, ink : Int64, active : Int) -> Array[paint::Shape] {
   let n = buckets.length()
   if n == 0 || w <= 0.0 {
     return []
@@ -783,9 +783,9 @@ fn wl_metric_shapes(buckets : Array[mbt_compat::MbtJson], val_key : String, peak
 /// Computes proportional flex segments `(key, weight, label, align_mode)` (`0`=Start, `1`=Middle, `2`=End)
 /// for the non-empty X-axis ticks, adaptively thinning dense tick lists on narrow viewports so labels never
 /// collapse to all-empty or truncate with `…`.
-fn wl_tick_slots(buckets : Array[mbt_compat::MbtJson], plot_w? : Double, words_scale? : Double) -> Array[(String, Double, String, Int)] {
-  let plot_w = match plot_w { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let words_scale = match words_scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
+fn wl_tick_slots(buckets : Array[codec::Json], plot_w? : Double, words_scale? : Double) -> Array[(String, Double, String, Int)] {
+  let plot_w = match plot_w { Some(v) => v, None => 0.0 }
+  let words_scale = match words_scale { Some(v) => v, None => 1.0 }
 
   let n = buckets.length()
   if n == 0 {

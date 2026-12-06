@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -18,11 +18,11 @@ import "view"
 ///|
 /// What is wrong with the stations of the workspace in view, as the foot's band says it (lists_foot_node's): None
 /// where nothing is, or with the bell in the rail (its panel says it).
-fn foot_trouble_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Option[mbt_compat::MbtJson] {
+fn foot_trouble_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Option[codec::Json] {
   match workspace() {
     Some(w) if !rail_items(src, w.id).contains("attention") =>
     match settings::field(sfbase::chats_topic(src, w.id).value, "trouble") {
-      t if (match t { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => t
+      t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) => t
       _ => Option::None
     }
     _ => Option::None
@@ -152,7 +152,7 @@ fn open_jobs_pop_node(chip : view::View, src : sfbase::Source, workspace : () ->
 
 ///|
 /// An archived chat's page beside the list: over the archive, in place of another's.
-fn archive_open(it : mbt_compat::MbtJson) -> Unit {
+fn archive_open(it : codec::Json) -> Unit {
   let v = Some(it)
   let r : sfbase::ChatRef = sfbase::ChatRef::{
     station: settings::text(v, "station"),
@@ -170,23 +170,23 @@ fn archive_open(it : mbt_compat::MbtJson) -> Unit {
 
 ///|
 /// Deleted for good, once said so (its 删除, under the pointer or in its menu).
-fn archive_delete(src : sfbase::Source, it : mbt_compat::MbtJson) -> Unit {
+fn archive_delete(src : sfbase::Source, it : codec::Json) -> Unit {
   let v = Some(it)
   sf::confirm(sf::t("web-pages.archive.deleteConfirm"), sf::t("web-pages.archive.deleteText"), sf::t("common.delete"), danger=true, facts=[(sf::t("common.confirmFact.chat"), settings::text(v, "title"))], fn() {
-    sfbase::act(src, sf::t("common.delete"), "", "session.delete", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(settings::text(v, "station"))), ("key", mbt_compat::MbtJson::String(settings::text(v, "session")))])), done=sf::t("web-pages.archive.deleted"))
+    sfbase::act(src, sf::t("common.delete"), "", "session.delete", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("key", codec::Json::String(settings::text(v, "session")))])), done=sf::t("web-pages.archive.deleted"))
   })
 }
 
 ///|
 /// Put back in the list (`chat.archive` with archived false), said once done.
-fn archive_restore(src : sfbase::Source, it : mbt_compat::MbtJson) -> Unit {
+fn archive_restore(src : sfbase::Source, it : codec::Json) -> Unit {
   let v = Some(it)
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(settings::text(v, "station"))), ("session", mbt_compat::MbtJson::String(settings::text(v, "session"))), ("archived", mbt_compat::MbtJson::False)])
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("session", codec::Json::String(settings::text(v, "session"))), ("archived", codec::Json::False)])
   match settings::field(v, "thread") {
-    Option::Some(n) if (match n { mbt_compat::MbtJson::Number(_, _) => true, _ => false }) => p.set("thread", n)
+    Option::Some(n) if (match n { codec::Json::Number(_, _) => true, _ => false }) => p.set("thread", n)
     _ => ()
   }
-  sfbase::act(src, sf::t("web-pages.archive.restore"), "", "chat.archive", mbt_compat::MbtJson::Object(p), done=sf::t("web-pages.archive.restored"))
+  sfbase::act(src, sf::t("web-pages.archive.restore"), "", "chat.archive", codec::Json::Object(p), done=sf::t("web-pages.archive.restored"))
 }
 
 ///|
@@ -273,8 +273,8 @@ fn todo_shown(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
 /// when there (2 + a row + 8), plus the fixed active filter bar when projects are enabled and filters are active
 /// (excluded in archive mode); a row as high as the theme's band (32; touch's the search field's 38).
 fn band_h(src : sfbase::Source, w : sfbase::Workspace, at? : BandAt, in_archive? : Bool) -> Double {
-  let at = match at { Some(__mbt_v) => __mbt_v, None => band_at_old() }
-  let in_archive = match in_archive { Some(__mbt_v) => __mbt_v, None => false }
+  let at = match at { Some(v) => v, None => band_at_old() }
+  let in_archive = match in_archive { Some(v) => v, None => false }
 
   at.brand +
   sf::band_row_h() +

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -18,8 +18,8 @@ import "view"
 ///|
 /// What the core says of workspace `ws`'s stations whose newer release waits for this person (its `stationUpdates`),
 /// None till it is answered.
-pub fn station_updates_now(core : settings::Core, ws : String) -> Option[mbt_compat::MbtJson] {
-  (core.topic)("stationUpdates", ({ let __mbt_pairs_13_34 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_13_34) })).get().value
+pub fn station_updates_now(core : settings::Core, ws : String) -> Option[codec::Json] {
+  (core.topic)("stationUpdates", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value
 }
 
 ///|
@@ -190,12 +190,12 @@ pub fn station_updates_dialog(src : sfbase::Source, core : settings::Core, ws : 
 /// line, its name, what runs and what is out on its own line below (under it, under way where it is; failed, what it
 /// said, or why the press failed here); at its end aligned to the first line 更新 (重试 once failed), under way how far
 /// where its station says. Not pressed again while its update is asked.
-fn station_update_row_node(row : view::View, core : settings::Core, it : () -> Option[mbt_compat::MbtJson], marks : () -> Array[sfbase::Station]) -> Unit {
+fn station_update_row_node(row : view::View, core : settings::Core, it : () -> Option[codec::Json], marks : () -> Array[sfbase::Station]) -> Unit {
   let station = settings::text(signals::untracked(it), "station")
   let busy = fn() { settings::is_doing(core, ["software.update"], [("station", station), ("id", "station")]) }
   let update = fn() { station_update_call(core, station) }
   let mark = fn() { sfbase::station_mark_in(marks(), station) }
-  let has_end = fn() { settings::text(it(), "state") != "updating" || settings::field(it(), "percent") is Some(mbt_compat::MbtJson::Number(_, _)) }
+  let has_end = fn() { settings::text(it(), "state") != "updating" || settings::field(it(), "percent") is Some(codec::Json::Number(_, _)) }
   sf::item_row_node(row, fn(r) {
     r.lines_up(.Is(Some(.Start)), loc="src/sfpages/station_updates.mbt:208:5-208:32@stillfail") |> ignore
     sf::first_line_node(r, .Ui, leading=.L6, fn(m) {
@@ -226,7 +226,7 @@ fn station_update_row_node(row : view::View, core : settings::Core, it : () -> O
           "updating" =>
           sf::first_line_node(act, .Ui, leading=.L6, fn(e) {
             sf::style_node(e, fn() { sw_rest }, loc="src/sfpages/station_updates.mbt:240:15-240:50@stillfail")
-            e.show(fn() { settings::field(it(), "percent") is Some(mbt_compat::MbtJson::Number(_, _)) }, fn(bar) {
+            e.show(fn() { settings::field(it(), "percent") is Some(codec::Json::Number(_, _)) }, fn(bar) {
               bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_updates.mbt:242:17-242:51@stillfail") |> ignore
               sf::progress_node(bar, fn() { Some(settings::number(it(), "percent") / 100.0) }, fn() { ui::tree_theme().line }, fn() {
                 sf::theme().p.accent

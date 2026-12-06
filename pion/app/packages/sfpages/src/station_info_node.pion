@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -54,17 +54,17 @@ pub struct StationInfoItem {
   pub role : String
   pub address : String
   pub name : String
-  pub row : () -> Option[mbt_compat::MbtJson]
-  pub net : Option[() -> Option[mbt_compat::MbtJson]]
+  pub row : () -> Option[codec::Json]
+  pub net : Option[() -> Option[codec::Json]]
   pub cpu_busy : Option[() -> Bool]
   pub show : StationInfoShow
   pub note : String
 }
 
 ///|
-fn find_station_row(list : Option[mbt_compat::MbtJson], address : String) -> Option[mbt_compat::MbtJson] {
+fn find_station_row(list : Option[codec::Json], address : String) -> Option[codec::Json] {
   match list {
-    Some(mbt_compat::MbtJson::Array(rows)) =>
+    Some(codec::Json::Array(rows)) =>
     collections::arr_iter(rows).find_first(fn(x) { settings::text(Some(x), "station") == address })
     _ => Option::None
   }
@@ -73,9 +73,9 @@ fn find_station_row(list : Option[mbt_compat::MbtJson], address : String) -> Opt
 ///|
 /// Builds a `StationInfoItem` backed by `@sfbase.Source` (`stations` topic, plus `stationNet` when `show.net`).
 pub fn station_info_from_source(src : sfbase::Source, address : String, name : String, role? : String, show? : StationInfoShow, note? : String) -> StationInfoItem {
-  let role = match role { Some(__mbt_v) => __mbt_v, None => "" }
-  let show = match show { Some(__mbt_v) => __mbt_v, None => StationInfoShow::compact() }
-  let note = match note { Some(__mbt_v) => __mbt_v, None => "" }
+  let role = match role { Some(v) => v, None => "" }
+  let show = match show { Some(v) => v, None => StationInfoShow::compact() }
+  let note = match note { Some(v) => v, None => "" }
 
   let ws = settings::workspace_of(address)
   let row = fn() {
@@ -85,8 +85,8 @@ pub fn station_info_from_source(src : sfbase::Source, address : String, name : S
       find_station_row(sfbase::station_rows(src, ws).value, address)
     }
   }
-  let net : Option[() -> Option[mbt_compat::MbtJson]] = if show.net && address != "" {
-    let t = src.topic("stationNet", ({ let __mbt_pairs_96_37 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(address))]; collections::ordered_map_from_array(__mbt_pairs_96_37) }))
+  let net : Option[() -> Option[codec::Json]] = if show.net && address != "" {
+    let t = src.topic("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) }))
     Some(fn() { t.get().value })
   } else {
     Option::None
@@ -97,10 +97,10 @@ pub fn station_info_from_source(src : sfbase::Source, address : String, name : S
 
 ///|
 /// Builds a `StationInfoItem` backed by `@settings.Core` (or an explicit `row` signal/getter when already in hand).
-pub fn station_info_from_core(core : settings::Core, address : String, name : String, row? : () -> Option[mbt_compat::MbtJson], role? : String, show? : StationInfoShow, note? : String) -> StationInfoItem {
-  let role = match role { Some(__mbt_v) => __mbt_v, None => "" }
-  let show = match show { Some(__mbt_v) => __mbt_v, None => StationInfoShow::compact() }
-  let note = match note { Some(__mbt_v) => __mbt_v, None => "" }
+pub fn station_info_from_core(core : settings::Core, address : String, name : String, row? : () -> Option[codec::Json], role? : String, show? : StationInfoShow, note? : String) -> StationInfoItem {
+  let role = match role { Some(v) => v, None => "" }
+  let show = match show { Some(v) => v, None => StationInfoShow::compact() }
+  let note = match note { Some(v) => v, None => "" }
 
   let ws = settings::workspace_of(address)
   let resolved_row = fn() {
@@ -111,7 +111,7 @@ pub fn station_info_from_core(core : settings::Core, address : String, name : St
       find_station_row((core.topic)("stations", params).get().value, address)
     }
     match live {
-      Some(mbt_compat::MbtJson::Object(_)) => live
+      Some(codec::Json::Object(_)) => live
       _ =>
       match row {
         Some(r) => r()
@@ -119,8 +119,8 @@ pub fn station_info_from_core(core : settings::Core, address : String, name : St
       }
     }
   }
-  let net : Option[() -> Option[mbt_compat::MbtJson]] = if show.net && address != "" {
-    let t = (core.topic)("stationNet", ({ let __mbt_pairs_134_40 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(address))]; collections::ordered_map_from_array(__mbt_pairs_134_40) }))
+  let net : Option[() -> Option[codec::Json]] = if show.net && address != "" {
+    let t = (core.topic)("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) }))
     Some(fn() { t.get().value })
   } else {
     Option::None
@@ -130,17 +130,17 @@ pub fn station_info_from_core(core : settings::Core, address : String, name : St
 }
 
 ///|
-fn station_info_net_text(row : Option[mbt_compat::MbtJson], net_topic : Option[() -> Option[mbt_compat::MbtJson]]) -> String {
+fn station_info_net_text(row : Option[codec::Json], net_topic : Option[() -> Option[codec::Json]]) -> String {
   let n = match net_topic {
     Some(get) =>
     match get() {
-      v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => v
+      v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => v
       _ => settings::field(row, "net")
     }
     Option::None => settings::field(row, "net")
   }
   match n {
-    Some(mbt_compat::MbtJson::Object(_)) => {
+    Some(codec::Json::Object(_)) => {
       let path = settings::text(n, "path")
       let rtt = settings::text(settings::field(n, "rtt"), "text")
       let primary = if path != "" && rtt != "" {
@@ -152,7 +152,7 @@ fn station_info_net_text(row : Option[mbt_compat::MbtJson], net_topic : Option[(
       }
       let p2p = settings::field(n, "p2p")
       let p2p_text = match p2p {
-        Some(mbt_compat::MbtJson::Object(_)) => {
+        Some(codec::Json::Object(_)) => {
           let pp = settings::text(p2p, "path")
           let pr = settings::text(settings::field(p2p, "rtt"), "text")
           if pp != "" && pr != "" {
@@ -180,7 +180,7 @@ fn station_info_net_text(row : Option[mbt_compat::MbtJson], net_topic : Option[(
 }
 
 ///|
-fn station_info_meters_text(row : Option[mbt_compat::MbtJson], busy : Bool) -> String {
+fn station_info_meters_text(row : Option[codec::Json], busy : Bool) -> String {
   let raw = settings::items(settings::field(row, "host"), "meters")
   if raw.is_empty() {
     return ""
@@ -203,7 +203,7 @@ fn station_info_meters_text(row : Option[mbt_compat::MbtJson], busy : Bool) -> S
 }
 
 ///|
-fn station_info_spec_text(row : Option[mbt_compat::MbtJson], show : StationInfoShow, online : Bool, head_state : String) -> String {
+fn station_info_spec_text(row : Option[codec::Json], show : StationInfoShow, online : Bool, head_state : String) -> String {
   let parts : Array[String] = []
   if show.host {
     let host = settings::field(row, "host")
@@ -383,7 +383,7 @@ fn station_info_item_node(parent : view::View, item : StationInfoItem, loc~ : St
 /// configured by each `StationInfoItem.show`.
 
 pub fn station_info_card_node(parent : view::View, stations : Array[StationInfoItem], inset_out? : Bool, loc~ : String = "") -> Unit {
-  let inset_out = match inset_out { Some(__mbt_v) => __mbt_v, None => true }
+  let inset_out = match inset_out { Some(v) => v, None => true }
 
   if stations.is_empty() {
     return

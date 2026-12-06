@@ -24,7 +24,7 @@ test "a viewer closed sets out no way after it lands, and the thumbnail it lande
         t.set_frame_period(period)
         t.tap(x, y)
         t.run_for(ui::move_most_ms * 2.0)
-        { let __mbt_aa_1 = sfbase::viewer.get() is Some(_); let __mbt_aa_2 : String = "\{name}: the viewer opened"; if !(__mbt_aa_1) { panic("assertion failed at viewer_closed_wbtest.mbt:22: " + __mbt_aa_2) } }
+        if !(sfbase::viewer.get() is Some(_)) { panic("assertion failed at viewer_closed_wbtest.mbt:22: \{name}: the viewer opened") }
         t.back()
         if film {
           film_frame_answered(t)
@@ -34,7 +34,7 @@ test "a viewer closed sets out no way after it lands, and the thumbnail it lande
         let start = t.time()
         while sfbase::pv_leaving.get() is Some(_) || sfbase::viewer.get() is Some(_) {
           t.ways_set_out() |> ignore
-          { let __mbt_aa_3 = t.time() < start + 2000.0; let __mbt_aa_4 : String = "\{name}: the viewer closed"; if !(__mbt_aa_3) { panic("assertion failed at viewer_closed_wbtest.mbt:32: " + __mbt_aa_4) } }
+          if !(t.time() < start + 2000.0) { panic("assertion failed at viewer_closed_wbtest.mbt:32: \{name}: the viewer closed") }
           t.frame_at(t.time() + period)
         }
         let landed = t.time()
@@ -44,10 +44,10 @@ test "a viewer closed sets out no way after it lands, and the thumbnail it lande
           collections::arr_push_iter(ways, collections::arr_iter(t.ways_set_out()))
 
         }
-        { let __mbt_aa_5 = collections::arr_map(ways, fn(s) { "\{s.kind} \{s.made} +\{dmath::format_double_shortest(dmath::round_half_up((s.at - landed)))}" }); let __mbt_aa_6 : String = "\{name}: ways set out after it landed"; if !(__mbt_aa_5 == []) { panic("assert_eq failed at viewer_closed_wbtest.mbt:41" + ": " + __mbt_aa_6) } }
+        if !(collections::arr_map(ways, fn(s) { "\{s.kind} \{s.made} +\{dmath::format_double_shortest(dmath::round_half_up((s.at - landed)))}" }) == []) { panic("assert_eq failed at viewer_closed_wbtest.mbt:41: \{name}: ways set out after it landed") }
         t.tap(x, y)
         t.run_for(period)
-        { let __mbt_aa_7 = sfbase::viewer.get() is Some(_); let __mbt_aa_8 : String = "\{name}: the thumbnail it landed on opens it again"; if !(__mbt_aa_7) { panic("assertion failed at viewer_closed_wbtest.mbt:48: " + __mbt_aa_8) } }
+        if !(sfbase::viewer.get() is Some(_)) { panic("assertion failed at viewer_closed_wbtest.mbt:48: \{name}: the thumbnail it landed on opens it again") }
       }
     }
   }

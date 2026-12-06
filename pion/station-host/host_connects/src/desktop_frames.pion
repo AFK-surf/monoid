@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "js_json"
 import "net"
 import "proc"
 import "station_common"
@@ -39,6 +40,7 @@ pub struct DesktopFrames {
   mut pointer_lock : Bool
   viewport : DesktopViewport
   pads : Option[DesktopPads]
+  linux_keys : Map[Int,Bool]
 }
 
 fn screen_u32(raw : Bytes, at : Int) -> Int64 {
@@ -213,6 +215,90 @@ pub fn DesktopFrames::picture(self : DesktopFrames) -> Result[DesktopPicture,Str
   Ok(DesktopPicture::{width:self.width,height:self.height,jpeg})
 }
 
+fn linux_temp_mods(held : Map[Int,Bool], keycode : Int, mods : Int) -> Array[Int] {
+  let groups = [(1,[56,100]),(2,[29,97]),(4,[125,126]),(8,[42,54])]
+  let out : Array[Int] = []
+  for g in groups {
+    let bit = g.0
+    let codes = g.1
+    if (mods & bit) != 0 && !codes.contains(keycode) {
+      let mut already = false
+      for c in codes { if held.contains(c) { already = true } }
+      if !already { out.push(codes[0]) }
+    }
+  }
+  out
+}
+
+fn linux_native_ops(held : Map[Int,Bool], linux : base_codec::Json, portal : base_codec::Json) -> Array[base_codec::Json] {
+  if station_common::json_str_field(portal,"t") == Some("key") {
+    let kind = station_common::json_str_field(portal,"kind").unwrap_or("")
+    let code = station_common::json_str_field(portal,"code").unwrap_or("")
+    let key = station_common::json_str_field(portal,"key").unwrap_or("")
+    let mods = station_common::json_int_field(portal,"mods").unwrap_or(0) & 15
+    let key_op = fn(evdev : Int, down : Bool) -> base_codec::Json {
+      base_codec::json_obj([input_word("op","key"),input_int("evdev",evdev),("down",base_codec::json_bool(down))])
+    }
+    match desktop_keycodes(code) {
+      None => {
+        if kind == "down" && (mods & 6) == 0 && js_json::points(key).length() == 1 {
+          return [base_codec::json_obj([input_word("op","text"),input_word("text",key)])]
+        }
+        return []
+      }
+      Some((_, evdev)) => {
+        let down = kind == "down"
+        if !down {
+          let _ = held.remove(evdev)
+          return [key_op(evdev,false)]
+        }
+        let temp = linux_temp_mods(held,evdev,mods)
+        let ops : Array[base_codec::Json] = []
+        for m in temp { ops.push(key_op(m,true)) }
+        held.set(evdev,true)
+        ops.push(key_op(evdev,true))
+        let mut i = temp.length() - 1
+        while i >= 0 { ops.push(key_op(temp[i],false)); i -= 1 }
+        return ops
+      }
+    }
+  }
+  if linux is Null { [] } else { [linux] }
+}
+
+fn linux_portal_events(held : Map[Int,Bool], portal : base_codec::Json) -> Array[base_codec::Json] {
+  if station_common::json_str_field(portal,"t") != Some("key") { return [portal] }
+  let kind = station_common::json_str_field(portal,"kind").unwrap_or("")
+  let code = station_common::json_str_field(portal,"code").unwrap_or("")
+  let key = station_common::json_str_field(portal,"key").unwrap_or("")
+  let mods = station_common::json_int_field(portal,"mods").unwrap_or(0) & 15
+  let key_ev = fn(keycode : Int, k : String) -> base_codec::Json {
+    base_codec::json_obj([input_word("t","key"),input_int("keycode",keycode),input_word("kind",k)])
+  }
+  match desktop_keycodes(code) {
+    None => {
+      if kind == "down" && (mods & 6) == 0 && js_json::points(key).length() == 1 {
+        return [base_codec::json_obj([input_word("t","text"),input_word("text",key)])]
+      }
+      return []
+    }
+    Some((_, keycode)) => {
+      if kind == "up" {
+        let _ = held.remove(keycode)
+        return [key_ev(keycode,"up")]
+      }
+      let temp = linux_temp_mods(held,keycode,mods)
+      let out : Array[base_codec::Json] = []
+      for m in temp { out.push(key_ev(m,"down")) }
+      held.set(keycode,true)
+      out.push(key_ev(keycode,"down"))
+      let mut i = temp.length() - 1
+      while i >= 0 { out.push(key_ev(temp[i],"up")); i -= 1 }
+      out
+    }
+  }
+}
+
 pub fn DesktopFrames::input(self : DesktopFrames, mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] {
   match self.wire {
     Helper => self.write(screen_packet(3,base_codec::json_stringify(mac)))
@@ -220,12 +306,20 @@ pub fn DesktopFrames::input(self : DesktopFrames, mac : base_codec::Json, linux 
       for op in input.convert(portal) { self.write(screen_packet(3,base_codec::json_stringify(op)))? }
       Ok(())
     }
-    LinuxNative => self.write(screen_packet(3,base_codec::json_stringify(linux)))
+    LinuxNative => {
+      for op in linux_native_ops(self.linux_keys,linux,portal) { self.write(screen_packet(3,base_codec::json_stringify(op)))? }
+      Ok(())
+    }
     WinNative(win) => {
       for op in win.convert(portal,mac) { self.write(screen_packet(3,base_codec::json_stringify(op)))? }
       Ok(())
     }
-    LinuxPortal => self.write(base_codec::json_stringify(base_codec::json_obj([("op",base_codec::json_str("input")),("event",portal)]))+"\n")
+    LinuxPortal => {
+      for ev in linux_portal_events(self.linux_keys,portal) {
+        self.write(base_codec::json_stringify(base_codec::json_obj([("op",base_codec::json_str("input")),("event",ev)]))+"\n")?
+      }
+      Ok(())
+    }
   }
 }
 
@@ -236,7 +330,7 @@ fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : 
   let cursor = DesktopCursor::new(options.binary_cursor,options.custom_cursor)
   let mic = if native_helper && !options.peek { Some(DesktopMic::new()) } else { None }
   let pads = if native_helper && !options.peek { Some(DesktopPads::new()) } else { None }
-  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads}
+  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new()}
 }
 
 pub fn[T] with_desktop_frames(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], assets : String, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {

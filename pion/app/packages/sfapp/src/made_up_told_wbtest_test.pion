@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -12,7 +12,7 @@ import "signals"
 ///|
 /// The words of the made-up chat's agent's step (chat-working's `live`), as `src` has them by now: none till it came.
 fn live_step(src : sfbase::Source) -> Option[String] {
-  match src.topic("live", ({ let __mbt_pairs_8_27 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("key", mbt_compat::MbtJson::String("s-c1"))]; collections::ordered_map_from_array(__mbt_pairs_8_27) })).get().value {
+  match src.topic("live", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String("s-c1"))]; collections::ordered_map_from_array(pairs) })).get().value {
     Some(v) => settings::opt_text(settings::field(settings::field(Some(v), "activity"), "now"), "text")
     Option::None => Option::None
   }
@@ -29,22 +29,22 @@ test "a made-up topic answered late: told once to the reader that read it first 
   let early = signals::watch(fn() { told[0] += 1 })
   let late = signals::watch(fn() { told[1] += 1 })
   // the first reads it before its answer: none yet; the second after the first, the same
-  { let __mbt_aa_1 = early.read(fn() { step.get() }); if !(__mbt_aa_1 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:25") } }
-  { let __mbt_aa_2 = late.read(fn() { step.get() }); if !(__mbt_aa_2 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:26") } }
+  if !(early.read(fn() { step.get() }) == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:25") }
+  if !(late.read(fn() { step.get() }) == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:26") }
   // its answer comes late: both told, once
   sffixture::fix_clock_set(clock, 100.0)
-  { let __mbt_aa_3 = told; let __mbt_aa_4 = [1, 1]; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at made_up_told_wbtest.mbt:29") } }
+  if !(told == [1, 1]) { panic("assert_eq failed at made_up_told_wbtest.mbt:29") }
   let first = early.read(fn() { step.get() })
-  { let __mbt_aa_5 = first is Some(_); if !(__mbt_aa_5) { panic("assertion failed at made_up_told_wbtest.mbt:31: expected true") } }
-  { let __mbt_aa_6 = late.read(fn() { step.get() }); let __mbt_aa_7 = first; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at made_up_told_wbtest.mbt:32") } }
+  if !(first is Some(_)) { panic("assertion failed at made_up_told_wbtest.mbt:31: expected true") }
+  if !(late.read(fn() { step.get() }) == first) { panic("assert_eq failed at made_up_told_wbtest.mbt:32") }
   // it changes again: both told again
   sffixture::fix_now(fn() { sffixture::fix_working_now.v = ("call:2", "整理下一步") })
-  { let __mbt_aa_8 = told; let __mbt_aa_9 = [2, 2]; if !(__mbt_aa_8 == __mbt_aa_9) { panic("assert_eq failed at made_up_told_wbtest.mbt:35") } }
-  { let __mbt_aa_10 = early.read(fn() { step.get() }); if !(__mbt_aa_10 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:36") } }
-  { let __mbt_aa_11 = late.read(fn() { step.get() }); if !(__mbt_aa_11 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:37") } }
+  if !(told == [2, 2]) { panic("assert_eq failed at made_up_told_wbtest.mbt:35") }
+  if !(early.read(fn() { step.get() }) == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:36") }
+  if !(late.read(fn() { step.get() }) == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:37") }
   // set as it was: the made-up core says it changed, what was made of it is the same, neither told
   sffixture::fix_now(fn() { sffixture::fix_working_now.v = ("call:2", "整理下一步") })
-  { let __mbt_aa_12 = told; let __mbt_aa_13 = [2, 2]; if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at made_up_told_wbtest.mbt:40") } }
+  if !(told == [2, 2]) { panic("assert_eq failed at made_up_told_wbtest.mbt:40") }
   early.stop()
   late.stop()
   step.dispose()

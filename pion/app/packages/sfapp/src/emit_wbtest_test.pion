@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "signals"
@@ -13,7 +13,7 @@ import "utf16"
 ///|
 /// The fixture's chat open, its clock the test's; words sent and taken by the station (its agent then at work).
 fn emit_core(clock : signals::Ref[Double], words? : String) -> ui::Tester {
-  let words = match words { Some(__mbt_v) => __mbt_v, None => "看一下列表" }
+  let words = match words { Some(x) => x, None => "看一下列表" }
 
   new_run()
   sffixture::fix_clock.v = Some(fn() { clock.v })
@@ -53,7 +53,7 @@ test "an answer taller than the window out of the avatar, the list at its end: r
   let first = "列表改成虚拟列表"
   let more = collections::arr_makei(30, fn(i) { "第 \{i + 1} 段，接着往下讲。" }).join("\n\n")
   sffixture::fix_later(1.0, fn() {
-    sffixture::fix_chat("s-c1").sent.push(sffixture::msg(170, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), sffixture::long_reply + "\n\n" + more, "刚刚", ({ let __mbt_pairs_46_115 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("long170")), ("said", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_46_115) })))
+    sffixture::fix_chat("s-c1").sent.push(sffixture::msg(170, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), sffixture::long_reply + "\n\n" + more, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("long170")), ("said", codec::Json::True)]; collections::ordered_map_from_array(pairs) })))
   })
   sffixture::fix_clock_set(clock, clock.v + 1.0)
   t.draw()
@@ -62,10 +62,10 @@ test "an answer taller than the window out of the avatar, the list at its end: r
   match t.drawn_of(first) {
     Some((_, y)) => {
 
-      { let __mbt_aa_2 = y > bar_foot_at(t.ctx().window_size().0) && y < 844.0 / 2.0; let __mbt_aa_3 : String = "the answer's top at \{dmath::format_double_shortest(y)}, the bar's foot at \{dmath::format_double_shortest(bar_foot_at(t.ctx().window_size().0))}"; if !(__mbt_aa_2) { panic("assertion failed at emit_wbtest.mbt:57: " + __mbt_aa_3) } }
+      if !(y > bar_foot_at(t.ctx().window_size().0) && y < 844.0 / 2.0) { panic("assertion failed at emit_wbtest.mbt:57: the answer's top at \{dmath::format_double_shortest(y)}, the bar's foot at \{dmath::format_double_shortest(bar_foot_at(t.ctx().window_size().0))}") }
       emit_restore()
     }
-    _ => { { let __mbt_aa_1 = "the answer's top is not in view"; panic("abort: fail at emit_wbtest.mbt:56: " + __mbt_aa_1) } }
+    _ => { { panic("abort: fail at emit_wbtest.mbt:56: the answer's top is not in view") } }
   }
 }
 
@@ -77,9 +77,9 @@ test "with the reader scrolled up (not watched), an answer just appears" {
   let em = sfbase::emits_of("ws1/st1\u{1}s-c1")
   sffixture::fix_clock_set(clock, clock.v + sffixture::fix_answer_ms)
   t.draw()
-  { let __mbt_aa_4 = em.current is Option::None; if !(__mbt_aa_4) { panic("assertion failed at emit_wbtest.mbt:69: expected true") } }
-  { let __mbt_aa_5 = em.queue.length(); let __mbt_aa_6 = 0; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at emit_wbtest.mbt:70") } }
-  { let __mbt_aa_7 = sfbase::emit_held(em, 102.0); if __mbt_aa_7 { panic("assertion failed at emit_wbtest.mbt:71: expected false") } }
+  if !(em.current is Option::None) { panic("assertion failed at emit_wbtest.mbt:69: expected true") }
+  if !(em.queue.length() == 0) { panic("assert_eq failed at emit_wbtest.mbt:70") }
+  if sfbase::emit_held(em, 102.0) { panic("assertion failed at emit_wbtest.mbt:71: expected false") }
   emit_restore()
 }
 
@@ -94,21 +94,21 @@ test "read up a little, the answer coming in under what is read comes where it i
   t.frame()
   let answer = fn() { collections::arr_filter(t.words(), fn(w) { w.0.starts_with("收到") }) }
   // (in view, as it sets out: nothing of it shown yet)
-  match ({ let __mbt_ap_9 = answer(); if __mbt_ap_9.length() >= 1 { let w = __mbt_ap_9[0]; Option::Some({
+  match ({ let xs = answer(); if xs.length() >= 1 { let w = xs[0]; Option::Some({
 
-    { let __mbt_aa_10 = w.5 < 1.0; let __mbt_aa_11 : String = "\{repr_tuple([utf16::debug_quote(w.0), dmath::format_double_shortest(w.1), dmath::format_double_shortest(w.2), dmath::format_double_shortest(w.3), dmath::format_double_shortest(w.4), dmath::format_double_shortest(w.5)])}"; if !(__mbt_aa_10) { panic("assertion failed at emit_wbtest.mbt:87: " + __mbt_aa_11) } }
+    if !(w.5 < 1.0) { panic("assertion failed at emit_wbtest.mbt:87: \{repr_tuple([utf16::debug_quote(w.0), dmath::format_double_shortest(w.1), dmath::format_double_shortest(w.2), dmath::format_double_shortest(w.3), dmath::format_double_shortest(w.4), dmath::format_double_shortest(w.5)])}") }
     // in at last where the list has it: over nothing else (its words over no other's)
     t.run_for(emit_all_ms())
-    match ({ let __mbt_ap_13 = answer(); if __mbt_ap_13.length() >= 1 { let w = __mbt_ap_13[0]; Option::Some({
+    match ({ let arr = answer(); if arr.length() >= 1 { let w = arr[0]; Option::Some({
 
-      { let __mbt_aa_14 = w.5; let __mbt_aa_15 = 1.0; if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at emit_wbtest.mbt:91") } }
+      if !(w.5 == 1.0) { panic("assert_eq failed at emit_wbtest.mbt:91") }
       for o in t.words() {
         if o.0 != w.0 && o.5 > 0.0 {
           let apart = o.2 + o.4 <= w.2 + 0.5 || w.2 + w.4 <= o.2 + 0.5 || o.1 + o.3 <= w.1 + 0.5 || w.1 + w.3 <= o.1 + 0.5
-          { let __mbt_aa_16 = apart; let __mbt_aa_17 : String = "\{repr_tuple([utf16::debug_quote(w.0), dmath::format_double_shortest(w.1), dmath::format_double_shortest(w.2), dmath::format_double_shortest(w.3), dmath::format_double_shortest(w.4), dmath::format_double_shortest(w.5)])} over \{repr_tuple([utf16::debug_quote(o.0), dmath::format_double_shortest(o.1), dmath::format_double_shortest(o.2), dmath::format_double_shortest(o.3), dmath::format_double_shortest(o.4), dmath::format_double_shortest(o.5)])}"; if !(__mbt_aa_16) { panic("assertion failed at emit_wbtest.mbt:95: " + __mbt_aa_17) } }
+          if !(apart) { panic("assertion failed at emit_wbtest.mbt:95: \{repr_tuple([utf16::debug_quote(w.0), dmath::format_double_shortest(w.1), dmath::format_double_shortest(w.2), dmath::format_double_shortest(w.3), dmath::format_double_shortest(w.4), dmath::format_double_shortest(w.5)])} over \{repr_tuple([utf16::debug_quote(o.0), dmath::format_double_shortest(o.1), dmath::format_double_shortest(o.2), dmath::format_double_shortest(o.3), dmath::format_double_shortest(o.4), dmath::format_double_shortest(o.5)])}") }
         }
       }
       emit_restore()
-    }) } else { Option::None } }) { Option::Some(__mbt_gv_18) => __mbt_gv_18, Option::None => { { let __mbt_aa_12 = "no answer in view"; panic("abort: fail at emit_wbtest.mbt:90: " + __mbt_aa_12) } } }
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_19) => __mbt_gv_19, Option::None => { { let __mbt_aa_8 = "no answer in view"; panic("abort: fail at emit_wbtest.mbt:86: " + __mbt_aa_8) } } }
+    }) } else { Option::None } }) { Option::Some(x) => x, Option::None => { { panic("abort: fail at emit_wbtest.mbt:90: no answer in view") } } }
+  }) } else { Option::None } }) { Option::Some(x) => x, Option::None => { { panic("abort: fail at emit_wbtest.mbt:86: no answer in view") } } }
 }

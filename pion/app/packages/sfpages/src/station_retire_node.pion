@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -24,7 +24,7 @@ import "view"
 /// Its 迁移 (station_view_node's "moving", while `station_moving_shown`) in node `b`: this station being retired, its
 /// head and steps; each retired one's chats coming here, a row. `manager`: the viewer manages it, so takes it out once
 /// done.
-fn station_moving_node(b : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[mbt_compat::MbtJson], manager : Bool) -> Unit {
+fn station_moving_node(b : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[codec::Json], manager : Bool) -> Unit {
   let address = settings::text(signals::untracked(s), "station")
   let copies = fn() { settings::field(settings::field(s(), "overview"), "copies") }
   let retire = fn() { settings::field(copies(), "retire") }
@@ -33,7 +33,7 @@ fn station_moving_node(b : view::View, core : settings::Core, here : () -> setti
       // (where its chats go, and what may be done of it now in the card's corner: once done, take the station out; else
       // let it go and try a failed one again, either as its station says)
       let title = fn() { sf::t("web-pages.stations.retire.to", args=[("name", settings::text(retire(), "toName"))]) }
-      g.show(fn() { retire() is Some(mbt_compat::MbtJson::Object(_)) }, fn(r) {
+      g.show(fn() { retire() is Some(codec::Json::Object(_)) }, fn(r) {
         let can = fn() { (manager && settings::flag(retire(), "done"), settings::flag(retire(), "retriable"), settings::flag(retire(), "cancellable")) }
         r.pick(can, fn(rr, k) {
           let (done, again, cancel) = k
@@ -77,7 +77,7 @@ fn station_moving_node(b : view::View, core : settings::Core, here : () -> setti
         }, loc="src/sfpages/station_retire_node.mbt:64:9-74:11@stillfail")
       }, loc="src/sfpages/station_retire_node.mbt:62:7-75:9@stillfail")
       // (the accounts that could not go with it, a row of their own)
-      g.show(fn() { settings::field(retire(), "left") is Some(mbt_compat::MbtJson::Object(_)) }, fn(r) {
+      g.show(fn() { settings::field(retire(), "left") is Some(codec::Json::Object(_)) }, fn(r) {
         sf::link_row_node(r, fn() { settings::text(settings::field(retire(), "left"), "label") }, fn() { }, note=fn() { settings::text(settings::field(retire(), "left"), "note") }, goes=false, lacks=true, lead=.LeadLine(fn(l) { retire_step_mark(l, "failed") }), loc="src/sfpages/station_retire_node.mbt:78:9-86:10@stillfail")
       }, loc="src/sfpages/station_retire_node.mbt:77:7-87:9@stillfail")
       // (a retired station's chats coming here, a row each: whose, and where it stands)
@@ -119,7 +119,7 @@ fn retire_step_mark(l : view::View, state : String) -> Unit {
 
 ///|
 /// Whether its page has 迁移 now: it is being retired, or a retired one's chats come here.
-fn station_moving_shown(s : Option[mbt_compat::MbtJson]) -> Bool {
+fn station_moving_shown(s : Option[codec::Json]) -> Bool {
   let copies = settings::field(settings::field(s, "overview"), "copies")
   settings::field(copies, "retire") is Some(.Object(_)) || settings::items(copies, "taking").length() > 0
 }
@@ -133,7 +133,7 @@ fn station_moving_shown(s : Option[mbt_compat::MbtJson]) -> Bool {
 ///|
 /// Its ⋯'s 迁走聊天并移出工作区 (station_menu_items'), for one who manages it, while it is offered at all
 /// (`station_retire_offered`), it is online and may be retired (`canRetire`); None otherwise.
-fn station_retire_item(core : settings::Core, here : settings::Here, s : Option[mbt_compat::MbtJson]) -> Option[sf::MenuItem] {
+fn station_retire_item(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Option[sf::MenuItem] {
   guard station_retire_offered && settings::flag(s, "online") && settings::flag(settings::field(settings::field(s, "overview"), "copies"), "canRetire") else {
     return Option::None
   }
@@ -143,9 +143,9 @@ fn station_retire_item(core : settings::Core, here : settings::Here, s : Option[
 ///|
 /// 迁走聊天并移出工作区 pressed: what retiring it would take along and leave asked of its station (`copies.retirePreview`),
 /// its panel opened once that is answered (sfbase's press_wait), never on its bones; a station that cannot say is said so.
-fn station_retire_start(core : settings::Core, here : settings::Here, s : Option[mbt_compat::MbtJson]) -> Unit {
+fn station_retire_start(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Unit {
   let address = settings::text(s, "station")
-  let answer : signals::Signal[Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]]] = signals::signal(Option::None)
+  let answer : signals::Signal[Option[Result[codec::Json, codec::Json]]] = signals::signal(Option::None)
   (core.call)("copies.retirePreview", settings::obj([("station", settings::str(address))]), fn(r) { answer.set(Some(r)) })
   sfbase::press_wait(fn() { answer.get() is Some(_) }, fn() {
     match answer.untracked() {
@@ -163,11 +163,11 @@ fn station_retire_start(core : settings::Core, here : settings::Here, s : Option
 /// chats go to, chosen in it among the workspace's other whole stations online (the one there is chosen already); what
 /// goes along and what stays, a row each kind, counted and named as the station's `preview` (RetirePreview) says them;
 /// 开始迁移 once one is chosen, then `copies.retire`.
-pub fn station_retire_panel(core : settings::Core, here : settings::Here, s : Option[mbt_compat::MbtJson], preview : mbt_compat::MbtJson) -> Unit {
+pub fn station_retire_panel(core : settings::Core, here : settings::Here, s : Option[codec::Json], preview : codec::Json) -> Unit {
   let address = settings::text(s, "station")
   let p = Some(preview)
   let others = match settings::stations_of(core, here).value {
-    Some(mbt_compat::MbtJson::Array(a)) =>
+    Some(codec::Json::Array(a)) =>
     collections::arr_filter(a, fn(x) {
       let at = settings::text(Some(x), "station")
       settings::flag(Some(x), "online") && at != address && settings::rig_at(core, here, at) is Option::None

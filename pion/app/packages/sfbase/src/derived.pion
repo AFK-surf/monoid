@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 
@@ -84,7 +84,7 @@ struct KeptList {
 // moved to 00_init_order.pion: kept_lists
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_derived_mbt_1
+// moved to 00_init_order.pion: init_derived
 
 ///|
 /// Everything worked out let go (the app's reset, a run anew).
@@ -228,10 +228,10 @@ fn SourceKept::forget_from[T](self : SourceKept[T], source : Source, key : Strin
 /// it read let go of alone, each kept with its value (a page put by at rest, taken back: worked out anew from what it
 /// was, as a getter given its last value keeps it till what it reads answers again).
 fn SourceKept::forget_source[T](self : SourceKept[T], source : Source, kept? : Bool) -> Unit {
-  let kept = match kept { Some(__mbt_v) => __mbt_v, None => false }
+  let kept = match kept { Some(v) => v, None => false }
 
   if kept {
-    { let __mbt_mit_233 = collections::ordered_map_iter_lazy(self.kept); while true { match (__mbt_mit_233.next)() { Some((_, entries)) => {
+    { let it = collections::ordered_map_iter_lazy(self.kept); while true { match (it.next)() { Some((_, entries)) => {
       for e in entries {
         if physical_equal(e.source, source) {
           dispose_if_unwatched(e.value) |> ignore
@@ -241,7 +241,7 @@ fn SourceKept::forget_source[T](self : SourceKept[T], source : Source, kept? : B
     return
   }
   let keys : Array[String] = []
-  { let __mbt_mit_243 = collections::ordered_map_iter_lazy(self.kept); while true { match (__mbt_mit_243.next)() { Some((key, entries)) => {
+  { let it = collections::ordered_map_iter_lazy(self.kept); while true { match (it.next)() { Some((key, entries)) => {
     for i in 0..<entries.length() {
       let e = entries[i]
       if physical_equal(e.source, source) && !e.value.watched() {
@@ -278,7 +278,7 @@ fn SourceKept::forget_source[T](self : SourceKept[T], source : Source, kept? : B
 /// entries stay tracked with `stale = true` and have their `epoch` signal queued for batched recomputation.
 fn SourceKept::forget_matching[T](self : SourceKept[T], source : Source, matches : (String) -> Bool, pending_bumps : Array[signals::Signal[Int]]) -> Unit {
   let keys : Array[String] = []
-  { let __mbt_mit_280 = collections::ordered_map_iter_lazy(self.kept); while true { match (__mbt_mit_280.next)() { Some((key, entries)) => {
+  { let it = collections::ordered_map_iter_lazy(self.kept); while true { match (it.next)() { Some((key, entries)) => {
     if matches(key) && collections::arr_iter(entries).any(fn(e) { physical_equal(e.source, source) }) {
       keys.push(key)
     }
@@ -321,7 +321,7 @@ fn kept_forget_matching(src : Source, matches : (String) -> Bool, pending_bumps 
 /// What every Kept holds of source `src` that nothing follows let go of (SourceKept::forget_source): a page's source as
 /// its page is put by at rest (Source::owned_by_parkable).
 fn kept_forget_source(src : Source, kept? : Bool) -> Unit {
-  let kept = match kept { Some(__mbt_v) => __mbt_v, None => false }
+  let kept = match kept { Some(v) => v, None => false }
 
   for l in kept_lists {
     (l.forget_source)(src, kept)
@@ -381,14 +381,14 @@ fn SourceKept::forget[T](self : SourceKept[T], key : String) -> Unit {
 /// no more each frame, holds it (mbui's Ctx::kept_part); a computed that read it, as long as it is itself kept.
 fn SourceKept::sweep[T](self : SourceKept[T]) -> Unit {
   let gone : Array[(String, SourceKeptOne[T])] = []
-  { let __mbt_mit_383 = collections::ordered_map_iter_lazy(self.kept); while true { match (__mbt_mit_383.next)() { Some((key, entries)) => {
+  { let it = collections::ordered_map_iter_lazy(self.kept); while true { match (it.next)() { Some((key, entries)) => {
     for entry in entries {
       if !entry.value.watched() {
         gone.push((key, entry))
       }
     }
   }, None => break } } }
-  for __mbt_for_1 in gone { let (key, entry) = __mbt_for_1;
+  for pair in gone { let (key, entry) = pair;
     match collections::ordered_map_get_mapkey(self.kept, key) {
       Some(entries) =>
       match collections::arr_search_by(entries, fn(other) { physical_equal(other, entry) }) {
@@ -408,7 +408,7 @@ fn SourceKept::sweep[T](self : SourceKept[T]) -> Unit {
 
 ///|
 fn SourceKept::clear[T](self : SourceKept[T]) -> Unit {
-  { let __mbt_mit_410 = collections::ordered_map_iter_lazy(self.kept); while true { match (__mbt_mit_410.next)() { Some((_, entries)) => {
+  { let it = collections::ordered_map_iter_lazy(self.kept); while true { match (it.next)() { Some((_, entries)) => {
     for entry in entries {
       entry.value.dispose()
     }
@@ -420,14 +420,14 @@ fn SourceKept::clear[T](self : SourceKept[T]) -> Unit {
 /// What `work` makes of topic `name`'s value (Derived::read), by its source and params, worked out again as it changes.
 pub struct Derived[T] {
   priv name : String
-  priv work : (mbt_compat::MbtJson, Option[T]) -> T
+  priv work : (codec::Json, Option[T]) -> T
   priv kept : SourceKept[Option[T]]
   priv same : (Option[T], Option[T]) -> Bool
 }
 
 ///|
 /// What `work` makes of topic `name`, what reads it told only as that comes out another value (`==`).
-pub fn Derived::new[T : Eq](name : String, work : (mbt_compat::MbtJson, Option[T]) -> T) -> Derived[T] {
+pub fn Derived::new[T : Eq](name : String, work : (codec::Json, Option[T]) -> T) -> Derived[T] {
   Derived::new_by(name, work, same=signals::same_value)
 }
 
@@ -435,13 +435,13 @@ pub fn Derived::new[T : Eq](name : String, work : (mbt_compat::MbtJson, Option[T
 /// Derived::new told by the one object `work` made (@signals.same_ref): for a read made again from what it made last
 /// (made_again), whose object stands for the version of the topic it was read from, where comparing it whole would
 /// cost what reading it again saves.
-pub fn Derived::new_ref[T](name : String, work : (mbt_compat::MbtJson, Option[T]) -> T) -> Derived[T] {
+pub fn Derived::new_ref[T](name : String, work : (codec::Json, Option[T]) -> T) -> Derived[T] {
   Derived::new_by(name, work, same=signals::same_ref)
 }
 
 ///|
 /// Derived::new whose value is the same as the last only as `same` says.
-pub fn Derived::new_by[T](name : String, work : (mbt_compat::MbtJson, Option[T]) -> T, same~ : (T, T) -> Bool) -> Derived[T] {
+pub fn Derived::new_by[T](name : String, work : (codec::Json, Option[T]) -> T, same~ : (T, T) -> Bool) -> Derived[T] {
   Derived::{
     name: name,
     work: work,
@@ -460,14 +460,14 @@ pub fn Derived::new_by[T](name : String, work : (mbt_compat::MbtJson, Option[T])
 /// Topic `name` with `params` (Source.topic), and what `work` makes of its value: None while it has none. Its key
 /// written once (topic_key), for the topic and for what is kept of it. What reads it follows the topic too (its
 /// version, its error): what reads only what `work` made reads Derived::value.
-pub fn Derived::read[T](self : Derived[T], src : Source, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> (Option[T], Topic) {
+pub fn Derived::read[T](self : Derived[T], src : Source, params : collections::OrderedMap[String, codec::Json]) -> (Option[T], Topic) {
   self.read_said(src, params, topic_key(self.name, params))
 }
 
 ///|
 /// Derived::read, its key (topic_key of its name and `params`) worked out already: what reads the same params again
 /// and again keeps both, written once (rows.mbt's chats_asked_said).
-fn Derived::read_said[T](self : Derived[T], src : Source, params : collections::OrderedMap[String, mbt_compat::MbtJson], said : String) -> (Option[T], Topic) {
+fn Derived::read_said[T](self : Derived[T], src : Source, params : collections::OrderedMap[String, codec::Json], said : String) -> (Option[T], Topic) {
   let topic = src.topic_said(self.name, params, said).get().snapshot()
   (self.made(src, params, said), topic)
 }
@@ -477,7 +477,7 @@ fn Derived::read_said[T](self : Derived[T], src : Source, params : collections::
 /// told only as that comes out another value (`same`), never as the topic changes where `work` does not read. The
 /// topic is followed by what is kept (its computed reads it), held as long as that is read. A card or a panel opened
 /// as this is read waits for the topic as Source::topic says (@sf.OpenGate), as Derived::read does.
-pub fn Derived::value[T](self : Derived[T], src : Source, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[T] {
+pub fn Derived::value[T](self : Derived[T], src : Source, params : collections::OrderedMap[String, codec::Json]) -> Option[T] {
   let said = topic_key(self.name, params)
   if sf::open_gate_collecting() {
     src.topic_said(self.name, params, said).get() |> ignore
@@ -487,7 +487,7 @@ pub fn Derived::value[T](self : Derived[T], src : Source, params : collections::
 
 ///|
 /// What is kept of topic `said` from `src`: worked out as it changes, from what was made last.
-fn Derived::made[T](self : Derived[T], src : Source, params : collections::OrderedMap[String, mbt_compat::MbtJson], said : String) -> Option[T] {
+fn Derived::made[T](self : Derived[T], src : Source, params : collections::OrderedMap[String, codec::Json], said : String) -> Option[T] {
   self.kept.read(src, said, fn(was) {
     match src.topic_said(self.name, params, said).get().value {
       Some(v) =>
@@ -503,7 +503,7 @@ fn Derived::made[T](self : Derived[T], src : Source, params : collections::Order
 ///|
 /// What was last made of topic `name` with `params`, if it is kept (Kept::peek): the topic not
 /// asked for.
-pub fn Derived::kept[T](self : Derived[T], params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[T] {
+pub fn Derived::kept[T](self : Derived[T], params : collections::OrderedMap[String, codec::Json]) -> Option[T] {
   match self.kept.peek(topic_key(self.name, params)) {
     Some(v) => v
     Option::None => Option::None
@@ -512,7 +512,7 @@ pub fn Derived::kept[T](self : Derived[T], params : collections::OrderedMap[Stri
 
 ///|
 /// What was last made for these parameters from `src`, without asking the source for the topic again.
-pub fn Derived::kept_from[T](self : Derived[T], src : Source, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[T] {
+pub fn Derived::kept_from[T](self : Derived[T], src : Source, params : collections::OrderedMap[String, codec::Json]) -> Option[T] {
   match self.kept.peek_from(src, topic_key(self.name, params)) {
     Some(v) => v
     Option::None => Option::None
@@ -522,7 +522,7 @@ pub fn Derived::kept_from[T](self : Derived[T], src : Source, params : collectio
 ///|
 /// What was made for these parameters from `src` let go of where nothing follows it (SourceKept::forget_from): one read
 /// untracked holds what it read (the topic's subscription) till it is.
-pub fn Derived::forget_from[T](self : Derived[T], src : Source, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn Derived::forget_from[T](self : Derived[T], src : Source, params : collections::OrderedMap[String, codec::Json]) -> Unit {
   self.kept.forget_unwatched_from(src, topic_key(self.name, params))
 }
 
@@ -533,7 +533,7 @@ pub fn Derived::forget_from[T](self : Derived[T], src : Source, params : collect
 /// gone, or one moved on), then among those passed over (one moved back); by `key` once that has looked at twice as many
 /// as there were (a page come before them, all of it new): a message come at the end, one changed, one gone are
 /// matched where they stand, never a key made of each.
-pub fn made_again[T](jsons : Array[mbt_compat::MbtJson], was : Array[(mbt_compat::MbtJson, T)], key : (mbt_compat::MbtJson) -> String, make : (mbt_compat::MbtJson) -> T) -> Array[(mbt_compat::MbtJson, T)] {
+pub fn made_again[T](jsons : Array[codec::Json], was : Array[(codec::Json, T)], key : (codec::Json) -> String, make : (codec::Json) -> T) -> Array[(codec::Json, T)] {
   let n = was.length()
   let most = 2 * n + 16
   let mut looked = 0
@@ -541,7 +541,7 @@ pub fn made_again[T](jsons : Array[mbt_compat::MbtJson], was : Array[(mbt_compat
   let mut at = 0
   // those passed over on the way to one found further on (gone, or wanted later: moved back)
   let passed : Array[Int] = []
-  let by : signals::Ref[Option[collections::OrderedMap[String, (mbt_compat::MbtJson, T)]]] = signals::ref_new(Option::None)
+  let by : signals::Ref[Option[collections::OrderedMap[String, (codec::Json, T)]]] = signals::ref_new(Option::None)
   collections::arr_map(jsons, fn(j) {
     if looked < most {
       for q in at..<n {
@@ -571,7 +571,7 @@ pub fn made_again[T](jsons : Array[mbt_compat::MbtJson], was : Array[(mbt_compat
     let index = match by.v {
       Some(m) => m
       Option::None => {
-        let m : collections::OrderedMap[String, (mbt_compat::MbtJson, T)] = collections::ordered_map_new()
+        let m : collections::OrderedMap[String, (codec::Json, T)] = collections::ordered_map_new()
         for p in was {
           m.set(key(p.0), p)
         }

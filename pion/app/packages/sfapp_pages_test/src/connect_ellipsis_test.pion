@@ -6,12 +6,12 @@ import "sfapptest"
 
 ///|
 test "the manual setup action is whole in a narrow new-connect dialog" {
-  for __mbt_for_4 in [
+  for pair in [
     ("zh", "不使用配置 token，手动创建 app"),
     ("en", "Create the app yourself"),
-  ] { let (lang, action) = __mbt_for_4;
+  ] { let (lang, action) = pair;
     let t = sfapptest::screen_in("settings-new-connect", sfapptest::corner_windows[0], lang, loc="src/sfapp_pages_test/connect_ellipsis_test.mbt:9:13-9:71@stillfail")
-    { let __mbt_aa_1 = t.lines_of(action); let __mbt_aa_2 = [action]; let __mbt_aa_3 : String = lang; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at connect_ellipsis_test.mbt:10" + ": " + __mbt_aa_3) } }
+    if !(t.lines_of(action) == [action]) { panic("assert_eq failed at connect_ellipsis_test.mbt:10: " + lang) }
   }
 }
 
@@ -25,8 +25,8 @@ test "the two workspace setup actions start on the same line of the sheet when t
   let (mx, my, _, _) = collections::opt_unwrap(t.rect_of(manual))
   // The button has the same padding at each end. Its icon begins at that inset, on the sheet's words line.
   let inset = bx + bw - wx - ww
-  { let __mbt_aa_5 = my >= by + bh; let __mbt_aa_6 : String = "the actions should be on separate lines"; if !(__mbt_aa_5) { panic("assertion failed at connect_ellipsis_test.mbt:24: " + __mbt_aa_6) } }
-  { let __mbt_aa_7 = (mx - (bx + inset)).abs() < 0.5; let __mbt_aa_8 : String = "button=\{dmath::format_double_shortest(bx)}, inset=\{dmath::format_double_shortest(inset)}, manual=\{dmath::format_double_shortest(mx)}"; if !(__mbt_aa_7) { panic("assertion failed at connect_ellipsis_test.mbt:25: " + __mbt_aa_8) } }
+  if !(my >= by + bh) { panic("assertion failed at connect_ellipsis_test.mbt:24: the actions should be on separate lines") }
+  if !((mx - (bx + inset)).abs() < 0.5) { panic("assertion failed at connect_ellipsis_test.mbt:25: button=\{dmath::format_double_shortest(bx)}, inset=\{dmath::format_double_shortest(inset)}, manual=\{dmath::format_double_shortest(mx)}") }
 }
 
 ///|
@@ -36,5 +36,5 @@ test "the workspace setup actions stay beside each other where they fit" {
   let t = sfapptest::screen_in("settings-new-connect", sfapptest::corner_windows[1], "zh", loc="src/sfapp_pages_test/connect_ellipsis_test.mbt:32:11-32:69@stillfail")
   let (bx, by, bw, bh) = t.get(.Button, label=add).rect
   let (mx, my, _, mh) = collections::opt_unwrap(t.rect_of(manual))
-  { let __mbt_aa_9 = mx >= bx + bw && my < by + bh && my + mh > by; let __mbt_aa_10 : String = "add=\{{ let __mbt_dbg_t_0 = (bx, by, bw, bh); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1), dmath::format_double_shortest(__mbt_dbg_t_0.2), dmath::format_double_shortest(__mbt_dbg_t_0.3)]) }}, manual=\{{ let __mbt_dbg_t_0 = (mx, my, mh); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1), dmath::format_double_shortest(__mbt_dbg_t_0.2)]) }}"; if !(__mbt_aa_9) { panic("assertion failed at connect_ellipsis_test.mbt:35: " + __mbt_aa_10) } }
+  if !(mx >= bx + bw && my < by + bh && my + mh > by) { panic("assertion failed at connect_ellipsis_test.mbt:35: add=\{{ let tup = (bx, by, bw, bh); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}, manual=\{{ let tup = (mx, my, mh); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2)]) }}") }
 }

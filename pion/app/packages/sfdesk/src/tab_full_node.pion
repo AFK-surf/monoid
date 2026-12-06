@@ -158,7 +158,7 @@ fn tab_full_key_node(e : view::View, r : sfbase::ChatRef, front : () -> String, 
 /// The ink of the bar over a tab over the whole window: a file's opened over it (@sf.page_viewer_ink) on the page's
 /// ground.
 fn full_ink() -> sf::ViewerInk {
-  { let __mbt_su_b_1 : sf::ViewerInk = sf::page_viewer_ink(); sf::ViewerInk::{ ground: sf::theme().p.bg, ink: __mbt_su_b_1.ink, muted: __mbt_su_b_1.muted, line: __mbt_su_b_1.line, hover: __mbt_su_b_1.hover, chosen: __mbt_su_b_1.chosen } }
+  sf::ViewerInk::{ ..sf::page_viewer_ink(), ground: sf::theme().p.bg }
 }
 
 ///|
@@ -344,7 +344,7 @@ fn tab_full_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull) -> U
 // moved to 00_init_order.pion: tab_window_srcs
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_tab_full_node_mbt_1
+// moved to 00_init_order.pion: init_tab_full_node
 
 ///|
 /// The window of its own showing tab `f` closed by the person (sfbase's window_tab_left): the tab let go of, as its tab

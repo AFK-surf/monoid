@@ -194,6 +194,16 @@ pub fn ClientCore::host_topics_moved(self : ClientCore, topic : protocol::Topic)
   }
 }
 
+/// The topics told again as a reading, a way or a silence changed since last asked (none where none did): what shows a
+/// station's machine (`host`, `way`, its page, the stations' list) and a new chat's page, whose stations say theirs
+/// (`choose.ts` `newChat`'s `stations`, of `views.ts` `#stationsOf`).
+pub fn ClientCore::host_touched_refresh(self : ClientCore) -> Array[String] {
+  if !self.take_host_touched() {
+    return []
+  }
+  ["host", "way", "station", "stations", "newChat"]
+}
+
 /// Whether a reading, a way or a silence changed since last asked (the `host`, `station` and `way` topics said again).
 pub fn ClientCore::take_host_touched(self : ClientCore) -> Bool {
   let t = self.station_host.touched

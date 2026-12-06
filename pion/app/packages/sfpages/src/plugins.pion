@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -14,7 +14,7 @@ import "view"
 
 ///|
 /// Concise status label for the Bitwarden plugin from the `passwords` topic value.
-pub fn bitwarden_plugin_status(v : Option[mbt_compat::MbtJson]) -> String {
+pub fn bitwarden_plugin_status(v : Option[codec::Json]) -> String {
   if !settings::flag(v, "enabled") {
     sf::t("web-pages.plugins.state.off")
   } else if !settings::flag(v, "connected") {
@@ -27,8 +27,8 @@ pub fn bitwarden_plugin_status(v : Option[mbt_compat::MbtJson]) -> String {
 }
 
 ///|
-fn bw_act(core : settings::Core, ws : String, name : String, params : Array[(String, mbt_compat::MbtJson)], what : String, then? : (mbt_compat::MbtJson) -> Unit) -> Unit {
-  let all : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws))]
+fn bw_act(core : settings::Core, ws : String, name : String, params : Array[(String, codec::Json)], what : String, then? : (codec::Json) -> Unit) -> Unit {
+  let all : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]
   for p in params {
     all.push(p)
   }
@@ -71,7 +71,7 @@ fn bw_display_host(url : String) -> String {
 /// Built-in plugins list page (`设置 › 插件`).
 pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
-  let view = fn() { (core.topic)("passwords", ({ let __mbt_pairs_80_47 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_80_47) })).get().value }
+  let view = fn() { (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
   sf::page_node(v, fn() { sf::t("web-pages.plugins.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.plugins.lead") }, fn() { ["builtin"] }, fn(b, _key) {
     sf::group_node(b, fn(g) {
       sf::row_box_node(g, fn() { sf::t("web-pages.plugins.bitwarden.name") }, press=fn() { (core.push)(.Plugin("bitwarden")) }, fn(r) {
@@ -90,7 +90,7 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
 pub fn plugin_detail_node(v : view::View, core : settings::Core, here : () -> settings::Here, plugin_id : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   ignore(plugin_id)
   let ws = fn() { here().workspace }
-  let view = fn() { (core.topic)("passwords", ({ let __mbt_pairs_125_47 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_125_47) })).get().value }
+  let view = fn() { (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
   let keys = signals::computed(fn(_) {
     let pv = view()
     let out : Array[String] = []
@@ -117,7 +117,7 @@ pub fn plugin_detail_node(v : view::View, core : settings::Core, here : () -> se
       "toggle" =>
       sf::group_node(b, fn(g) {
         sf::switch_row_node(g, fn() { sf::t("web-pages.plugins.bitwarden.enableLabel") }, fn() { settings::flag(view(), "enabled") }, fn(on) {
-          bw_act(core, signals::untracked(ws), "setEnabled", [("enabled", (if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))], sf::t("web-pages.plugins.bitwarden.enableLabel"))
+          bw_act(core, signals::untracked(ws), "setEnabled", [("enabled", (if on { codec::Json::True } else { codec::Json::False }))], sf::t("web-pages.plugins.bitwarden.enableLabel"))
         }, loc="src/sfpages/plugins.mbt:161:13-174:14@stillfail")
       }, loc="src/sfpages/plugins.mbt:160:11-175:13@stillfail")
       "off-note" =>
@@ -218,7 +218,7 @@ fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String
     sf::card_foot_node(k, fn(f) {
       sf::button_node(f, fn() { sf::t("web-pages.plugins.bitwarden.connect") }, fn() {
         let mode = if bw_use_apikey.untracked() { "apiKey" } else { "password" }
-        let params : Array[(String, mbt_compat::MbtJson)] = [("serverUrl", settings::str(bw_resolved_server_url(bw_server_preset.untracked(), bw_server_field.text()))), ("authMode", settings::str(mode)), ("email", settings::str(utf16::trim(bw_email_field.text(), chars=" \n\t"))), ("masterPassword", settings::str(bw_master_field.text())), ("unlockMethod", settings::str("biometric"))]
+        let params : Array[(String, codec::Json)] = [("serverUrl", settings::str(bw_resolved_server_url(bw_server_preset.untracked(), bw_server_field.text()))), ("authMode", settings::str(mode)), ("email", settings::str(utf16::trim(bw_email_field.text(), chars=" \n\t"))), ("masterPassword", settings::str(bw_master_field.text())), ("unlockMethod", settings::str("biometric"))]
         if mode == "apiKey" {
           params.push(("clientId", settings::str(utf16::trim(bw_client_id_field.text(), chars=" \n\t"))))
           params.push(("clientSecret", settings::str(utf16::trim(bw_client_secret_field.text(), chars=" \n\t"))))
@@ -270,7 +270,7 @@ fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String
 }
 
 ///|
-fn bw_status_card_node(b : view::View, core : settings::Core, ws : () -> String, view : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn bw_status_card_node(b : view::View, core : settings::Core, ws : () -> String, view : () -> Option[codec::Json]) -> Unit {
   sf::page_card_node(b, footed=true, fn(k) {
     sf::card_lines_node(k, fn() { settings::text(view(), "email") }, words=fn() { bitwarden_plugin_status(view()) }, note=fn() { bw_display_host(settings::text(view(), "serverUrl")) }, loc="src/sfpages/plugins.mbt:376:5-381:6@stillfail")
     k.show(fn() { settings::flag(view(), "unlocked") }, fn(s) {
@@ -285,7 +285,7 @@ fn bw_status_card_node(b : view::View, core : settings::Core, ws : () -> String,
 }
 
 ///|
-fn bw_unlock_card_node(b : view::View, core : settings::Core, ws : () -> String, view : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn bw_unlock_card_node(b : view::View, core : settings::Core, ws : () -> String, view : () -> Option[codec::Json]) -> Unit {
   let bw_unlock_pin_field : ui::Field = ui::Field::new()
   let bw_unlock_master_field : ui::Field = ui::Field::new()
   let pill_out = sf::card_foot_in(sf::button_height()) - sf::card_pad
@@ -306,7 +306,7 @@ fn bw_unlock_card_node(b : view::View, core : settings::Core, ws : () -> String,
         let pv = signals::untracked(view)
         let unlock_kind = settings::text(pv, "unlockMethod")
         let locked_out = settings::flag(pv, "pinLockedOut")
-        let params : Array[(String, mbt_compat::MbtJson)] = []
+        let params : Array[(String, codec::Json)] = []
         if unlock_kind == "password" || locked_out {
           params.push(("masterPassword", settings::str(bw_unlock_master_field.text())))
         } else if unlock_kind == "pin" {
@@ -323,7 +323,7 @@ fn bw_unlock_card_node(b : view::View, core : settings::Core, ws : () -> String,
 }
 
 ///|
-fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> String, view : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> String, view : () -> Option[codec::Json]) -> Unit {
   let timeout_val = fn() {
     let m = sfbase::count(view(), "timeoutMinutes")
     if m > 0 { m.to_string() } else { "15" }
@@ -334,7 +334,7 @@ fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> Stri
   // Single cohesive settings group: Enable switch + Auto-lock picker + Disconnect
   sf::group_node(b, fn(g) {
     sf::switch_row_node(g, fn() { sf::t("web-pages.plugins.bitwarden.enableLabel") }, fn() { settings::flag(view(), "enabled") }, fn(on) {
-      bw_act(core, signals::untracked(ws), "setEnabled", [("enabled", (if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))], sf::t("web-pages.plugins.bitwarden.enableLabel"))
+      bw_act(core, signals::untracked(ws), "setEnabled", [("enabled", (if on { codec::Json::True } else { codec::Json::False }))], sf::t("web-pages.plugins.bitwarden.enableLabel"))
     }, loc="src/sfpages/plugins.mbt:487:5-500:6@stillfail")
     sf::row_box_node(g, fn() { sf::t("web-pages.plugins.bitwarden.timeout") }, opener=fn(at) {
       sf::menu_drag_button(at, count=fn() { 4 }) |> ignore
@@ -350,7 +350,7 @@ fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> Stri
             "60" => 60.0
             _ => 15.0
           }
-          bw_act(core, signals::untracked(ws), "setSettings", [("timeoutMinutes", mbt_compat::MbtJson::Number(n, Option::None))], sf::t("web-pages.plugins.bitwarden.timeout"))
+          bw_act(core, signals::untracked(ws), "setSettings", [("timeoutMinutes", codec::Json::Number(n, Option::None))], sf::t("web-pages.plugins.bitwarden.timeout"))
         }, from=.Node(at), search=false)
       }
     }, fn(s) {
@@ -429,7 +429,7 @@ fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> Stri
             "5" => 5.0
             _ => 0.0
           }
-          bw_act(core, signals::untracked(ws), "setSettings", [("defaultMatch", mbt_compat::MbtJson::Number(n, Option::None))], sf::t("web-pages.plugins.bitwarden.defaultMatch"))
+          bw_act(core, signals::untracked(ws), "setSettings", [("defaultMatch", codec::Json::Number(n, Option::None))], sf::t("web-pages.plugins.bitwarden.defaultMatch"))
         }, from=.Node(at), search=false)
       }
     }, fn(s) {
@@ -443,7 +443,7 @@ fn bw_settings_group_node(b : view::View, core : settings::Core, ws : () -> Stri
 }
 
 ///|
-fn bw_history_section_node(b : view::View, view : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn bw_history_section_node(b : view::View, view : () -> Option[codec::Json]) -> Unit {
   sf::section_node(b, fn() { sf::t("web-pages.plugins.bitwarden.history") }, fn(s) {
     sf::group_node(s, fn(g) {
       let hist_by = g.keyed_by(fn() { settings::items(view(), "history") }, fn(h) { settings::text(Some(h), "id") })

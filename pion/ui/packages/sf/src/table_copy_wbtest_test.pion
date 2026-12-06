@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "motion"
 import "ui"
 import "utf16"
@@ -146,12 +146,12 @@ test "a table too wide for the message on a wide chat: reaches into the margin a
 
 ///|
 test "a wide table overflowing the pane fades its clipped right edge (including hung copy key) and clipped left edge once scrolled" {
-  let s = fn(w : String) { mbt_compat::MbtJson::String(w) }
-  let el = fn(name : String, kids : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s(name), mbt_compat::MbtJson::Array(kids)]) }
+  let s = fn(w : String) { codec::Json::String(w) }
+  let el = fn(name : String, kids : Array[codec::Json]) { codec::Json::Array([s(name), codec::Json::Array(kids)]) }
   let cell = "a long wide cell that forces five columns to overflow past the wide pane edge"
   let head = el("tr", [el("th", [s("C1")]), el("th", [s("C2")]), el("th", [s("C3")]), el("th", [s("C4")]), el("th", [s("C5")])])
   let row = el("tr", [el("td", [s("1 " + cell)]), el("td", [s("2 " + cell)]), el("td", [s("3 " + cell)]), el("td", [s("4 " + cell)]), el("td", [s("5 " + cell)])])
-  let tree = mbt_compat::MbtJson::Array([el("table", [head, row])])
+  let tree = codec::Json::Array([el("table", [head, row])])
   presenters_reset()
   let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=1080.0, h=800.0, platform=0, loc="src/controls/table_copy_wbtest.mbt:143:11-143:87@ui")
   t.check_looks(false)

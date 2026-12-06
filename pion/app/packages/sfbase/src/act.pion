@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -47,8 +47,8 @@ pub fn copy_out(text : String, said? : String) -> Unit {
 /// Says `words` in the toast from the next frame on (from a call's answer, between frames), with a button of
 /// `action`'s words on it doing `run` ("" none).
 pub fn toast_later(words : String, action? : String, run? : () -> Unit) -> Unit {
-  let action = match action { Some(__mbt_v) => __mbt_v, None => "" }
-  let run = match run { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let action = match action { Some(v) => v, None => "" }
+  let run = match run { Some(v) => v, None => fn() { } }
 
   // (its words, which saying it is, its button and what that does said as one: what reads them never sees one without
   // the others)
@@ -68,13 +68,13 @@ pub fn toast_words() -> String {
 /// (`failed` told then); `at_once`: `done` said as it is asked, where the core has it done on the device at once (its
 /// rows: an archive), the station's answer said only when it is a no. What `done` says is felt as something done, a
 /// no as something refused. Nothing with MBUI_READONLY=1.
-pub fn act(src : Source, what : String, key : String, call : String, params : mbt_compat::MbtJson, done? : String, done_action? : String, done_run? : () -> Unit, at_once? : Bool, ok? : (mbt_compat::MbtJson) -> Unit, failed? : () -> Unit) -> Unit {
-  let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
-  let done_action = match done_action { Some(__mbt_v) => __mbt_v, None => "" }
-  let done_run = match done_run { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
-  let ok = match ok { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { } }
+pub fn act(src : Source, what : String, key : String, call : String, params : codec::Json, done? : String, done_action? : String, done_run? : () -> Unit, at_once? : Bool, ok? : (codec::Json) -> Unit, failed? : () -> Unit) -> Unit {
+  let done = match done { Some(x) => x, None => "" }
+  let done_action = match done_action { Some(x) => x, None => "" }
+  let done_run = match done_run { Some(x) => x, None => fn() { } }
+  let at_once = match at_once { Some(x) => x, None => false }
+  let ok = match ok { Some(x) => x, None => fn(_) { } }
+  let failed = match failed { Some(x) => x, None => fn() { } }
 
   if src.read_only {
     toast_later(read_only_words)
@@ -118,7 +118,7 @@ pub fn act(src : Source, what : String, key : String, call : String, params : mb
 
 ///|
 /// What went wrong, in words (errorText): the core's message, else its code.
-pub fn error_words(e : mbt_compat::MbtJson) -> String {
+pub fn error_words(e : codec::Json) -> String {
   match settings::text(Some(e), "message") {
     "" => settings::text(Some(e), "code")
     m => m
@@ -137,13 +137,13 @@ pub fn doing(key : String) -> Bool {
 
 ///|
 /// What the core's `doing` is asked by (a topic and its params): what core_doing and core_failed read by.
-pub fn doing_ask() -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
+pub fn doing_ask() -> (String, collections::OrderedMap[String, codec::Json]) {
   ("doing", collections::ordered_map_new())
 }
 
 ///|
 /// The core's `doing` as it is now (doing_ask's).
-fn doing_now(src : Source) -> Option[mbt_compat::MbtJson] {
+fn doing_now(src : Source) -> Option[codec::Json] {
   let (name, params) = doing_ask()
   src.topic(name, params).get().value
 }
@@ -169,7 +169,7 @@ pub fn core_failed(src : Source, calls : Array[String], on : Array[(String, Stri
 
 ///|
 /// Why a call `of` takes (one of the core's `doing`, whole) failed a moment ago, if one did (core_failed's).
-pub fn core_failed_of(src : Source, of : (mbt_compat::MbtJson) -> Bool) -> Option[String] {
+pub fn core_failed_of(src : Source, of : (codec::Json) -> Bool) -> Option[String] {
   let mut why : Option[String] = Option::None
   for d in settings::items(doing_now(src), "doing") {
     if settings::text(Some(d), "stage") == "failed" && of(d) {
@@ -183,7 +183,7 @@ pub fn core_failed_of(src : Source, of : (mbt_compat::MbtJson) -> Bool) -> Optio
 }
 
 ///|
-fn doing_of(d : mbt_compat::MbtJson, calls : Array[String], on : Array[(String, String)]) -> Bool {
+fn doing_of(d : codec::Json, calls : Array[String], on : Array[(String, String)]) -> Bool {
   guard calls.contains(settings::text(Some(d), "call")) else { return false }
   let params = settings::field(Some(d), "params")
   for kv in on {
@@ -197,11 +197,11 @@ fn doing_of(d : mbt_compat::MbtJson, calls : Array[String], on : Array[(String, 
 ///|
 /// What the toast saying a chat went into the archive offers (its 撤销): the chat archived by `params` (the
 /// `chat.archive` asked) back in the list, said at once (the core's list has it back), or why not.
-pub fn archive_undo(src : Source, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> () -> Unit {
+pub fn archive_undo(src : Source, params : collections::OrderedMap[String, codec::Json]) -> () -> Unit {
   fn() {
     let p = params.copy()
-    p.set("archived", mbt_compat::MbtJson::False)
-    act(src, sf::t("android-misc.archive.restoreWhat"), "", "chat.archive", mbt_compat::MbtJson::Object(p), done=sf::t("android-misc.archive.restored"), at_once=true)
+    p.set("archived", codec::Json::False)
+    act(src, sf::t("android-misc.archive.restoreWhat"), "", "chat.archive", codec::Json::Object(p), done=sf::t("android-misc.archive.restored"), at_once=true)
   }
 }
 

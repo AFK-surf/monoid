@@ -37,10 +37,10 @@ import "view"
 /// first where they follow a flow kept elsewhere; `on_gone`: what is let go of as it closes by its ✕, Esc or a press
 /// outside.
 fn open_dialog_nodes(title : String, body : (view::View, () -> Unit) -> Unit, foot : (view::View, () -> Unit) -> Unit, description? : String, wide? : Bool, live? : () -> (String, String, String), on_gone? : () -> Unit, steps? : Bool, back? : () -> Unit) -> Unit {
-  let description = match description { Some(__mbt_v) => __mbt_v, None => "" }
-  let wide = match wide { Some(__mbt_v) => __mbt_v, None => false }
-  let on_gone = match on_gone { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let steps = match steps { Some(__mbt_v) => __mbt_v, None => false }
+  let description = match description { Some(x) => x, None => "" }
+  let wide = match wide { Some(x) => x, None => false }
+  let on_gone = match on_gone { Some(x) => x, None => fn() { } }
+  let steps = match steps { Some(x) => x, None => false }
 
   desk_dialogs.v += 1
   sf::panel_nodes(title, body, from=.Unanchored, description=description, foot=foot, wide=wide, live?=live, gone=on_gone, steps=steps, back?=back)
@@ -49,9 +49,9 @@ fn open_dialog_nodes(title : String, body : (view::View, () -> Unit) -> Unit, fo
 ///|
 /// The same with no buttons at its foot (open_dialog_nodes'): what it holds is pressed to do what it does.
 fn open_dialog_bare_nodes(title : String, body : (view::View, () -> Unit) -> Unit, description? : String, wide? : Bool, on_gone? : () -> Unit) -> Unit {
-  let description = match description { Some(__mbt_v) => __mbt_v, None => "" }
-  let wide = match wide { Some(__mbt_v) => __mbt_v, None => false }
-  let on_gone = match on_gone { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let description = match description { Some(x) => x, None => "" }
+  let wide = match wide { Some(x) => x, None => false }
+  let on_gone = match on_gone { Some(x) => x, None => fn() { } }
 
   desk_dialogs.v += 1
   sf::panel_nodes(title, body, from=.Unanchored, description=description, wide=wide, gone=on_gone)

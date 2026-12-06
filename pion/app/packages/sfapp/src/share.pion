@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "pixels"
 import "settings"
 import "sf"
@@ -36,7 +36,7 @@ import "view"
 
 ///|
 fn sh(key : String, args? : Array[(String, String)]) -> String {
-  let args = match args { Some(__mbt_v) => __mbt_v, None => [] }
+  let args = match args { Some(v) => v, None => [] }
 
   sfbase::fill(key, args)
 }
@@ -134,7 +134,7 @@ fn share_in_frame(c : ui::Ctx) -> Unit {
     let mut got : Option[(String, Option[String])] = Option::None
     let files : Array[SharedFile] = []
     if said != "" {
-      let v = match mbt_compat::mbt_json_parse(said) { Ok(__mbt_ok_443) => Some(__mbt_ok_443), Err(_) => None }
+      let v = match codec::parse_json(said) { Ok(x) => Some(x), Err(_) => None }
       let title = settings::text(v, "title")
       got = Some((settings::text(v, "text"), if title == "" { Option::None } else { Some(title) }))
       for i, f in settings::items(v, "files") {
@@ -278,7 +278,7 @@ struct ShareLook {
 /// `id`), then that chat
 /// opened (or a new chat rising), its draft read anew.
 fn share_open(src : sfbase::Source, scope_ : String, station : String, id : Option[String], session? : String) -> Unit {
-  let session = match session { Some(__mbt_v) => __mbt_v, None => "" }
+  let session = match session { Some(v) => v, None => "" }
 
   let (source, title) = match share_in.shared.get() {
     Some(s) => s
@@ -300,7 +300,7 @@ fn share_open(src : sfbase::Source, scope_ : String, station : String, id : Opti
         // (the station by its own id, the address's last part, as the core's shareIn.open picks it)
         Option::None => {
           let parts = (station.split("/"))
-          sfbase::pick_new(src, scope_, ({ let __mbt_pairs_369_32 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(parts[parts.length() - 1]))]; collections::ordered_map_from_array(__mbt_pairs_369_32) }))
+          sfbase::pick_new(src, scope_, ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(parts[parts.length() - 1]))]; collections::ordered_map_from_array(pairs) }))
         }
         Some(_) => ()
       }
@@ -309,16 +309,16 @@ fn share_open(src : sfbase::Source, scope_ : String, station : String, id : Opti
   }
   share_in.opening.set(Some((station, id.unwrap_or(""))))
   share_in.error.set("")
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(scope_)), ("source", mbt_compat::MbtJson::String(source)), ("station", mbt_compat::MbtJson::String(station))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("source", codec::Json::String(source)), ("station", codec::Json::String(station))])
   match id {
-    Some(x) => params.set("id", mbt_compat::MbtJson::String(x))
+    Some(x) => params.set("id", codec::Json::String(x))
     Option::None => ()
   }
   match title {
-    Some(x) => params.set("title", mbt_compat::MbtJson::String(x))
+    Some(x) => params.set("title", codec::Json::String(x))
     Option::None => ()
   }
-  (src.call)("shareIn.open", mbt_compat::MbtJson::Object(params), fn(r) {
+  (src.call)("shareIn.open", codec::Json::Object(params), fn(r) {
     share_in.opening.set(Option::None)
     match r {
       Ok(a) => {
@@ -396,11 +396,11 @@ fn share_sheet_node(v : view::View, src : sfbase::Source) -> Unit {
       return collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id })
     }
     match src.topic("accounts", collections::ordered_map_new()).get().value {
-      Some(mbt_compat::MbtJson::Array(list)) if list.length() == 0 => Some("")
+      Some(codec::Json::Array(list)) if list.length() == 0 => Some("")
       // (a browser's tab, the extension's window among them: the workspace it shows, its own, never the prefs another tab
       // writes; sfbase's tab_workspace_shown)
-      Some(mbt_compat::MbtJson::Array(_)) if sfbase::tab_keeps_workspace() => collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id })
-      Some(mbt_compat::MbtJson::Array(_)) => {
+      Some(codec::Json::Array(_)) if sfbase::tab_keeps_workspace() => collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id })
+      Some(codec::Json::Array(_)) => {
         let (all, answered, _) = sfbase::workspaces_of(src.topic("workspaces", collections::ordered_map_new()).get().value)
         let kept = settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "workspace")
         let mut found = None
@@ -497,18 +497,18 @@ fn share_parts_node(v : view::View, src : sfbase::Source, scope_ : String, look 
   let topic = fn() {
     let query = share_in.query.get()
     let (source, _) = share_in.shared.get().unwrap_or(("", Option::None))
-    src.topic("shareIn", ({ let __mbt_pairs_551_26 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_)), ("source", mbt_compat::MbtJson::String(source)), ("query", mbt_compat::MbtJson::String(if share_in.searching.get() { query.trim() } else { "" }))]; collections::ordered_map_from_array(__mbt_pairs_551_26) })).get()
+    src.topic("shareIn", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_)), ("source", codec::Json::String(source)), ("query", codec::Json::String(if share_in.searching.get() { query.trim() } else { "" }))]; collections::ordered_map_from_array(pairs) })).get()
   }
   // (once a chat is picked, what it shows kept as it was while it sinks away: what the core says of it after, the chat
   // it went to now its last, not followed; once said, never back to reading)
-  let last : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Option::None)
+  let last : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
   let value_cell = signals::computed(fn(_) {
     if share_in.opening.get() is Some(_) || !share_in.raised.get() {
       return last.v
     }
     // (and once said, kept while it is asked anew: a search's words, what is shared another time)
-    { let __mbt_scrut_1 = (topic().value); match __mbt_scrut_1 {
-      Option::Some(_) => { let v = __mbt_scrut_1; {
+    { let subject = (topic().value); match subject {
+      Option::Some(_) => { let v = subject; {
         last.v = v
         v
       } }

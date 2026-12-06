@@ -59,20 +59,20 @@ fn sheet_let_go(dy : Double) -> (ui::Tester, Double, Double) {
 test "a sheet of the tree's let go drawn up short of 94% of the window: on up at the finger's speed, at rest at 94%" {
   // (675.2 tall drawn 110 up: 785.2, nearer 94% (793.4) than 55%)
   let (t, held, after) = sheet_let_go(-110.0)
-  { let __mbt_aa_1 = (held + 11.0).abs() < 0.5; let __mbt_aa_2 : String = "the finger's last move: \{dmath::format_double_shortest(held)}"; if !(__mbt_aa_1) { panic("assertion failed at sheet_let_go_wbtest.mbt:56: " + __mbt_aa_2) } }
-  { let __mbt_aa_3 = after / held >= 0.6 && after / held <= 1.5; let __mbt_aa_4 : String = "the frame after it was let go: \{dmath::format_double_shortest(after)} (the finger's \{dmath::format_double_shortest(held)})"; if !(__mbt_aa_3) { panic("assertion failed at sheet_let_go_wbtest.mbt:57: " + __mbt_aa_4) } }
+  if !((held + 11.0).abs() < 0.5) { panic("assertion failed at sheet_let_go_wbtest.mbt:56: the finger's last move: \{dmath::format_double_shortest(held)}") }
+  if !(after / held >= 0.6 && after / held <= 1.5) { panic("assertion failed at sheet_let_go_wbtest.mbt:57: the frame after it was let go: \{dmath::format_double_shortest(after)} (the finger's \{dmath::format_double_shortest(held)})") }
   t.run_for(sheet_way_ms(t))
-  { let __mbt_aa_5 = (let_go_dialog(t).3 - 844.0 * 0.94).abs() < 1.0; let __mbt_aa_6 : String = "\{{ let __mbt_dbg_t_0 = let_go_dialog(t); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1), dmath::format_double_shortest(__mbt_dbg_t_0.2), dmath::format_double_shortest(__mbt_dbg_t_0.3)]) }}"; if !(__mbt_aa_5) { panic("assertion failed at sheet_let_go_wbtest.mbt:59: " + __mbt_aa_6) } }
+  if !((let_go_dialog(t).3 - 844.0 * 0.94).abs() < 1.0) { panic("assertion failed at sheet_let_go_wbtest.mbt:59: \{{ let tup = let_go_dialog(t); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
 }
 
 ///|
 test "a sheet of the tree's let go drawn down under 30% of the window: away at the finger's speed, closed" {
   // (675.2 tall drawn 450 down: 225.2, under 30% (253.2))
   let (t, held, after) = sheet_let_go(450.0)
-  { let __mbt_aa_7 = (held - 45.0).abs() < 0.5; let __mbt_aa_8 : String = "the finger's last move: \{dmath::format_double_shortest(held)}"; if !(__mbt_aa_7) { panic("assertion failed at sheet_let_go_wbtest.mbt:66: " + __mbt_aa_8) } }
-  { let __mbt_aa_9 = after / held >= 0.6 && after / held <= 1.5; let __mbt_aa_10 : String = "the frame after it was let go: \{dmath::format_double_shortest(after)} (the finger's \{dmath::format_double_shortest(held)})"; if !(__mbt_aa_9) { panic("assertion failed at sheet_let_go_wbtest.mbt:67: " + __mbt_aa_10) } }
+  if !((held - 45.0).abs() < 0.5) { panic("assertion failed at sheet_let_go_wbtest.mbt:66: the finger's last move: \{dmath::format_double_shortest(held)}") }
+  if !(after / held >= 0.6 && after / held <= 1.5) { panic("assertion failed at sheet_let_go_wbtest.mbt:67: the frame after it was let go: \{dmath::format_double_shortest(after)} (the finger's \{dmath::format_double_shortest(held)})") }
   t.run_for(sheet_way_ms(t))
-  { let __mbt_aa_11 = sf::presenting(); let __mbt_aa_12 : String = "closed"; if __mbt_aa_11 { panic("assertion failed at sheet_let_go_wbtest.mbt:69: " + __mbt_aa_12) } }
+  if sf::presenting() { panic("assertion failed at sheet_let_go_wbtest.mbt:69: closed") }
 }
 
 ///|
@@ -81,8 +81,8 @@ test "a sheet of the tree's said to a screen reader as a dialog as tall as it is
   open_things(src, r, 7.0)
   t.run_for(sheet_way_ms(t))
   let (x, y, w, h) = let_go_dialog(t)
-  { let __mbt_aa_13 = (x, w); let __mbt_aa_14 = (0.0, 390.0); if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at sheet_let_go_wbtest.mbt:78") } }
-  { let __mbt_aa_15 = (h - 844.0 * things_share).abs() < 0.5 && (y + h - 844.0).abs() < 0.5; let __mbt_aa_16 : String = "\{{ let __mbt_dbg_t_0 = (x, y, w, h); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1), dmath::format_double_shortest(__mbt_dbg_t_0.2), dmath::format_double_shortest(__mbt_dbg_t_0.3)]) }}"; if !(__mbt_aa_15) { panic("assertion failed at sheet_let_go_wbtest.mbt:79: " + __mbt_aa_16) } }
+  if !((x, w) == (0.0, 390.0)) { panic("assert_eq failed at sheet_let_go_wbtest.mbt:78") }
+  if !((h - 844.0 * things_share).abs() < 0.5 && (y + h - 844.0).abs() < 0.5) { panic("assertion failed at sheet_let_go_wbtest.mbt:79: \{{ let tup = (x, y, w, h); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
 }
 
 ///|
@@ -103,15 +103,15 @@ fn things_let_go(dy : Double, steps : Int) -> (Bool, Double) {
 test "a sheet of the tree's that grows let go above 30% of the window: closed flicked down, at 55% let go slowly" {
   // (drawn 380 down: 295.2, 35%; in 4 moves a frame apart, 5.7 points a ms: flicked, no detent under it, closed)
   let (open, _) = things_let_go(380.0, 4)
-  { let __mbt_aa_17 = open; let __mbt_aa_18 : String = "flicked down to 35%: closed"; if __mbt_aa_17 { panic("assertion failed at sheet_let_go_wbtest.mbt:100: " + __mbt_aa_18) } }
+  if open { panic("assertion failed at sheet_let_go_wbtest.mbt:100: flicked down to 35%: closed") }
   // (in 60, 0.38 points a ms: landing at 34%, the nearest detent 55%)
   let (open, tall) = things_let_go(380.0, 60)
-  { let __mbt_aa_19 = open && (tall - (844.0 * 0.55 - 6.0)).abs() < 1.0; let __mbt_aa_20 : String = "let go slowly at 35%: at 55% (\{open}, \{dmath::format_double_shortest(tall)})"; if !(__mbt_aa_19) { panic("assertion failed at sheet_let_go_wbtest.mbt:103: " + __mbt_aa_20) } }
+  if !(open && (tall - (844.0 * 0.55 - 6.0)).abs() < 1.0) { panic("assertion failed at sheet_let_go_wbtest.mbt:103: let go slowly at 35%: at 55% (\{open}, \{dmath::format_double_shortest(tall)})") }
   // (either side of 30% slowly: 400 and 460 down in 80 moves, landing at 32% and 25%)
   let (open, _) = things_let_go(400.0, 80)
-  { let __mbt_aa_21 = open; let __mbt_aa_22 : String = "let go slowly at 33%: open"; if !(__mbt_aa_21) { panic("assertion failed at sheet_let_go_wbtest.mbt:106: " + __mbt_aa_22) } }
+  if !(open) { panic("assertion failed at sheet_let_go_wbtest.mbt:106: let go slowly at 33%: open") }
   let (open, _) = things_let_go(460.0, 80)
-  { let __mbt_aa_23 = open; let __mbt_aa_24 : String = "let go slowly at 25%: closed"; if __mbt_aa_23 { panic("assertion failed at sheet_let_go_wbtest.mbt:108: " + __mbt_aa_24) } }
+  if open { panic("assertion failed at sheet_let_go_wbtest.mbt:108: let go slowly at 25%: closed") }
 }
 
 ///|

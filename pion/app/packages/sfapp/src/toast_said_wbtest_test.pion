@@ -47,7 +47,7 @@ test "the same words said twice with their 撤销, no frame between: one toast, 
   t.run_for(motion::presence_out_ms)
   let again = press_undo(t)
   t.run_for(sf::toast_action_ms)
-  { let __mbt_aa_1 = (shown, pressed, again, first.v, second.v); let __mbt_aa_2 = (1, true, false, 0, 1); if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at toast_said_wbtest.mbt:41") } }
+  if !((shown, pressed, again, first.v, second.v) == (1, true, false, 0, 1)) { panic("assert_eq failed at toast_said_wbtest.mbt:41") }
 }
 
 ///|
@@ -70,7 +70,7 @@ test "a toast said as the one before it would time out: the one before goes, the
   )
   let pressed = press_undo(t)
   t.run_for(motion::presence_out_ms)
-  { let __mbt_aa_3 = (stays, pressed, first.v, second.v); let __mbt_aa_4 = ((true, true, "已归档「收集视频」"), true, 0, 1); if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at toast_said_wbtest.mbt:64") } }
+  if !((stays, pressed, first.v, second.v) == ((true, true, "已归档「收集视频」"), true, 0, 1)) { panic("assert_eq failed at toast_said_wbtest.mbt:64") }
 }
 
 ///|
@@ -102,7 +102,7 @@ test "a toast held and moved across slowly: its 撤销 where it is drawn, presse
   }
   t.release(x + 10.0 + toast_held_by, y + h / 2.0)
   let back = collections::opt_unwrap(t.query(.Button, label="撤销")).rect
-  { let __mbt_aa_5 = (held.0 - at_rest.0, pressed, back == at_rest, t.query(.Status, label="已归档「夜里的构建又失败了」") is Some(_)); let __mbt_aa_6 = (toast_held_by, true, true, true); let __mbt_aa_7 : String = "\{repr_tuple([dmath::format_double_shortest(at_rest.0), dmath::format_double_shortest(at_rest.1), dmath::format_double_shortest(at_rest.2), dmath::format_double_shortest(at_rest.3)])} \{repr_tuple([dmath::format_double_shortest(held.0), dmath::format_double_shortest(held.1), dmath::format_double_shortest(held.2), dmath::format_double_shortest(held.3)])} \{repr_tuple([dmath::format_double_shortest(back.0), dmath::format_double_shortest(back.1), dmath::format_double_shortest(back.2), dmath::format_double_shortest(back.3)])}"; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at toast_said_wbtest.mbt:96" + ": " + __mbt_aa_7) } }
+  if !((held.0 - at_rest.0, pressed, back == at_rest, t.query(.Status, label="已归档「夜里的构建又失败了」") is Some(_)) == (toast_held_by, true, true, true)) { panic("assert_eq failed at toast_said_wbtest.mbt:96: \{repr_tuple([dmath::format_double_shortest(at_rest.0), dmath::format_double_shortest(at_rest.1), dmath::format_double_shortest(at_rest.2), dmath::format_double_shortest(at_rest.3)])} \{repr_tuple([dmath::format_double_shortest(held.0), dmath::format_double_shortest(held.1), dmath::format_double_shortest(held.2), dmath::format_double_shortest(held.3)])} \{repr_tuple([dmath::format_double_shortest(back.0), dmath::format_double_shortest(back.1), dmath::format_double_shortest(back.2), dmath::format_double_shortest(back.3)])}") }
 }
 
 ///|
@@ -144,5 +144,5 @@ test "a toast with its 撤销 coming in: its 撤销's ground faded as the toast'
     (Some(g), Some(u)) => (u.to_double() - g.to_double() * 0.09).abs() <= 1.0
     _ => false
   }
-  { let __mbt_aa_8 = as_faded; let __mbt_aa_9 : String = "\{match (toast) { Some(__mbt_dbg_o_0) => repr_some((__mbt_dbg_o_0).to_string()), None => "None" }} \{match (undo) { Some(__mbt_dbg_o_0) => repr_some((__mbt_dbg_o_0).to_string()), None => "None" }}"; if !(__mbt_aa_8) { panic("assertion failed at toast_said_wbtest.mbt:138: " + __mbt_aa_9) } }
+  if !(as_faded) { panic("assertion failed at toast_said_wbtest.mbt:138: \{match (toast) { Some(v) => repr_some((v).to_string()), None => "None" }} \{match (undo) { Some(v) => repr_some((v).to_string()), None => "None" }}") }
 }

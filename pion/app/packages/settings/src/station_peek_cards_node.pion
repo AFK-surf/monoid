@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "ui"
 import "utf16"
@@ -17,7 +17,7 @@ import "view"
 /// it says of itself and, up, its machine in brief (else why it is down); then where to go on, rows at the card's
 /// padding. `stint`: the page's time on top, what its mark's picture is asked for on.
 pub fn station_peek_card_node(v : view::View, address : String, stint : () -> Int, offline_note? : () -> String) -> Unit {
-  let offline_note = match offline_note { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let offline_note = match offline_note { Some(v2) => v2, None => fn() { "" } }
 
   peek_with_core(v, fn(b, core) {
     let st = peek_station_topics(core, address)
@@ -76,7 +76,7 @@ pub fn station_peek_card_node(v : view::View, address : String, stint : () -> In
 /// mark on a square 28 of the neutral ground, or its name's first letter, its name beside it), under it a dot in its
 /// tone (up or not) and what it says of itself (down, why); up, its machine at a glance; then where to go on.
 pub fn station_peek_part_node(v : view::View, address : String, stint : () -> Int, offline_note? : () -> String) -> Unit {
-  let offline_note = match offline_note { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let offline_note = match offline_note { Some(v2) => v2, None => fn() { "" } }
 
   peek_with_core(v, fn(b, core) {
     let st = peek_station_topics(core, address)
@@ -153,21 +153,21 @@ pub fn station_peek_part_node(v : view::View, address : String, stint : () -> In
 /// (peek_name's), the station as its own page has it, its screens.
 struct PeekTopics {
   name : () -> String
-  s : () -> Option[mbt_compat::MbtJson]
-  screens : () -> Option[mbt_compat::MbtJson]
+  s : () -> Option[codec::Json]
+  screens : () -> Option[codec::Json]
   screens_retained : () -> Bool
 }
 
 ///|
 fn peek_station_topics(core : Core, address : String) -> PeekTopics {
-  let stations = (core.topic)("stations", ({ let __mbt_pairs_166_43 : Array[(String, mbt_compat::MbtJson)] = [("scope", str(peek_scope(address)))]; collections::ordered_map_from_array(__mbt_pairs_166_43) }))
-  let station = (core.topic)("station", ({ let __mbt_pairs_167_41 : Array[(String, mbt_compat::MbtJson)] = [("scope", str(workspace_of(address))), ("station", str(address))]; collections::ordered_map_from_array(__mbt_pairs_167_41) }))
-  let screens = (core.topic)("screens", ({ let __mbt_pairs_168_41 : Array[(String, mbt_compat::MbtJson)] = [("station", str(address))]; collections::ordered_map_from_array(__mbt_pairs_168_41) }))
+  let stations = (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(peek_scope(address)))]; collections::ordered_map_from_array(pairs) }))
+  let station = (core.topic)("station", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(workspace_of(address))), ("station", str(address))]; collections::ordered_map_from_array(pairs) }))
+  let screens = (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) }))
   PeekTopics::{
     name: fn() { peek_name_of(stations.get().value, address) },
     s: fn() {
       match station.get().value {
-        s if (match s { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => s
+        s if (match s { Some(codec::Json::Object(_)) => true, _ => false }) => s
         _ => Option::None
       }
     },
@@ -200,7 +200,7 @@ fn peek_mark_node(p : view::View, st : PeekTopics, stint : () -> Int, ink : () -
 /// The machine in brief in `p` (as peek_figures_node draws it), how this device reaches it asked of the core here,
 /// while it shows (only while the station is up).
 fn peek_figures_by(p : view::View, core : Core, st : PeekTopics) -> Unit {
-  let net = (core.topic)("stationNet", ({ let __mbt_pairs_206_40 : Array[(String, mbt_compat::MbtJson)] = [("station", str(text((st.s)(), "station")))]; collections::ordered_map_from_array(__mbt_pairs_206_40) }))
+  let net = (core.topic)("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", str(text((st.s)(), "station")))]; collections::ordered_map_from_array(pairs) }))
   peek_figures_node(p, core, st.s, fn() { station_net_of(net.get().value) })
 }
 
@@ -214,7 +214,7 @@ fn peek_ways_node(p : view::View, core : Core, address : String, st : PeekTopics
   sf::submenu_row_node(p, fn() { tr("android-misc.screen.section") }, fn() {
     peek_screen_items(core, address, (st.screens)(), close, screens_retained=(st.screens_retained)())
   }, loc="src/sfapp/settings/station_peek_cards_node.mbt:217:3-219:5@stillfail")
-  p.show(fn() { field(field((st.s)(), "overview"), "drive") is Some(mbt_compat::MbtJson::Object(_)) }, fn(d) {
+  p.show(fn() { field(field((st.s)(), "overview"), "drive") is Some(codec::Json::Object(_)) }, fn(d) {
     sf::submenu_row_node(d, fn() { tr("android-misc.drive.title") }, fn() {
       peek_file_items(core, address, field(field((st.s)(), "overview"), "drive"), close)
     }, loc="src/sfapp/settings/station_peek_cards_node.mbt:221:5-223:7@stillfail")

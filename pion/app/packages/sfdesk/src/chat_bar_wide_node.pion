@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "settings"
@@ -463,7 +463,7 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
 fn wide_bar_title(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], across : () -> Double, tips : sf::TipLayer) -> Unit {
   // (a rename of this chat: by the session the page names it by, or by its thread, as its "…" names it by its row's:
   // a chat a new chat's page became is named by the key it was sent under all along, its row by its station's session)
-  let ours = fn(d : Option[mbt_compat::MbtJson]) {
+  let ours = fn(d : Option[codec::Json]) {
     let p = settings::field(d, "params")
     settings::text(d, "call") == "chat.rename" &&
     settings::text(p, "station") == r.station &&
@@ -537,7 +537,7 @@ fn wide_glass_capsule(b : view::View) -> Unit {
 ///|
 /// Compact station offline / updating status inline inside a composer-top station capsule on Medium/Large screens.
 fn wide_station_status_node(parent : view::View, is_offline : () -> Bool, is_updating : () -> Bool, moving? : () -> String) -> Unit {
-  let moving = match moving { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let moving = match moving { Some(v) => v, None => fn() { "" } }
 
   parent.show(fn() { moving() != "" || is_updating() || is_offline() }, at_once=true, fn(st) {
     st.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.mbt:602:5-602:21@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.mbt:602:5-602:48@stillfail").gap(.Is(ui::Space::S1.px()), loc="src/sfdesk/chat_bar_wide_node.mbt:602:5-602:76@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.mbt:602:5-602:92@stillfail") |> ignore
@@ -573,7 +573,7 @@ fn wide_station_status_node(parent : view::View, is_offline : () -> Bool, is_upd
 /// The machine the chat runs on above the composer while it has no agent to share a capsule with:
 /// single-layer 30pt liquid glass capsule with the station's mark and its via dot (@sfpages.station_via_mark_node) and name.
 fn wide_station_tag(m : view::View, address : String, s : sfbase::Station, via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, tips : sf::TipLayer, stint : () -> Int, moving? : () -> String) -> Unit {
-  let moving = match moving { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let moving = match moving { Some(v) => v, None => fn() { "" } }
 
   m.box(fn(k) {
     let hot = fn() { sf::lit_within_node(k) }
@@ -633,7 +633,7 @@ fn wide_people(parent : view::View, src : sfbase::Source, people : Array[sfbase:
 /// stays one whole button (tap for history, hold for agent + station cards); a multi-agent capsule makes each agent
 /// segment its own button (tap for history, hold for agent + station cards).
 fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, group : sfpages::StationAgentGroup, badge_of : (Int, String) -> () -> String, marked_of : (String) -> () -> Bool, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, tips : sf::TipLayer, stint : () -> Int, moving? : () -> String) -> Unit {
-  let moving = match moving { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let moving = match moving { Some(x) => x, None => fn() { "" } }
 
   let n = group.agents.length()
   guard n > 0 else { return }
@@ -812,7 +812,7 @@ fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase
 ///|
 /// Agent mark (15pt) + badge + readable agent name inside a composer-top liquid glass capsule.
 fn wide_agent_inline(parent : view::View, a : sfbase::Agent, badge : () -> String, said : () -> String, marked? : Option[() -> Bool]) -> Unit {
-  let marked = match marked { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let marked = match marked { Some(v) => v, None => Option::None }
 
   parent.box(fn(m) {
     m
@@ -839,7 +839,7 @@ fn wide_agent_inline(parent : view::View, a : sfbase::Agent, badge : () -> Strin
 /// Station half inside the first agent's liquid glass capsule: station mark (15pt) with its via dot on its corner, or
 /// the dot alone before the name for a station with no mark (@sfpages.station_via_mark_node), + station name.
 fn wide_station_inline(p : view::View, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, stint : () -> Int, moving? : () -> String) -> Unit {
-  let moving = match moving { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let moving = match moving { Some(v) => v, None => fn() { "" } }
 
   sfpages::station_via_mark_node(p, fn() { collections::opt_map(station_now(), fn(s) { s.emoji }).unwrap_or("") }, fn() { collections::opt_map(station_now(), fn(s) { s.icon }).unwrap_or("") }, via, fn() { sf::theme().p.text }, stint)
   sf::words_node(p, fn() { collections::opt_map(station_now(), fn(s) { s.name }).unwrap_or("") }, fn() { chat_station_words }, loc="src/sfdesk/chat_bar_wide_node.mbt:1019:3-1023:4@stillfail")
@@ -1025,7 +1025,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   // (going to another station: where, "" none)
   let moving = fn() {
     match view() {
-      Option::Some(__mbt_sp_1) if (match __mbt_sp_1.moving { Some((to, _)) => true, _ => false }) => match __mbt_sp_1.moving { Some((to, _)) => to, _ => panic("unreachable") }
+      Option::Some(pos) if (match pos.moving { Some((to, _)) => true, _ => false }) => match pos.moving { Some((to, _)) => to, _ => panic("unreachable") }
       _ => ""
     }
   }

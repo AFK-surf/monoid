@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "utf16"
 
@@ -93,7 +93,7 @@ fn outline_table(mode : String) -> (Array[(Int, String, String, String)], Array[
 
 ///|
 /// The messages of mode `mode`'s long chat, each with its day: seq i + 1 the ith said.
-fn outline_all(mode : String) -> Array[(Int, mbt_compat::MbtJson)] {
+fn outline_all(mode : String) -> Array[(Int, codec::Json)] {
   let claude = by_agent("anthropic", "claude", "s-c1")
   let (said, days) = outline_table(mode)
   let last = days.length() - 1
@@ -103,8 +103,8 @@ fn outline_all(mode : String) -> Array[(Int, mbt_compat::MbtJson)] {
     let ago = if day == last { clock } else { days[day].1 + " " + clock }
     let m = match who {
       "Claude" => msg(seq, "agent", claude, words, ago, collections::ordered_map_new())
-      "林" => msg(seq, "person", by_person("林"), words, ago, ({ let __mbt_pairs_160_65 : Array[(String, mbt_compat::MbtJson)] = [("mine", mbt_compat::MbtJson::True), ("author", mbt_compat::MbtJson::String("lin@example.com"))]; collections::ordered_map_from_array(__mbt_pairs_160_65) }))
-      _ => msg(seq, "person", by_person("Ana"), words, ago, ({ let __mbt_pairs_161_61 : Array[(String, mbt_compat::MbtJson)] = [("author", mbt_compat::MbtJson::String("ana@example.com"))]; collections::ordered_map_from_array(__mbt_pairs_161_61) }))
+      "林" => msg(seq, "person", by_person("林"), words, ago, ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com"))]; collections::ordered_map_from_array(pairs) }))
+      _ => msg(seq, "person", by_person("Ana"), words, ago, ({ let pairs : Array[(String, codec::Json)] = [("author", codec::Json::String("ana@example.com"))]; collections::ordered_map_from_array(pairs) }))
     }
     (day, m)
   })
@@ -115,18 +115,18 @@ fn outline_all(mode : String) -> Array[(Int, mbt_compat::MbtJson)] {
 /// last forty, the rest before them not in its window, till the page before or one round a message of them is asked
 /// for: `around`, all of it), its
 /// people the viewer and Ana.
-pub fn outline_chat(mode : String, around? : Bool) -> mbt_compat::MbtJson {
-  let around = match around { Some(__mbt_v) => __mbt_v, None => false }
+pub fn outline_chat(mode : String, around? : Bool) -> codec::Json {
+  let around = match around { Some(x) => x, None => false }
 
   let all = collections::arr_map(outline_all(mode), fn(dm) { dm.1 })
   let long = outline_long_mode(mode) && !around
-  let messages = if long { ({ let __mbt_sl_1 = all; collections::array_slice_clamp(__mbt_sl_1, all.length() - outline_long_held, __mbt_sl_1.length()) }) } else { all }
+  let messages = if long { ({ let xs = all; collections::array_slice_clamp(xs, all.length() - outline_long_held, xs.length()) }) } else { all }
   match rich_chat(0) {
-    mbt_compat::MbtJson::Object(m) => {
+    codec::Json::Object(m) => {
       let o = m.copy()
-      o.set("messages", mbt_compat::MbtJson::Array(messages))
-      o.set("more", (if long { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
-      mbt_compat::MbtJson::Object(o)
+      o.set("messages", codec::Json::Array(messages))
+      o.set("more", (if long { codec::Json::True } else { codec::Json::False }))
+      codec::Json::Object(o)
     }
     v => v
   }
@@ -136,7 +136,7 @@ pub fn outline_chat(mode : String, around? : Bool) -> mbt_compat::MbtJson {
 /// The messages of the chat a mode shows in thread 7 (the long chat's, else the first chat's, every page before it
 /// included, whatever its window shows), each with its day. The core's outline is of all the device holds of a chat, not
 /// of its page's window (views.ts #chatOutline, #peopleSaid): a `chat.older` answered from the device sends it nothing.
-fn outline_messages(f : Fixture) -> Array[(Int, mbt_compat::MbtJson)] {
+fn outline_messages(f : Fixture) -> Array[(Int, codec::Json)] {
   if outline_mode(f.mode) {
     outline_all(f.mode)
   } else {
@@ -148,16 +148,16 @@ fn outline_messages(f : Fixture) -> Array[(Int, mbt_compat::MbtJson)] {
 /// What the viewer said in the chat a mode shows, as the core's `chat.said.mine` says it (views.ts saidMine): their
 /// own messages with words, oldest first, a run of the same words one, the newest twenty before `before`; `first` once
 /// that is all of them (every message of the made-up chat is on its device).
-fn fixture_said_mine(f : Fixture, params : mbt_compat::MbtJson) -> Result[mbt_compat::MbtJson, mbt_compat::MbtJson] {
+fn fixture_said_mine(f : Fixture, params : codec::Json) -> Result[codec::Json, codec::Json] {
   guard outline_asked(params) is Some(_) else {
-    return Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("bad_request")), ("message", mbt_compat::MbtJson::String("缺少 station 或 thread"))])))
+    return Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("bad_request")), ("message", codec::Json::String("缺少 station 或 thread"))])))
   }
   let before = match settings::field(Some(params), "before") {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n
+    Some(codec::Json::Number(n, _)) => n
     _ => 1.0e300
   }
   let all = outline_messages(f)
-  let items : Array[mbt_compat::MbtJson] = []
+  let items : Array[codec::Json] = []
   for dm in all {
     let v = Some(dm.1)
     let words = settings::text(v, "text")
@@ -165,21 +165,21 @@ fn fixture_said_mine(f : Fixture, params : mbt_compat::MbtJson) -> Result[mbt_co
     guard settings::flag(v, "mine") && settings::text(v, "authorKind") == "person" && utf16::trim(words, chars=" \n\t") != "" && seq < before else {
       continue
     }
-    let item = mbt_compat::MbtJson::Object(({ let __mbt_pairs_220_29 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String("s:\{seq.to_int()}")), ("seq", mbt_compat::MbtJson::Number(seq, Option::None)), ("text", mbt_compat::MbtJson::String(words)), ("when", mbt_compat::MbtJson::String(outline_clock(settings::text(collections::opt_bind(settings::field(v, "time"), fn(t) { settings::field(Some(t), "createdAt") }), "ago"))))]; collections::ordered_map_from_array(__mbt_pairs_220_29) }))
+    let item = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("s:\{seq.to_int()}")), ("seq", codec::Json::Number(seq, Option::None)), ("text", codec::Json::String(words)), ("when", codec::Json::String(outline_clock(settings::text(collections::opt_bind(settings::field(v, "time"), fn(t) { settings::field(Some(t), "createdAt") }), "ago"))))]; collections::ordered_map_from_array(pairs) }))
     match collections::arr_last(items) {
       Some(last) if settings::text(Some(last), "text") == words => items[items.length() - 1] = item
       _ => items.push(item)
     }
   }
   let from = if items.length() > 20 { items.length() - 20 } else { 0 }
-  let shown = ({ let __mbt_sl_2 = items; collections::array_slice_clamp(__mbt_sl_2, from, __mbt_sl_2.length()) })
+  let shown = ({ let xs = items; collections::array_slice_clamp(xs, from, xs.length()) })
   let mut ceiling = 0.0
   for dm in all {
     if settings::number(Some(dm.1), "seq") > ceiling {
       ceiling = settings::number(Some(dm.1), "seq")
     }
   }
-  Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(shown)), ("first", (if (shown.length() == items.length()) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("ceiling", mbt_compat::MbtJson::Number(ceiling, Option::None))])))
+  Ok(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(shown)), ("first", (if (shown.length() == items.length()) { codec::Json::True } else { codec::Json::False })), ("ceiling", codec::Json::Number(ceiling, Option::None))])))
 }
 
 ///|
@@ -194,9 +194,9 @@ fn outline_days_of_mode(f : Fixture) -> Array[(String, String)] {
 
 ///|
 /// The parameters a chat's outline is asked with, as the core reads them: its station and thread (None: one missing).
-fn outline_asked(params : mbt_compat::MbtJson) -> Option[(String, Double)] {
+fn outline_asked(params : codec::Json) -> Option[(String, Double)] {
   match (settings::field(Some(params), "station"), settings::field(Some(params), "thread")) {
-    (Some(String(st)), Some(mbt_compat::MbtJson::Number(th, _))) if st != "" => Some((st, th))
+    (Some(String(st)), Some(codec::Json::Number(th, _))) if st != "" => Some((st, th))
     _ => Option::None
   }
 }
@@ -204,20 +204,20 @@ fn outline_asked(params : mbt_compat::MbtJson) -> Option[(String, Double)] {
 ///|
 /// What a message is as a row of the outline (`chat.outline.rows`'s OutlineRow; a found one's OutlineFound, `snippet`
 /// its line with the words).
-fn outline_item_of(m : mbt_compat::MbtJson, found : Option[String]) -> mbt_compat::MbtJson {
+fn outline_item_of(m : codec::Json, found : Option[String]) -> codec::Json {
   let v = Some(m)
   let kind = settings::text(v, "authorKind")
-  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(settings::number(v, "seq"), Option::None)), ("mine", (if settings::flag(v, "mine") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("author", mbt_compat::MbtJson::String(settings::text(v, "author"))), ("by", settings::field(v, "by").unwrap_or(mbt_compat::MbtJson::Object(collections::ordered_map_new()))), ("clock", mbt_compat::MbtJson::String(outline_clock(settings::text(collections::opt_bind(settings::field(v, "time"), fn(t) { settings::field(Some(t), "createdAt") }), "ago"))))])
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("seq", codec::Json::Number(settings::number(v, "seq"), Option::None)), ("mine", (if settings::flag(v, "mine") { codec::Json::True } else { codec::Json::False })), ("author", codec::Json::String(settings::text(v, "author"))), ("by", settings::field(v, "by").unwrap_or(codec::Json::Object(collections::ordered_map_new()))), ("clock", codec::Json::String(outline_clock(settings::text(collections::opt_bind(settings::field(v, "time"), fn(t) { settings::field(Some(t), "createdAt") }), "ago"))))])
   match found {
     Some(snippet) => {
-      o.set("agent", (if (kind == "agent") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
-      o.set("system", (if (kind == "ember") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
-      o.set("snippet", mbt_compat::MbtJson::String(snippet))
+      o.set("agent", (if (kind == "agent") { codec::Json::True } else { codec::Json::False }))
+      o.set("system", (if (kind == "ember") { codec::Json::True } else { codec::Json::False }))
+      o.set("snippet", codec::Json::String(snippet))
     }
     Option::None =>
-    o.set("words", mbt_compat::MbtJson::String(outline_cut(collections::opt_map(utf16::str_split_first(settings::text(v, "text"), "\n"), fn(l) { l }).unwrap_or(""))))
+    o.set("words", codec::Json::String(outline_cut(collections::opt_map(utf16::str_split_first(settings::text(v, "text"), "\n"), fn(l) { l }).unwrap_or(""))))
   }
-  mbt_compat::MbtJson::Object(o)
+  codec::Json::Object(o)
 }
 
 ///|
@@ -234,23 +234,23 @@ fn outline_clock(ago : String) -> String {
 
 ///|
 /// What people said in the chat a mode shows (not agents' nor still.fail's), each with its day.
-fn outline_people(f : Fixture) -> Array[(Int, mbt_compat::MbtJson)] {
+fn outline_people(f : Fixture) -> Array[(Int, codec::Json)] {
   collections::arr_filter(outline_messages(f), fn(dm) { settings::text(Some(dm.1), "authorKind") == "person" && !settings::flag(Some(dm.1), "system") })
 }
 
 ///|
 /// The fixture's `chatOutline` {station, thread}: the index of what people said, by the day (each its key, its
 /// heading, its messages' seqs, oldest first), how many, whether someone other than the viewer said one.
-pub fn fixture_outline(f : Fixture, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
-  match (match outline_asked(mbt_compat::MbtJson::Object(params)) { Some((_, __mbt_fpat_3)) if __mbt_fpat_3 == 7.0 => Option::Some(()), _ => Option::None }) { Option::Some(_) => (), Option::None => { return Option::None } }
+pub fn fixture_outline(f : Fixture, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
+  match (match outline_asked(codec::Json::Object(params)) { Some((_, num)) if num == 7.0 => Option::Some(()), _ => Option::None }) { Option::Some(_) => (), Option::None => { return Option::None } }
   let said = outline_people(f)
   let names = outline_days_of_mode(f)
-  let days : Array[mbt_compat::MbtJson] = []
+  let days : Array[codec::Json] = []
   let mut day = -1
-  let mut seqs : Array[mbt_compat::MbtJson] = []
-  let flush = fn(d : Int, seqs : Array[mbt_compat::MbtJson]) {
+  let mut seqs : Array[codec::Json] = []
+  let flush = fn(d : Int, seqs : Array[codec::Json]) {
     if d >= 0 {
-      days.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("date", mbt_compat::MbtJson::String(names[d].0)), ("day", mbt_compat::MbtJson::String(names[d].1)), ("seqs", mbt_compat::MbtJson::Array(seqs))])))
+      days.push(codec::Json::Object(collections::ordered_map_from_array([("date", codec::Json::String(names[d].0)), ("day", codec::Json::String(names[d].1)), ("seqs", codec::Json::Array(seqs))])))
     }
   }
   for dm in said {
@@ -259,25 +259,25 @@ pub fn fixture_outline(f : Fixture, params : collections::OrderedMap[String, mbt
       day = dm.0
       seqs = []
     }
-    seqs.push(mbt_compat::MbtJson::Number(settings::number(Some(dm.1), "seq"), Option::None))
+    seqs.push(codec::Json::Number(settings::number(Some(dm.1), "seq"), Option::None))
   }
   flush(day, seqs)
   let whole = f.mode != "chat-outline-bringing"
   let n = said.length()
-  Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("days", mbt_compat::MbtJson::Array(days)), ("count", mbt_compat::MbtJson::Number(n.to_double(), Option::None)), ("others", (if outline_others_said(said) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("held", mbt_compat::MbtJson::Number(n.to_double(), Option::None)), ("of", mbt_compat::MbtJson::Number((if whole { n } else { n + 120 }).to_double(), Option::None)), ("whole", (if whole { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])))
+  Some(codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array(days)), ("count", codec::Json::Number(n.to_double(), Option::None)), ("others", (if outline_others_said(said) { codec::Json::True } else { codec::Json::False })), ("held", codec::Json::Number(n.to_double(), Option::None)), ("of", codec::Json::Number((if whole { n } else { n + 120 }).to_double(), Option::None)), ("whole", (if whole { codec::Json::True } else { codec::Json::False }))])))
 }
 
 ///|
 /// Items with their days as the core puts them: a day each, keyed and headed, oldest first.
-fn outline_days_of(dated : Array[(Int, mbt_compat::MbtJson)], f : Fixture) -> mbt_compat::MbtJson {
+fn outline_days_of(dated : Array[(Int, codec::Json)], f : Fixture) -> codec::Json {
   let names = outline_days_of_mode(f)
-  let days : Array[mbt_compat::MbtJson] = []
+  let days : Array[codec::Json] = []
   let mut day = -1
-  let mut now : Array[mbt_compat::MbtJson] = []
+  let mut now : Array[codec::Json] = []
   for x in dated {
     if x.0 != day {
       if day >= 0 {
-        days.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("date", mbt_compat::MbtJson::String(names[day].0)), ("day", mbt_compat::MbtJson::String(names[day].1)), ("items", mbt_compat::MbtJson::Array(now))])))
+        days.push(codec::Json::Object(collections::ordered_map_from_array([("date", codec::Json::String(names[day].0)), ("day", codec::Json::String(names[day].1)), ("items", codec::Json::Array(now))])))
       }
       day = x.0
       now = []
@@ -285,9 +285,9 @@ fn outline_days_of(dated : Array[(Int, mbt_compat::MbtJson)], f : Fixture) -> mb
     now.push(x.1)
   }
   if day >= 0 {
-    days.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("date", mbt_compat::MbtJson::String(names[day].0)), ("day", mbt_compat::MbtJson::String(names[day].1)), ("items", mbt_compat::MbtJson::Array(now))])))
+    days.push(codec::Json::Object(collections::ordered_map_from_array([("date", codec::Json::String(names[day].0)), ("day", codec::Json::String(names[day].1)), ("items", codec::Json::Array(now))])))
   }
-  mbt_compat::MbtJson::Array(days)
+  codec::Json::Array(days)
 }
 
 ///|
@@ -308,7 +308,7 @@ fn outline_days_of(dated : Array[(Int, mbt_compat::MbtJson)], f : Fixture) -> mb
 fn outline_cut(words : String) -> String {
   let out = StringBuilder()
   let mut columns = 0
-  { let __mbt_s_314 = words; let __mbt_sn_314 = __mbt_s_314.length(); let mut __mbt_sp_314 = 0; while __mbt_sp_314 < __mbt_sn_314 { let (__mbt_ch_314, __mbt_spn_314) = utf16::cursor_step(__mbt_s_314, __mbt_sp_314); __mbt_sp_314 = __mbt_spn_314; let c = __mbt_ch_314;
+  { let s = words; let n = s.length(); let mut at = 0; while at < n { let (ch, next) = utf16::cursor_step(s, at); at = next; let c = ch;
     columns += if c.to_int() >= 0x1100 { 2 } else { 1 }
     if columns > outline_words_most {
       return out.to_string() + "…"
@@ -321,7 +321,7 @@ fn outline_cut(words : String) -> String {
 ///|
 /// The fixture's `chat.bring`, `chat.outline.rows` and `chat.outline.find`, as the core answers them (None: another
 /// call).
-pub fn fixture_outline_call(f : Fixture, name : String, params : mbt_compat::MbtJson) -> Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]] {
+pub fn fixture_outline_call(f : Fixture, name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
   if name == "chat.said.mine" {
     return Some(fixture_said_mine(f, params))
   }
@@ -332,27 +332,27 @@ pub fn fixture_outline_call(f : Fixture, name : String, params : mbt_compat::Mbt
     "chat.around" if outline_long_mode(f.mode) && f.older == 0 => {
       f.older = 1
       f.changed()
-      return Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(settings::number(Some(params), "seq"), Option::None))]))))
+      return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(settings::number(Some(params), "seq"), Option::None))]))))
     }
     _ => return Option::None
   }
   guard outline_asked(params) is Some(_) else {
-    return Some(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("bad_request")), ("message", mbt_compat::MbtJson::String("缺少 station 或 thread"))]))))
+    return Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("bad_request")), ("message", codec::Json::String("缺少 station 或 thread"))]))))
   }
   let all = outline_messages(f)
-  let n = mbt_compat::MbtJson::Number(all.length().to_double(), Option::None)
+  let n = codec::Json::Number(all.length().to_double(), Option::None)
   if name == "chat.bring" {
-    return Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("held", n), ("of", n), ("whole", mbt_compat::MbtJson::True)]))))
+    return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("held", n), ("of", n), ("whole", codec::Json::True)]))))
   }
   if name == "chat.outline.rows" {
     // (the rows asked for, in the order asked; one the device does not hold left out)
-    guard settings::field(Some(params), "seqs") is Some(mbt_compat::MbtJson::Array(asked)) && asked.length() <= outline_rows_most else {
-      return Some(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("bad_request")), ("message", mbt_compat::MbtJson::String("seqs: 至多 \{outline_rows_most} 个"))]))))
+    guard settings::field(Some(params), "seqs") is Some(codec::Json::Array(asked)) && asked.length() <= outline_rows_most else {
+      return Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("bad_request")), ("message", codec::Json::String("seqs: 至多 \{outline_rows_most} 个"))]))))
     }
     let rows = collections::arr_filter_map(asked, fn(q) {
       match q {
-        mbt_compat::MbtJson::Number(seq, _) => {
-          let mut found : Option[mbt_compat::MbtJson] = Option::None
+        codec::Json::Number(seq, _) => {
+          let mut found : Option[codec::Json] = Option::None
           for dm in all {
             if settings::number(Some(dm.1), "seq") == seq {
               found = Some(outline_item_of(dm.1, Option::None))
@@ -364,10 +364,10 @@ pub fn fixture_outline_call(f : Fixture, name : String, params : mbt_compat::Mbt
         _ => Option::None
       }
     })
-    return Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("rows", mbt_compat::MbtJson::Array(rows))]))))
+    return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("rows", codec::Json::Array(rows))]))))
   }
-  guard settings::field(Some(params), "query") is Some(mbt_compat::MbtJson::String(query)) else {
-    return Some(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("bad_request")), ("message", mbt_compat::MbtJson::String("缺少 query"))]))))
+  guard settings::field(Some(params), "query") is Some(codec::Json::String(query)) else {
+    return Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("bad_request")), ("message", codec::Json::String("缺少 query"))]))))
   }
   let words = (collections::arr_map(collections::arr_filter(utf16::to_lower(query).split(" "), fn(w) { utf16::len(w) > 0 }), fn(w) { w }))
   let found = collections::arr_filter(all, fn(dm) {
@@ -384,18 +384,18 @@ pub fn fixture_outline_call(f : Fixture, name : String, params : mbt_compat::Mbt
   })
   // (the newest found listed, fifty at most, oldest first; how many older are not)
   let listed = if found.length() > outline_found_most {
-    ({ let __mbt_sl_5 = found; collections::array_slice_clamp(__mbt_sl_5, found.length() - outline_found_most, __mbt_sl_5.length()) })
+    ({ let xs = found; collections::array_slice_clamp(xs, found.length() - outline_found_most, xs.length()) })
   } else {
     found
   }
   // (with `bring` the rest of it: all on the device here, but "chat-outline-bringing"'s first answer is of what is held)
   let whole = f.mode != "chat-outline-bringing" || settings::flag(Some(params), "bring")
-  Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("words", mbt_compat::MbtJson::Array(collections::arr_map(words, fn(w) { mbt_compat::MbtJson::String(w) }))), ("days", outline_days_of(collections::arr_map(listed, fn(dm) { (dm.0, outline_item_of(dm.1, Some(outline_snippet(settings::text(Some(dm.1), "text"), words)))) }), f)), ("total", mbt_compat::MbtJson::Number(found.length().to_double(), Option::None)), ("more", mbt_compat::MbtJson::Number((found.length() - listed.length()).to_double(), Option::None)), ("held", n), ("of", n), ("whole", (if whole { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))),)
+  Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("words", codec::Json::Array(collections::arr_map(words, fn(w) { codec::Json::String(w) }))), ("days", outline_days_of(collections::arr_map(listed, fn(dm) { (dm.0, outline_item_of(dm.1, Some(outline_snippet(settings::text(Some(dm.1), "text"), words)))) }), f)), ("total", codec::Json::Number(found.length().to_double(), Option::None)), ("more", codec::Json::Number((found.length() - listed.length()).to_double(), Option::None)), ("held", n), ("of", n), ("whole", (if whole { codec::Json::True } else { codec::Json::False }))]))),)
 }
 
 ///|
 /// Whether someone other than the person said any of `said`.
-fn outline_others_said(said : Array[(Int, mbt_compat::MbtJson)]) -> Bool {
+fn outline_others_said(said : Array[(Int, codec::Json)]) -> Bool {
   for dm in said {
     if !settings::flag(Some(dm.1), "mine") {
       return true

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "ui"
 import "utf16"
 
@@ -17,32 +17,32 @@ fn wide_doc() -> Book {
   text.write_string(para)
   let p1 = at()
   text.write_string("\n\n|")
-  let head_cells : Array[mbt_compat::MbtJson] = []
+  let head_cells : Array[codec::Json] = []
   for h in heads {
     text.write_string(" ")
     let s = at()
     text.write_string(h)
-    head_cells.push(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("th"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number((s).to_double(), Option::None), mbt_compat::MbtJson::Number((at()).to_double(), Option::None)])])]))
+    head_cells.push(codec::Json::Array([codec::Json::String("th"), codec::Json::Array([codec::Json::Array([codec::Json::Number((s).to_double(), Option::None), codec::Json::Number((at()).to_double(), Option::None)])])]))
     text.write_string(" |")
   }
   text.write_string("\n|---|---|---|---|---|\n")
-  let rows : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("tr"), mbt_compat::MbtJson::Array(head_cells)])]
+  let rows : Array[codec::Json] = [codec::Json::Array([codec::Json::String("tr"), codec::Json::Array(head_cells)])]
   for r in 0..<3 {
     text.write_string("|")
-    let cells : Array[mbt_compat::MbtJson] = []
+    let cells : Array[codec::Json] = []
     for c in 0..<5 {
       text.write_string(" ")
       let s = at()
       text.write_string("\{heads[c]} \{r} \{cell}")
-      cells.push(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("td"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number((s).to_double(), Option::None), mbt_compat::MbtJson::Number((at()).to_double(), Option::None)])])]))
+      cells.push(codec::Json::Array([codec::Json::String("td"), codec::Json::Array([codec::Json::Array([codec::Json::Number((s).to_double(), Option::None), codec::Json::Number((at()).to_double(), Option::None)])])]))
       text.write_string(" |")
     }
     text.write_string("\n")
-    rows.push(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("tr"), mbt_compat::MbtJson::Array(cells)]))
+    rows.push(codec::Json::Array([codec::Json::String("tr"), codec::Json::Array(cells)]))
   }
   let words = text.to_string()
-  let table : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("table"), mbt_compat::MbtJson::Array(rows), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("align", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Null, mbt_compat::MbtJson::Null, mbt_compat::MbtJson::Null, mbt_compat::MbtJson::Null, mbt_compat::MbtJson::Null])), ("md", mbt_compat::MbtJson::String("")), ("csv", mbt_compat::MbtJson::String(""))]))])
-  let nodes : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number((p0).to_double(), Option::None), mbt_compat::MbtJson::Number((p1).to_double(), Option::None)])])]), table]
+  let table : codec::Json = codec::Json::Array([codec::Json::String("table"), codec::Json::Array(rows), codec::Json::Object(collections::ordered_map_from_array([("align", codec::Json::Array([codec::Json::Null, codec::Json::Null, codec::Json::Null, codec::Json::Null, codec::Json::Null])), ("md", codec::Json::String("")), ("csv", codec::Json::String(""))]))])
+  let nodes : Array[codec::Json] = [codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number((p0).to_double(), Option::None), codec::Json::Number((p1).to_double(), Option::None)])])]), table]
   Book::{
     title: "export",
     id: 75,

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -30,7 +30,7 @@ fn ug_grow_words(parent : view::View, words : () -> String, style : ui::TextStyl
 /// A card of the page's (ug_card: its words 20 in and 20 apart, round as a card (Xl3), on the card's ground; `rows`:
 /// its last row's ground as far from its foot as from its sides, ug_card_rows), `body` on it.
 fn ug_card_node(parent : view::View, body : (view::View) -> Unit, rows? : Bool) -> Unit {
-  let rows = match rows { Some(__mbt_v) => __mbt_v, None => false }
+  let rows = match rows { Some(v) => v, None => false }
 
   parent.box(fn(k) {
     k
@@ -55,7 +55,7 @@ fn ug_card_node(parent : view::View, body : (view::View) -> Unit, rows? : Bool) 
 /// How it is counted (usage_notes'): the core's notes, then its basis, 4 apart, the meta's subtle. Each line a row by
 /// its words: a line said otherwise is that one going and the other coming in its place, one way down the column, not
 /// a row by its place given other words at once as another makes its way under it (all of it dipping and growing back).
-fn usage_notes_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn usage_notes_node(parent : view::View, v : () -> Option[codec::Json]) -> Unit {
   parent.box(fn(n) {
     n.gap(.Is(4.0), loc="src/sfpages/usage_node.mbt:47:5-47:19@stillfail") |> ignore
     n.each(fn() {
@@ -91,7 +91,7 @@ fn ug_row_corner() -> Double {
 /// Four-dimensional spending breakdown card (`对话 | 人 | 模型 | 账号`): people, chats, models and accounts each a full
 /// ranked list with cost, subtitle, share, and progress bar, as the core lists them (the chats no station names any
 /// more one row of the core's, `deleted/all`).
-fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option[mbt_compat::MbtJson], press : UsagePress) -> Unit {
+fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option[codec::Json], press : UsagePress) -> Unit {
   let rank_keys = ["chats", "people", "models", "profiles"]
   let rank_labels = fn() {
     [
@@ -101,7 +101,7 @@ fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option
       sf::t("web-main.usage.rank.profiles"),
     ]
   }
-  let list_now = fn() -> Option[mbt_compat::MbtJson] {
+  let list_now = fn() -> Option[codec::Json] {
     let rk = usage_pick.rank.get()
     let ls = settings::items(v(), "lists")
     match collections::arr_search_by(ls, fn(l) { settings::text(Some(l), "key") == rk }) {
@@ -168,12 +168,12 @@ fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option
 ///|
 /// A row in the spending breakdown card: first line has title on the left and share + cost on the right; under it the
 /// subtitle whole across the row's width on as many lines as it takes; last the share bar.
-fn usage_rank_row_node(parent : view::View, core : settings::Core, rank_key : () -> String, it : () -> Option[mbt_compat::MbtJson], press : UsagePress) -> Unit {
+fn usage_rank_row_node(parent : view::View, core : settings::Core, rank_key : () -> String, it : () -> Option[codec::Json], press : UsagePress) -> Unit {
   let chat = fn() { settings::field(it(), "chat") }
   let item_key = fn() { settings::text(it(), "key") }
   // (the chats no station names any more, one row of the core's: nothing to open)
   let is_deleted = fn() { settings::flag(it(), "deleted") || item_key().starts_with("deleted/") }
-  let opens_chat = fn() { rank_key() == "chats" && !is_deleted() && chat() is Some(mbt_compat::MbtJson::Object(_)) }
+  let opens_chat = fn() { rank_key() == "chats" && !is_deleted() && chat() is Some(codec::Json::Object(_)) }
   let filters_only = fn() { rank_key() != "chats" && item_key() != "" }
   let interactive = fn() { opens_chat() || filters_only() }
   // (one that only filters the days by it: a button, pressed as a whole, switching what the page reads to it as its
@@ -244,7 +244,7 @@ fn usage_rank_row_node(parent : view::View, core : settings::Core, rank_key : ()
 /// A line of a row (ug_line): what it holds side by side across it, 12 apart, across their middle; `first`: by their
 /// tops, where one of them is a block of several lines (what is beside it on its first line, never its middle).
 fn ug_line_node(parent : view::View, make : (view::View) -> Unit, first? : Bool) -> Unit {
-  let first = match first { Some(__mbt_v) => __mbt_v, None => false }
+  let first = match first { Some(v) => v, None => false }
 
   parent.box(fn(l) {
     l.row(.Is(true), loc="src/sfpages/usage_node.mbt:250:5-250:20@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.mbt:250:5-250:34@stillfail").lines_up(.Is(Some(if first { .Start } else { .Middle })), loc="src/sfpages/usage_node.mbt:250:5-250:89@stillfail") |> ignore
@@ -300,7 +300,7 @@ fn ug_overview_card_node(parent : view::View, body : (view::View) -> Unit) -> Un
 /// the way to the prices at its end), the cost large and its change against the days before on the left with compact
 /// secondary metrics (input tokens + cache hit rate, output tokens, calls) on the right; once something was spent,
 /// the days' parts named with their costs and what they are split by, and the days' bars with Y-axis scale.
-fn usage_overview_node(parent : view::View, core : settings::Core, v : () -> Option[mbt_compat::MbtJson], chart : () -> Option[mbt_compat::MbtJson], chart_shown : () -> Option[mbt_compat::MbtJson], press : UsagePress, tips? : sf::TipLayer) -> Unit {
+fn usage_overview_node(parent : view::View, core : settings::Core, v : () -> Option[codec::Json], chart : () -> Option[codec::Json], chart_shown : () -> Option[codec::Json], press : UsagePress, tips? : sf::TipLayer) -> Unit {
   let shown_v = fn() { if v() is Some(_) { v() } else { chart() } }
   let cost = fn() {
     match collections::arr_get(settings::items(v(), "tiles"), 0) {
@@ -408,7 +408,7 @@ fn usage_prices_link_node(parent : view::View, core : settings::Core) -> Unit {
 ///|
 /// The days' bars' parts named (with each part's cost, narrowed to the picked day when one is selected) and what they
 /// are split by (`按人 | 按模型 | 按账号`).
-fn usage_split_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson], choices_v : () -> Option[mbt_compat::MbtJson], filtered : () -> Option[mbt_compat::MbtJson], press : UsagePress) -> Unit {
+fn usage_split_node(parent : view::View, v : () -> Option[codec::Json], choices_v : () -> Option[codec::Json], filtered : () -> Option[codec::Json], press : UsagePress) -> Unit {
   let lists_c = signals::computed(fn(_) { settings::items(choices_v(), "lists") }, loc="src/sfpages/usage_node.mbt:426:17-426:73@stillfail")
   let choices_c = signals::computed(fn(_) {
     let ls = lists_c.get()
@@ -446,7 +446,7 @@ fn usage_split_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson], 
   let choices = fn() { choices_c.get() }
   let split_labels = fn() { split_labels_c.get() }
   // What each part cost over the shown period, or on the picked day alone when one is selected.
-  let series_cost = fn(idx : Int, pv : Option[mbt_compat::MbtJson]) -> String {
+  let series_cost = fn(idx : Int, pv : Option[codec::Json]) -> String {
     match day_parts_c.get() {
       Option::Some(parts) =>
       match collections::arr_get(parts, idx) {
@@ -557,12 +557,12 @@ fn usage_split_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson], 
 /// in full with none), what the most spent day spent over its bar (the one seen alone's, with one); a day pressed seen
 /// alone, pressed again all of them again; a finger slid across the days lets go on the one it ends on. Each day's
 /// name under its bar, the one seen alone's in the accent's words.
-fn usage_chart_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson], filtered : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn usage_chart_node(parent : view::View, v : () -> Option[codec::Json], filtered : () -> Option[codec::Json]) -> Unit {
   let daily = fn() { settings::items(v(), "daily") }
   let many = fn() { settings::flag(v(), "many") }
   let gap = fn() { if many() { 2.0 } else { 6.0 } }
   // The selected view knows whether its own cost was unpriced; the unfiltered parts do not.
-  let shown_day = fn(d : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+  let shown_day = fn(d : Option[codec::Json]) -> Option[codec::Json] {
     if usage_chart_only(v()) == "" {
       d
     } else {
@@ -573,10 +573,10 @@ fn usage_chart_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson], 
       }
     }
   }
-  let shown_cost = fn(d : Option[mbt_compat::MbtJson]) {
+  let shown_cost = fn(d : Option[codec::Json]) {
     settings::number(shown_day(d), "cost")
   }
-  let shown_cost_text = fn(d : Option[mbt_compat::MbtJson]) {
+  let shown_cost_text = fn(d : Option[codec::Json]) {
     settings::text(shown_day(d), "costText")
   }
   let days : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
@@ -751,7 +751,7 @@ fn usage_peak_node(o : view::View, n : () -> Int, at : () -> Option[Int], words 
 /// A day's bar (usage_bar's): as high as its share of the scale's top, 24 wide at most (as wide as its day with many),
 /// round at its top: its parts stacked in their colours, the first at its foot; a day not shown on the tint. `said`
 /// over it.
-fn usage_bar_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson], d : () -> Option[mbt_compat::MbtJson], on : () -> Bool, said : () -> String) -> Unit {
+fn usage_bar_node(parent : view::View, v : () -> Option[codec::Json], d : () -> Option[codec::Json], on : () -> Bool, said : () -> String) -> Unit {
   let top = fn() { settings::number(v(), "top") }
   let cost = fn() { settings::number(d(), "cost") }
   let h = fn() { sf::usage_plot * collections::cmp_minimum(1.0, cost() / top()) }
@@ -821,7 +821,7 @@ fn usage_bar_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson], d 
 ///|
 /// What the page is narrowed to (usage_narrowed's): each a chip that takes it off, 8 apart, inline in the overview
 /// card's header: the one seen alone (只看 林), the day (只看 10/5).
-fn usage_narrowed_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson], chart : () -> Option[mbt_compat::MbtJson], tips? : sf::TipLayer) -> Unit {
+fn usage_narrowed_node(parent : view::View, v : () -> Option[codec::Json], chart : () -> Option[codec::Json], tips? : sf::TipLayer) -> Unit {
   let only = fn() { usage_pick.only.get().0 != "" }
   let day = fn() { usage_pick.day.get() != "" }
   parent.show(fn() { only() || day() }, fn(chips) {
@@ -889,10 +889,10 @@ fn usage_narrowed_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson
 /// Synchronized 3-row concurrency (`Agent` / `后台任务` / `跨站任务`) + whole-machine CPU + whole-machine memory card
 /// (`usageWorkload`, views/usage-workload.ts): shown on `7 天`, `30 天`, and single-day `15m` drilldown (hidden on `累计`).
 /// Hovering or dragging horizontally across the plot scrubs all three rows in lockstep with zero vertical layout shift.
-fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJson], hidden : () -> Bool, page_w : () -> Double, tips? : sf::TipLayer) -> Unit {
+fn usage_workload_node(parent : view::View, wl : () -> Option[codec::Json], hidden : () -> Bool, page_w : () -> Double, tips? : sf::TipLayer) -> Unit {
   parent.show(fn() {
     let v = wl()
-    !hidden() && v is Some(mbt_compat::MbtJson::Object(_)) && !settings::flag(v, "empty")
+    !hidden() && v is Some(codec::Json::Object(_)) && !settings::flag(v, "empty")
   }, fn(at) {
     at.padding(.Is((0.0, ug_body_gap, 0.0, 0.0)), loc="src/sfpages/usage_node.mbt:959:5-959:49@stillfail") |> ignore
     ug_card_node(at, fn(k) {
@@ -944,7 +944,7 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJso
           None => -1
         }
       }
-      let active_bucket_c = signals::computed(fn(_) -> Option[mbt_compat::MbtJson] {
+      let active_bucket_c = signals::computed(fn(_) -> Option[codec::Json] {
         let idx = active_idx()
         if idx < 0 {
           return Option::None
@@ -952,7 +952,7 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJso
         let bs = buckets_c.get()
         if idx < bs.length() { Some(bs[idx]) } else { Option::None }
       }, loc="src/sfpages/usage_node.mbt:1009:29-1016:9@stillfail")
-      let active_bucket = fn() -> Option[mbt_compat::MbtJson] { active_bucket_c.get() }
+      let active_bucket = fn() -> Option[codec::Json] { active_bucket_c.get() }
       k.owns(fn() {
         chart_ref.v = Option::None
         active_bucket_c.dispose()
@@ -1040,7 +1040,7 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJso
           }
         })
         |> ignore
-        let make_row_head = fn(row_box : view::View, summary_fn : () -> Option[mbt_compat::MbtJson], scrub_full : (mbt_compat::MbtJson) -> String, scrub_short : (mbt_compat::MbtJson) -> String) {
+        let make_row_head = fn(row_box : view::View, summary_fn : () -> Option[codec::Json], scrub_full : (codec::Json) -> String, scrub_short : (codec::Json) -> String) {
           row_box.box(fn(hdr) {
             hdr.row(.Is(true), loc="src/sfpages/usage_node.mbt:1127:13-1127:30@stillfail").gap(.Is(10.0), loc="src/sfpages/usage_node.mbt:1127:13-1127:44@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.mbt:1127:13-1127:71@stillfail") |> ignore
             sf::words_node(hdr, fn() { settings::text(summary_fn(), "title") }, fn() { ug_wl_row_title }, loc="src/sfpages/usage_node.mbt:1128:13-1128:96@stillfail")
@@ -1097,7 +1097,7 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJso
           }, loc="src/sfpages/usage_node.mbt:1126:11-1179:13@stillfail")
           |> ignore
         }
-        let make_scale_and_plot = fn(row_box : view::View, plot_h : Double, summary_fn : () -> Option[mbt_compat::MbtJson], shapes_fn : (Double) -> Array[paint::Shape]) {
+        let make_scale_and_plot = fn(row_box : view::View, plot_h : Double, summary_fn : () -> Option[codec::Json], shapes_fn : (Double) -> Array[paint::Shape]) {
           row_box.box(fn(strip) {
             strip.row(.Is(true), loc="src/sfpages/usage_node.mbt:1189:13-1189:32@stillfail").gap(.Is(wl_scale_gap), loc="src/sfpages/usage_node.mbt:1189:13-1189:54@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.mbt:1189:13-1189:81@stillfail") |> ignore
             strip.box(fn(sc) {
@@ -1349,8 +1349,8 @@ fn usage_workload_node(parent : view::View, wl : () -> Option[mbt_compat::MbtJso
 /// Live output in the workspace: the total includes every session, the rows show the fastest ones as the core says them.
 /// Its card is the page's last, under what was spent and the workload charts, so live row-count changes never shift
 /// anything below it; the total on the title's line, as a row's cost, where a hero's figure would be cut on a phone.
-fn usage_rates_node(parent : view::View, rates : () -> Option[mbt_compat::MbtJson]) -> Unit {
-  parent.show(fn() { rates() is Some(mbt_compat::MbtJson::Object(_)) }, fn(at) {
+fn usage_rates_node(parent : view::View, rates : () -> Option[codec::Json]) -> Unit {
+  parent.show(fn() { rates() is Some(codec::Json::Object(_)) }, fn(at) {
     at.padding(.Is((0.0, ug_body_gap, 0.0, 0.0)), loc="src/sfpages/usage_node.mbt:1495:5-1495:49@stillfail") |> ignore
     ug_card_node(at, fn(k) {
       k.box(fn(summary) {
@@ -1381,7 +1381,7 @@ fn usage_rates_node(parent : view::View, rates : () -> Option[mbt_compat::MbtJso
 /// The page's body under its head: for `7 天` / `30 天`, the period overview + daily trend card first, then the
 /// 4-tab spending breakdown card (`对话 | 人 | 模型 | 账号`), then basis notes; for `累计`, the clean all-time summary
 /// & 12-month heatmap card.
-fn usage_body_node(parent : view::View, core : settings::Core, v : () -> Option[mbt_compat::MbtJson], chart : () -> Option[mbt_compat::MbtJson], chart_shown : () -> Option[mbt_compat::MbtJson], error : () -> Option[mbt_compat::MbtJson], page_w : () -> Double, press : UsagePress, tips? : sf::TipLayer) -> Unit {
+fn usage_body_node(parent : view::View, core : settings::Core, v : () -> Option[codec::Json], chart : () -> Option[codec::Json], chart_shown : () -> Option[codec::Json], error : () -> Option[codec::Json], page_w : () -> Double, press : UsagePress, tips? : sf::TipLayer) -> Unit {
   let details_pending = fn() { settings::flag(v(), "detailsPreparing") || settings::flag(chart(), "detailsPreparing") }
   parent.box(fn(b) {
     b.gap(.Is(ug_body_gap), loc="src/sfpages/usage_node.mbt:1538:5-1538:27@stillfail") |> ignore
@@ -1435,9 +1435,9 @@ fn usage_body_node(parent : view::View, core : settings::Core, v : () -> Option[
 /// column 760 at most in the card's middle, 24 apart, its title, its figures side by side (as many to a line as have 96
 /// across, 16 apart, in lines), the year, each device's work and where the chats came from (side by side where they
 /// have the room), when it is as of, what is missing.
-fn usage_summary_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson], page_w : () -> Double, tips? : sf::TipLayer) -> Unit {
+fn usage_summary_node(parent : view::View, v : () -> Option[codec::Json], page_w : () -> Double, tips? : sf::TipLayer) -> Unit {
   let sv = fn() { settings::field(v(), "summary") }
-  parent.show(fn() { sv() is Some(mbt_compat::MbtJson::Object(_)) }, fn(at) {
+  parent.show(fn() { sv() is Some(codec::Json::Object(_)) }, fn(at) {
     ug_card_node(at, fn(k) {
       // (as wide as the card leaves it up to its most, in its middle: ug_sum's w=Full max_w)
       k.box(fn(mid) {
@@ -1457,7 +1457,7 @@ fn usage_summary_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson]
           sum.box(fn(lists) {
             lists.row(.Is(true), loc="src/sfpages/usage_node.mbt:1609:11-1609:30@stillfail").gap(.Is(32.0), loc="src/sfpages/usage_node.mbt:1609:11-1609:44@stillfail").wraps(.Is(Some(32.0)), loc="src/sfpages/usage_node.mbt:1609:11-1609:66@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/usage_node.mbt:1609:11-1609:92@stillfail") |> ignore
             lists.box(fn(n) { usage_named_node(n, fn() { settings::field(sv(), "stations") }) }, loc="src/sfpages/usage_node.mbt:1610:11-1610:85@stillfail") |> ignore
-            lists.show(fn() { settings::field(sv(), "places") is Some(mbt_compat::MbtJson::Object(_)) }, fn(n) {
+            lists.show(fn() { settings::field(sv(), "places") is Some(codec::Json::Object(_)) }, fn(n) {
               usage_named_node(n, fn() { settings::field(sv(), "places") })
             }, loc="src/sfpages/usage_node.mbt:1611:11-1613:13@stillfail")
           }, loc="src/sfpages/usage_node.mbt:1608:9-1614:11@stillfail")
@@ -1477,7 +1477,7 @@ fn usage_summary_node(parent : view::View, v : () -> Option[mbt_compat::MbtJson]
 /// A list of the summary's (usage_named's) as node `n` of a line's: its title, each its name muted at the line's start
 /// (cut short where its line has not the room) and its value at its end; 240 across at least, growing to what its
 /// line leaves it.
-fn usage_named_node(n : view::View, lv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn usage_named_node(n : view::View, lv : () -> Option[codec::Json]) -> Unit {
   {
     n.grow(.Is(1.0), loc="src/sfpages/usage_node.mbt:1633:5-1633:20@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.mbt:1633:5-1633:41@stillfail").min_width(.Is(Some(240.0)), loc="src/sfpages/usage_node.mbt:1633:5-1633:68@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.mbt:1633:5-1633:81@stillfail") |> ignore
     sf::words_node(n, fn() { settings::text(lv(), "title") }, fn() { ug_named_title }, loc="src/sfpages/usage_node.mbt:1634:5-1634:77@stillfail") |> ignore
@@ -1502,7 +1502,7 @@ fn usage_named_node(n : view::View, lv : () -> Option[mbt_compat::MbtJson]) -> U
 /// each row its day's name first; by day each a square in its level's colour, a day after today none; by week or their
 /// running total each week a bar of its rows from the foot; each month's name over the week its first days are in
 /// (none where its weeks have not the room); under it the levels from less to more, or what a column is. 12 apart.
-fn usage_year_node(parent : view::View, av : () -> Option[mbt_compat::MbtJson], weeks : () -> Int, tips? : sf::TipLayer) -> Unit {
+fn usage_year_node(parent : view::View, av : () -> Option[codec::Json], weeks : () -> Int, tips? : sf::TipLayer) -> Unit {
   let views = fn() { collections::arr_iter(settings::strings(av(), "views")).take(2).collect() }
   let shown = fn() { if usage_pick.year.get() < views().length() { usage_pick.year.get() } else { 0 } }
   let first = fn() { 52 - weeks() }
@@ -1711,9 +1711,9 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     Some(w) => w
     Option::None => fn() { v.window_w() }
   }
-  let topic_of = fn(ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson])) { (core.topic)(ask.0, ask.1).get() }
+  let topic_of = fn(ask : (String, collections::OrderedMap[String, codec::Json])) { (core.topic)(ask.0, ask.1).get() }
   // (each read as it reads it, saying so where a choice pressed handed it what it asked: sfbase's shown_read)
-  let read_of = fn(ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson])) {
+  let read_of = fn(ask : (String, collections::OrderedMap[String, codec::Json])) {
     let r = topic_of(ask)
     sfbase::shown_read(usage_shown_at)
     r
@@ -1741,20 +1741,20 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     if in_base_series {
       return base
     }
-    { let __mbt_scrut_1 = (read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=only)).value); match __mbt_scrut_1 {
-      Option::Some(_) => { let filtered_period = __mbt_scrut_1; filtered_period }
+    { let subject = (read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=only)).value); match subject {
+      Option::Some(_) => { let filtered_period = subject; filtered_period }
       None => base
     } }
   }
   // A separate live topic keeps fast rate updates from rebuilding the historical usage view.
   let rates = fn() {
     if (src.asks_agent_rates)() {
-      (core.topic)("agentRates", ({ let __mbt_pairs_1919_34 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_1919_34) })).get().value
+      (core.topic)("agentRates", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value
     } else {
       None
     }
   }
-  let last_workload : signals::Ref[((String, Int, String, String), Option[mbt_compat::MbtJson])] = signals::ref_new((("", 0, "", ""), Option::None))
+  let last_workload : signals::Ref[((String, Int, String, String), Option[codec::Json])] = signals::ref_new((("", 0, "", ""), Option::None))
   let workload = fn() {
     if !(sfbase::usage_workload_enabled.v)() {
       return None
@@ -1765,8 +1765,8 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     let station = usage_pick.station.get()
     let key = (ws, days, day, station)
     let st = read_of(usage_workload_ask(here(), days, day=day, station=station))
-    { let __mbt_scrut_2 = (st.value); match __mbt_scrut_2 {
-      Option::Some(_) => { let cur = __mbt_scrut_2; {
+    { let subject = (st.value); match subject {
+      Option::Some(_) => { let cur = subject; {
         last_workload.v = (key, cur)
         cur
       } }
@@ -2037,15 +2037,15 @@ fn ug_centered_words(parent : view::View, words : () -> String, style : ui::Text
 /// its bones (no core asked for it); the core's `usage` view at `days` read as it changes. What it says of itself told
 /// `said`.
 pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> settings::Here, days : Int, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
-  let topic = fn() { (core.topic)("usage", ({ let __mbt_pairs_2202_44 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace)), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None)), ("prices", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_2202_44) })).get() }
+  let topic = fn() { (core.topic)("usage", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace)), ("days", codec::Json::Number(days.to_double(), Option::None)), ("prices", codec::Json::True)]; collections::ordered_map_from_array(pairs) })).get() }
   let tables = fn() { settings::items(topic().value, "prices") }
-  let merged_table = fn() -> Option[mbt_compat::MbtJson] {
+  let merged_table = fn() -> Option[codec::Json] {
     let ts = tables()
     if ts.length() == 0 {
       return Option::None
     }
     let seen : Array[String] = []
-    let merged_rows : Array[mbt_compat::MbtJson] = []
+    let merged_rows : Array[codec::Json] = []
     let mut note = ""
     for t in ts {
       let n = settings::text(Some(t), "note")
@@ -2063,7 +2063,7 @@ pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> set
     if note == "" {
       note = sf::t("web-main.usage.ratesNote")
     }
-    Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(sf::t("web-main.usage.rates"))), ("note", mbt_compat::MbtJson::String(note)), ("rows", mbt_compat::MbtJson::Array(merged_rows))])))
+    Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(sf::t("web-main.usage.rates"))), ("note", codec::Json::String(note)), ("rows", codec::Json::Array(merged_rows))])))
   }
   let wait = fn() { settings::field(topic().value, "wait") }
   let blocks = fn() {
@@ -2102,8 +2102,8 @@ pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> set
 ///|
 /// A station's prices (`tv`) on a card of its own (price_card's): its name, what its prices are, and a table of its
 /// models and their rates, as a message's table is drawn; none of its models used, said.
-fn up_card_node(parent : view::View, tv : () -> Option[mbt_compat::MbtJson], tree? : () -> Option[mbt_compat::MbtJson]) -> Unit {
-  let tree = match tree { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+fn up_card_node(parent : view::View, tv : () -> Option[codec::Json], tree? : () -> Option[codec::Json]) -> Unit {
+  let tree = match tree { Some(v) => v, None => fn() { Option::None } }
 
   sf::page_card_node(parent, fn(k) {
     sf::words_node(k, fn() { settings::text(tv(), "station") }, fn() { up_station }, loc="src/sfpages/usage_node.mbt:2283:5-2283:75@stillfail") |> ignore
@@ -2127,13 +2127,13 @@ fn up_card_node(parent : view::View, tv : () -> Option[mbt_compat::MbtJson], tre
 }
 
 ///|
-fn up_tree(tv : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+fn up_tree(tv : Option[codec::Json]) -> Option[codec::Json] {
   let rows = settings::items(tv, "rows")
   if rows.length() == 0 {
     return Option::None
   }
-  let cell = fn(s : String) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("td"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(s)])]) }
-  let row = fn(cells : Array[String]) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("tr"), mbt_compat::MbtJson::Array(collections::arr_map(cells, cell))]) }
+  let cell = fn(s : String) { codec::Json::Array([codec::Json::String("td"), codec::Json::Array([codec::Json::String(s)])]) }
+  let row = fn(cells : Array[String]) { codec::Json::Array([codec::Json::String("tr"), codec::Json::Array(collections::arr_map(cells, cell))]) }
   let head = [sf::t("web-main.model.models")]
   head.extend(collections::arr_map(settings::items(Some(rows[0]), "rates"), fn(r) { settings::text(Some(r), "label") }))
 
@@ -2144,13 +2144,13 @@ fn up_tree(tv : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
 
     trs.push(row(cells))
   }
-  Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("table"), mbt_compat::MbtJson::Array(trs)])]))
+  Some(codec::Json::Array([codec::Json::Array([codec::Json::String("table"), codec::Json::Array(trs)])]))
 }
 
 ///|
 /// A station's prices' table as Markdown (price_card's): its model, then each rate; the head the first row's rates'
 /// labels.
-fn up_markdown(tv : Option[mbt_compat::MbtJson]) -> String {
+fn up_markdown(tv : Option[codec::Json]) -> String {
   let rows = settings::items(tv, "rows")
   if rows.length() == 0 {
     return ""
@@ -2172,20 +2172,20 @@ fn up_markdown(tv : Option[mbt_compat::MbtJson]) -> String {
 ///|
 /// A made-up station's table as the core would read it (prices_sample's): its head and its four rows, each cell's words
 /// made up, for its card in a page's bones (nothing asked of the core).
-fn up_sample_tree() -> mbt_compat::MbtJson {
-  let w = fn(n : Int) { mbt_compat::MbtJson::String(sf::sample_words(n)) }
-  let cell = fn(n : Int) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("td"), mbt_compat::MbtJson::Array([w(n)])]) }
-  let row = fn(first : Int) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("tr"), mbt_compat::MbtJson::Array([cell(first), cell(3), cell(3), cell(3)])]) }
-  let table = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("table"), mbt_compat::MbtJson::Array(collections::arr_concat([row(3)], collections::arr_map([6, 8, 5, 7], row)))])
-  mbt_compat::MbtJson::Array([table])
+fn up_sample_tree() -> codec::Json {
+  let w = fn(n : Int) { codec::Json::String(sf::sample_words(n)) }
+  let cell = fn(n : Int) { codec::Json::Array([codec::Json::String("td"), codec::Json::Array([w(n)])]) }
+  let row = fn(first : Int) { codec::Json::Array([codec::Json::String("tr"), codec::Json::Array([cell(first), cell(3), cell(3), cell(3)])]) }
+  let table = codec::Json::Array([codec::Json::String("table"), codec::Json::Array(collections::arr_concat([row(3)], collections::arr_map([6, 8, 5, 7], row)))])
+  codec::Json::Array([table])
 }
 
 ///|
 /// A made-up station's prices (prices_sample's), for its card in a page's bones.
-fn up_sample() -> mbt_compat::MbtJson {
-  let w = fn(n : Int) { mbt_compat::MbtJson::String(sf::sample_words(n)) }
+fn up_sample() -> codec::Json {
+  let w = fn(n : Int) { codec::Json::String(sf::sample_words(n)) }
   let rows = collections::arr_map([6, 8, 5, 7], fn(n) {
-    mbt_compat::MbtJson::Object(({ let __mbt_pairs_2358_18 : Array[(String, mbt_compat::MbtJson)] = [("model", w(n)), ("rates", mbt_compat::MbtJson::Array(collections::arr_map([0, 1, 2], fn(_) { mbt_compat::MbtJson::Object(({ let __mbt_pairs_2358_91 : Array[(String, mbt_compat::MbtJson)] = [("label", w(3)), ("value", w(4))]; collections::ordered_map_from_array(__mbt_pairs_2358_91) })) })))]; collections::ordered_map_from_array(__mbt_pairs_2358_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("model", w(n)), ("rates", codec::Json::Array(collections::arr_map([0, 1, 2], fn(_) { codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("label", w(3)), ("value", w(4))]; collections::ordered_map_from_array(entries) })) })))]; collections::ordered_map_from_array(pairs) }))
   })
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", w(4)), ("note", w(18)), ("rows", mbt_compat::MbtJson::Array(rows))]))
+  codec::Json::Object(collections::ordered_map_from_array([("station", w(4)), ("note", w(18)), ("rows", codec::Json::Array(rows))]))
 }

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -104,7 +104,7 @@ struct Finder {
   picks : signals::Signal[Array[Int]]
   keyed : signals::Signal[Int]
   to_top : signals::Signal[Int]
-  mut held : Option[collections::OrderedMap[String, mbt_compat::MbtJson]]
+  mut held : Option[collections::OrderedMap[String, codec::Json]]
 }
 
 ///|
@@ -155,7 +155,7 @@ pub fn finder_cleared() -> Unit {
 ///|
 /// The search opened with `words` typed and `kind` alone ("" every kind): a made-up run's start.
 pub fn finder_start(words : String, kind? : String) -> Unit {
-  let kind = match kind { Some(__mbt_v) => __mbt_v, None => "" }
+  let kind = match kind { Some(v) => v, None => "" }
 
   finder_cleared()
   finder.query = words
@@ -226,11 +226,11 @@ pub fn finder_enter(close : () -> Unit) -> Unit {
 
 ///|
 /// What the `search` topic is asked for `query` over workspace `scope`, of the kind looked at alone where there is one.
-fn search_params(scope_ : String, query : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(scope_)), ("query", mbt_compat::MbtJson::String(query))])
+fn search_params(scope_ : String, query : String) -> collections::OrderedMap[String, codec::Json] {
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("query", codec::Json::String(query))])
   let kind = finder.kind.untracked()
   if kind != "" {
-    params.set("kind", mbt_compat::MbtJson::String(kind))
+    params.set("kind", codec::Json::String(kind))
   }
   params
 }
@@ -238,7 +238,7 @@ fn search_params(scope_ : String, query : String) -> collections::OrderedMap[Str
 ///|
 /// The `search` topic asked with `params` held from now: the one held before let go of where it was asked otherwise,
 /// this one as the search closes (finder_cleared).
-fn search_hold(src : sfbase::Source, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn search_hold(src : sfbase::Source, params : collections::OrderedMap[String, codec::Json]) -> Unit {
   match finder.held {
     Some(before) if before != params => (src.leave)("search", before, sfbase::TopicLeave::Legacy)
     Some(_) => return
@@ -572,10 +572,10 @@ pub fn finder_combobox_node(v : view::View, label : () -> String, close : () -> 
 /// only while it shows (View::scrolls_window), what it shows told it by that key (View::keyed_by). Its list the listbox
 /// of `combo` (finder_combobox_node), its lines to choose its options.
 pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], offered : () -> Array[Offered], stacked : () -> Bool, idle_chats? : Bool, most? : () -> Option[Double], at? : sf::ListAt, foot_in? : Double) -> Unit {
-  let idle_chats = match idle_chats { Some(__mbt_v) => __mbt_v, None => false }
-  let most = match most { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let at = match at { Some(__mbt_v) => __mbt_v, None => .Side }
-  let foot_in = match foot_in { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let idle_chats = match idle_chats { Some(v2) => v2, None => false }
+  let most = match most { Some(v2) => v2, None => fn() { Option::None } }
+  let at = match at { Some(v2) => v2, None => .Side }
+  let foot_in = match foot_in { Some(v2) => v2, None => 0.0 }
 
   let theme = fn() { sf::theme().chat_list }
   // (the words as the field has them, as they are typed: the first line chosen again as they change)
@@ -589,7 +589,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       return
     }
     finder.asked.set(a)
-    let params = match mbt_compat::mbt_json_parse(a) { Ok(__mbt_ok_218) => __mbt_ok_218, Err(_) => mbt_compat::MbtJson::Null }
+    let params = match codec::parse_json(a) { Ok(v3) => v3, Err(_) => codec::Json::Null }
     (src.call)("commands.find", params, fn(res) {
       match res {
         Ok(v) if finder.asked.untracked() == a => {
@@ -613,7 +613,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     if all.is_empty() || finder.listed_for.get() != asked.get() {
       return out
     }
-    { let __mbt_cit_607 = (finder.listed).iter(); while true { match (__mbt_cit_607.next)() { Some(l) => {
+    { let it = (finder.listed).iter(); while true { match (it.next)() { Some(l) => {
       for o in all {
         if o.id == l.id {
           out.push((l, o))
@@ -890,28 +890,28 @@ fn finder_line_shape(held : Option[(FindLine, Int)]) -> Int {
 ///|
 /// What `commands.find` is asked for `query` of `offered` (by name, id or other words, part by part; with nothing typed
 /// all but what is only found by typing).
-fn commands_params(query : String, offered : Array[Offered]) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("query", mbt_compat::MbtJson::String(query)), ("offered", mbt_compat::MbtJson::Array(collections::arr_map(offered, fn(o) {
-    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(o.id))])
+fn commands_params(query : String, offered : Array[Offered]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String(query)), ("offered", codec::Json::Array(collections::arr_map(offered, fn(o) {
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(o.id))])
     if o.label != "" {
-      m.set("label", mbt_compat::MbtJson::String(o.label))
+      m.set("label", codec::Json::String(o.label))
     }
     if o.group != "" {
-      m.set("group", mbt_compat::MbtJson::String(o.group))
+      m.set("group", codec::Json::String(o.group))
     }
     if o.words != "" {
-      m.set("words", mbt_compat::MbtJson::String(o.words))
+      m.set("words", codec::Json::String(o.words))
     }
     if o.typed {
-      m.set("typed", mbt_compat::MbtJson::True)
+      m.set("typed", codec::Json::True)
     }
     if o.version != "" {
-      m.set("version", mbt_compat::MbtJson::String(o.version))
+      m.set("version", codec::Json::String(o.version))
     }
     if o.station != "" {
-      m.set("station", mbt_compat::MbtJson::String(o.station))
+      m.set("station", codec::Json::String(o.station))
     }
-    mbt_compat::MbtJson::Object(m)
+    codec::Json::Object(m)
   })))]))
 }
 
@@ -1159,7 +1159,7 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
             // (what it says of the chat follows the words typed: found in its words, or its name alone)
             let found = fn() {
               match now() {
-                FindLine::Chat(__mbt_sp_1) if (match __mbt_sp_1.found { Some(_) => true, _ => false }) => true
+                FindLine::Chat(pos) if (match pos.found { Some(_) => true, _ => false }) => true
                 _ => false
               }
             }
@@ -1167,7 +1167,7 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
               fw.grow(view::Live::Is(1.0), loc="src/sfpages/switcher.mbt:1207:15-1207:31@stillfail").shrink(view::Live::Is(1.0), loc="src/sfpages/switcher.mbt:1207:15-1207:47@stillfail").min_width(view::Live::Is(Some(0.0)), loc="src/sfpages/switcher.mbt:1207:15-1207:72@stillfail") |> ignore
               sf::found_words_node(fw, fn() {
                 match now() {
-                  FindLine::Chat(__mbt_sp_2) if (match __mbt_sp_2.found { Some(w) => true, _ => false }) => match __mbt_sp_2.found { Some(w) => w, _ => panic("unreachable") }
+                  FindLine::Chat(pos) if (match pos.found { Some(w) => true, _ => false }) => match pos.found { Some(w) => w, _ => panic("unreachable") }
                   _ => ""
                 }
               }, fn() {

@@ -520,12 +520,11 @@ fn ClientCore::net_sample(self : ClientCore, st : String) -> Unit {
         ("rxBytes", present::cj_at(r, "rxBytes")),
         ("txBytes", present::cj_at(r, "txBytes")),
         ("samples", base_codec::json_arr(kept)),
-        // (what the mesh measures of its other ways, and the station's addresses on this network: not kept by
-        // `pion/base`'s mesh, so none)
-        ("measured", base_codec::json_null()),
+        ("measured", sc_measured_of(present::cj_at(r, "measured"))),
         ("todayRxBytes", if today.length() == 2 { today[0] } else { base_codec::json_null() }),
         ("todayTxBytes", if today.length() == 2 { today[1] } else { base_codec::json_null() }),
-        ("lan", base_codec::json_arr([])),
+        // (`reading.lan ?? []`)
+        ("lan", match present::cj_at(r, "lan") { base_codec::Json::Null => base_codec::json_arr([]); l => l }),
       ]
       let p2p_r = present::cj_at(r, "p2p")
       if present::cj_is_obj(p2p_r) {
@@ -576,6 +575,27 @@ fn ClientCore::net_sample(self : ClientCore, st : String) -> Unit {
       }
     }
   }
+}
+
+/// What the mesh measured of the station's other ways as a reading says it (`{measuring, relays: [[relay, ms]], moved}`),
+/// as `#sampleNet` keeps it (`{measuring, relays: [{relay, rttMs}], moved}`); null where the reading has none.
+fn sc_measured_of(m : base_codec::Json) -> base_codec::Json {
+  if !present::cj_is_obj(m) {
+    return base_codec::json_null()
+  }
+  let relays : Array[base_codec::Json] = []
+  for pair in present::cj_arr(m, "relays") {
+    let two = present::cj_arr_of(pair)
+    relays.push(base_codec::json_obj([
+      ("relay", if two.length() > 0 { two[0] } else { base_codec::json_null() }),
+      ("rttMs", if two.length() > 1 { two[1] } else { base_codec::json_null() }),
+    ]))
+  }
+  base_codec::json_obj([
+    ("measuring", present::cj_at(m, "measuring")),
+    ("relays", base_codec::json_arr(relays)),
+    ("moved", present::cj_at(m, "moved")),
+  ])
 }
 
 /// `packetsSince`: the packets sent and lost on the same path since the last reading.

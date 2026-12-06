@@ -28,7 +28,7 @@ fn story_overlay_host(card : view::View, layer : () -> Option[view::View], make 
 ///|
 /// Wave 3 stories, after Wave 2's.
 fn stories_wave3(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Story] {
-  let layer = match layer { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+  let layer = match layer { Some(v2) => v2, None => fn() { Option::None } }
 
   [Story::{
     key: "empty-state",

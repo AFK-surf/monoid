@@ -15,7 +15,7 @@ import "view"
 /// Where a box of `color` is drawn (its rect: x, y, width, height), the one there is.
 fn painted_at(t : ui::Tester, color : Int64) -> (Double, Double, Double, Double) {
   let found = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 >> 8 == color >> 8 })
-  { let __mbt_aa_1 = found.length(); let __mbt_aa_2 = 1; let __mbt_aa_3 : String = "one box of \{color}"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at panel_nodes_wbtest.mbt:9" + ": " + __mbt_aa_3) } }
+  if !(found.length() == 1) { panic("assert_eq failed at panel_nodes_wbtest.mbt:9: one box of \{color}") }
   // (to a thousandth of a point: what one layout sums another way, never seen)
   let near = fn(v : Double) { dmath::round_half_up((v * 1000.0)) / 1000.0 }
   (near(found[0].0), near(found[0].1), near(found[0].2), near(found[0].3))
@@ -48,7 +48,7 @@ fn foot_ink_node(v : view::View, w : Double, ink : Int64) -> Unit {
 /// Where the body's and the foot's boxes are drawn once the panel is in, and its head's words and its close button,
 /// then closed by Escape and gone.
 fn body_and_foot(t : ui::Tester, close? : Bool) -> ((Double, Double, Double, Double), (Double, Double, Double, Double), Array[String], String) {
-  let close = match close { Some(__mbt_v) => __mbt_v, None => false }
+  let close = match close { Some(v) => v, None => false }
 
   t.run_for(ui::move_most_ms)
   // (in any order: as the tree draws them)
@@ -59,7 +59,7 @@ fn body_and_foot(t : ui::Tester, close? : Bool) -> ((Double, Double, Double, Dou
   let at = (painted_at(t, body_ink), painted_at(t, foot_ink), words, "\{ui::some_text(collections::opt_map(close, ui::rect_text))}")
   t.key(ui::key_escape)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_4 = sf::presenter_visible(); let __mbt_aa_5 : String = "gone"; if __mbt_aa_4 { panic("assertion failed at panel_nodes_wbtest.mbt:54: " + __mbt_aa_5) } }
+  if sf::presenter_visible() { panic("assertion failed at panel_nodes_wbtest.mbt:54: gone") }
   at
 }
 
@@ -69,9 +69,9 @@ test "大屏: a panel beside what opened it whose body and foot are nodes: each 
   sf::panel_nodes("面板", from=sf::Anchor::At(600.0, 300.0, 0.0, 0.0), foot=fn(v, _) { foot_ink_node(v, 60.0, foot_ink) }, fn(v, _) {
     ink_node(v, 40.0, 36.0, body_ink)
   })
-  { let __mbt_aa_6 = body_and_foot(t); let __mbt_aa_7 : String = (
+  { let got = body_and_foot(t); let want : String = (
     #|((606, 342, 40, 36), (828, 386, 60, 32), ["A (532, 18, 4, 8)", "A (241, 438, 4, 8)", "A (268, 178, 4, 8)", "周 (266, 438, 8, 8)", "林 (252, 178, 8, 8)", "林 (253, 438, 8, 8)", "今天 (66, 65, 212, 18)", "+2 (264, 637, 12, 18)", "个 (20.5, 719, 13, 20)", "你 (516.5, 16, 11, 12)", "待处理 (66, 173, 36, 18)", "星 (20.5, 683, 13, 20)", "昨天 (66, 381, 212, 18)", "新建对话 (90, 17, 152, 20)", "星期三 (66, 585, 212, 18)", "面板 (622, 318, 252, 20)", "发消息 (402, 710, 772, 22)", "忽略 (408, 241.6, 24, 18)", "周报的模板 (82, 671, 174, 20)", "搜索全部内容 (90, 19, 188, 20)", "整理发布清单 (408, 12, 96, 20)", "整理发布清单 (82, 95, 174, 20)", "Willow (420, 664, 36, 18)", "一起换 (454, 181.6, 396, 20)", "先不换 (454, 127.6, 396, 20)", "5 分钟前 (450, 529.7, 44, 18)", "Claude (408, 35.5, 36, 18)", "等 林 决定 (408, 87.6, 60, 18)", "Claude (408, 358.6, 36, 18)", "Claude (408, 529.7, 36, 18)", "Claude (494.5, 664, 36, 18)", "迁移数据库的演练 (66, 615, 168, 20)", "30 分钟前 (450, 35.5, 49.5, 18)", "夜里的构建又失败了 (82, 207, 174, 20)", "15 分钟前 (450, 358.6, 49.5, 18)", "把旧的截图都换成新的 (66, 523, 190, 20)", "开关和三处颜色都改好了 (82, 285, 132, 18)", "盯着 CI，绿了告诉我 (66, 319, 190, 20)", "首页的列表改成按天分组 (82, 151, 174, 20)", "等你在浏览器里登录 (426, 456.7, 108, 18)", "Slack 里问的报销流程 (66, 467, 168, 20)", "模板放在共享文件夹的第一层 (66, 693, 188, 18)", "给设置页加一个深色模式开关 (82, 263, 174, 20)", "已经把三个步骤整理成一页文档 (66, 489, 188, 18)", "正在核对第三项：安装包的签名 (66, 117, 168, 18)", "和 Ana 一起看新版的引导页 (66, 411, 190, 20)", "Ana：第二屏的插画可以再小一点 (66, 433, 137, 18)", "把首页和聊天页的截图都更新 (454, 201.6, 396, 18)", "这次只改列表，截图下次再说 (454, 147.6, 396, 18)", "演练到第二步时 Maple 断开了 (66, 637, 132, 18)", "在 Willow 上登录 gh (426, 436.7, 324, 18)", "推送截图前要先登录 gh。 (408, 383.6, 760, 23.1)", "监控中：每 5 分钟看一次主干的构建 (82, 341, 172, 18)", "测试机的磁盘满了，要不要清理旧的缓存？ (82, 229, 172, 18)", " · 分组的标题用相对日期还是具体日期？ (102, 173, 114, 18)", "Willow 上 codex 的登录已失效：请在设置里重新登录 (644, 293.6, 288, 22)", "做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。 (408, 554.7, 760, 23.1)", "高度先按 90 估，量过一次就记住。深色模式我一起看。要不要把旧的截图也一起换掉？ (408, 60.5, 760, 23.1)"], "None")
-  ); inspect_eq(repr_tuple([{ let __mbt_dbg_t_1 = __mbt_aa_6.0; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_1.0), dmath::format_double_shortest(__mbt_dbg_t_1.1), dmath::format_double_shortest(__mbt_dbg_t_1.2), dmath::format_double_shortest(__mbt_dbg_t_1.3)]) }, { let __mbt_dbg_t_2 = __mbt_aa_6.1; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_2.0), dmath::format_double_shortest(__mbt_dbg_t_2.1), dmath::format_double_shortest(__mbt_dbg_t_2.2), dmath::format_double_shortest(__mbt_dbg_t_2.3)]) }, repr_array(collections::arr_map(__mbt_aa_6.2, fn(__mbt_dbg_x_3) { utf16::debug_quote(__mbt_dbg_x_3) })), utf16::debug_quote(__mbt_aa_6.3)]), __mbt_aa_7, "panel_nodes_wbtest.mbt:64") }
+  ); inspect_eq(repr_tuple([{ let tup = got.0; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }, { let tup = got.1; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }, repr_array(collections::arr_map(got.2, fn(x) { utf16::debug_quote(x) })), utf16::debug_quote(got.3)]), want, "panel_nodes_wbtest.mbt:64") }
 }
 
 ///|
@@ -80,9 +80,9 @@ test "大屏: an untitled panel beside what opened it whose body is nodes, ruled
   sf::panel_nodes("", from=sf::Anchor::At(600.0, 300.0, 0.0, 0.0), ruled=true, foot=fn(v, _) { foot_ink_node(v, 60.0, foot_ink) }, fn(v, _) {
     ink_node(v, 40.0, 36.0, body_ink)
   })
-  { let __mbt_aa_8 = body_and_foot(t); let __mbt_aa_9 : String = (
+  { let got = body_and_foot(t); let want : String = (
     #|((606, 312, 40, 36), (828, 362.5, 60, 32), ["A (532, 18, 4, 8)", "A (241, 438, 4, 8)", "A (268, 178, 4, 8)", "周 (266, 438, 8, 8)", "林 (252, 178, 8, 8)", "林 (253, 438, 8, 8)", "今天 (66, 65, 212, 18)", "+2 (264, 637, 12, 18)", "个 (20.5, 719, 13, 20)", "你 (516.5, 16, 11, 12)", "待处理 (66, 173, 36, 18)", "星 (20.5, 683, 13, 20)", "昨天 (66, 381, 212, 18)", "新建对话 (90, 17, 152, 20)", "星期三 (66, 585, 212, 18)", "发消息 (402, 710, 772, 22)", "忽略 (408, 241.6, 24, 18)", "周报的模板 (82, 671, 174, 20)", "搜索全部内容 (90, 19, 188, 20)", "整理发布清单 (408, 12, 96, 20)", "整理发布清单 (82, 95, 174, 20)", "Willow (420, 664, 36, 18)", "一起换 (454, 181.6, 396, 20)", "先不换 (454, 127.6, 396, 20)", "5 分钟前 (450, 529.7, 44, 18)", "Claude (408, 35.5, 36, 18)", "等 林 决定 (408, 87.6, 60, 18)", "Claude (408, 358.6, 36, 18)", "Claude (408, 529.7, 36, 18)", "Claude (494.5, 664, 36, 18)", "迁移数据库的演练 (66, 615, 168, 20)", "30 分钟前 (450, 35.5, 49.5, 18)", "夜里的构建又失败了 (82, 207, 174, 20)", "15 分钟前 (450, 358.6, 49.5, 18)", "把旧的截图都换成新的 (66, 523, 190, 20)", "开关和三处颜色都改好了 (82, 285, 132, 18)", "盯着 CI，绿了告诉我 (66, 319, 190, 20)", "首页的列表改成按天分组 (82, 151, 174, 20)", "等你在浏览器里登录 (426, 456.7, 108, 18)", "Slack 里问的报销流程 (66, 467, 168, 20)", "模板放在共享文件夹的第一层 (66, 693, 188, 18)", "给设置页加一个深色模式开关 (82, 263, 174, 20)", "已经把三个步骤整理成一页文档 (66, 489, 188, 18)", "正在核对第三项：安装包的签名 (66, 117, 168, 18)", "和 Ana 一起看新版的引导页 (66, 411, 190, 20)", "Ana：第二屏的插画可以再小一点 (66, 433, 137, 18)", "把首页和聊天页的截图都更新 (454, 201.6, 396, 18)", "这次只改列表，截图下次再说 (454, 147.6, 396, 18)", "演练到第二步时 Maple 断开了 (66, 637, 132, 18)", "在 Willow 上登录 gh (426, 436.7, 324, 18)", "推送截图前要先登录 gh。 (408, 383.6, 760, 23.1)", "监控中：每 5 分钟看一次主干的构建 (82, 341, 172, 18)", "测试机的磁盘满了，要不要清理旧的缓存？ (82, 229, 172, 18)", " · 分组的标题用相对日期还是具体日期？ (102, 173, 114, 18)", "Willow 上 codex 的登录已失效：请在设置里重新登录 (644, 293.6, 288, 22)", "做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。 (408, 554.7, 760, 23.1)", "高度先按 90 估，量过一次就记住。深色模式我一起看。要不要把旧的截图也一起换掉？ (408, 60.5, 760, 23.1)"], "None")
-  ); inspect_eq(repr_tuple([{ let __mbt_dbg_t_1 = __mbt_aa_8.0; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_1.0), dmath::format_double_shortest(__mbt_dbg_t_1.1), dmath::format_double_shortest(__mbt_dbg_t_1.2), dmath::format_double_shortest(__mbt_dbg_t_1.3)]) }, { let __mbt_dbg_t_2 = __mbt_aa_8.1; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_2.0), dmath::format_double_shortest(__mbt_dbg_t_2.1), dmath::format_double_shortest(__mbt_dbg_t_2.2), dmath::format_double_shortest(__mbt_dbg_t_2.3)]) }, repr_array(collections::arr_map(__mbt_aa_8.2, fn(__mbt_dbg_x_3) { utf16::debug_quote(__mbt_dbg_x_3) })), utf16::debug_quote(__mbt_aa_8.3)]), __mbt_aa_9, "panel_nodes_wbtest.mbt:143") }
+  ); inspect_eq(repr_tuple([{ let tup = got.0; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }, { let tup = got.1; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }, repr_array(collections::arr_map(got.2, fn(x) { utf16::debug_quote(x) })), utf16::debug_quote(got.3)]), want, "panel_nodes_wbtest.mbt:143") }
 }
 
 ///|
@@ -91,9 +91,9 @@ test "大屏: a panel in the middle of the window whose body and foot are nodes,
   sf::panel_nodes("对话框", description="它说的话", from=.Unanchored, foot=fn(v, _) { foot_ink_node(v, 60.0, foot_ink) }, fn(v, _) {
     ink_node(v, 40.0, 36.0, body_ink)
   })
-  { let __mbt_aa_10 = body_and_foot(t, close=true); let __mbt_aa_11 : String = (
+  { let got = body_and_foot(t, close=true); let want : String = (
     #|((404, 395, 40, 36), (818, 455, 60, 32), ["A (532, 18, 4, 8)", "A (241, 438, 4, 8)", "A (268, 178, 4, 8)", "周 (266, 438, 8, 8)", "林 (252, 178, 8, 8)", "林 (253, 438, 8, 8)", "今天 (66, 65, 212, 18)", "+2 (264, 637, 12, 18)", "个 (20.5, 719, 13, 20)", "你 (516.5, 16, 11, 12)", "待处理 (66, 173, 36, 18)", "星 (20.5, 683, 13, 20)", "昨天 (66, 381, 212, 18)", "对话框 (404, 318, 51, 22)", "新建对话 (90, 17, 152, 20)", "星期三 (66, 585, 212, 18)", "发消息 (402, 710, 772, 22)", "忽略 (408, 241.6, 24, 18)", "周报的模板 (82, 671, 174, 20)", "它说的话 (404, 357, 472, 20)", "搜索全部内容 (90, 19, 188, 20)", "整理发布清单 (408, 12, 96, 20)", "整理发布清单 (82, 95, 174, 20)", "Willow (420, 664, 36, 18)", "一起换 (454, 181.6, 396, 20)", "先不换 (454, 127.6, 396, 20)", "5 分钟前 (450, 529.7, 44, 18)", "Claude (408, 35.5, 36, 18)", "等 林 决定 (408, 87.6, 60, 18)", "Claude (408, 358.6, 36, 18)", "Claude (408, 529.7, 36, 18)", "Claude (494.5, 664, 36, 18)", "迁移数据库的演练 (66, 615, 168, 20)", "30 分钟前 (450, 35.5, 49.5, 18)", "夜里的构建又失败了 (82, 207, 174, 20)", "15 分钟前 (450, 358.6, 49.5, 18)", "把旧的截图都换成新的 (66, 523, 190, 20)", "开关和三处颜色都改好了 (82, 285, 132, 18)", "盯着 CI，绿了告诉我 (66, 319, 190, 20)", "首页的列表改成按天分组 (82, 151, 174, 20)", "等你在浏览器里登录 (426, 456.7, 108, 18)", "Slack 里问的报销流程 (66, 467, 168, 20)", "模板放在共享文件夹的第一层 (66, 693, 188, 18)", "给设置页加一个深色模式开关 (82, 263, 174, 20)", "已经把三个步骤整理成一页文档 (66, 489, 188, 18)", "正在核对第三项：安装包的签名 (66, 117, 168, 18)", "和 Ana 一起看新版的引导页 (66, 411, 190, 20)", "Ana：第二屏的插画可以再小一点 (66, 433, 137, 18)", "把首页和聊天页的截图都更新 (454, 201.6, 396, 18)", "这次只改列表，截图下次再说 (454, 147.6, 396, 18)", "演练到第二步时 Maple 断开了 (66, 637, 132, 18)", "在 Willow 上登录 gh (426, 436.7, 324, 18)", "推送截图前要先登录 gh。 (408, 383.6, 760, 23.1)", "监控中：每 5 分钟看一次主干的构建 (82, 341, 172, 18)", "测试机的磁盘满了，要不要清理旧的缓存？ (82, 229, 172, 18)", " · 分组的标题用相对日期还是具体日期？ (102, 173, 114, 18)", "Willow 上 codex 的登录已失效：请在设置里重新登录 (644, 293.6, 288, 22)", "做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。 (408, 554.7, 760, 23.1)", "高度先按 90 估，量过一次就记住。深色模式我一起看。要不要把旧的截图也一起换掉？ (408, 60.5, 760, 23.1)"], "Some((844, 311, 36, 36))")
-  ); inspect_eq(repr_tuple([{ let __mbt_dbg_t_1 = __mbt_aa_10.0; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_1.0), dmath::format_double_shortest(__mbt_dbg_t_1.1), dmath::format_double_shortest(__mbt_dbg_t_1.2), dmath::format_double_shortest(__mbt_dbg_t_1.3)]) }, { let __mbt_dbg_t_2 = __mbt_aa_10.1; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_2.0), dmath::format_double_shortest(__mbt_dbg_t_2.1), dmath::format_double_shortest(__mbt_dbg_t_2.2), dmath::format_double_shortest(__mbt_dbg_t_2.3)]) }, repr_array(collections::arr_map(__mbt_aa_10.2, fn(__mbt_dbg_x_3) { utf16::debug_quote(__mbt_dbg_x_3) })), utf16::debug_quote(__mbt_aa_10.3)]), __mbt_aa_11, "panel_nodes_wbtest.mbt:221") }
+  ); inspect_eq(repr_tuple([{ let tup = got.0; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }, { let tup = got.1; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }, repr_array(collections::arr_map(got.2, fn(x) { utf16::debug_quote(x) })), utf16::debug_quote(got.3)]), want, "panel_nodes_wbtest.mbt:221") }
 }
 
 ///|
@@ -102,9 +102,9 @@ test "大屏: an untitled form whose body and foot are nodes: each where it was 
   sf::panel_nodes("", from=sf::Anchor::At(600.0, 300.0, 0.0, 0.0), form=true, foot=fn(v, _) { foot_ink_node(v, 60.0, foot_ink) }, fn(v, _) {
     ink_node(v, 40.0, 36.0, body_ink)
   })
-  { let __mbt_aa_12 = body_and_foot(t); let __mbt_aa_13 : String = (
+  { let got = body_and_foot(t); let want : String = (
     #|((404, 371, 40, 36), (818, 431, 60, 32), ["A (532, 18, 4, 8)", "A (241, 438, 4, 8)", "A (268, 178, 4, 8)", "周 (266, 438, 8, 8)", "林 (252, 178, 8, 8)", "林 (253, 438, 8, 8)", "今天 (66, 65, 212, 18)", "+2 (264, 637, 12, 18)", "个 (20.5, 719, 13, 20)", "你 (516.5, 16, 11, 12)", "待处理 (66, 173, 36, 18)", "星 (20.5, 683, 13, 20)", "昨天 (66, 381, 212, 18)", "新建对话 (90, 17, 152, 20)", "星期三 (66, 585, 212, 18)", "发消息 (402, 710, 772, 22)", "忽略 (408, 241.6, 24, 18)", "周报的模板 (82, 671, 174, 20)", "搜索全部内容 (90, 19, 188, 20)", "整理发布清单 (408, 12, 96, 20)", "整理发布清单 (82, 95, 174, 20)", "Willow (420, 664, 36, 18)", "一起换 (454, 181.6, 396, 20)", "先不换 (454, 127.6, 396, 20)", "5 分钟前 (450, 529.7, 44, 18)", "Claude (408, 35.5, 36, 18)", "等 林 决定 (408, 87.6, 60, 18)", "Claude (408, 358.6, 36, 18)", "Claude (408, 529.7, 36, 18)", "Claude (494.5, 664, 36, 18)", "迁移数据库的演练 (66, 615, 168, 20)", "30 分钟前 (450, 35.5, 49.5, 18)", "夜里的构建又失败了 (82, 207, 174, 20)", "15 分钟前 (450, 358.6, 49.5, 18)", "把旧的截图都换成新的 (66, 523, 190, 20)", "开关和三处颜色都改好了 (82, 285, 132, 18)", "盯着 CI，绿了告诉我 (66, 319, 190, 20)", "首页的列表改成按天分组 (82, 151, 174, 20)", "等你在浏览器里登录 (426, 456.7, 108, 18)", "Slack 里问的报销流程 (66, 467, 168, 20)", "模板放在共享文件夹的第一层 (66, 693, 188, 18)", "给设置页加一个深色模式开关 (82, 263, 174, 20)", "已经把三个步骤整理成一页文档 (66, 489, 188, 18)", "正在核对第三项：安装包的签名 (66, 117, 168, 18)", "和 Ana 一起看新版的引导页 (66, 411, 190, 20)", "Ana：第二屏的插画可以再小一点 (66, 433, 137, 18)", "把首页和聊天页的截图都更新 (454, 201.6, 396, 18)", "这次只改列表，截图下次再说 (454, 147.6, 396, 18)", "演练到第二步时 Maple 断开了 (66, 637, 132, 18)", "在 Willow 上登录 gh (426, 436.7, 324, 18)", "推送截图前要先登录 gh。 (408, 383.6, 760, 23.1)", "监控中：每 5 分钟看一次主干的构建 (82, 341, 172, 18)", "测试机的磁盘满了，要不要清理旧的缓存？ (82, 229, 172, 18)", " · 分组的标题用相对日期还是具体日期？ (102, 173, 114, 18)", "Willow 上 codex 的登录已失效：请在设置里重新登录 (644, 293.6, 288, 22)", "做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。 (408, 554.7, 760, 23.1)", "高度先按 90 估，量过一次就记住。深色模式我一起看。要不要把旧的截图也一起换掉？ (408, 60.5, 760, 23.1)"], "None")
-  ); inspect_eq(repr_tuple([{ let __mbt_dbg_t_1 = __mbt_aa_12.0; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_1.0), dmath::format_double_shortest(__mbt_dbg_t_1.1), dmath::format_double_shortest(__mbt_dbg_t_1.2), dmath::format_double_shortest(__mbt_dbg_t_1.3)]) }, { let __mbt_dbg_t_2 = __mbt_aa_12.1; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_2.0), dmath::format_double_shortest(__mbt_dbg_t_2.1), dmath::format_double_shortest(__mbt_dbg_t_2.2), dmath::format_double_shortest(__mbt_dbg_t_2.3)]) }, repr_array(collections::arr_map(__mbt_aa_12.2, fn(__mbt_dbg_x_3) { utf16::debug_quote(__mbt_dbg_x_3) })), utf16::debug_quote(__mbt_aa_12.3)]), __mbt_aa_13, "panel_nodes_wbtest.mbt:302") }
+  ); inspect_eq(repr_tuple([{ let tup = got.0; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }, { let tup = got.1; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }, repr_array(collections::arr_map(got.2, fn(x) { utf16::debug_quote(x) })), utf16::debug_quote(got.3)]), want, "panel_nodes_wbtest.mbt:302") }
 }
 
 ///|
@@ -117,17 +117,17 @@ test "大屏: a panel whose body is nodes: drawn by the window's tree, read out 
     ink_node(v, 40.0, 36.0, body_ink)
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_14 = tree_said(.Dialog, "节点面板") is Some(_); let __mbt_aa_15 : String = "the tree's"; if !(__mbt_aa_14) { panic("assertion failed at panel_nodes_wbtest.mbt:384: " + __mbt_aa_15) } }
-  { let __mbt_aa_16 = sf::presenting(); if !(__mbt_aa_16) { panic("assertion failed at panel_nodes_wbtest.mbt:385: expected true") } }
+  if !(tree_said(.Dialog, "节点面板") is Some(_)) { panic("assertion failed at panel_nodes_wbtest.mbt:384: the tree's") }
+  if !(sf::presenting()) { panic("assertion failed at panel_nodes_wbtest.mbt:385: expected true") }
   (close_it.v)()
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_17 = (sf::presenting(), sf::presenter_visible(), gone.v); let __mbt_aa_18 = (false, false, 0); if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at panel_nodes_wbtest.mbt:388") } }
+  if !((sf::presenting(), sf::presenter_visible(), gone.v) == (false, false, 0)) { panic("assert_eq failed at panel_nodes_wbtest.mbt:388") }
   sf::panel_nodes("节点面板", from=.Unanchored, gone=fn() { gone.v += 1 }, fn(v, _) { ink_node(v, 40.0, 36.0, body_ink) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_19 = tree_said(.Dialog, "节点面板") is Some(_); let __mbt_aa_20 : String = "the tree's, in the middle"; if !(__mbt_aa_19) { panic("assertion failed at panel_nodes_wbtest.mbt:391: " + __mbt_aa_20) } }
+  if !(tree_said(.Dialog, "节点面板") is Some(_)) { panic("assertion failed at panel_nodes_wbtest.mbt:391: the tree's, in the middle") }
   t.key(ui::key_escape)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_21 = (sf::presenting(), sf::presenter_visible(), gone.v); let __mbt_aa_22 = (false, false, 1); if !(__mbt_aa_21 == __mbt_aa_22) { panic("assert_eq failed at panel_nodes_wbtest.mbt:394") } }
+  if !((sf::presenting(), sf::presenter_visible(), gone.v) == (false, false, 1)) { panic("assert_eq failed at panel_nodes_wbtest.mbt:394") }
 }
 
 ///|
@@ -136,9 +136,9 @@ test "大屏: an untitled panel in the middle of the window whose body and foot 
   sf::panel_nodes("", from=.Unanchored, foot=fn(v, _) { foot_ink_node(v, 60.0, foot_ink) }, fn(v, _) {
     ink_node(v, 40.0, 36.0, body_ink)
   })
-  { let __mbt_aa_23 = body_and_foot(t, close=true); let __mbt_aa_24 : String = (
+  { let got = body_and_foot(t, close=true); let want : String = (
     #|((404, 371, 40, 36), (818, 431, 60, 32), ["A (532, 18, 4, 8)", "A (241, 438, 4, 8)", "A (268, 178, 4, 8)", "周 (266, 438, 8, 8)", "林 (252, 178, 8, 8)", "林 (253, 438, 8, 8)", "今天 (66, 65, 212, 18)", "+2 (264, 637, 12, 18)", "个 (20.5, 719, 13, 20)", "你 (516.5, 16, 11, 12)", "待处理 (66, 173, 36, 18)", "星 (20.5, 683, 13, 20)", "昨天 (66, 381, 212, 18)", "新建对话 (90, 17, 152, 20)", "星期三 (66, 585, 212, 18)", "发消息 (402, 710, 772, 22)", "忽略 (408, 241.6, 24, 18)", "周报的模板 (82, 671, 174, 20)", "搜索全部内容 (90, 19, 188, 20)", "整理发布清单 (408, 12, 96, 20)", "整理发布清单 (82, 95, 174, 20)", "Willow (420, 664, 36, 18)", "一起换 (454, 181.6, 396, 20)", "先不换 (454, 127.6, 396, 20)", "5 分钟前 (450, 529.7, 44, 18)", "Claude (408, 35.5, 36, 18)", "等 林 决定 (408, 87.6, 60, 18)", "Claude (408, 358.6, 36, 18)", "Claude (408, 529.7, 36, 18)", "Claude (494.5, 664, 36, 18)", "迁移数据库的演练 (66, 615, 168, 20)", "30 分钟前 (450, 35.5, 49.5, 18)", "夜里的构建又失败了 (82, 207, 174, 20)", "15 分钟前 (450, 358.6, 49.5, 18)", "把旧的截图都换成新的 (66, 523, 190, 20)", "开关和三处颜色都改好了 (82, 285, 132, 18)", "盯着 CI，绿了告诉我 (66, 319, 190, 20)", "首页的列表改成按天分组 (82, 151, 174, 20)", "等你在浏览器里登录 (426, 456.7, 108, 18)", "Slack 里问的报销流程 (66, 467, 168, 20)", "模板放在共享文件夹的第一层 (66, 693, 188, 18)", "给设置页加一个深色模式开关 (82, 263, 174, 20)", "已经把三个步骤整理成一页文档 (66, 489, 188, 18)", "正在核对第三项：安装包的签名 (66, 117, 168, 18)", "和 Ana 一起看新版的引导页 (66, 411, 190, 20)", "Ana：第二屏的插画可以再小一点 (66, 433, 137, 18)", "把首页和聊天页的截图都更新 (454, 201.6, 396, 18)", "这次只改列表，截图下次再说 (454, 147.6, 396, 18)", "演练到第二步时 Maple 断开了 (66, 637, 132, 18)", "在 Willow 上登录 gh (426, 436.7, 324, 18)", "推送截图前要先登录 gh。 (408, 383.6, 760, 23.1)", "监控中：每 5 分钟看一次主干的构建 (82, 341, 172, 18)", "测试机的磁盘满了，要不要清理旧的缓存？ (82, 229, 172, 18)", " · 分组的标题用相对日期还是具体日期？ (102, 173, 114, 18)", "Willow 上 codex 的登录已失效：请在设置里重新登录 (644, 293.6, 288, 22)", "做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。 (408, 554.7, 760, 23.1)", "高度先按 90 估，量过一次就记住。深色模式我一起看。要不要把旧的截图也一起换掉？ (408, 60.5, 760, 23.1)"], "Some((844, 335, 36, 36))")
-  ); inspect_eq(repr_tuple([{ let __mbt_dbg_t_1 = __mbt_aa_23.0; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_1.0), dmath::format_double_shortest(__mbt_dbg_t_1.1), dmath::format_double_shortest(__mbt_dbg_t_1.2), dmath::format_double_shortest(__mbt_dbg_t_1.3)]) }, { let __mbt_dbg_t_2 = __mbt_aa_23.1; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_2.0), dmath::format_double_shortest(__mbt_dbg_t_2.1), dmath::format_double_shortest(__mbt_dbg_t_2.2), dmath::format_double_shortest(__mbt_dbg_t_2.3)]) }, repr_array(collections::arr_map(__mbt_aa_23.2, fn(__mbt_dbg_x_3) { utf16::debug_quote(__mbt_dbg_x_3) })), utf16::debug_quote(__mbt_aa_23.3)]), __mbt_aa_24, "panel_nodes_wbtest.mbt:403") }
+  ); inspect_eq(repr_tuple([{ let tup = got.0; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }, { let tup = got.1; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }, repr_array(collections::arr_map(got.2, fn(x) { utf16::debug_quote(x) })), utf16::debug_quote(got.3)]), want, "panel_nodes_wbtest.mbt:403") }
 }
 
 ///|
@@ -151,7 +151,7 @@ fn hugging(t : ui::Tester) -> ((Double, Double, Double, Double), (Double, Double
     let boxes = (painted_at(t, body_ink), painted_at(t, foot_ink))
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25 = sf::presenter_visible(); let __mbt_aa_26 : String = "gone"; if __mbt_aa_25 { panic("assertion failed at panel_nodes_wbtest.mbt:485: " + __mbt_aa_26) } }
+    if sf::presenter_visible() { panic("assertion failed at panel_nodes_wbtest.mbt:485: gone") }
     boxes
   }
   sf::panel_nodes("列表", from=.Unanchored, tall=0.78, hugs=true, foot=fn(v, _) { foot_ink_node(v, 60.0, foot_ink) }, fn(v, _) {
@@ -164,9 +164,9 @@ fn hugging(t : ui::Tester) -> ((Double, Double, Double, Double), (Double, Double
 test "a panel a share of the window caps whose body is nodes, as tall as what it holds (hugs): its list's row and its foot where they were beside the old frame's, as a sheet and in the middle of the window" {
   let sheet = hugging(menu_tester(390.0, 844.0, 2))
   let dialog = hugging(menu_tester(1280.0, 800.0, 0))
-  { let __mbt_aa_27 = (sheet, dialog); let __mbt_aa_28 : String = (
+  { let got = (sheet, dialog); let want : String = (
     #|(((6, 700, 40, 36), (302, 784, 60, 32)), ((396, 382, 40, 36), (818, 442, 60, 32)))
-  ); inspect_eq(repr_tuple([{ let __mbt_dbg_t_1 = __mbt_aa_27.0; repr_tuple([{ let __mbt_dbg_t_11 = __mbt_dbg_t_1.0; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_11.0), dmath::format_double_shortest(__mbt_dbg_t_11.1), dmath::format_double_shortest(__mbt_dbg_t_11.2), dmath::format_double_shortest(__mbt_dbg_t_11.3)]) }, { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_12.0), dmath::format_double_shortest(__mbt_dbg_t_12.1), dmath::format_double_shortest(__mbt_dbg_t_12.2), dmath::format_double_shortest(__mbt_dbg_t_12.3)]) }]) }, { let __mbt_dbg_t_2 = __mbt_aa_27.1; repr_tuple([{ let __mbt_dbg_t_21 = __mbt_dbg_t_2.0; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_21.0), dmath::format_double_shortest(__mbt_dbg_t_21.1), dmath::format_double_shortest(__mbt_dbg_t_21.2), dmath::format_double_shortest(__mbt_dbg_t_21.3)]) }, { let __mbt_dbg_t_22 = __mbt_dbg_t_2.1; repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_22.0), dmath::format_double_shortest(__mbt_dbg_t_22.1), dmath::format_double_shortest(__mbt_dbg_t_22.2), dmath::format_double_shortest(__mbt_dbg_t_22.3)]) }]) }]), __mbt_aa_28, "panel_nodes_wbtest.mbt:498") }
+  ); inspect_eq(repr_tuple([{ let t = got.0; repr_tuple([{ let tup = t.0; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }, { let tup = t.1; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }]) }, { let t = got.1; repr_tuple([{ let tup = t.0; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }, { let tup = t.1; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }]) }]), want, "panel_nodes_wbtest.mbt:498") }
 }
 
 ///|
@@ -187,14 +187,14 @@ test "a panel whose body says its field is typed in as it opens: that field has 
       sf::words_node(v, fn() { "说明" }, fn() { sf::meta }, loc="src/sfapp/panel_nodes_wbtest.mbt:528:7-528:58@stillfail") |> ignore
     })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_29 = t.focus_said().starts_with("TextField \"名字\""); let __mbt_aa_30 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_29) { panic("assertion failed at panel_nodes_wbtest.mbt:531: " + __mbt_aa_30) } }
+    if !(t.focus_said().starts_with("TextField \"名字\"")) { panic("assertion failed at panel_nodes_wbtest.mbt:531: \{at}: \{t.focus_said()}") }
     if platform == 2 {
-      { let __mbt_aa_31 = t.ime().0; let __mbt_aa_32 : String = "\{at}: the input method"; if !(__mbt_aa_31) { panic("assertion failed at panel_nodes_wbtest.mbt:533: " + __mbt_aa_32) } }
+      if !(t.ime().0) { panic("assertion failed at panel_nodes_wbtest.mbt:533: \{at}: the input method") }
     }
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_33 = sf::presenter_visible(); let __mbt_aa_34 : String = "\{at}: gone"; if __mbt_aa_33 { panic("assertion failed at panel_nodes_wbtest.mbt:537: " + __mbt_aa_34) } }
-    { let __mbt_aa_35 = t.focus_said(); let __mbt_aa_36 = was; let __mbt_aa_37 : String = "\{at}: given back"; if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at panel_nodes_wbtest.mbt:538" + ": " + __mbt_aa_37) } }
+    if sf::presenter_visible() { panic("assertion failed at panel_nodes_wbtest.mbt:537: \{at}: gone") }
+    if !(t.focus_said() == was) { panic("assert_eq failed at panel_nodes_wbtest.mbt:538: \{at}: given back") }
   }
 }
 
@@ -211,17 +211,17 @@ test "a panel whose body says its search is at hand: that search has the keys as
       sf::words_node(v, fn() { "说明" }, fn() { sf::meta }, loc="src/sfapp/panel_nodes_wbtest.mbt:552:7-552:58@stillfail") |> ignore
     })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_38 = sf::presenter_visible(); let __mbt_aa_39 : String = "\{at}: up"; if !(__mbt_aa_38) { panic("assertion failed at panel_nodes_wbtest.mbt:555: " + __mbt_aa_39) } }
+    if !(sf::presenter_visible()) { panic("assertion failed at panel_nodes_wbtest.mbt:555: \{at}: up") }
     if w < 600.0 || platform == 2 {
-      { let __mbt_aa_40 = t.focus_said().starts_with("TextField \"搜索\""); let __mbt_aa_41 : String = "\{at}: \{t.focus_said()}"; if __mbt_aa_40 { panic("assertion failed at panel_nodes_wbtest.mbt:557: " + __mbt_aa_41) } }
-      { let __mbt_aa_42 = t.ime().0; let __mbt_aa_43 : String = "\{at}: the input method"; if __mbt_aa_42 { panic("assertion failed at panel_nodes_wbtest.mbt:558: " + __mbt_aa_43) } }
+      if t.focus_said().starts_with("TextField \"搜索\"") { panic("assertion failed at panel_nodes_wbtest.mbt:557: \{at}: \{t.focus_said()}") }
+      if t.ime().0 { panic("assertion failed at panel_nodes_wbtest.mbt:558: \{at}: the input method") }
     } else {
-      { let __mbt_aa_44 = t.focus_said().starts_with("TextField \"搜索\""); let __mbt_aa_45 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_44) { panic("assertion failed at panel_nodes_wbtest.mbt:560: " + __mbt_aa_45) } }
+      if !(t.focus_said().starts_with("TextField \"搜索\"")) { panic("assertion failed at panel_nodes_wbtest.mbt:560: \{at}: \{t.focus_said()}") }
     }
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_46 = sf::presenter_visible(); let __mbt_aa_47 : String = "\{at}: gone"; if __mbt_aa_46 { panic("assertion failed at panel_nodes_wbtest.mbt:564: " + __mbt_aa_47) } }
-    { let __mbt_aa_48 = t.focus_said(); let __mbt_aa_49 = was; let __mbt_aa_50 : String = "\{at}: given back"; if !(__mbt_aa_48 == __mbt_aa_49) { panic("assert_eq failed at panel_nodes_wbtest.mbt:565" + ": " + __mbt_aa_50) } }
+    if sf::presenter_visible() { panic("assertion failed at panel_nodes_wbtest.mbt:564: \{at}: gone") }
+    if !(t.focus_said() == was) { panic("assert_eq failed at panel_nodes_wbtest.mbt:565: \{at}: given back") }
   }
 }
 
@@ -246,24 +246,24 @@ test "大屏: a panel of nodes in steps: a step in slides in within the same dia
   steps_of_nodes(left)
   t.run_for(ui::move_most_ms)
   let dialog = t.get(.Dialog).id
-  { let __mbt_aa_51 = t.query(.Button, label="返回") is Option::None; let __mbt_aa_52 : String = "no back key on the first step"; if !(__mbt_aa_51) { panic("assertion failed at panel_nodes_wbtest.mbt:590: " + __mbt_aa_52) } }
+  if !(t.query(.Button, label="返回") is Option::None) { panic("assertion failed at panel_nodes_wbtest.mbt:590: no back key on the first step") }
   t.tap_text("下一步")
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_53 = collections::arr_filter(t.semantics(), fn(n) { n.role == .Dialog }).length(); let __mbt_aa_54 = 1; let __mbt_aa_55 : String = "one dialog, half way"; if !(__mbt_aa_53 == __mbt_aa_54) { panic("assert_eq failed at panel_nodes_wbtest.mbt:593" + ": " + __mbt_aa_55) } }
+  if !(collections::arr_filter(t.semantics(), fn(n) { n.role == .Dialog }).length() == 1) { panic("assert_eq failed at panel_nodes_wbtest.mbt:593: one dialog, half way") }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_56 = t.get(.Dialog).id; let __mbt_aa_57 = dialog; if !(__mbt_aa_56 == __mbt_aa_57) { panic("assert_eq failed at panel_nodes_wbtest.mbt:595") } }
-  { let __mbt_aa_58 = t.find("节点的第二步") is Some(_) && t.find("下一步") is Option::None; if !(__mbt_aa_58) { panic("assertion failed at panel_nodes_wbtest.mbt:596: expected true") } }
+  if !(t.get(.Dialog).id == dialog) { panic("assert_eq failed at panel_nodes_wbtest.mbt:595") }
+  if !(t.find("节点的第二步") is Some(_) && t.find("下一步") is Option::None) { panic("assertion failed at panel_nodes_wbtest.mbt:596: expected true") }
   t.click(.Button, label="返回")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_59 = (t.get(.Dialog).id, t.find("下一步") is Some(_), t.find("节点的第二步") is Option::None, left.v); let __mbt_aa_60 = (dialog, true, true, 1); if !(__mbt_aa_59 == __mbt_aa_60) { panic("assert_eq failed at panel_nodes_wbtest.mbt:599") } }
+  if !((t.get(.Dialog).id, t.find("下一步") is Some(_), t.find("节点的第二步") is Option::None, left.v) == (dialog, true, true, 1)) { panic("assert_eq failed at panel_nodes_wbtest.mbt:599") }
   t.tap_text("下一步")
   t.run_for(ui::move_most_ms)
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_61 = (t.find("下一步") is Some(_), left.v, sf::presenting()); let __mbt_aa_62 = (true, 2, true); if !(__mbt_aa_61 == __mbt_aa_62) { panic("assert_eq failed at panel_nodes_wbtest.mbt:604") } }
+  if !((t.find("下一步") is Some(_), left.v, sf::presenting()) == (true, 2, true)) { panic("assert_eq failed at panel_nodes_wbtest.mbt:604") }
   t.key(ui::key_escape)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_63 = sf::presenting(); if __mbt_aa_63 { panic("assertion failed at panel_nodes_wbtest.mbt:607: expected false") } }
+  if sf::presenting() { panic("assertion failed at panel_nodes_wbtest.mbt:607: expected false") }
 }
 
 ///|
@@ -274,8 +274,8 @@ test "小屏: a panel of nodes in steps: a step in is a page of the same sheet, 
   t.run_for(sheet_way_ms(t))
   t.tap_text("下一步")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_64 = t.find("节点的第二步") is Some(_) && t.query(.Button, label="返回") is Some(_); let __mbt_aa_65 : String = t.semantics_dump(); if !(__mbt_aa_64) { panic("assertion failed at panel_nodes_wbtest.mbt:618: " + __mbt_aa_65) } }
+  if !(t.find("节点的第二步") is Some(_) && t.query(.Button, label="返回") is Some(_)) { panic("assertion failed at panel_nodes_wbtest.mbt:618: " + t.semantics_dump()) }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_66 = (t.find("下一步") is Some(_), left.v, sf::presenting()); let __mbt_aa_67 = (true, 1, true); if !(__mbt_aa_66 == __mbt_aa_67) { panic("assert_eq failed at panel_nodes_wbtest.mbt:621") } }
+  if !((t.find("下一步") is Some(_), left.v, sf::presenting()) == (true, 1, true)) { panic("assert_eq failed at panel_nodes_wbtest.mbt:621") }
 }

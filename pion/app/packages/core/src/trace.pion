@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "mbt_compat"
 
 // The app's conversation with its core as it went, kept: every message out (a subscription, a call, an
 // unsubscription, a cancel) and in (a value, a delta, an answer, a fatal), one line of JSON each, in the order the UI
@@ -27,7 +26,7 @@ import "mbt_compat"
 /// Every message out and in from now on given to `line`, as one line of JSON each; bytes beside a message over
 /// `bytes_max` kept as their length alone.
 pub fn trace_to(line : (String) -> Unit, bytes_max? : Int) -> Unit {
-  let bytes_max = match bytes_max { Some(__mbt_v) => __mbt_v, None => 16384 }
+  let bytes_max = match bytes_max { Some(x) => x, None => 16384 }
 
   tracer.v = Some(line)
   trace_bytes_max.v = bytes_max
@@ -35,22 +34,22 @@ pub fn trace_to(line : (String) -> Unit, bytes_max? : Int) -> Unit {
 
 ///|
 /// The bytes beside a message as the trace keeps them: in hex ("b"), or over trace_bytes_max their length ("bn").
-fn trace_bytes(m : collections::OrderedMap[String, mbt_compat::MbtJson], b : Bytes) -> Unit {
+fn trace_bytes(m : collections::OrderedMap[String, codec::Json], b : Bytes) -> Unit {
   if b.length() > trace_bytes_max.v {
-    m.set("bn", mbt_compat::MbtJson::Number(b.length().to_double(), Option::None))
+    m.set("bn", codec::Json::Number(b.length().to_double(), Option::None))
   } else {
-    m.set("b", mbt_compat::MbtJson::String(codec::hex(b)))
+    m.set("b", codec::Json::String(codec::hex(b)))
   }
 }
 
 ///|
 /// `m` kept on the trace beside the messages, stamped (`w`) with the core's clock as they are: what the app's host
 /// says of its views, a scripted run's steps (src/stillfail). Nothing while no trace is kept.
-pub fn trace_note(m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn trace_note(m : collections::OrderedMap[String, codec::Json]) -> Unit {
   match tracer.v {
     Some(line) => {
-      m.set("w", mbt_compat::MbtJson::Number(wall_ms(), Option::None))
-      line(mbt_compat::MbtJson::Object(m).stringify())
+      m.set("w", codec::Json::Number(wall_ms(), Option::None))
+      line(codec::Json::Object(m).stringify())
     }
     Option::None => ()
   }
@@ -66,28 +65,28 @@ pub fn trace_stop() -> Unit {
 fn trace_out(text : String, wall : Double, bytes? : Bytes) -> Unit {
   match tracer.v {
     Some(f) => {
-      let msg = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_37) => __mbt_ok_37, Err(_) => mbt_compat::MbtJson::String(text) }
-      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("out", msg), ("w", mbt_compat::MbtJson::Number(wall, Option::None))])
+      let msg = match codec::parse_json(text) { Ok(x) => x, Err(_) => codec::Json::String(text) }
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("out", msg), ("w", codec::Json::Number(wall, Option::None))])
       match bytes {
         Some(b) => trace_bytes(m, b)
         Option::None => ()
       }
-      f(mbt_compat::MbtJson::Object(m).stringify())
+      f(codec::Json::Object(m).stringify())
     }
     Option::None => ()
   }
 }
 
 ///|
-fn trace_in(msg : mbt_compat::MbtJson, bytes : Option[Bytes], wall : Double) -> Unit {
+fn trace_in(msg : codec::Json, bytes : Option[Bytes], wall : Double) -> Unit {
   match tracer.v {
     Some(f) => {
-      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("in", msg), ("w", mbt_compat::MbtJson::Number(wall, Option::None))])
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("in", msg), ("w", codec::Json::Number(wall, Option::None))])
       match bytes {
         Some(b) => trace_bytes(m, b)
         Option::None => ()
       }
-      f(mbt_compat::MbtJson::Object(m).stringify())
+      f(codec::Json::Object(m).stringify())
     }
     Option::None => ()
   }

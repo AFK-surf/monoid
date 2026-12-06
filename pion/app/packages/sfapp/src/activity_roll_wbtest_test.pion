@@ -27,18 +27,18 @@ test "activity: changing from one long step to the next, its line no wider than 
   let src = fixture_app("chat-working")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=360.0, h=740.0, platform=2, loc="src/sfapp/activity_roll_wbtest.mbt:23:11-23:100@stillfail")
   t.run_for(squeeze_opening)
-  { let __mbt_aa_1 = past_edge(t, sffixture::working_step, 360.0); if !(__mbt_aa_1 == []) { panic("assert_eq failed at activity_roll_wbtest.mbt:25") } }
+  if !(past_edge(t, sffixture::working_step, 360.0) == []) { panic("assert_eq failed at activity_roll_wbtest.mbt:25") }
   sffixture::fix_now(fn() { sffixture::fix_working_now.v = ("call:2", next_step) })
   t.draw()
   t.run_for(sfbase::glyph_change_in_ms)
   // a quarter of the shortest a Move can take at a time, three of them, and at its end
   for i in 1..<4 {
     t.run_for(ui::move_least_ms / 4.0)
-    { let __mbt_aa_2 = t.rect_of(sffixture::working_step) is Some(_); let __mbt_aa_3 : String = "\{i}/4: the step it was on is changing"; if !(__mbt_aa_2) { panic("assertion failed at activity_roll_wbtest.mbt:32: " + __mbt_aa_3) } }
-    { let __mbt_aa_4 = past_edge(t, sffixture::working_step, 360.0); let __mbt_aa_5 : String = "\{i}/4"; if !(__mbt_aa_4 == []) { panic("assert_eq failed at activity_roll_wbtest.mbt:33" + ": " + __mbt_aa_5) } }
-    { let __mbt_aa_6 = past_edge(t, next_step, 360.0); let __mbt_aa_7 : String = "\{i}/4"; if !(__mbt_aa_6 == []) { panic("assert_eq failed at activity_roll_wbtest.mbt:34" + ": " + __mbt_aa_7) } }
+    if !(t.rect_of(sffixture::working_step) is Some(_)) { panic("assertion failed at activity_roll_wbtest.mbt:32: \{i}/4: the step it was on is changing") }
+    if !(past_edge(t, sffixture::working_step, 360.0) == []) { panic("assert_eq failed at activity_roll_wbtest.mbt:33: \{i}/4") }
+    if !(past_edge(t, next_step, 360.0) == []) { panic("assert_eq failed at activity_roll_wbtest.mbt:34: \{i}/4") }
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8 = t.rect_of(sffixture::working_step) is Option::None; if !(__mbt_aa_8) { panic("assertion failed at activity_roll_wbtest.mbt:37: expected true") } }
-  { let __mbt_aa_9 = past_edge(t, next_step, 360.0); if !(__mbt_aa_9 == []) { panic("assert_eq failed at activity_roll_wbtest.mbt:38") } }
+  if !(t.rect_of(sffixture::working_step) is Option::None) { panic("assertion failed at activity_roll_wbtest.mbt:37: expected true") }
+  if !(past_edge(t, next_step, 360.0) == []) { panic("assert_eq failed at activity_roll_wbtest.mbt:38") }
 }

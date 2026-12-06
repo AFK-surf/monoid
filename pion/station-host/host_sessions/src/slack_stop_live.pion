@@ -54,6 +54,7 @@ fn apply_slack_stop_coords(
   workspace : String,
   home_ws : String,
   stop_fn : (String) -> Bool,
+  local_at_override : Option[Int64] = None,
 ) -> Bool {
   let at = slack_stop_parse_ts(message_ts)
   if at <= 0.0 { return true }
@@ -113,7 +114,20 @@ fn apply_slack_stop_coords(
     let target_turn : Option[String] = match owner.active.get(sk) {
       Some(run) if run.thread_id == tid_v => {
         let first_ts = slack_stop_parse_ts(run.trigger_ts)
-        if first_ts <= 0.0 || at >= first_ts { Some(run.turn) } else { None }
+        let local_at_opt = match local_at_override {
+          Some(ms) => Some(ms)
+          None => host_connects::slack_stop_local_at_ms(connect_id, message_ts)
+        }
+        let turn_started_ms : Int64 = match db.first("SELECT started_at FROM turns WHERE id=?1", [base_codec::json_str(run.turn)]) {
+          Ok(Some(r)) => match sql_db::row_val(r, "started_at") { Num(v, _) => v.to_int64(); _ => 0L }
+          _ => 0L
+        }
+        let ts_ok = first_ts <= 0.0 || at >= first_ts
+        let matches = ts_ok && match local_at_opt {
+          Some(local_ms) if turn_started_ms > 0L => local_ms >= turn_started_ms
+          _ => true
+        }
+        if matches { Some(run.turn) } else { None }
       }
       _ => None
     }
@@ -165,8 +179,9 @@ fn handle_remote_slack_stop_reply(
   workspace : String,
   home_ws : String,
   stop_fn : (String) -> Bool,
+  local_at_override : Option[Int64] = None,
 ) -> Result[base_codec::Json, String] {
-  if apply_slack_stop_coords(db, owner, local, surface, channel, thread_ts, message_ts, workspace, home_ws, stop_fn) {
+  if apply_slack_stop_coords(db, owner, local, surface, channel, thread_ts, message_ts, workspace, home_ws, stop_fn, local_at_override=local_at_override) {
     Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
   } else {
     Err("slack stop failed")

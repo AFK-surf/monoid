@@ -456,7 +456,7 @@ fn stories_overlays(tips : sf::TipLayer) -> Array[Story] {
 
 ///|
 fn story_prompt_info_card(parent : view::View, last? : Bool) -> Unit {
-  let last = match last { Some(__mbt_v) => __mbt_v, None => false }
+  let last = match last { Some(v) => v, None => false }
 
   parent.box(fn(info) {
     sf::style_node(info, fn() {

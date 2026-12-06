@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "core"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "sf"
 import "sfapp"
 import "sfbase"
@@ -181,9 +181,9 @@ fn Flow::split_seen(self : Flow, at : String) -> Unit {
 /// is a trace that does not say.
 
 pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Double, h? : Double, env? : Array[(String, String)], platform? : Int, loc~ : String = "") -> Flow {
-  let seed = match seed { Some(__mbt_v) => __mbt_v, None => 0 }
-  let drop = match drop { Some(__mbt_v) => __mbt_v, None => [] }
-  let env = match env { Some(__mbt_v) => __mbt_v, None => [] }
+  let seed = match seed { Some(v2) => v2, None => 0 }
+  let drop = match drop { Some(v2) => v2, None => [] }
+  let env = match env { Some(v2) => v2, None => [] }
 
   // (the app of the run before let go first, while the core it talks to is that run's: what it says as it goes (a
   // page's drafts dropped) is that run's, never heard by this one, whichever flow ran before it)
@@ -221,7 +221,7 @@ pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Dou
     Option::None =>
     halt::saying("flow: this test's trace has no {\"settings\":…}, what its run's host gave its frames (mbui's @ui.trace_settings): record it again (scripts/rerecord.sh)", loc="src/sfreplay/steps.mbt:216:7-218:8@stillfail")
   }
-  let (w, h, scale, platform, native, dark) = match ui::settings_of(mbt_compat::json_to_codec(settings)) {
+  let (w, h, scale, platform, native, dark) = match ui::settings_of(settings) {
     Ok(s) => s
     Err(why) => halt::saying("flow: this test's trace: " + why + " (mbui's @ui.trace_settings): record it again (scripts/rerecord.sh)", loc="src/sfreplay/steps.mbt:222:17-222:136@stillfail")
   }
@@ -232,7 +232,7 @@ pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Dou
   }
   // (the window's buttons in the app's top row as its host had them from the first frame: never set by the test after)
   let window_inset = match settings {
-    mbt_compat::MbtJson::Object(m) => collections::ordered_map_get_mapkey(m, "inset") is Some(mbt_compat::MbtJson::Number(n, _)) && n != 0.0
+    codec::Json::Object(m) => collections::ordered_map_get_mapkey(m, "inset") is Some(codec::Json::Number(n, _)) && n != 0.0
     _ => false
   }
   said("width", w_said, w)
@@ -442,7 +442,7 @@ fn Flow::settle_start(self : Flow) -> Unit {
           (now >= first - 1.0e-6 && now >= self.r.asks_before_step_due() - 1.0e-6))) ||
       now - began > until_most_ms {
         let given = self.r.last_given()
-        { let __mbt_r = opening_given; __mbt_r.v = (if given > -dmath::inf() { given } else { began }) }
+        { let res = opening_given; res.v = (if given > -dmath::inf() { given } else { began }) }
         break
       }
       self.t.come_to(if due > now && due < now + frame_ms { due } else { now + frame_ms })
@@ -578,10 +578,10 @@ fn Flow::take_step(self : Flow, line : String) -> Unit {
         // (the first step's moment in the run, on this clock: how much later its first screen let it be taken,
         // Flow::first_screen)
         if strict_steps.is_empty() {
-          { let __mbt_r = first_step_run_at; __mbt_r.v = (if at > -dmath::inf() && at < dmath::inf() { Some(at) } else { Option::None }) }
+          { let res = first_step_run_at; res.v = (if at > -dmath::inf() && at < dmath::inf() { Some(at) } else { Option::None }) }
         }
         strict_steps.push((line, self.t.time()))
-        { let __mbt_r = step_moment; __mbt_r.v = (if at < dmath::inf() { Some(self.t.time()) } else { Option::None }) }
+        { let res = step_moment; res.v = (if at < dmath::inf() { Some(self.t.time()) } else { Option::None }) }
         step_waits.v = waiting_step(line)
         if strict_steps.length() > 1 {
           first_taken.v = true
@@ -975,7 +975,7 @@ pub fn Flow::field_visible(self : Flow, words : String) -> Unit {
 /// The lowest `what` on screen (`top`: the highest) tapped, and what the core answers to it given.
 
 pub fn Flow::tap(self : Flow, what : String, top? : Bool, loc~ : String = "") -> Unit {
-  let top = match top { Some(__mbt_v) => __mbt_v, None => false }
+  let top = match top { Some(v2) => v2, None => false }
 
   if pace_split.v != "" {
     return
@@ -1219,7 +1219,7 @@ pub fn Flow::run_for(self : Flow, ms : Double) -> Unit {
 /// timing, all it asked answered. The screen
 /// as it ends, in a number (screen_sum). The app's core the engine again.
 pub fn Flow::end(self : Flow, unmade? : Array[String]) -> String {
-  let unmade = match unmade { Some(__mbt_v) => __mbt_v, None => [] }
+  let unmade = match unmade { Some(x) => x, None => [] }
 
   // (a pace pass split before its end: stopped there, what came after it not looked at; its line said, PACE-SPLIT)
   if pace_pass.v {
@@ -1713,7 +1713,7 @@ fn kept_push(site : String, k : Kept) -> Unit {
 fn Flow::first_screen(self : Flow, run_at : Double) -> Unit {
   let now = self.t.time()
   first_taken.v = true
-  { let __mbt_r = opening_late; __mbt_r.v = (if now > run_at { now - run_at } else { 0.0 }) }
+  { let res = opening_late; res.v = (if now > run_at { now - run_at } else { 0.0 }) }
   self.r.step_moved_to(now)
   if strict_steps.length() > 0 {
     strict_steps[0] = (strict_steps[0].0, now)
@@ -1818,7 +1818,7 @@ pub fn Flow::judges(self : Flow) -> Bool {
 
 ///|
 fn Flow::spot(self : Flow, what : String, site : String, top? : Bool) -> Option[(Double, Double)] {
-  let top = match top { Some(__mbt_v) => __mbt_v, None => false }
+  let top = match top { Some(v) => v, None => false }
 
   // (as a scripted run's tap waits for what it taps to show: what came for it given first, Flow::until)
   self.until_at(site, fn() { self.spots(what).length() > 0 })
@@ -1929,7 +1929,7 @@ pub fn Flow::wheel_aligned(self : Flow, dy : Double, loc~ : String = "") -> Unit
 /// The lowest `what` dragged by (dx, dy) in `steps` moves, a frame apart, then let go (a flow's `dragon`).
 
 pub fn Flow::drag(self : Flow, what : String, dx : Double, dy : Double, steps? : Int, loc~ : String = "") -> Unit {
-  let steps = match steps { Some(__mbt_v) => __mbt_v, None => 10 }
+  let steps = match steps { Some(v2) => v2, None => 10 }
 
   if pace_split.v != "" {
     return
@@ -2043,7 +2043,7 @@ pub fn Flow::tap_notice(self : Flow, text : String, loc~ : String = "") -> Unit 
 /// A finger down at (x, y) (negative: from the right, the bottom), moved by (dx, dy) a move a frame over `steps`
 /// frames, then lifted there (a flow's `drag X Y DX DY`); what the core answers given.
 pub fn Flow::drag_at(self : Flow, x : Double, y : Double, dx : Double, dy : Double, steps? : Int) -> Unit {
-  let steps = match steps { Some(__mbt_v) => __mbt_v, None => 10 }
+  let steps = match steps { Some(v2) => v2, None => 10 }
 
   if pace_split.v != "" {
     return
@@ -2065,7 +2065,7 @@ pub fn Flow::drag_at(self : Flow, x : Double, y : Double, dx : Double, dy : Doub
 /// ask_dismiss, marked as the tap is taken, going from the frame after).
 
 pub fn Flow::tap_now(self : Flow, what : String, top? : Bool, loc~ : String = "") -> Double {
-  let top = match top { Some(__mbt_v) => __mbt_v, None => false }
+  let top = match top { Some(v2) => v2, None => false }
 
   if pace_split.v != "" {
     return self.t.time()
@@ -2170,7 +2170,7 @@ pub fn Flow::share_files(self : Flow, names : Array[String]) -> Unit {
 /// Another app shares `text` (a link) titled `title` into the app (the Tester's share_in; a scripted run's
 /// MBUI_SHARE_TEXT and MBUI_SHARE_TITLE, `#env` lines its run starts the app with), taken by the frame after.
 pub fn Flow::share_in(self : Flow, text : String, title? : String) -> Unit {
-  let title = match title { Some(__mbt_v) => __mbt_v, None => "" }
+  let title = match title { Some(x) => x, None => "" }
 
   if pace_split.v != "" {
     return
@@ -2201,7 +2201,7 @@ pub fn Flow::follow(self : Flow, what : String) -> Unit {
 /// screen took it one way only (2026-11-09 the user, of a card's option picked and the agent answering at once, the
 /// list up and then down: 「点一个决策后上下摇晃」). Following it stops.
 pub fn Flow::turns_followed(self : Flow, least? : Double) -> Int {
-  let least = match least { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let least = match least { Some(x) => x, None => 1.0 }
 
   self.followed.v = ""
   let ys = self.follow_ys

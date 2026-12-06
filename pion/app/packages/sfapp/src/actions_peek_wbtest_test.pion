@@ -10,7 +10,7 @@ test "a workflow run opens its job details from a link in a message" {
   t.move_to(x, y)
   t.run_for(sfpages::hover_open_ms * 2.0)
   for words in ["pipeline #42", "16 运行中", "7 已通过", "6 已跳过", "Full check (ts)", "在 GitHub 查看全部任务"] {
-    { let __mbt_aa_1 = collections::arr_any(t.words(), fn(w) { w.0 == words && w.5 > 0.5 }); let __mbt_aa_2 : String = words; if !(__mbt_aa_1) { panic("assertion failed at actions_peek_wbtest.mbt:9: " + __mbt_aa_2) } }
+    if !(collections::arr_any(t.words(), fn(w) { w.0 == words && w.5 > 0.5 })) { panic("assertion failed at actions_peek_wbtest.mbt:9: " + words) }
   }
   let left = fn(words : String) -> Double {
     match collections::arr_last(collections::arr_filter(t.words(), fn(w) { w.0.starts_with(words) && w.5 > 0.5 })) {
@@ -18,13 +18,13 @@ test "a workflow run opens its job details from a link in a message" {
 
         w.1
       }
-      _ => { { let __mbt_aa_3 = words; panic("abort: fail at actions_peek_wbtest.mbt:12: " + __mbt_aa_3) } }
+      _ => { { panic("abort: fail at actions_peek_wbtest.mbt:12: " + words) } }
     }
   }
-  { let __mbt_aa_4 = left("desktop-win"); let __mbt_aa_5 = left("Build and publish the desktop app"); if !(__mbt_aa_4 == __mbt_aa_5) { panic("assert_eq failed at actions_peek_wbtest.mbt:15") } }
-  { let __mbt_aa_6 = left("check-linux"); let __mbt_aa_7 = left("desktop-win"); if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at actions_peek_wbtest.mbt:16") } }
-  { let __mbt_aa_8 = left("Full check (ts)"); let __mbt_aa_9 = left("Build, pack"); if !(__mbt_aa_8 == __mbt_aa_9) { panic("assert_eq failed at actions_peek_wbtest.mbt:17") } }
+  if !(left("desktop-win") == left("Build and publish the desktop app")) { panic("assert_eq failed at actions_peek_wbtest.mbt:15") }
+  if !(left("check-linux") == left("desktop-win")) { panic("assert_eq failed at actions_peek_wbtest.mbt:16") }
+  if !(left("Full check (ts)") == left("Build, pack")) { panic("assert_eq failed at actions_peek_wbtest.mbt:17") }
   t.click(view::Role::Button, label="check-linux")
   t.draw()
-  { let __mbt_aa_10 = t.opened().contains("https://github.com/acme/shop/actions/runs/9001/job/456#step:3:1"); if !(__mbt_aa_10) { panic("assertion failed at actions_peek_wbtest.mbt:20: expected true") } }
+  if !(t.opened().contains("https://github.com/acme/shop/actions/runs/9001/job/456#step:3:1")) { panic("assertion failed at actions_peek_wbtest.mbt:20: expected true") }
 }

@@ -12,7 +12,7 @@ test "the performance record counts chat rows when the list is opened, without i
   go_place(t.ctx().moment(), "chats", [], -1)
   t.draw()
   let lines = collections::arr_filter(t.perf_said().1, fn(s) { s.starts_with("chat-list: ") })
-  { let __mbt_aa_1 = collections::arr_any(lines, fn(s) { s.starts_with("chat-list: filter=all rows=") }); let __mbt_aa_2 : String = repr_array(collections::arr_map(lines, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) })).to_string(); if !(__mbt_aa_1) { panic("assertion failed at perf_list_wbtest.mbt:11: " + __mbt_aa_2) } }
-  { let __mbt_aa_3 = collections::arr_iter(lines).all(fn(s) { !s.contains("整理发布清单") }); let __mbt_aa_4 : String = repr_array(collections::arr_map(lines, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) })).to_string(); if !(__mbt_aa_3) { panic("assertion failed at perf_list_wbtest.mbt:12: " + __mbt_aa_4) } }
+  if !(collections::arr_any(lines, fn(s) { s.starts_with("chat-list: filter=all rows=") })) { panic("assertion failed at perf_list_wbtest.mbt:11: " + repr_array(collections::arr_map(lines, fn(x) { utf16::debug_quote(x) })).to_string()) }
+  if !(collections::arr_iter(lines).all(fn(s) { !s.contains("整理发布清单") })) { panic("assertion failed at perf_list_wbtest.mbt:12: " + repr_array(collections::arr_map(lines, fn(x) { utf16::debug_quote(x) })).to_string()) }
   hostapi::set_perf(false)
 }

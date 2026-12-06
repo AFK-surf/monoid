@@ -552,6 +552,8 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   core.set_wire_sink(fn(j : String, b : Option[Bytes]) -> Unit {
     emit_wire(j, payload=b)
   })
+  // (what the runtime answers itself made again with the router's each minute: `chat`, `stations`)
+  core.set_minute_own(fn() -> Bool { runtime_ticks_shown(sess) }, fn() -> Unit { runtime_ticks_remake(sess) })
   // (which account signed in here a workspace is, of every account's `/v1/me` kept: `workspaces.owner`)
   core.set_workspace_owner_reader(fn(ws : String) -> Option[String] { runtime_workspace_owner(sess, ws) })
   // (which workspaces' stations wait to be dialed behind the one in view: the lock's background reads wait for them)

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "ui"
@@ -165,11 +165,11 @@ test "a paragraph of only the message's images: side by side as one row's height
 
 ///|
 test "a table in a shared picture fits whole inside the message and leaves room for the following paragraph" {
-  let cell = fn(tag : String, value : String) -> mbt_compat::MbtJson { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(tag), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(value)])]) }
+  let cell = fn(tag : String, value : String) -> codec::Json { codec::Json::Array([codec::Json::String(tag), codec::Json::Array([codec::Json::String(value)])]) }
   for pair in [(6, false, 1.0), (6, true, 1.0), (20, false, 1.0), (20, false, 1.8)] { let (cols, unbroken, font_scale) = pair;
     let names = collections::arr_makei(cols, fn(i) { if i == 0 { "First" } else if i == cols - 1 { "Last" } else { "Column\{i}" } })
     let words = if unbroken { utf16::str_repeat("unbrokenword", 12) } else { "a long cell of words that needs room to remain readable" }
-    let tree : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("table"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("tr"), mbt_compat::MbtJson::Array(collections::arr_map(names, fn(s) { cell("th", s) }))]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("tr"), mbt_compat::MbtJson::Array(collections::arr_map(names, fn(s) { cell("td", s + " " + words) }))])])]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("After the table")])])])
+    let tree : codec::Json = codec::Json::Array([codec::Json::Array([codec::Json::String("table"), codec::Json::Array([codec::Json::Array([codec::Json::String("tr"), codec::Json::Array(collections::arr_map(names, fn(s) { cell("th", s) }))]), codec::Json::Array([codec::Json::String("tr"), codec::Json::Array(collections::arr_map(names, fn(s) { cell("td", s + " " + words) }))])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("After the table")])])])
     let t = md_node_tester(760.0, 844.0, fn(col) {
       sf::markdown_node(col, fn() { "wide table \{cols} \{dmath::format_double_shortest(font_scale)} " + words }, tree=fn() { Some(tree) }, copy=false, fit_tables=true, loc="src/controls/markdown_test.mbt:195:7-195:144@ui")
       |> ignore

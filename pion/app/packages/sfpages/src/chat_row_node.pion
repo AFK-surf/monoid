@@ -30,8 +30,8 @@ import "view"
 /// list, its line kept (its tray offering 撤销 there, then closing): its archive said there (archive_row's `here`). The
 /// row's node.
 pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, on : () -> Bool, at : sf::ListAt, stint : () -> Int, list_ground? : () -> Int64, more? : Bool, kept? : () -> Bool, show_project? : () -> Bool) -> view::View {
-  let list_ground = match list_ground { Some(__mbt_v) => __mbt_v, None => fn() { sf::theme().p.bg } }
-  let more = match more { Some(__mbt_v) => __mbt_v, None => false }
+  let list_ground = match list_ground { Some(v2) => v2, None => fn() { sf::theme().p.bg } }
+  let more = match more { Some(v2) => v2, None => false }
 
   let t = fn() { sf::theme() }
   // (a finger rests on nothing: a press reads ahead, a hold shows the time; a pointer's over it shows them)
@@ -725,7 +725,7 @@ fn Tray::parked_now(self : Tray) -> Unit {
 /// Off to the left out of its slot `w` wide as `spec` says from `n`'s cause's moment (at `velocity`: a finger letting it
 /// go), its archive decided as it had gone `gone_at`; there, held off (parked_now) and `then` done.
 fn Tray::away(self : Tray, n : view::View, w : Double, spec : motion::Spec, gone_at~ : Double, velocity? : Double, then? : () -> Unit) -> Unit {
-  let then = match then { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let then = match then { Some(v) => v, None => fn() { } }
 
   (self.due)()
   self.since.set(gone_at)

@@ -21,7 +21,7 @@ test "the avatars: each pressed by its name picks it, the one picked read out se
   let label = if first.label.starts_with("android-") { sf::t(first.label) } else { first.label }
   tt.click(.Button, label=label)
   tt.run_for(ui::move_most_ms)
-  { let __mbt_aa_1 = got.v; let __mbt_aa_2 = first.id; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at app_icon_wbtest.mbt:20") } }
-  { let __mbt_aa_3 = picked.get(); let __mbt_aa_4 = first.id; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at app_icon_wbtest.mbt:21") } }
-  { let __mbt_aa_5 = tt.fixed_outgrown(); if !(__mbt_aa_5 == []) { panic("assert_eq failed at app_icon_wbtest.mbt:22") } }
+  if !(got.v == first.id) { panic("assert_eq failed at app_icon_wbtest.mbt:20") }
+  if !(picked.get() == first.id) { panic("assert_eq failed at app_icon_wbtest.mbt:21") }
+  if !(tt.fixed_outgrown() == []) { panic("assert_eq failed at app_icon_wbtest.mbt:22") }
 }

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "ui"
@@ -17,7 +17,7 @@ import "view"
 
 ///|
 /// The workspace's devices as the core says them now.
-pub fn devices_listed(core : Core, here : Here) -> Array[mbt_compat::MbtJson] {
+pub fn devices_listed(core : Core, here : Here) -> Array[codec::Json] {
   if !(core.devices_on)() {
     return []
   }
@@ -27,13 +27,13 @@ pub fn devices_listed(core : Core, here : Here) -> Array[mbt_compat::MbtJson] {
 
 ///|
 /// What the core is asked for the workspace's devices (devices_listed's, where the core asks them at all): its `devices`.
-pub fn devices_ask(here : Here) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
-  ("devices", ({ let __mbt_pairs_23_15 : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_23_15) }))
+pub fn devices_ask(here : Here) -> (String, collections::OrderedMap[String, codec::Json]) {
+  ("devices", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 /// The device `id` attached to station `station` (a phone's: "" for any station it is lent to), as the core says it now.
-fn device_at(core : Core, here : Here, station : String, id : String) -> Option[mbt_compat::MbtJson] {
+fn device_at(core : Core, here : Here, station : String, id : String) -> Option[codec::Json] {
   for d in devices_listed(core, here) {
     if text(Some(d), "id") == id && (station == "" || text(Some(d), "station") == station || text(Some(d), "via") == "phone") {
       return Some(d)
@@ -44,7 +44,7 @@ fn device_at(core : Core, here : Here, station : String, id : String) -> Option[
 
 ///|
 /// What kind of thing `d` is, in words.
-pub fn device_kind_words(d : Option[mbt_compat::MbtJson]) -> String {
+pub fn device_kind_words(d : Option[codec::Json]) -> String {
   if text(d, "via") == "phone" {
     return sf::t("web-pages.devices.kind.phone")
   }
@@ -53,7 +53,7 @@ pub fn device_kind_words(d : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Its mark: a phone, a screen, the network's, a plug's.
-pub fn device_icon(d : Option[mbt_compat::MbtJson]) -> String {
+pub fn device_icon(d : Option[codec::Json]) -> String {
   match (text(d, "via"), text(d, "kind")) {
     ("phone", _) | (_, "adb") => "phone"
     (_, "serial") => "plug"
@@ -64,7 +64,7 @@ pub fn device_icon(d : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Whose it is, to the viewer: 我的, or its owner's name.
-pub fn device_whose(d : Option[mbt_compat::MbtJson]) -> String {
+pub fn device_whose(d : Option[codec::Json]) -> String {
   if flag(d, "mine") {
     sf::t("web-pages.devices.mine")
   } else {
@@ -75,7 +75,7 @@ pub fn device_whose(d : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Short kind label for compact sidebar rows (avoids truncation in narrow sidebars).
-fn device_kind_short(d : Option[mbt_compat::MbtJson]) -> String {
+fn device_kind_short(d : Option[codec::Json]) -> String {
   if text(d, "via") != "phone" && text(d, "kind") == "android_tv" {
     match sf::language() {
       "zh" => "安卓电视"
@@ -89,9 +89,9 @@ fn device_kind_short(d : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// What a list's row says of `d`: its kind, where it is, whose, and how chats use it (or that it is away).
-pub fn device_said(d : Option[mbt_compat::MbtJson]) -> String {
+pub fn device_said(d : Option[codec::Json]) -> String {
   let state = match field(d, "online") {
-    Some(mbt_compat::MbtJson::False) => sf::t("web-pages.devices.offline")
+    Some(codec::Json::False) => sf::t("web-pages.devices.offline")
     _ => if flag(d, "open") { sf::t("web-pages.devices.openAll") } else { sf::t("web-pages.devices.needsGrant") }
   }
   let where_ = if text(d, "via") == "phone" { "" } else { sf::t("web-pages.devices.on", args=[("station", text(d, "stationName"))]) }
@@ -177,13 +177,13 @@ pub fn add_device(core : Core, here : Here, station : String, rig : Bool, from :
 
 ///|
 /// String array extracted from a JSON array field (empty if absent or not an array).
-fn json_strings(v : Option[mbt_compat::MbtJson]) -> Array[String] {
+fn json_strings(v : Option[codec::Json]) -> Array[String] {
   match v {
-    Some(mbt_compat::MbtJson::Array(xs)) => {
+    Some(codec::Json::Array(xs)) => {
       let out : Array[String] = []
       for x in xs {
         match x {
-          mbt_compat::MbtJson::String(s) if s != "" => out.push(s)
+          codec::Json::String(s) if s != "" => out.push(s)
           _ => ()
         }
       }
@@ -195,16 +195,16 @@ fn json_strings(v : Option[mbt_compat::MbtJson]) -> Array[String] {
 
 ///|
 /// Integer extracted from a JSON number field, or `fallback`.
-fn json_int(v : Option[mbt_compat::MbtJson], key : String, fallback : Int) -> Int {
+fn json_int(v : Option[codec::Json], key : String, fallback : Int) -> Int {
   match field(v, key) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+    Some(codec::Json::Number(n, _)) => n.to_int()
     _ => fallback
   }
 }
 
 ///|
 /// All protocol names advertised by an AirPlay scan candidate.
-fn airplay_candidate_protocols(c : Option[mbt_compat::MbtJson]) -> Array[String] {
+fn airplay_candidate_protocols(c : Option[codec::Json]) -> Array[String] {
   let out : Array[String] = []
   for p in items(c, "protocols") {
     let name = text(Some(p), "protocol")
@@ -217,7 +217,7 @@ fn airplay_candidate_protocols(c : Option[mbt_compat::MbtJson]) -> Array[String]
 
 ///|
 /// Protocols of an AirPlay scan candidate that require mandatory PIN pairing.
-fn airplay_mandatory_protocols(c : Option[mbt_compat::MbtJson]) -> Array[String] {
+fn airplay_mandatory_protocols(c : Option[codec::Json]) -> Array[String] {
   let out : Array[String] = []
   for p in items(c, "protocols") {
     if text(Some(p), "pairing") == "mandatory" {
@@ -232,7 +232,7 @@ fn airplay_mandatory_protocols(c : Option[mbt_compat::MbtJson]) -> Array[String]
 
 ///|
 /// Status badge text for an AirPlay scan candidate.
-fn airplay_candidate_status(c : Option[mbt_compat::MbtJson]) -> String {
+fn airplay_candidate_status(c : Option[codec::Json]) -> String {
   if flag(c, "alreadyAdded") {
     sf::t("web-pages.devices.airplay.alreadyAdded")
   } else if airplay_mandatory_protocols(c).length() > 0 {
@@ -244,17 +244,17 @@ fn airplay_candidate_status(c : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Pairing status text for an AirPlay device in its detail panel.
-fn airplay_pair_status(d : Option[mbt_compat::MbtJson]) -> String {
+fn airplay_pair_status(d : Option[codec::Json]) -> String {
   match field(d, "paired") {
-    Some(mbt_compat::MbtJson::True) => sf::t("web-pages.devices.airplay.paired")
-    Some(mbt_compat::MbtJson::False) => sf::t("web-pages.devices.airplay.unpaired")
+    Some(codec::Json::True) => sf::t("web-pages.devices.airplay.paired")
+    Some(codec::Json::False) => sf::t("web-pages.devices.airplay.unpaired")
     _ => sf::t("web-pages.devices.airplay.noPairingNeeded")
   }
 }
 
 ///|
 /// Human-readable capability list derived from an AirPlay device's protocols.
-fn airplay_capabilities_text(d : Option[mbt_compat::MbtJson]) -> String {
+fn airplay_capabilities_text(d : Option[codec::Json]) -> String {
   let protos = json_strings(field(d, "protocols"))
   let caps : Array[String] = []
   let push_cap = fn(key : String) {
@@ -290,7 +290,7 @@ fn add_airplay_scan(core : Core, here : Here, station : String, from : sf::Ancho
   let env_ready : signals::Signal[Bool] = signals::signal(true)
   let env_error : signals::Signal[String] = signals::signal("")
   let scan_error : signals::Signal[String] = signals::signal("")
-  let candidates : signals::Signal[Array[mbt_compat::MbtJson]] = signals::signal([])
+  let candidates : signals::Signal[Array[codec::Json]] = signals::signal([])
   let alive : signals::Ref[Bool] = signals::ref_new(true)
 
   let do_scan = fn() {
@@ -435,7 +435,7 @@ fn add_airplay_scan(core : Core, here : Here, station : String, from : sf::Ancho
 /// Starts a multi-protocol AirPlay pairing session on `station`; opens the PIN panel if further
 /// steps are required, or invokes `on_done` directly when already complete.
 fn start_airplay_pairing(core : Core, here : Here, station : String, identifier : String, address : String, name : String, model : String, protocols : Array[String], from : sf::Anchor, on_done : (String, Array[String]) -> Unit) -> Unit {
-  let params : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(here.workspace)), ("station", str(station)), ("identifier", str(identifier)), ("protocols", mbt_compat::MbtJson::Array(collections::arr_map(protocols, str)))]
+  let params : Array[(String, codec::Json)] = [("workspace", str(here.workspace)), ("station", str(station)), ("identifier", str(identifier)), ("protocols", codec::Json::Array(collections::arr_map(protocols, str)))]
   if address != "" {
     params.push(("address", str(address)))
   }
@@ -488,9 +488,9 @@ fn open_airplay_pin_panel(core : Core, here : Here, station : String, pair_id : 
     busy.set(true)
     err.set("")
     signals::end_batch()
-    let params : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(here.workspace)), ("station", str(station)), ("pairId", str(pair_id))]
+    let params : Array[(String, codec::Json)] = [("workspace", str(here.workspace)), ("station", str(station)), ("pairId", str(pair_id))]
     if skip {
-      params.push(("skip", mbt_compat::MbtJson::True))
+      params.push(("skip", codec::Json::True))
     } else {
       params.push(("pin", str(trimmed)))
     }
@@ -601,12 +601,12 @@ fn ask_paired_device_name(core : Core, here : Here, station : String, kind : Str
     busy.set(true)
     err.set("")
     signals::end_batch()
-    let params : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(here.workspace)), ("station", str(station)), ("name", str(name)), ("kind", str(kind)), ("target", str(target)), ("paired", (if paired { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]
+    let params : Array[(String, codec::Json)] = [("workspace", str(here.workspace)), ("station", str(station)), ("name", str(name)), ("kind", str(kind)), ("target", str(target)), ("paired", (if paired { codec::Json::True } else { codec::Json::False }))]
     if model != "" {
       params.push(("model", str(model)))
     }
     if protocols.length() > 0 {
-      params.push(("protocols", mbt_compat::MbtJson::Array(collections::arr_map(protocols, str))))
+      params.push(("protocols", codec::Json::Array(collections::arr_map(protocols, str))))
     }
     if pair_id != "" {
       params.push(("pairId", str(pair_id)))
@@ -686,7 +686,7 @@ fn parse_port_int(s : String) -> Option[Int] {
     return Option::None
   }
   let mut n = 0
-  { let __mbt_s_681 = s; let __mbt_sn_681 = __mbt_s_681.length(); let mut __mbt_sp_681 = 0; while __mbt_sp_681 < __mbt_sn_681 { let (__mbt_ch_681, __mbt_spn_681) = utf16::cursor_step(__mbt_s_681, __mbt_sp_681); __mbt_sp_681 = __mbt_spn_681; let c = __mbt_ch_681;
+  { let str = s; let count = str.length(); let mut at = 0; while at < count { let (ch, next) = utf16::cursor_step(str, at); at = next; let c = ch;
     if c < '0' || c > '9' {
       return Option::None
     }
@@ -717,7 +717,7 @@ fn android_tv_protocols_text(protos : Array[String]) -> String {
 
 ///|
 /// Extract `(pair_port, adb_port, adb_mode)` from an Android TV scan candidate.
-fn android_tv_candidate_adb_info(c : Option[mbt_compat::MbtJson]) -> (Int, Int, String) {
+fn android_tv_candidate_adb_info(c : Option[codec::Json]) -> (Int, Int, String) {
   let mut pair_port = json_int(c, "adbPairPort", 0)
   let mut adb_port = json_int(c, "adbPort", 0)
   let mut adb_mode = ""
@@ -742,7 +742,7 @@ fn android_tv_candidate_adb_info(c : Option[mbt_compat::MbtJson]) -> (Int, Int, 
 
 ///|
 /// Capabilities section heading for an Android TV device, including active protocol labels.
-fn android_tv_capabilities_heading(d : Option[mbt_compat::MbtJson]) -> String {
+fn android_tv_capabilities_heading(d : Option[codec::Json]) -> String {
   let base = sf::t("web-pages.devices.airplay.capabilities")
   let protos = android_tv_protocols_text(json_strings(field(d, "protocols")))
   if protos == "" {
@@ -757,7 +757,7 @@ fn android_tv_capabilities_heading(d : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Human-readable capability list derived from an Android TV device's protocols.
-fn android_tv_capabilities_text(d : Option[mbt_compat::MbtJson]) -> String {
+fn android_tv_capabilities_text(d : Option[codec::Json]) -> String {
   let protos = json_strings(field(d, "protocols"))
   let caps : Array[String] = []
   let push_cap = fn(word : String) {
@@ -792,7 +792,7 @@ fn android_tv_capabilities_text(d : Option[mbt_compat::MbtJson]) -> String {
 fn add_android_tv_scan(core : Core, here : Here, station : String, from : sf::Anchor) -> Unit {
   let scanning : signals::Signal[Bool] = signals::signal(true)
   let scan_error : signals::Signal[String] = signals::signal("")
-  let candidates : signals::Signal[Array[mbt_compat::MbtJson]] = signals::signal([])
+  let candidates : signals::Signal[Array[codec::Json]] = signals::signal([])
   let alive : signals::Ref[Bool] = signals::ref_new(true)
 
   let do_scan = fn() {
@@ -997,7 +997,7 @@ fn add_android_tv_manual(core : Core, here : Here, station : String, from : sf::
 /// Starts a dual-protocol Android TV pairing session (`atv_remote` and/or `adb`) on `station`;
 /// opens the interactive step panel if steps remain, or invokes `on_done` directly.
 fn start_android_tv_pairing(core : Core, here : Here, station : String, identifier : String, address : String, name : String, model : String, protocols : Array[String], pair_port : Int, adb_port : Int, adb_mode : String, from : sf::Anchor, on_done : (String, Array[String], String) -> Unit) -> Unit {
-  let params : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(here.workspace)), ("station", str(station)), ("kind", str("android_tv")), ("identifier", str(identifier)), ("protocols", mbt_compat::MbtJson::Array(collections::arr_map(protocols, str)))]
+  let params : Array[(String, codec::Json)] = [("workspace", str(here.workspace)), ("station", str(station)), ("kind", str("android_tv")), ("identifier", str(identifier)), ("protocols", codec::Json::Array(collections::arr_map(protocols, str)))]
   if address != "" {
     params.push(("address", str(address)))
   }
@@ -1008,10 +1008,10 @@ fn start_android_tv_pairing(core : Core, here : Here, station : String, identifi
     params.push(("model", str(model)))
   }
   if pair_port > 0 {
-    params.push(("pairPort", mbt_compat::MbtJson::Number(pair_port.to_double(), Option::None)))
+    params.push(("pairPort", codec::Json::Number(pair_port.to_double(), Option::None)))
   }
   if adb_port > 0 {
-    params.push(("adbPort", mbt_compat::MbtJson::Number(adb_port.to_double(), Option::None)))
+    params.push(("adbPort", codec::Json::Number(adb_port.to_double(), Option::None)))
   }
   if adb_mode != "" {
     params.push(("adbMode", str(adb_mode)))
@@ -1078,20 +1078,20 @@ fn open_android_tv_pair_panel(core : Core, here : Here, station : String, pair_i
     busy.set(true)
     err.set("")
     signals::end_batch()
-    let params : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(here.workspace)), ("station", str(station)), ("pairId", str(pair_id))]
+    let params : Array[(String, codec::Json)] = [("workspace", str(here.workspace)), ("station", str(station)), ("pairId", str(pair_id))]
     if skip {
-      params.push(("skip", mbt_compat::MbtJson::True))
+      params.push(("skip", codec::Json::True))
     } else if proto == "atv_remote" {
       params.push(("pin", str(pin_trimmed)))
     } else if proto == "adb" && mode == "tls_wireless" {
       params.push(("pin", str(pin_trimmed)))
       match parse_port_int(pair_port_trimmed) {
-        Some(n) => params.push(("pairPort", mbt_compat::MbtJson::Number(n.to_double(), Option::None)))
+        Some(n) => params.push(("pairPort", codec::Json::Number(n.to_double(), Option::None)))
         Option::None => params.push(("pairPort", str(pair_port_trimmed)))
       }
       if adb_port_trimmed != "" {
         match parse_port_int(adb_port_trimmed) {
-          Some(n) => params.push(("adbPort", mbt_compat::MbtJson::Number(n.to_double(), Option::None)))
+          Some(n) => params.push(("adbPort", codec::Json::Number(n.to_double(), Option::None)))
           Option::None => params.push(("adbPort", str(adb_port_trimmed)))
         }
       }
@@ -1227,7 +1227,7 @@ fn add_device_named(core : Core, here : Here, station : String, rig : Bool, kind
   ask(sf::t("web-pages.devices.name"), "", sf::t("web-pages.devices.namePlaceholder"), sf::t("web-pages.devices.continue"), hint=sf::t("web-pages.devices.kindNote." + kind), fn(name) {
     ask(sf::t("web-pages.devices.target." + kind), "", sf::t("web-pages.devices.target." + kind + "Placeholder"), if kind == "serial" { sf::t("web-pages.devices.continue") } else { sf::t("web-pages.devices.add") }, fn(target) {
       let add = fn(baud : String) {
-        let params : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(here.workspace)), ("station", str(station)), ("name", str(name)), ("kind", str(kind)), ("target", str(target))]
+        let params : Array[(String, codec::Json)] = [("workspace", str(here.workspace)), ("station", str(station)), ("name", str(name)), ("kind", str(kind)), ("target", str(target))]
         if baud != "" {
           params.push(("baud", str(baud)))
         }
@@ -1295,7 +1295,7 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
       }, note=fn() {
         text(d(), "target") +
         (match field(d(), "baud") {
-          Some(mbt_compat::MbtJson::Number(n, _)) => " · " + n.to_int().to_string() + " baud"
+          Some(codec::Json::Number(n, _)) => " · " + n.to_int().to_string() + " baud"
           _ => ""
         })
       }, end="copy", loc="src/sfapp/settings/devices.mbt:1702:7-1717:8@stillfail")
@@ -1321,7 +1321,7 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
     // 免批准 on one of a rig's: its person's switch
     v.show(fn() { via == "rig" && flag(d(), "mine") }, fn(o) {
       sf::panel_switch_row_node(o, fn() { sf::t("web-pages.devices.open") }, fn() { flag(d(), "ownOpen") }, fn(to) {
-        act(core, sf::t("web-pages.devices.open"), "device.setOpen", obj([("workspace", str(here.workspace)), ("station", str(station)), ("device", str(id)), ("open", (if to { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+        act(core, sf::t("web-pages.devices.open"), "device.setOpen", obj([("workspace", str(here.workspace)), ("station", str(station)), ("device", str(id)), ("open", (if to { codec::Json::True } else { codec::Json::False }))]))
       }, note=fn() { sf::t("web-pages.devices.openNote") }, loc="src/sfapp/settings/devices.mbt:1745:7-1753:8@stillfail")
     }, loc="src/sfapp/settings/devices.mbt:1744:5-1754:7@stillfail")
     // who uses it: the chats granted it (a grant of its station gives it too), taken back by its person
@@ -1419,14 +1419,14 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
 ///|
 /// Whether device `d` is of a kind paired over its own protocols (AirPlay, Android TV): its detail panel says its pairing
 /// under what it grants.
-fn device_paired_kind(d : Option[mbt_compat::MbtJson]) -> Bool {
+fn device_paired_kind(d : Option[codec::Json]) -> Bool {
   let k = text(d, "kind")
   k == "airplay" || k == "android_tv"
 }
 
 ///|
 /// A chat as a grant names it: its title, or that it has none yet.
-fn device_chat_title(r : Option[mbt_compat::MbtJson]) -> String {
+fn device_chat_title(r : Option[codec::Json]) -> String {
   let title = text(r, "title")
   if title == "" {
     sf::t("web-pages.rigs.grant.untitled")

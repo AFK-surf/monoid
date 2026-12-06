@@ -203,7 +203,7 @@ fn attach_floating_node(v : view::View, src : sfbase::Source, key : String, clos
 /// A box as wide as a sheet's cards (`panel_card_in` from its sides), `look` laid on it; `last`: the sheet's last, as
 /// far from its foot.
 fn attach_band(v : view::View, look : ui::Style, body : (view::View) -> Unit, last? : Bool) -> Unit {
-  let last = match last { Some(__mbt_v) => __mbt_v, None => false }
+  let last = match last { Some(x) => x, None => false }
 
   v.box(fn(b) {
     sf::style_node(b, fn() {
@@ -343,7 +343,7 @@ fn attach_menu_card_node(parent : view::View, files : () -> Unit, st_name : () -
 /// it. Its press ripples square: the card, clipped, rounds it where its corners are, and the line between the rows
 /// meets it straight.
 fn attach_card_row(card : view::View, words : String, icon : String, press : () -> Unit, further? : Option[() -> String]) -> Unit {
-  let further = match further { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let further = match further { Some(v) => v, None => Option::None }
 
   let label = fn() { sf::t(words) }
   card.box(fn(k) {
@@ -676,7 +676,7 @@ fn attach_wave_lent_of(v : view::View) -> () -> Double {
 /// A part of ＋'s in `v`, `delay` after the sheet stands risen (`risen`), coming in from `wave`'s place and size, faded
 /// in attach_fade_faster as fast as it moves; back the way it came as it closes, all at once. What `body` makes in it.
 fn attach_wave(v : view::View, risen : () -> Bool, delay : Double, wave : AttachWave, body : (view::View) -> Unit, look? : ui::Style) -> Unit {
-  let look = match look { Some(__mbt_v) => __mbt_v, None => attach_wave_box }
+  let look = match look { Some(x) => x, None => attach_wave_box }
 
   v.box(fn(m) {
     sf::style_node(m, fn() { look }, loc="src/sfpages/attach.mbt:717:5-717:37@stillfail")

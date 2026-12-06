@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -60,22 +60,22 @@ pub fn account_scope(ws : String, station : String) -> String {
 /// the account it is of (settings' station_read, profile_read) and the workspaces the station is in, which its settings
 /// list the account's workspaces by (sfpages' accounts.mbt `joined`): opened before those were answered, its card grew
 /// a row a round trip after it came in.
-pub fn profile_page_asks(ws : String, station : String, id : String) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
-  let scope_ = mbt_compat::MbtJson::String(account_scope(ws, station))
-  [("station", ({ let __mbt_pairs_58_17 : Array[(String, mbt_compat::MbtJson)] = [("scope", scope_), ("station", mbt_compat::MbtJson::String(station))]; collections::ordered_map_from_array(__mbt_pairs_58_17) })), ("profile", ({ let __mbt_pairs_59_17 : Array[(String, mbt_compat::MbtJson)] = [("scope", scope_), ("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(id))]; collections::ordered_map_from_array(__mbt_pairs_59_17) })), ("memberships", ({ let __mbt_pairs_60_21 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station))]; collections::ordered_map_from_array(__mbt_pairs_60_21) }))]
+pub fn profile_page_asks(ws : String, station : String, id : String) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
+  let scope_ = codec::Json::String(account_scope(ws, station))
+  [("station", ({ let pairs : Array[(String, codec::Json)] = [("scope", scope_), ("station", codec::Json::String(station))]; collections::ordered_map_from_array(pairs) })), ("profile", ({ let pairs : Array[(String, codec::Json)] = [("scope", scope_), ("station", codec::Json::String(station)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })), ("memberships", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station))]; collections::ordered_map_from_array(pairs) }))]
 }
 
 ///|
 /// What an account's page of all its stations reads as it opens: the account by its key (settings'
 /// profile_by_key_read).
-pub fn account_page_asks(ws : String, key : String) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
-  [("profile", ({ let __mbt_pairs_68_16 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(ws)), ("key", mbt_compat::MbtJson::String(key))]; collections::ordered_map_from_array(__mbt_pairs_68_16) }))]
+pub fn account_page_asks(ws : String, key : String) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
+  [("profile", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))]
 }
 
 ///|
 /// What the settings' route `r` reads of the core before it may open (open_answered): a profile's page and an
 /// account's; none for any other route, which opens at once.
-pub fn route_asks(ws : String, r : settings::Route) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
+pub fn route_asks(ws : String, r : settings::Route) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   match r {
     .Profile(station, id) => profile_page_asks(ws, station, id)
     .ProfileAccount(key) => account_page_asks(ws, key)
@@ -89,7 +89,7 @@ pub fn route_asks(ws : String, r : settings::Route) -> Array[(String, collection
 /// page reads as it is first drawn (page_reads.mbt route_reads, the same table the pane's and the stack's waits read),
 /// so none opens on its bones while the core reads what the device holds; one that waits on a station opens at once,
 /// showing that it waits.
-pub fn route_open_asks(src : Source, w : Workspace, r : settings::Route) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
+pub fn route_open_asks(src : Source, w : Workspace, r : settings::Route) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
   if !(src.gates_opens)() {
     return route_asks(w.id, r)
   }
@@ -108,7 +108,7 @@ pub fn route_open_asks(src : Source, w : Workspace, r : settings::Route) -> Arra
 /// (asked_now's `then`), where what opens waits for what it shows (gates_opens): what follows from those answers in its
 /// page (route_reads': a station's page what its part shown reads, station_open_more), so it never draws its blocks one
 /// by one as the core answers them; None where nothing follows.
-pub fn route_open_then(src : Source, w : Workspace, r : settings::Route) -> Option[(((String, collections::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson]) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])]] {
+pub fn route_open_then(src : Source, w : Workspace, r : settings::Route) -> Option[(((String, collections::OrderedMap[String, codec::Json])) -> Option[codec::Json]) -> Array[(String, collections::OrderedMap[String, codec::Json])]] {
   guard (src.gates_opens)() else { return Option::None }
   route_reads(src, w.id, r).then
 }
@@ -136,8 +136,8 @@ pub fn route_open_most(src : Source, w : Workspace, r : settings::Route) -> Opti
 /// by, those asked already among them or not. What `then` reads it reads through the leases (`follow`, read where the
 /// wait reads it), so no subscription is made but theirs; what it asks is made outside what reads now, owned by nothing
 /// (as press_wait's wait is), so the wait reading again does not let it go.
-pub fn asked_now(src : Source, asks : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])], then? : (((String, collections::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson]) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])]) -> (() -> Bool, Array[TopicLease]) {
-  let key = fn(a : (String, collections::OrderedMap[String, mbt_compat::MbtJson])) { a.0 + "\u{1}" + mbt_compat::MbtJson::Object(a.1).stringify() }
+pub fn asked_now(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], then? : (((String, collections::OrderedMap[String, codec::Json])) -> Option[codec::Json]) -> Array[(String, collections::OrderedMap[String, codec::Json])]) -> (() -> Bool, Array[TopicLease]) {
+  let key = fn(a : (String, collections::OrderedMap[String, codec::Json])) { a.0 + "\u{1}" + codec::Json::Object(a.1).stringify() }
   let leases = collections::arr_map(asks, fn(a) { src.lease_topic(a.0, a.1) })
   let keys = collections::arr_map(asks, key)
   let told = fn(l : TopicLease) {
@@ -148,7 +148,7 @@ pub fn asked_now(src : Source, asks : Array[(String, collections::OrderedMap[Str
       Option::None => true
     }
   }
-  let read = fn(a : (String, collections::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson] {
+  let read = fn(a : (String, collections::OrderedMap[String, codec::Json])) -> Option[codec::Json] {
     match collections::arr_search(keys, key(a)) {
       Option::Some(i) =>
       match leases[i].follow() {
@@ -196,8 +196,8 @@ pub fn asked_now(src : Source, asks : Array[(String, collections::OrderedMap[Str
 /// once where nothing was put on top, and where the press waits no more, with what else the press opened for it
 /// (`let_go`: a draft the page was to show). Made in a press's handler, as press_wait is. What waits is returned: given
 /// up by the press's control where a press after it asks for another.
-pub fn open_answered(src : Source, asks : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])], open : () -> Unit, let_go? : () -> Unit, then? : (((String, collections::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson]) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])], most? : Double) -> PressWait {
-  let let_go = match let_go { Some(__mbt_v) => __mbt_v, None => fn() { } }
+pub fn open_answered(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], open : () -> Unit, let_go? : () -> Unit, then? : (((String, collections::OrderedMap[String, codec::Json])) -> Option[codec::Json]) -> Array[(String, collections::OrderedMap[String, codec::Json])], most? : Double) -> PressWait {
+  let let_go = match let_go { Some(v) => v, None => fn() { } }
 
   if asks.is_empty() || src.read_only {
     return press_wait(fn() { true }, open)
@@ -213,14 +213,14 @@ pub fn open_answered(src : Source, asks : Array[(String, collections::OrderedMap
 /// `show` (what shows an account's page in a pane in place of the one there, no entry put on top: a place's side
 /// list's pick) done once each of `asks` is answered, as open_answered; what they ask handed to the page shown for
 /// `at`, taken as it is first built and let go at that frame's end (pages.mbt hand_over_shown, shown_read).
-pub fn show_answered(src : Source, asks : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])], at : String, show : () -> Unit, then? : (((String, collections::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson]) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])]) -> Unit {
+pub fn show_answered(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], at : String, show : () -> Unit, then? : (((String, collections::OrderedMap[String, codec::Json])) -> Option[codec::Json]) -> Array[(String, collections::OrderedMap[String, codec::Json])]) -> Unit {
   show_answered_wait(src, asks, at, show, then?=then) |> ignore
 }
 
 ///|
 /// show_answered, what waits returned (press_wait's, done at once where nothing is to wait for): given up by the press's
 /// control where a press after it asks for another (a tab of a chat's panel pressed while another waits).
-pub fn show_answered_wait(src : Source, asks : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])], at : String, show : () -> Unit, then? : (((String, collections::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson]) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])]) -> PressWait {
+pub fn show_answered_wait(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], at : String, show : () -> Unit, then? : (((String, collections::OrderedMap[String, codec::Json])) -> Option[codec::Json]) -> Array[(String, collections::OrderedMap[String, codec::Json])]) -> PressWait {
   if asks.is_empty() || src.read_only {
     return press_wait(fn() { true }, show)
   }
@@ -240,8 +240,8 @@ pub fn show_answered_wait(src : Source, asks : Array[(String, collections::Order
 /// Given up (press_wait: the page left, the workspace switched, something else put up; and by its caller where another
 /// choice is pressed, by the PressWait returned), what was asked is let go and `let_go` run (the choice put back to what
 /// is shown).
-pub fn switch_answered(src : Source, asks : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])], at : String, switch_to : () -> Unit, let_go? : () -> Unit, then? : (((String, collections::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson]) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])]) -> PressWait {
-  let let_go = match let_go { Some(__mbt_v) => __mbt_v, None => fn() { } }
+pub fn switch_answered(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], at : String, switch_to : () -> Unit, let_go? : () -> Unit, then? : (((String, collections::OrderedMap[String, codec::Json])) -> Option[codec::Json]) -> Array[(String, collections::OrderedMap[String, codec::Json])]) -> PressWait {
+  let let_go = match let_go { Some(v) => v, None => fn() { } }
 
   // (told while a frame is drawn, after it brought the window's tree: at that frame's end, so the frame shows the page
   // wholly as it was, never its words read anew over what is laid out as it was; in a press or between frames, at the
@@ -270,7 +270,7 @@ pub fn switch_answered(src : Source, asks : Array[(String, collections::OrderedM
 /// what it opened, as long as that is drawn (presented_held): it puts nothing on the stack (app.nav), so open_answered's
 /// hand_over would let it go at once, between the press and the frame its body first reads it in, read then anew from
 /// nothing (the chat's 任务 sheet drawn in its bones).
-pub fn open_old_whole(src : Source, asks : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])], open : () -> Unit) -> Unit {
+pub fn open_old_whole(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], open : () -> Unit) -> Unit {
   if !(src.gates_opens)() || src.read_only || asks.is_empty() {
     open()
     return
@@ -288,7 +288,7 @@ pub fn open_old_whole(src : Source, asks : Array[(String, collections::OrderedMa
 /// (presented_held), so its nodes take it over without asking anew. A replay of a run from before asks nothing ahead
 /// (switches_ahead), opened at once. What waits is returned: given up by the press's control where it is pressed again
 /// meanwhile.
-pub fn present_answered(src : Source, asks : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])], open : () -> Unit) -> PressWait {
+pub fn present_answered(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], open : () -> Unit) -> PressWait {
   if asks.is_empty() || src.read_only || !(src.switches_ahead)() {
     return press_wait(fn() { true }, open)
   }
@@ -300,7 +300,7 @@ pub fn present_answered(src : Source, asks : Array[(String, collections::Ordered
 /// show_answered_wait, waiting as well for `ready` (what the page shown reads that is no topic: a call's answer it keeps,
 /// an agent's history's transcript's place) before `show`; a replay of a run from before asks nothing ahead
 /// (switches_ahead), shown at once.
-pub fn show_answered_with(src : Source, asks : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])], ready : () -> Bool, at : String, show : () -> Unit) -> PressWait {
+pub fn show_answered_with(src : Source, asks : Array[(String, collections::OrderedMap[String, codec::Json])], ready : () -> Bool, at : String, show : () -> Unit) -> PressWait {
   if src.read_only || !(src.switches_ahead)() {
     return press_wait(fn() { true }, show)
   }

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -21,7 +21,7 @@ pub fn changelog_news_node(parent : view::View, src : sfbase::Source, tips : sf:
     for e in settings::items(news(), "entries") {
       for l in settings::items(Some(e), "text") {
         match l {
-          mbt_compat::MbtJson::String(s) => out.push(s)
+          codec::Json::String(s) => out.push(s)
           _ => ()
         }
       }
@@ -49,14 +49,14 @@ pub fn changelog_news_node(parent : view::View, src : sfbase::Source, tips : sf:
     }, loc="src/sfpages/news_node.mbt:42:7-49:9@stillfail")
   }, close=(tips, fn() { sf::t("android-settings.changelog.dismiss") }, fn() {
     news_gone.set(signals::untracked(news))
-    (src.call)("changelog.seen", mbt_compat::MbtJson::Object(collections::ordered_map_new()), sfbase::answer_unread)
+    (src.call)("changelog.seen", codec::Json::Object(collections::ordered_map_new()), sfbase::answer_unread)
   }), loc="src/sfpages/news_node.mbt:23:3-56:4@stillfail")
   |> ignore
 }
 
 ///|
 /// The news's title: the build it brought, where it says one.
-fn news_title_now(news : Option[mbt_compat::MbtJson]) -> String {
+fn news_title_now(news : Option[codec::Json]) -> String {
   match settings::opt_text(news, "build") {
     Some(b) => sf::t("android-settings.changelog.updatedTo", args=[("build", b)])
     Option::None => sf::t("android-settings.changelog.updated")
@@ -195,7 +195,7 @@ pub fn monoid_hint_card_node(parent : view::View, src : sfbase::Source, tips : s
       sf::words_node(words, body, fn() { sf::news_card_note }, loc="src/sfpages/news_node.mbt:258:9-258:65@stillfail") |> ignore
     }, close=(tips, fn() { sf::t("web-main.monoidHint.dismiss") }, fn() {
       monoid_hint_gone.set(true)
-      (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("monoidHintDismissed", mbt_compat::MbtJson::True)])), sfbase::answer_unread)
+      (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("monoidHintDismissed", codec::Json::True)])), sfbase::answer_unread)
     }), loc="src/sfpages/news_node.mbt:251:5-264:6@stillfail")
     |> ignore
   }
@@ -369,12 +369,12 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
         sf::button_node(foot, fn() { sf::t("web-main.restartInterrupted.resumeAll") }, fn() {
           // (a person's act: the card leaves by its way, the rows under it closing up after it)
           view::transition(fn() { sfbase::restart_interrupted_gone.put(station, true) })
-          sfbase::act(src, sf::t("web-main.restartInterrupted.resumeAll"), "", "station.resumeInterrupted", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station))])), failed=fn() { sfbase::restart_interrupted_gone.remove(station, loc="src/sfpages/news_node.mbt:458:27-458:75@stillfail") })
+          sfbase::act(src, sf::t("web-main.restartInterrupted.resumeAll"), "", "station.resumeInterrupted", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station))])), failed=fn() { sfbase::restart_interrupted_gone.remove(station, loc="src/sfpages/news_node.mbt:458:27-458:75@stillfail") })
         }, tone=.Primary, loc="src/sfpages/news_node.mbt:449:9-460:25@stillfail")
         |> ignore
         sf::button_node(foot, fn() { sf::t("web-main.restartInterrupted.dismiss") }, fn() {
           view::transition(fn() { sfbase::restart_interrupted_gone.put(station, true) })
-          sfbase::act(src, sf::t("web-main.restartInterrupted.dismiss"), "", "station.dismissInterrupted", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station))])), failed=fn() { sfbase::restart_interrupted_gone.remove(station, loc="src/sfpages/news_node.mbt:470:27-470:75@stillfail") })
+          sfbase::act(src, sf::t("web-main.restartInterrupted.dismiss"), "", "station.dismissInterrupted", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station))])), failed=fn() { sfbase::restart_interrupted_gone.remove(station, loc="src/sfpages/news_node.mbt:470:27-470:75@stillfail") })
         }, tone=.Plain, loc="src/sfpages/news_node.mbt:462:9-472:23@stillfail")
         |> ignore
       }, loc="src/sfpages/news_node.mbt:443:7-474:9@stillfail")

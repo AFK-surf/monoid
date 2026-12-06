@@ -11,7 +11,7 @@ fn RowsMemo::listed_key_prefix(self : RowsMemo, st : StationBrief, marks : Viewe
   let inputs : Array[(String,base_codec::Json)] = [
     ("name",base_codec::json_str(st.name)), ("swipe",base_codec::json_bool(true)),
     ("multi",base_codec::json_bool(multi)), ("me",base_codec::json_str(marks.me)), ("selves",base_codec::json_arr(selves)),
-    ("archiveHint",base_codec::json_str(archive_hint)),
+    ("archiveHint",base_codec::json_str(archive_hint)), ("members",base_codec::json_str(marks.members_key)),
   ]
   match marks.slack_by_station.get(st.address) {
     Some(ids) if ids.length() > 0 => {
@@ -91,7 +91,13 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
   if base_codec::json_get(ctx,"multi").is_none() || j_opt_int(ctx,"thread") != j_opt_int(raw,"thread") { return sql::SqlResult::Ok(0) }
   let st = StationBrief::{address: station, id: station, name: j_str(ctx,"name"), online: j_bool(ctx,"online"),
     emoji: j_opt_str_any(ctx,"emoji"), icon: j_opt_str_any(ctx,"icon"), updating: false, offline_text: None, reconnecting_text: None, running: 0}
-  let marks = ViewerMarks::new(j_str(ctx,"me")).with_station_slack_users([(station, ctx)])
+  // (the workspace's members the key was made with, as its view lists them now: none else)
+  let members = match store::get_workspace(db, match station.index_of("/") { -1 => station; at => station.slice(0, at) }) {
+    sql::SqlResult::Ok(Some(w)) => j_arr(parse_json_or_null(w.json), "members")
+    _ => []
+  }
+  let marks = ViewerMarks::new(j_str(ctx,"me")).with_station_slack_users([(station, ctx)]).with_members(members)
+  if marks.members_key != j_str(ctx,"members") { return sql::SqlResult::Ok(0) }
   for who in j_arr(ctx,"selves") {
     match who { base_codec::Json::Str(s) => marks.selves.push(s); _ => () }
   }

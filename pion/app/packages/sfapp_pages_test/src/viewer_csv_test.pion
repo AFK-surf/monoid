@@ -25,7 +25,7 @@ fn csv_phone_tester(scale : Double) -> ui::Tester {
 ///|
 fn csv_line(t : ui::Tester, words : String) -> ui::TextRun {
   match collections::arr_filter(t.text_runs(), fn(r) { r.text == words }) {
-    __mbt_ap_1 if __mbt_ap_1.length() >= 1 && (match __mbt_ap_1[0] { r => true, _ => false }) => match __mbt_ap_1[0] { r => r, _ => panic("unreachable") }
+    xs if xs.length() >= 1 && (match xs[0] { r => true, _ => false }) => match xs[0] { r => r, _ => panic("unreachable") }
     _ => ui::TextRun::{ text: "", x0: -1.0, x1: -1.0, base: 0.0, top: 0.0, bottom: 0.0 }
   }
 }
@@ -35,11 +35,11 @@ test "a table's rows at the system's words 1.3 are as tall as their words, none 
   let t = csv_phone_tester(1.3)
   let one = csv_line(t, "首页")
   let two = csv_line(t, "聊天")
-  { let __mbt_aa_2 = one.x1 > 0.0 && two.x1 > 0.0; let __mbt_aa_3 : String = "its rows shown"; if !(__mbt_aa_2) { panic("assertion failed at viewer_csv_test.mbt:31: " + __mbt_aa_3) } }
+  if !(one.x1 > 0.0 && two.x1 > 0.0) { panic("assertion failed at viewer_csv_test.mbt:31: its rows shown") }
   // (a row: its line, 8 over it and 8 under it, the line as the words are drawn at 1.3)
   let line = ui::sp_at(1.3, 13.0) * 18.0 / 13.0
-  { let __mbt_aa_4 = (two.top - one.top - (line + 16.0)).abs() < 0.6; let __mbt_aa_5 : String = "a row \{dmath::format_double_shortest(two.top - one.top)}, its line \{dmath::format_double_shortest(line)} and 16"; if !(__mbt_aa_4) { panic("assertion failed at viewer_csv_test.mbt:34: " + __mbt_aa_5) } }
-  { let __mbt_aa_6 = t.fixed_outgrown(); let __mbt_aa_7 : String = "no words outgrow their box"; if !(__mbt_aa_6 == []) { panic("assert_eq failed at viewer_csv_test.mbt:35" + ": " + __mbt_aa_7) } }
+  if !((two.top - one.top - (line + 16.0)).abs() < 0.6) { panic("assertion failed at viewer_csv_test.mbt:34: a row \{dmath::format_double_shortest(two.top - one.top)}, its line \{dmath::format_double_shortest(line)} and 16") }
+  if !(t.fixed_outgrown() == []) { panic("assert_eq failed at viewer_csv_test.mbt:35: no words outgrow their box") }
   t.audit() |> ignore
 }
 
@@ -48,13 +48,13 @@ test "a table wider than a phone's window scrolls across, its head with its rows
   let t = csv_phone_tester(1.3)
   let head = csv_line(t, "通过")
   let row = csv_line(t, "是")
-  { let __mbt_aa_8 = head.x1 > 390.0; let __mbt_aa_9 : String = "its last column past the window's edge: \{dmath::format_double_shortest(head.x1)}"; if !(__mbt_aa_8) { panic("assertion failed at viewer_csv_test.mbt:44: " + __mbt_aa_9) } }
+  if !(head.x1 > 390.0) { panic("assertion failed at viewer_csv_test.mbt:44: its last column past the window's edge: \{dmath::format_double_shortest(head.x1)}") }
   let mid = (row.top + row.bottom) / 2.0
   t.wheel_with(200.0, mid, 600.0, 0.0, 0)
   t.run_for(ui::move_most_ms)
   let head_now = csv_line(t, "通过")
   let row_now = csv_line(t, "是")
-  { let __mbt_aa_10 = head_now.x1 < head.x1 - 1.0; let __mbt_aa_11 : String = "scrolled across: \{dmath::format_double_shortest(head.x1)} to \{dmath::format_double_shortest(head_now.x1)}"; if !(__mbt_aa_10) { panic("assertion failed at viewer_csv_test.mbt:50: " + __mbt_aa_11) } }
-  { let __mbt_aa_12 = head_now.x1 <= 390.0; let __mbt_aa_13 : String = "its last column in the window: \{dmath::format_double_shortest(head_now.x1)}"; if !(__mbt_aa_12) { panic("assertion failed at viewer_csv_test.mbt:51: " + __mbt_aa_13) } }
-  { let __mbt_aa_14 = (head.x0 - head_now.x0 - (row.x0 - row_now.x0)).abs() < 0.01; let __mbt_aa_15 : String = "the head as far as its rows"; if !(__mbt_aa_14) { panic("assertion failed at viewer_csv_test.mbt:52: " + __mbt_aa_15) } }
+  if !(head_now.x1 < head.x1 - 1.0) { panic("assertion failed at viewer_csv_test.mbt:50: scrolled across: \{dmath::format_double_shortest(head.x1)} to \{dmath::format_double_shortest(head_now.x1)}") }
+  if !(head_now.x1 <= 390.0) { panic("assertion failed at viewer_csv_test.mbt:51: its last column in the window: \{dmath::format_double_shortest(head_now.x1)}") }
+  if !((head.x0 - head_now.x0 - (row.x0 - row_now.x0)).abs() < 0.01) { panic("assertion failed at viewer_csv_test.mbt:52: the head as far as its rows") }
 }

@@ -43,8 +43,8 @@ pub fn station_mark_ink(at : StationMarkAt, faint : Bool) -> Int64 {
 /// where they are not the ink `at` has), faint while `faint` says it is away. A picture put up is asked for on `stint`.
 
 pub fn station_mark_at_node(parent : view::View, address : () -> String, emoji : () -> String, icon : () -> String, at : StationMarkAt, words? : () -> Int64, faint? : () -> Bool, stint? : () -> Int, loc~ : String = "") -> Unit {
-  let faint = match faint { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let stint = match stint { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
+  let faint = match faint { Some(v) => v, None => fn() { false } }
+  let stint = match stint { Some(v) => v, None => fn() { 0 } }
 
   let side = station_mark_side(at)
   let ink = fn() {
@@ -76,10 +76,10 @@ pub fn station_mark_at_node(parent : view::View, address : () -> String, emoji :
 /// (a menu's size, the words' ink, faint as its words are where it cannot be chosen); what it has to say in `value` (its room, how it is reached) and why it cannot be
 /// chosen in `note`.
 pub fn station_choice(key : String, name : String, emoji : String, icon : String, address? : String, value? : String, note? : String, disabled? : Bool) -> sf::Choice {
-  let address = match address { Some(__mbt_v) => __mbt_v, None => key }
-  let value = match value { Some(__mbt_v) => __mbt_v, None => "" }
-  let note = match note { Some(__mbt_v) => __mbt_v, None => "" }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => false }
+  let address = match address { Some(v) => v, None => key }
+  let value = match value { Some(v) => v, None => "" }
+  let note = match note { Some(v) => v, None => "" }
+  let disabled = match disabled { Some(v) => v, None => false }
 
   sf::choice(key, name, note=note, value=value, disabled=disabled, mark=sf::ChoiceMark::OfStation(emoji, icon, address != "" && address == this_machine(), fn() {
     station_mark_ink(StationMarkAt::Row, disabled)

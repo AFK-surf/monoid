@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "signals"
 import "utf16"
 
@@ -93,9 +93,9 @@ pub fn serve_end() -> Unit {
 /// still.fail cloud at `cloud`. What it says is taken as a frame begins (mbui's queue, the app's handler for "core":
 /// `receive`). False when this build has no engine linked in.
 pub fn start(data_dir? : String, cloud? : String, beta? : Bool) -> Bool {
-  let data_dir = match data_dir { Some(__mbt_v) => __mbt_v, None => "" }
-  let cloud = match cloud { Some(__mbt_v) => __mbt_v, None => "https://app.still.fail" }
-  let beta = match beta { Some(__mbt_v) => __mbt_v, None => false }
+  let data_dir = match data_dir { Some(v) => v, None => "" }
+  let cloud = match cloud { Some(v) => v, None => "https://app.still.fail" }
+  let beta = match beta { Some(v) => v, None => false }
 
   if engine.started {
     return true
@@ -132,33 +132,33 @@ pub fn track(start : (String) -> Int, end : (Int) -> Unit) -> Unit {
 ///|
 /// The subscription to `topic` (see Client::subscribe): repeated reads share one Sub and one direct hold, so a view
 /// can call it every frame. They are not independently releasable direct handles.
-pub fn subscribe(topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Sub {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn subscribe(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Sub {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   client.subscribe(topic, params=params)
 }
 
 ///|
 /// Read a source topic as a signal dependency, or as a legacy untracked source hold.
-pub fn follow_topic(topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Sub {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn follow_topic(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Sub {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   client.follow_topic(topic, params=params)
 }
 
 ///|
 /// Refresh an existing topic without interrupting its readers.
-pub fn refresh_topic(topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn refresh_topic(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   client.refresh_topic(topic, params=params)
 }
 
 ///|
 /// Calls `name` (see Client::call); `bytes` beside it. No `on_done`: nobody reads its answer (Client::call).
-pub fn call(name : String, params? : mbt_compat::MbtJson, bytes? : Option[Bytes], on_done? : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::MbtJson::Object(collections::ordered_map_new()) }
-  let bytes = match bytes { Some(__mbt_v) => __mbt_v, None => Option::None }
+pub fn call(name : String, params? : codec::Json, bytes? : Option[Bytes], on_done? : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
+  let bytes = match bytes { Some(v) => v, None => Option::None }
 
   client.call(name, params=params, bytes=bytes, on_done?=on_done) |> ignore
 }
@@ -166,17 +166,17 @@ pub fn call(name : String, params? : mbt_compat::MbtJson, bytes? : Option[Bytes]
 ///|
 /// Calls `name` for an answer with bytes beside it (see Client::call_bytes):
 /// `media.image`'s picture, say.
-pub fn call_bytes(name : String, params? : mbt_compat::MbtJson, on_done~ : (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::MbtJson::Object(collections::ordered_map_new()) }
+pub fn call_bytes(name : String, params? : codec::Json, on_done~ : (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit) -> Unit {
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
 
   client.call_bytes(name, params=params, on_done=on_done) |> ignore
 }
 
 ///|
 /// Calls `name` and hears how it goes (see Client::stream); the call's id, for `cancel`.
-pub fn stream(name : String, params? : mbt_compat::MbtJson, bytes? : Option[Bytes], on_value~ : (mbt_compat::MbtJson, Option[Bytes]) -> Unit, on_done? : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Int {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::MbtJson::Object(collections::ordered_map_new()) }
-  let bytes = match bytes { Some(__mbt_v) => __mbt_v, None => Option::None }
+pub fn stream(name : String, params? : codec::Json, bytes? : Option[Bytes], on_value~ : (codec::Json, Option[Bytes]) -> Unit, on_done? : (Result[codec::Json, codec::Json]) -> Unit) -> Int {
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
+  let bytes = match bytes { Some(v) => v, None => Option::None }
 
   client.stream(name, params=params, bytes=bytes, on_value=on_value, on_done?=on_done)
 }
@@ -201,7 +201,7 @@ pub fn screen_input(call : Int, input : String) -> Bool {
 ///|
 /// The values of call `name` for which `f` says true change nothing a frame reads: taken as they come, they build
 /// nothing (Client::quiet). Said once, as the app starts.
-pub fn quiet(name : String, f : (mbt_compat::MbtJson) -> Bool) -> Unit {
+pub fn quiet(name : String, f : (codec::Json) -> Bool) -> Unit {
   client.quiet(name, f)
 }
 
@@ -229,8 +229,8 @@ pub fn said(name : String) -> Unit {
 ///|
 /// Calls `name` and hears how it goes, for an answer with bytes beside it (see Client::stream_bytes); the call's id,
 /// for `cancel`.
-pub fn stream_bytes(name : String, params? : mbt_compat::MbtJson, on_value~ : (mbt_compat::MbtJson, Option[Bytes]) -> Unit, on_done~ : (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit) -> Int {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::MbtJson::Object(collections::ordered_map_new()) }
+pub fn stream_bytes(name : String, params? : codec::Json, on_value~ : (codec::Json, Option[Bytes]) -> Unit, on_done~ : (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit) -> Int {
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
 
   client.stream_bytes(name, params=params, on_value=on_value, on_done=on_done)
 }
@@ -265,24 +265,24 @@ pub fn unsubscribe(s : Sub) -> Unit {
 
 ///|
 /// Ends a topic if it was asked, without starting a new subscription for it.
-pub fn unsubscribe_topic(topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn unsubscribe_topic(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   client.unsubscribe_topic(topic, params=params)
 }
 
 ///|
 /// A graph-owned reader ended; keep a topic still held by another reader.
-pub fn release_topic(topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn release_topic(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   client.release_topic(topic, params=params)
 }
 
 ///|
 /// A legacy source reader ended; a direct subscription remains held.
-pub fn leave_topic(topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn leave_topic(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   client.leave_topic(topic, params=params)
 }
@@ -351,7 +351,7 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double, name : signa
       parsed_left.v = Option::None
       m
     }
-    _ => match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_7) => __mbt_ok_7, Err(_) => return }
+    _ => match codec::parse_json(text) { Ok(x) => x, Err(_) => return }
   }
   let what = client.perf_name(msg)
   name.v = what
@@ -366,7 +366,7 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double, name : signa
 /// MBUI_PROBE=1 (mbui's probe, which says perf_said's line on the log: a Mac's, which keeps no record).
 fn perf_counts() -> Bool {
   if probe_env.v < 0 {
-    { let __mbt_r = probe_env; __mbt_r.v = (if hostapi::env("MBUI_PROBE") == "1" { 1 } else { 0 }) }
+    { let r = probe_env; r.v = (if hostapi::env("MBUI_PROBE") == "1" { 1 } else { 0 }) }
   }
   probe_env.v == 1 || hostapi::perf_recording()
 }
@@ -596,9 +596,9 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
   // `receive` is said parsed: taken there, read here)
   let name = signals::ref_new("parsed")
   hostapi::work_part(fn() { "core " + name.v }, fn() {
-    let msg = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_8) => __mbt_ok_8, Err(_) => return false }
+    let msg = match codec::parse_json(text) { Ok(x) => x, Err(_) => return false }
     match msg {
-      mbt_compat::MbtJson::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
+      codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
         let what = client.perf_name(msg)
         name.v = what
         take(msg, bytes)
@@ -617,15 +617,15 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
 }
 
 ///|
-fn take(msg : mbt_compat::MbtJson, bytes : Option[Bytes]) -> Unit {
+fn take(msg : codec::Json, bytes : Option[Bytes]) -> Unit {
   match msg {
-    mbt_compat::MbtJson::Object(m) if collections::ordered_map_contains_mapkey(m, "mbui_auth") => web_auth_done(m)
-    mbt_compat::MbtJson::Object(m) if collections::ordered_map_contains_mapkey(m, "clocked") => clocked(m)
+    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "mbui_auth") => web_auth_done(m)
+    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "clocked") => clocked(m)
     // (the web's: the tab whose worker ran the core went, another tab's runs it now, web/src/core/worker.ts: asked
     // again what this client had asked of the one before)
     // (the web's: the tab whose worker ran the core went, another tab's runs it now, web/src/core/worker.ts: asked
     // again what this client had asked of the one before)
-    mbt_compat::MbtJson::Object(m) if collections::ordered_map_contains_mapkey(m, "rejoin") => client.restarted()
+    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "rejoin") => client.restarted()
     _ => {
       match receive_hook.v {
         Some(f) => f()
@@ -657,7 +657,7 @@ fn take(msg : mbt_compat::MbtJson, bytes : Option[Bytes]) -> Unit {
 
 ///|
 /// What the app times of its topics as they are subscribed and first read (Client::time_topics).
-pub fn time_topics(f : Option[(Int, String, Option[mbt_compat::MbtJson], Bool) -> Unit]) -> Unit {
+pub fn time_topics(f : Option[(Int, String, Option[codec::Json], Bool) -> Unit]) -> Unit {
   client.time_topics(f)
 }
 
@@ -699,17 +699,17 @@ fn restart() -> Unit {
 /// (ASWebAuthenticationSession on iOS; a Custom Tab on Android), which brings back the `<scheme>://auth/callback` URL
 /// the cloud sends the browser to (`auth_redirect`: stillfail, or the app's own where its engine has one), then `auth.complete` with its query. `on_done` gets `auth.complete`'s answer
 /// (`{account, return_to}`) or why not (the person closed the page, or an error of the core's).
-pub fn sign_in(on_done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit {
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("redirect_uri", mbt_compat::MbtJson::String(auth_redirect())), ("return_to", mbt_compat::MbtJson::String(auth_return_to()))])
-  client.call("auth.begin", params=mbt_compat::MbtJson::Object(params), on_done=fn(r) {
+pub fn sign_in(on_done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("redirect_uri", codec::Json::String(auth_redirect())), ("return_to", codec::Json::String(auth_return_to()))])
+  client.call("auth.begin", params=codec::Json::Object(params), on_done=fn(r) {
     match r {
-      Ok(mbt_compat::MbtJson::Object(ok)) =>
+      Ok(codec::Json::Object(ok)) =>
       match collections::ordered_map_get_mapkey(ok, "url") {
-        Some(mbt_compat::MbtJson::String(url)) =>
+        Some(codec::Json::String(url)) =>
         if !browser_session(url, fn(back) {
           match back {
             Ok(query) =>
-            client.call("auth.complete", params=mbt_compat::MbtJson::Object(({ let __mbt_pairs_724_43 : Array[(String, mbt_compat::MbtJson)] = [("query", mbt_compat::MbtJson::String(query))]; collections::ordered_map_from_array(__mbt_pairs_724_43) })), on_done=on_done)
+            client.call("auth.complete", params=codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("query", codec::Json::String(query))]; collections::ordered_map_from_array(pairs) })), on_done=on_done)
             |> ignore
             Err(why) => on_done(Err(error_json("auth", why)))
           }
@@ -755,15 +755,15 @@ pub fn has_browser_session() -> Bool {
 }
 
 ///|
-fn error_json(code : String, message : String) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_773_16 : Array[(String, mbt_compat::MbtJson)] = [("code", mbt_compat::MbtJson::String(code)), ("message", mbt_compat::MbtJson::String(message))]; collections::ordered_map_from_array(__mbt_pairs_773_16) }))
+fn error_json(code : String, message : String) -> codec::Json {
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("code", codec::Json::String(code)), ("message", codec::Json::String(message))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 /// The browser session's end (core_native.c queues it as `{mbui_auth, url}` or `{mbui_auth, error}`).
-fn web_auth_done(m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn web_auth_done(m : collections::OrderedMap[String, codec::Json]) -> Unit {
   let token = match collections::ordered_map_get_mapkey(m, "mbui_auth") {
-    Some(mbt_compat::MbtJson::Number(d, _)) => d.to_int()
+    Some(codec::Json::Number(d, _)) => d.to_int()
     _ => return
   }
   guard collections::ordered_map_get_mapkey(engine.auths, token) is Some(f) else { return }
@@ -791,7 +791,7 @@ pub fn query_of(url : String) -> String {
 ///|
 /// The keyed list of topic `topic`'s value at `field` (Sub::keyed), of its subscription where there is one: none
 /// acquired for it (what reads it reads the topic as well, which holds it).
-pub fn keyed_of(topic : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], field : String, keys : Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] {
+pub fn keyed_of(topic : String, params : collections::OrderedMap[String, codec::Json], field : String, keys : Array[String]) -> Option[signals::KeyedList[String, codec::Json]] {
   // (none till its subscription has a value: a subscription made anew, its first answer on its way, gives no empty list
   // in the place of the one a reader was given before)
   collections::opt_bind(client.peek_topic(topic, params=params), fn(s) { if s.value is Some(_) { Some(s.keyed(field, keys)) } else { None } })

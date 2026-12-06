@@ -10,6 +10,8 @@ struct OvKeptPool {
 
 struct OvKeptScope {
   now : Double
+  /// What else it was made of (`views.ts` `profilesOverview` reads the workspace's stations, `#stationsOr`), as said.
+  said : String
   offset : Int
   speed_refs : Array[base_codec::Json]
   speeds : Array[(String, OvTook, OvTook)]
@@ -39,8 +41,8 @@ pub fn ProfilesOverviewMemo::forget_workspace(self : ProfilesOverviewMemo, ws : 
 }
 
 pub fn ProfilesOverviewMemo::project(self : ProfilesOverviewMemo, ws : String, items : Array[base_codec::Json],
-  pace : (String) -> base_codec::Json, now_ms : Int64, offset_min : Int) -> base_codec::Json {
-  profiles_overview_of(items, pace, now_ms, offset_min, Some((self, ws)))
+  pace : (String) -> base_codec::Json, now_ms : Int64, offset_min : Int, said : String = "") -> base_codec::Json {
+  profiles_overview_of(items, pace, now_ms, offset_min, Some((self, ws)), said=said)
 }
 
 fn ov_optional_num(v : Option[Double]) -> base_codec::Json {
@@ -86,8 +88,8 @@ fn ov_optional_eq(a : Option[base_codec::Json], b : Option[base_codec::Json]) ->
 }
 
 fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base_codec::Json,
-  now_ms : Int64, offset_min : Int, memo : Option[(ProfilesOverviewMemo, String)]) -> base_codec::Json {
-  let now = (now_ms.to_double() / 60000.0).floor() * 60000.0
+  now_ms : Int64, offset_min : Int, memo : Option[(ProfilesOverviewMemo, String)], said : String = "") -> base_codec::Json {
+  let asked = (now_ms.to_double() / 60000.0).floor() * 60000.0
   let prev = match memo {
     Some((kept, ws)) => kept.scopes.get(ws)
     None => None
@@ -113,6 +115,13 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
   let speeds = match prev {
     Some(was) if same_speeds => was.speeds
     _ => ov_speeds_of(items, station_pace)
+  }
+  // (made of `now` as `views.ts` `profilesOverview` makes it: again as one of what it is made of changes, or at each
+  // quarter hour (`#againIn`); a bare minute leaves it as it was made, its clock's)
+  let now = match prev {
+    Some(v) if v.offset == offset_min && v.said == said && same_speeds && (v.now / OV_QUARTER_MS).floor() == (asked / OV_QUARTER_MS).floor() &&
+    ov_inputs_same(v, items, station_pace) => v.now
+    _ => asked
   }
   let h = ov_hours_by(station_pace)
   let next : Map[String, OvKeptPool] = Map::new()
@@ -152,11 +161,37 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
     } else {
       let keys = kept.scopes.keys()
       if keys.length() >= 8 && prev.is_none() { kept.scopes.remove(keys[0]) }
-      kept.scopes.set(ws, OvKeptScope::{ now, offset: offset_min, speed_refs, speeds, pools: next })
+      kept.scopes.set(ws, OvKeptScope::{ now, said, offset: offset_min, speed_refs, speeds, pools: next })
     }
     None => ()
   }
   base_codec::json_obj([("pools", base_codec::json_arr(pools))])
+}
+
+/// Whether every pool kept in `was` is made of the same rows and hours as `items` make now, and none more or fewer.
+fn ov_inputs_same(was : OvKeptScope, items : Array[base_codec::Json], station_pace : (String) -> base_codec::Json) -> Bool {
+  let pools = ov_pool_rows(items, was.now)
+  if pools.length() != was.pools.length() {
+    return false
+  }
+  for pool in pools {
+    let kept = match was.pools.get(pool.title) {
+      Some(k) => k
+      None => return false
+    }
+    let rows : Array[base_codec::Json] = []
+    let hours : Array[base_codec::Json] = []
+    for item in pool.items {
+      rows.push(ov_row_read(item))
+      for member in cj_arr(item, "members") {
+        hours.push(cj_at(cj_at(station_pace(ov_str(member, "station")), "profiles"), ov_str(member, "profileId")))
+      }
+    }
+    if !base_codec::json_eq(kept.rows, base_codec::json_arr(rows)) || !ov_same_refs(kept.hours, hours) {
+      return false
+    }
+  }
+  true
 }
 
 fn ov_same_speed_refs(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Bool {

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -40,11 +40,11 @@ pub struct ServiceNow {
 /// it over the whole window (its 全屏 at its bar's end, before the panel's ×: a chat's side panel's tab).
 
 pub fn service_view_node(parent : view::View, src : sfbase::Source, station : String, job : String, now : () -> ServiceNow, width : () -> Double, file? : Option[sfbase::FilePage], close? : Option[() -> Unit], full? : Option[() -> Unit], round? : Option[FixedArray[paint::CornerOf]], tips? : sf::TipLayer, beside? : Option[() -> Unit], loc~ : String = "") -> Unit {
-  let file = match file { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let close = match close { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let full = match full { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let round = match round { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let beside = match beside { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let file = match file { Some(x) => x, None => Option::None }
+  let close = match close { Some(x) => x, None => Option::None }
+  let full = match full { Some(x) => x, None => Option::None }
+  let round = match round { Some(x) => x, None => Option::None }
+  let beside = match beside { Some(x) => x, None => Option::None }
 
   sfbase::svc_keep.v = fn(patch) { (src.call)("prefs.set", patch, sfbase::answer_unread) }
   sfbase::src_now.v = src.now
@@ -93,7 +93,7 @@ pub fn service_view_node(parent : view::View, src : sfbase::Source, station : St
     v.reacts(fn() {
       p.said()
       let drawn = match p.marks.shot {
-        Option::Some(__mbt_sp_1) if (match __mbt_sp_1.wait { sfbase::ShotWait::Draw(job) => true, _ => false }) => match __mbt_sp_1.wait { sfbase::ShotWait::Draw(job) => job.ready(), _ => panic("unreachable") }
+        Option::Some(pos) if (match pos.wait { sfbase::ShotWait::Draw(job) => true, _ => false }) => match pos.wait { sfbase::ShotWait::Draw(job) => job.ready(), _ => panic("unreachable") }
         _ => false
       }
       (site.grabs_told(), drawn)
@@ -165,12 +165,12 @@ pub fn service_view_node(parent : view::View, src : sfbase::Source, station : St
 
 ///|
 /// How far the page's resources came (the `previewLoad` topic), followed; a visualization's page has none.
-fn load_now(src : sfbase::Source, p : sfbase::ServicePage, station : String, fixed : Bool) -> Option[mbt_compat::MbtJson] {
+fn load_now(src : sfbase::Source, p : sfbase::ServicePage, station : String, fixed : Bool) -> Option[codec::Json] {
   if fixed {
     Option::None
   } else {
     p.said()
-    src.topic("previewLoad", ({ let __mbt_pairs_174_30 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("port", mbt_compat::MbtJson::Number(p.port.to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_174_30) })).get().value
+    src.topic("previewLoad", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("port", codec::Json::Number(p.port.to_double(), Option::None))]; collections::ordered_map_from_array(pairs) })).get().value
   }
 }
 
@@ -181,7 +181,7 @@ fn load_now(src : sfbase::Source, p : sfbase::ServicePage, station : String, fix
 /// is alone in one (`corners`: the panel's top corners its first and last keys are concentric with), its 全屏 before it
 /// (`full`).
 fn service_page_bar_node(parent : view::View, src : sfbase::Source, p : sfbase::ServicePage, site : ui::NativeView, station : String, fixed : Bool, close : Option[() -> Unit], full : Option[() -> Unit], corners : Option[FixedArray[Double]], round : Option[FixedArray[paint::CornerOf]], tips : sf::TipLayer, beside? : Option[() -> Unit]) -> Unit {
-  let beside = match beside { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let beside = match beside { Some(x) => x, None => Option::None }
 
   let at = match (close, corners) {
     (Some(_), Some(k)) => Some((k[0], k[1]))
@@ -393,7 +393,7 @@ fn foot_more_node(parent : view::View, src : sfbase::Source, p : sfbase::Service
         service_sizes_panel(sfbase::service_key(p.station, p.job), .Node(n))
       }))]
       let load = signals::untracked(fn() { load_now(src, p, station, fixed) })
-      if load is Some(mbt_compat::MbtJson::Object(_)) {
+      if load is Some(codec::Json::Object(_)) {
         lines.push(Some(bar_line(load_label(load), "", disabled=false, on_press=fn() { service_load_panel(src, station, p.port, .Node(n)) })))
       }
       sf::menu(lines, from=.Node(n))
@@ -452,7 +452,7 @@ fn load_key_node(parent : view::View, src : sfbase::Source, p : sfbase::ServiceP
   // said till the station says)
   sf::bar_meter_button_node(at, fn() { sfbase::svc("android-chat.load.name") }, fn(_) { service_load_panel(src, station, p.port, .Node(at)) }, part=fn() { settings::number(load(), "percent") }, value=fn() {
     let l = load()
-    if l is Some(mbt_compat::MbtJson::Object(_)) { load_label(l) } else { "" }
+    if l is Some(codec::Json::Object(_)) { load_label(l) } else { "" }
   }, color=fn() {
     if settings::number(load(), "failed") > 0.0 {
       sf::theme().p.red
@@ -477,9 +477,9 @@ fn key_beside(parent : view::View) -> view::View {
 /// anywhere on it typing there where it holds its end key, the foot's), or what marking says in its place while marking or its marks are there; `end` and
 /// `part` as @sf.bar_field_node has them (reload at its end, how far the page came along its foot).
 fn address_or_marking_node(parent : view::View, src : sfbase::Source, p : sfbase::ServicePage, site : ui::NativeView, fixed : Bool, end? : Option[(view::View) -> Unit], part? : () -> Option[(Double, ui::Color)], least? : Double) -> Unit {
-  let end = match end { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let part = match part { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let least = match least { Some(__mbt_v) => __mbt_v, None => sf::bar_field_least }
+  let end = match end { Some(v) => v, None => Option::None }
+  let part = match part { Some(v) => v, None => fn() { Option::None } }
+  let least = match least { Some(v) => v, None => sf::bar_field_least }
 
   // (its least the place's (@sf.bar_field_node's 160): what may leave the bar leaves before it gives way; `least`
   // where nothing of its row leaves)
@@ -961,7 +961,7 @@ fn service_page_top_node(parent : view::View, src : sfbase::Source, station : St
 /// `back_label`: what back says where it is not the page's (a window of its own's: 移回主窗口); `window`: 在新窗口打开 in its
 /// bar while it says so.
 pub fn service_page_node(v : view::View, src : sfbase::Source, station : String, job : String, on_back : () -> Unit, top : () -> Double, foot : () -> Double, back_label? : () -> String, window? : () -> Option[() -> Unit], back_to_main? : () -> Unit) -> Unit {
-  let found = fn() { src.topic("job", ({ let __mbt_pairs_1088_39 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(job))]; collections::ordered_map_from_array(__mbt_pairs_1088_39) })).get().snapshot() }
+  let found = fn() { src.topic("job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) })).get().snapshot() }
   let name = fn() {
     match settings::text(found().value, "name") {
       "" => sfbase::svc("android-chat.preview.service")
@@ -1027,9 +1027,9 @@ pub fn preview_file_page_node(v : view::View, src : sfbase::Source, station : St
 /// file's page served from here as its service's view (kept by its station and job while its page is in the stack),
 /// what it waits on or that it could not be read said in its place; `close` and `full` as service_view_node has them.
 pub fn file_view_node(parent : view::View, src : sfbase::Source, station : String, key : String, path : String, name : String, close : Option[() -> Unit], full? : Option[() -> Unit], tips? : sf::TipLayer, beside? : Option[() -> Unit], bar? : Option[(view::View) -> Unit]) -> Unit {
-  let full = match full { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let beside = match beside { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let bar = match bar { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let full = match full { Some(v) => v, None => Option::None }
+  let beside = match beside { Some(v) => v, None => Option::None }
+  let bar = match bar { Some(v) => v, None => Option::None }
 
   let loaded = sfbase::viz_load_node(parent, src, station, key, path)
   // (a window of its own's bar over what is said while it is not read: `bar`; read, its page's own bar the window's)
@@ -1091,7 +1091,7 @@ pub fn page_of_service_node(v : view::View, src : sfbase::Source, p : sfbase::Pa
     if held {
       let name = fn() {
         match p {
-          .Service(station, job) => settings::text(src.topic("job", collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(job))])).get().value, "name")
+          .Service(station, job) => settings::text(src.topic("job", collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(job))])).get().value, "name")
           _ => ""
         }
       }
@@ -1125,7 +1125,7 @@ pub fn service_window_node(v : view::View, src : sfbase::Source, p : sfbase::Pag
   match p {
     .Service(station, job) => {
       // (its title the job's name, as the core says it)
-      let name = fn() { settings::text(src.topic("job", collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(job))])).get().value, "name") }
+      let name = fn() { settings::text(src.topic("job", collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(job))])).get().value, "name") }
       v.reacts(name, fn(t) { if t != "" { ui::set_window_title_of(wid, t) } })
       service_page_node(v, src, station, job, back, top, fn() { 0.0 }, back_to_main=back)
     }

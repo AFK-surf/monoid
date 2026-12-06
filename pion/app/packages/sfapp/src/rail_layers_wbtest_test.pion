@@ -9,9 +9,9 @@ test "rail: the list of transfers opens beside the rail, out of it, not over it 
   t.run_for(motion::presence_in_ms)
   // the workspace in view's mark: 3 wide, in the rail's margin
   let bar = collections::arr_search_by(t.drawn_rects(), fn(r) { r.2 == 3.0 && r.0 < 12.0 && r.3 > 6.0 && r.3 < 20.0 })
-  { let __mbt_aa_1 = bar is Some(_); let __mbt_aa_2 : String = "no mark of the workspace in view"; if !(__mbt_aa_1) { panic("assertion failed at rail_layers_wbtest.mbt:7: " + __mbt_aa_2) } }
+  if !(bar is Some(_)) { panic("assertion failed at rail_layers_wbtest.mbt:7: no mark of the workspace in view") }
   match t.find("传输") {
-    Some((x, _)) => { let __mbt_aa_3 = x >= sfdesk::rail_w; let __mbt_aa_4 : String = "its title at \{dmath::format_double_shortest(x)}, in the rail (\{dmath::format_double_shortest(sfdesk::rail_w)})"; if !(__mbt_aa_3) { panic("assertion failed at rail_layers_wbtest.mbt:9: " + __mbt_aa_4) } }
-    Option::None => { let __mbt_aa_5 = "no list of transfers"; panic("abort: fail at rail_layers_wbtest.mbt:10: " + __mbt_aa_5) }
+    Some((x, _)) => { if !(x >= sfdesk::rail_w) { panic("assertion failed at rail_layers_wbtest.mbt:9: its title at \{dmath::format_double_shortest(x)}, in the rail (\{dmath::format_double_shortest(sfdesk::rail_w)})") } }
+    Option::None => { panic("abort: fail at rail_layers_wbtest.mbt:10: no list of transfers") }
   }
 }

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "paint"
 import "sf"
 import "signals"
@@ -54,7 +54,7 @@ pub let connects_mine : signals::Ref[Bool] = signals::ref_new(false)
 let left_core : signals::Ref[Option[Core]] = signals::ref_new(Option::None)
 
 // origin: core.mbt:836:5:56:86
-pub let answer_unread : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit = fn(_) { () }
+pub let answer_unread : (Result[codec::Json, codec::Json]) -> Unit = fn(_) { () }
 
 // origin: core.mbt:843:5:74:86
 pub let open_terminal_of : signals::Ref[(String, String, String, Bool) -> Unit] = signals::ref_new(fn(_, _, _, _) { })
@@ -167,7 +167,7 @@ let fx : SettingsFixture = SettingsFixture::{
   key_enabled: true,
   cc_enabled: true,
   cc_claude_artifacts: true,
-  cc_max_sessions: mbt_compat::MbtJson::Number(8.0, Option::None),
+  cc_max_sessions: codec::Json::Number(8.0, Option::None),
   cc_protection: true,
   copy_shown: false,
   copy_enabled: true,
@@ -358,7 +358,7 @@ let fx_adb : signals::Ref[String] = signals::ref_new("")
 let fx_told_words : String = "你的 station 上有另一组设备自称是你的受信任设备：如果是你的，在这台设备上发送批准请求，输入其中一台显示的安全码，之后改用它们；如果不是，选「这不是我的」"
 
 // origin: fixture.mbt:8419:5:56:71
-pub let fixture_retire_asked : Array[(String, mbt_compat::MbtJson)] = []
+pub let fixture_retire_asked : Array[(String, codec::Json)] = []
 
 // origin: fixture_connects.mbt:11:1:42:42
 let connect_row_fields : Array[String] = ["station", "stationName", "connect", "hubHosted", "offline"]
@@ -549,7 +549,7 @@ let pair_until : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, center
 pub let builtin_open : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: memory.mbt:40:1:9:38
-let __mbt_init_memory_mbt_1 : Unit = {
+let init_memory : Unit = {
   // (a run begins with every station's folded)
   ui::on_reset(fn() { builtin_open.clear() })
 }
@@ -600,7 +600,7 @@ let move_chosen : sf::LiveMap[String, String] = sf::LiveMap::new()
 let fx_move : MoveFixture = MoveFixture::{ offered: false, stage: "", targets: true, off: false, refused: Option::None, stopping: false }
 
 // origin: move_fixture.mbt:32:5:54:69
-pub let fixture_move_asked : Array[(String, mbt_compat::MbtJson)] = []
+pub let fixture_move_asked : Array[(String, codec::Json)] = []
 
 // origin: move_fixture.mbt:103:1:35:47
 let fx_station_beta : signals::Ref[Bool] = signals::ref_new(true)
@@ -660,7 +660,7 @@ pub let profile_forms : signals::Ref[Int] = signals::ref_new(0)
 let fx_rigs : RigsFixture = RigsFixture::{ open: false, revoked: false, answered: false, vouched: false, removed: false, outside: false, mode_doing: false, made: false }
 
 // origin: run_more.mbt:10:1:59:74
-let machine_sessions : sf::LiveMap[String, Array[mbt_compat::MbtJson]] = sf::LiveMap::new()
+let machine_sessions : sf::LiveMap[String, Array[codec::Json]] = sf::LiveMap::new()
 
 // origin: run_more.mbt:14:1:50:69
 let machine_sessions_asked : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -780,7 +780,7 @@ let add_people_said : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=.Ful
 pub let panels_core : signals::Ref[signals::Signal[Option[(String, Core)]]] = signals::ref_new(panels_core_new())
 
 // origin: sheet.mbt:20:1:9:37
-let __mbt_init_sheet_mbt_1 : Unit = {
+let init_sheet : Unit = {
   // (a run begins with none: a run before it of the same workspace's, its core another's, is not this one's, and the
   // same workspace's is told to none again; till 2026-11-11 only the app's reset let it go, so a Tester made without
   // it (a program with no app: sfpages', sfdesk's) read the core of the one before it)
@@ -947,7 +947,7 @@ let mark_picture : Double = 96.0
 let mark_picture_icon : Double = 32.0
 
 // origin: station_net_node.mbt:47:5:37:52
-pub let station_net_sample : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(({ let __mbt_pairs_47_50 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::String("直连")), ("rtt", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("0 ms")), ("level", mbt_compat::MbtJson::String("ok"))]))), ("down", mbt_compat::MbtJson::String("0.0 KB/s")), ("up", mbt_compat::MbtJson::String("0.0 KB/s"))]; collections::ordered_map_from_array(__mbt_pairs_47_50) }))
+pub let station_net_sample : codec::Json = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("0 ms")), ("level", codec::Json::String("ok"))]))), ("down", codec::Json::String("0.0 KB/s")), ("up", codec::Json::String("0.0 KB/s"))]; collections::ordered_map_from_array(pairs) }))
 
 // origin: station_net_node.mbt:238:1:32:32
 let net_rate_widest : String = "1000 MB/s"
@@ -1166,7 +1166,7 @@ let zh_tw_packed : String = "android-chat.new.machine.all\u{1f}全部\u{1e}andro
 pub let vault_kinds : Array[String] = ["token", "ssh_key", "login", "file"]
 
 // origin: vault.mbt:14:5:44:44
-pub let vault_item_kinds : Array[String] = ({ let __mbt_sp_1 : Array[String] = []; let __mbt_sps_3 : Array[String] = vault_kinds; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1.push("browser"); __mbt_sp_1 })
+pub let vault_item_kinds : Array[String] = ({ let out : Array[String] = []; let src : Array[String] = vault_kinds; for x in src { out.push(x) }; out.push("browser"); out })
 
 // origin: vault.mbt:73:5:40:40
 pub let vault_scopes : Array[String] = ["once", "hour", "chat"]

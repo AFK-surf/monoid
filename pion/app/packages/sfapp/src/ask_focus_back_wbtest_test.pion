@@ -63,7 +63,7 @@ fn ask_focus_round(fixture_first : Bool) -> (String, String, String) {
 test "大屏, keyboard and mouse: a question asked over a chat as a film's fixture asks it, or once the chat is drawn, closed by Escape: the chat's message field has the focus after, as the old dialog left it" {
   let fixture_first = ask_focus_round(true)
   let drawn = ask_focus_round(false)
-  { let __mbt_aa_1 = (fixture_first.2, drawn.2); let __mbt_aa_2 = ("TextField 发消息", "TextField 发消息"); let __mbt_aa_3 : String = "fixture \{repr_tuple([utf16::debug_quote(fixture_first.0), utf16::debug_quote(fixture_first.1), utf16::debug_quote(fixture_first.2)])} drawn \{repr_tuple([utf16::debug_quote(drawn.0), utf16::debug_quote(drawn.1), utf16::debug_quote(drawn.2)])}"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at ask_focus_back_wbtest.mbt:58" + ": " + __mbt_aa_3) } }
+  if !((fixture_first.2, drawn.2) == ("TextField 发消息", "TextField 发消息")) { panic("assert_eq failed at ask_focus_back_wbtest.mbt:58: fixture \{repr_tuple([utf16::debug_quote(fixture_first.0), utf16::debug_quote(fixture_first.1), utf16::debug_quote(fixture_first.2)])} drawn \{repr_tuple([utf16::debug_quote(drawn.0), utf16::debug_quote(drawn.1), utf16::debug_quote(drawn.2)])}") }
 }
 
 ///|
@@ -77,9 +77,9 @@ test "大屏, keyboard and mouse: a new chat's composer says 按空格输入 and
   // (it opens with the cursor in its composer: let go of, as a click elsewhere in the window lets it go)
   t.ctx().blur()
   t.run_for(film_step_ms)
-  { let __mbt_aa_4 = sfbase::app.nav.top() == sfbase::Page::NewChat && t.find("按空格输入") is Some(_); let __mbt_aa_5 : String = "before: \{focused()}"; if !(__mbt_aa_4) { panic("assertion failed at ask_focus_back_wbtest.mbt:72: " + __mbt_aa_5) } }
+  if !(sfbase::app.nav.top() == sfbase::Page::NewChat && t.find("按空格输入") is Some(_)) { panic("assertion failed at ask_focus_back_wbtest.mbt:72: before: \{focused()}") }
   t.key(ui::key_space)
   t.run_for(film_step_ms)
-  { let __mbt_aa_6 = t.ctx().focused_id() != 0 && t.find("按空格输入") is Option::None; let __mbt_aa_7 : String = "after Space: \{focused()}"; if !(__mbt_aa_6) { panic("assertion failed at ask_focus_back_wbtest.mbt:75: " + __mbt_aa_7) } }
-  { let __mbt_aa_8 = focused().starts_with("TextField"); let __mbt_aa_9 : String = "after Space: \{focused()}"; if !(__mbt_aa_8) { panic("assertion failed at ask_focus_back_wbtest.mbt:76: " + __mbt_aa_9) } }
+  if !(t.ctx().focused_id() != 0 && t.find("按空格输入") is Option::None) { panic("assertion failed at ask_focus_back_wbtest.mbt:75: after Space: \{focused()}") }
+  if !(focused().starts_with("TextField")) { panic("assertion failed at ask_focus_back_wbtest.mbt:76: after Space: \{focused()}") }
 }

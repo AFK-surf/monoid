@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "utf16"
 
 // Where a value's bytes are, by field: what a topic's value weighs and which of its fields weigh most, said with the
@@ -37,16 +37,16 @@ fn utf8_bytes(s : String) -> Int {
 ///|
 /// How long `j`'s JSON is (bytes, its strings unescaped), each path under `path` at most `weights_deep` fields deep
 /// added to `by` with what is under it; `path` itself too unless `own` says not (a list's item: its list has it).
-fn weigh(j : mbt_compat::MbtJson, path : String, deep : Int, by : collections::OrderedMap[String, Int], own? : Bool) -> Int {
-  let own = match own { Some(__mbt_v) => __mbt_v, None => true }
+fn weigh(j : codec::Json, path : String, deep : Int, by : collections::OrderedMap[String, Int], own? : Bool) -> Int {
+  let own = match own { Some(v) => v, None => true }
 
   let n = match j {
-    mbt_compat::MbtJson::Null => 4
-    mbt_compat::MbtJson::True => 4
-    mbt_compat::MbtJson::False => 5
-    mbt_compat::MbtJson::Number(_, _) => wire_byte_len(j.stringify())
-    mbt_compat::MbtJson::String(s) => utf8_bytes(s) + 2
-    mbt_compat::MbtJson::Array(a) => {
+    codec::Json::Null => 4
+    codec::Json::True => 4
+    codec::Json::False => 5
+    codec::Json::Number(_, _) => wire_byte_len(j.stringify())
+    codec::Json::String(s) => utf8_bytes(s) + 2
+    codec::Json::Array(a) => {
       let mut n = 2
       // (its items one path)
       let under = path + "[]"
@@ -55,12 +55,12 @@ fn weigh(j : mbt_compat::MbtJson, path : String, deep : Int, by : collections::O
       }
       n
     }
-    mbt_compat::MbtJson::Object(m) => {
+    codec::Json::Object(m) => {
       let mut n = 2
       // (a map by something else than fields' names: its keys one)
       let fields = m.length() <= 48 && collections::ordered_map_keys_iter(m).all(field_name)
       let mut i = 0
-      { let __mbt_mit_59 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_59.next)() { Some((k, x)) => {
+      { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, x)) => {
         let under = if !fields {
           path + "{}"
         } else if path == "" {
@@ -83,8 +83,8 @@ fn weigh(j : mbt_compat::MbtJson, path : String, deep : Int, by : collections::O
 ///|
 /// What `j` weighs (the bytes of its JSON), and its `most` heaviest paths with what each weighs, the heaviest first (of
 /// as heavy, by name): a path's weight has what is under it, so a list and what makes it heavy both show.
-pub fn weights(j : mbt_compat::MbtJson, most? : Int) -> (Int, Array[(String, Int)]) {
-  let most = match most { Some(__mbt_v) => __mbt_v, None => 12 }
+pub fn weights(j : codec::Json, most? : Int) -> (Int, Array[(String, Int)]) {
+  let most = match most { Some(v) => v, None => 12 }
 
   let by : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   let n = weigh(j, "", 0, by)

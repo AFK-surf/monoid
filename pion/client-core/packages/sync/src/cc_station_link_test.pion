@@ -85,7 +85,7 @@ test "link: coming back, refused for a lock with its words, then up: the chat, t
   core.note_station_link(DL_ST, ConnectionState::Connected)
   let up = lt_chat(core, 1)
   lt_must(up.contains("\"link\":{\"state\":\"online\"}") && !up.contains("\"connection\"") && up.contains("\"offline\":false"), "up: " + up)
-  lt_must(!lt_chats(core, 2).contains("\"trouble\""), "no trouble while up")
+  lt_must(!lt_chats(core, 2).contains("\"trouble\":{"), "no trouble while up")
   // the way gone under it: coming back, not down; its words on the link, the page saying it comes back
   ev.link.ended(true, false, false, Some(effect::EffectError::Custom("mesh: way gone")))
   core.note_station_link(DL_ST, ConnectionState::Reconnecting(1000))
@@ -123,7 +123,7 @@ test "link: coming back, refused for a lock with its words, then up: the chat, t
   core.note_station_link(DL_ST, ConnectionState::Connected)
   let again = lt_chat(core, 9)
   lt_must(again.contains("\"link\":{\"state\":\"online\"}") && !again.contains("\"connection\"") && !again.contains("\"offlineNote\""), "up again: " + again)
-  lt_must(!lt_chats(core, 10).contains("\"trouble\"") && !lt_station(core, 11).contains("\"blocked\""), "nothing of it")
+  lt_must(!lt_chats(core, 10).contains("\"trouble\":{") && !lt_station(core, 11).contains("\"blocked\""), "nothing of it")
   // the account let go of: nothing of the link kept, the stream's word too
   ev.link.held_for_lock(Some(refusal))
   core.note_station_link(DL_ST, ConnectionState::Disconnected("awaiting_admission"))

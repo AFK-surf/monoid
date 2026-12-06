@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -110,7 +110,7 @@ pub enum TapePane {
 pub struct ArchiveSide {
   pub mut q : signals::Signal[String]
   pub mut limit : signals::Signal[Int]
-  pub mut last : Option[mbt_compat::MbtJson]
+  pub mut last : Option[codec::Json]
   pub mut last_ws : String
   pub mut note : signals::Signal[String]
   pub mut landed : Bool
@@ -976,7 +976,7 @@ fn land_chat(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
   if sfbase::app.nav.depth() != 1 || sfbase::app.nav.top() != .Home || sfbase::board_on_of(src, w.id) {
     return
   }
-  let page = match (match land_page(w.id, sfbase::read_now(src)) { Some(page) => match page { .Chat(_) => Option::Some(page), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_1) => __mbt_gv_1, Option::None => { return } }
+  let page = match (match land_page(w.id, sfbase::read_now(src)) { Some(page) => match page { .Chat(_) => Option::Some(page), _ => Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => { return } }
   wide.landed.set(w.id)
   sfbase::app.nav.push(page)
 }
@@ -984,7 +984,7 @@ fn land_chat(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
 ///|
 /// The page the chats' place of workspace `ws` lands on with nothing open, the first time it does (land's): the chat
 /// the core's marks say was open last there, else a new chat; None till the marks, asked of `ask`, are read.
-fn land_page(ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Option[sfbase::Page] {
+fn land_page(ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Option[sfbase::Page] {
   let marks = ask("workspaceMarks", sfbase::marks_asked())
   guard marks.value is Some(_) else { return Option::None }
   let chat = settings::field(settings::field(settings::field(marks.value, "workspaces"), ws), "chat")
@@ -1005,7 +1005,7 @@ fn land_page(ws : String, ask : (String, collections::OrderedMap[String, mbt_com
 /// beside a settings' page; a place with a list of its own, what is picked in it: place_reads), else nothing waited
 /// for. The pane shows a page come on top once it is answered (sfapp's pane_ready), a workspace switched waits for the
 /// page its pane lands on (frame_opens).
-pub fn pane_opens(src : sfbase::Source, ws : String, p : sfbase::Page, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+pub fn pane_opens(src : sfbase::Source, ws : String, p : sfbase::Page, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Bool {
   let whole = (src.gates_opens)()
   match p {
     .Chat(r) => sfbase::chat_opens(r, ask, whole=whole)
@@ -1026,7 +1026,7 @@ pub fn pane_opens(src : sfbase::Source, ws : String, p : sfbase::Page, ask : (St
 /// opens with nothing open, asked of `ask`: the rail's (rail_opens), the chats' sidebar's (side_opens), and the page the
 /// pane lands on (land_page) with what that opens on (pane_opens). Whether all of it is answered. A workspace switched
 /// waits for it (sfapp's tape_shell.mbt: sfbase's workspace_switch_node).
-pub fn frame_opens(src : sfbase::Source, ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+pub fn frame_opens(src : sfbase::Source, ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Bool {
   // (come back to a workspace landed on last: a new chat, as land has it)
   // (the board where the workspace shows it: Home itself, landing nowhere)
   let landed : Option[sfbase::Page] = if sfbase::board_on_of(src, ws) {
@@ -1044,14 +1044,14 @@ pub fn frame_opens(src : sfbase::Source, ws : String, ask : (String, collections
 /// lands on (land_page) whether or not it has landed on it yet (frame_opens' before landing: what opens_ahead_node
 /// declared), for what waits for the first screen as it is answered, not as a frame lands the pane (sfapp's
 /// first_page_node).
-pub fn landing_opens(src : sfbase::Source, ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+pub fn landing_opens(src : sfbase::Source, ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Bool {
   frame_opens_on(src, ws, if sfbase::board_on_of(src, ws) { Some(.Home) } else { land_page(ws, ask) }, ask)
 }
 
 ///|
 /// What the wide frame shows of workspace `ws` with page `landed` in its pane (None: the marks could not say which),
 /// asked of `ask`: frame_opens's, the page the pane shows given (a run that opens on a page already open, not landing).
-pub fn frame_opens_on(src : sfbase::Source, ws : String, landed : Option[sfbase::Page], ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+pub fn frame_opens_on(src : sfbase::Source, ws : String, landed : Option[sfbase::Page], ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Bool {
   let rail = rail_opens(ask)
   let side = side_opens(src, ws, ask)
   let pane = match landed {
@@ -1120,15 +1120,15 @@ fn side_follow(c : ui::Ctx, src : sfbase::Source, ws : String) -> Unit {
   let (kept_w, kept_folded) = (wide.side_w.get(), wide.folded.get())
   let w = if wide.side_w.get() == side_default(group) { "" } else { dmath::round_half_up(wide.side_w.get()).to_int().to_string() }
   // (the workspace's says only whether it is folded from now on: a width it kept before is the one across them now)
-  let said = ({ let __mbt_pairs_1207_14 = [
-    (width_key, if w == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(w) }),
-    (key, if wide.folded.get() { mbt_compat::MbtJson::String("closed") } else { mbt_compat::MbtJson::Null }),
-  ]; collections::ordered_map_from_array(__mbt_pairs_1207_14) })
+  let said = ({ let pairs = [
+    (width_key, if w == "" { codec::Json::Null } else { codec::Json::String(w) }),
+    (key, if wide.folded.get() { codec::Json::String("closed") } else { codec::Json::Null }),
+  ]; collections::ordered_map_from_array(pairs) })
   // (kept once the frame's builds are over, as the last saw it)
   c.after_build("side-kept", fn() {
     wide.kept_w.set(kept_w)
     wide.kept_folded.set(kept_folded)
-    (src.call)("prefs.set", mbt_compat::MbtJson::Object(({ let __mbt_pairs_1215_42 : Array[(String, mbt_compat::MbtJson)] = [("sidebars", mbt_compat::MbtJson::Object(said))]; collections::ordered_map_from_array(__mbt_pairs_1215_42) })), sfbase::answer_unread)
+    (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("sidebars", codec::Json::Object(said))]; collections::ordered_map_from_array(pairs) })), sfbase::answer_unread)
   })
 }
 
@@ -1177,7 +1177,7 @@ fn whole_of(s : String) -> Option[Int] {
     return Option::None
   }
   let mut n = 0
-  { let __mbt_s_1208 = s; let __mbt_sn_1208 = __mbt_s_1208.length(); let mut __mbt_sp_1208 = 0; while __mbt_sp_1208 < __mbt_sn_1208 { let (__mbt_ch_1208, __mbt_spn_1208) = utf16::cursor_step(__mbt_s_1208, __mbt_sp_1208); __mbt_sp_1208 = __mbt_spn_1208; let ch = __mbt_ch_1208;
+  { let str = s; let len = str.length(); let mut at = 0; while at < len { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     if ch < '0' || ch > '9' {
       return Option::None
     }

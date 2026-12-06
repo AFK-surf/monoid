@@ -818,11 +818,26 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
   out = present::cj_with(out, "stations", base_codec::json_arr(states))
   let any = present::cj_arr(v, "days").length() > 0 || present::cj_num(v, "more").unwrap_or(0.0) > 0.0
   let (glyph, note) = views::chats_header_status(ins, briefs, working, any, host.lang)
-  out = present::cj_with(present::cj_with(out, "glyph", glyph), "note", note)
+  out = present::cj_with(present::cj_with(out, "glyph", glyph), "note", present::as_shaped("ListNote", note))
   let app_keys = self.device_kind == "app" && self.device_app != "web"
   match views::chats_trouble(ins, host.lang, app_keys=app_keys, unknown_runtimes=unknown_runtimes, web=self.device_app == "web") {
     Some(t) => out = present::cj_with(out, "trouble", t)
     None => ()
+  }
+  // (how many the workspace's view lists: `#chatsOf`'s `members`, null where it lists none)
+  let members = match self.choose_workspace(ws) {
+    Some(view) => match base_codec::json_get(view, "members") {
+      Some(base_codec::Json::Arr(xs)) => base_codec::json_int(xs.length())
+      _ => base_codec::Json::Null
+    }
+    None => base_codec::Json::Null
+  }
+  out = present::cj_with(out, "members", members)
+  // (what `ChatsView` declares and this list does not say, said as none: `conform.ts` of the topic's shape)
+  for field in ["groups", "trouble", "syncing", "interrupted", "projects", "projectsWritable"] {
+    if base_codec::json_get(out, field).is_none() {
+      out = present::cj_with(out, field, base_codec::Json::Null)
+    }
   }
   out
 }

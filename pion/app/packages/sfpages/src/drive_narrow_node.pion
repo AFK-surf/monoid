@@ -53,9 +53,9 @@ fn drive_err_lines_node(parent : view::View, title : () -> String, words : () ->
 /// leading `info` icon aligned to the first line of `title` (or of `words` when `title` is empty, e.g. stale refresh
 /// failures), wrapping explanation in readable ink, and a concentric footer Retry button (`button_node`, `icon="retry"`).
 pub fn drive_error_card_node(parent : view::View, words : () -> String, retry : () -> Unit, title? : () -> String, busy? : () -> Bool, tone? : sf::Tone) -> Unit {
-  let title = match title { Some(__mbt_v) => __mbt_v, None => fn() { sf::t("web-pages.drive.cantOpen") } }
-  let busy = match busy { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let tone = match tone { Some(__mbt_v) => __mbt_v, None => .Primary }
+  let title = match title { Some(v) => v, None => fn() { sf::t("web-pages.drive.cantOpen") } }
+  let busy = match busy { Some(v) => v, None => fn() { false } }
+  let tone = match tone { Some(v) => v, None => .Primary }
 
   sf::page_card_node(parent, footed=true, layered=true, fn(k) {
     drive_err_lines_node(k, title, words)
@@ -71,10 +71,10 @@ pub fn drive_error_card_node(parent : view::View, words : () -> String, retry : 
 /// and standard Retry button. `compact`: aligns with a chat side-panel tab's compact rows (`px=S2_5` inside its `S2`
 /// pad, matching `ftab_row_in`).
 pub fn drive_panel_error_node(parent : view::View, words : () -> String, retry : () -> Unit, title? : () -> String, busy? : () -> Bool, tone? : sf::Tone, compact? : Bool) -> Unit {
-  let title = match title { Some(__mbt_v) => __mbt_v, None => fn() { sf::t("web-pages.drive.cantOpen") } }
-  let busy = match busy { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let tone = match tone { Some(__mbt_v) => __mbt_v, None => .Primary }
-  let compact = match compact { Some(__mbt_v) => __mbt_v, None => false }
+  let title = match title { Some(v) => v, None => fn() { sf::t("web-pages.drive.cantOpen") } }
+  let busy = match busy { Some(v) => v, None => fn() { false } }
+  let tone = match tone { Some(v) => v, None => .Primary }
+  let compact = match compact { Some(v) => v, None => false }
 
   parent.box(fn(b) {
     sf::style_node(b, fn() {
@@ -99,7 +99,7 @@ pub fn drive_panel_error_node(parent : view::View, words : () -> String, retry :
 ///|
 /// What could not be read in a narrow picker panel (`words`), and 重试: `retry` as it is pressed.
 fn narrow_retry_node(v : view::View, words : () -> String, retry : () -> Unit, busy? : () -> Bool) -> Unit {
-  let busy = match busy { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let busy = match busy { Some(x) => x, None => fn() { false } }
 
   drive_panel_error_node(v, words, retry, busy=busy)
 }

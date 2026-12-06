@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfbase"
 import "ui"
 
@@ -8,8 +8,8 @@ import "ui"
 ///|
 /// A number as a line of the fake host's says it.
 fn test_num(s : String) -> Double {
-  match (match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_6) => Some(__mbt_ok_6), Err(_) => None }) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n
+  match (match codec::parse_json(s) { Ok(v) => Some(v), Err(_) => None }) {
+    Some(codec::Json::Number(n, _)) => n
     _ => 0.0
   }
 }
@@ -50,7 +50,7 @@ fn viz_views(t : ui::Tester) -> (Int, Int) {
   ignore(t)
   let mut page = 0
   let mut other = 0
-  { let __mbt_mit_48 = collections::ordered_map_iter_lazy(sfbase::viz_frames); while true { match (__mbt_mit_48.next)() { Some((k, f)) => {
+  { let it = collections::ordered_map_iter_lazy(sfbase::viz_frames); while true { match (it.next)() { Some((k, f)) => {
     if k.ends_with("/release.html") {
       page = f.view.id()
     } else {

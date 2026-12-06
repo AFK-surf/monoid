@@ -2,7 +2,7 @@ import "sfbase"
 
 ///|
 test "still.fail's desktop app's links, as the cloud's pages" {
-  { let __mbt_aa_1 = sfbase::app_link("stillfail://o/ws1/st1/chat1?service=web"); let __mbt_aa_2 = "https://app.still.fail/o/ws1/st1/chat1?service=web"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at app_link_test.mbt:3") } }
-  { let __mbt_aa_3 = sfbase::app_link("stillfail-beta://o/ws1/st1/chat1"); let __mbt_aa_4 = "https://app.still.fail/o/ws1/st1/chat1"; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at app_link_test.mbt:4") } }
-  { let __mbt_aa_5 = sfbase::app_link("https://app.still.fail/w/a/s/b/chats/c"); let __mbt_aa_6 = "https://app.still.fail/w/a/s/b/chats/c"; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at app_link_test.mbt:5") } }
+  if !(sfbase::app_link("stillfail://o/ws1/st1/chat1?service=web") == "https://app.still.fail/o/ws1/st1/chat1?service=web") { panic("assert_eq failed at app_link_test.mbt:3") }
+  if !(sfbase::app_link("stillfail-beta://o/ws1/st1/chat1") == "https://app.still.fail/o/ws1/st1/chat1") { panic("assert_eq failed at app_link_test.mbt:4") }
+  if !(sfbase::app_link("https://app.still.fail/w/a/s/b/chats/c") == "https://app.still.fail/w/a/s/b/chats/c") { panic("assert_eq failed at app_link_test.mbt:5") }
 }

@@ -35,6 +35,8 @@ struct StationUsageState {
   /// Per-workspace next `longJobs` deadline in epoch ms (`ws_scope -> target_ms`).
   long_jobs_deadlines : Map[String, Int64]
   mut long_jobs_armed_at : Int64
+  /// Whether the long jobs are being asked again as their next deadline came (`views.ts` `#againIn`): made of now.
+  mut long_jobs_again : Bool
   mut long_jobs_wake_gen : Int64
   mut long_jobs_wake_fiber : Option[effect::Fiber[Unit]]
 }
@@ -50,6 +52,7 @@ fn StationUsageState::new() -> StationUsageState {
     retry_gen: 0L,
     long_jobs_deadlines: Map::new(),
     long_jobs_armed_at: 0L,
+    long_jobs_again: false,
     long_jobs_wake_gen: 0L,
     long_jobs_wake_fiber: None,
   }

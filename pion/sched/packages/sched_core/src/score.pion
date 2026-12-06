@@ -1,0 +1,300 @@
+///| Composable weighted scoring. Each scorer gives a value in [0, 1] for a (target, account?) candidate; the candidate's
+///| score is the sum of weight × value over the rule's scorers, plus fixed penalties (untolerated
+///| `PreferNoSchedule` taints, fair share) and any plugin scores, every part rounded to 4 decimals so it prints the
+///| same everywhere. Candidates rank by score (descending), then target id, then account profile id (bytewise).
+
+import "form"
+
+pub let prefer_no_schedule_penalty : Double = 50.0
+
+///| What the station's urgency calls crowded: a short quota window at or past this percent used.
+pub let crowded_percent : Double = 80.0
+
+pub struct Candidate {
+  target : Target
+  account : Option[Account]
+  tier : String
+  score : Double
+  breakdown : Array[(String, Double)]
+}
+
+pub fn default_scorers(kind : String) -> Array[Scorer] {
+  if kind == "compute_task" {
+    [
+      Scorer::{ name: "cache_affinity", weight: 50.0 },
+      Scorer::{ name: "sticky_station", weight: 40.0 },
+      Scorer::{ name: "prefer_hot_over_sleeping", weight: 30.0 },
+      Scorer::{ name: "least_cpu_slot_ratio", weight: 20.0 },
+      Scorer::{ name: "least_load5m_per_core", weight: 20.0 },
+    ]
+  } else if kind == "turn_account_route" {
+    [
+      Scorer::{ name: "prefer_prepaid_over_metered", weight: 100.0 },
+      Scorer::{ name: "account_locality", weight: 50.0 },
+      Scorer::{ name: "quota_urgency_pace", weight: 40.0 },
+      Scorer::{ name: "api_key_priority", weight: 10.0 },
+    ]
+  } else {
+    [
+      Scorer::{ name: "account_locality", weight: 100.0 },
+      Scorer::{ name: "prefer_prepaid_over_metered", weight: 60.0 },
+      Scorer::{ name: "quota_urgency_pace", weight: 40.0 },
+      Scorer::{ name: "prefer_hot_over_sleeping", weight: 30.0 },
+      Scorer::{ name: "least_turns_per_core", weight: 10.0 },
+    ]
+  }
+}
+
+fn swarm_count(swarm : form::Json, group : String, field : String, id : String) -> Double {
+  if group == "" {
+    return 0.0
+  }
+  let xs = jarr(swarm, group)
+  let mut n = 0.0
+  let mut i = 0
+  while i < xs.length() {
+    if jstr(xs[i], field, "") == id {
+      n = n + 1.0
+    }
+    i = i + 1
+  }
+  n
+}
+
+fn Ctx::scorer_value(self : Ctx, name : String, t : Target, a : Option[Account]) -> Double {
+  if name == "account_locality" {
+    return match a {
+      Some(x) => if x.host == t.id { 1.0 } else if x.egress != "" && x.egress == t.egress { 0.5 } else { 0.0 }
+      None => 0.0
+    }
+  }
+  if name == "quota_urgency_pace" {
+    return match a {
+      Some(x) => {
+        let v = clamp01(x.pace_weight)
+        if x.short_pct >= crowded_percent { v * 0.1 } else { v }
+      }
+      None => 0.0
+    }
+  }
+  if name == "least_turns_per_core" {
+    return 1.0 / (1.0 + t.turns / t.cores)
+  }
+  if name == "least_load5m_per_core" {
+    return 1.0 / (1.0 + t.load5m / t.cores)
+  }
+  if name == "least_mem_pressure" {
+    return if t.mem_pressure == "critical" {
+      0.0
+    } else if t.mem_pressure == "ok" {
+      1.0
+    } else {
+      0.5
+    }
+  }
+  if name == "prefer_hot_over_sleeping" {
+    return if t.wake == "hot" {
+      1.0
+    } else if t.wake == "warm" {
+      0.7
+    } else {
+      0.1
+    }
+  }
+  if name == "prefer_prepaid_over_metered" {
+    return match a {
+      Some(x) => billing_rank(x.billing)
+      None => 0.0
+    }
+  }
+  if name == "api_key_priority" {
+    return match a {
+      Some(x) => if x.priority >= 0.0 { 1.0 / (1.0 + x.priority) } else { 0.0 }
+      None => 0.0
+    }
+  }
+  if name == "spread_by_swarm_group_station" {
+    return 1.0 / (1.0 + swarm_count(self.swarm, self.req.swarm_group, "stationId", t.id))
+  }
+  if name == "spread_by_swarm_group_account" {
+    return match a {
+      Some(x) => 1.0 / (1.0 + swarm_count(self.swarm, self.req.swarm_group, "accountId", x.id))
+      None => 0.0
+    }
+  }
+  if name == "cache_affinity" {
+    return if self.req.cache_repo != "" && has_str(t.cache_repos, self.req.cache_repo) { 1.0 } else { 0.0 }
+  }
+  if name == "sticky_station" {
+    return if self.req.sticky_station != "" && t.id == self.req.sticky_station { 1.0 } else { 0.0 }
+  }
+  if name == "least_cpu_slot_ratio" {
+    return if t.cpu_slots > 0.0 { clamp01(t.free_cpu_slots / t.cpu_slots) } else { 0.0 }
+  }
+  0.0
+}
+
+///| Scores one candidate. `fair_penalty` (>= 0) is the fair-share cost every candidate of an over-share requester
+///| carries.
+pub fn Ctx::score(self : Ctx, t : Target, a : Option[Account], tier : Tier, scorers : Array[Scorer], tols : Array[Toleration], fair_penalty : Double) -> Candidate {
+  let parts : Array[(String, Double)] = []
+  let mut total = 0.0
+  let mut i = 0
+  while i < scorers.length() {
+    let s = scorers[i]
+    let v = round4(s.weight * self.scorer_value(s.name, t, a))
+    parts.push((s.name, v))
+    total = total + v
+    i = i + 1
+  }
+  let soft_account = match a {
+    Some(x) => soft_untolerated(x.taints, tols, self.now)
+    None => 0
+  }
+  let soft = soft_untolerated(t.taints, tols, self.now) + soft_account
+  if soft > 0 {
+    let v = round4(0.0 - prefer_no_schedule_penalty * soft.to_double())
+    parts.push(("taint_prefer_no_schedule", v))
+    total = total + v
+  }
+  if fair_penalty > 0.0 {
+    let v = round4(0.0 - fair_penalty)
+    parts.push(("fair_share", v))
+    total = total + v
+  }
+  match self.hooks.custom_scorer {
+    None => ()
+    Some(f) => {
+      let extra = f(self.hook_context(t, a, tier))
+      let mut k = 0
+      while k < extra.length() {
+        if is_finite(extra[k].1) {
+          let v = round4(extra[k].1)
+          add_part(parts, "plugin:" + extra[k].0, v)
+          total = total + v
+        }
+        k = k + 1
+      }
+    }
+  }
+  Candidate::{ target: t, account: a, tier: tier.name, score: round4(total), breakdown: parts }
+}
+
+///| Adds to a part already named (a plugin naming one twice), so `breakdown` never repeats a key.
+fn add_part(parts : Array[(String, Double)], name : String, v : Double) -> Unit {
+  let mut i = 0
+  while i < parts.length() {
+    if parts[i].0 == name {
+      parts[i] = (name, round4(parts[i].1 + v))
+      return
+    }
+    i = i + 1
+  }
+  parts.push((name, v))
+}
+
+///| Where an account stands before any score when metered priority is strict: bucket 0 paid for already, 1 metered
+///| with a `priority` (smaller first), 2 metered with none.
+fn strict_bucket(c : Candidate) -> Int {
+  match c.account {
+    Some(a) =>
+    if a.billing != "metered" {
+      0
+    } else if a.priority >= 0.0 {
+      1
+    } else {
+      2
+    }
+    None => 0
+  }
+}
+
+pub fn candidate_cmp_strict(x : Candidate, y : Candidate) -> Int {
+  let bx = strict_bucket(x)
+  let by = strict_bucket(y)
+  if bx != by {
+    return if bx < by { -1 } else { 1 }
+  }
+  if bx == 1 {
+    match (x.account, y.account) {
+      (Some(a), Some(b)) => if a.priority != b.priority { return if a.priority < b.priority { -1 } else { 1 } }
+      _ => ()
+    }
+  }
+  candidate_cmp(x, y)
+}
+
+pub fn candidate_cmp(x : Candidate, y : Candidate) -> Int {
+  if x.score > y.score {
+    return -1
+  }
+  if x.score < y.score {
+    return 1
+  }
+  let c = str_cmp(x.target.id, y.target.id)
+  if c != 0 {
+    return c
+  }
+  match (x.account, y.account) {
+    (Some(a), Some(b)) => {
+      let d = str_cmp(a.profile_id, b.profile_id)
+      if d != 0 {
+        d
+      } else {
+        str_cmp(a.id, b.id)
+      }
+    }
+    _ => 0
+  }
+}
+
+pub fn rank(cs : Array[Candidate], strict : Bool) -> Unit {
+  stable_sort(cs, if strict { candidate_cmp_strict } else { candidate_cmp })
+}
+
+///| Ranks and keeps the best `most`: what a decision holds while it scores stays bounded however many pairs there are.
+pub fn keep_best(cs : Array[Candidate], most : Int, strict : Bool) -> Array[Candidate] {
+  rank(cs, strict)
+  if cs.length() <= most {
+    return cs
+  }
+  let out : Array[Candidate] = []
+  let mut i = 0
+  while i < most {
+    out.push(cs[i])
+    i = i + 1
+  }
+  out
+}
+
+pub fn account_id_json(a : Option[Account]) -> form::Json {
+  match a {
+    Some(x) => form::Json::Str(x.id)
+    None => form::Json::Null
+  }
+}
+
+pub fn candidate_json(c : Candidate) -> form::Json {
+  form::Json::Obj([
+    ("targetId", form::Json::Str(c.target.id)),
+    ("accountId", account_id_json(c.account)),
+    ("tier", form::Json::Str(c.tier)),
+    ("score", form::Json::Num(c.score)),
+  ])
+}
+
+pub fn scored_json(c : Candidate) -> form::Json {
+  let parts : Array[(String, form::Json)] = []
+  let mut i = 0
+  while i < c.breakdown.length() {
+    parts.push((c.breakdown[i].0, form::Json::Num(c.breakdown[i].1)))
+    i = i + 1
+  }
+  form::Json::Obj([
+    ("targetId", form::Json::Str(c.target.id)),
+    ("accountId", account_id_json(c.account)),
+    ("tier", form::Json::Str(c.tier)),
+    ("totalScore", form::Json::Num(c.score)),
+    ("breakdown", form::Json::Obj(parts)),
+  ])
+}

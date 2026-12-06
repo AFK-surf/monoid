@@ -257,7 +257,8 @@ test "B6c-2e a lock or join request notification and an invitation preview do no
   rcw_must(emitted("\"id\":286,\"ok\"") == 1 && h.fetches_of(rct_ws_url()) == 0, "invitation preview answers without rereading the workspace")
   b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\",\"requests\":true}")
   rcw_must(h.fetches_of(rct_ws_url()) == 0 && h.fetches_of(IT_ORIGIN + "/v1/me") == 0, "the older join request does not cause a workspace or list read")
-  let lock_url = IT_ORIGIN + sync::workspace_lock_path(IT_WS1)
+  // (none held: all of the chain, `views/lock.ts` `readOnce` asking `?after=-1`)
+  let lock_url = IT_ORIGIN + sync::workspace_lock_path(IT_WS1) + "?after=-1"
   if h.fetches_of(lock_url) == 1 {
     rct_reply(h, lock_url, 200, "{\"head\":null,\"entries\":[]}")
   }

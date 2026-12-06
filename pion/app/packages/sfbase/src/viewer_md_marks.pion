@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -140,7 +140,7 @@ fn md_chars(s : String, n : Int, last : Bool) -> String {
   if cs.length() <= n {
     s
   } else if last {
-    utf16::from_chars(({ let __mbt_sl_1 = cs; collections::array_slice_clamp(__mbt_sl_1, cs.length() - n, __mbt_sl_1.length()) }))
+    utf16::from_chars(({ let xs = cs; collections::array_slice_clamp(xs, cs.length() - n, xs.length()) }))
   } else {
     utf16::from_chars(collections::array_slice_clamp(cs, 0, n))
   }
@@ -314,7 +314,7 @@ pub fn md_mark_of(blocks : (Int, Int), at : Int, lines : (Int, Int), section : S
 /// What a note's `mark` (from code unit `from`) says of where it is (md_mark_of): its blocks, start, lines and heading;
 /// none where it says nothing that can be (another's, or damaged).
 pub fn md_where_of(mark : String, from? : Int) -> Option[((Int, Int), Int, (Int, Int), String)] {
-  let from = match from { Some(__mbt_v) => __mbt_v, None => 0 }
+  let from = match from { Some(v) => v, None => 0 }
 
   let mut end = from
   while end < utf16::len(mark) && utf16::code_unit_at(mark, end).to_int() != 10 {
@@ -323,7 +323,7 @@ pub fn md_where_of(mark : String, from? : Int) -> Option[((Int, Int), Int, (Int,
   guard end < utf16::len(mark) && pdf_mark_ints(mark, from, until=end) is Some(n) && n.length() == 5 && n[0] <= n[1] else {
     return Option::None
   }
-  Some(((n[0], n[1]), n[2], (n[3], n[4]), ({ let __mbt_sl_2 = mark; utf16::slice(__mbt_sl_2, end + 1, utf16::len(__mbt_sl_2)) })))
+  Some(((n[0], n[1]), n[2], (n[3], n[4]), ({ let xs = mark; utf16::slice(xs, end + 1, utf16::len(xs)) })))
 }
 
 ///|
@@ -382,7 +382,7 @@ fn Viewer::md_mark_picked(self : Viewer, p : ui::WordsPicked, from : Int, to : I
   let (at, lines, section) = self.md_where(from, to, words)
   let (whose, said, _) = md_quote(self.file.name, lines, section, words, "")
   let mark = self.md_mark_whose() + md_mark_of((from, to), at, lines, section)
-  writing_quote(src, w, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String(whose)), ("text", mbt_compat::MbtJson::String(said)), ("comment", mbt_compat::MbtJson::String("")), ("role", mbt_compat::MbtJson::String("file")), ("mark", mbt_compat::MbtJson::String(mark))])))
+  writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String(whose)), ("text", codec::Json::String(said)), ("comment", codec::Json::String("")), ("role", codec::Json::String("file")), ("mark", codec::Json::String(mark))])))
   // (its comment line asks the composer for the focus; here the note's own field has it)
   writing_focused(src, w)
   let quotes = signals::untracked(fn() { w.quotes.get() })

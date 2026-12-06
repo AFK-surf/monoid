@@ -17,7 +17,7 @@ test "kept as let go of: what comes before the core's version is not for what wa
   ]
   let got = tape_topics(lines.join("\n"))
   // (one value whole, none again; only the delta after a let go of without keep is for what was let go of)
-  { let __mbt_aa_1 = (got.again, got.unheld); let __mbt_aa_2 = (0, 1); if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at topic_bytes_wbtest.mbt:18") } }
+  if !((got.again, got.unheld) == (0, 1)) { panic("assert_eq failed at topic_bytes_wbtest.mbt:18") }
 }
 
 ///|
@@ -32,5 +32,5 @@ test "kept as let go of and asked again: what changed from what was kept is no v
   ]
   let got = tape_topics(lines.join("\n"))
   // (the one value whole of the run, counted once; the kept one's difference a delta as any)
-  { let __mbt_aa_3 = (got.again, got.unheld, collections::ordered_map_get_mapkey(got.topics, "chat")); let __mbt_aa_4 = (0, 0, Some(1)); if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at topic_bytes_wbtest.mbt:33") } }
+  if !((got.again, got.unheld, collections::ordered_map_get_mapkey(got.topics, "chat")) == (0, 0, Some(1))) { panic("assert_eq failed at topic_bytes_wbtest.mbt:33") }
 }

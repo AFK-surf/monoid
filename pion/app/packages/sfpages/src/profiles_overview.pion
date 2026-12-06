@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -43,20 +43,20 @@ struct ModelPool {
 }
 
 ///|
-fn ov_num(v : Option[mbt_compat::MbtJson], key : String) -> Double {
+fn ov_num(v : Option[codec::Json], key : String) -> Double {
   match settings::field(v, key) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n
+    Some(codec::Json::Number(n, _)) => n
     _ => 0.0
   }
 }
 
 ///|
-fn ov_pool_of(j : mbt_compat::MbtJson) -> ModelPool {
+fn ov_pool_of(j : codec::Json) -> ModelPool {
   let v = Some(j)
   let nums = fn(key : String) -> Array[Double] {
     collections::arr_map(settings::items(v, key), fn(x) {
       match x {
-        mbt_compat::MbtJson::Number(n, _) => n
+        codec::Json::Number(n, _) => n
         _ => 0.0
       }
     })
@@ -67,7 +67,7 @@ fn ov_pool_of(j : mbt_compat::MbtJson) -> ModelPool {
     total: sfbase::count(v, "total"),
     now_pct: sfbase::count(v, "nowPct"),
     exhaust_hours: match settings::field(v, "exhaustHours") {
-      Some(mbt_compat::MbtJson::Number(n, _)) => Some(n.to_int())
+      Some(codec::Json::Number(n, _)) => Some(n.to_int())
       _ => Option::None
     },
     net_now: ov_num(v, "netPerHour"),
@@ -87,10 +87,10 @@ fn ov_pool_of(j : mbt_compat::MbtJson) -> ModelPool {
     needed_accounts: sfbase::count(v, "neededAccounts"),
     needed_plan: settings::text(v, "neededPlan"),
     speed: match settings::field(v, "speed") {
-      sp if (match sp { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => collections::arr_map(["quarters", "hours", "days"], fn(k) {
+      sp if (match sp { Some(codec::Json::Object(_)) => true, _ => false }) => collections::arr_map(["quarters", "hours", "days"], fn(k) {
         collections::arr_map(settings::items(sp, k), fn(x) {
           match x {
-            mbt_compat::MbtJson::Number(n, _) => n
+            codec::Json::Number(n, _) => n
             _ => -1.0
           }
         })
@@ -367,7 +367,7 @@ fn ov_push_v_dash_lines(out : Array[paint::Line], x : Double, y0 : Double, y1 : 
 }
 
 ///|
-fn ov_needs_fix(e : Option[mbt_compat::MbtJson]) -> Bool {
+fn ov_needs_fix(e : Option[codec::Json]) -> Bool {
   let p = settings::field(e, "profile")
   settings::flag(e, "look") || settings::text(settings::field(e, "state"), "tone") == "red" || settings::text(p, "checkTone") == "red"
 }
@@ -465,14 +465,14 @@ fn ov_hours_short(h : Int) -> String {
 }
 
 ///|
-fn ov_account_name(e : Option[mbt_compat::MbtJson]) -> String {
+fn ov_account_name(e : Option[codec::Json]) -> String {
   let p = settings::field(e, "profile")
   let n = settings::text(p, "name")
   if n != "" { n } else { settings::text(e, "title") }
 }
 
 ///|
-fn ov_issue_short(e : Option[mbt_compat::MbtJson]) -> String {
+fn ov_issue_short(e : Option[codec::Json]) -> String {
   let p = settings::field(e, "profile")
   let st = settings::text(settings::field(e, "state"), "text")
   if st != "" {
@@ -488,7 +488,7 @@ fn ov_issue_short(e : Option[mbt_compat::MbtJson]) -> String {
 }
 
 ///|
-fn ov_issue_action_label(e : Option[mbt_compat::MbtJson]) -> String {
+fn ov_issue_action_label(e : Option[codec::Json]) -> String {
   let p = settings::field(e, "profile")
   let st = settings::text(settings::field(e, "state"), "text")
   let open_word = fn() { ov_pick("查看", "檢視", "Open", "開く", "열기") }
@@ -507,7 +507,7 @@ fn ov_issue_action_label(e : Option[mbt_compat::MbtJson]) -> String {
 }
 
 ///|
-fn ov_expiring_waste(e : Option[mbt_compat::MbtJson]) -> Option[(Int, String)] {
+fn ov_expiring_waste(e : Option[codec::Json]) -> Option[(Int, String)] {
   if ov_needs_fix(e) || settings::text(e, "group") == "key" {
     return Option::None
   }
@@ -535,8 +535,8 @@ fn ov_expiring_waste(e : Option[mbt_compat::MbtJson]) -> Option[(Int, String)] {
 
 ///|
 /// Deduplicated API keys that report a credit/balance figure (skips stateless keys and collapses multi-station copies).
-fn ov_balance_keys(list : Array[mbt_compat::MbtJson]) -> Array[(mbt_compat::MbtJson, String)] {
-  let out : Array[(mbt_compat::MbtJson, String)] = []
+fn ov_balance_keys(list : Array[codec::Json]) -> Array[(codec::Json, String)] {
+  let out : Array[(codec::Json, String)] = []
   for e in list {
     let ev = Some(e)
     if settings::text(ev, "group") == "key" && !ov_needs_fix(ev) && settings::flag(ev, "usable") {
@@ -565,7 +565,7 @@ fn ov_balance_keys(list : Array[mbt_compat::MbtJson]) -> Array[(mbt_compat::MbtJ
 }
 
 ///|
-pub fn profiles_side_summary(list : Array[mbt_compat::MbtJson]) -> (String, String) {
+pub fn profiles_side_summary(list : Array[codec::Json]) -> (String, String) {
   let mut broken = 0
   let mut waste = 0
   for e in list {
@@ -593,8 +593,8 @@ pub fn profiles_side_summary(list : Array[mbt_compat::MbtJson]) -> (String, Stri
 }
 
 ///|
-fn ov_account_mark_node(parent : view::View, ev : () -> Option[mbt_compat::MbtJson], side? : Double) -> Unit {
-  let side = match side { Some(__mbt_v) => __mbt_v, None => 18.0 }
+fn ov_account_mark_node(parent : view::View, ev : () -> Option[codec::Json], side? : Double) -> Unit {
+  let side = match side { Some(v) => v, None => 18.0 }
 
   parent.pick(fn() {
     let p = settings::field(ev(), "profile")
@@ -603,7 +603,7 @@ fn ov_account_mark_node(parent : view::View, ev : () -> Option[mbt_compat::MbtJs
 }
 
 ///|
-fn ov_open_account(core : settings::Core, open_profile : Option[(String, String) -> Unit], e : Option[mbt_compat::MbtJson]) -> Unit {
+fn ov_open_account(core : settings::Core, open_profile : Option[(String, String) -> Unit], e : Option[codec::Json]) -> Unit {
   let address = settings::text(e, "station")
   let id = settings::text(settings::field(e, "profile"), "id")
   match open_profile {
@@ -789,7 +789,7 @@ fn ov_trajectory_plot(pool : ModelPool, w : Double, h : Double) -> (Array[paint:
 /// A rate of the pool an hour in words: under 10 to a tenth (1.8%/h, 2%/h), else whole (12%/h); `signed`, above 0
 /// with its plus (+0.9%/h).
 fn ov_rate(v : Double, signed? : Bool) -> String {
-  let signed = match signed { Some(__mbt_v) => __mbt_v, None => false }
+  let signed = match signed { Some(x) => x, None => false }
 
   let a = v.abs()
   let words = if a < 0.05 {
@@ -916,7 +916,7 @@ fn ov_pool_pill_node(parent : view::View, title : () -> String, count_txt : () -
 }
 
 ///|
-fn ov_pools_card_node(parent : view::View, core : settings::Core, open_profile : Option[(String, String) -> Unit], pools : () -> Array[ModelPool], api_keys : () -> Array[(mbt_compat::MbtJson, String)], share : () -> Unit, tips : Option[sf::TipLayer]) -> Unit {
+fn ov_pools_card_node(parent : view::View, core : settings::Core, open_profile : Option[(String, String) -> Unit], pools : () -> Array[ModelPool], api_keys : () -> Array[(codec::Json, String)], share : () -> Unit, tips : Option[sf::TipLayer]) -> Unit {
   // (the pool shown: the one picked, else the one running down fastest; worked out once for all that shows it, told
   // only as it comes out otherwise, never as another pool changes)
   let active_now = signals::computed(fn(_) -> Option[ModelPool] {
@@ -1039,7 +1039,7 @@ fn ov_pools_card_node(parent : view::View, core : settings::Core, open_profile :
 /// shown; none in the picture shared of them all, share_quota.mbt). When `room_w` is supplied by the enclosing card's
 /// `by_room`, no nested `by_room` is created here.
 fn ov_charts_node(parent : view::View, active_pool : () -> Option[ModelPool], share : Option[() -> Unit], tips : Option[sf::TipLayer], show_speed? : Bool, room_w? : () -> Double) -> Unit {
-  let show_speed = match show_speed { Some(__mbt_v) => __mbt_v, None => true }
+  let show_speed = match show_speed { Some(v) => v, None => true }
 
   parent.box(fn(body) {
     body.padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfpages/profiles_overview.mbt:1089:5-1089:47@stillfail") |> ignore
@@ -1338,8 +1338,8 @@ fn ov_rate_number(v : Double) -> String {
 
 #derive(Eq)
 enum OvAlertItem {
-  OvBroken(mbt_compat::MbtJson)
-  OvWaste(mbt_compat::MbtJson, Int, String)
+  OvBroken(codec::Json)
+  OvWaste(codec::Json, Int, String)
 }
 
 ///|
@@ -1426,11 +1426,11 @@ fn ov_alert_block(b : view::View, core : settings::Core, open_profile : Option[(
 
 ///|
 pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, open_profile? : (String, String) -> Unit, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
-  let topic = fn() { (core.topic)("profiles", ({ let __mbt_pairs_1535_47 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_1535_47) })).get() }
+  let topic = fn() { (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here().workspace))]; collections::ordered_map_from_array(pairs) })).get() }
   let list_now = signals::computed(fn(_) { settings::items(topic().value, "items") }, same=jsons_same, loc="src/sfpages/profiles_overview.mbt:1536:18-1536:93@stillfail")
   let list = fn() { list_now.get() }
-  let overview = fn() { (core.topic)("profilesOverview", ({ let __mbt_pairs_1538_58 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_1538_58) })).get() }
-  let prev_pool_jsons : signals::Ref[Array[mbt_compat::MbtJson]] = signals::ref_new([])
+  let overview = fn() { (core.topic)("profilesOverview", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here().workspace))]; collections::ordered_map_from_array(pairs) })).get() }
+  let prev_pool_jsons : signals::Ref[Array[codec::Json]] = signals::ref_new([])
   let prev_pools : signals::Ref[Array[ModelPool]] = signals::ref_new([])
   let pools_now = signals::computed(fn(_) {
     let raw = settings::items(overview().value, "pools")
@@ -1472,7 +1472,7 @@ pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -
   let broken_now = signals::computed(fn(_) { collections::arr_filter(list(), fn(e) { ov_needs_fix(Some(e)) }) }, loc="src/sfpages/profiles_overview.mbt:1573:20-1573:95@stillfail")
   let broken_items = fn() { broken_now.get() }
   let waste_now = signals::computed(fn(_) {
-    let out : Array[(mbt_compat::MbtJson, Int, String)] = []
+    let out : Array[(codec::Json, Int, String)] = []
     for e in list() {
       match ov_expiring_waste(Some(e)) {
         Some((left, dur)) => out.push((e, left, dur))

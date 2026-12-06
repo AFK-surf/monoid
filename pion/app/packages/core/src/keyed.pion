@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 
 // A keyed list of a subscription's value as the core changes it (client/core-ts collections.ts: the lists its SPECS
@@ -15,29 +15,29 @@ import "signals"
 /// key's JSON text, as the core says it in an op: `key_of`'s), mirrored as the subscription takes each message.
 pub struct KeyedField {
   field : String
-  key_fields : Array[mbt_compat::MbtJson]
-  list : signals::KeyedList[String, mbt_compat::MbtJson]
+  key_fields : Array[codec::Json]
+  list : signals::KeyedList[String, codec::Json]
 }
 
 ///|
 /// The canonical wire-key text of `item` by `fields` (matching `delta.mbt`'s `key_text` / `json_key_text`).
-fn KeyedField::item_key(self : KeyedField, item : mbt_compat::MbtJson) -> String {
+fn KeyedField::item_key(self : KeyedField, item : codec::Json) -> String {
   key_text(item, self.key_fields)
 }
 
 ///|
 /// The list taken whole from `value` (its field's array; none there, empty).
-fn KeyedField::take_whole(self : KeyedField, value : Option[mbt_compat::MbtJson]) -> Unit {
+fn KeyedField::take_whole(self : KeyedField, value : Option[codec::Json]) -> Unit {
   let items = match value {
-    Some(mbt_compat::MbtJson::Object(m)) =>
+    Some(codec::Json::Object(m)) =>
     match collections::ordered_map_get_mapkey(m, self.field) {
-      Some(mbt_compat::MbtJson::Array(a)) => a
+      Some(codec::Json::Array(a)) => a
       _ => []
     }
     _ => []
   }
   let keys : Array[String] = []
-  let vals : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   for item in items {
     let k = self.item_key(item)
     if !collections::ordered_map_contains_mapkey(vals, k) {
@@ -52,13 +52,13 @@ fn KeyedField::take_whole(self : KeyedField, value : Option[mbt_compat::MbtJson]
 /// What message ops `ops` (a `delta`'s, applied to the value as they come) did to the list: each keyed op at its
 /// path by key, nothing else read; where one sets or removes the list or what holds it, or reaches into it by index,
 /// the list taken whole from `value` (the value with them applied) instead.
-fn KeyedField::take_ops(self : KeyedField, ops : Array[mbt_compat::MbtJson], value : Option[mbt_compat::MbtJson]) -> Unit {
+fn KeyedField::take_ops(self : KeyedField, ops : Array[codec::Json], value : Option[codec::Json]) -> Unit {
   signals::start_batch()
   for op in ops {
-    guard op is mbt_compat::MbtJson::Object(o) else { continue }
+    guard op is codec::Json::Object(o) else { continue }
     match collections::ordered_map_get_mapkey(o, "path") {
-      Some(mbt_compat::MbtJson::Array(p)) =>
-      if p.length() == 0 || !(p[0] is mbt_compat::MbtJson::String(f) && f == self.field) {
+      Some(codec::Json::Array(p)) =>
+      if p.length() == 0 || !(p[0] is codec::Json::String(f) && f == self.field) {
         // (another field, or the whole value)
         if p.length() == 0 {
           self.take_whole(value)
@@ -83,9 +83,9 @@ fn KeyedField::take_ops(self : KeyedField, ops : Array[mbt_compat::MbtJson], val
 
 ///|
 /// One keyed op `o` of the list, by key.
-fn KeyedField::take_keyed(self : KeyedField, o : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn KeyedField::take_keyed(self : KeyedField, o : collections::OrderedMap[String, codec::Json]) -> Unit {
   let before = match collections::ordered_map_get_mapkey(o, "before") {
-    Option::None | Some(mbt_compat::MbtJson::Null) => Option::None
+    Option::None | Some(codec::Json::Null) => Option::None
     Some(b) => Some(json_key_text(b))
   }
   match (collections::ordered_map_get_mapkey(o, "drop"), collections::ordered_map_get_mapkey(o, "patch"), collections::ordered_map_get_mapkey(o, "move"), collections::ordered_map_get_mapkey(o, "put")) {

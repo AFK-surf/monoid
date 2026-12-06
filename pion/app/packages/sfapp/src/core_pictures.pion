@@ -92,7 +92,7 @@ pub fn core_pictures_waited(ask : (String, (Option[Bytes]) -> Unit) -> Unit, kep
     while bytes_of.length() > core_pictures_most || total.v > core_pictures_bytes {
       let mut oldest = ""
       let mut when = 0
-      { let __mbt_mit_92 = collections::ordered_map_iter_lazy(bytes_of); while true { match (__mbt_mit_92.next)() { Some((u, _)) => {
+      { let it = collections::ordered_map_iter_lazy(bytes_of); while true { match (it.next)() { Some((u, _)) => {
         let t = collections::ordered_map_get_mapkey(used, u).unwrap_or(0)
         guard u != url && !(collections::ordered_map_get_mapkey(answers, u) is Some(s) && s.watched()) else { continue }
         if oldest == "" || t < when {

@@ -29,7 +29,7 @@ fn kept_rows_inst(line : String) -> String {
   // (where each field after "inst" starts: its numbers are ASCII, so a char's place is its code unit's)
   let starts : Array[Int] = []
   let mut i = 0
-  { let __mbt_s_25 = line; let __mbt_sn_25 = __mbt_s_25.length(); let mut __mbt_sp_25 = 0; while __mbt_sp_25 < __mbt_sn_25 { let (__mbt_ch_25, __mbt_spn_25) = utf16::cursor_step(__mbt_s_25, __mbt_sp_25); __mbt_sp_25 = __mbt_spn_25; let ch = __mbt_ch_25;
+  { let s = line; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if ch == ' ' {
       starts.push(i + 1)
       if starts.length() > 16 {

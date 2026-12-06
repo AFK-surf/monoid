@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -21,44 +21,44 @@ test "window zoom: command minus, plus and zero change and restore the whole win
   let width = t.ctx().window_size().0
   t.key(ui::key_of_char('-'), mods=ui::mod_cmd)
   t.frame()
-  { let __mbt_aa_1 = t.ctx().window_size().0 > width; if !(__mbt_aa_1) { panic("assertion failed at window_zoom_wbtest.mbt:10: expected true") } }
-  { let __mbt_aa_2 = settings::field(Some(collections::opt_unwrap(collections::arr_last(named(calls, "prefs.set"))).params), "windowZoom"); let __mbt_aa_3 = Some(mbt_compat::MbtJson::String("90")); if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at window_zoom_wbtest.mbt:11") } }
+  if !(t.ctx().window_size().0 > width) { panic("assertion failed at window_zoom_wbtest.mbt:10: expected true") }
+  if !(settings::field(Some(collections::opt_unwrap(collections::arr_last(named(calls, "prefs.set"))).params), "windowZoom") == Some(codec::Json::String("90"))) { panic("assert_eq failed at window_zoom_wbtest.mbt:11") }
   t.key(ui::key_of_char('='), mods=ui::mod_cmd)
   t.frame()
-  { let __mbt_aa_4 = (t.ctx().window_size().0 - width).abs() < 0.01; if !(__mbt_aa_4) { panic("assertion failed at window_zoom_wbtest.mbt:14: expected true") } }
+  if !((t.ctx().window_size().0 - width).abs() < 0.01) { panic("assertion failed at window_zoom_wbtest.mbt:14: expected true") }
   t.key(ui::key_of_char('='), mods=ui::mod_cmd)
   t.frame()
-  { let __mbt_aa_5 = t.ctx().window_size().0 < width; if !(__mbt_aa_5) { panic("assertion failed at window_zoom_wbtest.mbt:17: expected true") } }
+  if !(t.ctx().window_size().0 < width) { panic("assertion failed at window_zoom_wbtest.mbt:17: expected true") }
   t.key(ui::key_of_char('0'), mods=ui::mod_cmd)
   t.frame()
-  { let __mbt_aa_6 = (t.ctx().window_size().0 - width).abs() < 0.01; if !(__mbt_aa_6) { panic("assertion failed at window_zoom_wbtest.mbt:20: expected true") } }
+  if !((t.ctx().window_size().0 - width).abs() < 0.01) { panic("assertion failed at window_zoom_wbtest.mbt:20: expected true") }
 }
 
 ///|
 test "window zoom: the chat remains usable at both limits" {
   // The largest scale also crosses into the narrow layout in a smaller window.
-  for __mbt_for_32 in [(0.5, '-', "50", 1280.0), (2.0, '=', "200", 600.0)] { let (zoom, key, kept, width) = __mbt_for_32;
+  for pair in [(0.5, '-', "50", 1280.0), (2.0, '=', "200", 600.0)] { let (zoom, key, kept, width) = pair;
     let calls : Array[Made] = []
     let t = wide_tester(calls, mode="chat", w=width, h=800.0, window_corner=16.0, window_inset=true)
     for _ in 0..<5 {
       t.key(ui::key_of_char(key), mods=ui::mod_cmd)
     }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_7 = ui::window_zoom(); let __mbt_aa_8 = zoom; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at window_zoom_wbtest.mbt:33") } }
-    { let __mbt_aa_9 = settings::field(Some(collections::opt_unwrap(collections::arr_last(named(calls, "prefs.set"))).params), "windowZoom"); let __mbt_aa_10 = Some(mbt_compat::MbtJson::String(kept)); if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at window_zoom_wbtest.mbt:34") } }
+    if !(ui::window_zoom() == zoom) { panic("assert_eq failed at window_zoom_wbtest.mbt:33") }
+    if !(settings::field(Some(collections::opt_unwrap(collections::arr_last(named(calls, "prefs.set"))).params), "windowZoom") == Some(codec::Json::String(kept))) { panic("assert_eq failed at window_zoom_wbtest.mbt:34") }
     let saved = named(calls, "prefs.set").length()
     t.key(ui::key_of_char(key), mods=ui::mod_cmd)
-    { let __mbt_aa_11 = ui::window_zoom(); let __mbt_aa_12 = zoom; let __mbt_aa_13 : String = "the shortcut stops at \{dmath::format_double_shortest(zoom)}"; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at window_zoom_wbtest.mbt:37" + ": " + __mbt_aa_13) } }
-    { let __mbt_aa_14 = named(calls, "prefs.set").length(); let __mbt_aa_15 = saved; let __mbt_aa_16 : String = "the limit does not save again"; if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at window_zoom_wbtest.mbt:38" + ": " + __mbt_aa_16) } }
+    if !(ui::window_zoom() == zoom) { panic("assert_eq failed at window_zoom_wbtest.mbt:37: the shortcut stops at \{dmath::format_double_shortest(zoom)}") }
+    if !(named(calls, "prefs.set").length() == saved) { panic("assert_eq failed at window_zoom_wbtest.mbt:38: the limit does not save again") }
     // At a narrow layout the chat peeks beside the list until it is brought over.
     if sfdesk::wide.tape.get() && sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page {
       let (w, h) = t.ctx().window_size()
       t.tap(w - 20.0, h / 2.0)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_17 = sfdesk::wide.tape_at.get(); let __mbt_aa_18 = sfdesk::TapePane::Page; if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at window_zoom_wbtest.mbt:44") } }
+      if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Page) { panic("assert_eq failed at window_zoom_wbtest.mbt:44") }
     }
     let faults = t.corner_faults()
-    { let __mbt_aa_19 = faults.is_empty(); let __mbt_aa_20 : String = "zoom \{dmath::format_double_shortest(zoom)}: \{repr_array(collections::arr_map(faults, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_19) { panic("assertion failed at window_zoom_wbtest.mbt:47: " + __mbt_aa_20) } }
+    if !(faults.is_empty()) { panic("assertion failed at window_zoom_wbtest.mbt:47: zoom \{dmath::format_double_shortest(zoom)}: \{repr_array(collections::arr_map(faults, fn(e) { utf16::debug_quote(e) }))}") }
     // (the composer's field made as nodes, as the semantics tree says it: its message field)
 
     match collections::arr_iter(t
@@ -68,17 +68,17 @@ test "window zoom: the chat remains usable at both limits" {
 
         let (w, h) = t.ctx().window_size()
         let (x, y) = (editor.rect.0 + editor.rect.2 / 2.0, editor.rect.1 + editor.rect.3 / 2.0)
-        { let __mbt_aa_22 = x >= 0.0 && x < w && y >= 0.0 && y < h; let __mbt_aa_23 : String = "the chat editor is outside the window at zoom \{dmath::format_double_shortest(zoom)}"; if !(__mbt_aa_22) { panic("assertion failed at window_zoom_wbtest.mbt:57: " + __mbt_aa_23) } }
+        if !(x >= 0.0 && x < w && y >= 0.0 && y < h) { panic("assertion failed at window_zoom_wbtest.mbt:57: the chat editor is outside the window at zoom \{dmath::format_double_shortest(zoom)}") }
         t.tap(x, y)
         t.type_text("第一行")
-        { let __mbt_aa_24 = t.ime().1; let __mbt_aa_25 = "第一行"; let __mbt_aa_26 : String = "typing at zoom \{dmath::format_double_shortest(zoom)}"; if !(__mbt_aa_24 == __mbt_aa_25) { panic("assert_eq failed at window_zoom_wbtest.mbt:60" + ": " + __mbt_aa_26) } }
+        if !(t.ime().1 == "第一行") { panic("assert_eq failed at window_zoom_wbtest.mbt:60: typing at zoom \{dmath::format_double_shortest(zoom)}") }
         t.key(ui::key_of_char('0'), mods=ui::mod_cmd)
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_27 = ui::window_zoom(); let __mbt_aa_28 = 1.0; if !(__mbt_aa_27 == __mbt_aa_28) { panic("assert_eq failed at window_zoom_wbtest.mbt:63") } }
-        { let __mbt_aa_29 = t.ime().1; let __mbt_aa_30 = "第一行"; let __mbt_aa_31 : String = "the draft survives returning to normal size"; if !(__mbt_aa_29 == __mbt_aa_30) { panic("assert_eq failed at window_zoom_wbtest.mbt:64" + ": " + __mbt_aa_31) } }
+        if !(ui::window_zoom() == 1.0) { panic("assert_eq failed at window_zoom_wbtest.mbt:63") }
+        if !(t.ime().1 == "第一行") { panic("assert_eq failed at window_zoom_wbtest.mbt:64: the draft survives returning to normal size") }
       }
       _ => {
-        { let __mbt_aa_21 = "no chat editor at zoom \{dmath::format_double_shortest(zoom)}"; panic("abort: fail at window_zoom_wbtest.mbt:53: " + __mbt_aa_21) }
+        panic("abort: fail at window_zoom_wbtest.mbt:53: no chat editor at zoom \{dmath::format_double_shortest(zoom)}")
       }
     }
   }
@@ -91,11 +91,11 @@ test "window zoom: shortcuts work with search open" {
   let width = t.ctx().window_size().0
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   t.frame()
-  { let __mbt_aa_33 = sfdesk::switcher_open(); if !(__mbt_aa_33) { panic("assertion failed at window_zoom_wbtest.mbt:75: expected true") } }
+  if !(sfdesk::switcher_open()) { panic("assertion failed at window_zoom_wbtest.mbt:75: expected true") }
   t.key(ui::key_of_char('-'), mods=ui::mod_cmd)
   t.frame()
-  { let __mbt_aa_34 = t.ctx().window_size().0 > width; if !(__mbt_aa_34) { panic("assertion failed at window_zoom_wbtest.mbt:78: expected true") } }
-  { let __mbt_aa_35 = sfdesk::switcher_open(); if !(__mbt_aa_35) { panic("assertion failed at window_zoom_wbtest.mbt:79: expected true") } }
+  if !(t.ctx().window_size().0 > width) { panic("assertion failed at window_zoom_wbtest.mbt:78: expected true") }
+  if !(sfdesk::switcher_open()) { panic("assertion failed at window_zoom_wbtest.mbt:79: expected true") }
 }
 
 ///|
@@ -106,7 +106,7 @@ test "window zoom: command minus works before signing in" {
   let width = t.ctx().window_size().0
   t.key(ui::key_of_char('-'), mods=ui::mod_cmd)
   t.frame()
-  { let __mbt_aa_36 = t.ctx().window_size().0 > width; if !(__mbt_aa_36) { panic("assertion failed at window_zoom_wbtest.mbt:90: expected true") } }
+  if !(t.ctx().window_size().0 > width) { panic("assertion failed at window_zoom_wbtest.mbt:90: expected true") }
 }
 
 ///|
@@ -117,7 +117,7 @@ test "window zoom: the window menu changes the size" {
   settings::ask_action("zoom.in")
   t.frame()
   t.frame()
-  { let __mbt_aa_37 = t.ctx().window_size().0 < width; if !(__mbt_aa_37) { panic("assertion failed at window_zoom_wbtest.mbt:101: expected true") } }
+  if !(t.ctx().window_size().0 < width) { panic("assertion failed at window_zoom_wbtest.mbt:101: expected true") }
 }
 
 ///|
@@ -136,7 +136,7 @@ test "window zoom: the appearance picker changes and restores the window" {
   t.tap_text("100%")
   t.tap_text("125%")
   t.frame()
-  { let __mbt_aa_38 = t.ctx().window_size().0 < width; if !(__mbt_aa_38) { panic("assertion failed at window_zoom_wbtest.mbt:120: expected true") } }
+  if !(t.ctx().window_size().0 < width) { panic("assertion failed at window_zoom_wbtest.mbt:120: expected true") }
   // At a later moment the sheet has gone; enlarging puts the setting below this window's visible part.
   t.frame_at(t.time() + ui::move_most_ms)
   let (w, h) = t.ctx().window_size()
@@ -149,11 +149,11 @@ test "window zoom: the appearance picker changes and restores the window" {
     }
   }
   let (_, y) = collections::opt_unwrap(t.find("125%"))
-  { let __mbt_aa_39 = y > 90.0 && y < h - 80.0; let __mbt_aa_40 : String = "zoom choice is not visible: \{dmath::format_double_shortest(y)} in \{dmath::format_double_shortest(h)}"; if !(__mbt_aa_39) { panic("assertion failed at window_zoom_wbtest.mbt:133: " + __mbt_aa_40) } }
+  if !(y > 90.0 && y < h - 80.0) { panic("assertion failed at window_zoom_wbtest.mbt:133: zoom choice is not visible: \{dmath::format_double_shortest(y)} in \{dmath::format_double_shortest(h)}") }
   t.tap_text("125%")
   t.tap_text("100%")
   t.frame()
-  { let __mbt_aa_41 = (t.ctx().window_size().0 - width).abs() < 0.01; let __mbt_aa_42 : String = "requested \{dmath::format_double_shortest(ui::window_zoom())}, width \{dmath::format_double_shortest(t.ctx().window_size().0)}, expected \{dmath::format_double_shortest(width)}"; if !(__mbt_aa_41) { panic("assertion failed at window_zoom_wbtest.mbt:137: " + __mbt_aa_42) } }
+  if !((t.ctx().window_size().0 - width).abs() < 0.01) { panic("assertion failed at window_zoom_wbtest.mbt:137: requested \{dmath::format_double_shortest(ui::window_zoom())}, width \{dmath::format_double_shortest(t.ctx().window_size().0)}, expected \{dmath::format_double_shortest(width)}") }
 }
 
 ///|
@@ -163,10 +163,10 @@ test "window zoom: control minus and plus work with a focused field on Windows" 
   let width = t.ctx().window_size().0
   t.key(ui::key_of_char('-'), mods=ui::mod_ctrl)
   t.frame()
-  { let __mbt_aa_43 = t.ctx().window_size().0 > width; if !(__mbt_aa_43) { panic("assertion failed at window_zoom_wbtest.mbt:147: expected true") } }
+  if !(t.ctx().window_size().0 > width) { panic("assertion failed at window_zoom_wbtest.mbt:147: expected true") }
   t.key(ui::key_of_char('='), mods=ui::mod_ctrl | ui::mod_shift_key)
   t.frame()
-  { let __mbt_aa_44 = (t.ctx().window_size().0 - width).abs() < 0.01; if !(__mbt_aa_44) { panic("assertion failed at window_zoom_wbtest.mbt:150: expected true") } }
+  if !((t.ctx().window_size().0 - width).abs() < 0.01) { panic("assertion failed at window_zoom_wbtest.mbt:150: expected true") }
 }
 
 ///|
@@ -177,11 +177,11 @@ test "window zoom: command plus works while recording a different shortcut only 
   settings::keys_recording.set("chat.new")
   t.key(ui::key_of_char('+'), mods=ui::mod_cmd | ui::mod_shift_key)
   t.frame()
-  { let __mbt_aa_45 = (t.ctx().window_size().0 - width).abs() < 0.01; if !(__mbt_aa_45) { panic("assertion failed at window_zoom_wbtest.mbt:161: expected true") } }
+  if !((t.ctx().window_size().0 - width).abs() < 0.01) { panic("assertion failed at window_zoom_wbtest.mbt:161: expected true") }
   settings::keys_recording.set("")
   t.key(ui::key_of_char('+'), mods=ui::mod_cmd | ui::mod_shift_key)
   t.frame()
-  { let __mbt_aa_46 = t.ctx().window_size().0 < width; if !(__mbt_aa_46) { panic("assertion failed at window_zoom_wbtest.mbt:165: expected true") } }
+  if !(t.ctx().window_size().0 < width) { panic("assertion failed at window_zoom_wbtest.mbt:165: expected true") }
 }
 
 ///|
@@ -194,7 +194,7 @@ test "window zoom: the system's window buttons keep their space at the smallest 
     }
     t.frame()
     let z = ui::window_zoom()
-    { let __mbt_aa_47 = (z - 0.5).abs() < 0.001; if !(__mbt_aa_47) { panic("assertion failed at window_zoom_wbtest.mbt:178: expected true") } }
+    if !((z - 0.5).abs() < 0.001) { panic("assertion failed at window_zoom_wbtest.mbt:178: expected true") }
     let sem = t.semantics()
     for i, s in sem {
       let control = (match s.role { view::Role::Button | view::Role::Link | view::Role::Tab | view::Role::Switch | view::Role::Checkbox | view::Role::Radio | .TextField | view::Role::Combobox | .MenuItem | view::Role::Slider | .Option | view::Role::Separator => true, _ => false })
@@ -207,7 +207,7 @@ test "window zoom: the system's window buttons keep their space at the smallest 
         let (x, y, w, h) = s.rect
         // AppKit's controls sit 16 points from the left, centred in a 44-point top row.
         let overlaps = x * z < 76.0 && (x + w) * z > 16.0 && y * z < 29.0 && (y + h) * z > 15.0
-        { let __mbt_aa_48 = overlaps; let __mbt_aa_49 : String = "\{dmath::format_double_shortest(width)}: \{s.label} at \{dmath::format_double_shortest(x * z)},\{dmath::format_double_shortest(y * z)} \{dmath::format_double_shortest(w * z)}x\{dmath::format_double_shortest(h * z)} is under the system's window buttons"; if __mbt_aa_48 { panic("assertion failed at window_zoom_wbtest.mbt:191: " + __mbt_aa_49) } }
+        if overlaps { panic("assertion failed at window_zoom_wbtest.mbt:191: \{dmath::format_double_shortest(width)}: \{s.label} at \{dmath::format_double_shortest(x * z)},\{dmath::format_double_shortest(y * z)} \{dmath::format_double_shortest(w * z)}x\{dmath::format_double_shortest(h * z)} is under the system's window buttons") }
       }
     }
   }
@@ -232,7 +232,7 @@ test "window zoom: window corners stay consistent at every size" {
     t.frame_at(t.time() + ui::move_most_ms)
     for f in t.corner_faults() { faults.push("\{dmath::format_double_shortest(ui::window_zoom())}: \{f}") }
   }
-  { let __mbt_aa_50 = faults.is_empty(); let __mbt_aa_51 : String = faults.join("\n"); if !(__mbt_aa_50) { panic("assertion failed at window_zoom_wbtest.mbt:225: " + __mbt_aa_51) } }
+  if !(faults.is_empty()) { panic("assertion failed at window_zoom_wbtest.mbt:225: " + faults.join("\n")) }
 }
 
 ///|
@@ -256,7 +256,7 @@ test "window zoom: the panel at the window edge keeps following its corner when 
   for _ in 0..<2 {
     t.run_for(ui::move_most_ms)
     let zoom = ui::window_zoom()
-    { let __mbt_aa_52 = sfdesk::wide.tape.get(); let __mbt_aa_53 : String = "\{dmath::format_double_shortest(zoom)}: expected the panel layout"; if !(__mbt_aa_52) { panic("assertion failed at window_zoom_wbtest.mbt:251: " + __mbt_aa_53) } }
+    if !(sfdesk::wide.tape.get()) { panic("assertion failed at window_zoom_wbtest.mbt:251: \{dmath::format_double_shortest(zoom)}: expected the panel layout") }
     match composer_and_panel(t) {
       Some((_, page)) => {
 
@@ -264,10 +264,10 @@ test "window zoom: the panel at the window edge keeps following its corner when 
         // window too square for it (at 2: 4, as Windows 11's 8 is) stands alone, the tape's)
         let follows = paint::concentric(16.0 / zoom, sf::window_in)
         let edge = if dmath::round_half_up((follows * zoom * 1.0e6)) / 1.0e6 >= sf::corner_fit.least - 0.5 { follows } else { sf::tape_corner }
-        { let __mbt_aa_55 = (page.radii.1 - edge).abs() < 0.01 && (page.radii.2 - edge).abs() < 0.01; let __mbt_aa_56 : String = "\{dmath::format_double_shortest(zoom)}: the panel's right corners \{repr_tuple([dmath::format_double_shortest(page.radii.0), dmath::format_double_shortest(page.radii.1), dmath::format_double_shortest(page.radii.2), dmath::format_double_shortest(page.radii.3)])} should follow the window at \{dmath::format_double_shortest(edge)}"; if !(__mbt_aa_55) { panic("assertion failed at window_zoom_wbtest.mbt:257: " + __mbt_aa_56) } }
+        if !((page.radii.1 - edge).abs() < 0.01 && (page.radii.2 - edge).abs() < 0.01) { panic("assertion failed at window_zoom_wbtest.mbt:257: \{dmath::format_double_shortest(zoom)}: the panel's right corners \{repr_tuple([dmath::format_double_shortest(page.radii.0), dmath::format_double_shortest(page.radii.1), dmath::format_double_shortest(page.radii.2), dmath::format_double_shortest(page.radii.3)])} should follow the window at \{dmath::format_double_shortest(edge)}") }
         t.key(ui::key_of_char('='), mods=ui::mod_cmd)
       }
-      _ => { { let __mbt_aa_54 = "\{dmath::format_double_shortest(zoom)}: no chat panel"; panic("abort: fail at window_zoom_wbtest.mbt:252: " + __mbt_aa_54) } }
+      _ => { { panic("abort: fail at window_zoom_wbtest.mbt:252: \{dmath::format_double_shortest(zoom)}: no chat panel") } }
     }
   }
 }
@@ -282,7 +282,7 @@ test "window zoom: sharing controls stay clear of the window's corners" {
     t.run_for(ui::move_most_ms)
     for f in t.corner_faults() { faults.push("\{dmath::format_double_shortest(ui::window_zoom())}: \{f}") }
   }
-  { let __mbt_aa_57 = faults.is_empty(); let __mbt_aa_58 : String = faults.join("\n"); if !(__mbt_aa_57) { panic("assertion failed at window_zoom_wbtest.mbt:275: " + __mbt_aa_58) } }
+  if !(faults.is_empty()) { panic("assertion failed at window_zoom_wbtest.mbt:275: " + faults.join("\n")) }
 }
 
 ///|
@@ -308,13 +308,13 @@ test "sharing controls keep clear of each different bottom corner" {
 
           let (left, _, _, _) = cancel.rect
           let (right, _, width, _) = save.rect
-          { let __mbt_aa_61 = left >= 63.0; let __mbt_aa_62 : String = "cancel is beside the larger corner at \{dmath::format_double_shortest(left)}"; if !(__mbt_aa_61) { panic("assertion failed at window_zoom_wbtest.mbt:306: " + __mbt_aa_62) } }
-          { let __mbt_aa_63 = (390.0 - (right + width) - 16.0).abs() < 0.5; let __mbt_aa_64 : String = "save moved away from the smaller corner"; if !(__mbt_aa_63) { panic("assertion failed at window_zoom_wbtest.mbt:307: " + __mbt_aa_64) } }
+          if !(left >= 63.0) { panic("assertion failed at window_zoom_wbtest.mbt:306: cancel is beside the larger corner at \{dmath::format_double_shortest(left)}") }
+          if !((390.0 - (right + width) - 16.0).abs() < 0.5) { panic("assertion failed at window_zoom_wbtest.mbt:307: save moved away from the smaller corner") }
         }
-        _ => { { let __mbt_aa_60 = "no save button"; panic("abort: fail at window_zoom_wbtest.mbt:303: " + __mbt_aa_60) } }
+        _ => { { panic("abort: fail at window_zoom_wbtest.mbt:303: no save button") } }
       }
     }
-    _ => { { let __mbt_aa_59 = "no cancel button"; panic("abort: fail at window_zoom_wbtest.mbt:302: " + __mbt_aa_59) } }
+    _ => { { panic("abort: fail at window_zoom_wbtest.mbt:302: no cancel button") } }
   }
 }
 
@@ -324,7 +324,7 @@ test "window zoom: the chat's bar stays clear of the window corner when its cont
   t.set_window_inset(true)
   for _ in 0..<5 { t.key(ui::key_of_char('-'), mods=ui::mod_cmd) }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_65 = (ui::window_zoom() - 0.5).abs() < 0.001; if !(__mbt_aa_65) { panic("assertion failed at window_zoom_wbtest.mbt:316: expected true") } }
+  if !((ui::window_zoom() - 0.5).abs() < 0.001) { panic("assertion failed at window_zoom_wbtest.mbt:316: expected true") }
   // The button's ground appears under the pointer; check that drawn shape, not only its idle icon.
   match t.query(.Button, label="打开侧栏") {
     Some(key) => {
@@ -332,9 +332,9 @@ test "window zoom: the chat's bar stays clear of the window corner when its cont
       let (x, y, w, h) = key.rect
       t.move_to(x + w / 2.0, y + h / 2.0)
       t.frame()
-      { let __mbt_aa_67 = t.corner_faults(); if !(__mbt_aa_67 == []) { panic("assert_eq failed at window_zoom_wbtest.mbt:322") } }
+      if !(t.corner_faults() == []) { panic("assert_eq failed at window_zoom_wbtest.mbt:322") }
     }
-    _ => { { let __mbt_aa_66 = "no sidebar button"; panic("abort: fail at window_zoom_wbtest.mbt:318: " + __mbt_aa_66) } }
+    _ => { { panic("abort: fail at window_zoom_wbtest.mbt:318: no sidebar button") } }
   }
 }
 
@@ -345,19 +345,19 @@ test "window zoom: a short rail keeps settings visible and scrolls its places" {
   t.corners_known(zoom_bar_corners_known)
   for _ in 0..<4 { t.key(ui::key_of_char('='), mods=ui::mod_cmd) }
   t.frame_at(t.time() + ui::move_most_ms)
-  { let __mbt_aa_68 = (ui::window_zoom() - 1.75).abs() < 0.001; if !(__mbt_aa_68) { panic("assertion failed at window_zoom_wbtest.mbt:332: expected true") } }
+  if !((ui::window_zoom() - 1.75).abs() < 0.001) { panic("assertion failed at window_zoom_wbtest.mbt:332: expected true") }
   // Resizing into Medium keeps the chat in front; bring the rail over before testing its controls.
   t.click(.Button, label="展开侧边栏")
   t.run_for(ui::move_most_ms)
   let gear = collections::opt_unwrap(t.query(.Button, label=sf::t("web-pages.settings.title"))).rect
   let (_, height) = t.ctx().window_size()
-  { let __mbt_aa_69 = gear.1 >= 0.0 && gear.1 + gear.3 <= height; let __mbt_aa_70 : String = "settings is outside the window: \{repr_tuple([dmath::format_double_shortest(gear.0), dmath::format_double_shortest(gear.1), dmath::format_double_shortest(gear.2), dmath::format_double_shortest(gear.3)])}"; if !(__mbt_aa_69) { panic("assertion failed at window_zoom_wbtest.mbt:338: " + __mbt_aa_70) } }
+  if !(gear.1 >= 0.0 && gear.1 + gear.3 <= height) { panic("assertion failed at window_zoom_wbtest.mbt:338: settings is outside the window: \{repr_tuple([dmath::format_double_shortest(gear.0), dmath::format_double_shortest(gear.1), dmath::format_double_shortest(gear.2), dmath::format_double_shortest(gear.3)])}") }
   let before = collections::opt_unwrap(t.query(.Button, label="文件")).rect
   t.wheel(before.0 + before.2 / 2.0, before.1 + before.3 / 2.0, 300.0)
   t.frame_at(t.time() + ui::move_most_ms)
   let after = collections::opt_unwrap(t.query(.Button, label="文件")).rect
-  { let __mbt_aa_71 = after.1 < before.1; let __mbt_aa_72 : String = "places did not scroll: \{repr_tuple([dmath::format_double_shortest(before.0), dmath::format_double_shortest(before.1), dmath::format_double_shortest(before.2), dmath::format_double_shortest(before.3)])} → \{repr_tuple([dmath::format_double_shortest(after.0), dmath::format_double_shortest(after.1), dmath::format_double_shortest(after.2), dmath::format_double_shortest(after.3)])}"; if !(__mbt_aa_71) { panic("assertion failed at window_zoom_wbtest.mbt:343: " + __mbt_aa_72) } }
-  { let __mbt_aa_73 = collections::opt_unwrap(t.query(.Button, label=sf::t("web-pages.settings.title"))).rect; let __mbt_aa_74 = gear; if !(__mbt_aa_73 == __mbt_aa_74) { panic("assert_eq failed at window_zoom_wbtest.mbt:344") } }
+  if !(after.1 < before.1) { panic("assertion failed at window_zoom_wbtest.mbt:343: places did not scroll: \{repr_tuple([dmath::format_double_shortest(before.0), dmath::format_double_shortest(before.1), dmath::format_double_shortest(before.2), dmath::format_double_shortest(before.3)])} → \{repr_tuple([dmath::format_double_shortest(after.0), dmath::format_double_shortest(after.1), dmath::format_double_shortest(after.2), dmath::format_double_shortest(after.3)])}") }
+  if !(collections::opt_unwrap(t.query(.Button, label=sf::t("web-pages.settings.title"))).rect == gear) { panic("assert_eq failed at window_zoom_wbtest.mbt:344") }
 }
 
 ///|
@@ -367,8 +367,8 @@ test "window zoom: focused remote screen key catcher keeps ⌘-/=/0 and ⌘W ins
     open_fixture_over("screen-live", src)
   })
   t.run_for(sf::later_ms + ui::move_most_ms)
-  { let __mbt_aa_75 = ui::key_catching(); if !(__mbt_aa_75) { panic("assertion failed at window_zoom_wbtest.mbt:354: expected true") } }
-  { let __mbt_aa_76 = ui::key_catching_close(); if !(__mbt_aa_76) { panic("assertion failed at window_zoom_wbtest.mbt:355: expected true") } }
+  if !(ui::key_catching()) { panic("assertion failed at window_zoom_wbtest.mbt:354: expected true") }
+  if !(ui::key_catching_close()) { panic("assertion failed at window_zoom_wbtest.mbt:355: expected true") }
   let zoom0 = ui::window_zoom()
   let width0 = t.ctx().window_size().0
   t.key(ui::key_of_char('-'), mods=ui::mod_cmd)
@@ -376,8 +376,8 @@ test "window zoom: focused remote screen key catcher keeps ⌘-/=/0 and ⌘W ins
   t.key(ui::key_of_char('0'), mods=ui::mod_cmd)
   t.key(ui::key_of_char('w'), mods=ui::mod_cmd)
   t.frame()
-  { let __mbt_aa_77 = ui::window_zoom(); let __mbt_aa_78 = zoom0; if !(__mbt_aa_77 == __mbt_aa_78) { panic("assert_eq failed at window_zoom_wbtest.mbt:363") } }
-  { let __mbt_aa_79 = (t.ctx().window_size().0 - width0).abs() < 0.01; if !(__mbt_aa_79) { panic("assertion failed at window_zoom_wbtest.mbt:364: expected true") } }
-  { let __mbt_aa_80 = named(calls, "prefs.set").length(); let __mbt_aa_81 = 0; if !(__mbt_aa_80 == __mbt_aa_81) { panic("assert_eq failed at window_zoom_wbtest.mbt:365") } }
-  { let __mbt_aa_82 = named(calls, "screen.input").length() > 0; if !(__mbt_aa_82) { panic("assertion failed at window_zoom_wbtest.mbt:366: expected true") } }
+  if !(ui::window_zoom() == zoom0) { panic("assert_eq failed at window_zoom_wbtest.mbt:363") }
+  if !((t.ctx().window_size().0 - width0).abs() < 0.01) { panic("assertion failed at window_zoom_wbtest.mbt:364: expected true") }
+  if !(named(calls, "prefs.set").length() == 0) { panic("assert_eq failed at window_zoom_wbtest.mbt:365") }
+  if !(named(calls, "screen.input").length() > 0) { panic("assertion failed at window_zoom_wbtest.mbt:366: expected true") }
 }

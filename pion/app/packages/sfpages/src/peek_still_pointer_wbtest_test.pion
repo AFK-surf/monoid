@@ -49,7 +49,7 @@ test "a link's card, its row carried from under a still pointer on a way: open a
   t.run_for(carried_ms - hover_close_ms)
   let midway = card()
   t.run_for(hover_close_ms + (hover_close_ms + 90.0) * 2.0)
-  { let __mbt_aa_1 = (opened, midway, card()); let __mbt_aa_2 = (1, 1, 0); if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at peek_still_pointer_wbtest.mbt:44") } }
+  if !((opened, midway, card()) == (1, 1, 0)) { panic("assert_eq failed at peek_still_pointer_wbtest.mbt:44") }
 }
 
 ///|
@@ -77,6 +77,6 @@ test "a link's card: what its page is called on two lines at most, the second en
   t.move_to(x + w / 2.0, y + h / 2.0)
   t.run_for(hover_open_ms * 2.0)
   let lines = t.lines_of("一个名字")
-  { let __mbt_aa_3 = lines.length(); let __mbt_aa_4 = 2; let __mbt_aa_5 : String = "\{repr_array(collections::arr_map(lines, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at peek_still_pointer_wbtest.mbt:72" + ": " + __mbt_aa_5) } }
-  { let __mbt_aa_6 = lines[1].ends_with("…"); let __mbt_aa_7 : String = "\{repr_array(collections::arr_map(lines, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_6) { panic("assertion failed at peek_still_pointer_wbtest.mbt:73: " + __mbt_aa_7) } }
+  if !(lines.length() == 2) { panic("assert_eq failed at peek_still_pointer_wbtest.mbt:72: \{repr_array(collections::arr_map(lines, fn(e) { utf16::debug_quote(e) }))}") }
+  if !(lines[1].ends_with("…")) { panic("assertion failed at peek_still_pointer_wbtest.mbt:73: \{repr_array(collections::arr_map(lines, fn(e) { utf16::debug_quote(e) }))}") }
 }

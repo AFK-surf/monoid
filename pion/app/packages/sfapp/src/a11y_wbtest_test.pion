@@ -30,12 +30,12 @@ test "a screen reader on home: the bar's buttons named as Android's, told to the
   t.get(.Button, label=filter) |> ignore
   // told to the host as lines, the settings' button among them, its action a press
   let said = t.a11y_said()
-  { let __mbt_aa_1 = collections::arr_any(said
+  if !(collections::arr_any(said
     .split("\n"), fn(v) {
       let l = v
       // (its actions the line's last field: a press among them, the focus too where it takes it)
       let actions = collections::opt_map(collections::arr_last((l.split("\u{1F}"))), fn(a) { a }).unwrap_or("")
       l.contains("\u{1F}Button\u{1F}") && l.contains(sfbase::tr("android-chat.home.settings")) && actions.contains("a")
-  }); let __mbt_aa_2 : String = said; if !(__mbt_aa_1) { panic("assertion failed at a11y_wbtest.mbt:28: " + __mbt_aa_2) } }
+  })) { panic("assertion failed at a11y_wbtest.mbt:28: " + said) }
 
 }

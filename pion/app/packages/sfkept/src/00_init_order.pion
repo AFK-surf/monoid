@@ -1,12 +1,12 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
 // origin: answer.mbt:15:1:39:92
-let table : signals::Ref[Option[collections::OrderedMap[String, mbt_compat::MbtJson]]] = signals::ref_new(Option::None)
+let table : signals::Ref[Option[collections::OrderedMap[String, codec::Json]]] = signals::ref_new(Option::None)
 
 // origin: answer.mbt:73:5:33:45
 pub let asks_kept : signals::Ref[Bool] = signals::ref_new(true)

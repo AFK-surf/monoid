@@ -533,7 +533,7 @@ test "b6e1a attend 20/20: current_thread_caught_up_while_other_threads_still_cat
   )
   core.attach_station_transport(station, st.transport())
   core.note_station_link(station, ConnectionState::Connected)
-  sim.threads.set(station + ":7", "{\"id\":7,\"session\":\"k1\",\"sessions\":[\"k1\"],\"title\":\"Chat 7\",\"read\":1,\"last\":3}")
+  sim.threads.set(station + ":7", "{\"id\":7,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 7\",\"read\":1,\"last\":3}")
   sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
   sim.thread_reads.set(station + ":7", (1, 2))
   sim.put_entry_row(station, 7, 1, "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"at\":1000}")

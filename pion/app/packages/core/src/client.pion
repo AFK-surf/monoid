@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 import "utf16"
 
@@ -20,9 +20,9 @@ import "utf16"
 /// reads the topic again then, from the subscription asked anew.
 pub struct Sub {
   mut id : Int
-  topic : mbt_compat::MbtJson
-  mut value : Option[mbt_compat::MbtJson]
-  mut error : Option[mbt_compat::MbtJson]
+  topic : codec::Json
+  mut value : Option[codec::Json]
+  mut error : Option[codec::Json]
   mut version : Int
   mut waiting : Bool
   priv key : String
@@ -35,9 +35,9 @@ pub struct Sub {
   priv mut from : Option[Int]
   priv mut ending : Bool
   priv mut keeping : Bool
-  priv mut held : Option[mbt_compat::MbtJson]
+  priv mut held : Option[codec::Json]
   priv lists : collections::OrderedMap[String, KeyedField]
-  priv mut told : Option[Array[mbt_compat::MbtJson]]
+  priv mut told : Option[Array[codec::Json]]
   priv mut later : Option[Later]
   priv mut sub_conn : Int64
   priv mut sub_auth_gen : Int
@@ -59,17 +59,17 @@ pub enum AuthScope {
 }
 
 ///|
-fn topic_workspace(topic : mbt_compat::MbtJson) -> Option[String] {
+fn topic_workspace(topic : codec::Json) -> Option[String] {
   match topic {
-    mbt_compat::MbtJson::Object(m) =>
+    codec::Json::Object(m) =>
     match collections::ordered_map_get_mapkey(m, "workspace") {
-      Some(mbt_compat::MbtJson::String(w)) if utf16::len(w) > 0 => Some(w)
+      Some(codec::Json::String(w)) if utf16::len(w) > 0 => Some(w)
       _ =>
       match collections::ordered_map_get_mapkey(m, "scope") {
-        Some(mbt_compat::MbtJson::String(s)) if utf16::len(s) > 0 => Some(s)
+        Some(codec::Json::String(s)) if utf16::len(s) > 0 => Some(s)
         _ =>
         match collections::ordered_map_get_mapkey(m, "station") {
-          Some(mbt_compat::MbtJson::String(st)) if utf16::len(st) > 0 =>
+          Some(codec::Json::String(st)) if utf16::len(st) > 0 =>
           match utf16::find(st, "/") {
             Some(i) => Some(utf16::slice(st, 0, i))
             None => Some(st)
@@ -83,11 +83,11 @@ fn topic_workspace(topic : mbt_compat::MbtJson) -> Option[String] {
 }
 
 ///|
-fn topic_vault(topic : mbt_compat::MbtJson) -> Option[String] {
+fn topic_vault(topic : codec::Json) -> Option[String] {
   match topic {
-    mbt_compat::MbtJson::Object(m) =>
+    codec::Json::Object(m) =>
     match collections::ordered_map_get_mapkey(m, "vault") {
-      Some(mbt_compat::MbtJson::String(v)) if utf16::len(v) > 0 => Some(v)
+      Some(codec::Json::String(v)) if utf16::len(v) > 0 => Some(v)
       _ => Option::None
     }
     _ => Option::None
@@ -104,7 +104,7 @@ fn is_device_global_topic(name : String) -> Bool {
 
 ///|
 /// Whether `topic` is affected by an authorization/vault boundary of `scope`.
-pub fn topic_matches_scope(topic : mbt_compat::MbtJson, scope_ : AuthScope) -> Bool {
+pub fn topic_matches_scope(topic : codec::Json, scope_ : AuthScope) -> Bool {
   topic_matches_scope_with(topic, scope_, is_device_global_topic)
 }
 
@@ -112,23 +112,23 @@ pub fn topic_matches_scope(topic : mbt_compat::MbtJson, scope_ : AuthScope) -> B
 /// Prune only `ws` out of a cached `workspaces` snapshot (`Array[AccountWorkspaces]`) so invalidating an unrelated
 /// workspace never wipes the currently active workspace out of `workspace_in_view` (preventing `shell_is` from
 /// flashing to `Reading` and tearing down the nav renderer / parked pools). Returns `None` if no workspaces remain.
-fn prune_workspace_from_workspaces_json(v : Option[mbt_compat::MbtJson], ws : String) -> Option[mbt_compat::MbtJson] {
+fn prune_workspace_from_workspaces_json(v : Option[codec::Json], ws : String) -> Option[codec::Json] {
   match v {
-    Some(mbt_compat::MbtJson::Array(accounts)) => {
-      let out : Array[mbt_compat::MbtJson] = []
+    Some(codec::Json::Array(accounts)) => {
+      let out : Array[codec::Json] = []
       let mut remaining = 0
       for a in accounts {
         match a {
-          mbt_compat::MbtJson::Object(m) => {
+          codec::Json::Object(m) => {
             let next_m = m.copy()
             match collections::ordered_map_get_mapkey(m, "workspaces") {
-              Some(mbt_compat::MbtJson::Array(list)) => {
-                let kept : Array[mbt_compat::MbtJson] = []
+              Some(codec::Json::Array(list)) => {
+                let kept : Array[codec::Json] = []
                 for w in list {
                   let id = match w {
-                    mbt_compat::MbtJson::Object(wm) =>
+                    codec::Json::Object(wm) =>
                     match collections::ordered_map_get_mapkey(wm, "id") {
-                      Some(mbt_compat::MbtJson::String(s)) => s
+                      Some(codec::Json::String(s)) => s
                       _ => ""
                     }
                     _ => ""
@@ -138,30 +138,30 @@ fn prune_workspace_from_workspaces_json(v : Option[mbt_compat::MbtJson], ws : St
                     remaining += 1
                   }
                 }
-                next_m.set("workspaces", mbt_compat::MbtJson::Array(kept))
+                next_m.set("workspaces", codec::Json::Array(kept))
               }
               _ => ()
             }
             match collections::ordered_map_get_mapkey(m, "ownedWorkspaces") {
-              Some(mbt_compat::MbtJson::Array(owned)) => {
-                let kept_owned : Array[mbt_compat::MbtJson] = []
+              Some(codec::Json::Array(owned)) => {
+                let kept_owned : Array[codec::Json] = []
                 for item in owned {
                   match item {
-                    mbt_compat::MbtJson::String(id) if id == ws => ()
+                    codec::Json::String(id) if id == ws => ()
                     _ => kept_owned.push(item)
                   }
                 }
-                next_m.set("ownedWorkspaces", mbt_compat::MbtJson::Array(kept_owned))
+                next_m.set("ownedWorkspaces", codec::Json::Array(kept_owned))
               }
               _ => ()
             }
-            out.push(mbt_compat::MbtJson::Object(next_m))
+            out.push(codec::Json::Object(next_m))
           }
           other => out.push(other)
         }
       }
       if remaining > 0 {
-        Some(mbt_compat::MbtJson::Array(out))
+        Some(codec::Json::Array(out))
       } else {
         Option::None
       }
@@ -172,12 +172,12 @@ fn prune_workspace_from_workspaces_json(v : Option[mbt_compat::MbtJson], ws : St
 
 ///|
 /// Parameter-map variant of `topic_matches_scope`, used by `@sfbase.invalidate_auth_scope`.
-pub fn topic_matches_scope_params(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], scope_ : AuthScope) -> Bool {
+pub fn topic_matches_scope_params(name : String, params : collections::OrderedMap[String, codec::Json], scope_ : AuthScope) -> Bool {
   topic_matches_scope_with(topic_json(name, params), scope_, client.device_global_policy)
 }
 
 ///|
-fn topic_matches_scope_with(topic : mbt_compat::MbtJson, scope_ : AuthScope, is_device_global : (String) -> Bool) -> Bool {
+fn topic_matches_scope_with(topic : codec::Json, scope_ : AuthScope, is_device_global : (String) -> Bool) -> Bool {
   let name = topic_name(topic)
   match scope_ {
     .Global => !is_device_global(name)
@@ -211,7 +211,7 @@ fn topic_matches_scope_with(topic : mbt_compat::MbtJson, scope_ : AuthScope, is_
 /// but those for one asked from it again or kept are never read, and one of a chat's or a list's is read in 15 to 45
 /// ms on a phone: read as they came, they were read in the frames a page or a sheet goes in (2026-11-15).
 struct Later {
-  mut base : Option[mbt_compat::MbtJson]
+  mut base : Option[codec::Json]
   raw : Array[String]
   mut whole : Bool
 }
@@ -220,16 +220,16 @@ struct Later {
 /// What it holds as the core has it: its messages read and applied, as Client::take applies them to one let go of.
 /// Read once: what it read is its base after. If any queued frame fails to parse or is malformed (e.g. a lone UTF-16
 /// surrogate or truncated frame), fail closed (`None`) so a stale `base` is never kept under a newer keep token `v`.
-fn Later::now(self : Later) -> Option[mbt_compat::MbtJson] {
+fn Later::now(self : Later) -> Option[codec::Json] {
   let mut v = self.base
   for i, text in self.raw {
-    let msg = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => {
+    let msg = match codec::parse_json(text) { Ok(x) => x, Err(_) => {
       self.base = Option::None
       self.raw.clear()
       self.whole = false
       return Option::None
     } }
-    guard msg is mbt_compat::MbtJson::Object(m) else {
+    guard msg is codec::Json::Object(m) else {
       self.base = Option::None
       self.raw.clear()
       self.whole = false
@@ -286,11 +286,11 @@ pub fn Sub::followed(self : Sub) -> Sub {
 ///|
 /// What reads it told it changed: a message for it, or its end (`ended`: -1, no version of its own).
 fn Sub::changed(self : Sub, ended? : Bool) -> Unit {
-  let ended = match ended { Some(__mbt_v) => __mbt_v, None => false }
+  let ended = match ended { Some(v) => v, None => false }
 
   if !ended && self.lists.length() > 0 {
     signals::start_batch()
-    { let __mbt_mit_287 = collections::ordered_map_iter_lazy(self.lists); while true { match (__mbt_mit_287.next)() { Some((_, l)) => {
+    { let it = collections::ordered_map_iter_lazy(self.lists); while true { match (it.next)() { Some((_, l)) => {
       match self.told {
         Some(ops) => l.take_ops(ops, self.value)
         Option::None => l.take_whole(self.value)
@@ -308,13 +308,13 @@ fn Sub::changed(self : Sub, ended? : Bool) -> Unit {
 /// `seq` and `outgoing`), kept by key as the subscription changes: an item's reader told only as that item changes, the
 /// order's only as an item comes, goes or moves (core's keyed.mbt). Its keys are the key's JSON text. Made as it is
 /// first asked, from the value it holds then; kept while the subscription is.
-pub fn Sub::keyed(self : Sub, field : String, key_fields : Array[String]) -> signals::KeyedList[String, mbt_compat::MbtJson] {
+pub fn Sub::keyed(self : Sub, field : String, key_fields : Array[String]) -> signals::KeyedList[String, codec::Json] {
   match collections::ordered_map_get_mapkey(self.lists, field) {
     Some(l) => l.list
     Option::None => {
       let l : KeyedField = KeyedField::{
         field: field,
-        key_fields: collections::arr_map(key_fields, mbt_compat::MbtJson::string),
+        key_fields: collections::arr_map(key_fields, codec::Json::string),
         // (an item the same object, or structurally equal with physical_equal short-circuiting on shared subtrees)
         list: signals::keyed_list(same=fn(a, b) { json_same(a, b) }),
       }
@@ -337,10 +337,10 @@ pub struct Client {
   priv send_bytes : (String, Bytes) -> Unit
   priv subs : collections::OrderedMap[Int, Sub]
   priv by_key : collections::OrderedMap[String, Sub]
-  priv calls : collections::OrderedMap[Int, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]
-  priv progress : collections::OrderedMap[Int, (mbt_compat::MbtJson, Option[Bytes]) -> Unit]
-  priv quiet_names : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Bool]
-  priv quiet_calls : collections::OrderedMap[Int, (mbt_compat::MbtJson) -> Bool]
+  priv calls : collections::OrderedMap[Int, (Result[codec::Json, codec::Json]) -> Unit]
+  priv progress : collections::OrderedMap[Int, (codec::Json, Option[Bytes]) -> Unit]
+  priv quiet_names : collections::OrderedMap[String, (codec::Json) -> Bool]
+  priv quiet_calls : collections::OrderedMap[Int, (codec::Json) -> Bool]
   priv unread_names : collections::OrderedMap[String, Bool]
   priv unread_calls : collections::OrderedMap[Int, Bool]
   priv said_names : collections::OrderedMap[String, Bool]
@@ -357,24 +357,24 @@ pub struct Client {
   priv call_waits : collections::OrderedMap[Int, Int]
   priv sub_waits : collections::OrderedMap[Int, Int]
   priv echo_waits : collections::OrderedMap[Int, (Int, Bool, Bool)]
-  priv mut timing : Option[(Int, String, Option[mbt_compat::MbtJson], Bool) -> Unit]
+  priv mut timing : Option[(Int, String, Option[codec::Json], Bool) -> Unit]
   // (what each of the app's windows last told of its attention and of the chat it shows (`client.focus`), by its
   // `window` as said ("" where left out: the first window, as a UI of one window says it), told a core started anew
   // again: Client::restarted; a window's `closed` lets go of its own alone)
-  priv focus_by_window : collections::OrderedMap[String, mbt_compat::MbtJson]
-  priv focus_chat_by_window : collections::OrderedMap[String, mbt_compat::MbtJson]
-  priv mut reports : Option[mbt_compat::MbtJson]
+  priv focus_by_window : collections::OrderedMap[String, codec::Json]
+  priv focus_chat_by_window : collections::OrderedMap[String, codec::Json]
+  priv mut reports : Option[codec::Json]
   priv perf_calls : collections::OrderedMap[Int, String]
   priv let_go_of : collections::OrderedMap[Int, String]
   priv unheld_counts : collections::OrderedMap[String, (Int, Int)]
-  priv mut keeps : (String, mbt_compat::MbtJson) -> Int
-  priv kept : collections::OrderedMap[String, (Later, String, String, mbt_compat::MbtJson)]
-  priv mut tells : (String, mbt_compat::MbtJson) -> Array[(String, mbt_compat::MbtJson)]
+  priv mut keeps : (String, codec::Json) -> Int
+  priv kept : collections::OrderedMap[String, (Later, String, String, codec::Json)]
+  priv mut tells : (String, codec::Json) -> Array[(String, codec::Json)]
   priv mut kept_most : () -> Int
-  priv mut shows_kept_params : (String, mbt_compat::MbtJson) -> Bool
-  priv mut sensitive_policy : (String, mbt_compat::MbtJson) -> Bool
+  priv mut shows_kept_params : (String, codec::Json) -> Bool
+  priv mut sensitive_policy : (String, codec::Json) -> Bool
   priv mut device_global_policy : (String) -> Bool
-  priv mut kept_sanitizer : (String, mbt_compat::MbtJson) -> mbt_compat::MbtJson
+  priv mut kept_sanitizer : (String, codec::Json) -> codec::Json
   priv mut conn_id : Int64
   priv mut full_handshake_done : Bool
   priv mut min_restart_conn : Int64
@@ -403,7 +403,7 @@ pub struct Client {
 /// A client whose messages go out through `send` (one JSON message each).
 /// `send_bytes` sends one with bytes beside it (by default the bytes are dropped: a client that never sends any).
 pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Unit) -> Client {
-  let send_bytes = match send_bytes { Some(__mbt_v) => __mbt_v, None => fn(s, _) { send(s) } }
+  let send_bytes = match send_bytes { Some(x) => x, None => fn(s, _) { send(s) } }
 
   Client::{
     send: send,
@@ -476,7 +476,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
 /// of a core started again (Client::restarted), which knows nothing of what the one before was told. A chat list's
 /// window (`chats.window`: how many of its rows go out, no part of its topic) goes so before the list. Said once, as
 /// the app starts.
-pub fn Client::tells_before(self : Client, f : (String, mbt_compat::MbtJson) -> Array[(String, mbt_compat::MbtJson)]) -> Unit {
+pub fn Client::tells_before(self : Client, f : (String, codec::Json) -> Array[(String, codec::Json)]) -> Unit {
   self.tells = f
 }
 
@@ -494,8 +494,8 @@ pub fn Client::tells_before(self : Client, f : (String, mbt_compat::MbtJson) -> 
 /// subscription held till then): a native app's core is packed in it (`core.hbc`), and the web's runs in a worker of
 /// the page's own build, which talks only to a core of that build (web/src/core/worker.ts: its channel by the build,
 /// an older build's worker retiring and its pages loaded again onto the new one).
-pub fn Client::keep(self : Client, f : (String, mbt_compat::MbtJson) -> Int, most? : () -> Int) -> Unit {
-  let most = match most { Some(__mbt_v) => __mbt_v, None => fn() { kept_most } }
+pub fn Client::keep(self : Client, f : (String, codec::Json) -> Int, most? : () -> Int) -> Unit {
+  let most = match most { Some(v) => v, None => fn() { kept_most } }
 
   self.keeps = f
   self.kept_most = most
@@ -521,14 +521,14 @@ pub fn Client::show_kept(self : Client, f : (String) -> Bool) -> Unit {
 
 ///|
 /// Parameter-aware version of `Client::show_kept`, used for `byParam` topics such as `stationPart`.
-pub fn Client::show_kept_params(self : Client, f : (String, mbt_compat::MbtJson) -> Bool) -> Unit {
+pub fn Client::show_kept_params(self : Client, f : (String, codec::Json) -> Bool) -> Unit {
   self.shows_kept_params = f
 }
 
 ///|
 /// Registers the unconditional `sensitive` topic predicate (from `topic_policy_sensitive`): sensitive topics
 /// never retain kept values, never show stale values, and never send `have` or `from`.
-pub fn Client::sensitive(self : Client, f : (String, mbt_compat::MbtJson) -> Bool) -> Unit {
+pub fn Client::sensitive(self : Client, f : (String, codec::Json) -> Bool) -> Unit {
   self.sensitive_policy = f
 }
 
@@ -540,7 +540,7 @@ pub fn Client::device_global(self : Client, f : (String) -> Bool) -> Unit {
 
 ///|
 /// Registers the kept-value sanitizer (strips sensitive fields from `profiles` / `station` before storing/showing).
-pub fn Client::sanitize_kept(self : Client, f : (String, mbt_compat::MbtJson) -> mbt_compat::MbtJson) -> Unit {
+pub fn Client::sanitize_kept(self : Client, f : (String, codec::Json) -> codec::Json) -> Unit {
   self.kept_sanitizer = f
 }
 
@@ -561,7 +561,7 @@ pub fn Client::on_auth_boundary(self : Client, f : (AuthScope) -> Unit) -> () ->
 
 ///|
 /// Current authoritative `(conn_id, auth_gen, vault_gen)` for `topic`.
-fn Client::current_auth_gen(self : Client, topic : mbt_compat::MbtJson) -> Int {
+fn Client::current_auth_gen(self : Client, topic : codec::Json) -> Int {
   let name = topic_name(topic)
   if (self.device_global_policy)(name) {
     return 0
@@ -579,7 +579,7 @@ fn Client::current_auth_gen(self : Client, topic : mbt_compat::MbtJson) -> Int {
 }
 
 ///|
-fn Client::current_vault_gen(self : Client, topic : mbt_compat::MbtJson) -> Int {
+fn Client::current_vault_gen(self : Client, topic : codec::Json) -> Int {
   let name = topic_name(topic)
   if name == "vaultItems" || name == "vaultUses" {
     match (topic_workspace(topic), topic_vault(topic)) {
@@ -621,7 +621,7 @@ pub fn Client::conn_id(self : Client) -> Int64 {
 ///|
 /// Returns the current authoritative `authGen` for `workspace` (or global `authGen` when `workspace` is empty).
 pub fn Client::auth_gen_of(self : Client, workspace? : String) -> Int {
-  let workspace = match workspace { Some(__mbt_v) => __mbt_v, None => "" }
+  let workspace = match workspace { Some(v) => v, None => "" }
 
   if workspace == "" {
     self.global_auth_gen
@@ -634,7 +634,7 @@ pub fn Client::auth_gen_of(self : Client, workspace? : String) -> Int {
 ///|
 /// Returns the current authoritative `vaultGen` for `(workspace, vault)`.
 pub fn Client::vault_gen_of(self : Client, workspace : String, vault? : String) -> Int {
-  let vault = match vault { Some(__mbt_v) => __mbt_v, None => "" }
+  let vault = match vault { Some(v) => v, None => "" }
 
   let key = if vault == "" { workspace } else { workspace + "/" + vault }
   let g = collections::ordered_map_get_mapkey(self.vault_gen, key).unwrap_or(0)
@@ -651,7 +651,7 @@ fn Client::recompute_mask_watermarks(self : Client) -> Unit {
   self.masked_ws_agg_gen = 0
   self.masked_vault_gen.clear()
   self.masked_vault_global_gen = 0
-  { let __mbt_mit_638 = collections::ordered_map_iter_lazy(self.mask_entries); while true { match (__mbt_mit_638.next)() { Some((_, entry)) => {
+  { let it = collections::ordered_map_iter_lazy(self.mask_entries); while true { match (it.next)() { Some((_, entry)) => {
     let (scope_, auth_wm, vault_wm, agg_wm) = entry
     match scope_ {
       .Global =>
@@ -690,7 +690,7 @@ fn Client::recompute_mask_watermarks(self : Client) -> Unit {
 ///|
 /// Whether `topic` at `(auth_gen, vault_gen)` is currently masked by any active scope mask
 /// (Global and Workspace masks cover ALL non-device-global topics, including vault topics).
-fn Client::is_topic_masked(self : Client, topic : mbt_compat::MbtJson, auth_gen : Int, vault_gen : Int) -> Bool {
+fn Client::is_topic_masked(self : Client, topic : codec::Json, auth_gen : Int, vault_gen : Int) -> Bool {
   let name = topic_name(topic)
   if (self.device_global_policy)(name) {
     return false
@@ -702,7 +702,7 @@ fn Client::is_topic_masked(self : Client, topic : mbt_compat::MbtJson, auth_gen 
     if self.masked_ws_agg_gen > 0 && auth_gen <= self.masked_ws_agg_gen {
       return true
     }
-    { let __mbt_mit_689 = collections::ordered_map_iter_lazy(self.masked_ws_gen); while true { match (__mbt_mit_689.next)() { Some((_, wm)) => {
+    { let it = collections::ordered_map_iter_lazy(self.masked_ws_gen); while true { match (it.next)() { Some((_, wm)) => {
       if wm > 0 && auth_gen <= wm {
         return true
       }
@@ -804,7 +804,7 @@ pub fn Client::mask_scope(self : Client, scope_ : AuthScope) -> () -> Unit {
     .Global => {
       let mut m = if self.global_auth_gen > 0 { self.global_auth_gen } else { 1 }
       if self.aggregate_auth_gen > m { m = self.aggregate_auth_gen }
-      { let __mbt_mit_791 = collections::ordered_map_iter_lazy(self.workspace_auth_gen); while true { match (__mbt_mit_791.next)() { Some((_, g)) => {
+      { let it = collections::ordered_map_iter_lazy(self.workspace_auth_gen); while true { match (it.next)() { Some((_, g)) => {
         if g > m { m = g }
       }, None => break } } }
       (m, 0)
@@ -823,7 +823,7 @@ pub fn Client::mask_scope(self : Client, scope_ : AuthScope) -> () -> Unit {
     }
     .VaultAll => {
       let mut m = if self.vault_global_gen > 0 { self.vault_global_gen } else { 1 }
-      { let __mbt_mit_810 = collections::ordered_map_iter_lazy(self.vault_gen); while true { match (__mbt_mit_810.next)() { Some((_, g)) => {
+      { let it = collections::ordered_map_iter_lazy(self.vault_gen); while true { match (it.next)() { Some((_, g)) => {
         if g > m { m = g }
       }, None => break } } }
       (0, m)
@@ -872,8 +872,8 @@ fn Client::invalidate_scope(self : Client, scope_ : AuthScope) -> Unit {
 // moved to 00_init_order.pion: auth_stale_message
 
 ///|
-fn auth_stale_json() -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String((auth_stale_message.v)()))]))
+fn auth_stale_json() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("auth_stale")), ("message", codec::Json::String((auth_stale_message.v)()))]))
 }
 
 ///|
@@ -894,7 +894,7 @@ fn call_matches_scope(name : String, ws : String, vault : String, scope_ : AuthS
 ///|
 fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool) -> Unit {
   let kept_drop : Array[String] = []
-  { let __mbt_mit_882 = collections::ordered_map_iter_lazy(self.kept); while true { match (__mbt_mit_882.next)() { Some((k, entry)) => {
+  { let it = collections::ordered_map_iter_lazy(self.kept); while true { match (it.next)() { Some((k, entry)) => {
     if topic_matches_scope_with(entry.3, scope_, self.device_global_policy) {
       kept_drop.push(k)
     }
@@ -906,7 +906,7 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
   // (e.g. `vault.open` after lock). NEVER fail committed write calls (`vault.lock`, `auth.signOut`,
   // `auth.deleteAccount`, `chat.send`) on boundary — Core validates writes before execution.
   let stale_calls : Array[Int] = []
-  { let __mbt_mit_894 = collections::ordered_map_iter_lazy(self.call_auth_ctx); while true { match (__mbt_mit_894.next)() { Some((id, ctx)) => {
+  { let it = collections::ordered_map_iter_lazy(self.call_auth_ctx); while true { match (it.next)() { Some((id, ctx)) => {
     if ctx.6 && call_matches_scope(ctx.1, ctx.2, ctx.3, scope_) {
       stale_calls.push(id)
     }
@@ -916,7 +916,7 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
     let was_stream = collections::ordered_map_contains_mapkey(self.progress, id)
     self.call_auth_ctx.remove(id)
     if was_stream {
-      (self.send)(mbt_compat::MbtJson::Object(({ let __mbt_pairs_989_32 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::Number(id.to_double(), Option::None)), ("cancel", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_989_32) })).stringify())
+      (self.send)(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::Number(id.to_double(), Option::None)), ("cancel", codec::Json::True)]; collections::ordered_map_from_array(pairs) })).stringify())
     }
     self.answer(id, Err(auth_stale_json()))
   }
@@ -973,7 +973,7 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
 /// What the app times of its topics (still.fail's Android app's bar_switch): `f(id, topic,
 /// None, false)` as a subscription is made and asked of the core, `f(id, topic, value, true)` as its first message is
 /// taken (its value; None: an error). Nothing here reads a clock: the times are the caller's.
-pub fn Client::time_topics(self : Client, f : Option[(Int, String, Option[mbt_compat::MbtJson], Bool) -> Unit]) -> Unit {
+pub fn Client::time_topics(self : Client, f : Option[(Int, String, Option[codec::Json], Bool) -> Unit]) -> Unit {
   self.timing = f
 }
 
@@ -1009,19 +1009,19 @@ fn Client::end_sub_wait(self : Client, id : Int) -> Unit {
 }
 
 ///|
-fn topic_json(topic : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(topic))])
-  { let __mbt_mit_999 = collections::ordered_map_iter_lazy(params); while true { match (__mbt_mit_999.next)() { Some((k, v)) => {
+fn topic_json(topic : String, params : collections::OrderedMap[String, codec::Json]) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("topic", codec::Json::String(topic))])
+  { let it = collections::ordered_map_iter_lazy(params); while true { match (it.next)() { Some((k, v)) => {
     m.set(k, v)
   }, None => break } } }
-  mbt_compat::MbtJson::Object(m)
+  codec::Json::Object(m)
 }
 
 ///|
 /// Find an existing subscription without constructing and escaping its whole JSON object on every read. Each part is
 /// tagged and length-prefixed. `topic_json` lets a parameter named `topic` replace the supplied name, so do that here
 /// too and keep the remaining parameters in the same order as the object sent to the core.
-fn subscribe_key(topic : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+fn subscribe_key(topic : String, params : collections::OrderedMap[String, codec::Json]) -> String {
   let b = StringBuilder()
   let part = fn(kind : Char, x : String) {
     b.write_char(kind)
@@ -1030,15 +1030,15 @@ fn subscribe_key(topic : String, params : collections::OrderedMap[String, mbt_co
     b.write_string(x)
   }
   match collections::ordered_map_get_mapkey(params, "topic") {
-    Some(mbt_compat::MbtJson::String(x)) => part('s', x)
+    Some(codec::Json::String(x)) => part('s', x)
     Some(v) => part('j', v.stringify())
     Option::None => part('s', topic)
   }
-  { let __mbt_mit_1022 = collections::ordered_map_iter_lazy(params); while true { match (__mbt_mit_1022.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(params); while true { match (it.next)() { Some((k, v)) => {
     if k != "topic" {
       part('k', k)
       match v {
-        mbt_compat::MbtJson::String(x) => part('s', x)
+        codec::Json::String(x) => part('s', x)
         _ => part('j', v.stringify())
       }
     }
@@ -1048,11 +1048,11 @@ fn subscribe_key(topic : String, params : collections::OrderedMap[String, mbt_co
 
 ///|
 /// A topic's name (its `topic`), without its params.
-fn topic_name(t : mbt_compat::MbtJson) -> String {
+fn topic_name(t : codec::Json) -> String {
   match t {
-    mbt_compat::MbtJson::Object(m) =>
+    codec::Json::Object(m) =>
     match collections::ordered_map_get_mapkey(m, "topic") {
-      Some(mbt_compat::MbtJson::String(n)) => n
+      Some(codec::Json::String(n)) => n
       _ => ""
     }
     _ => ""
@@ -1075,11 +1075,11 @@ fn echo_topic(name : String) -> Option[String] {
 ///|
 /// The subscription to the draft an edit `name` with `params` changes (`echo_topic`: its topic, the same station and
 /// form), if the client has one.
-fn Client::echo_of(self : Client, name : String, params : mbt_compat::MbtJson) -> Option[Sub] {
+fn Client::echo_of(self : Client, name : String, params : codec::Json) -> Option[Sub] {
   guard echo_topic(name) is Some(topic) else { return Option::None }
-  guard params is mbt_compat::MbtJson::Object(p) else { return Option::None }
-  { let __mbt_mit_1066 = collections::ordered_map_iter_lazy(self.subs); while true { match (__mbt_mit_1066.next)() { Some((_, s)) => {
-    guard s.topic is mbt_compat::MbtJson::Object(t) else { continue }
+  guard params is codec::Json::Object(p) else { return Option::None }
+  { let it = collections::ordered_map_iter_lazy(self.subs); while true { match (it.next)() { Some((_, s)) => {
+    guard s.topic is codec::Json::Object(t) else { continue }
     if topic_name(s.topic) == topic && collections::ordered_map_get_mapkey(t, "station") == collections::ordered_map_get_mapkey(p, "station") && collections::ordered_map_get_mapkey(t, "form") == collections::ordered_map_get_mapkey(p, "form") {
       return Some(s)
     }
@@ -1091,22 +1091,22 @@ fn Client::echo_of(self : Client, name : String, params : mbt_compat::MbtJson) -
 /// The subscription to `topic` with `params`: made (and asked of the core) the first time, the same one after that,
 /// so a view can call this every frame. Repeated calls share one direct hold, not independently releasable handles;
 /// `unsubscribe` releases that direct hold, while any graph or legacy readers continue to hold the topic.
-pub fn Client::subscribe(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Sub {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn Client::subscribe(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Sub {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   self.subscribe_as(topic, params, true)
 }
 
 ///|
 /// Read a topic through the signal graph or a legacy source; unlike `subscribe`, this does not hold a raw Sub.
-pub fn Client::follow_topic(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Sub {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn Client::follow_topic(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Sub {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   self.subscribe_as(topic, params, false).followed()
 }
 
 ///|
-fn Client::subscribe_as(self : Client, topic : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], direct : Bool) -> Sub {
+fn Client::subscribe_as(self : Client, topic : String, params : collections::OrderedMap[String, codec::Json], direct : Bool) -> Sub {
   let look = subscribe_key(topic, params)
   match collections::ordered_map_get_mapkey(self.by_key, look) {
     Some(s) => {
@@ -1180,7 +1180,7 @@ fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
     }
     Option::None => {
       let mut last : Option[Sub] = Option::None
-      { let __mbt_mit_1168 = collections::ordered_map_iter_lazy(self.subs); while true { match (__mbt_mit_1168.next)() { Some((_, o)) => {
+      { let it = collections::ordered_map_iter_lazy(self.subs); while true { match (it.next)() { Some((_, o)) => {
         if o.keeping && !o.gen_expired && o.look == s.look && o.holds() &&
         o.sub_conn == self.conn_id && o.sub_auth_gen == cur_auth && o.sub_vault_gen == cur_vault &&
         collections::opt_map_or(last, true, fn(l) { l.id < o.id }) {
@@ -1205,14 +1205,14 @@ fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
 ///|
 /// Of topic `t` with a `limit` (the first rows of a list, more of them asked now), a subscription to it that has a
 /// value with other params alike but its limit: what its first value comes as what changed from.
-fn Client::from_of(self : Client, t : mbt_compat::MbtJson) -> Option[Int] {
+fn Client::from_of(self : Client, t : codec::Json) -> Option[Int] {
   guard !(self.sensitive_policy)(topic_name(t), t) else { return Option::None }
-  guard t is mbt_compat::MbtJson::Object(want) && collections::ordered_map_get_mapkey(want, "limit") is Some(_) else { return Option::None }
+  guard t is codec::Json::Object(want) && collections::ordered_map_get_mapkey(want, "limit") is Some(_) else { return Option::None }
   let cur_auth = self.current_auth_gen(t)
   let cur_vault = self.current_vault_gen(t)
   let mut best : Option[Sub] = Option::None
-  { let __mbt_mit_1199 = collections::ordered_map_iter_lazy(self.subs); while true { match (__mbt_mit_1199.next)() { Some((_, s)) => {
-    guard !s.ending && !s.gen_expired && s.sub_conn == self.conn_id && s.sub_auth_gen == cur_auth && s.sub_vault_gen == cur_vault && s.value is Some(_) && s.topic is mbt_compat::MbtJson::Object(has) && has.length() == want.length() else { continue }
+  { let it = collections::ordered_map_iter_lazy(self.subs); while true { match (it.next)() { Some((_, s)) => {
+    guard !s.ending && !s.gen_expired && s.sub_conn == self.conn_id && s.sub_auth_gen == cur_auth && s.sub_vault_gen == cur_vault && s.value is Some(_) && s.topic is codec::Json::Object(has) && has.length() == want.length() else { continue }
     let alike = collections::ordered_map_iter_lazy(want).all(fn(kv) { kv.0 == "limit" || collections::ordered_map_get_mapkey(has, kv.0) == Some(kv.1) })
     if alike && collections::ordered_map_get_mapkey(has, "limit") is Some(_) && (best is Option::None || collections::opt_map_or(best, 0, fn(b) { b.id }) < s.id) {
       best = Some(s)
@@ -1242,16 +1242,16 @@ fn Client::watch_retirement(self : Client, s : Sub) -> Unit {
 
 ///|
 /// Look up an existing subscription without acquiring it.
-pub fn Client::peek_topic(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Sub] {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn Client::peek_topic(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Option[Sub] {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params))
 }
 
 ///|
 /// The core generation and whether this topic's retained value came from it. This lookup acquires no subscription.
-pub fn Client::topic_generation(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> (Int, Bool) {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn Client::topic_generation(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> (Int, Bool) {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   let fresh = match self.peek_topic(topic, params=params) {
     Some(s) => s.value_generation == self.generation
@@ -1269,33 +1269,33 @@ fn Client::ask(self : Client, s : Sub) -> Unit {
   self.sub_waits.set(s.id, (self.start_wait)("core: \{s.key}"))
   perf_out("sub " + topic_name(s.topic))
   // keyed: lists the core keys (threads, chats…) change item by item rather than as whole lists (delta.mbt applies both)
-  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(s.id.to_double(), Option::None)), ("subscribe", s.topic), ("keyed", mbt_compat::MbtJson::True)])
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::Number(s.id.to_double(), Option::None)), ("subscribe", s.topic), ("keyed", codec::Json::True)])
   match s.from {
-    Some(f) => m.set("from", mbt_compat::MbtJson::Number(f.to_double(), Option::None))
+    Some(f) => m.set("from", codec::Json::Number(f.to_double(), Option::None))
     Option::None => ()
   }
   // (its value kept as it was let go of: the version of it, for the core to answer `same` where it is that still)
   if !(self.sensitive_policy)(topic_name(s.topic), s.topic) {
     match collections::ordered_map_get_mapkey(self.kept, s.look) {
-      Some((_, v, _, _)) => m.set("have", mbt_compat::MbtJson::String(v))
+      Some((_, v, _, _)) => m.set("have", codec::Json::String(v))
       Option::None => ()
     }
   }
   if self.conn_id > 0L {
-    m.set("conn", mbt_compat::MbtJson::Number(self.conn_id.to_double(), Option::None))
-    m.set("authGen", mbt_compat::MbtJson::Number(self.current_auth_gen(s.topic).to_double(), Option::None))
+    m.set("conn", codec::Json::Number(self.conn_id.to_double(), Option::None))
+    m.set("authGen", codec::Json::Number(self.current_auth_gen(s.topic).to_double(), Option::None))
     let name = topic_name(s.topic)
     if name == "vaults" || name == "vaultItems" || name == "vaultUses" {
-      m.set("vaultGen", mbt_compat::MbtJson::Number(self.current_vault_gen(s.topic).to_double(), Option::None))
+      m.set("vaultGen", codec::Json::Number(self.current_vault_gen(s.topic).to_double(), Option::None))
     }
   }
-  (self.send)(mbt_compat::MbtJson::Object(m).stringify())
+  (self.send)(codec::Json::Object(m).stringify())
 }
 
 ///|
 /// Ask for a fresh value while keeping the same Sub and its readers. A new wire id discards replies to the old ask.
-pub fn Client::refresh_topic(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn Client::refresh_topic(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   match collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
     Some(s) => {
@@ -1310,10 +1310,10 @@ pub fn Client::refresh_topic(self : Client, topic : String, params? : collection
       self.subs.set(id, s)
       let pending = self.echo_waits.to_array()
       for p in pending {
-        let (call, __mbt_tup_1) = p; let (sub, answered, seen) = __mbt_tup_1
+        let (call, a) = p; let (sub, answered, seen) = a
         if sub == old_id { self.echo_waits.set(call, (id, answered, seen)) }
       }
-      (self.send)(({ let __mbt_asc_2 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(old_id.to_double(), Option::None)), ("unsubscribe", mbt_compat::MbtJson::True)])); __mbt_asc_2 }).stringify())
+      (self.send)(({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(old_id.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])); v }).stringify())
       if s.error is Some(_) {
         s.error = Option::None
         s.changes.set(s.changes.untracked() + 1)
@@ -1344,7 +1344,7 @@ fn Client::came_from(self : Client, s : Sub) -> Unit {
     Some(o) if o.ending && !collections::ordered_map_values_iter(self.subs).any(fn(x) { x.from == Some(f) }) => {
       self.subs.remove(f)
       self.let_go(f, "topic " + topic_name(o.topic))
-      (self.send)(({ let __mbt_asc_3 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(f.to_double(), Option::None)), ("unsubscribe", mbt_compat::MbtJson::True)])); __mbt_asc_3 }).stringify())
+      (self.send)(({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(f.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])); v }).stringify())
     }
     _ => ()
   }
@@ -1364,7 +1364,7 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
       s.ending = true
       return
     }
-    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(s.id.to_double(), Option::None)), ("unsubscribe", mbt_compat::MbtJson::True)])
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::Number(s.id.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])
     // (its value kept: let go of once the core says what it is, Client::take. Said so whether its first value has come
     // yet or not: what the app sends is what it means to do with it, never which came first, the core's answer or its
     // leaving (a replay, a slow core). What comes before the core's word of it is applied to it as ever; none come, none
@@ -1373,20 +1373,20 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
     if s.error is Option::None && !s.gen_expired && !(self.sensitive_policy)(name, s.topic) && (self.keeps)(name, s.topic) > 0 {
       s.ending = true
       s.keeping = true
-      m.set("keep", mbt_compat::MbtJson::True)
-      (self.send)(mbt_compat::MbtJson::Object(m).stringify())
+      m.set("keep", codec::Json::True)
+      (self.send)(codec::Json::Object(m).stringify())
       return
     }
     self.subs.remove(s.id)
     self.let_go(s.id, "topic " + topic_name(s.topic))
-    (self.send)(mbt_compat::MbtJson::Object(m).stringify())
+    (self.send)(codec::Json::Object(m).stringify())
   }
 }
 
 ///|
 /// Ends a topic if it was asked, without asking the core for a topic the page never read.
-pub fn Client::unsubscribe_topic(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn Client::unsubscribe_topic(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   match collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
     Some(s) => {
@@ -1401,8 +1401,8 @@ pub fn Client::unsubscribe_topic(self : Client, topic : String, params? : collec
 
 ///|
 /// A legacy Source reader left; a direct Sub holder and other graph readers retain their interests.
-pub fn Client::leave_topic(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn Client::leave_topic(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   match collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
     Some(s) => {
@@ -1416,8 +1416,8 @@ pub fn Client::leave_topic(self : Client, topic : String, params? : collections:
 
 ///|
 /// A graph-owned reader went away. Preserve any legacy untracked hold, and any other graph reader of this Sub.
-pub fn Client::release_topic(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+pub fn Client::release_topic(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   match collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
     Some(s) => {
@@ -1443,25 +1443,25 @@ fn Client::retire_if_unused(self : Client, s : Sub) -> Unit {
 
 ///|
 /// Extracts `(workspace, vault, account)` target hints from call `params` for `auth` binding.
-fn call_params_target(params : mbt_compat::MbtJson) -> (String, String, String) {
+fn call_params_target(params : codec::Json) -> (String, String, String) {
   let ws = match params {
-    mbt_compat::MbtJson::Object(p) =>
+    codec::Json::Object(p) =>
     match collections::ordered_map_get_mapkey(p, "workspace") {
-      Some(mbt_compat::MbtJson::String(w)) if utf16::len(w) > 0 => w
+      Some(codec::Json::String(w)) if utf16::len(w) > 0 => w
       _ =>
       match collections::ordered_map_get_mapkey(p, "scope") {
-        Some(mbt_compat::MbtJson::String(s)) if utf16::len(s) > 0 => s
+        Some(codec::Json::String(s)) if utf16::len(s) > 0 => s
         _ =>
         match collections::ordered_map_get_mapkey(p, "station") {
-          Some(mbt_compat::MbtJson::String(st)) if utf16::len(st) > 0 =>
+          Some(codec::Json::String(st)) if utf16::len(st) > 0 =>
           match utf16::find(st, "/") {
             Some(i) => utf16::slice(st, 0, i)
             None => st
           }
           _ =>
           match collections::ordered_map_get_mapkey(p, "key") {
-            Some(mbt_compat::MbtJson::String(k)) if k.starts_with("new:") && utf16::len(k) > 4 => utf16::slice(k, 4, utf16::len(k))
-            Some(mbt_compat::MbtJson::String(k)) if k.contains("/") =>
+            Some(codec::Json::String(k)) if k.starts_with("new:") && utf16::len(k) > 4 => utf16::slice(k, 4, utf16::len(k))
+            Some(codec::Json::String(k)) if k.contains("/") =>
             match utf16::find(k, "/") {
               Some(i) => utf16::slice(k, 0, i)
               None => ""
@@ -1474,17 +1474,17 @@ fn call_params_target(params : mbt_compat::MbtJson) -> (String, String, String) 
     _ => ""
   }
   let vault = match params {
-    mbt_compat::MbtJson::Object(p) =>
+    codec::Json::Object(p) =>
     match collections::ordered_map_get_mapkey(p, "vault") {
-      Some(mbt_compat::MbtJson::String(v)) if utf16::len(v) > 0 => v
+      Some(codec::Json::String(v)) if utf16::len(v) > 0 => v
       _ => ""
     }
     _ => ""
   }
   let account = match params {
-    mbt_compat::MbtJson::Object(p) =>
+    codec::Json::Object(p) =>
     match collections::ordered_map_get_mapkey(p, "account") {
-      Some(mbt_compat::MbtJson::String(a)) if utf16::len(a) > 0 => a
+      Some(codec::Json::String(a)) if utf16::len(a) > 0 => a
       _ => ""
     }
     _ => ""
@@ -1495,7 +1495,7 @@ fn call_params_target(params : mbt_compat::MbtJson) -> (String, String, String) 
 ///|
 /// Attaches `{ conn, workspace?, account?, vault?, authGen, vaultGen? }` to every non-`client.*` RPC
 /// on a handshaked connection (`conn_id > 0`), eliminating any hardcoded write-RPC allowlist drift.
-fn Client::build_call_auth(self : Client, name : String, params : mbt_compat::MbtJson) -> (Option[mbt_compat::MbtJson], String, String, Int, Int) {
+fn Client::build_call_auth(self : Client, name : String, params : codec::Json) -> (Option[codec::Json], String, String, Int, Int) {
   if self.conn_id <= 0L || name.starts_with("client.") {
     return (Option::None, "", "", 0, 0)
   }
@@ -1509,9 +1509,9 @@ fn Client::build_call_auth(self : Client, name : String, params : mbt_compat::Mb
     raw_ws
   } else {
     match params {
-      mbt_compat::MbtJson::Object(o) =>
+      codec::Json::Object(o) =>
       match collections::ordered_map_get_mapkey(o, "view") {
-        Some(mbt_compat::MbtJson::String(v)) =>
+        Some(codec::Json::String(v)) =>
         match collections::ordered_map_get_mapkey(self.view_workspaces, v) {
           Some((w, _)) => w
           Option::None => ""
@@ -1527,28 +1527,28 @@ fn Client::build_call_auth(self : Client, name : String, params : mbt_compat::Mb
   } else {
     0
   }
-  let auth : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("conn", mbt_compat::MbtJson::Number(self.conn_id.to_double(), Option::None)), ("authGen", mbt_compat::MbtJson::Number(auth_gen.to_double(), Option::None))])
+  let auth : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("conn", codec::Json::Number(self.conn_id.to_double(), Option::None)), ("authGen", codec::Json::Number(auth_gen.to_double(), Option::None))])
   if ws != "" {
-    auth.set("workspace", mbt_compat::MbtJson::String(ws))
+    auth.set("workspace", codec::Json::String(ws))
   }
   if account != "" {
-    auth.set("account", mbt_compat::MbtJson::String(account))
+    auth.set("account", codec::Json::String(account))
   }
   if vault != "" {
-    auth.set("vault", mbt_compat::MbtJson::String(vault))
+    auth.set("vault", codec::Json::String(vault))
   }
   if name.starts_with("vault.") && name != "vault.lock" {
-    auth.set("vaultGen", mbt_compat::MbtJson::Number(vault_gen.to_double(), Option::None))
+    auth.set("vaultGen", codec::Json::Number(vault_gen.to_double(), Option::None))
   }
-  (Some(mbt_compat::MbtJson::Object(auth)), ws, vault, auth_gen, vault_gen)
+  (Some(codec::Json::Object(auth)), ws, vault, auth_gen, vault_gen)
 }
 
 ///|
 /// The window a `client.focus` is said of (its `window`, as said: "" where left out, the first window's).
-fn focus_window_of(o : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+fn focus_window_of(o : collections::OrderedMap[String, codec::Json]) -> String {
   match collections::ordered_map_get_mapkey(o, "window") {
-    Some(mbt_compat::MbtJson::Number(n, _)) if n != 0.0 => mbt_compat::MbtJson::Number(n, Option::None).stringify()
-    Some(mbt_compat::MbtJson::String(w)) if w != "" && w != "0" => w
+    Some(codec::Json::Number(n, _)) if n != 0.0 => codec::Json::Number(n, Option::None).stringify()
+    Some(codec::Json::String(w)) if w != "" && w != "0" => w
     _ => ""
   }
 }
@@ -1558,10 +1558,10 @@ fn focus_window_of(o : collections::OrderedMap[String, mbt_compat::MbtJson]) -> 
 /// (focus_window_of): the chat it shows (`chat`) apart from its attention (the rest); `left` lets go only of the chat
 /// it names, as the core lets go only of that one (another may have been told since); `closed` lets go of all that
 /// window told, the core letting go of it whole.
-fn Client::focus_kept(self : Client, params : mbt_compat::MbtJson) -> Unit {
-  guard params is mbt_compat::MbtJson::Object(o) else { return }
+fn Client::focus_kept(self : Client, params : codec::Json) -> Unit {
+  guard params is codec::Json::Object(o) else { return }
   let w = focus_window_of(o)
-  if collections::ordered_map_get_mapkey(o, "closed") == Some(mbt_compat::MbtJson::True) {
+  if collections::ordered_map_get_mapkey(o, "closed") == Some(codec::Json::True) {
     self.focus_by_window.remove(w)
     self.focus_chat_by_window.remove(w)
     return
@@ -1591,9 +1591,9 @@ fn Client::focus_kept(self : Client, params : mbt_compat::MbtJson) -> Unit {
 /// its id its own; its answer, taken as it comes, runs nothing, builds nothing and is awaited by nothing (Client::
 /// call_said), as one said unread by its name (Client::unread). One that reads it says so with an `on_done` that does
 /// something: an empty one is no reader (detlint's `empty-on-done`).
-pub fn Client::call(self : Client, name : String, params? : mbt_compat::MbtJson, bytes? : Option[Bytes], on_done? : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Int {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::MbtJson::Object(collections::ordered_map_new()) }
-  let bytes = match bytes { Some(__mbt_v) => __mbt_v, None => Option::None }
+pub fn Client::call(self : Client, name : String, params? : codec::Json, bytes? : Option[Bytes], on_done? : (Result[codec::Json, codec::Json]) -> Unit) -> Int {
+  let params = match params { Some(x) => x, None => codec::Json::Object(collections::ordered_map_new()) }
+  let bytes = match bytes { Some(x) => x, None => Option::None }
 
   if name == "client.reports" {
     self.reports = Some(params)
@@ -1626,7 +1626,7 @@ pub fn Client::call(self : Client, name : String, params? : mbt_compat::MbtJson,
     Some(e) => self.echo_waits.set(id, (e.id, false, false))
     Option::None => ()
   }
-  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(id.to_double(), Option::None)), ("call", mbt_compat::MbtJson::String(name)), ("params", params)])
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::Number(id.to_double(), Option::None)), ("call", codec::Json::String(name)), ("params", params)])
   let (call_auth, call_ws, call_vault, call_auth_gen, call_vault_gen) = self.build_call_auth(name, params)
   let (raw_ws, eff_vault, _) = call_params_target(params)
   // (an operator's `admin.*` call of no workspace's scope, as `build_call_auth` says it)
@@ -1636,9 +1636,9 @@ pub fn Client::call(self : Client, name : String, params? : mbt_compat::MbtJson,
     raw_ws
   } else {
     match params {
-      mbt_compat::MbtJson::Object(o) =>
+      codec::Json::Object(o) =>
       match collections::ordered_map_get_mapkey(o, "view") {
-        Some(mbt_compat::MbtJson::String(v)) =>
+        Some(codec::Json::String(v)) =>
         match collections::ordered_map_get_mapkey(self.view_workspaces, v) {
           Some((w, _)) => w
           Option::None => ""
@@ -1656,7 +1656,7 @@ pub fn Client::call(self : Client, name : String, params? : mbt_compat::MbtJson,
   }
   if name == "terminal.view" || name == "screen.view" || name == "farview.view" {
     match params {
-      mbt_compat::MbtJson::Object(o) =>
+      codec::Json::Object(o) =>
       match (collections::ordered_map_get_mapkey(o, "view"), eff_ws) {
         (Some(String(v)), ws) if v != "" && ws != "" => {
           self.view_workspaces.set(v, (ws, id))
@@ -1678,8 +1678,8 @@ pub fn Client::call(self : Client, name : String, params? : mbt_compat::MbtJson,
     Option::None => ()
   }
   match bytes {
-    Some(b) => (self.send_bytes)(mbt_compat::MbtJson::Object(m).stringify(), b)
-    Option::None => (self.send)(mbt_compat::MbtJson::Object(m).stringify())
+    Some(b) => (self.send_bytes)(codec::Json::Object(m).stringify(), b)
+    Option::None => (self.send)(codec::Json::Object(m).stringify())
   }
   id
 }
@@ -1687,8 +1687,8 @@ pub fn Client::call(self : Client, name : String, params? : mbt_compat::MbtJson,
 ///|
 /// Calls `name` like `call`, for a call whose answer comes with bytes beside
 /// it (a picture, a file's contents): `on_done` gets them with the answer.
-pub fn Client::call_bytes(self : Client, name : String, params? : mbt_compat::MbtJson, on_done~ : (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit) -> Int {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::MbtJson::Object(collections::ordered_map_new()) }
+pub fn Client::call_bytes(self : Client, name : String, params? : codec::Json, on_done~ : (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit) -> Int {
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
 
   self.call(name, params=params, on_done=fn(r) {
     match r {
@@ -1702,9 +1702,9 @@ pub fn Client::call_bytes(self : Client, name : String, params? : mbt_compat::Mb
 /// Calls `name` like `call`, for a call that says how it goes before its answer (`station.preview` with `stream`: an
 /// answer's head, then each piece of its body with the bytes beside it): `on_value` gets each such value and the bytes
 /// beside it, then `on_done` the answer. Returns the call's id (`cancel` stops it).
-pub fn Client::stream(self : Client, name : String, params? : mbt_compat::MbtJson, bytes? : Option[Bytes], on_value~ : (mbt_compat::MbtJson, Option[Bytes]) -> Unit, on_done? : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Int {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::MbtJson::Object(collections::ordered_map_new()) }
-  let bytes = match bytes { Some(__mbt_v) => __mbt_v, None => Option::None }
+pub fn Client::stream(self : Client, name : String, params? : codec::Json, bytes? : Option[Bytes], on_value~ : (codec::Json, Option[Bytes]) -> Unit, on_done? : (Result[codec::Json, codec::Json]) -> Unit) -> Int {
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
+  let bytes = match bytes { Some(v) => v, None => Option::None }
 
   let id = self.next_id
   self.progress.set(id, on_value)
@@ -1726,8 +1726,8 @@ pub fn Client::stream(self : Client, name : String, params? : mbt_compat::MbtJso
 ///|
 /// Calls `name` like `stream`, for a call whose answer comes with bytes beside it (`station.file` with `progress`: how
 /// much of the file has come, then the file): `on_done` gets them with the answer.
-pub fn Client::stream_bytes(self : Client, name : String, params? : mbt_compat::MbtJson, on_value~ : (mbt_compat::MbtJson, Option[Bytes]) -> Unit, on_done~ : (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit) -> Int {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::MbtJson::Object(collections::ordered_map_new()) }
+pub fn Client::stream_bytes(self : Client, name : String, params? : codec::Json, on_value~ : (codec::Json, Option[Bytes]) -> Unit, on_done~ : (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit) -> Int {
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
 
   self.stream(name, params=params, on_value=on_value, on_done=fn(r) {
     match r {
@@ -1758,8 +1758,8 @@ pub fn Client::cancel(self : Client, id : Int) -> Unit {
     self.let_go(id, "call " + collections::ordered_map_get_mapkey(self.perf_calls, id).unwrap_or("?"))
     self.perf_calls.remove(id)
     self.end_call_wait(id)
-    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(id.to_double(), Option::None)), ("cancel", mbt_compat::MbtJson::True)])
-    (self.send)(mbt_compat::MbtJson::Object(m).stringify())
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::Number(id.to_double(), Option::None)), ("cancel", codec::Json::True)])
+    (self.send)(codec::Json::Object(m).stringify())
   }
 }
 
@@ -1769,12 +1769,12 @@ pub fn Client::cancel(self : Client, id : Int) -> Unit {
 /// said by its topic's signal and nothing else (Sub::changed), so it may be taken as it comes, before the frame decides
 /// what it does (@ui.on_message_said). (A chat opened was built twice for its first values, taken by the frame: the
 /// frame it was opened in again, or the next whole, 2026-10-30.)
-pub fn Client::topic_said(self : Client, m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
+pub fn Client::topic_said(self : Client, m : collections::OrderedMap[String, codec::Json]) -> Bool {
   if collections::ordered_map_contains_mapkey(m, "fatal") || collections::ordered_map_contains_mapkey(m, "auth") {
     return false
   }
   let id = match collections::ordered_map_get_mapkey(m, "id") {
-    Some(mbt_compat::MbtJson::Number(d, _)) => d.to_int()
+    Some(codec::Json::Number(d, _)) => d.to_int()
     _ => return false
   }
   match collections::ordered_map_get_mapkey(self.subs, id) {
@@ -1797,7 +1797,7 @@ pub fn Client::topic_said(self : Client, m : collections::OrderedMap[String, mbt
 /// hands them on (a decoder's frame, a sound's packet) and keeps what it counts where no build reads it as it comes. So
 /// they may be taken as they come, before the frame decides what it does (Client::call_said): a stream of them builds
 /// nothing (a remote screen's frames and sound, sfpages' screen_value_quiet). Said once, as the app starts.
-pub fn Client::quiet(self : Client, name : String, f : (mbt_compat::MbtJson) -> Bool) -> Unit {
+pub fn Client::quiet(self : Client, name : String, f : (codec::Json) -> Bool) -> Unit {
   self.quiet_names.set(name, f)
 }
 
@@ -1837,12 +1837,12 @@ pub fn Client::said(self : Client, name : String) -> Unit {
 /// it changes nothing (Client::quiet), the answer of one whose answer nobody reads (Client::unread, its wait ended with
 /// it) or of one whose answer changes only signals (Client::said),
 /// so it may be taken as it comes, before the frame decides what it does (@ui.on_message_said).
-pub fn Client::call_said(self : Client, m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
+pub fn Client::call_said(self : Client, m : collections::OrderedMap[String, codec::Json]) -> Bool {
   if collections::ordered_map_contains_mapkey(m, "fatal") || collections::ordered_map_contains_mapkey(m, "auth") {
     return false
   }
   let id = match collections::ordered_map_get_mapkey(m, "id") {
-    Some(mbt_compat::MbtJson::Number(d, _)) => d.to_int()
+    Some(codec::Json::Number(d, _)) => d.to_int()
     _ => return false
   }
   if collections::ordered_map_contains_mapkey(self.subs, id) {
@@ -2125,9 +2125,9 @@ fn Client::text_wire_check(self : Client, text : String, s : Sub) -> WireCheck {
     }
     Option::None => ()
   }
-  let parsed = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => return .Corrupt }
+  let parsed = match codec::parse_json(text) { Ok(v) => v, Err(_) => return .Corrupt }
   match parsed {
-    mbt_compat::MbtJson::Object(m) => if self.msg_stale_for_resolved(m, s, is_device, is_vault) { .Stale } else { .Fresh }
+    codec::Json::Object(m) => if self.msg_stale_for_resolved(m, s, is_device, is_vault) { .Stale } else { .Fresh }
     _ => .Corrupt
   }
 }
@@ -2179,7 +2179,7 @@ fn Client::later_at(self : Client, id : Int, whole : Bool, text : String) -> Boo
 ///|
 /// What is kept of the subscription looked up by `look` (Client::keep), its value read: None where none is, or what is
 /// kept read as nothing (forgotten then).
-fn Client::kept_of(self : Client, look : String) -> Option[(mbt_compat::MbtJson, String, String)] {
+fn Client::kept_of(self : Client, look : String) -> Option[(codec::Json, String, String)] {
   guard collections::ordered_map_get_mapkey(self.kept, look) is Some((l, v, name, _)) else { return Option::None }
   match l.now() {
     Some(value) => Some((value, v, name))
@@ -2250,15 +2250,15 @@ pub fn Client::receive(self : Client, text : String) -> Bool {
   if self.later(text) {
     return true
   }
-  let msg = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_3) => __mbt_ok_3, Err(_) => return false }
+  let msg = match codec::parse_json(text) { Ok(v) => v, Err(_) => return false }
   self.receive_json(msg)
   true
 }
 
 ///|
 /// One message from the core, and the bytes beside it if it has any.
-pub fn Client::receive_json(self : Client, msg : mbt_compat::MbtJson, bytes? : Option[Bytes]) -> Unit {
-  let bytes = match bytes { Some(__mbt_v) => __mbt_v, None => Option::None }
+pub fn Client::receive_json(self : Client, msg : codec::Json, bytes? : Option[Bytes]) -> Unit {
+  let bytes = match bytes { Some(v) => v, None => Option::None }
 
   self.beside = bytes
   self.take(msg)
@@ -2266,9 +2266,9 @@ pub fn Client::receive_json(self : Client, msg : mbt_compat::MbtJson, bytes? : O
 }
 
 ///|
-fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec::Json]) -> Unit {
   let conn = match collections::ordered_map_get_mapkey(auth, "conn") {
-    Some(mbt_compat::MbtJson::Number(d, _)) => d.to_int64()
+    Some(codec::Json::Number(d, _)) => d.to_int64()
     _ => return
   }
   let was_restarting = self.awaiting_auth_sync
@@ -2278,15 +2278,15 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
     // `scopes` and `vaults`) and replace all generation state wholesale.
     guard collections::ordered_map_contains_mapkey(auth, "scopes") && collections::ordered_map_contains_mapkey(auth, "vaults") && conn > self.min_restart_conn else { return }
     let global = match collections::ordered_map_get_mapkey(auth, "global") {
-      Some(mbt_compat::MbtJson::Number(d, _)) => d.to_int()
+      Some(codec::Json::Number(d, _)) => d.to_int()
       _ => 1
     }
     let agg = match collections::ordered_map_get_mapkey(auth, "aggregate") {
-      Some(mbt_compat::MbtJson::Number(d, _)) => d.to_int()
+      Some(codec::Json::Number(d, _)) => d.to_int()
       _ => global
     }
     let vault_global = match collections::ordered_map_get_mapkey(auth, "vaultGlobal") {
-      Some(mbt_compat::MbtJson::Number(d, _)) => d.to_int()
+      Some(codec::Json::Number(d, _)) => d.to_int()
       _ => 1
     }
     self.conn_id = conn
@@ -2301,30 +2301,30 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
     self.mask_entries.clear()
     self.recompute_mask_watermarks()
     match collections::ordered_map_get_mapkey(auth, "scopes") {
-      Some(mbt_compat::MbtJson::Object(scopes)) =>
-      { { let __mbt_mit_2258 = collections::ordered_map_iter_lazy(scopes); while true { match (__mbt_mit_2258.next)() { Some((ws, val_)) => {
+      Some(codec::Json::Object(scopes)) =>
+      { { let it = collections::ordered_map_iter_lazy(scopes); while true { match (it.next)() { Some((ws, val_)) => {
         match val_ {
-          mbt_compat::MbtJson::Number(d, _) => self.workspace_auth_gen.set(ws, d.to_int())
+          codec::Json::Number(d, _) => self.workspace_auth_gen.set(ws, d.to_int())
           _ => ()
         }
       }, None => break } } } }
       _ => ()
     }
     match collections::ordered_map_get_mapkey(auth, "vaults") {
-      Some(mbt_compat::MbtJson::Object(vaults)) =>
-      { { let __mbt_mit_2268 = collections::ordered_map_iter_lazy(vaults); while true { match (__mbt_mit_2268.next)() { Some((k, val_)) => {
+      Some(codec::Json::Object(vaults)) =>
+      { { let it = collections::ordered_map_iter_lazy(vaults); while true { match (it.next)() { Some((k, val_)) => {
         match val_ {
-          mbt_compat::MbtJson::Number(d, _) => self.vault_gen.set(k, d.to_int())
+          codec::Json::Number(d, _) => self.vault_gen.set(k, d.to_int())
           _ => ()
         }
       }, None => break } } } }
       _ => ()
     }
     match collections::ordered_map_get_mapkey(auth, "vaultsAll") {
-      Some(mbt_compat::MbtJson::Object(vaults_all)) =>
-      { { let __mbt_mit_2269 = collections::ordered_map_iter_lazy(vaults_all); while true { match (__mbt_mit_2269.next)() { Some((ws, val_)) => {
+      Some(codec::Json::Object(vaults_all)) =>
+      { { let it = collections::ordered_map_iter_lazy(vaults_all); while true { match (it.next)() { Some((ws, val_)) => {
         match val_ {
-          mbt_compat::MbtJson::Number(d, _) => self.vaults_all_gen.set(ws, d.to_int())
+          codec::Json::Number(d, _) => self.vaults_all_gen.set(ws, d.to_int())
           _ => ()
         }
       }, None => break } } } }
@@ -2344,7 +2344,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
     self.conn_id = conn
   }
   match collections::ordered_map_get_mapkey(auth, "aggregate") {
-    Some(mbt_compat::MbtJson::Number(d, _)) => {
+    Some(codec::Json::Number(d, _)) => {
       let ag = d.to_int()
       if ag > self.aggregate_auth_gen {
         self.aggregate_auth_gen = ag
@@ -2353,7 +2353,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
     _ => ()
   }
   let global = match collections::ordered_map_get_mapkey(auth, "global") {
-    Some(mbt_compat::MbtJson::Number(d, _)) => d.to_int()
+    Some(codec::Json::Number(d, _)) => d.to_int()
     _ => 0
   }
   let mut global_bumped = false
@@ -2368,7 +2368,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
     }
   }
   match collections::ordered_map_get_mapkey(auth, "vaultGlobal") {
-    Some(mbt_compat::MbtJson::Number(d, _)) => {
+    Some(codec::Json::Number(d, _)) => {
       let vg = d.to_int()
       if vg > self.vault_global_gen {
         self.vault_global_gen = vg
@@ -2383,9 +2383,9 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
     _ => ()
   }
   match collections::ordered_map_get_mapkey(auth, "vaultAll") {
-    Some(mbt_compat::MbtJson::True) => {
+    Some(codec::Json::True) => {
       let vg = match collections::ordered_map_get_mapkey(auth, "vaultGen") {
-        Some(mbt_compat::MbtJson::Number(d, _)) => d.to_int()
+        Some(codec::Json::Number(d, _)) => d.to_int()
         _ => self.vault_global_gen + 1
       }
       if vg > self.vault_global_gen {
@@ -2426,10 +2426,10 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
           self.invalidate_scope(.Vault(ws, v))
         }
         match collections::ordered_map_get_mapkey(auth, "dependentWorkspaces") {
-          Some(mbt_compat::MbtJson::Array(deps)) =>
+          Some(codec::Json::Array(deps)) =>
           { for dep in deps {
             match dep {
-              mbt_compat::MbtJson::String(dep_ws) => {
+              codec::Json::String(dep_ws) => {
                 let prev_dep = collections::ordered_map_get_mapkey(self.vault_gen, dep_ws).unwrap_or(0)
                 if vg > prev_dep {
                   self.vault_gen.set(dep_ws, vg)
@@ -2471,10 +2471,10 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
       // Merge cross-workspace `dependentVaultGens` independently of `ag > prev` so out-of-order
       // updates still advance each dependent workspace's own vault watermark.
       match collections::ordered_map_get_mapkey(auth, "dependentVaultGens") {
-        Some(mbt_compat::MbtJson::Object(dep_vgs)) =>
-        { { let __mbt_mit_2418 = collections::ordered_map_iter_lazy(dep_vgs); while true { match (__mbt_mit_2418.next)() { Some((dep_ws, val_)) => {
+        Some(codec::Json::Object(dep_vgs)) =>
+        { { let it = collections::ordered_map_iter_lazy(dep_vgs); while true { match (it.next)() { Some((dep_ws, val_)) => {
           match val_ {
-            mbt_compat::MbtJson::Number(dvg, _) => {
+            codec::Json::Number(dvg, _) => {
               let vg = dvg.to_int()
               let prev_dep = collections::ordered_map_get_mapkey(self.vault_gen, dep_ws).unwrap_or(0)
               if vg > prev_dep {
@@ -2490,10 +2490,10 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
         _ =>
         if ws_advanced && !first_handshake {
           match collections::ordered_map_get_mapkey(auth, "dependentWorkspaces") {
-            Some(mbt_compat::MbtJson::Array(deps)) =>
+            Some(codec::Json::Array(deps)) =>
             { for dep in deps {
               match dep {
-                mbt_compat::MbtJson::String(dep_ws) => self.invalidate_scope(AuthScope::VaultWorkspace(dep_ws))
+                codec::Json::String(dep_ws) => self.invalidate_scope(AuthScope::VaultWorkspace(dep_ws))
                 _ => ()
               }
             } }
@@ -2513,10 +2513,10 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
     self.full_handshake_done = true
   }
   match collections::ordered_map_get_mapkey(auth, "scopes") {
-    Some(mbt_compat::MbtJson::Object(scopes)) =>
-    { { let __mbt_mit_2460 = collections::ordered_map_iter_lazy(scopes); while true { match (__mbt_mit_2460.next)() { Some((ws, val_)) => {
+    Some(codec::Json::Object(scopes)) =>
+    { { let it = collections::ordered_map_iter_lazy(scopes); while true { match (it.next)() { Some((ws, val_)) => {
       match val_ {
-        mbt_compat::MbtJson::Number(d, _) => {
+        codec::Json::Number(d, _) => {
           let ag = d.to_int()
           let prev = collections::ordered_map_get_mapkey(self.workspace_auth_gen, ws).unwrap_or(0)
           if ag > prev {
@@ -2535,10 +2535,10 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
     _ => ()
   }
   match collections::ordered_map_get_mapkey(auth, "vaultsAll") {
-    Some(mbt_compat::MbtJson::Object(vaults_all)) =>
-    { { let __mbt_mit_2483 = collections::ordered_map_iter_lazy(vaults_all); while true { match (__mbt_mit_2483.next)() { Some((ws, val_)) => {
+    Some(codec::Json::Object(vaults_all)) =>
+    { { let it = collections::ordered_map_iter_lazy(vaults_all); while true { match (it.next)() { Some((ws, val_)) => {
       match val_ {
-        mbt_compat::MbtJson::Number(d, _) => {
+        codec::Json::Number(d, _) => {
           let vg = d.to_int()
           let prev = collections::ordered_map_get_mapkey(self.vaults_all_gen, ws).unwrap_or(0)
           if vg > prev {
@@ -2557,10 +2557,10 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
     _ => ()
   }
   match collections::ordered_map_get_mapkey(auth, "vaults") {
-    Some(mbt_compat::MbtJson::Object(vaults)) =>
-    { { let __mbt_mit_2482 = collections::ordered_map_iter_lazy(vaults); while true { match (__mbt_mit_2482.next)() { Some((k, val_)) => {
+    Some(codec::Json::Object(vaults)) =>
+    { { let it = collections::ordered_map_iter_lazy(vaults); while true { match (it.next)() { Some((k, val_)) => {
       match val_ {
-        mbt_compat::MbtJson::Number(d, _) => {
+        codec::Json::Number(d, _) => {
           let vg = d.to_int()
           let prev = collections::ordered_map_get_mapkey(self.vault_gen, k).unwrap_or(0)
           if vg > prev {
@@ -2570,7 +2570,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_c
             }
             if !first_handshake && !(first_full && prev == 0) {
               match utf16::find(k, "/") {
-                Some(i) => self.invalidate_scope(AuthScope::Vault(utf16::slice(k, 0, i), ({ let __mbt_sl_4 = k; utf16::slice(__mbt_sl_4, i + 1, utf16::len(__mbt_sl_4)) })))
+                Some(i) => self.invalidate_scope(AuthScope::Vault(utf16::slice(k, 0, i), ({ let xs = k; utf16::slice(xs, i + 1, utf16::len(xs)) })))
                 None => self.invalidate_scope(AuthScope::VaultWorkspace(k))
               }
             }
@@ -2591,7 +2591,7 @@ fn Client::finish_first_handshake(self : Client) -> Unit {
   // First handshake records baseline connection/generations; for any non-device-global sub that already
   // holds a non-kept (`version != -2`) pre-handshake value, clear and re-ask it under the authoritative
   // `conn_id` rather than silently stamping untrusted pre-handshake data as belonging to this connection.
-  { let __mbt_mit_2515 = collections::ordered_map_iter_lazy(self.subs); while true { match (__mbt_mit_2515.next)() { Some((_, s)) => {
+  { let it = collections::ordered_map_iter_lazy(self.subs); while true { match (it.next)() { Some((_, s)) => {
     if !s.ending {
       s.sub_conn = self.conn_id
       s.sub_auth_gen = self.current_auth_gen(s.topic)
@@ -2698,24 +2698,24 @@ fn Client::msg_stale_fields_resolved(self : Client, s : Sub, is_device : Bool, i
 ///|
 /// Extracts wire-identity fields from a parsed JSON object and checks staleness against pre-resolved flags.
 /// Precondition: caller has already checked `s.gen_expired || self.awaiting_auth_sync`.
-fn Client::msg_stale_for_resolved(self : Client, m : collections::OrderedMap[String, mbt_compat::MbtJson], s : Sub, is_device : Bool, is_vault : Bool) -> Bool {
+fn Client::msg_stale_for_resolved(self : Client, m : collections::OrderedMap[String, codec::Json], s : Sub, is_device : Bool, is_vault : Bool) -> Bool {
   let conn_opt = match collections::ordered_map_get_mapkey(m, "conn") {
-    Some(mbt_compat::MbtJson::Number(d, _)) => Some(d.to_int64())
+    Some(codec::Json::Number(d, _)) => Some(d.to_int64())
     _ => Option::None
   }
   let auth_gen_opt = match collections::ordered_map_get_mapkey(m, "authGen") {
-    Some(mbt_compat::MbtJson::Number(d, _)) => Some(d.to_int())
+    Some(codec::Json::Number(d, _)) => Some(d.to_int())
     _ => Option::None
   }
   let vault_gen_opt = match collections::ordered_map_get_mapkey(m, "vaultGen") {
-    Some(mbt_compat::MbtJson::Number(d, _)) => Some(d.to_int())
+    Some(codec::Json::Number(d, _)) => Some(d.to_int())
     _ => Option::None
   }
   self.msg_stale_fields_resolved(s, is_device, is_vault, conn_opt, auth_gen_opt, vault_gen_opt)
 }
 
 ///|
-fn Client::msg_stale_for(self : Client, m : collections::OrderedMap[String, mbt_compat::MbtJson], s : Sub) -> Bool {
+fn Client::msg_stale_for(self : Client, m : collections::OrderedMap[String, codec::Json], s : Sub) -> Bool {
   if s.gen_expired || self.awaiting_auth_sync {
     return true
   }
@@ -2726,10 +2726,10 @@ fn Client::msg_stale_for(self : Client, m : collections::OrderedMap[String, mbt_
 }
 
 ///|
-fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
-  guard msg is mbt_compat::MbtJson::Object(m) else { return }
+fn Client::take(self : Client, msg : codec::Json) -> Unit {
+  guard msg is codec::Json::Object(m) else { return }
   match collections::ordered_map_get_mapkey(m, "auth") {
-    Some(mbt_compat::MbtJson::Object(auth)) => {
+    Some(codec::Json::Object(auth)) => {
       self.take_auth(auth)
       return
     }
@@ -2738,7 +2738,7 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
   match collections::ordered_map_get_mapkey(m, "fatal") {
     Some(reason) => {
       self.fatal = Some(match reason {
-        mbt_compat::MbtJson::String(s) => s
+        codec::Json::String(s) => s
         r => r.stringify()
       },)
       self.fatal_said.set(self.fatal_said.untracked() + 1)
@@ -2757,7 +2757,7 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
         self.end_sub_wait(id)
       }
       // (in the app's words; the reason is the core's own, on_failed)
-      let err = mbt_compat::MbtJson::Object(({ let __mbt_pairs_2806_30 : Array[(String, mbt_compat::MbtJson)] = [("code", mbt_compat::MbtJson::String("core_restarted")), ("message", mbt_compat::MbtJson::String(restarted_text.v))]; collections::ordered_map_from_array(__mbt_pairs_2806_30) }))
+      let err = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("code", codec::Json::String("core_restarted")), ("message", codec::Json::String(restarted_text.v))]; collections::ordered_map_from_array(pairs) }))
       for c in calls {
         (c.1)(Err(err))
       }
@@ -2767,7 +2767,7 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
     Option::None => ()
   }
   let id = match collections::ordered_map_get_mapkey(m, "id") {
-    Some(mbt_compat::MbtJson::Number(d, _)) => d.to_int()
+    Some(codec::Json::Number(d, _)) => d.to_int()
     _ => return
   }
   match collections::ordered_map_get_mapkey(self.subs, id) {
@@ -2786,7 +2786,7 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
         self.let_go(id, "topic " + topic_name(s.topic))
         // (one shown as kept and let go of before the core's first answer holds no value of the core's: none kept)
         match said {
-          mbt_compat::MbtJson::String(v) if s.version > 0 && s.holds() =>
+          codec::Json::String(v) if s.version > 0 && s.holds() =>
           self.keep_value(s, s.later.unwrap_or(Later::{ base: s.value, raw: [], whole: false }), v)
           _ => ()
         }
@@ -2800,7 +2800,7 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
         (_, _, Some(_), _) => s.value = Option::None
         (Some(v), _, _, _) => s.value = Some(v)
         (_, Some(Array(ops)), _, Some(v)) => s.value = Some(apply_delta(v, ops))
-        _ => if !(collections::ordered_map_get_mapkey(m, "same") is Some(mbt_compat::MbtJson::True)) { return }
+        _ => if !(collections::ordered_map_get_mapkey(m, "same") is Some(codec::Json::True)) { return }
       }
       s.held = Option::None
       s.version = if s.version <= 0 { 1 } else { s.version + 1 }
@@ -2811,20 +2811,20 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
       }
       s.masked = false
       match collections::ordered_map_get_mapkey(m, "conn") {
-        Some(mbt_compat::MbtJson::Number(d, _)) => s.sub_conn = d.to_int64()
+        Some(codec::Json::Number(d, _)) => s.sub_conn = d.to_int64()
         _ => ()
       }
       match collections::ordered_map_get_mapkey(m, "authGen") {
-        Some(mbt_compat::MbtJson::Number(d, _)) => s.sub_auth_gen = d.to_int()
+        Some(codec::Json::Number(d, _)) => s.sub_auth_gen = d.to_int()
         _ => ()
       }
       match collections::ordered_map_get_mapkey(m, "vaultGen") {
-        Some(mbt_compat::MbtJson::Number(d, _)) => s.sub_vault_gen = d.to_int()
+        Some(codec::Json::Number(d, _)) => s.sub_vault_gen = d.to_int()
         _ => ()
       }
       // (taken whole unless it is a delta to the value it holds: what its keyed lists take)
       s.told = Option::None
-      if collections::ordered_map_get_mapkey(m, "waiting") is Some(mbt_compat::MbtJson::True) && s.value is Option::None && s.error is Option::None {
+      if collections::ordered_map_get_mapkey(m, "waiting") is Some(codec::Json::True) && s.value is Option::None && s.error is Option::None {
         // (no value of it yet: what shows it shows what is to come, the core's wait for it going on)
         s.waiting = true
         self.version += 1
@@ -2844,14 +2844,14 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
         None
       }
       let held = if first { s.held } else { None }
-      let kept = fn() -> Option[mbt_compat::MbtJson] {
+      let kept = fn() -> Option[codec::Json] {
         match held {
           Some(h) => Some(h)
           Option::None => collections::opt_bind(entry, fn(e) { e.0.now() })
         }
       }
       s.held = Option::None
-      if collections::ordered_map_get_mapkey(m, "same") is Some(mbt_compat::MbtJson::True) {
+      if collections::ordered_map_get_mapkey(m, "same") is Some(codec::Json::True) {
         match kept() {
           Some(v) => {
             s.value = Some(v)
@@ -2882,7 +2882,7 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
             }
             // (shown as kept: its first answer changes what it was asked with, or the whole of it comes)
             // (shown as kept: its first answer changes what it was asked with, or the whole of it comes)
-            (Some(_), _) if collections::ordered_map_get_mapkey(m, "kept") is Some(mbt_compat::MbtJson::True) =>
+            (Some(_), _) if collections::ordered_map_get_mapkey(m, "kept") is Some(codec::Json::True) =>
             match kept() {
               Some(v) => s.value = Some(apply_delta(v, ops))
               Option::None => {
@@ -2893,7 +2893,7 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
             (Some(_), _) => return
             // its first value, as what changed from the value kept as it was let go of (asked with its version)
             // its first value, as what changed from the value kept as it was let go of (asked with its version)
-            (None, _) if collections::ordered_map_get_mapkey(m, "kept") is Some(mbt_compat::MbtJson::True) =>
+            (None, _) if collections::ordered_map_get_mapkey(m, "kept") is Some(codec::Json::True) =>
             match kept() {
               Some(v) => s.value = Some(apply_delta(v, ops))
               Option::None => {
@@ -2969,12 +2969,12 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
             }
             if self.conn_id > 0L {
               match collections::ordered_map_get_mapkey(m, "conn") {
-                Some(mbt_compat::MbtJson::Number(d, _)) if d.to_int64() == self.conn_id => ()
+                Some(codec::Json::Number(d, _)) if d.to_int64() == self.conn_id => ()
                 _ => stale = true
               }
               let mut wire_ag = c_auth_gen
               match collections::ordered_map_get_mapkey(m, "authGen") {
-                Some(mbt_compat::MbtJson::Number(d, _)) => {
+                Some(codec::Json::Number(d, _)) => {
                   wire_ag = d.to_int()
                   if cur_auth > 0 && wire_ag < cur_auth {
                     stale = true
@@ -2985,7 +2985,7 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
               let mut wire_vg = c_vault_gen
               if is_vault_read {
                 match collections::ordered_map_get_mapkey(m, "vaultGen") {
-                  Some(mbt_compat::MbtJson::Number(d, _)) => {
+                  Some(codec::Json::Number(d, _)) => {
                     wire_vg = d.to_int()
                     if cur_vault > 0 && wire_vg < cur_vault {
                       stale = true
@@ -3027,12 +3027,12 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
                 }
               } else {
                 match collections::ordered_map_get_mapkey(m, "conn") {
-                  Some(mbt_compat::MbtJson::Number(d, _)) if d.to_int64() == self.conn_id => ()
+                  Some(codec::Json::Number(d, _)) if d.to_int64() == self.conn_id => ()
                   _ => stale = true
                 }
                 let mut wire_ag = c_auth_gen
                 match collections::ordered_map_get_mapkey(m, "authGen") {
-                  Some(mbt_compat::MbtJson::Number(d, _)) => {
+                  Some(codec::Json::Number(d, _)) => {
                     wire_ag = d.to_int()
                     if cur_auth > 0 && wire_ag != cur_auth {
                       stale = true
@@ -3045,7 +3045,7 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
                 if is_vault {
                   let cur_vault = self.vault_gen_of(c_ws, vault=c_vault)
                   match collections::ordered_map_get_mapkey(m, "vaultGen") {
-                    Some(mbt_compat::MbtJson::Number(d, _)) => {
+                    Some(codec::Json::Number(d, _)) => {
                       wire_vg = d.to_int()
                       if cur_vault > 0 && wire_vg != cur_vault {
                         stale = true
@@ -3062,7 +3062,7 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
             _ => ()
           }
           if stale {
-            (self.send)(mbt_compat::MbtJson::Object(({ let __mbt_pairs_3111_42 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::Number(id.to_double(), Option::None)), ("cancel", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_3111_42) })).stringify())
+            (self.send)(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::Number(id.to_double(), Option::None)), ("cancel", codec::Json::True)]; collections::ordered_map_from_array(pairs) })).stringify())
             self.answer(id, Err(auth_stale_json()))
           } else {
             self.version += 1
@@ -3079,10 +3079,10 @@ fn Client::take(self : Client, msg : mbt_compat::MbtJson) -> Unit {
 ///|
 /// What a message of the core's is, for the performance record: `topic <name> value|delta|error|waiting` (a subscription's),
 /// `answer <call>` (a call's answer), `progress <call>` (a value before it), `?` else.
-pub fn Client::perf_name(self : Client, msg : mbt_compat::MbtJson) -> String {
-  guard msg is mbt_compat::MbtJson::Object(m) else { return "?" }
+pub fn Client::perf_name(self : Client, msg : codec::Json) -> String {
+  guard msg is codec::Json::Object(m) else { return "?" }
   let id = match collections::ordered_map_get_mapkey(m, "id") {
-    Some(mbt_compat::MbtJson::Number(d, _)) => d.to_int()
+    Some(codec::Json::Number(d, _)) => d.to_int()
     _ => return if collections::ordered_map_contains_mapkey(m, "fatal") { "fatal" } else { "?" }
   }
   match collections::ordered_map_get_mapkey(self.subs, id) {
@@ -3125,7 +3125,7 @@ pub fn Client::perf_forget(self : Client) -> Unit {
 }
 
 ///|
-fn Client::answer(self : Client, id : Int, r : Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit {
+fn Client::answer(self : Client, id : Int, r : Result[codec::Json, codec::Json]) -> Unit {
   self.call_auth_ctx.remove(id)
   match collections::ordered_map_get_mapkey(self.call_view, id) {
     Some(v) => {
@@ -3180,7 +3180,7 @@ pub fn Client::restarted(self : Client) -> Unit {
   self.generation += 1
   self.fatal = Option::None
   self.fatal_said.set(self.fatal_said.untracked() + 1)
-  let err : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("core_restarted")), ("message", mbt_compat::MbtJson::String(restarted_text.v))]))
+  let err : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("core_restarted")), ("message", codec::Json::String(restarted_text.v))]))
   for c in calls {
     self.end_call_wait(c.0)
     (c.1)(Err(err))
@@ -3252,7 +3252,7 @@ pub fn Client::restarted(self : Client) -> Unit {
 pub fn Client::forget_kept(self : Client) -> Unit {
   self.kept.clear()
   // (those let go of whose version the core has not said yet keep nothing either; seal o.keeping)
-  { let __mbt_mit_3171 = collections::ordered_map_iter_lazy(self.subs); while true { match (__mbt_mit_3171.next)() { Some((_, s)) => {
+  { let it = collections::ordered_map_iter_lazy(self.subs); while true { match (it.next)() { Some((_, s)) => {
     if s.keeping {
       s.keeping = false
       s.gen_expired = true
@@ -3322,7 +3322,7 @@ pub fn Client::reset(self : Client) -> Unit {
     s.changed(ended=true)
   }
   // A call on the former client can never answer on the new one. Complete it so its optimistic state can settle.
-  let err : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("core_restarted")), ("message", mbt_compat::MbtJson::String(restarted_text.v))]))
+  let err : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("core_restarted")), ("message", codec::Json::String(restarted_text.v))]))
   for c in calls {
     (c.1)(Err(err))
   }
@@ -3335,7 +3335,7 @@ pub fn Client::reset(self : Client) -> Unit {
 fn Client::draft_came(self : Client, sub : Int) -> Unit {
   let over = []
   let seen = []
-  { let __mbt_mit_3253 = collections::ordered_map_iter_lazy(self.echo_waits); while true { match (__mbt_mit_3253.next)() { Some((id, w)) => {
+  { let it = collections::ordered_map_iter_lazy(self.echo_waits); while true { match (it.next)() { Some((id, w)) => {
     let (s, answered, _) = w
     if s == sub {
       if answered {
@@ -3396,12 +3396,12 @@ fn Client::keep_value(self : Client, s : Sub, value : Later, v : String) -> Unit
 /// frames directly to the app as `{"id": <call>, "value": {<kind>: ...}}` bypassing Core JS, so those
 /// envelopes omit wire `conn`/`authGen`. Accept them only for an active `screen.view` call whose own
 /// `(conn, authGen)` and mask state are still current.
-fn is_shell_tapped_screen_progress(name : String, m : collections::OrderedMap[String, mbt_compat::MbtJson], v : mbt_compat::MbtJson) -> Bool {
+fn is_shell_tapped_screen_progress(name : String, m : collections::OrderedMap[String, codec::Json], v : codec::Json) -> Bool {
   if name != "screen.view" || m.length() != 2 || !m.contains("id") || !m.contains("value") {
     return false
   }
   match v {
-    mbt_compat::MbtJson::Object(vo) if vo.length() == 1 =>
+    codec::Json::Object(vo) if vo.length() == 1 =>
     vo.contains("config") ||
     vo.contains("frame") ||
     collections::ordered_map_contains_mapkey(vo, "audioConfig") ||

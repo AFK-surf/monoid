@@ -13,7 +13,7 @@ import "view"
 /// A form's body: a field (given the focus as it opens where `named`: panel_opens_in_node), `lines` lines of words, its
 /// button.
 fn form_body(said : Array[String], pf : ui::Field, lines : signals::Signal[Int], named? : Bool) -> (view::View, () -> Unit) -> Unit {
-  let named = match named { Some(__mbt_v) => __mbt_v, None => true }
+  let named = match named { Some(x) => x, None => true }
 
   fn(v, close) {
     let field = sf::input_node(v, pf, placeholder="填一下", label="填一下")
@@ -110,10 +110,10 @@ test "panel a form, 大屏 keyboard and mouse and a tablet by touch: at a point,
     t.run_for(ui::move_most_ms)
     out.push("\{kind}: \{open} | \{typed}\{grown}\{far} | escape: presenting \{sf::presenting()} focus \{panel_focus_said(t)}")
   }
-  { let __mbt_aa_1 = collections::arr_iter(drawn).all(fn(d) { d }); if !(__mbt_aa_1) { panic("assertion failed at panel_form_wbtest.mbt:103: expected true") } }
-  { let __mbt_aa_2 = out; let __mbt_aa_3 : String = (
+  if !(collections::arr_iter(drawn).all(fn(d) { d })) { panic("assertion failed at panel_form_wbtest.mbt:103: expected true") }
+  inspect_eq(repr_array(collections::arr_map(out, fn(e) { utf16::debug_quote(e) })), (
     #|["at: dialog Some((380, 287, 520, 226)) field Some((420, 372, 440, 22)) ok Some((406, 455, 468, 32)) focus focused Some(TextField 填一下) ime (true, , 0, 0) | field 甲 | escape: presenting false focus focused Some(TextField 发消息) ime (true, , 0, 0)", "tall at: dialog Some((380, 287, 520, 226)) field Some((420, 372, 440, 22)) ok Some((406, 455, 468, 32)) focus focused Some(TextField 填一下) ime (true, , 0, 0) | field 甲 | escape: presenting false focus focused Some(TextField 发消息) ime (true, , 0, 0)", "middle: dialog Some((380, 274, 520, 252)) field Some((420, 385, 440, 22)) ok Some((406, 468, 468, 32)) focus focused Some(TextField 填一下) ime (true, , 0, 0) | field 甲 | escape: presenting false focus focused Some(TextField 发消息) ime (true, , 0, 0)", "short: dialog Some((380, 24, 520, 452)) field Some((420, 109, 440, 22)) ok Some((406, 1332, 468, 32)) focus focused Some(TextField 填一下) ime (true, , 0, 0) | field 甲 | far: ok Some((406, 418, 468, 32)) last [(404, 342, 472, 22)] seen [true] | ok pressed: said [ok] presenting false focus focused Some(TextField 发消息) ime (true, , 0, 0) | escape: presenting false focus focused Some(TextField 发消息) ime (true, , 0, 0)", "tablet: dialog Some((160, 333, 520, 234)) field Some((200, 422, 440, 22)) ok Some((186, 509, 468, 32)) focus focused Some(TextField 填一下) ime (true, , 0, 0) | field 甲 | escape: presenting false focus focused None ime (false, , 0, 0)", "grown: dialog Some((380, 287, 520, 226)) field Some((420, 372, 440, 22)) ok Some((406, 455, 468, 32)) focus focused Some(TextField 填一下) ime (true, , 0, 0) | field 甲 | more: dialog Some((380, 135, 520, 530)) ok Some((406, 607, 468, 32)) less: dialog Some((380, 249, 520, 302)) ok Some((406, 493, 468, 32)) | escape: presenting false focus focused Some(TextField 发消息) ime (true, , 0, 0)", "unfield: dialog Some((380, 287, 520, 226)) field Some((420, 372, 440, 22)) ok Some((406, 455, 468, 32)) focus focused Some(TextField 填一下) ime (true, , 0, 0) | field 甲 | escape: presenting false focus focused Some(TextField 发消息) ime (true, , 0, 0)"]
-  ); inspect_eq(repr_array(collections::arr_map(__mbt_aa_2, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) })), __mbt_aa_3, "panel_form_wbtest.mbt:104") }
+  ), "panel_form_wbtest.mbt:104")
 }
 
 ///|
@@ -136,9 +136,9 @@ test "panel a form at a point, its field given the focus and holding it, 大屏 
     t.run_for(ui::move_most_ms)
     out.push("\{how}: open {\{open}} closed {\{at_close}} after {\{panel_focus_said(t)}} said \{ui::list_text(said)} presenting \{sf::presenting()}")
   }
-  { let __mbt_aa_4 = out; let __mbt_aa_5 : String = (
+  inspect_eq(repr_array(collections::arr_map(out, fn(x) { utf16::debug_quote(x) })), (
     #|["close: open {focused Some(TextField 填一下) ime (true, , 0, 0)} closed {focused Some(TextField 发消息) ime (true, , 0, 0)} after {focused Some(TextField 发消息) ime (true, , 0, 0)} said [] presenting false", "escape: open {focused Some(TextField 填一下) ime (true, , 0, 0)} closed {focused Some(TextField 发消息) ime (true, , 0, 0)} after {focused Some(TextField 发消息) ime (true, , 0, 0)} said [] presenting false", "outside: open {focused Some(TextField 填一下) ime (true, , 0, 0)} closed {focused Some(TextField 发消息) ime (true, , 0, 0)} after {focused Some(TextField 发消息) ime (true, , 0, 0)} said [] presenting false", "own: open {focused Some(TextField 填一下) ime (true, , 0, 0)} closed {focused Some(TextField 发消息) ime (true, , 0, 0)} after {focused Some(TextField 发消息) ime (true, , 0, 0)} said [ok] presenting false"]
-  ); inspect_eq(repr_array(collections::arr_map(__mbt_aa_4, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) })), __mbt_aa_5, "panel_form_wbtest.mbt:138") }
+  ), "panel_form_wbtest.mbt:138")
 }
 
 ///|
@@ -169,10 +169,10 @@ test "panel a form at a point, its field holding the focus, its own button closi
   t.type_text("乙")
   t.run_for(ui::move_most_ms)
   // (the other form's field the focus's from the frame the first closes in, typed into; the first's field none of it)
-  { let __mbt_aa_6 = [open, at_close, after, "填 \{pf.text()} 另 \{other.text()} said \{ui::list_text(said)}"]; let __mbt_aa_7 = [
+  if !([open, at_close, after, "填 \{pf.text()} 另 \{other.text()} said \{ui::list_text(said)}"] == [
     "focused Some(TextField 填一下) ime (true, , 0, 0)",
     "focused Some(TextField 另一框) ime (true, , 0, 0)",
     "focused Some(TextField 另一框) ime (true, , 0, 0)",
     "填  另 乙 said [ok]",
-  ]; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at panel_form_wbtest.mbt:176") } }
+  ]) { panic("assert_eq failed at panel_form_wbtest.mbt:176") }
 }

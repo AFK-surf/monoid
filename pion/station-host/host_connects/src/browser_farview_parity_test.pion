@@ -1,0 +1,205 @@
+// Parity tests for Farview engine selection & persistence (`station/test/farview.test.ts`),
+// Helper H.264 browser video framing (`station/test/browser-video-encode.test.ts`),
+// and browser grant row site validation / key isolation (`station/test/browser-signin-revocation.test.ts`).
+
+import "base_codec"
+import "browser_proto"
+import "host_runtime"
+import "station_sys"
+
+extern "C" fn system(cmd : Ptr) -> Int
+extern "C" fn usleep(usec : Int) -> Int
+
+test "parity(farview): browser_engine honors install presence, saved per-chat engine with session verification, and config engine/sessions allowlist" {
+  let dir = station_sys::tmpdir() + "/sf-fv-cfg-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(dir)
+  let install = Some(FarviewInstall::from_dir("/opt/farview"))
+  let empty_cfg = base_codec::json_obj([])
+
+  // 1. Without install, always Chrome even if config asks for Farview.
+  let fv_cfg = base_codec::json_obj([("engine", base_codec::json_str("farview"))])
+  debug_assert(browser_engine(dir, "chat-1", fv_cfg, None) is browser_proto::BrowserEngine::Chrome, "no install forces Chrome")
+
+  // 2. With install + empty config -> default Chrome; config.sessions=[chat-1] -> Farview for chat-1 only.
+  debug_assert(browser_engine(dir, "chat-1", empty_cfg, install) is browser_proto::BrowserEngine::Chrome, "default Chrome")
+  let sess_cfg = base_codec::json_obj([("sessions", base_codec::json_arr([base_codec::json_str("chat-1")]))])
+  debug_assert(browser_engine(dir, "chat-1", sess_cfg, install) is browser_proto::BrowserEngine::Farview, "sessions allowlist selects Farview")
+  debug_assert(browser_engine(dir, "chat-2", sess_cfg, install) is browser_proto::BrowserEngine::Chrome, "unlisted chat stays Chrome")
+
+  // 3. save_browser_engine persists per-chat choice overriding config, and verifies owner session file.
+  debug_assert(save_browser_engine(dir, "chat-2", browser_proto::BrowserEngine::Farview).is_ok(), "save Farview for chat-2")
+  debug_assert(browser_engine(dir, "chat-2", empty_cfg, install) is browser_proto::BrowserEngine::Farview, "saved Farview restored")
+  debug_assert(save_browser_engine(dir, "chat-1", browser_proto::BrowserEngine::Chrome).is_ok(), "save Chrome for chat-1")
+  debug_assert(browser_engine(dir, "chat-1", fv_cfg, install) is browser_proto::BrowserEngine::Chrome, "saved Chrome overrides global farview config")
+
+  // 4. Tampered/mismatched session owner file is ignored (falls back to config).
+  let folder = "browser/farview/" + browser_chat_dir_name("chat-2")
+  let _ = station_sys::write_atomic_under_nofollow(dir, folder + "/session", "other-chat".to_bytes())
+  debug_assert(browser_engine(dir, "chat-2", empty_cfg, install) is browser_proto::BrowserEngine::Chrome, "mismatched session owner ignored")
+
+  let _ = station_sys::rmdir(dir + "/" + folder)
+}
+
+test "parity(browser-video-encode): read_helper_picture enforces avcC before video, skips stale timestamps, accepts fresh H.264 sample, and propagates errors" {
+  let stop = host_runtime::CancelToken::new()
+  let opts = DesktopVideoOptions::{
+    codecs: ["h264"],
+    peek: false,
+    width: 640,
+    height: 400,
+    fps: 30,
+    bitrate: 2000000,
+    quality: "medium",
+    gamut: false,
+    chroma: false,
+    audio: false,
+    opus: false,
+    private_clip: false,
+    binary_cursor: false,
+    custom_cursor: false,
+    gamepad_mouse: false,
+  }
+  let make_sample = fn(ts : Int64) -> String {
+    let raw = Bytes::new(12)
+    raw[0] = 1.to_byte()
+    let hi = (ts >> 32).to_int()
+    let lo = (ts & 0xffffffffL).to_int()
+    raw[1] = ((hi >> 24) & 255).to_byte()
+    raw[2] = ((hi >> 16) & 255).to_byte()
+    raw[3] = ((hi >> 8) & 255).to_byte()
+    raw[4] = (hi & 255).to_byte()
+    raw[5] = ((lo >> 24) & 255).to_byte()
+    raw[6] = ((lo >> 16) & 255).to_byte()
+    raw[7] = ((lo >> 8) & 255).to_byte()
+    raw[8] = (lo & 255).to_byte()
+    raw[9] = 0.to_byte()
+    raw[10] = 0.to_byte()
+    raw[11] = 101.to_byte()
+    screen_packet(3, raw.to_string())
+  }
+
+  // 1. Video frame before avcC parameters fails closed.
+  let mut sent1 = false
+  let p1 = desktop_pipe(stop, Helper, opts, "h264", fn(_ : Int) -> Result[Option[Bytes], String] {
+    if sent1 { Ok(None) } else { sent1 = true; Ok(Some(make_sample(100L).to_bytes())) }
+  }, fn(_ : String) -> Result[Unit, String] { Ok(()) })
+  match read_helper_picture(p1, 50L) {
+    Err(e) => debug_assert(e.contains("before its H.264 parameters"), "rejects video before avcC: " + e)
+    Ok(_) => panic("expected error before avcC")
+  }
+
+  // 2. Valid avcC + stale sample (ts=50 < 100) skipped + fresh sample (ts=120 >= 100) returned.
+  let avcc = base_codec::base64_encode("0123456789".to_bytes())
+  let pkt_avcc = screen_packet(2, "{\"width\":640,\"height\":400,\"avcc\":\"" + avcc + "\"}")
+  let stream2 = (pkt_avcc + make_sample(50L) + make_sample(120L)).to_bytes()
+  let mut sent2 = false
+  let p2 = desktop_pipe(stop, Helper, opts, "h264", fn(_ : Int) -> Result[Option[Bytes], String] {
+    if sent2 { Ok(None) } else { sent2 = true; Ok(Some(stream2)) }
+  }, fn(_ : String) -> Result[Unit, String] { Ok(()) })
+  match read_helper_picture(p2, 100L) {
+    Ok(v) => debug_assert(v.config.contains("\"h264\"") && v.payload.length() == 12, "returns fresh sample with h264 config")
+    Err(e) => panic("expected fresh sample, got: " + e)
+  }
+
+  // 3. Error frame (kind=4) propagates helper error message.
+  let mut sent3 = false
+  let p3 = desktop_pipe(stop, Helper, opts, "h264", fn(_ : Int) -> Result[Option[Bytes], String] {
+    if sent3 { Ok(None) } else { sent3 = true; Ok(Some(screen_packet(4, "{\"error\":\"encoder crashed\"}").to_bytes())) }
+  }, fn(_ : String) -> Result[Unit, String] { Ok(()) })
+  match read_helper_picture(p3, 0L) {
+    Err(e) => debug_assert(e == "encoder crashed", "propagates helper error")
+    Ok(_) => panic("expected encoder error")
+  }
+}
+
+test "parity(browser-signin-revocation): browser_grant_row_sites fails closed on malformed sites and browser_grant_key isolates session/request/engine" {
+  let good = base_codec::json_obj([("sites", base_codec::json_arr([base_codec::json_str("github.com")]))])
+  debug_assert(browser_grant_row_sites(good) == Ok(["github.com"]), "valid site accepted")
+  let empty = base_codec::json_obj([("sites", base_codec::json_arr([]))])
+  debug_assert(browser_grant_row_sites(empty).is_err(), "empty sites fails closed")
+  let bad = base_codec::json_obj([("sites", base_codec::json_arr([base_codec::json_str("not a site / bad")]))])
+  debug_assert(browser_grant_row_sites(bad).is_err(), "malformed site fails closed")
+
+  let k1 = browser_grant_key("s1", "req1", "chrome")
+  let k2 = browser_grant_key("s1", "req1", "farview")
+  let k3 = browser_grant_key("s2", "req1", "chrome")
+  debug_assert(k1 != k2 && k1 != k3 && k2 != k3, "grant keys isolated across session, request, and engine")
+}
+
+test "parity(colab-cdp): run_login_passkeys_tab captures Page.frameNavigated arriving before WebAuthn reply" {
+  let dir = station_sys::tmpdir() + "/sf-cdp-nav-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(dir)
+  let script_path = dir + "/fake_cdp.py"
+  let port_path = dir + "/port.txt"
+  let py_script =
+  "import base64,hashlib,json,socket,struct,sys\n" +
+  "srv=socket.socket();srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);srv.settimeout(5.0)\n" +
+  "srv.bind(('127.0.0.1',0));srv.listen(1)\n" +
+  "open(sys.argv[1],'w').write(str(srv.getsockname()[1]))\n" +
+  "c,_=srv.accept();c.settimeout(5.0)\n" +
+  "req=b''\n" +
+  "while b'\\r\\n\\r\\n' not in req: req+=c.recv(4096)\n" +
+  "key=[l.split(':',1)[1].strip() for l in req.decode().split('\\r\\n') if l.lower().startswith('sec-websocket-key:')][0]\n" +
+  "acc=base64.b64encode(hashlib.sha1((key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()\n" +
+  "c.sendall(('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: '+acc+'\\r\\n\\r\\n').encode())\n" +
+  "def send_txt(obj):\n" +
+  "  b=json.dumps(obj).encode()\n" +
+  "  hdr=bytes([0x81,len(b)]) if len(b)<126 else bytes([0x81,126])+struct.pack('!H',len(b))\n" +
+  "  c.sendall(hdr+b)\n" +
+  "def recv_txt():\n" +
+  "  def rx(n):\n" +
+  "    buf=b''\n" +
+  "    while len(buf)<n:\n" +
+  "      ch=c.recv(n-len(buf))\n" +
+  "      if not ch: return b''\n" +
+  "      buf+=ch\n" +
+  "    return buf\n" +
+  "  h=rx(2)\n" +
+  "  if not h: return None\n" +
+  "  ln=h[1]&0x7f\n" +
+  "  if ln==126: ln=struct.unpack('!H',rx(2))[0]\n" +
+  "  elif ln==127: ln=struct.unpack('!Q',rx(8))[0]\n" +
+  "  m=rx(4) if (h[1]&0x80) else b''\n" +
+  "  p=rx(ln)\n" +
+  "  if m: p=bytes(p[i]^m[i%4] for i in range(ln))\n" +
+  "  return json.loads(p.decode())\n" +
+  "while True:\n" +
+  "  msg=recv_txt()\n" +
+  "  if msg is None: break\n" +
+  "  mid=msg.get('id'); meth=msg.get('method','')\n" +
+  "  if meth=='WebAuthn.addVirtualAuthenticator':\n" +
+  "    send_txt({'sessionId':'sid-1','method':'Page.frameNavigated','params':{'frame':{'url':'https://colab.test/finish?code=abc'}}})\n" +
+  "    send_txt({'id':mid,'result':{'authenticatorId':'auth-1'}})\n" +
+  "  else:\n" +
+  "    send_txt({'id':mid,'result':{}})\n" +
+  "    if meth=='Page.navigate': break\n" +
+  "c.close();srv.close()\n"
+  debug_assert(station_sys::write_atomic_under_nofollow(dir, "fake_cdp.py", py_script.to_bytes()).is_ok(), "write fake_cdp.py")
+  let cmd = "python3 -u \"" + script_path + "\" \"" + port_path + "\" >/dev/null 2>&1 &"
+  let _ = system(cmd.as_cstr())
+  let mut port = ""
+  for _i in 0..<100 {
+    if let Ok(bs) = station_sys::read_file_strict(port_path) {
+      let s = bs.to_string().trim()
+      if s != "" { port = s; break }
+    }
+    let _ = usleep(20000)
+  }
+  debug_assert(port != "", "fake CDP server wrote port")
+  let ws_url = "ws://127.0.0.1:" + port + "/devtools/browser"
+  let conn = hc_ws_connect(ws_url.as_cstr(), 3000)
+  debug_assert(conn != 0L, "connected to fake CDP server")
+  let stop = host_runtime::CancelToken::new()
+  let wake = host_runtime::subscribe(stop)
+  let life = LoginPageLife::new()
+  let held : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  let ready : Channel[Result[Unit, String]] = Channel::new(1)
+  let (sent, res) = run_login_passkeys_tab(conn, wake, "sid-1", stop, "target-1", "https://colab.test/start", held, ready, life)
+  hc_ws_close(conn)
+  debug_assert(sent && res.is_ok(), "run_login_passkeys_tab completed cleanly")
+  let got = life.take_url()
+  debug_assert(got == Some("https://colab.test/finish?code=abc"), "nav arriving before WebAuthn reply must reach life.take_url: " + got.unwrap_or("<none>"))
+  let _ = station_sys::unlink(script_path)
+  let _ = station_sys::unlink(port_path)
+  let _ = station_sys::rmdir(dir)
+}

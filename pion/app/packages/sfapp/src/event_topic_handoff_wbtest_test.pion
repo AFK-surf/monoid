@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "settings"
 import "signals"
 import "ui"
@@ -31,7 +31,7 @@ test "a topic passes between changes in one host event" {
   t.frame()
   first.read(fn() { src.topic("doing", collections::ordered_map_new()).get() }) |> ignore
   let original = collections::opt_unwrap(client.peek_topic("doing"))
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("before"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(original.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("before"))])))])))
   let stop = signals::effect(fn() {
     if ui::pointing() is .Finger {
       stages.push("first ended")
@@ -41,16 +41,16 @@ test "a topic passes between changes in one host event" {
   sent.clear()
   t.host_says_finger(Some(true))
   t.touch(0, 20.0, 20.0)
-  { let __mbt_aa_1 = stages; let __mbt_aa_2 = ["first ended", "second read"]; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:37") } }
-  { let __mbt_aa_3 = client.peek_topic("doing") is Some(now) && physical_equal(now, original); let __mbt_aa_4 : String = "the later reader keeps the original subscription"; if !(__mbt_aa_3) { panic("assertion failed at event_topic_handoff_wbtest.mbt:38: " + __mbt_aa_4) } }
-  { let __mbt_aa_5 = seen.v; let __mbt_aa_6 = "before"; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:39") } }
-  { let __mbt_aa_7 = sent.length(); let __mbt_aa_8 = 0; let __mbt_aa_9 : String = "the event did not unsubscribe or resubscribe"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:40" + ": " + __mbt_aa_9) } }
-  client.receive_json(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("after"))])))])))
+  if !(stages == ["first ended", "second read"]) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:37") }
+  if !(client.peek_topic("doing") is Some(now) && physical_equal(now, original)) { panic("assertion failed at event_topic_handoff_wbtest.mbt:38: the later reader keeps the original subscription") }
+  if !(seen.v == "before") { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:39") }
+  if !(sent.length() == 0) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:40: the event did not unsubscribe or resubscribe") }
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(original.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("after"))])))])))
   second.read(fn() { seen.v = settings::text(src.topic("doing", collections::ordered_map_new()).get().value, "text") })
-  { let __mbt_aa_10 = seen.v; let __mbt_aa_11 = "after"; if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:43") } }
+  if !(seen.v == "after") { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:43") }
   second.stop()
   stop()
-  { let __mbt_aa_12 = client.peek_topic("doing") is Option::None; let __mbt_aa_13 : String = "the final reader still releases the subscription"; if !(__mbt_aa_12) { panic("assertion failed at event_topic_handoff_wbtest.mbt:46: " + __mbt_aa_13) } }
-  { let __mbt_aa_14 = collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_15 = 1; if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:47") } }
+  if !(client.peek_topic("doing") is Option::None) { panic("assertion failed at event_topic_handoff_wbtest.mbt:46: the final reader still releases the subscription") }
+  if !(collections::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length() == 1) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:47") }
   ui::run_let_go()
 }

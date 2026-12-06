@@ -95,7 +95,7 @@ struct RailReorder {
 /// A list of the rail a hand reorders, made with its column `host` (what holds its rows), its `viewport` and its
 /// `scroll`: RailReorder's.
 fn RailReorder::new(host : view::View, viewport : view::View, scroll : view::Scroll, order : () -> Array[String], pitch~ : Double, side~ : Double, save~ : (String, Int, (Bool) -> Unit) -> Unit, scope_? : () -> String) -> RailReorder {
-  let scope_ = match scope_ { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let scope_ = match scope_ { Some(v) => v, None => fn() { "" } }
 
   let rr : RailReorder = RailReorder::{
     host: host,
@@ -190,7 +190,7 @@ fn RailReorder::way_for(self : RailReorder, id : String) -> motion::NodeWay {
 /// finger's once it lifted it). A grip as small as its key is the key itself: a row that small, a press of its own
 /// over the key's gap, would cut the key's room.
 fn RailReorder::row(self : RailReorder, id : String, row : view::View, key : view::View, grip : view::View, may : () -> Bool, at_once? : () -> Bool) -> Unit {
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let at_once = match at_once { Some(v) => v, None => fn() { false } }
 
   let way = self.way_for(id)
   self.rows.set(id, RailMovedRow::{ row: row, key: key, way: way })
@@ -397,7 +397,7 @@ fn RailReorder::rescoped(self : RailReorder) -> Bool {
     Some(r) if held != "" => self.drop(held, r.row, false)
     _ => ()
   }
-  { let __mbt_mit_394 = collections::ordered_map_iter_lazy(self.rows); while true { match (__mbt_mit_394.next)() { Some((_, r)) => {
+  { let it = collections::ordered_map_iter_lazy(self.rows); while true { match (it.next)() { Some((_, r)) => {
     r.way.put(0.0, loc="src/sfdesk/rail_reorder.mbt:418:5-418:19@stillfail")
   }, None => break } } }
   self.order0 = signals::untracked(self.order)
@@ -472,7 +472,7 @@ fn RailReorder::drop(self : RailReorder, id : String, row : view::View, kept : B
             self.make_way(self.held.untracked(), self.slot_of(self.offset_at(s)))
           }
           Option::None =>
-          { { let __mbt_mit_469 = collections::ordered_map_iter_lazy(self.rows); while true { match (__mbt_mit_469.next)() { Some((_, r)) => {
+          { { let it = collections::ordered_map_iter_lazy(self.rows); while true { match (it.next)() { Some((_, r)) => {
             r.way.go(r.row, 0.0, motion::move_damped, loc="src/sfdesk/rail_reorder.mbt:499:15-499:56@stillfail")
           }, None => break } } } }
         }
@@ -511,7 +511,7 @@ fn RailReorder::rebase(self : RailReorder, now : Array[String]) -> Unit {
       (Some(r), Some(j)) if held != "" => self.relaid(r.row, j)
       _ => ()
     }
-    { let __mbt_mit_508 = collections::ordered_map_iter_lazy(self.rows); while true { match (__mbt_mit_508.next)() { Some((id, r)) => {
+    { let it = collections::ordered_map_iter_lazy(self.rows); while true { match (it.next)() { Some((id, r)) => {
       if id != held {
         r.way.put(0.0, loc="src/sfdesk/rail_reorder.mbt:539:9-539:23@stillfail")
       }
@@ -520,7 +520,7 @@ fn RailReorder::rebase(self : RailReorder, now : Array[String]) -> Unit {
   } else {
     // (with none held: the row moved furthest drawn over the rest as they pass, as one let go is)
     let mut over = ("", 0.0)
-    { let __mbt_mit_517 = collections::ordered_map_iter_lazy(self.rows); while true { match (__mbt_mit_517.next)() { Some((id, r)) => {
+    { let it = collections::ordered_map_iter_lazy(self.rows); while true { match (it.next)() { Some((id, r)) => {
       guard collections::arr_search(was, id) is Option::Some(i) && collections::arr_search(now, id) is Option::Some(j) else { continue }
       let shift = (j - i).to_double() * self.pitch
       if id == held {

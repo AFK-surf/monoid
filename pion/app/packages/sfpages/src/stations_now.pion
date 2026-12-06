@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -158,14 +158,14 @@ fn share_stand(src : sfbase::Source) -> sfbase::LooksStand {
 ///|
 /// What the card to share of workspace `w` says (the core's `fleet` view), whatever look draws it: read by what shows
 /// it, as it is then (the topic asked as the card is made, so the card comes in once it is answered).
-fn share_fleet(src : sfbase::Source, w : sfbase::Workspace) -> () -> Option[mbt_compat::MbtJson] {
-  let topic = src.topic("fleet", ({ let __mbt_pairs_164_34 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_164_34) }))
+fn share_fleet(src : sfbase::Source, w : sfbase::Workspace) -> () -> Option[codec::Json] {
+  let topic = src.topic("fleet", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) }))
   fn() { topic.get().value }
 }
 
 ///|
 /// The night's look: still.fail's own colours, the kinds' tokens as rings.
-fn night_look(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn night_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let spent = fn() { settings::items(fleet(), "spent") }
   let used = fn() { spent().length() > 0 }
   let tasks = fn() { settings::text(fleet(), "tasksText") }
@@ -202,7 +202,7 @@ fn night_look(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -
     })
     let today = fn() { settings::field(fleet(), "today") }
     let week = fn() { settings::field(fleet(), "week") }
-    let spans = fn() { today() is Some(mbt_compat::MbtJson::Object(_)) && week() is Some(mbt_compat::MbtJson::Object(_)) }
+    let spans = fn() { today() is Some(codec::Json::Object(_)) && week() is Some(codec::Json::Object(_)) }
     c.show(spans, style=pic_spans, fn(c) {
       pic_span(c, today)
       pic_span(c, week)
@@ -259,7 +259,7 @@ fn ring_color(k : Int) -> Int64 {
 ///|
 /// What leads the first kind's share (用 6 个 Claude 订阅账号消耗了), while any was `used`, its ring's dot before it as
 /// each other kind's line has (the share under it in white, as the second ring is: the dot says whose it is).
-fn pic_lead(c : Pen, used : () -> Bool, first : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn pic_lead(c : Pen, used : () -> Bool, first : () -> Option[codec::Json]) -> Unit {
   c.show(used, style=pic_lead_row, fn(c) {
     c.box(style=pic_lead_dot, fn(_) { }) |> ignore
     pic_words(c, fn() { settings::text(first(), "lead") }, pic_unit)
@@ -273,7 +273,7 @@ fn pic_lead(c : Pen, used : () -> Bool, first : () -> Option[mbt_compat::MbtJson
 struct PicLine {
   kind : Int
   model : Int
-  of : mbt_compat::MbtJson
+  of : codec::Json
 }
 
 ///|
@@ -311,7 +311,7 @@ impl collections::MapKey for PicLineKey {
 /// another's, so no kind adds its models' up (2026-10-30 用户「按模型分开写 token 和钱」). One line each whatever its
 /// name: said as a sentence, a name long enough broke it, a character on a line of its own (2026-10-26 用户：「这里折行了
 /// 不太好看」); a name too long for its line cut short, nothing else. Each line kept by which kind and model it is.
-fn pic_models(c : Pen, spent : () -> Array[mbt_compat::MbtJson]) -> Unit {
+fn pic_models(c : Pen, spent : () -> Array[codec::Json]) -> Unit {
   let lines = fn() {
     let out : Array[PicLine] = []
     for k, q in spent() {
@@ -327,7 +327,7 @@ fn pic_models(c : Pen, spent : () -> Array[mbt_compat::MbtJson]) -> Unit {
     out
   }
   c.show(fn() { lines().length() > 0 }, style=pic_models_box, fn(c) {
-    c.each(lines, fn(l) { ({ let __mbt_asc_1 : PicLineKey = PicLineKey::{ kind: l.kind, model: l.model }; __mbt_asc_1 }) }, style_of=fn(l) { if l.model < 0 { pic_other } else { pic_model } }, fn(c, l) {
+    c.each(lines, fn(l) { ({ let v : PicLineKey = PicLineKey::{ kind: l.kind, model: l.model }; v }) }, style_of=fn(l) { if l.model < 0 { pic_other } else { pic_model } }, fn(c, l) {
       let q = fn() { Some(l().of) }
       // (which line it is is its key's: a kind's or a model's, whose colour)
       let kind = signals::untracked(l).kind
@@ -348,7 +348,7 @@ fn pic_models(c : Pen, spent : () -> Array[mbt_compat::MbtJson]) -> Unit {
 ///|
 /// The rings: a kind of account each, from the outside in (as many as there are colours), as much of each drawn as its
 /// share of all kinds' tokens (the core's `share`: @sf.rings).
-fn pic_rings(c : Pen, spent : () -> Array[mbt_compat::MbtJson]) -> Unit {
+fn pic_rings(c : Pen, spent : () -> Array[codec::Json]) -> Unit {
   let rings = by_value(fn() {
     let rings : Array[(Double, Int64)] = []
     for k, q in spent() {
@@ -364,7 +364,7 @@ fn pic_rings(c : Pen, spent : () -> Array[mbt_compat::MbtJson]) -> Unit {
 
 ///|
 /// A span of days (today, the last 7) on a card: its title, then each figure over what it is, each kept by its place.
-fn pic_span(c : Pen, span : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn pic_span(c : Pen, span : () -> Option[codec::Json]) -> Unit {
   c.box(style=pic_span_box, fn(c) {
     pic_words(c, fn() { settings::text(span(), "title") }, pic_span_title)
     c.box(style=pic_stats, fn(c) {
@@ -381,7 +381,7 @@ fn pic_span(c : Pen, span : () -> Option[mbt_compat::MbtJson]) -> Unit {
 ///|
 /// Each day's chats archived a bar, as tall as its share of the most on a day (4 at least: a day with none still seen), today's
 /// orange, its date under it; each kept by its place in the week.
-fn pic_bars(c : Pen, week : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn pic_bars(c : Pen, week : () -> Option[codec::Json]) -> Unit {
   c.each(fn() { collections::arr_mapi(settings::items(week(), "days"), fn(i, d) { (i, d) }) }, fn(d) { d.0 }, style_of=fn(_) { pic_day }, fn(c, d) {
     let d = fn() { Some(d().1) }
     let today = fn() { settings::flag(d(), "today") }

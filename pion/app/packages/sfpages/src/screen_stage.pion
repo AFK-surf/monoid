@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -43,7 +43,7 @@ import "view"
 ///|
 /// A floating capsule over the remote screen/terminal stage: single-layer 75% liquid glass via `@sf.glass_capsule_node(panel=true)`.
 fn floats_capsule_node(v : view::View, active? : () -> Bool, trigger? : Bool) -> Unit {
-  let trigger = match trigger { Some(__mbt_v) => __mbt_v, None => false }
+  let trigger = match trigger { Some(x) => x, None => false }
 
   sf::glass_capsule_node(v, sharing=false, panel=true, active?=active, trigger=trigger) |> ignore
 }
@@ -218,7 +218,7 @@ fn pointer_shape(s : ScreenSess) -> String {
 /// much of it as the stage's room. `pair`: the mouse's buttons floating at the end of its foot (mouse_float_node), what
 /// else is there in a column of its own ending before them, never under them.
 fn screen_stage_node(p : view::View, pg : ScreenPage, pair? : () -> Bool) -> Unit {
-  let pair = match pair { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let pair = match pair { Some(v) => v, None => fn() { false } }
 
   let s = pg.s
   let u = pg.u
@@ -292,7 +292,7 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
   }, fn(now) {
     // Once handed off to a standalone window, a departing stage must not overwrite the standalone window's zoom/box.
     guard !pg.handed_to_window() else { return }
-    let (bw, bh, sz, over, around, __mbt_tup_1, kb) = now; let (room_w, room_h) = __mbt_tup_1
+    let (bw, bh, sz, over, around, a, kb) = now; let (room_w, room_h) = a
     // A tab can have no room for one layout as it is switched. Keep its last view until it has room again.
     guard bw > 0.0 && bh > 0.0 && bw > room_w && bh > room_h else { return }
     let at = stage.cause_at()
@@ -753,7 +753,7 @@ fn screen_ended_node(b : view::View, pg : ScreenPage) -> Unit {
       let os = utf16::to_lower(screen_os(s.src, s.station))
       let granting = !os.starts_with("linux") &&
       phase == "denied" &&
-      (settings::field(access, "capture") == Some(mbt_compat::MbtJson::False) || settings::field(access, "control") == Some(mbt_compat::MbtJson::False))
+      (settings::field(access, "capture") == Some(codec::Json::False) || settings::field(access, "control") == Some(codec::Json::False))
       let linux_setup = os.starts_with("linux") && settings::text(access, "help") == "linux-desktop"
       let ks : Array[String] = []
       if phase == "ended" || phase == "denied" || phase == "failed" {
@@ -1155,7 +1155,7 @@ fn gesture_new() -> Gesture {
 
 ///|
 /// The press's first button going down: the modifiers the keys row holds taken, their keys sent down before it.
-fn Gesture::mods_take(self : Gesture, held : HeldKeys, send : (mbt_compat::MbtJson) -> Unit) -> Unit {
+fn Gesture::mods_take(self : Gesture, held : HeldKeys, send : (codec::Json) -> Unit) -> Unit {
   if self.mods_down {
     return
   }
@@ -1166,7 +1166,7 @@ fn Gesture::mods_take(self : Gesture, held : HeldKeys, send : (mbt_compat::MbtJs
 
 ///|
 /// The press's last button up: the keys taken for it sent up after it.
-fn Gesture::mods_give(self : Gesture, send : (mbt_compat::MbtJson) -> Unit) -> Unit {
+fn Gesture::mods_give(self : Gesture, send : (codec::Json) -> Unit) -> Unit {
   if !self.mods_down {
     return
   }
@@ -1296,7 +1296,7 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
 /// A finger's event `d` on the stage (screen_stage_gestures').
 fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Drag) -> Unit {
   let g = u.gesture
-  let send = fn(j : mbt_compat::MbtJson) { s.input(s.src, j) }
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
   let at = d.at
   let x = d.x
   let y = d.y
@@ -1649,7 +1649,7 @@ fn screen_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   guard g.mode == 0 && g.fingers.length() == 1 else { return }
   // (左键 held from its button: a press held is no more than a press, its move drags with it)
   guard !u.left_locked.untracked() else { return }
-  let send = fn(j : mbt_compat::MbtJson) { s.input(s.src, j) }
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
   if g.pad {
     let at = stage.logic_at()
     // (长按右键: lifted, nothing sent yet: moved it drags, let go it right-clicks, held on its menu opens)
@@ -1692,7 +1692,7 @@ fn screen_menu_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let g = u.gesture
   g.menu_off = fn() { }
   guard g.mode == 5 && g.fingers.length() == 1 else { return }
-  let send = fn(j : mbt_compat::MbtJson) { s.input(s.src, j) }
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
   g.mods_take(u.held, send)
   send(pointer_input("down", u.pad.at(), btn_secondary))
   send(pointer_input("up", u.pad.at(), btn_secondary))
@@ -1827,7 +1827,7 @@ fn screen_grab_ring(q : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 ///|
 /// One finger alone on the stage gone to (`x`, `y`) at `at`: past the slop, what it is told to be (a move of the
 /// trackpad's pointer, a drag, a pan here); then each move as that does it.
-fn screen_one_finger(stage : view::View, u : ScreenUi, x : Double, y : Double, at : Double, send : (mbt_compat::MbtJson) -> Unit) -> Unit {
+fn screen_one_finger(stage : view::View, u : ScreenUi, x : Double, y : Double, at : Double, send : (codec::Json) -> Unit) -> Unit {
   let g = u.gesture
   let shown = u.shown_at(at)
   let locked = u.left_locked.untracked()
@@ -1931,7 +1931,7 @@ fn screen_one_finger(stage : view::View, u : ScreenUi, x : Double, y : Double, a
 ///|
 /// Two fingers moving together over (dx, dy) (stage px) as a wheel at `at` (0..1): the page under them moves with them,
 /// the fingers' way in the frame's own pixels.
-fn scroll_by(send : (mbt_compat::MbtJson) -> Unit, dx : Double, dy : Double, at : (Double, Double), shown : SRect, frame : Option[(Int, Int)]) -> Unit {
+fn scroll_by(send : (codec::Json) -> Unit, dx : Double, dy : Double, at : (Double, Double), shown : SRect, frame : Option[(Int, Int)]) -> Unit {
   guard frame is Some((fw, _)) else { return }
   if shown.w <= 0.0 || (dx == 0.0 && dy == 0.0) {
     return
@@ -2011,7 +2011,7 @@ fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag) -> Uni
   let s = pg.s
   let u = pg.u
   let m = u.mouse
-  let send = fn(j : mbt_compat::MbtJson) { s.input(s.src, j) }
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
   guard d.finger == 0 else { return }
   let shown = u.shown_at(d.at)
   match d.kind {
@@ -2113,7 +2113,7 @@ fn screen_mouse_menu(pg : ScreenPage, menu : view::Menu) -> Unit {
     Some(k) => ui::key_catcher_focus_set(k, true)
     Option::None => ()
   }
-  let send = fn(j : mbt_compat::MbtJson) { s.input(s.src, j) }
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
   match screen_frame_at(menu.x, menu.y, u.shown_at(menu.at), false) {
     Some(at) => {
       let mods = screen_remap_mods(s, mods_of_held(ui::mods_held()) & mod_ctrl.lnot())
@@ -2137,7 +2137,7 @@ fn screen_mouse_wheel(pg : ScreenPage, w : view::Wheel) -> Unit {
   let m = u.mouse
   guard s.driving() && (w.dx != 0.0 || w.dy != 0.0) && (w.mods & ui::wheel_mod_pinch) == 0 else { return }
   u.fling.stop()
-  let send = fn(j : mbt_compat::MbtJson) { s.input(s.src, j) }
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
   match screen_frame_at(w.x, w.y, u.shown_at(w.at), false) {
     Some(at) => {
       // (those a press still held went down with already go up with it)

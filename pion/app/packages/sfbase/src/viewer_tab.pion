@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "player"
 import "settings"
 import "sf"
@@ -69,11 +69,11 @@ pub fn beside_offered(path : String, name : String) -> Bool {
 pub fn view_tab_key(station : String, key : String, a : Attachment, drive : Option[DriveFile], named : Bool) -> String {
   let parts = match drive {
     Some(d) =>
-    [mbt_compat::MbtJson::String("drive"), mbt_compat::MbtJson::String(d.station), mbt_compat::MbtJson::String(d.root), mbt_compat::MbtJson::String(d.path), mbt_compat::MbtJson::String(d.name), mbt_compat::MbtJson::Number(d.size, Option::None), mbt_compat::MbtJson::Number(d.mtime, Option::None)]
+    [codec::Json::String("drive"), codec::Json::String(d.station), codec::Json::String(d.root), codec::Json::String(d.path), codec::Json::String(d.name), codec::Json::Number(d.size, Option::None), codec::Json::Number(d.mtime, Option::None)]
     Option::None =>
-    [mbt_compat::MbtJson::String(if named { "named" } else { "chat" }), mbt_compat::MbtJson::String(station), mbt_compat::MbtJson::String(key), mbt_compat::MbtJson::String(a.path), mbt_compat::MbtJson::String(a.name), mbt_compat::MbtJson::Number(a.size, Option::None)]
+    [codec::Json::String(if named { "named" } else { "chat" }), codec::Json::String(station), codec::Json::String(key), codec::Json::String(a.path), codec::Json::String(a.name), codec::Json::Number(a.size, Option::None)]
   }
-  "view:" + mbt_compat::MbtJson::Array(parts).stringify()
+  "view:" + codec::Json::Array(parts).stringify()
 }
 
 ///|
@@ -96,8 +96,8 @@ pub struct ViewTab {
 /// The file tab `tab` is (None: no file's tab, or one that does not read).
 pub fn view_tab_file(tab : String) -> Option[ViewTab] {
   if tab.starts_with("file:") {
-    match (match mbt_compat::mbt_json_parse(utf16::exact_view(tab, start=utf16::len("file:"))) { Ok(__mbt_ok_17) => Some(__mbt_ok_17), Err(_) => None }) {
-      __mbt_mc_5 => match __mbt_mc_5 { Some(mbt_compat::MbtJson::Array(__mbt_ap_4)) => if __mbt_ap_4.length() == 3 { let __mbt_el_6 = __mbt_ap_4[0]; let __mbt_el_7 = __mbt_ap_4[1]; let __mbt_el_8 = __mbt_ap_4[2]; match (__mbt_el_6, __mbt_el_7, __mbt_el_8) { (mbt_compat::MbtJson::String(__mbt_pb_session_1), mbt_compat::MbtJson::String(__mbt_pb_path_2), mbt_compat::MbtJson::String(__mbt_pb_name_3)) => if ({ let session = __mbt_pb_session_1; let path = __mbt_pb_path_2; let name = __mbt_pb_name_3; (is_mbui_viz(name) || is_mbui_viz(path)) && path != "" }) { { let session = __mbt_pb_session_1; let path = __mbt_pb_path_2; let name = __mbt_pb_name_3; {
+    match (match codec::parse_json(utf16::exact_view(tab, start=utf16::len("file:"))) { Ok(x) => Some(x), Err(_) => None }) {
+      j => match j { Some(codec::Json::Array(arr)) => if arr.length() == 3 { let el = arr[0]; let item = arr[1]; let first = arr[2]; match (el, item, first) { (codec::Json::String(session0), codec::Json::String(path0), codec::Json::String(name0)) => if ({ let session = session0; let path = path0; let name = name0; (is_mbui_viz(name) || is_mbui_viz(path)) && path != "" }) { { let session = session0; let path = path0; let name = name0; {
         let file : Attachment = Attachment::{
           name: if name != "" { name } else { base_name(path) },
           path: path,
@@ -112,18 +112,18 @@ pub fn view_tab_file(tab : String) -> Option[ViewTab] {
           held: false,
         }
         return Some(ViewTab::{ station: "", key: session, file: file, drive: Option::None, named: false })
-      } } } else { match __mbt_mc_5 { _ => return Option::None } }, _ => match __mbt_mc_5 { _ => return Option::None } } } else { match __mbt_mc_5 { _ => return Option::None } }, _ => match __mbt_mc_5 { _ => return Option::None } }
+      } } } else { match j { _ => return Option::None } }, _ => match j { _ => return Option::None } } } else { match j { _ => return Option::None } }, _ => match j { _ => return Option::None } }
     }
   }
   guard tab.starts_with("view:") else { return Option::None }
-  let v = match mbt_compat::mbt_json_parse(utf16::exact_view(tab, start=utf16::len("view:"))) { Ok(__mbt_ok_18) => __mbt_ok_18, Err(_) => return Option::None }
-  guard v is mbt_compat::MbtJson::Array(xs) && xs.length() >= 6 else { return Option::None }
-  guard xs[0] is mbt_compat::MbtJson::String(of) &&
-  xs[1] is mbt_compat::MbtJson::String(station) &&
-  xs[2] is mbt_compat::MbtJson::String(at) &&
-  xs[3] is mbt_compat::MbtJson::String(path) &&
-  xs[4] is mbt_compat::MbtJson::String(name) &&
-  xs[5] is mbt_compat::MbtJson::Number(size, _) &&
+  let v = match codec::parse_json(utf16::exact_view(tab, start=utf16::len("view:"))) { Ok(x) => x, Err(_) => return Option::None }
+  guard v is codec::Json::Array(xs) && xs.length() >= 6 else { return Option::None }
+  guard xs[0] is codec::Json::String(of) &&
+  xs[1] is codec::Json::String(station) &&
+  xs[2] is codec::Json::String(at) &&
+  xs[3] is codec::Json::String(path) &&
+  xs[4] is codec::Json::String(name) &&
+  xs[5] is codec::Json::Number(size, _) &&
   station != "" &&
   path != "" else {
     return Option::None
@@ -145,7 +145,7 @@ pub fn view_tab_file(tab : String) -> Option[ViewTab] {
     "chat" | "named" if xs.length() == 6 => Some(ViewTab::{ station: station, key: at, file: file, drive: Option::None, named: of == "named" })
     "drive" if xs.length() == 7 =>
     match xs[6] {
-      mbt_compat::MbtJson::Number(mtime, _) => {
+      codec::Json::Number(mtime, _) => {
         let d : DriveFile = DriveFile::{ station: station, root: at, path: path, name: name, size: size, mtime: mtime, kind: "", mime: preview_kind(name).1 }
         Some(ViewTab::{ station: station, key: "", file: drive_attachment(d), drive: Some(d), named: false })
       }
@@ -217,7 +217,7 @@ fn tab_viewer_id(chat : String, tab : String) -> String {
 ///|
 fn tab_viewers_revoke_matching(pred : (TabViewer) -> Bool) -> Unit {
   let drop : Array[String] = []
-  { let __mbt_mit_211 = collections::ordered_map_iter_lazy(tab_viewers); while true { match (__mbt_mit_211.next)() { Some((id, t)) => {
+  { let it = collections::ordered_map_iter_lazy(tab_viewers); while true { match (it.next)() { Some((id, t)) => {
     if pred(t) {
       drop.push(id)
     }
@@ -241,7 +241,7 @@ fn tab_viewers_revoke_matching(pred : (TabViewer) -> Bool) -> Unit {
 }
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_viewer_tab_mbt_1
+// moved to 00_init_order.pion: init_viewer_tab
 
 ///|
 /// What a film opened beside a chat was known to be as it was opened there (its picture's size, its length and frames:
@@ -467,9 +467,9 @@ struct PlayAsked {
 /// of the same file (opened by another key: sfdesk's view_beside), the one asked of then. Its tab drawn in front
 /// already (the same file asked again), no node is made for it: its viewer told here.
 fn beside_open(tab : String, at : Double, plays? : Bool, how? : Option[(Double, Double, Bool)], full? : Bool) -> Bool {
-  let plays = match plays { Some(__mbt_v) => __mbt_v, None => true }
-  let how = match how { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let full = match full { Some(__mbt_v) => __mbt_v, None => false }
+  let plays = match plays { Some(x) => x, None => true }
+  let how = match how { Some(x) => x, None => Option::None }
+  let full = match full { Some(x) => x, None => false }
 
   let at : PlayAsked = PlayAsked::{ at: at, plays: plays, how: how }
   // (said before the shell is asked: its tab's node may be made as the shell puts it there)
@@ -562,7 +562,7 @@ fn Viewer::pause_player(self : Viewer) -> Unit {
 /// those of the chat whose tabs are kept by it (its page shown no more while it is kept under another: sfdesk's
 /// side_panel_node).
 pub fn tab_players_pause(chat? : String) -> Unit {
-  let chat = match chat { Some(__mbt_v) => __mbt_v, None => "" }
+  let chat = match chat { Some(v) => v, None => "" }
 
   tab_viewers.each(fn(id, t) {
     if chat == "" || id.contains("\u{2}" + chat + "\u{2}") {
@@ -619,7 +619,7 @@ pub fn Viewer::move_beside(self : Viewer, src : Source) -> Unit {
 /// wide the tab is; `full`, what puts it over the whole window (its 全屏); `tools`, whether its tools' row is drawn over
 /// it (not over the whole window, where the bar has them: viewer_tab_bar_tools).
 pub fn viewer_tab_node(q : view::View, src : Source, chat : String, tab : String, width : () -> Double, full : Option[() -> Unit], tools? : Bool) -> Unit {
-  let tools = match tools { Some(__mbt_v) => __mbt_v, None => true }
+  let tools = match tools { Some(x) => x, None => true }
 
   guard tab_viewer(chat, tab) is Some(vw) else { return }
   let id = tab_viewer_id(chat, tab)
@@ -860,7 +860,7 @@ fn tab_tools_node(row : view::View, src : Source, vw : Viewer, full : Option[() 
 /// 源码, the reader's 目录, 搜索, 排版 panels (scroll-to-bottom floats at the stage's bottom-right), 在访达中显示 (when
 /// saved on this device), 下载 and 全屏 (`full`, where it is given), in `ink`, each `corner` round, their tips in `tips`.
 fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::ViewerInk, corner : view::Live[Double], full : Option[() -> Unit], tips : sf::TipLayer, gives? : Bool) -> Unit {
-  let gives = match gives { Some(__mbt_v) => __mbt_v, None => false }
+  let gives = match gives { Some(v2) => v2, None => false }
 
   // (`gives`: its keys made in the row of the bar over the whole window or of a window of its own, which leaves out
   // what has not the room (sf's viewer_bar_node: View::fits), each the `k`-th to leave into its ⋯ at its end, there only
@@ -1467,7 +1467,7 @@ pub fn viewer_mbui_rendered(vw : Viewer) -> Bool {
 /// A rendered `.mbui` / `.wasm` widget in viewer `vw`'s stage (`bars`: true over the whole window under `image_bar`,
 /// false in a side-panel tab under `tab_tools_node`).
 pub fn viewer_mbui_node(parent : view::View, src : Source, vw : Viewer, bars? : Bool) -> Unit {
-  let bars = match bars { Some(__mbt_v) => __mbt_v, None => false }
+  let bars = match bars { Some(v) => v, None => false }
 
   parent.over(.Is(true), loc="src/sfbase/viewer_tab.mbt:1637:3-1637:24@stillfail") |> ignore
   ui::words_picked(parent)
@@ -1507,7 +1507,7 @@ pub fn viewer_mbui_node(parent : view::View, src : Source, vw : Viewer, bars? : 
         Some(b) =>
         match viz_mbui_parse_bytes(vw.file.name, b) {
           Some(widget) =>
-          viz_mbui_node(p, place, widget, fn() { state_sig.get().unwrap_or(mbt_compat::MbtJson::Null) }, VizHears::{
+          viz_mbui_node(p, place, widget, fn() { state_sig.get().unwrap_or(codec::Json::Null) }, VizHears::{
             keep: if vw.station != "" && vw.key != "" {
               Some(fn(st) { viz_keep(src, vw.station, vw.key, vw.file.path, st) })
             } else {

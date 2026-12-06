@@ -1,0 +1,9 @@
+[workspace]
+members = [
+  "packages/sched_core",
+  "packages/sched_cli",
+]
+
+[workspace.dependencies]
+form = { path = "../rules/packages/form" }
+sched_core = { path = "packages/sched_core" }

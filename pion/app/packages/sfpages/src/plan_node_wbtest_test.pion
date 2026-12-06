@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "ui"
 import "utf16"
@@ -18,7 +18,7 @@ test "a checklist's long item wraps within its column, never wider than it, at t
     if scale != 1.0 {
       t.set_font_scale(scale)
     }
-    let list : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("读 claude.ts 里的 task 帧")), ("status", mbt_compat::MbtJson::String("completed"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(long)), ("status", mbt_compat::MbtJson::String("in_progress"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("截图")), ("status", mbt_compat::MbtJson::String("pending"))]))]
+    let list : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("读 claude.ts 里的 task 帧")), ("status", codec::Json::String("completed"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(long)), ("status", codec::Json::String("in_progress"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("截图")), ("status", codec::Json::String("pending"))]))]
     ui::set_view_app(fn(root) {
       ui::set_tree_theme(sf::ui_theme_now)
       root.box(fn(b) {
@@ -36,15 +36,15 @@ test "a checklist's long item wraps within its column, never wider than it, at t
           Some(one) => {
 
             // wrapped: more than one line, as high as two of a short item's at least
-            { let __mbt_aa_3 = w.4 >= one.4 * 2.0 - 0.5; let __mbt_aa_4 : String = "\{at}: \{repr_tuple([utf16::debug_quote(w.0), dmath::format_double_shortest(w.1), dmath::format_double_shortest(w.2), dmath::format_double_shortest(w.3), dmath::format_double_shortest(w.4), dmath::format_double_shortest(w.5)])} \{repr_tuple([utf16::debug_quote(one.0), dmath::format_double_shortest(one.1), dmath::format_double_shortest(one.2), dmath::format_double_shortest(one.3), dmath::format_double_shortest(one.4), dmath::format_double_shortest(one.5)])}"; if !(__mbt_aa_3) { panic("assertion failed at plan_node_wbtest.mbt:32: " + __mbt_aa_4) } }
+            if !(w.4 >= one.4 * 2.0 - 0.5) { panic("assertion failed at plan_node_wbtest.mbt:32: \{at}: \{repr_tuple([utf16::debug_quote(w.0), dmath::format_double_shortest(w.1), dmath::format_double_shortest(w.2), dmath::format_double_shortest(w.3), dmath::format_double_shortest(w.4), dmath::format_double_shortest(w.5)])} \{repr_tuple([utf16::debug_quote(one.0), dmath::format_double_shortest(one.1), dmath::format_double_shortest(one.2), dmath::format_double_shortest(one.3), dmath::format_double_shortest(one.4), dmath::format_double_shortest(one.5)])}") }
             // within its column: after its mark, ending at the column's end at most
-            { let __mbt_aa_5 = w.1 + w.3 <= column + 0.01; let __mbt_aa_6 : String = "\{at}: \{repr_tuple([utf16::debug_quote(w.0), dmath::format_double_shortest(w.1), dmath::format_double_shortest(w.2), dmath::format_double_shortest(w.3), dmath::format_double_shortest(w.4), dmath::format_double_shortest(w.5)])} past \{dmath::format_double_shortest(column)}"; if !(__mbt_aa_5) { panic("assertion failed at plan_node_wbtest.mbt:34: " + __mbt_aa_6) } }
-            { let __mbt_aa_7 = collections::arr_concat(collections::arr_concat(t.room_faults(), t.tree_room_faults()), t.squeeze_faults()); let __mbt_aa_8 : String = at; if !(__mbt_aa_7 == []) { panic("assert_eq failed at plan_node_wbtest.mbt:35" + ": " + __mbt_aa_8) } }
+            if !(w.1 + w.3 <= column + 0.01) { panic("assertion failed at plan_node_wbtest.mbt:34: \{at}: \{repr_tuple([utf16::debug_quote(w.0), dmath::format_double_shortest(w.1), dmath::format_double_shortest(w.2), dmath::format_double_shortest(w.3), dmath::format_double_shortest(w.4), dmath::format_double_shortest(w.5)])} past \{dmath::format_double_shortest(column)}") }
+            if !(collections::arr_concat(collections::arr_concat(t.room_faults(), t.tree_room_faults()), t.squeeze_faults()) == []) { panic("assert_eq failed at plan_node_wbtest.mbt:35: " + at) }
           }
-          _ => { { let __mbt_aa_2 = at; panic("abort: fail at plan_node_wbtest.mbt:30: " + __mbt_aa_2) } }
+          _ => { { panic("abort: fail at plan_node_wbtest.mbt:30: " + at) } }
         }
       }
-      _ => { { let __mbt_aa_1 = "\{at}: \{repr_array(collections::arr_map(t.words(), fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))}"; panic("abort: fail at plan_node_wbtest.mbt:29: " + __mbt_aa_1) } }
+      _ => { { panic("abort: fail at plan_node_wbtest.mbt:29: \{at}: \{repr_array(collections::arr_map(t.words(), fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)]) }))}") } }
     }
   }
 }

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -96,7 +96,7 @@ pub fn page_chat_reader(src : Source, entry : view::View, serial : Int) -> (Page
 /// they held is let go of as that frame ends; else as the frame ends where no build tells it.
 pub fn entries_kept_park_due() -> Unit {
   let due : Array[Int] = []
-  { let __mbt_mit_90 = collections::ordered_map_iter_lazy(entries_kept); while true { match (__mbt_mit_90.next)() { Some((serial, done)) => {
+  { let it = collections::ordered_map_iter_lazy(entries_kept); while true { match (it.next)() { Some((serial, done)) => {
     if !done {
       due.push(serial)
     }
@@ -223,8 +223,8 @@ pub fn column_set_off_over() -> Double {
 /// how far what sets it off goes (column_set_off_over), 0 none said; `resize` false: only the count told, no list or
 /// row told to lay out anew (the fold's own way).
 pub fn column_sets_off(chat : String, over? : Double, resize? : Bool) -> Unit {
-  let over = match over { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let resize = match resize { Some(__mbt_v) => __mbt_v, None => true }
+  let over = match over { Some(x) => x, None => 0.0 }
+  let resize = match resize { Some(x) => x, None => true }
 
   // (the page set off on its way by its cause (a side panel opened or shut): what it changes on the chat's page goes its
   // way, @view.transition)
@@ -237,7 +237,7 @@ pub fn column_sets_off(chat : String, over? : Double, resize? : Bool) -> Unit {
         Option::None => ()
       }
       // (each row's room over it told after its list, in the same change: column_set_off_each)
-      { let __mbt_mit_238 = collections::ordered_map_iter_lazy(columns_set_off_each.copy()); while true { match (__mbt_mit_238.next)() { Some((_, f)) => {
+      { let it = collections::ordered_map_iter_lazy(columns_set_off_each.copy()); while true { match (it.next)() { Some((_, f)) => {
         f()
       }, None => break } } }
     }
@@ -320,8 +320,8 @@ pub fn column_laid(chat : String, n : view::View) -> ColumnLaid {
 /// the width the column is drawn at all the way. A new chat (`new_node`) is made over the column, leaving over the chat
 /// it becomes.
 pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view::View, Source, () -> Option[Page], () -> Int) -> Unit, stint? : () -> Int, drawn? : (Int) -> Bool, body~ : (view::View, Source, ChatRef, (view::View) -> Unit, () -> Bool, () -> Bool) -> Unit, foot_node~ : (view::View, Source, ChatRef, () -> Bool, () -> Option[Double]) -> Unit, narrower? : (Source, view::View) -> ColumnLaid, aside? : (view::View) -> Double, new_node~ : (view::View, Source) -> Unit) -> Source {
-  let stint = match stint { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
-  let drawn = match drawn { Some(__mbt_v) => __mbt_v, None => fn(serial) { app.nav.shows(serial) } }
+  let stint = match stint { Some(x) => x, None => fn() { 0 } }
+  let drawn = match drawn { Some(x) => x, None => fn(serial) { app.nav.shows(serial) } }
 
   let retained = page_entry_source(src, v, serial)
   // (the entry on top of its stack, not put by: what a page made for it reads and tells as drawn only then, never as it
@@ -746,7 +746,7 @@ pub fn handoff_chat_open(r : ChatRef, reader : TopicLease) -> Unit {
 /// that does not read it then lets it go then, as it would have been had the open come in a build. Only a topic this
 /// page holds is handed over: one nothing reads is not asked for here (a lease of it would be a subscription of its
 /// own).
-pub fn open_handing(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], open : () -> Unit) -> Unit {
+pub fn open_handing(src : Source, name : String, params : collections::OrderedMap[String, codec::Json], open : () -> Unit) -> Unit {
   if !topic_held(name, params) {
     open()
     return
@@ -934,7 +934,7 @@ pub fn page_entry_read(serial : Int, source : Source, page : Page) -> Unit {
 /// left, and what the page before handed over let go of once this frame's build has read what it reads.
 fn page_entry_wake(serial : Int) -> Unit {
   // (woken back onto the stack before pages_left ran: cancel any pending leave recorded for this serial)
-  { let __mbt_mit_919 = collections::ordered_map_iter_lazy(left_page_serials); while true { match (__mbt_mit_919.next)() { Some((index, s)) => {
+  { let it = collections::ordered_map_iter_lazy(left_page_serials); while true { match (it.next)() { Some((index, s)) => {
     if s == serial {
       left_pages_cancelled.set(index, true)
     }
@@ -981,7 +981,7 @@ fn page_entry_seen(serial : Int, source : Source, page : Page) -> Unit {
 pub fn page_source_for_chat(fallback : Source, r : ChatRef) -> Source {
   let mut latest = -1
   let mut result = fallback
-  { let __mbt_mit_966 = collections::ordered_map_iter_lazy(page_sources); while true { match (__mbt_mit_966.next)() { Some((serial, sources)) => {
+  { let it = collections::ordered_map_iter_lazy(page_sources); while true { match (it.next)() { Some((serial, sources)) => {
     // (an entry put by on the stack's kept left reads nothing while it rests: none of its sources the chat's, so that
     // what reads a chat through its page's source (linger_tick, each frame) holds none of it meanwhile)
     if collections::ordered_map_contains_mapkey(entries_kept, serial) {
@@ -1005,7 +1005,7 @@ pub fn page_source_for_chat(fallback : Source, r : ChatRef) -> Source {
 // navigation entry's leave callback runs; an ending source must not replace the last live projection with None.
 fn page_chat_view_read(source : Source, chat : ChatRef, value : Option[ChatView]) -> Unit {
   if !signals::untracked(fn() { (source.topic_alive)() }) { return }
-  { let __mbt_mit_990 = collections::ordered_map_iter_lazy(page_sources); while true { match (__mbt_mit_990.next)() { Some((_, sources)) => {
+  { let it = collections::ordered_map_iter_lazy(page_sources); while true { match (it.next)() { Some((_, sources)) => {
     for current in sources {
       // (none read where it had one: kept, a page taken back from the stack's kept left reading it again before the
       // core's first answer to it, page_chat_view_kept)
@@ -1022,7 +1022,7 @@ fn page_chat_view_read(source : Source, chat : ChatRef, value : Option[ChatView]
 /// live: what a page taken back from the stack's kept left shows while its chat, asked again, waits for the core's
 /// first answer (chat_view_now). None for a page that never read it (one opened cold).
 fn page_chat_view_kept(source : Source, chat : ChatRef) -> Option[ChatView] {
-  { let __mbt_mit_1007 = collections::ordered_map_iter_lazy(page_sources); while true { match (__mbt_mit_1007.next)() { Some((_, sources)) => {
+  { let it = collections::ordered_map_iter_lazy(page_sources); while true { match (it.next)() { Some((_, sources)) => {
     for current in sources {
       if current.active && physical_equal(current.source, source) && page_source_read_page(current, .Chat(chat)) {
         return current.chat_view
@@ -1100,8 +1100,8 @@ pub struct TerminalAt {
 /// either where it opens in that chat's workspace. The chat rides in the id, not a field of `TerminalAt`, whose shape
 /// every unit that reads a page is compiled by.
 pub fn new_terminal_id(chat? : String, seq? : Int) -> String {
-  let chat = match chat { Some(__mbt_v) => __mbt_v, None => "" }
-  let seq = match seq { Some(__mbt_v) => __mbt_v, None => 0 }
+  let chat = match chat { Some(v) => v, None => "" }
+  let seq = match seq { Some(v) => v, None => 0 }
 
   let base = if seq > 0 { "new#" + seq.to_string() } else { "new" }
   if chat != "" {
@@ -1343,7 +1343,7 @@ fn page_entry_parked(serial : Int, p : Page) -> Unit {
 /// Enqueue `(serial, p)` into `left_pages`, cancelling any earlier pending entry for the same `serial` so a serial
 /// parked and then permanently evicted before `pages_left` runs is processed at most once.
 fn enqueue_left_page(serial : Int, p : Page, chat : Option[LeftPageChat]) -> Unit {
-  { let __mbt_mit_1332 = collections::ordered_map_iter_lazy(left_page_serials); while true { match (__mbt_mit_1332.next)() { Some((prev_idx, prev_serial)) => {
+  { let it = collections::ordered_map_iter_lazy(left_page_serials); while true { match (it.next)() { Some((prev_idx, prev_serial)) => {
     if prev_serial == serial && !left_page_cancelled(prev_idx) {
       left_pages_cancelled.set(prev_idx, true)
       left_page_sources.remove(prev_idx)
@@ -1628,11 +1628,11 @@ pub fn first_window_front() -> Unit {
 /// old view builds whose first screen reads the core (the chat's, so far; another added only with the coordinator of
 /// the migration, 2026-11-12), not a table every page is put in. A page made as nodes says what it reads where it is
 /// made, and goes from here then.
-pub fn page_opens(p : Page, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit) -> Unit {
+pub fn page_opens(p : Page, ask : (String, collections::OrderedMap[String, codec::Json]) -> Unit) -> Unit {
   match p {
     .Chat(r) => {
       ask("chat", chat_params(r))
-      ask("composer", ({ let __mbt_pairs_1620_23 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String(r.station + ":" + r.session))]; collections::ordered_map_from_array(__mbt_pairs_1620_23) }))
+      ask("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(r.station + ":" + r.session))]; collections::ordered_map_from_array(pairs) }))
       ask("stations", stations_asked(settings::workspace_of(r.station)))
       ask("chatJobs", chat_jobs_summary_params(r))
     }
@@ -1721,7 +1721,7 @@ pub fn reset() -> Unit {
   app.held = 0
   app.held_long = false
   // (none said; which saying was last kept: the next a new one, as ever)
-  app.toast.set({ let __mbt_su_b_1 : ToastSaid = toast_none; ToastSaid::{ words: __mbt_su_b_1.words, n: signals::untracked(fn() { app.toast.get().n }), action: __mbt_su_b_1.action, run: __mbt_su_b_1.run } })
+  app.toast.set(ToastSaid::{ ..toast_none, n: signals::untracked(fn() { app.toast.get().n }) })
   left_pages_clear()
   kept_left_global_gen.v = 0
   kept_left_ws_gen.clear()
@@ -2028,12 +2028,12 @@ pub fn kept_left_invalidate_workspace(ws : String) -> Unit {
   kept_left_ws_gen.set(ws, kept_left_ws_gen_of(ws) + 1)
   workspace_owner_invalidate(ws)
   let ws_serials : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
-  { let __mbt_mit_1988 = collections::ordered_map_iter_lazy(entry_identities); while true { match (__mbt_mit_1988.next)() { Some((serial, id)) => {
+  { let it = collections::ordered_map_iter_lazy(entry_identities); while true { match (it.next)() { Some((serial, id)) => {
     if id.ws == ws {
       ws_serials.set(serial, true)
     }
   }, None => break } } }
-  { let __mbt_mit_1993 = collections::ordered_map_iter_lazy(ws_serials); while true { match (__mbt_mit_1993.next)() { Some((serial, _)) => {
+  { let it = collections::ordered_map_iter_lazy(ws_serials); while true { match (it.next)() { Some((serial, _)) => {
     entry_identities.remove(serial)
   }, None => break } } }
   app.nav.evict_kept_left(fn(key, _kind) { kept_left_key_matches_ws(key, ws) })

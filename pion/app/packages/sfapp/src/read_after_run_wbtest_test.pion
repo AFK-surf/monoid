@@ -9,11 +9,11 @@ import "sf"
 ///|
 test "a run whose core's prefs say English leaves the app saying English" {
   let (_t, _) = gate_cold(lang="en", locale="zh-CN")
-  { let __mbt_aa_1 = sf::language(); let __mbt_aa_2 = "en"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at read_after_run_wbtest.mbt:10") } }
+  if !(sf::language() == "en") { panic("assert_eq failed at read_after_run_wbtest.mbt:10") }
 }
 
 ///|
 test "the next test's landing, its words read in its own run: each title found, whatever the run before said" {
   let (seen, all) = landing_titles()
-  { let __mbt_aa_3 = seen; let __mbt_aa_4 = all; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at read_after_run_wbtest.mbt:16") } }
+  if !(seen == all) { panic("assert_eq failed at read_after_run_wbtest.mbt:16") }
 }

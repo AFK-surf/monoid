@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -203,7 +203,7 @@ pub fn projects_cap(src : Source, ws : String) -> ProjectsCap {
   }
   let t = chats_topic(src, ws)
   match t.value {
-    v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => if settings::flag(v, "projects") { ProjectsCap::On } else { ProjectsCap::Off }
+    v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => if settings::flag(v, "projects") { ProjectsCap::On } else { ProjectsCap::Off }
     _ => .Unknown
   }
 }
@@ -222,7 +222,7 @@ pub fn workspace_projects_writable(src : Source, ws : String) -> Bool {
   }
   let t = chats_topic(src, ws)
   match t.value {
-    v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => settings::flag(v, "projectsWritable")
+    v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => settings::flag(v, "projectsWritable")
     _ => false
   }
 }
@@ -238,7 +238,7 @@ pub fn list_group_by(src : Source, ws : String) -> String {
   }
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
   let live = match settings::field(settings::field(prefs, "listGroups"), ws) {
-    Some(mbt_compat::MbtJson::String("project")) => "project"
+    Some(codec::Json::String("project")) => "project"
     _ => ""
   }
   let raw = match collections::ordered_map_get_mapkey(list_group_overrides, ws) {
@@ -267,8 +267,8 @@ pub fn set_list_group_by(src : Source, ws : String, group : String) -> Unit {
   let gen = list_group_gen_seq.v
   list_group_overrides.set(ws, (next, gen, false))
   bump_prefs_tick()
-  let patch_val : mbt_compat::MbtJson = if next == "project" { mbt_compat::MbtJson::String("project") } else { mbt_compat::MbtJson::Null }
-  let body = mbt_compat::MbtJson::Object(({ let __mbt_pairs_264_27 : Array[(String, mbt_compat::MbtJson)] = [("listGroups", mbt_compat::MbtJson::Object(({ let __mbt_pairs_264_56 : Array[(String, mbt_compat::MbtJson)] = [(ws, patch_val)]; collections::ordered_map_from_array(__mbt_pairs_264_56) })))]; collections::ordered_map_from_array(__mbt_pairs_264_27) }))
+  let patch_val : codec::Json = if next == "project" { codec::Json::String("project") } else { codec::Json::Null }
+  let body = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("listGroups", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [(ws, patch_val)]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) }))
   (src.call)("prefs.set", body, fn(res) {
     match res {
       Ok(_) =>
@@ -437,7 +437,7 @@ pub fn board_list_query(src : Source, ws : String) -> ListQuery {
 ///|
 fn utf8_byte_len(s : String) -> Int {
   let mut n = 0
-  { let __mbt_s_452 = s; let __mbt_sn_452 = __mbt_s_452.length(); let mut __mbt_sp_452 = 0; while __mbt_sp_452 < __mbt_sn_452 { let (__mbt_ch_452, __mbt_spn_452) = utf16::cursor_step(__mbt_s_452, __mbt_sp_452); __mbt_sp_452 = __mbt_spn_452; let c = __mbt_ch_452;
+  { let str = s; let len = str.length(); let mut at = 0; while at < len { let (ch, next) = utf16::cursor_step(str, at); at = next; let c = ch;
     let cp = c.to_int()
     if cp <= 0x7F {
       n += 1
@@ -454,7 +454,7 @@ fn utf8_byte_len(s : String) -> Int {
 
 ///|
 fn collapse_state_encode_str(def : Bool, exc : Array[String]) -> String {
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_450_16 : Array[(String, mbt_compat::MbtJson)] = [("d", (if def { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("x", mbt_compat::MbtJson::Array(collections::arr_map(exc, mbt_compat::MbtJson::string)))]; collections::ordered_map_from_array(__mbt_pairs_450_16) })).stringify()
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("d", (if def { codec::Json::True } else { codec::Json::False })), ("x", codec::Json::Array(collections::arr_map(exc, codec::Json::string)))]; collections::ordered_map_from_array(pairs) })).stringify()
 }
 
 ///|
@@ -473,7 +473,7 @@ fn normalize_collapse_state(def : Bool, raw_exc : Array[String]) -> CollapseStat
     }
   }
   let kept = if uniq.length() > group_collapsed_kept {
-    ({ let __mbt_sl_1 = uniq; collections::array_slice_clamp(__mbt_sl_1, uniq.length() - group_collapsed_kept, __mbt_sl_1.length()) })
+    ({ let xs = uniq; collections::array_slice_clamp(xs, uniq.length() - group_collapsed_kept, xs.length()) })
   } else {
     uniq
   }
@@ -490,14 +490,14 @@ fn parse_group_collapsed(raw : String) -> CollapseState {
   if raw == "" || utf8_byte_len(raw) > group_collapsed_json_max {
     return CollapseState::{ def: false, exc: [] }
   }
-  let parsed : Option[mbt_compat::MbtJson] = match mbt_compat::mbt_json_parse(raw) { Ok(__mbt_ok_6) => Some(__mbt_ok_6), Err(_) => Option::None }
+  let parsed : Option[codec::Json] = match codec::parse_json(raw) { Ok(x) => Some(x), Err(_) => Option::None }
   match parsed {
-    v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => {
+    v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => {
       let def = settings::flag(v, "d")
       let xs : Array[String] = []
       for item in settings::items(v, "x") {
         match item {
-          mbt_compat::MbtJson::String(k) if k != "" && utf16::len(k) <= group_collapsed_key_max => xs.push(k)
+          codec::Json::String(k) if k != "" && utf16::len(k) <= group_collapsed_key_max => xs.push(k)
           _ => ()
         }
       }
@@ -508,11 +508,11 @@ fn parse_group_collapsed(raw : String) -> CollapseState {
 }
 
 ///|
-fn encode_group_collapsed(st : CollapseState) -> mbt_compat::MbtJson {
+fn encode_group_collapsed(st : CollapseState) -> codec::Json {
   if !st.def && st.exc.is_empty() {
-    mbt_compat::MbtJson::Null
+    codec::Json::Null
   } else {
-    mbt_compat::MbtJson::String(collapse_state_encode_str(st.def, st.exc))
+    codec::Json::String(collapse_state_encode_str(st.def, st.exc))
   }
 }
 
@@ -520,7 +520,7 @@ fn encode_group_collapsed(st : CollapseState) -> mbt_compat::MbtJson {
 fn live_group_collapsed(src : Source, ws : String) -> CollapseState {
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
   let raw = match settings::field(settings::field(prefs, "groupCollapsed"), ws) {
-    Some(mbt_compat::MbtJson::String(s)) => s
+    Some(codec::Json::String(s)) => s
     _ => ""
   }
   if raw == "" {
@@ -567,7 +567,7 @@ fn collapse_state_has_exc(st : CollapseState, group_key : String) -> Bool {
 fn flush_group_collapse(src : Source, ws : String, state : CollapseState, run_id : Int) -> Unit {
   group_collapse_inflight.set(ws, true)
   let patch_val = encode_group_collapsed(state)
-  let body = mbt_compat::MbtJson::Object(({ let __mbt_pairs_565_27 : Array[(String, mbt_compat::MbtJson)] = [("groupCollapsed", mbt_compat::MbtJson::Object(({ let __mbt_pairs_565_60 : Array[(String, mbt_compat::MbtJson)] = [(ws, patch_val)]; collections::ordered_map_from_array(__mbt_pairs_565_60) })))]; collections::ordered_map_from_array(__mbt_pairs_565_27) }))
+  let body = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("groupCollapsed", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [(ws, patch_val)]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) }))
   (src.call)("prefs.set", body, fn(res) {
     if group_collapse_run_seq.v != run_id {
       return
@@ -759,7 +759,7 @@ pub fn trigger_all_groups_collapse(src : Source, ws : String, collapsed : Bool) 
 ///|
 /// True if `s` contains `,` or ASCII control characters (`0x00..=0x1f`, `0x7f`).
 pub fn has_forbidden_class_chars(s : String) -> Bool {
-  { let __mbt_s_777 = s; let __mbt_sn_777 = __mbt_s_777.length(); let mut __mbt_sp_777 = 0; while __mbt_sp_777 < __mbt_sn_777 { let (__mbt_ch_777, __mbt_spn_777) = utf16::cursor_step(__mbt_s_777, __mbt_sp_777); __mbt_sp_777 = __mbt_spn_777; let ch = __mbt_ch_777;
+  { let str = s; let n = str.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     let cp = ch.to_int()
     if cp == 44 || cp <= 0x1f || cp == 0x7f {
       return true
@@ -896,7 +896,7 @@ pub struct TagsSnapshot {
 }
 
 ///|
-fn project_row_of(j : mbt_compat::MbtJson) -> ProjectRow {
+fn project_row_of(j : codec::Json) -> ProjectRow {
   let s = Some(j)
   ProjectRow::{
     name: settings::text(s, "name"),
@@ -910,7 +910,7 @@ fn project_row_of(j : mbt_compat::MbtJson) -> ProjectRow {
     refs_count: settings::number(s, "refsCount").to_int(),
     stations: collections::arr_filter_map(settings::items(s, "stations"), fn(x) {
       match x {
-        mbt_compat::MbtJson::String(st) => Some(st)
+        codec::Json::String(st) => Some(st)
         _ => Option::None
       }
     }),
@@ -918,7 +918,7 @@ fn project_row_of(j : mbt_compat::MbtJson) -> ProjectRow {
 }
 
 ///|
-fn tag_row_of(j : mbt_compat::MbtJson) -> TagRow {
+fn tag_row_of(j : codec::Json) -> TagRow {
   let s = Some(j)
   TagRow::{
     tag: settings::text(s, "name"),
@@ -954,7 +954,7 @@ pub struct ProjectListChain {
 
 ///|
 pub fn ProjectListChain::new(scope_ : String, q? : String) -> ProjectListChain {
-  let q = match q { Some(__mbt_v) => __mbt_v, None => "" }
+  let q = match q { Some(v) => v, None => "" }
 
   ProjectListChain::{
     scope_: scope_,
@@ -1021,13 +1021,13 @@ fn ProjectListChain::wake(self : ProjectListChain) -> Unit {
 }
 
 ///|
-fn ProjectListChain::page_params(self : ProjectListChain, cursor : Option[String]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(self.scope_))])
+fn ProjectListChain::page_params(self : ProjectListChain, cursor : Option[String]) -> collections::OrderedMap[String, codec::Json] {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(self.scope_))])
   if self.q != "" {
-    p.set("q", mbt_compat::MbtJson::String(self.q))
+    p.set("q", codec::Json::String(self.q))
   }
   match cursor {
-    Some(c) if c != "" => p.set("cursor", mbt_compat::MbtJson::String(c))
+    Some(c) if c != "" => p.set("cursor", codec::Json::String(c))
     _ => ()
   }
   p
@@ -1047,8 +1047,8 @@ fn ProjectListChain::plan(self : ProjectListChain, src : Source) -> ChainAction 
       missing.push(cur)
     }
     let ts = src.topic("projects", self.page_params(cur)).get()
-    { let __mbt_scrut_2 = (ts.value); match __mbt_scrut_2 {
-      Option::Some(_) => { let v = __mbt_scrut_2; {
+    { let subject = (ts.value); match subject {
+      Option::Some(_) => { let v = subject; {
         if settings::flag(v, "staleCursor") {
           return ChainAction::Reset
         }
@@ -1135,9 +1135,9 @@ pub fn ProjectListChain::read(self : ProjectListChain, src : Source) -> Projects
       Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
       None => ()
     }
-    { let __mbt_scrut_3 = (ts.value); match __mbt_scrut_3 {
+    { let subject = (ts.value); match subject {
       None => loading = true
-      Option::Some(_) => { let v = __mbt_scrut_3; {
+      Option::Some(_) => { let v = subject; {
         if settings::flag(v, "staleCursor") {
           stale = true
           break
@@ -1218,7 +1218,7 @@ pub struct TagListChain {
 
 ///|
 pub fn TagListChain::new(scope_ : String, q? : String) -> TagListChain {
-  let q = match q { Some(__mbt_v) => __mbt_v, None => "" }
+  let q = match q { Some(v) => v, None => "" }
 
   TagListChain::{
     scope_: scope_,
@@ -1269,13 +1269,13 @@ fn TagListChain::wake(self : TagListChain) -> Unit {
 }
 
 ///|
-fn TagListChain::page_params(self : TagListChain, cursor : Option[String]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(self.scope_))])
+fn TagListChain::page_params(self : TagListChain, cursor : Option[String]) -> collections::OrderedMap[String, codec::Json] {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(self.scope_))])
   if self.q != "" {
-    p.set("q", mbt_compat::MbtJson::String(self.q))
+    p.set("q", codec::Json::String(self.q))
   }
   match cursor {
-    Some(c) if c != "" => p.set("cursor", mbt_compat::MbtJson::String(c))
+    Some(c) if c != "" => p.set("cursor", codec::Json::String(c))
     _ => ()
   }
   p
@@ -1295,8 +1295,8 @@ fn TagListChain::plan(self : TagListChain, src : Source) -> ChainAction {
       missing.push(cur)
     }
     let ts = src.topic("tags", self.page_params(cur)).get()
-    { let __mbt_scrut_4 = (ts.value); match __mbt_scrut_4 {
-      Option::Some(_) => { let v = __mbt_scrut_4; {
+    { let subject = (ts.value); match subject {
+      Option::Some(_) => { let v = subject; {
         if settings::flag(v, "staleCursor") {
           return ChainAction::Reset
         }
@@ -1379,9 +1379,9 @@ pub fn TagListChain::read(self : TagListChain, src : Source) -> TagsSnapshot {
       Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
       None => ()
     }
-    { let __mbt_scrut_5 = (ts.value); match __mbt_scrut_5 {
+    { let subject = (ts.value); match subject {
       None => loading = true
-      Option::Some(_) => { let v = __mbt_scrut_5; {
+      Option::Some(_) => { let v = subject; {
         if settings::flag(v, "staleCursor") {
           stale = true
           break
@@ -1520,10 +1520,10 @@ fn ProjectDetailChain::wake(self : ProjectDetailChain) -> Unit {
 }
 
 ///|
-fn ProjectDetailChain::page_params(self : ProjectDetailChain, cursor : Option[String]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(self.scope_)), ("name", mbt_compat::MbtJson::String(self.name))])
+fn ProjectDetailChain::page_params(self : ProjectDetailChain, cursor : Option[String]) -> collections::OrderedMap[String, codec::Json] {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(self.scope_)), ("name", codec::Json::String(self.name))])
   match cursor {
-    Some(c) if c != "" => p.set("cursor", mbt_compat::MbtJson::String(c))
+    Some(c) if c != "" => p.set("cursor", codec::Json::String(c))
     _ => ()
   }
   p
@@ -1550,9 +1550,9 @@ fn ProjectDetailChain::plan(self : ProjectDetailChain, src : Source) -> ChainAct
     if ts.error is Some(_) {
       has_error = true
     }
-    { let __mbt_scrut_6 = (ts.value); match __mbt_scrut_6 {
+    { let subject = (ts.value); match subject {
       None => loading = true
-      Option::Some(_) => { let v = __mbt_scrut_6; {
+      Option::Some(_) => { let v = subject; {
         let rev = settings::text(v, "infoRevision")
         if i == 0 {
           first_rev = rev
@@ -1683,9 +1683,9 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
       Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
       None => ()
     }
-    { let __mbt_scrut_7 = (ts.value); match __mbt_scrut_7 {
+    { let subject = (ts.value); match subject {
       None => loading = true
-      Option::Some(_) => { let v = __mbt_scrut_7; {
+      Option::Some(_) => { let v = subject; {
         let rev = settings::text(v, "infoRevision")
         if i == 0 {
           first_rev = rev
@@ -1699,12 +1699,12 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
           loading = true
         }
         match settings::field(v, "note") {
-          Some(mbt_compat::MbtJson::String(chunk)) => note_buf.write_string(chunk)
+          Some(codec::Json::String(chunk)) => note_buf.write_string(chunk)
           _ => ()
         }
         for r in settings::items(v, "refs") {
           match r {
-            mbt_compat::MbtJson::String(u) => refs.push(u)
+            codec::Json::String(u) => refs.push(u)
             _ => ()
           }
         }
@@ -1995,7 +1995,7 @@ fn classify_tag_base(key : String, current_tags : Array[String]) -> (Array[Strin
 /// Toggle a single tag on `(station, thread)` against the per-chat desired tag set (falling back to `current_tags`),
 /// preserving rapid clicks across late echoes while adopting authoritative external member updates and fresh chat visits.
 pub fn chat_toggle_tag(src : Source, station : String, thread : Double, current_tags : Array[String], tag : String, on_done? : (ClassifyResult) -> Unit) -> Unit {
-  let on_done = match on_done { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let on_done = match on_done { Some(v) => v, None => fn(_) { } }
 
   let key = station + "\u{1}" + thread.to_int().to_string()
   let (base, base_live, sent_sets, visit) = classify_tag_base(key, current_tags)
@@ -2023,7 +2023,7 @@ pub fn chat_toggle_tag(src : Source, station : String, thread : Double, current_
 ///|
 /// Remove a single tag on `(station, thread)` through the same per-chat desired tag queue as `chat_toggle_tag`.
 pub fn chat_remove_tag(src : Source, station : String, thread : Double, current_tags : Array[String], tag : String, on_done? : (ClassifyResult) -> Unit) -> Unit {
-  let on_done = match on_done { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let on_done = match on_done { Some(v) => v, None => fn(_) { } }
 
   let key = station + "\u{1}" + thread.to_int().to_string()
   let (base, base_live, sent_sets, visit) = classify_tag_base(key, current_tags)
@@ -2040,22 +2040,22 @@ pub fn chat_remove_tag(src : Source, station : String, thread : Double, current_
 ///   `Some(None)` clears project (`null`); `None` omits `project`.
 /// - `tags`: `Some(arr)` sets tags (validated/deduped); `None` omits `tags`.
 pub fn chat_classify(src : Source, station : String, thread : Double, project? : Option[Option[String]], tags? : Option[Array[String]], on_done? : (ClassifyResult) -> Unit) -> Unit {
-  let project = match project { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let tags = match tags { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let on_done = match on_done { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let project = match project { Some(v) => v, None => Option::None }
+  let tags = match tags { Some(v) => v, None => Option::None }
+  let on_done = match on_done { Some(v) => v, None => fn(_) { } }
 
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None))])
   match project {
     Option::None => ()
-    Some(Option::None) => params.set("project", mbt_compat::MbtJson::Null)
-    Some(Some("")) => params.set("project", mbt_compat::MbtJson::String(""))
+    Some(Option::None) => params.set("project", codec::Json::Null)
+    Some(Some("")) => params.set("project", codec::Json::String(""))
     Some(Some(p)) =>
     match validate_project_name(p) {
       Err(e) => {
         on_done(ClassifyResult::{ ok: false, error: e, info_error: "" })
         return
       }
-      Ok(valid) => params.set("project", mbt_compat::MbtJson::String(valid))
+      Ok(valid) => params.set("project", codec::Json::String(valid))
     }
   }
   match tags {
@@ -2066,7 +2066,7 @@ pub fn chat_classify(src : Source, station : String, thread : Double, project? :
         on_done(ClassifyResult::{ ok: false, error: e, info_error: "" })
         return
       }
-      Ok(valid) => params.set("tags", mbt_compat::MbtJson::Array(collections::arr_map(valid, mbt_compat::MbtJson::string)))
+      Ok(valid) => params.set("tags", codec::Json::Array(collections::arr_map(valid, codec::Json::string)))
     }
   }
   let key = station + "\u{1}" + thread.to_int().to_string()
@@ -2078,7 +2078,7 @@ pub fn chat_classify(src : Source, station : String, thread : Double, project? :
       arr
     }
   }
-  q.push((mbt_compat::MbtJson::Object(params), on_done))
+  q.push((codec::Json::Object(params), on_done))
   classify_drain(src, key)
 }
 
@@ -2126,18 +2126,18 @@ pub fn proposal_clear_optimistic(station : String, thread : Double, seq : Double
 /// Sends `entryN` (matching `calls.ts:475`), unlocks pending state on 200 (including `alreadyResolved: true`),
 /// and converges optimistic state (`"accepted" | "reassigned" | "dismissed"`).
 pub fn proposal_resolve(src : Source, station : String, thread : Double, entry_n : Double, action : String, name? : Option[String], note? : Option[String], refs? : Option[Array[String]], target? : Option[String], mark_cross? : Bool, on_done? : (ProposalResolveResult) -> Unit) -> Unit {
-  let name = match name { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let note = match note { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let refs = match refs { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let target = match target { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let mark_cross = match mark_cross { Some(__mbt_v) => __mbt_v, None => false }
-  let on_done = match on_done { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let name = match name { Some(x) => x, None => Option::None }
+  let note = match note { Some(x) => x, None => Option::None }
+  let refs = match refs { Some(x) => x, None => Option::None }
+  let target = match target { Some(x) => x, None => Option::None }
+  let mark_cross = match mark_cross { Some(x) => x, None => false }
+  let on_done = match on_done { Some(x) => x, None => fn(_) { } }
 
   let pk = proposal_key(station, thread, entry_n)
   if collections::ordered_map_get_mapkey(proposal_pending, pk).unwrap_or(false) {
     return
   }
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None)), ("entryN", mbt_compat::MbtJson::Number(entry_n, Option::None)), ("action", mbt_compat::MbtJson::String(action))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None)), ("entryN", codec::Json::Number(entry_n, Option::None)), ("action", codec::Json::String(action))])
   if action == "accept" {
     match name {
       Some(raw) =>
@@ -2146,16 +2146,16 @@ pub fn proposal_resolve(src : Source, station : String, thread : Double, entry_n
           on_done(ProposalResolveResult::{ ok: false, already_resolved: false, status: "", resolved_project: Option::None, error: e })
           return
         }
-        Ok(valid) => params.set("name", mbt_compat::MbtJson::String(valid))
+        Ok(valid) => params.set("name", codec::Json::String(valid))
       }
       Option::None => ()
     }
     match note {
-      Some(n) => params.set("note", mbt_compat::MbtJson::String(n))
+      Some(n) => params.set("note", codec::Json::String(n))
       Option::None => ()
     }
     match refs {
-      Some(rs) => params.set("refs", mbt_compat::MbtJson::Array(collections::arr_map(rs, mbt_compat::MbtJson::string)))
+      Some(rs) => params.set("refs", codec::Json::Array(collections::arr_map(rs, codec::Json::string)))
       Option::None => ()
     }
   } else if action == "reassign" {
@@ -2166,7 +2166,7 @@ pub fn proposal_resolve(src : Source, station : String, thread : Double, entry_n
           on_done(ProposalResolveResult::{ ok: false, already_resolved: false, status: "", resolved_project: Option::None, error: e })
           return
         }
-        Ok(valid) => params.set("target", mbt_compat::MbtJson::String(valid))
+        Ok(valid) => params.set("target", codec::Json::String(valid))
       }
       _ => {
         on_done(ProposalResolveResult::{
@@ -2180,11 +2180,11 @@ pub fn proposal_resolve(src : Source, station : String, thread : Double, entry_n
       }
     }
   } else if action == "dismiss" && mark_cross {
-    params.set("markCross", mbt_compat::MbtJson::True)
+    params.set("markCross", codec::Json::True)
   }
   proposal_pending.set(pk, true)
   bump_proposal_tick()
-  (src.call)("proposal.resolve", mbt_compat::MbtJson::Object(params), fn(res) {
+  (src.call)("proposal.resolve", codec::Json::Object(params), fn(res) {
     proposal_pending.remove(pk)
     match res {
       Ok(v) => {
@@ -2193,7 +2193,7 @@ pub fn proposal_resolve(src : Source, station : String, thread : Double, entry_n
         // Station returns `{ proposal: { status, resolvedProject, ... }, thread, alreadyResolved, infoError? }`;
         // fall back to top-level fields only for flat test mocks.
         let (p_obj, has_nested) = match settings::field(s, "proposal") {
-          p if (match p { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => (p, true)
+          p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => (p, true)
           _ => (s, false)
         }
         let st = match settings::text(p_obj, "status") {
@@ -2208,8 +2208,8 @@ pub fn proposal_resolve(src : Source, station : String, thread : Double, entry_n
           other => other
         }
         let rp = match settings::field(p_obj, "resolvedProject") {
-          Some(mbt_compat::MbtJson::String(p)) => Some(p)
-          Some(mbt_compat::MbtJson::Null) => Option::None
+          Some(codec::Json::String(p)) => Some(p)
+          Some(codec::Json::Null) => Option::None
           _ =>
           if has_nested {
             // Authoritative nested `proposal` omitted `resolvedProject`: keep `None`
@@ -2257,26 +2257,26 @@ pub fn proposal_resolve(src : Source, station : String, thread : Double, entry_n
 /// Bind or unbind a preset's default project (`project = Some(name)` or `None` to clear).
 /// Sends `presetId` (matching `calls.ts:462`), handles 403 (read-only viewer) and `synced: false`.
 pub fn preset_set_project(src : Source, scope_ : String, preset_id : String, project : Option[String], on_done? : (PresetProjectResult) -> Unit) -> Unit {
-  let on_done = match on_done { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let on_done = match on_done { Some(x) => x, None => fn(_) { } }
 
-  let proj_json : mbt_compat::MbtJson = match project {
-    Option::None => mbt_compat::MbtJson::Null
-    Some("") => mbt_compat::MbtJson::String("")
+  let proj_json : codec::Json = match project {
+    Option::None => codec::Json::Null
+    Some("") => codec::Json::String("")
     Some(raw) =>
     match validate_project_name(raw) {
       Err(e) => {
         on_done(PresetProjectResult::{ ok: false, synced: false, forbidden: false, error: e })
         return
       }
-      Ok(valid) => mbt_compat::MbtJson::String(valid)
+      Ok(valid) => codec::Json::String(valid)
     }
   }
-  let body = mbt_compat::MbtJson::Object(({ let __mbt_pairs_2292_27 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_)), ("presetId", mbt_compat::MbtJson::String(preset_id)), ("project", proj_json)]; collections::ordered_map_from_array(__mbt_pairs_2292_27) }))
+  let body = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_)), ("presetId", codec::Json::String(preset_id)), ("project", proj_json)]; collections::ordered_map_from_array(pairs) }))
   (src.call)("preset.setProject", body, fn(res) {
     match res {
       Ok(v) => {
         let synced = match settings::field(Some(v), "synced") {
-          Some(mbt_compat::MbtJson::False) => false
+          Some(codec::Json::False) => false
           _ => true
         }
         on_done(PresetProjectResult::{ ok: true, synced: synced, forbidden: false, error: "" })
@@ -2304,9 +2304,9 @@ pub fn preset_set_project(src : Source, scope_ : String, preset_id : String, pro
 /// are preserved). Explicit `Some("")` / `Some([])` clears the respective field.
 /// Callers MUST ensure `ProjectDetail.complete == true` before saving to avoid overwriting truncated content.
 pub fn project_update_info(src : Source, scope_ : String, name : String, note? : Option[String], refs? : Option[Array[String]], on_done? : (Result[Unit, String]) -> Unit) -> Unit {
-  let note = match note { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let refs = match refs { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let on_done = match on_done { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let note = match note { Some(x) => x, None => Option::None }
+  let refs = match refs { Some(x) => x, None => Option::None }
+  let on_done = match on_done { Some(x) => x, None => fn(_) { } }
 
   let valid_name = match validate_project_name(name) {
     Err(e) => {
@@ -2315,16 +2315,16 @@ pub fn project_update_info(src : Source, scope_ : String, name : String, note? :
     }
     Ok(v) => v
   }
-  let body : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(scope_)), ("name", mbt_compat::MbtJson::String(valid_name))])
+  let body : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("name", codec::Json::String(valid_name))])
   match note {
-    Some(n) => body.set("note", mbt_compat::MbtJson::String(n))
+    Some(n) => body.set("note", codec::Json::String(n))
     Option::None => ()
   }
   match refs {
-    Some(rs) => body.set("refs", mbt_compat::MbtJson::Array(collections::arr_map(rs, mbt_compat::MbtJson::string)))
+    Some(rs) => body.set("refs", codec::Json::Array(collections::arr_map(rs, codec::Json::string)))
     Option::None => ()
   }
-  (src.call)("project.updateInfo", mbt_compat::MbtJson::Object(body), fn(res) {
+  (src.call)("project.updateInfo", codec::Json::Object(body), fn(res) {
     match res {
       Ok(_) => on_done(Ok(()))
       Err(e) => {
@@ -2336,7 +2336,7 @@ pub fn project_update_info(src : Source, scope_ : String, name : String, note? :
 }
 
 ///|
-fn parse_mutation_ok(v : mbt_compat::MbtJson) -> ProjectMutationResult {
+fn parse_mutation_ok(v : codec::Json) -> ProjectMutationResult {
   let s = Some(v)
   let peers : Array[ProjectPeerOutcome] = collections::arr_map(settings::items(s, "peers"), fn(p) {
     let ps = Some(p)
@@ -2366,11 +2366,11 @@ fn parse_mutation_ok(v : mbt_compat::MbtJson) -> ProjectMutationResult {
 }
 
 ///|
-fn parse_mutation_err(e : mbt_compat::MbtJson) -> ProjectMutationResult {
+fn parse_mutation_err(e : codec::Json) -> ProjectMutationResult {
   let s = Some(e)
   let code = settings::text(s, "code")
   let status = match settings::field(s, "status") {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+    Some(codec::Json::Number(n, _)) => n.to_int()
     _ => if code == "http_409" || code == "conflict" { 409 } else { 0 }
   }
   let msg = settings::text(s, "message")
@@ -2388,7 +2388,7 @@ fn parse_mutation_err(e : mbt_compat::MbtJson) -> ProjectMutationResult {
 /// Rename a project across all online stations in workspace `scope`.
 /// Parses `peers[]`, `rosterError`, `infoError`, and 409 conflict status.
 pub fn project_rename(src : Source, scope_ : String, from : String, to : String, on_done? : (ProjectMutationResult) -> Unit) -> Unit {
-  let on_done = match on_done { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let on_done = match on_done { Some(x) => x, None => fn(_) { } }
 
   let valid_to = match validate_project_name(to) {
     Err(e) => {
@@ -2397,7 +2397,7 @@ pub fn project_rename(src : Source, scope_ : String, from : String, to : String,
     }
     Ok(v) => v
   }
-  let body = mbt_compat::MbtJson::Object(({ let __mbt_pairs_2432_27 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_)), ("from", mbt_compat::MbtJson::String(from)), ("to", mbt_compat::MbtJson::String(valid_to))]; collections::ordered_map_from_array(__mbt_pairs_2432_27) }))
+  let body = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_)), ("from", codec::Json::String(from)), ("to", codec::Json::String(valid_to))]; collections::ordered_map_from_array(pairs) }))
   (src.call)("project.rename", body, fn(res) {
     match res {
       Ok(v) => on_done(parse_mutation_ok(v))
@@ -2410,7 +2410,7 @@ pub fn project_rename(src : Source, scope_ : String, from : String, to : String,
 /// Merge project `from` into `to` (supports `to == ""` for cross-project/other).
 /// Parses `peers[]`, `rosterError`, `infoError`, and 409 conflict status.
 pub fn project_merge(src : Source, scope_ : String, from : String, to : String, on_done? : (ProjectMutationResult) -> Unit) -> Unit {
-  let on_done = match on_done { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let on_done = match on_done { Some(x) => x, None => fn(_) { } }
 
   let valid_to = if to == "" {
     ""
@@ -2423,7 +2423,7 @@ pub fn project_merge(src : Source, scope_ : String, from : String, to : String, 
       Ok(v) => v
     }
   }
-  let body = mbt_compat::MbtJson::Object(({ let __mbt_pairs_2466_27 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_)), ("from", mbt_compat::MbtJson::String(from)), ("to", mbt_compat::MbtJson::String(valid_to))]; collections::ordered_map_from_array(__mbt_pairs_2466_27) }))
+  let body = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_)), ("from", codec::Json::String(from)), ("to", codec::Json::String(valid_to))]; collections::ordered_map_from_array(pairs) }))
   (src.call)("project.merge", body, fn(res) {
     match res {
       Ok(v) => on_done(parse_mutation_ok(v))

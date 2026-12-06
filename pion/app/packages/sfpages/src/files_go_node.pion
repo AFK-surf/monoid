@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -59,9 +59,9 @@ fn go_reset() -> Unit {
 }
 
 ///|
-fn typed_of(v : Option[mbt_compat::MbtJson]) -> Option[Typed] {
+fn typed_of(v : Option[codec::Json]) -> Option[Typed] {
   match v {
-    Some(mbt_compat::MbtJson::Object(_)) => Some(Typed::{ station: settings::text(v, "station"), abs: settings::text(v, "abs"), parent: settings::text(v, "parent"), partial: settings::text(v, "partial") })
+    Some(codec::Json::Object(_)) => Some(Typed::{ station: settings::text(v, "station"), abs: settings::text(v, "abs"), parent: settings::text(v, "parent"), partial: settings::text(v, "partial") })
     _ => Option::None
   }
 }
@@ -71,7 +71,7 @@ fn typed_of(v : Option[mbt_compat::MbtJson]) -> Option[Typed] {
 fn go_resolve(src : sfbase::Source, ws : String, typed : String, from : sfbase::DriveAt, done : (Option[Typed]) -> Unit) -> Unit {
   (src.call)(
     "files.go",
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(ws)), ("typed", mbt_compat::MbtJson::String(typed)), ("station", mbt_compat::MbtJson::String(from.station)), ("abs", mbt_compat::MbtJson::String(sfbase::dv_absolute(from.root.unwrap_or(""), from.path)))])),
+    codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("typed", codec::Json::String(typed)), ("station", codec::Json::String(from.station)), ("abs", codec::Json::String(sfbase::dv_absolute(from.root.unwrap_or(""), from.path)))])),
     fn(r) {
       match r {
         Ok(v) => done(typed_of(Some(v)))
@@ -198,7 +198,7 @@ fn go_body(v : view::View, src : sfbase::Source, ws : String, here : sfbase::Dri
     let key = station + "\n" + parent
     if go.asked.get() != key {
       go.asked.set(key)
-      (src.call)("drive.folders", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("path", mbt_compat::MbtJson::String(parent))])), fn(a) {
+      (src.call)("drive.folders", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("path", codec::Json::String(parent))])), fn(a) {
         if go.asked.get() == key {
           let set_folders = fn() {
             go.folders.set(Some((station, parent, match a {
@@ -378,7 +378,7 @@ fn station_switch_node(parent : view::View, src : sfbase::Source, ws : String, a
         }
         let abs = sfbase::dv_absolute(at.root.unwrap_or(""), at.path)
         if s.anywhere && s.home != "" {
-          (src.call)("drive.folders", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("path", mbt_compat::MbtJson::String(abs))])), fn(r) {
+          (src.call)("drive.folders", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("path", codec::Json::String(abs))])), fn(r) {
             match r {
               Ok(v) if !settings::flag(Some(v), "unreadable") => open_at(abs, true)
               _ => open_at(s.home, false)

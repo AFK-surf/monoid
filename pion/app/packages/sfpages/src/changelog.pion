@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -28,15 +28,15 @@ fn news_reset() -> Unit {
 ///|
 /// The changelog asked for its news alone (the core's `changelog` with `news`: no tab of it made or sent; the whole is
 /// the changelog page's, 125 KB on a phone where this is a few hundred bytes, 2026-11-10).
-pub fn news_params() -> collections::OrderedMap[String, mbt_compat::MbtJson] {
-  ({ let __mbt_pairs_26_3 : Array[(String, mbt_compat::MbtJson)] = [("news", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_26_3) })
+pub fn news_params() -> collections::OrderedMap[String, codec::Json] {
+  ({ let pairs : Array[(String, codec::Json)] = [("news", codec::Json::True)]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
 /// The news as the core has it, unless let go here.
-pub fn news_of(src : sfbase::Source) -> Option[mbt_compat::MbtJson] {
+pub fn news_of(src : sfbase::Source) -> Option[codec::Json] {
   match settings::field(src.topic("changelog", news_params()).get().value, "news") {
-    n if (match n { Some(mbt_compat::MbtJson::Object(_)) => (news_gone.get() != n), _ => false }) => n
+    n if (match n { Some(codec::Json::Object(_)) => (news_gone.get() != n), _ => false }) => n
     _ => Option::None
   }
 }
@@ -67,7 +67,7 @@ pub fn monoid_hint_of(src : sfbase::Source, ws : String) -> String {
   if sf::product() == "monoid" || ws == "" {
     return ""
   }
-  match settings::text(src.topic("lock", ({ let __mbt_pairs_64_32 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_64_32) })).get().value, "monoidHint") {
+  match settings::text(src.topic("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "monoidHint") {
     "mixed" => "mixed"
     "workspace" =>
     if !monoid_hint_gone.get() && !settings::flag(src.topic("prefs", collections::ordered_map_new()).get().value, "monoidHintDismissed") {

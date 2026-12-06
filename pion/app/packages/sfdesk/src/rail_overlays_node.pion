@@ -100,7 +100,7 @@ fn rail_menu_node(v : view::View, src : sfbase::Source) -> Unit {
   v.each(fn() { rail_menus.v.get() }, fn(o) { o.n }, fn(cell, o) {
     // (over the window, as what it holds is)
     cell.over(.Is(true), loc="src/sfdesk/rail_overlays_node.mbt:87:5-87:24@stillfail") |> ignore
-    let __mbt_ds_1 = o.untracked(); let n = __mbt_ds_1.n; let place = __mbt_ds_1.place; let from = __mbt_ds_1.from
+    let d = o.untracked(); let n = d.n; let place = d.place; let from = d.from
     let workspace = signals::untracked(fn() { sfbase::workspace_in_view(src).0 })
     // (what it held as it closed, kept while it goes; and whether the adder took its place: gone at once)
     let kept : signals::Ref[Option[Array[(Option[sf::MenuItem], Option[sf::MenuEnd])]]] = signals::ref_new(Option::None)
@@ -227,7 +227,7 @@ fn rail_menu_items(src : sfbase::Source, w : sfbase::Workspace, place : String, 
 fn rail_adder_node(v : view::View, src : sfbase::Source) -> Unit {
   v.reacts(fn() { wide.editing.get() }, fn(on) {
     if on {
-      { let __mbt_r = rail_adder_at; __mbt_r.v = (match rail_col.v {
+      { let res = rail_adder_at; res.v = (match rail_col.v {
         Some(r) if r.alive() => {
           let (x, y, w, _) = r.placed_window_now()
           (x, sf::dmax(y, rail_menu_clear), w, 0.0)

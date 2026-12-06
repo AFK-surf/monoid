@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -42,12 +42,12 @@ fn debug_logs_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 /// station tells none of it by itself); 复制日志 over it once there is something to copy (`copy`: beside the device it is
 /// in the pane's head, debug_logs_copy_node), and why it failed.
 fn debug_lines_node(t : view::View, s : ScreenSess, d : DebugLogs, copy? : Bool) -> Unit {
-  let copy = match copy { Some(__mbt_v) => __mbt_v, None => true }
+  let copy = match copy { Some(v) => v, None => true }
 
-  let __mbt_cap_1_d = d; let __mbt_cap_1_s = s; let __mbt_cap_1_t = t; let ask = fn() -> Unit { __mbt_local_debug_lines_node_ask_1(__mbt_cap_1_d, __mbt_cap_1_s, __mbt_cap_1_t) }
+  let ask = fn() -> Unit { debug_lines_node_ask(d, s, t) }
 
   if d.asks == 0 {
-    __mbt_local_debug_lines_node_ask_1(__mbt_cap_1_d, __mbt_cap_1_s, __mbt_cap_1_t)
+    debug_lines_node_ask(d, s, t)
   } else {
     t.at_moment_active(t.logic_at() + debug_logs_ms, ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:48:5-48:90@stillfail") |> ignore
   }
@@ -148,7 +148,7 @@ fn debug_device_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Boo
     let at = ui::Field::new()
     let set = fn(at : String) {
       if at != "" {
-        debug_act(s, d, "screen.location", ({ let __mbt_pairs_150_44 : Array[(String, mbt_compat::MbtJson)] = [("at", mbt_compat::MbtJson::String(at))]; collections::ordered_map_from_array(__mbt_pairs_150_44) }), done())
+        debug_act(s, d, "screen.location", ({ let pairs : Array[(String, codec::Json)] = [("at", codec::Json::String(at))]; collections::ordered_map_from_array(pairs) }), done())
       }
     }
     // (apart from the row under it: their lit grounds never touching)
@@ -173,10 +173,10 @@ fn debug_device_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Boo
     g.show(fn() { debug_enrolled(d) }, fn(m) {
       sf::style_node(m, fn() { debug_rows_box }, loc="src/sfpages/screen_debug_node.mbt:173:7-173:49@stillfail")
       sf::panel_row_node(m, fn() { sf::t("web-pages.screen.debug.bioMatch") }, fn() {
-        debug_act(s, d, "screen.biometrics", ({ let __mbt_pairs_175_46 : Array[(String, mbt_compat::MbtJson)] = [("what", mbt_compat::MbtJson::String("match"))]; collections::ordered_map_from_array(__mbt_pairs_175_46) }), done())
+        debug_act(s, d, "screen.biometrics", ({ let pairs : Array[(String, codec::Json)] = [("what", codec::Json::String("match"))]; collections::ordered_map_from_array(pairs) }), done())
       }, icon=fn() { "check" }, loc="src/sfpages/screen_debug_node.mbt:174:7-176:32@stillfail")
       sf::panel_row_node(m, fn() { sf::t("web-pages.screen.debug.bioNoMatch") }, fn() {
-        debug_act(s, d, "screen.biometrics", ({ let __mbt_pairs_178_46 : Array[(String, mbt_compat::MbtJson)] = [("what", mbt_compat::MbtJson::String("nomatch"))]; collections::ordered_map_from_array(__mbt_pairs_178_46) }), done())
+        debug_act(s, d, "screen.biometrics", ({ let pairs : Array[(String, codec::Json)] = [("what", codec::Json::String("nomatch"))]; collections::ordered_map_from_array(pairs) }), done())
       }, icon=fn() { "close" }, loc="src/sfpages/screen_debug_node.mbt:177:7-179:32@stillfail")
     }, loc="src/sfpages/screen_debug_node.mbt:172:5-180:7@stillfail")
   }, loc="src/sfpages/screen_debug_node.mbt:167:3-181:5@stillfail")
@@ -242,7 +242,7 @@ fn debug_app_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Bool) 
     let url = ui::Field::new()
     let open = fn(url : String) {
       if url != "" {
-        debug_act(s, d, "screen.openUrl", ({ let __mbt_pairs_250_43 : Array[(String, mbt_compat::MbtJson)] = [("url", mbt_compat::MbtJson::String(url))]; collections::ordered_map_from_array(__mbt_pairs_250_43) }), done())
+        debug_act(s, d, "screen.openUrl", ({ let pairs : Array[(String, codec::Json)] = [("url", codec::Json::String(url))]; collections::ordered_map_from_array(pairs) }), done())
       }
     }
     // (apart from the row under it: their lit grounds never touching)
@@ -271,12 +271,12 @@ fn debug_app_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Bool) 
     sf::panel_row_opens_node(g, fn() { sf::t("web-pages.screen.debug.uninstall") }, fn(from) { debug_apps_open(s, u, from, uninstall=true) }, icon=fn() { "trash" }, last=fn() { !beside && debug_said_none(d) }, loc="src/sfpages/screen_debug_node.mbt:276:5-276:165@stillfail")
   }, loc="src/sfpages/screen_debug_node.mbt:275:3-277:5@stillfail")
 }
-fn __mbt_local_debug_lines_node_ask_1(__mbt_cap_1_d : DebugLogs, __mbt_cap_1_s : ScreenSess, __mbt_cap_1_t : view::View) -> Unit {
-  let __mbt_self_1_ask = fn() -> Unit { __mbt_local_debug_lines_node_ask_1(__mbt_cap_1_d, __mbt_cap_1_s, __mbt_cap_1_t) };
+fn debug_lines_node_ask(d : DebugLogs, s : ScreenSess, t : view::View) -> Unit {
+  let ask = fn() -> Unit { debug_lines_node_ask(d, s, t) };
   // (asked already, by the pane beside the device: looked at again then)
-  if __mbt_cap_1_d.asking {
-    __mbt_cap_1_t.at_moment_active(__mbt_cap_1_t.logic_at() + debug_logs_ms, __mbt_self_1_ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:39:7-39:92@stillfail") |> ignore
+  if d.asking {
+    t.at_moment_active(t.logic_at() + debug_logs_ms, ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:39:7-39:92@stillfail") |> ignore
     return
   }
-  debug_logs_ask(__mbt_cap_1_s, __mbt_cap_1_d, fn() { __mbt_cap_1_t.at_moment_active(__mbt_cap_1_t.logic_at() + debug_logs_ms, __mbt_self_1_ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:42:33-42:118@stillfail") |> ignore })
+  debug_logs_ask(s, d, fn() { t.at_moment_active(t.logic_at() + debug_logs_ms, ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:42:33-42:118@stillfail") |> ignore })
 }

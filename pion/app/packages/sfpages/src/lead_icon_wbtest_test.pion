@@ -39,7 +39,7 @@ test "watching's lead alone: two of its loops run, its dot drawn otherwise from 
     seen.insert(lead_drawn())
     ms = ms + view::resident_step_ms
   }
-  { let __mbt_aa_1 = seen.length() > 1; let __mbt_aa_2 : String = "one drawing over a loop: \{seen.length()}"; if !(__mbt_aa_1) { panic("assertion failed at lead_icon_wbtest.mbt:44: " + __mbt_aa_2) } }
+  if !(seen.length() > 1) { panic("assertion failed at lead_icon_wbtest.mbt:44: one drawing over a loop: \{seen.length()}") }
 }
 
 ///|
@@ -54,5 +54,5 @@ test "waiting's lead alone: two of its loops run, its dots drawn otherwise from 
     seen.insert(lead_drawn())
     ms = ms + view::resident_step_ms
   }
-  { let __mbt_aa_3 = seen.length() > 1; let __mbt_aa_4 : String = "one drawing over a loop: \{seen.length()}"; if !(__mbt_aa_3) { panic("assertion failed at lead_icon_wbtest.mbt:59: " + __mbt_aa_4) } }
+  if !(seen.length() > 1) { panic("assertion failed at lead_icon_wbtest.mbt:59: one drawing over a loop: \{seen.length()}") }
 }

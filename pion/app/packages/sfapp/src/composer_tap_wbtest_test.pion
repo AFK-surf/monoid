@@ -22,7 +22,7 @@ fn composer_tap_tester() -> ui::Tester {
 test "Android composer: a quick tap takes it" {
   let t = composer_tap_tester()
   t.tap_text("发消息")
-  { let __mbt_aa_1 = t.ime().0; if !(__mbt_aa_1) { panic("assertion failed at composer_tap_wbtest.mbt:18: expected true") } }
+  if !(t.ime().0) { panic("assertion failed at composer_tap_wbtest.mbt:18: expected true") }
 }
 
 ///|
@@ -33,7 +33,7 @@ test "Android composer: a tap held a while takes it too" {
   t.run_for(ui::long_press_ms * 2.0)
   t.touch(2, x, y)
   t.draw()
-  { let __mbt_aa_2 = t.ime().0; if !(__mbt_aa_2) { panic("assertion failed at composer_tap_wbtest.mbt:29: expected true") } }
+  if !(t.ime().0) { panic("assertion failed at composer_tap_wbtest.mbt:29: expected true") }
 }
 
 ///|
@@ -46,7 +46,7 @@ test "Android composer: a tap that wobbles a little takes it" {
   t.run_for(ui::tap_indication_ms)
   t.touch(2, x + 2.0, y + 2.0)
   t.draw()
-  { let __mbt_aa_3 = t.ime().0; if !(__mbt_aa_3) { panic("assertion failed at composer_tap_wbtest.mbt:42: expected true") } }
+  if !(t.ime().0) { panic("assertion failed at composer_tap_wbtest.mbt:42: expected true") }
 }
 
 ///|
@@ -54,7 +54,7 @@ test "Android composer: a tap on the capsule beside the words takes it" {
   let t = composer_tap_tester()
   let (_, y) = collections::opt_unwrap(t.find("发消息"))
   t.tap(250.0, y)
-  { let __mbt_aa_4 = t.ime().0; if !(__mbt_aa_4) { panic("assertion failed at composer_tap_wbtest.mbt:50: expected true") } }
+  if !(t.ime().0) { panic("assertion failed at composer_tap_wbtest.mbt:50: expected true") }
 }
 
 ///|
@@ -70,6 +70,6 @@ test "Android composer: a tap anywhere on the capsule nothing in it takes puts t
   for at in points {
     let t = composer_tap_tester()
     t.tap(at.0, at.1)
-    { let __mbt_aa_5 = t.ime().0; let __mbt_aa_6 : String = "a tap at \{dmath::format_double_shortest(at.0)}, \{dmath::format_double_shortest(at.1)}"; if !(__mbt_aa_5) { panic("assertion failed at composer_tap_wbtest.mbt:66: " + __mbt_aa_6) } }
+    if !(t.ime().0) { panic("assertion failed at composer_tap_wbtest.mbt:66: a tap at \{dmath::format_double_shortest(at.0)}, \{dmath::format_double_shortest(at.1)}") }
   }
 }

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -44,7 +44,7 @@ import "view"
 /// with them so far in, however round that makes them (an iPhone Duo's foot corner round its action: past the ladder's
 /// most, as the panel's own is); those under its bar, in no corner of the panel's, the tape's so far in.
 fn stage_in_panel(bar_at_foot~ : Bool, round? : Option[FixedArray[paint::CornerOf]]) -> (Double, FixedArray[paint::CornerOf]) {
-  let round = match round { Some(__mbt_v) => __mbt_v, None => sf::pane_round.v }
+  let round = match round { Some(x) => x, None => sf::pane_round.v }
 
   let r = match round {
     Some(k) => sf::corner_radii(k)
@@ -64,8 +64,8 @@ fn stage_in_panel(bar_at_foot~ : Bool, round? : Option[FixedArray[paint::CornerO
 ///|
 /// How far the page came, along the address's foot while its resources come (the accent), all of it red once one of
 /// them failed; none once all came.
-fn load_part(load : Option[mbt_compat::MbtJson]) -> Option[(Double, ui::Color)] {
-  if !(load is Some(mbt_compat::MbtJson::Object(_))) {
+fn load_part(load : Option[codec::Json]) -> Option[(Double, ui::Color)] {
+  if !(load is Some(codec::Json::Object(_))) {
     return Option::None
   }
   if settings::number(load, "failed") > 0.0 {
@@ -198,7 +198,7 @@ fn corner_of(width : Int, scale : Double) -> Double {
 /// The preset a size is (either way round), if it is one.
 fn preset_of(v : Option[sfbase::Viewport]) -> Option[String] {
   match v {
-    Option::Some(__mbt_sp_1) if (match (__mbt_sp_1.width, __mbt_sp_1.height) { (width, Some(h)) => true, _ => false }) => match (__mbt_sp_1.width, __mbt_sp_1.height) { (width, Some(h)) => match collections::arr_iter(sfbase::svc_presets).find_first(fn(p) { (p.1 == width && p.2 == h) || (p.1 == h && p.2 == width) }) {
+    Option::Some(at) if (match (at.width, at.height) { (width, Some(h)) => true, _ => false }) => match (at.width, at.height) { (width, Some(h)) => match collections::arr_iter(sfbase::svc_presets).find_first(fn(p) { (p.1 == width && p.2 == h) || (p.1 == h && p.2 == width) }) {
       Some(p) => Some(p.0)
       None => Option::None
     }, _ => panic("unreachable") }
@@ -517,7 +517,7 @@ fn custom_turn_node(parent : view::View, p : sfbase::ServicePage, key : String) 
   let label = fn() { sf::t("web-main.viewport.turn") }
   let turn = fn(k : view::View) {
     match p.viewport.get() {
-      Option::Some(__mbt_sp_2) if (match (__mbt_sp_2.width, __mbt_sp_2.height) { (width, Some(h)) => true, _ => false }) => match (__mbt_sp_2.width, __mbt_sp_2.height) { (width, Some(h)) => {
+      Option::Some(pos) if (match (pos.width, pos.height) { (width, Some(h)) => true, _ => false }) => match (pos.width, pos.height) { (width, Some(h)) => {
         let size : sfbase::Viewport = sfbase::Viewport::{ width: h, height: Some(width) }
         p.view.fit_now(at=k.cause_at())
         p.viewport.set(Some(size))
@@ -542,7 +542,7 @@ fn custom_turn_node(parent : view::View, p : sfbase::ServicePage, key : String) 
 /// what it says bound to what the core says of it now.
 fn load_list(v : view::View, src : sfbase::Source, station : String, port : Int) -> Unit {
   let load = fn() {
-    src.topic("previewLoad", ({ let __mbt_pairs_573_30 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("port", mbt_compat::MbtJson::Number(port.to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_573_30) })).get().value
+    src.topic("previewLoad", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("port", codec::Json::Number(port.to_double(), Option::None))]; collections::ordered_map_from_array(pairs) })).get().value
   }
   // (its words on the panel's words' line wherever it is drawn)
   v.box(fn(o) {
@@ -571,7 +571,7 @@ fn load_list(v : view::View, src : sfbase::Source, station : String, port : Int)
 ///|
 /// A resource's row in node `b`, `rr` what the core says of it now: its path, what came of it (正在读取 till it ended,
 /// then its status or 失败) and how long it took on its line, why it failed under it; red where it failed.
-fn load_row(b : view::View, rr : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn load_row(b : view::View, rr : () -> Option[codec::Json]) -> Unit {
   let error = fn() { settings::text(rr(), "error") }
   let ink = fn() {
     let t = sf::theme()
@@ -581,7 +581,7 @@ fn load_row(b : view::View, rr : () -> Option[mbt_compat::MbtJson]) -> Unit {
       t.p.muted
     }
   }
-  let ended = fn() { settings::field(rr(), "ended") is Some(mbt_compat::MbtJson::Number(_, _)) }
+  let ended = fn() { settings::field(rr(), "ended") is Some(codec::Json::Number(_, _)) }
   let caption = fn() { sf::theme().t.caption }
   b.padding(.Is((0.0, 6.0, 0.0, 6.0)), loc="src/sfpages/service.mbt:614:3-614:38@stillfail") |> ignore
   b.box(fn(line) {
@@ -621,7 +621,7 @@ fn load_row(b : view::View, rr : () -> Option[mbt_compat::MbtJson]) -> Unit {
 // moved to 00_init_order.pion: load_list_share
 
 ///|
-fn load_label(v : Option[mbt_compat::MbtJson]) -> String {
+fn load_label(v : Option[codec::Json]) -> String {
   let n = fn(k : String) { settings::number(v, k).to_int().to_string() }
   if settings::number(v, "failed") > 0.0 {
     sfbase::svc("android-chat.load.label.failed", args=[("percent", n("percent")), ("finished", n("finished")), ("total", n("total")), ("failed", n("failed"))])
@@ -654,7 +654,7 @@ fn load_label(v : Option[mbt_compat::MbtJson]) -> String {
 /// sheet with touch short of Large.
 fn service_load_panel(src : sfbase::Source, station : String, port : Int, from : sf::Anchor) -> Unit {
   let words = fn() {
-    load_label(src.topic("previewLoad", ({ let __mbt_pairs_704_41 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("port", mbt_compat::MbtJson::Number(port.to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_704_41) })).get().value)
+    load_label(src.topic("previewLoad", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("port", codec::Json::Number(port.to_double(), Option::None))]; collections::ordered_map_from_array(pairs) })).get().value)
   }
   sf::panel_nodes(words(), fn(v, _) { load_list(v, src, station, port) }, from=from, live=fn() { (words(), "", "") })
 }

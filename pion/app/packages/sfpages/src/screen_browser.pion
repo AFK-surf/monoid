@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -33,8 +33,8 @@ fn browser_shown(s : ScreenSess) -> Bool {
 ///|
 /// All browser pages on the station, in the order they were opened (the station's list keeps it), along with the raw
 /// `screens` topic value so callers can inspect station flags (`browser`, `control`).
-fn browser_tabs_of(s : ScreenSess) -> (Option[mbt_compat::MbtJson], Array[mbt_compat::MbtJson]) {
-  let sc = s.src.topic("screens", ({ let __mbt_pairs_26_35 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_26_35) })).get().value
+fn browser_tabs_of(s : ScreenSess) -> (Option[codec::Json], Array[codec::Json]) {
+  let sc = s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get().value
   (sc, collections::arr_filter(settings::items(sc, "screens"), fn(item) { is_browser_screen(Some(item)) }))
 }
 
@@ -87,18 +87,18 @@ enum TabAct {
 fn tab_do(s : ScreenSess, u : ScreenUi, act : TabAct, close : () -> Unit) -> Unit {
   match act {
     .Show(id, title) => {
-      let sr = signals::untracked(fn() { s.src.topic("screens", ({ let __mbt_pairs_79_65 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_79_65) })).get() })
+      let sr = signals::untracked(fn() { s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get() })
       if id != s.screen && sfbase::live_screen_confirmed(sr, id) {
         switch_screen_to(s, u, id, title, false)
       }
     }
     TabAct::Window(window) => {
-      let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("t", mbt_compat::MbtJson::String("window"))])
+      let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("t", codec::Json::String("window"))])
       match window {
-        Some(n) => p.set("id", mbt_compat::MbtJson::Number(n, Option::None))
+        Some(n) => p.set("id", codec::Json::Number(n, Option::None))
         Option::None => ()
       }
-      s.input(s.src, mbt_compat::MbtJson::Object(p))
+      s.input(s.src, codec::Json::Object(p))
     }
     .Close(id) => close_tab(s, u, id, browser_tabs_of(s).1, close)
     .Add => new_tab_from(s, u)
@@ -112,7 +112,7 @@ fn tab_do(s : ScreenSess, u : ScreenUi, act : TabAct, close : () -> Unit) -> Uni
 /// shown alone; else none (a simulator: its name in their place).
 fn view_tabs(s : ScreenSess) -> (Array[ViewTab], Bool) {
   if browser_shown(s) {
-    let sr = s.src.topic("screens", ({ let __mbt_pairs_104_37 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_104_37) })).get()
+    let sr = s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get()
     let sc = sr.value
     guard sc is Some(_) else { return ([], false) }
     let confirmed = sr.is_confirmed_known()
@@ -157,7 +157,7 @@ fn view_tabs(s : ScreenSess) -> (Array[ViewTab], Bool) {
     return ([], false)
   }
   let shown = match settings::field(s.state, "window") {
-    Some(mbt_compat::MbtJson::Number(n, _)) => Some(n)
+    Some(codec::Json::Number(n, _)) => Some(n)
     _ => Option::None
   }
   let tabs : Array[ViewTab] = [ViewTab::{
@@ -170,7 +170,7 @@ fn view_tabs(s : ScreenSess) -> (Array[ViewTab], Bool) {
   }]
   for w in windows {
     let id = match settings::field(Some(w), "id") {
-      Some(mbt_compat::MbtJson::Number(n, _)) => n
+      Some(codec::Json::Number(n, _)) => n
       _ => continue
     }
     let app = settings::text(Some(w), "app")
@@ -231,7 +231,7 @@ fn tabs_row_node(m : view::View, pg : ScreenPage) -> Unit {
       }
     }, fn(key) { collections::opt_map(tab_of(key), fn(t) { t.words }).unwrap_or("") }, fn(b, key, shown) { sf::tab_words_node(b, fn() { collections::opt_map(tab_of(key), fn(t) { t.words }).unwrap_or("") }, shown, loc="src/sfpages/screen_browser.mbt:230:27-230:114@stillfail") |> ignore }, close=fn(key) {
       match signals::untracked(fn() { tab_of(key) }) {
-        Option::Some(__mbt_sp_1) if (match __mbt_sp_1.close { Some(a) => true, _ => false }) => match __mbt_sp_1.close { Some(a) => tab_do(s, u, a, pg.close), _ => panic("unreachable") }
+        Option::Some(at) if (match at.close { Some(a) => true, _ => false }) => match at.close { Some(a) => tab_do(s, u, a, pg.close), _ => panic("unreachable") }
         _ => ()
       }
     }, closes=fn(key) { collections::opt_map(tab_of(key), fn(t) { t.close is Some(_) }).unwrap_or(false) }, close_label=fn(_) { sf::t("web-pages.screen.closeTab") }, trail=fn(e) {
@@ -298,8 +298,8 @@ fn browser_tools_node(row : view::View, pg : ScreenPage, narrow~ : () -> Bool) -
     if !s.is_active_principal() {
       return
     }
-    let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen)), ("url", mbt_compat::MbtJson::String(go))])
-    (s.src.call)("screen.openUrl", mbt_compat::MbtJson::Object(p), screen_act(sf::t("web-pages.screen.goUrlWhat")))
+    let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("url", codec::Json::String(go))])
+    (s.src.call)("screen.openUrl", codec::Json::Object(p), screen_act(sf::t("web-pages.screen.goUrlWhat")))
   }, fn() { sf::t("web-pages.screen.addressHint") }, fn() { browser_act(s, "screen.back", sf::t("web-pages.screen.backWhat")) }, fn() { browser_act(s, "screen.forward", sf::t("web-pages.screen.forwardWhat")) }, fn() { browser_act(s, "screen.reload", sf::t("web-pages.screen.reloadWhat")) }, can_back=can_drive, can_forward=can_drive, can_reload=can_drive, editable=can_drive, keys_shown=fn() { !narrow() }, placeholder=fn() { sf::t("web-pages.screen.addressHint") }, tips=pg.tips, framed=true, loc="src/sfpages/screen_browser.mbt:303:13-331:4@stillfail")
   bar.grow(.Is(1.0), loc="src/sfpages/screen_browser.mbt:332:3-332:20@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_browser.mbt:332:3-332:36@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_browser.mbt:332:3-332:61@stillfail") |> ignore
   // asked to take the keys (⌘L, a new tab), here as it is made or as it is asked
@@ -514,7 +514,7 @@ fn new_tab_from(s : ScreenSess, u : ScreenUi) -> Unit {
   if !s.is_active_principal() {
     return
   }
-  let sr = signals::untracked(fn() { s.src.topic("screens", ({ let __mbt_pairs_568_61 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_568_61) })).get() })
+  let sr = signals::untracked(fn() { s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get() })
   if !sr.is_confirmed_known() || !(settings::flag(sr.value, "browser") && settings::flag(sr.value, "control")) {
     return
   }
@@ -530,11 +530,11 @@ fn new_tab_from(s : ScreenSess, u : ScreenUi) -> Unit {
 ///|
 /// Tab `id` closed (its ×, ⌘W): where it is the one shown, the one after it is shown in its place (else the one
 /// before; none left, the viewer closes), as a browser does.
-fn close_tab(s : ScreenSess, u : ScreenUi, id : String, tabs : Array[mbt_compat::MbtJson], close : () -> Unit) -> Unit {
+fn close_tab(s : ScreenSess, u : ScreenUi, id : String, tabs : Array[codec::Json], close : () -> Unit) -> Unit {
   if !s.is_active_principal() {
     return
   }
-  let sr = signals::untracked(fn() { s.src.topic("screens", ({ let __mbt_pairs_588_61 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_588_61) })).get() })
+  let sr = signals::untracked(fn() { s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get() })
   if !sr.is_confirmed_known() {
     return
   }
@@ -546,8 +546,8 @@ fn close_tab(s : ScreenSess, u : ScreenUi, id : String, tabs : Array[mbt_compat:
   if !can_close {
     return
   }
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(id))])
-  (s.src.call)("screen.close", mbt_compat::MbtJson::Object(p), failed_said(sf::t("web-pages.screen.closeTabWhat")))
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("screen", codec::Json::String(id))])
+  (s.src.call)("screen.close", codec::Json::Object(p), failed_said(sf::t("web-pages.screen.closeTabWhat")))
   if id != s.screen {
     return
   }
@@ -574,8 +574,8 @@ fn browser_act(s : ScreenSess, call : String, what : String) -> Unit {
   if !s.is_active_principal() {
     return
   }
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen))])
-  (s.src.call)(call, mbt_compat::MbtJson::Object(p), failed_said(what))
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))])
+  (s.src.call)(call, codec::Json::Object(p), failed_said(what))
 }
 
 ///|
@@ -618,7 +618,7 @@ fn browser_key_do(s : ScreenSess, u : ScreenUi, code : String) -> Unit {
 
 ///|
 /// What failed of a call said as a toast (`what` it was meant to do, and why), as screen_act's.
-fn failed_said(what : String) -> (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit {
+fn failed_said(what : String) -> (Result[codec::Json, codec::Json]) -> Unit {
   fn(r) {
     match r {
       Ok(_) => ()

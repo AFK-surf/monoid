@@ -31,10 +31,13 @@ struct DevicePages {
   /// the turn of that wait (a later one taking its place).
   mut cold_at : Option[Int64]
   mut cold_turn : Int
+  /// When a chat's jobs shown next say something else by the clock (`chatJobs`' own `#againIn` moment), and its turn.
+  mut jobs_at : Option[Int64]
+  mut jobs_turn : Int
 }
 
 fn DevicePages::new() -> DevicePages {
-  DevicePages::{ fonts: FontsState::new(), places: None, on_places_saved: None, touched: [], focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0 }
+  DevicePages::{ fonts: FontsState::new(), places: None, on_places_saved: None, touched: [], focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0, jobs_at: None, jobs_turn: 0 }
 }
 
 /// A topic of the device's pages told again.

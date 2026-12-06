@@ -50,7 +50,7 @@ pub struct NodePart {
 /// a list's width a step (the theme's slide), the lists on it each its whole width. Tips in `tips`, pictures asked for
 /// on `stint`.
 pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], frame : ListsNodeFrame, tips : sf::TipLayer, stint : () -> Int, keep_rows? : () -> Bool, clip_inset? : () -> (Double, Double), sticky_docked? : signals::Signal[(Bool, Bool)]) -> Unit {
-  let keep_rows = match keep_rows { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let keep_rows = match keep_rows { Some(x) => x, None => fn() { false } }
 
   // (as large as what holds it gives it: over all of it, its frame's)
   v.clips(.Is(true), loc="src/sfpages/sidebar_node.mbt:52:3-52:20@stillfail") |> ignore
@@ -482,13 +482,13 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     let come : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
     let go : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
     let curtain : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-    { let __mbt_mit_472 = collections::ordered_map_iter_lazy(after); while true { match (__mbt_mit_472.next)() { Some((k, _)) => {
+    { let iter = collections::ordered_map_iter_lazy(after); while true { match (iter.next)() { Some((k, _)) => {
       if !collections::ordered_map_contains_mapkey(before, k) {
         come.set(k, true)
         curtain.set(k, true)
       }
     }, None => break } } }
-    { let __mbt_mit_478 = collections::ordered_map_iter_lazy(before); while true { match (__mbt_mit_478.next)() { Some((k, _)) => {
+    { let iter = collections::ordered_map_iter_lazy(before); while true { match (iter.next)() { Some((k, _)) => {
       if !collections::ordered_map_contains_mapkey(after, k) {
         go.set(k, true)
         curtain.set(k, true)
@@ -1202,7 +1202,7 @@ fn list_waiting_node(v : view::View, src : sfbase::Source, read : () -> (Option[
 /// new chat; with no station, the stations); in a side column (`at`), the sidebar's words (with no station, its link to
 /// them).
 fn list_empty_node(v : view::View, read : () -> (Option[sfbase::ChatsView], Option[String]), filter : String, at : sf::ListAt, unread? : () -> Bool) -> Unit {
-  let unread = match unread { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let unread = match unread { Some(x) => x, None => fn() { false } }
 
   let stations = fn() {
     match read().0 {
@@ -1306,7 +1306,7 @@ fn list_empty_node(v : view::View, read : () -> (Option[sfbase::ChatsView], Opti
 /// Each of the lists made once at its top (what is tucked over its rows in view): as a recording's list at its top
 /// (sfapp's tape: listTop) has it.
 pub fn lists_top() -> Unit {
-  { let __mbt_mit_1307 = collections::ordered_map_iter_lazy(list_scrolls); while true { match (__mbt_mit_1307.next)() { Some((_, s)) => {
+  { let it = collections::ordered_map_iter_lazy(list_scrolls); while true { match (it.next)() { Some((_, s)) => {
     s.put(0.0)
   }, None => break } } }
 }
@@ -1349,7 +1349,7 @@ fn search_tucked(view : Option[sfbase::ChatsView]) -> Bool {
     return false
   }
   match view {
-    Option::Some(__mbt_sp_1) if (match __mbt_sp_1.note { Option::Some(__mbt_sp_2) => __mbt_sp_2.empty == true, _ => false }) => match __mbt_sp_1.note { Option::Some(__mbt_sp_2) => false, _ => panic("unreachable") }
+    Option::Some(at) if (match at.note { Option::Some(pos) => pos.empty == true, _ => false }) => match at.note { Option::Some(pos) => false, _ => panic("unreachable") }
     Option::None => false
     Some(_) => true
     _ => panic("unreachable")
@@ -1937,7 +1937,7 @@ fn RowsMotion::lines(self : RowsMotion, lines : Array[String]) -> Array[String] 
   let order = self.undo_lines.to_array()
   collections::arr_sort_by(order, fn(a, b) { utf16::compare_utf16(a.0, b.0) })
   for g in order {
-    let (k, __mbt_tup_3) = g; let (_, after) = __mbt_tup_3
+    let (k, p) = g; let (_, after) = p
     let mut at = 0
     if after != "" {
       for i, kk in out {

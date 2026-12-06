@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "signals"
 
@@ -63,14 +63,14 @@ fn selection_intent_run(src : Source) -> Unit {
   selection_intent.reply.set("")
   selection_intent.model.set("")
   selection_intent.error.set("")
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None)), ("selection", mbt_compat::MbtJson::String(selection))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None)), ("selection", codec::Json::String(selection))])
   if message_ts != "" {
-    params.set("messageTs", mbt_compat::MbtJson::String(message_ts))
+    params.set("messageTs", codec::Json::String(message_ts))
   }
   if author != "" {
-    params.set("author", mbt_compat::MbtJson::String(author))
+    params.set("author", codec::Json::String(author))
   }
-  (src.call)("chat.selectionIntent", mbt_compat::MbtJson::Object(params), fn(res) {
+  (src.call)("chat.selectionIntent", codec::Json::Object(params), fn(res) {
     if selection_intent_serial.v != seq {
       return
     }
@@ -164,7 +164,7 @@ pub fn selection_intent_unpin(id : Int) -> Unit {
 /// Toggles collapsed/expanded state of a pinned reply card.
 pub fn selection_intent_toggle_collapse(id : Int) -> Unit {
   let cur = signals::untracked(fn() { pinned_intents.get() })
-  pinned_intents.set(collections::arr_map(cur, fn(p : PinnedIntent) { if p.id == id { { let __mbt_su_b_1 : PinnedIntent = p; PinnedIntent::{ origin: __mbt_su_b_1.origin, id: __mbt_su_b_1.id, draft: __mbt_su_b_1.draft, selection: __mbt_su_b_1.selection, intent: __mbt_su_b_1.intent, reply: __mbt_su_b_1.reply, model: __mbt_su_b_1.model, collapsed: !p.collapsed } } } else { p } }))
+  pinned_intents.set(collections::arr_map(cur, fn(p : PinnedIntent) { if p.id == id { PinnedIntent::{ ..p, collapsed: !p.collapsed } } else { p } }))
 }
 
 ///|
@@ -224,20 +224,20 @@ fn intent_note_run(src : Source, id : Int) -> Unit {
   guard collections::arr_search_by(signals::untracked(fn() { intent_notes.get() }), fn(n) { n.id == id }) is Some(i) else { return }
   let n = signals::untracked(fn() { intent_notes.get() })[i]
   intent_note_set(id, fn(n) { IntentNote::{ ..n, loading: true, intent: "", reply: "", model: "", error: "" } })
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(n.station)), ("thread", mbt_compat::MbtJson::Number(n.thread, Option::None)), ("selection", mbt_compat::MbtJson::String(n.selection))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(n.station)), ("thread", codec::Json::Number(n.thread, Option::None)), ("selection", codec::Json::String(n.selection))])
   if n.message_ts != "" {
-    params.set("messageTs", mbt_compat::MbtJson::String(n.message_ts))
+    params.set("messageTs", codec::Json::String(n.message_ts))
   }
   if n.author != "" {
-    params.set("author", mbt_compat::MbtJson::String(n.author))
+    params.set("author", codec::Json::String(n.author))
   }
-  (src.call)("chat.selectionIntent", mbt_compat::MbtJson::Object(params), fn(res) {
+  (src.call)("chat.selectionIntent", codec::Json::Object(params), fn(res) {
     match res {
       Ok(v) =>
       intent_note_set(id, fn(n) {
-        { let __mbt_su_b_2 : IntentNote = n; IntentNote::{ id: __mbt_su_b_2.id, draft: __mbt_su_b_2.draft, row: __mbt_su_b_2.row, anchor: __mbt_su_b_2.anchor, before: __mbt_su_b_2.before, station: __mbt_su_b_2.station, thread: __mbt_su_b_2.thread, selection: __mbt_su_b_2.selection, message_ts: __mbt_su_b_2.message_ts, author: __mbt_su_b_2.author, loading: false, intent: settings::text(Some(v), "intent"), reply: settings::text(Some(v), "reply"), model: settings::text(Some(v), "model"), error: __mbt_su_b_2.error } }
+        IntentNote::{ ..n, loading: false, intent: settings::text(Some(v), "intent"), reply: settings::text(Some(v), "reply"), model: settings::text(Some(v), "model") }
       })
-      Err(e) => intent_note_set(id, fn(n) { { let __mbt_su_b_3 : IntentNote = n; IntentNote::{ id: __mbt_su_b_3.id, draft: __mbt_su_b_3.draft, row: __mbt_su_b_3.row, anchor: __mbt_su_b_3.anchor, before: __mbt_su_b_3.before, station: __mbt_su_b_3.station, thread: __mbt_su_b_3.thread, selection: __mbt_su_b_3.selection, message_ts: __mbt_su_b_3.message_ts, author: __mbt_su_b_3.author, loading: false, intent: __mbt_su_b_3.intent, reply: __mbt_su_b_3.reply, model: __mbt_su_b_3.model, error: error_words(e) } } })
+      Err(e) => intent_note_set(id, fn(n) { IntentNote::{ ..n, loading: false, error: error_words(e) } })
     }
   })
 }

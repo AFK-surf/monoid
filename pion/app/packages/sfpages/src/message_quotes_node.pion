@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
@@ -23,10 +23,10 @@ import "view"
 /// quote_picture_key, sfbase's sent_part_take), growing to its place in it as a file sent does; all of it with the rest of
 /// what was sent (`fly`: SentFly's, each card its part sent_quote_part, its picture by its key).
 fn message_quotes_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, quotes : () -> Array[sfbase::Quote], files : () -> Array[sfbase::Attachment], mine : Bool, at : () -> String, said? : () -> Bool, shared_ids? : Array[String], flies_of? : (String) -> Option[(Double, Double, Double, Double)], fly? : SentFly) -> Unit {
-  let said = match said { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let shared_ids = match shared_ids { Some(__mbt_v) => __mbt_v, None => [] }
-  let flies_of = match flies_of { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let fly = match fly { Some(__mbt_v) => __mbt_v, None => sent_fly_alone }
+  let said = match said { Some(x) => x, None => fn() { false } }
+  let shared_ids = match shared_ids { Some(x) => x, None => [] }
+  let flies_of = match flies_of { Some(x) => x, None => fn(_) { Option::None } }
+  let fly = match fly { Some(x) => x, None => sent_fly_alone }
 
   let place = message_files_at(here, said)
   v.show(fn() { quotes().length() > 0 }, fn(cards) {
@@ -95,14 +95,14 @@ fn message_quotes_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 /// wide as the card has room for, a picture's and a video's box their data's, its corner concentric with the card's
 /// (quote_picture_corner).
 fn quote_picture_node(b : view::View, src : sfbase::Source, here : MessageNodeHere, place : MessageFilesAt, own : () -> Option[sfbase::Attachment], at : () -> String, flies_of? : () -> Option[(Double, Double, Double, Double)], fly? : SentFly, part? : String) -> Unit {
-  let flies_of = match flies_of { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let fly = match fly { Some(__mbt_v) => __mbt_v, None => sent_fly_alone }
-  let part = match part { Some(__mbt_v) => __mbt_v, None => "" }
+  let flies_of = match flies_of { Some(x) => x, None => fn() { Option::None } }
+  let fly = match fly { Some(x) => x, None => sent_fly_alone }
+  let part = match part { Some(x) => x, None => "" }
 
   let a = fn() {
     match own() {
       Some(a) => sfbase::sent_attachment_with_size((place.station)(), a)
-      Option::None => sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("")), ("path", mbt_compat::MbtJson::String(""))])))
+      Option::None => sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("")), ("path", codec::Json::String(""))])))
     }
   }
   let by = fn() -> Option[(String, String, String)] { Option::None }

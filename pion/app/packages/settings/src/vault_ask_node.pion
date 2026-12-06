@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "text"
@@ -58,12 +58,12 @@ let BITWARDEN_TARGET : String = "bitwarden:"
 /// pressed turns and neither takes a press till the core has it; what was typed goes with 允许 and is let go once it
 /// went, the keyboard with it.
 pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request : () -> String, answer : () -> Option[Answer], save : () -> Bool, typed : () -> Option[Typed], timeout : () -> (String, Int), foot~ : Bool, describe? : () -> Bool, remove? : () -> Bool, browse? : () -> Bool, targets? : () -> Array[(String, String, Bool)], extra? : (view::View) -> Unit, bitwarden_save? : () -> Option[(String, String, String, String)], default_vault? : () -> String) -> Unit {
-  let describe = match describe { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let remove = match remove { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let browse = match browse { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let targets = match targets { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
-  let bitwarden_save = match bitwarden_save { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let default_vault = match default_vault { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let describe = match describe { Some(v2) => v2, None => fn() { false } }
+  let remove = match remove { Some(v2) => v2, None => fn() { false } }
+  let browse = match browse { Some(v2) => v2, None => fn() { false } }
+  let targets = match targets { Some(v2) => v2, None => fn() { [] } }
+  let bitwarden_save = match bitwarden_save { Some(v2) => v2, None => fn() { Option::None } }
+  let default_vault = match default_vault { Some(v2) => v2, None => fn() { "" } }
 
   let lasts = fn() {
     match answer() {
@@ -159,7 +159,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       utf16::trim(field_of("/secret").text(), chars=" \n\t") == ""
     })
   }
-  let act = fn(yes : Bool, call : String, what : String, params : mbt_compat::MbtJson) {
+  let act = fn(yes : Bool, call : String, what : String, params : codec::Json) {
     if core.read_only != "" {
       (core.say)(core.read_only)
       return
@@ -267,24 +267,24 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       let m = minutes()
       let what = tr(if b { "android-settings.vault.act.allowBrowseWhat" } else if remove() { "android-settings.vault.act.removeWhat" } else if describe() { "android-settings.vault.act.changeWhat" } else if s { "android-settings.vault.act.saveWhat" } else { "android-settings.vault.act.allowWhat" })
       let chosen = if b { "once" } else if !t || sc == "once" { if s { "once" } else { sc } } else if m <= 60 { "hour" } else { "chat" }
-      let params : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(ws())), ("request", str(request())), ("scope", str(chosen))]
+      let params : Array[(String, codec::Json)] = [("workspace", str(ws())), ("request", str(request())), ("scope", str(chosen))]
       if b {
         match vault_browse_picked.get(request()) {
           Option::Some(p) =>
-          params.push(("items", mbt_compat::MbtJson::Array(collections::arr_map(p.items, fn(it) {
+          params.push(("items", codec::Json::Array(collections::arr_map(p.items, fn(it) {
             obj([("workspace", str(it.workspace)), ("vault", str(it.vault)), ("item", str(it.item))])
           }))))
           Option::None => ()
         }
       }
       if t && sc != "once" {
-        params.push(("timeout", obj([("kind", str(sc)), ("seconds", mbt_compat::MbtJson::Number((m * 60).to_double(), Option::None))])))
+        params.push(("timeout", obj([("kind", str(sc)), ("seconds", codec::Json::Number((m * 60).to_double(), Option::None))])))
       }
       if typed() is Some(_) {
-        let given : Array[(String, mbt_compat::MbtJson)] = match (picks_file(), file()) {
+        let given : Array[(String, codec::Json)] = match (picks_file(), file()) {
           (true, Some((content, name))) => [("secret", str(content)), ("filename", str(name))]
           _ => {
-            let given : Array[(String, mbt_compat::MbtJson)] = [("secret", str(field_of("/secret").text()))]
+            let given : Array[(String, codec::Json)] = [("secret", str(field_of("/secret").text()))]
             let user = if asks_user() { field_of("/username").text() } else { "" }
             if utf16::trim(user, chars=" ") != "" {
               given.push(("username", str(user)))
@@ -316,7 +316,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         return
       }
       let r = request()
-      let pairs : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(ws())), ("request", str(r))]
+      let pairs : Array[(String, codec::Json)] = [("workspace", str(ws())), ("request", str(r))]
       match bitwarden_save() {
         Some((_, name, _, _)) => pairs.push(("name", str(name)))
         Option::None => ()
@@ -324,7 +324,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       let mut given = ""
       if typed() is Some(_) && !picks_file() {
         let secret = field_of("/secret").text()
-        let tp : Array[(String, mbt_compat::MbtJson)] = [("secret", str(secret))]
+        let tp : Array[(String, codec::Json)] = [("secret", str(secret))]
         let user = if asks_user() { utf16::trim(field_of("/username").text(), chars=" ") } else { "" }
         if user != "" {
           tp.push(("username", str(user)))
@@ -606,9 +606,9 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
 /// (`mine()`), or a line where there is no answer to give here (`who()`: whose it is); nothing while the topic has not
 /// come.
 pub fn vault_actions_node(v : view::View, core : Core, ws : () -> String, request : () -> String, mine : () -> Bool, who? : () -> Option[String]) -> Unit {
-  let who = match who { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+  let who = match who { Some(x) => x, None => fn() { Option::None } }
 
-  let row = fn() -> Option[mbt_compat::MbtJson] {
+  let row = fn() -> Option[codec::Json] {
     let req = request()
     for r in items(vaults_of(core, ws()), "requests") {
       if text(Some(r), "id") == req {
@@ -715,7 +715,7 @@ fn vault_asked_notes_text(ask : Asked, request : String) -> String {
 /// What is asked in `v` (vault_asked's, as nodes), as `ask()` says it now: its title, the agent's reason, the command
 /// (one line of it; `full_command`: all of it, a history's), how it is given, and only what is out of the ordinary.
 fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, request? : () -> String, dismiss? : (view::View) -> Unit, chosen? : () -> Option[(String, String, Bool)]) -> Unit {
-  let request = match request { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let request = match request { Some(x) => x, None => fn() { "" } }
 
   v.box(fn(w) {
     sf::style_node(w, fn() { sf::ask_what }, loc="src/sfapp/settings/vault_ask_node.mbt:723:5-723:45@stillfail")
@@ -920,7 +920,7 @@ fn ask_top_dismiss_node(v : view::View, shown : () -> Bool, label : () -> String
 /// with the card's title above the hairline; when `standalone()` is true (no action buttons beneath it),
 /// adds bottom breathing room clear of the 26pt bottom corners.
 fn ask_tray_note_node(v : view::View, words : () -> String, standalone? : () -> Bool) -> Unit {
-  let standalone = match standalone { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let standalone = match standalone { Some(x) => x, None => fn() { false } }
 
   v.box(fn(n) {
     n
@@ -1058,7 +1058,7 @@ pub fn ask_tray_node(parent : view::View, body : (view::View) -> Unit) -> Unit {
 /// what is asked, and its answer at its foot as the card says it (`answer()`: card_answer), answered in place once
 /// `ended()` says how it went (status, scope).
 pub fn vault_card_node(v : view::View, core : Core, ws : () -> String, request : () -> String, ask : () -> Asked, answer : () -> Answer, ended : () -> Option[(String, String)], bitwarden_enabled? : () -> Bool) -> Unit {
-  let bitwarden_enabled = match bitwarden_enabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let bitwarden_enabled = match bitwarden_enabled { Some(x) => x, None => fn() { false } }
   let can_deny = fn() {
     ended() is Option::None && ((match answer() { .Approve(_) | .SetUp | .Empty | .NoKey => true, _ => false }))
   }
@@ -1102,7 +1102,7 @@ pub fn vault_ask_details_node(v : view::View, ask : () -> Asked) -> Unit {
 /// How a request ended in `v` (vault_outcome's, as nodes), as `status()` (granted, denied, else expired) and `scope()`
 /// say it now: a dot (green once granted) and its words. `inline`, `history`: ask_outcome_node's.
 pub fn vault_outcome_node(v : view::View, ask : () -> Asked, status : () -> String, scope_ : () -> String, inline : () -> Bool, history? : Option[(view::View) -> Unit]) -> Unit {
-  let history = match history { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let history = match history { Some(x) => x, None => Option::None }
 
   ask_outcome_node(v, fn() { status() == "granted" }, fn() { vault_outcome_words(ask(), status(), scope_()) }, inline, history=history)
 }
@@ -1112,7 +1112,7 @@ pub fn vault_outcome_node(v : view::View, ask : () -> Asked, status : () -> Stri
 /// vault page's waiting requests, the viewer's to answer): what is asked (`ask()`), and its answer at its foot as that
 /// topic says it, `extra` after its buttons (its chat's way there).
 pub fn vault_request_node(v : view::View, core : Core, ws : () -> String, request : () -> String, ask : () -> Asked, extra? : (view::View) -> Unit, bitwarden_enabled? : () -> Bool) -> Unit {
-  let bitwarden_enabled = match bitwarden_enabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let bitwarden_enabled = match bitwarden_enabled { Some(x) => x, None => fn() { false } }
   // (how it is answered here, worked out once for each change of the vaults' view: what its foot shows reads that alone,
   // not the view whole as another request or a vault's count changes)
   let said_now = signals::computed(fn(_) { topic_answer(core, ws(), request(), true, Option::None) }, loc="src/sfapp/settings/vault_ask_node.mbt:1175:18-1175:94@stillfail")

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "utf16"
@@ -224,7 +224,7 @@ fn excerpt_trim_start(chars : Array[Char], start : Int) -> String {
   while s < chars.length() && excerpt_is_space(chars[s]) {
     s += 1
   }
-  utf16::from_chars(({ let __mbt_sl_1 = chars; collections::array_slice_clamp(__mbt_sl_1, s, __mbt_sl_1.length()) }))
+  utf16::from_chars(({ let xs = chars; collections::array_slice_clamp(xs, s, xs.length()) }))
 }
 
 ///|
@@ -300,7 +300,7 @@ fn excerpt_take_prefix(text : String, max_units : Double) -> (String, String) {
 ///|
 /// Keeps the trailing ~`max_units` of preceding context, snapping cleanly on the left.
 pub fn trim_before_context(before : String, max_units? : Double) -> String {
-  let max_units = match max_units { Some(__mbt_v) => __mbt_v, None => excerpt_context_max_units }
+  let max_units = match max_units { Some(v) => v, None => excerpt_context_max_units }
 
   let trimmed = utf16::trim(before, chars=" \n\t\r")
   if utf16::str_is_empty(trimmed) {
@@ -349,7 +349,7 @@ pub fn trim_before_context(before : String, max_units? : Double) -> String {
 ///|
 /// Keeps the leading ~`max_units` of following context, snapping cleanly on the right.
 pub fn trim_after_context(after : String, max_units? : Double) -> String {
-  let max_units = match max_units { Some(__mbt_v) => __mbt_v, None => excerpt_context_max_units }
+  let max_units = match max_units { Some(v) => v, None => excerpt_context_max_units }
 
   let trimmed = utf16::trim(after, chars=" \n\t\r")
   if utf16::str_is_empty(trimmed) {
@@ -367,7 +367,7 @@ fn excerpt_bounded_head(s : String, max_chars : Int) -> (String, Bool) {
   let out = StringBuilder()
   let mut count = 0
   let mut truncated = false
-  { let __mbt_s_396 = s; let __mbt_sn_396 = __mbt_s_396.length(); let mut __mbt_sp_396 = 0; while __mbt_sp_396 < __mbt_sn_396 { let (__mbt_ch_396, __mbt_spn_396) = utf16::cursor_step(__mbt_s_396, __mbt_sp_396); __mbt_sp_396 = __mbt_spn_396; let c = __mbt_ch_396;
+  { let str = s; let n = str.length(); let mut at = 0; while at < n { let (ch, next) = utf16::cursor_step(str, at); at = next; let c = ch;
     if count >= max_chars {
       truncated = true
       break
@@ -384,7 +384,7 @@ fn measure_excerpt_stats(s : String) -> (Int, Double) {
   let mut chars = 0
   let mut units = 0.0
   let mut prev_nl = false
-  { let __mbt_s_413 = s; let __mbt_sn_413 = __mbt_s_413.length(); let mut __mbt_sp_413 = 0; while __mbt_sp_413 < __mbt_sn_413 { let (__mbt_ch_413, __mbt_spn_413) = utf16::cursor_step(__mbt_s_413, __mbt_sp_413); __mbt_sp_413 = __mbt_spn_413; let c = __mbt_ch_413;
+  { let str = s; let n = str.length(); let mut at = 0; while at < n { let (ch, next) = utf16::cursor_step(str, at); at = next; let c = ch;
     if c == '\n' {
       if prev_nl {
         // Second newline of a paragraph break: upgrade single break to paragraph break.
@@ -539,30 +539,30 @@ pub fn plan_excerpt_cards(payload : ExcerptPayload, requested : ExcerptMode) -> 
 // ── Markdown AST plain-text extraction & context matching ──────────────────
 
 ///|
-fn excerpt_md_span(j : mbt_compat::MbtJson, text : String) -> Option[String] {
+fn excerpt_md_span(j : codec::Json, text : String) -> Option[String] {
   match j {
-    mbt_compat::MbtJson::String(s) => Some(s)
-    __mbt_mc_5 => match __mbt_mc_5 { mbt_compat::MbtJson::Array(__mbt_ap_4) => if __mbt_ap_4.length() == 2 { let __mbt_el_6 = __mbt_ap_4[0]; let __mbt_el_7 = __mbt_ap_4[1]; match (__mbt_el_6, __mbt_el_7) { (mbt_compat::MbtJson::Number(__mbt_pb_a_2, _), mbt_compat::MbtJson::Number(__mbt_pb_b_3, _)) => if ({ let a = __mbt_pb_a_2; let b = __mbt_pb_b_3; a >= 0.0 && b >= a && b <= utf16::len(text).to_double() }) { { let a = __mbt_pb_a_2; let b = __mbt_pb_b_3; Some(utf16::clamped_view(text, start=a.to_int(), end=b.to_int())) } } else { match __mbt_mc_5 { _ => Option::None } }, _ => match __mbt_mc_5 { _ => Option::None } } } else { match __mbt_mc_5 { _ => Option::None } }, _ => match __mbt_mc_5 { _ => Option::None } }
+    codec::Json::String(s) => Some(s)
+    node => match node { codec::Json::Array(xs) => if xs.length() == 2 { let el = xs[0]; let item = xs[1]; match (el, item) { (codec::Json::Number(a0, _), codec::Json::Number(b0, _)) => if ({ let a = a0; let b = b0; a >= 0.0 && b >= a && b <= utf16::len(text).to_double() }) { { let a = a0; let b = b0; Some(utf16::clamped_view(text, start=a.to_int(), end=b.to_int())) } } else { match node { _ => Option::None } }, _ => match node { _ => Option::None } } } else { match node { _ => Option::None } }, _ => match node { _ => Option::None } }
   }
 }
 
 ///|
-fn excerpt_md_inlines(nodes : Array[mbt_compat::MbtJson], text : String, out : StringBuilder) -> Unit {
+fn excerpt_md_inlines(nodes : Array[codec::Json], text : String, out : StringBuilder) -> Unit {
   for j in nodes {
     if excerpt_md_span(j, text) is Some(w) {
       out.write_string(w)
       continue
     }
     match j {
-      mbt_compat::MbtJson::Array(a) if a.length() >= 1 => {
+      codec::Json::Array(a) if a.length() >= 1 => {
         let name = match a[0] {
-          mbt_compat::MbtJson::String(s) => s
+          codec::Json::String(s) => s
           _ => ""
         }
-        let (kids, attrs) = if a.length() > 1 && a[1] is mbt_compat::MbtJson::Array(ch) {
-          (ch, if a.length() > 2 { a[2] } else { mbt_compat::MbtJson::Null })
+        let (kids, attrs) = if a.length() > 1 && a[1] is codec::Json::Array(ch) {
+          (ch, if a.length() > 2 { a[2] } else { codec::Json::Null })
         } else {
-          ([], if a.length() > 1 { a[1] } else { mbt_compat::MbtJson::Null })
+          ([], if a.length() > 1 { a[1] } else { codec::Json::Null })
         }
         let attr_str = fn(k : String) -> String {
           match settings::field(Some(attrs), k) {
@@ -588,18 +588,18 @@ fn excerpt_md_inlines(nodes : Array[mbt_compat::MbtJson], text : String, out : S
 }
 
 ///|
-fn excerpt_md_blocks(nodes : Array[mbt_compat::MbtJson], text : String, paras : Array[String]) -> Unit {
+fn excerpt_md_blocks(nodes : Array[codec::Json], text : String, paras : Array[String]) -> Unit {
   for j in nodes {
     match j {
-      mbt_compat::MbtJson::Array(a) if a.length() >= 1 => {
+      codec::Json::Array(a) if a.length() >= 1 => {
         let name = match a[0] {
-          mbt_compat::MbtJson::String(s) => s
+          codec::Json::String(s) => s
           _ => ""
         }
-        let (kids, attrs) = if a.length() > 1 && a[1] is mbt_compat::MbtJson::Array(ch) {
-          (ch, if a.length() > 2 { a[2] } else { mbt_compat::MbtJson::Null })
+        let (kids, attrs) = if a.length() > 1 && a[1] is codec::Json::Array(ch) {
+          (ch, if a.length() > 2 { a[2] } else { codec::Json::Null })
         } else {
-          ([], if a.length() > 1 { a[1] } else { mbt_compat::MbtJson::Null })
+          ([], if a.length() > 1 { a[1] } else { codec::Json::Null })
         }
         match name {
           "p" | "h" => {
@@ -659,7 +659,7 @@ fn excerpt_md_blocks(nodes : Array[mbt_compat::MbtJson], text : String, paras : 
 /// Extracts plain-text paragraphs from a message's parsed Markdown AST, falling back to its raw text.
 pub fn message_plain_paragraphs(m : sfbase::Message) -> Array[String] {
   match m.md {
-    Some(mbt_compat::MbtJson::Array(blocks)) => {
+    Some(codec::Json::Array(blocks)) => {
       let paras : Array[String] = []
       excerpt_md_blocks(blocks, m.text, paras)
       if !paras.is_empty() {
@@ -726,7 +726,7 @@ fn excerpt_locate_start(paragraphs : Array[String], before_hint : String, needle
     let cs = utf16::scalars(before_hint)
     let max_n = if cs.length() < 24 { cs.length() } else { 24 }
     for let mut n = max_n; n >= 1; n = n - 1 {
-      let tail = utf16::from_chars(({ let __mbt_sl_8 = cs; collections::array_slice_clamp(__mbt_sl_8, cs.length() - n, __mbt_sl_8.length()) }))
+      let tail = utf16::from_chars(({ let xs = cs; collections::array_slice_clamp(xs, cs.length() - n, xs.length()) }))
       let pat = tail + needle
       for pi in 0..<paragraphs.length() {
         if utf16::find(paragraphs[pi], pat) is Some(i) {
@@ -917,7 +917,7 @@ pub fn build_excerpt_payload(paragraphs : Array[String], raw_selected : String, 
 /// Formats epoch milliseconds as local `YYYY.MM.DD` (Swiss poster date) using `offset_min` (`@ui.utc_offset_min`).
 /// Returns `""` for invalid/zero timestamps.
 pub fn format_excerpt_date(at_ms : Double, offset_min? : Int) -> String {
-  let offset_min = match offset_min { Some(__mbt_v) => __mbt_v, None => 0 }
+  let offset_min = match offset_min { Some(v) => v, None => 0 }
 
   // Reject unset/fixture-ordinal timestamps prior to year 2000.
   if at_ms < 946684800000.0 {
