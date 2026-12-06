@@ -71,6 +71,7 @@ test "core-flows: an Android share starts a scoped native offer and stop closes 
   ad_must(base_codec::json_get(ch_later(core, 17), "ok").is_some() &&
     ports == [41235, 41234] && offers.length() == 4, "pair and hold use both ports from the manual offer")
   let _ = ch_ok(core, 15, "adb.stop", "{}")
+  ad_must(!(offers[3].may)(), "stop revokes the offer before its asynchronous cleanup runs")
   let _ = rt.run_ready()
   ad_must(!(offers[3].may)() && offers[3].ended.poll().is_none(), "stopping removes the offer's authority without a reply from the station")
   let off = phone_topic(core, 16)

@@ -22,6 +22,7 @@ struct AdbOffer {
   until : Int64
   manual : Bool
   lifetime : effect::EffectScope
+  mut live : Bool
   mut state : base_codec::Json
 }
 
@@ -63,6 +64,7 @@ fn ClientCore::adb_stop_manual(self : ClientCore) -> Unit {
   match self.adb.manual_offer {
     Some(offer) => {
       self.adb.manual_offer = None
+      offer.live = false
       offer.lifetime.close_now()
     }
     None => ()
@@ -81,6 +83,7 @@ fn ClientCore::adb_end_grant_offer(self : ClientCore, st : String) -> Unit {
   match self.adb.grant_offers.get(st) {
     Some(offer) => {
       self.adb.grant_offers.remove(st)
+      offer.live = false
       offer.lifetime.close_now()
       self.adb.touched = true
     }
@@ -89,7 +92,7 @@ fn ClientCore::adb_end_grant_offer(self : ClientCore, st : String) -> Unit {
 }
 
 fn ClientCore::adb_offer_valid(self : ClientCore, offer : AdbOffer) -> Bool {
-  if offer.lifetime.is_closed() || !self.adb_lends() || (offer.manual && self.rt.now() >= offer.until) ||
+  if !offer.live || offer.lifetime.is_closed() || !self.adb_lends() || (offer.manual && self.rt.now() >= offer.until) ||
   !self.adb_cap_valid(offer.station, offer.cap) || self.write_refused(offer.station).is_some() {
     return false
   }
@@ -133,7 +136,7 @@ fn ClientCore::adb_reconcile_lends(self : ClientCore, wanted : Array[String]) ->
 
 fn ClientCore::adb_open_offer(self : ClientCore, station : String, ports : base_codec::Json, cap : (String, Int64), until : Int64, manual : Bool) -> AdbOffer {
   let lifetime = self.rt.new_scope()
-  let offer = AdbOffer::{ station: station, ports: ports, cap: cap, until: until, manual: manual, lifetime: lifetime, state: base_codec::json_obj([]) }
+  let offer = AdbOffer::{ station: station, ports: ports, cap: cap, until: until, manual: manual, lifetime: lifetime, live: true, state: base_codec::json_obj([]) }
   self.adb.touched = true
   let _ = lifetime.fork_quiet_named("adb:offer", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     let host = match self.adb.lend_host {
@@ -141,7 +144,7 @@ fn ClientCore::adb_open_offer(self : ClientCore, station : String, ports : base_
       None => { self.adb_close_offer(offer); done(effect::Exit::Succeeded(())); return }
     }
     let keep = (host.start)(self, station, self.lang, ports, lifetime, fn() -> Bool { self.adb_offer_valid(offer) }, fn(state : base_codec::Json) -> Unit {
-      if !lifetime.is_closed() {
+      if offer.live && !lifetime.is_closed() {
         offer.state = state
         self.adb.touched = true
       }
@@ -152,7 +155,7 @@ fn ClientCore::adb_open_offer(self : ClientCore, station : String, ports : base_
     let _ = lifetime.fork_quiet_named("adb:share-deadline", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
       // timer: the explicitly shared phone's deadline
       effect::sleep_k((until - self.rt.now()).to_int(), fn(ex : effect::Exit[Unit]) -> Unit {
-        if ex is effect::Exit::Succeeded(_) && !lifetime.is_closed() {
+        if ex is effect::Exit::Succeeded(_) && offer.live {
           self.adb_stop_manual()
           self.adb.touched = true
         }
@@ -179,8 +182,8 @@ fn ClientCore::adb_renew_offers(self : ClientCore) -> Unit {
 }
 
 fn ClientCore::adb_close_offer(self : ClientCore, offer : AdbOffer) -> Unit {
-  // A callback on a closed scope cannot take a newer offer off the same station.
-  if offer.lifetime.is_closed() { return }
+  // An old callback can run before its scope's close task starts.
+  if !offer.live { return }
   if offer.manual { self.adb_stop_manual() } else { self.adb_end_grant_offer(offer.station) }
 }
 
