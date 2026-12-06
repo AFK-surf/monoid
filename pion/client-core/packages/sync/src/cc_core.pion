@@ -386,6 +386,8 @@ pub struct ClientCore {
   xshare : XshareAsking
   /// In-memory overview & projection cache + work counters (`overview_fit.pion`).
   pub overview_cache : OverviewCache
+  /// Memoized `chat #opened` sub-chat lists (`cc_chat_opened.pion`, LRU max 16).
+  opened_kept : OpenedKeptState
   /// Cumulative per-part durations in ms (`spent.ts` `timed`, e.g. `"pick.make"`).
   spent_ms : Map[String, Int64]
   /// Optional monotonic clock override for `timed_part` (defaults to `self.rt.now()`).
@@ -675,6 +677,7 @@ pub fn ClientCore::new(
     vaults_set_up: false,
     xshare: XshareAsking::new(),
     overview_cache: OverviewCache::new(),
+    opened_kept: OpenedKeptState::new(),
     spent_ms: Map::new(),
     spent_clock: None,
   }

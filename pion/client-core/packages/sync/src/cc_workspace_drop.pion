@@ -72,6 +72,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     }
   }
   self.forget_drawn_workspace(ws)
+  self.opened_kept_forget_workspace(ws, stations)
   self.forget_chat_pages(ws + "/")
   let kept_scopes : Array[(String, ChatsChangedScope)] = []
   for pair in self.pending_chats_changed_scopes {
