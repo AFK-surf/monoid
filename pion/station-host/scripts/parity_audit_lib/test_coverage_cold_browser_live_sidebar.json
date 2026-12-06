@@ -3,9 +3,9 @@
   "scope": "station/test/cold*.test.ts (8) + browser*.test.ts (7) + live*.test.ts (7) + sidebar*.test.ts (7)",
   "total": 29,
   "summary": {
-    "partial": 19,
+    "partial": 15,
     "deferred_gap": 2,
-    "ported_new": 8
+    "ported_new": 12
   },
   "entries": [
     {
@@ -301,11 +301,23 @@
         {
           "file": "pion/station-host/host_connects/src/domain_devices_screens_browser_test.pion",
           "test": "parity(browser-video-encode): Matroska MJPEG header and frame blocks carry EBML/V_MJPEG/dimensions and JPEG payload"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_ffmpeg_test.pion",
+          "test": "browser FFmpeg peak bitrate stays positive at 15, 20, and 25 Mbps"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_ffmpeg_test.pion",
+          "test": "browser FFmpeg changes its active bitrate after the threshold and cooldown"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_ffmpeg_test.pion",
+          "test": "parity(browser-video-encode): Matroska V_MJPEG packetizer wraps header and JPEG frames with EBML/SimpleBlock framing"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Browser encoder fixture matrix for chunked offsets, encoder reconfiguration, queue overflow and encoder-free fallback (screen_avc Annex-B -> AVCC framing now covered)"
+        "Live HelperVideoEncoder / FfmpegVideoEncoder subprocess matrix for chunked offsets, encoder reconfiguration, queue overflow and encoder-free fallback (screen_avc Annex-B -> AVCC framing, bitrate adaptation, and Matroska V_MJPEG packetizer now covered)"
       ],
       "notes": "Both browser engines share the AVCC packaging code. Linux FFmpeg and the macOS Helper produce real browser H.264 frames, decoded by FFmpeg. A keyframe request works on static Chromium and Farview pages."
     },
@@ -381,22 +393,24 @@
     },
     {
       "ts_file": "station/test/live-follow-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
           "test": "parity(live-follow-bounded): real locate::Locator follows a new transcript past 513 old ones in bounded slices"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/locate_bounded_regression_test.pion",
+          "test": "parity(live-locate-bounded,live-follow-bounded): real Locator walks 513 sources and follows source-next with <=256 per-slice row/path bounds and completion"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Per-slice row/path count bound (<= 256) and new transcript content ('new') delivery notification assertion"
-      ],
-      "notes": "Drives real locate::Locator::heard and locate::history_sources rotating to a new transcript past 513 old sources; per-slice row/path <= 256 bound and 'new' content notification remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: drives real locate::Locator::heard and locate::history_sources rotating to a new transcript past 513 old sources with sql_db::Db::set_query_observer proving <=256 per-slice row/path bounds and final 'new' transcript completion."
     },
     {
       "ts_file": "station/test/live-follow-order.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/sessions_jobs_live/src/jobs_live_test.pion",
@@ -417,28 +431,32 @@
         {
           "file": "pion/station-main/packages/station_sessions_host/src/live_host_identity_parity_test.pion",
           "test": "parity(live-follow-order): LiveHost briefed guard and stamp_posting_identity stamp live external posts without overwriting historical catch-up or own-thread posts"
+        },
+        {
+          "file": "pion/station-main/packages/station_sessions_host/src/live_host_identity_parity_test.pion",
+          "test": "parity(live-follow-order,live-locate-lifecycle): LiveHost cancels in-flight locate on unfollow, watching=false, and close while ignoring late replies"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Host-side abort/cancellation of an in-flight locate operation when LiveHost::handle_tell receives unfollow (live_host.pion:726 increments unfollow_count without cancelling the in-flight locate)"
-      ],
-      "notes": "All 7 live-follow-order.test.ts state-machine scenarios (including unfollow tells on turnEnded/second moved, exact retry counts, same-path runtime change reread, and LiveHost briefed guard + stamp_posting_identity) are verified; host-side in-flight locate cancellation on unfollow remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: all 7 live-follow-order.test.ts scenarios including LiveHost host-side in-flight locate cancellation on unfollow/close and late-reply suppression are verified."
     },
     {
       "ts_file": "station/test/live-locate-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
           "test": "parity(live-locate-bounded): real locate::Locator and history_sources walk 513 sources in bounded cooperative slices"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/locate_bounded_regression_test.pion",
+          "test": "parity(live-locate-bounded,live-follow-bounded): real Locator walks 513 sources and follows source-next with <=256 per-slice row/path bounds and completion"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Per-slice scanned row/path bound (<= 256) and final locate completion assertion (current Locator snapshot reads all 513 rows once)"
-      ],
-      "notes": "Drives real locate::Locator::heard and locate::history_sources over 513 runtime_sessions rows with sql_db::Db::set_query_observer verifying single-snapshot SQL reads and 0 extra SQL reads across cooperative hints/accepted rounds; per-slice scanned row bound and final locate completion remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: real locate::Locator over 513 runtime_sessions rows with sql_db::Db::set_query_observer proves <=256 per-slice row/path bounds and final locate completion."
     },
     {
       "ts_file": "station/test/live-locate-hints.test.ts",
@@ -465,7 +483,7 @@
     },
     {
       "ts_file": "station/test/live-locate-lifecycle.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/sessions_jobs_live/src/jobs_live_test.pion",
@@ -478,13 +496,15 @@
         {
           "file": "pion/station/packages/sessions_jobs_live/src/live_follow_lifecycle_parity_test.pion",
           "test": "parity(live-locate-lifecycle): shared pending locate, unsubscribe vs forget handover tails, and slow locate announcement"
+        },
+        {
+          "file": "pion/station-main/packages/station_sessions_host/src/live_host_identity_parity_test.pion",
+          "test": "parity(live-follow-order,live-locate-lifecycle): LiveHost cancels in-flight locate on unfollow, watching=false, and close while ignoring late replies"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Host-side abort/cancellation of an in-flight locate operation when LiveHost::handle_tell receives watching false on unsubscribe/forget (live_host.pion:712 removes watching entry without cancelling the in-flight locate)"
-      ],
-      "notes": "All 3 live-locate-lifecycle.test.ts LiveCtx scenarios (shared pending locate, unsubscribe vs forget carried handover tails with watching false tells, and slow locate exceeding 40ms timer with start=1 across withReader=false/true) are verified; host-side in-flight locate cancellation remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: all 3 live-locate-lifecycle.test.ts LiveCtx scenarios plus host-side in-flight locate cancellation on watching=false and close are verified."
     },
     {
       "ts_file": "station/test/live-locator.test.ts",
@@ -501,13 +521,17 @@
         {
           "file": "pion/station/packages/locate/src/locate_test.pion",
           "test": "Rollouts::find answers as a look through every rollout in order, for any id"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/locate_bounded_regression_test.pion",
+          "test": "parity(live-locator): Locator concurrent large+small interleaving, cancel isolation, and replaced-session tokenHash identity"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live locator retrying when session changes after worker snapshot, preventing predecessor leak on replaced key, and cancelling blocked locator to unblock another session"
+        "Node JS worker_threads stall-termination wrapper (blocked worker timeout & respawn is Node-only; Pion runs cooperative Locator slices in-process)"
       ],
-      "notes": "Core locate Finder/Rollouts parity covered; concurrent worker snapshot-retry and cancellation assertions remain partial."
+      "notes": "Core locate Finder/Rollouts parity plus concurrent large+small interleaving, cancel isolation, and replaced-session tokenHash identity covered; Node JS worker_threads stall-termination remains Node-only/partial."
     },
     {
       "ts_file": "station/test/live-reader-close.test.ts",
