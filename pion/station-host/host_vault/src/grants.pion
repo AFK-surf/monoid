@@ -151,7 +151,7 @@ fn check_listing(item : Item, mode : String, hosts : Array[String]) -> Result[Un
 }
 
 fn insert_request(tx : sql_db::Db, ws : String, session : String, vault_id : String,
-  item : Item, q : UseRequest, box : String, now : Int64) -> Result[Unit, GrantError] {
+  item : Item, q : UseRequest, box : String, now : Int64, cross : Option[(String, String, String)] = None) -> Result[Unit, GrantError] {
   let hosts = if q.hosts.length() == 0 && (q.mode == "proxy" || q.mode == "browser") {
     arr(item.listing, "hosts")
   } else { q.hosts }
@@ -162,9 +162,21 @@ fn insert_request(tx : sql_db::Db, ws : String, session : String, vault_id : Str
     ("reason", text(q.reason)), ("command", text(q.command)), ("timeout", timeout_json(q.timeout)), ("box", text(box)),
     ("at", base_codec::json_int64(now)), ("status", text("pending")),
   ]
-  if vault_id == "plain" { fields.push(("owner", text(item.owner))) }
-  if vault_id != "plain" && q.mode == "browser" {
-    if let Some(renewal) = browser_renewal_for(tx,ws,q.item)? { fields.push(("renewal",renewal)) }
+  match cross {
+    Some((cws, cws_name, cvault_name)) => {
+      if item.owner != "" { fields.push(("owner", text(item.owner))) }
+      fields.push(("cross", base_codec::json_obj([
+        ("workspace", text(cws)),
+        ("workspaceName", text(cws_name)),
+        ("vaultName", text(cvault_name)),
+      ])))
+    }
+    None => {
+      if vault_id == "plain" { fields.push(("owner", text(item.owner))) }
+      if vault_id != "plain" && q.mode == "browser" {
+        if let Some(renewal) = browser_renewal_for(tx,ws,q.item)? { fields.push(("renewal",renewal)) }
+      }
+    }
   }
   let sql = "INSERT INTO vault_requests(ws,id,session,status,body) SELECT ?1,?2,?3,'pending',?4 " +
   "WHERE NOT EXISTS (SELECT 1 FROM vault_grants WHERE ws=?1 AND id=?2) ON CONFLICT(ws,id) DO NOTHING"
