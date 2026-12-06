@@ -725,3 +725,28 @@ test "memory kept: latest contact is saved at the cadence without another respon
   let _ = core.drain_frame()
   ch_must(b6b_kept_contact(core, st) == started / 1000L + 5L, "cadence writes the exact latest contact")
 }
+
+test "b6d contact: cache.clear settles a pending contact before its own atomic deletes" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let peer = ChStation::new()
+  let core = ch_core(rt, peer, backing=Some(sim))
+  let st = ch_st("st1")
+  core.attach_station_transport(st, peer.transport())
+  let start = sim.ran.length()
+  b6b_contact_reply(core, rt, peer, st, 921)
+  ch_must(b6b_contact_sql_since(sim, start, "COMMIT") == 0, "the contact transaction is pending")
+  let _ = ch_call(core, 922, "cache.clear", b6b_params(st, fields=",\"thread\":7"))
+  let _ = rt.run_ready()
+  ch_must(j_has(ch_later(core, 922), "ok"), "the cache is cleared")
+  let phases : Array[String] = []
+  for i in start..<sim.ran.length() {
+    let stmt = sim.ran[i]
+    if stmt == "BEGIN IMMEDIATE" || stmt == "COMMIT" { phases.push(stmt) }
+    if stmt.starts_with("DELETE FROM entry ") || stmt.starts_with("DELETE FROM letter ") {
+      phases.push("delete")
+    }
+  }
+  ch_must(phases == ["BEGIN IMMEDIATE", "COMMIT", "BEGIN IMMEDIATE", "delete", "delete", "COMMIT"], "contact and cache clear have separate transaction boundaries: " + phases.join(", "))
+  core.stop()
+}

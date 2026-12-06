@@ -123,8 +123,10 @@ pub fn Sql::in_transaction(self : Sql) -> SqlResult[Bool] {
 
 pub fn Sql::exec(self : Sql, sql : String) -> SqlResult[Unit] {
   // An explicit transaction or DDL has its own boundaries.
-  let _ = self.flush_soon()
-  self.exec_now(sql)
+  match self.flush_soon() {
+    SqlResult::Ok(_) => self.exec_now(sql)
+    SqlResult::Err(e) => SqlResult::Err(e)
+  }
 }
 
 fn Sql::exec_now(self : Sql, sql : String) -> SqlResult[Unit] {
