@@ -263,8 +263,8 @@ The vault's member routes (host_vault `member_routes.pion`): its plain items (`p
 and `PUT /vault/joins/dismiss`. A use asked by an agent (`secret_use`, `secret_save`, `secret_reask`) posts its card in the
 asking chat as it is asked (host_sessions `vault_cards.pion`), and a person's decision is told to that session before the
 answer goes (`told.pion` `VaultDoor::decided`, `Request::Notified`): never an answer that says a card was posted when none was.
-Website sign-in status and its scrubbed card result commit together in Node's `card_outbox`. The sessions actor replays
-the results after it owns the run lock, using the current card and text. Vault decisions that need a legacy sign-in
+Website sign-in and password request decisions commit with their scrubbed card results in Node's `card_outbox`.
+The sessions actor replays the results after it owns the run lock, using the current card and text. Vault decisions that need a legacy sign-in
 lookup wait in `signin_save_pending`; the same bounded `signin-save` builder used by Node advances one batch at a time.
 
 Managed MCP servers (station/src/tools/managed-mcp*.ts) are host_upkeep's `ManagedMcp` actor (`managed_mcp*.pion`,
