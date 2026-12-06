@@ -101,6 +101,7 @@ struct PhoneDisplays {
   held : Map[String, HeldDisplay]
   closing_grants : Map[String, Bool]
   pending_revokes : Map[String, (String, String)]
+  opening_waiters : Map[String, Array[Channel[Result[String, String]]]]
   mut closed : Bool
 }
 
@@ -124,6 +125,7 @@ fn PhoneDisplays::new(
     held: Map::new(),
     closing_grants: Map::new(),
     pending_revokes: Map::new(),
+    opening_waiters: Map::new(),
     closed: false,
   }
 }
@@ -609,6 +611,16 @@ fn PhoneDisplays::idle(self : PhoneDisplays, now_ms : Int64) -> Unit {
 
 fn PhoneDisplays::close_all(self : PhoneDisplays) -> Unit {
   self.closed = true
+  let open_keys = self.opening_waiters.keys()
+  for k in open_keys {
+    match self.opening_waiters.get(k) {
+      Some(ws) => {
+        let _ = self.opening_waiters.remove(k)
+        for ch in ws { let _ = ch.send(Err("devices actor stopped")) }
+      }
+      None => ()
+    }
+  }
   let keys = self.held.keys()
   for k in keys {
     match self.held.get(k) {
