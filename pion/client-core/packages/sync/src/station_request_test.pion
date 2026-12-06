@@ -528,5 +528,5 @@ test "station_http_error: a code said in the reader's words, noRoute keeping the
   rq_must(station_http_error("en", 400, ("{\"error\":\"" + nokey + "\"}").to_bytes()).message == i18n::tr("en", nokey), "a key-shaped text that is no catalog key is said as the TypeScript core's `t(e)` says it")
   rq_must(station_http_error("en", 400, ("{\"error\":\"" + "station." + "nothing\"}").to_bytes()).message == "station.nothing", "a station. text that is no key-shaped word is kept as written")
   let s8 = "{\"error\":\"invalid offset or length\",\"errorCode\":{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":400}}}"
-  rq_must(station_http_error("en", 400, s8.to_bytes(), origin="https://app.still.fail").message == "This station couldn't handle the request (400); update the app and try again", "with args")
+  rq_must(station_http_error("en", 400, s8.to_bytes(), origin="https://app.still.fail").message == "This station refused the request (400); update the app and the station, then try again", "with args")
 }
