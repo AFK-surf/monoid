@@ -2664,92 +2664,6 @@ pub fn copilot_chat_models(body : base_codec::Json) -> Array[String] {
   out
 }
 
-/// Explicit capability table across all 10 runtime kinds (1:1 with `DRIVER_CAPABILITIES` in `station/src/agents/runtime.ts`).
-/// Note: `opening_meta` denotes runtime protocol `_meta` sent on session open/load (`agy` `_meta.antigravity.systemPrompt.append`,
-/// `grok` `_meta.rules`); `pi`'s `DriverLaunchSpec.opening_meta_json` carries host-side session file paths only, so `pi.opening_meta` is `false`.
-/// Wired into Pion runtime sessions in W2-B1 / W3-A.
-pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
-  match runtime {
-    RuntimeKind::Claude => DriverCapabilities::{
-      outlived: true,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Codex => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Dsh => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: false,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Grok => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: true,
-      notice_failure: false,
-    }
-    RuntimeKind::Cursor => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Devin => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Hermes => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: false,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Agy => DriverCapabilities::{
-      outlived: true,
-      sign_in_expired: true,
-      set_model: true,
-      opening_meta: true,
-      notice_failure: true,
-    }
-    RuntimeKind::Pi => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: false,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Copilot => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Kiro => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-  }
-}
-
 fn acp_remove_call(calls : Array[String], id : String) -> Unit {
   let kept : Array[String] = []
   for i in 0..<calls.length() {
@@ -3771,12 +3685,6 @@ pub fn credential_lease_needs_eviction(lease : CredentialLease, now_ms : Int64, 
     None => false
     Some(exp) => exp - now_ms < renew_margin_ms
   }
-}
-
-pub fn is_credit_failure(text : String) -> Bool {
-  let lower = station_common::ascii_lower(text)
-  let words = split_word_tokens(lower)
-  station_common::str_array_contains(words, "402") || any_contains(lower, credit_limit_phrases())
 }
 
 test "instructions: session_instructions injects extra_instructions for CMFT Router/Worker" {
