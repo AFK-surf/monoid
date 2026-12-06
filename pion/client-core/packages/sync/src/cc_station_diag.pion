@@ -277,6 +277,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   })
   if link_surface_changed {
     self.refresh_link_surface_subs(st)
+    self.push_station_rates(st)
   }
   self.machine_logins_link_moved(st)
   self.jobs_link_moved(st)

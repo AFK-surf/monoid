@@ -196,6 +196,7 @@ pub fn ClientCore::mark_chat_cold_done(self : ClientCore, st : String, th : Int)
 }
 
 fn ClientCore::sync_page_waiting_hook(self : ClientCore, st : String) -> Unit {
+  self.drive_transfers_pages_changed()
   match self.station_events(st) {
     Some(ev) => {
       if self.has_waiting_chat_open(st) {
@@ -742,10 +743,7 @@ fn ClientCore::run_chat_open_batch_k(
         None => bad[0] = true
       }
     } else {
-      match self.station_events(st) {
-        Some(ev) => if !ev.put_thread_one(b_json) { bad[0] = true }
-        None => bad[0] = true
-      }
+      if !self.put_station_thread_summary(st, th, b_json) { bad[0] = true }
     }
   }
   let fiber = self.rt.fork_quiet_named("chat-open-batch:" + st + ":" + th.to_string(), fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -960,10 +958,7 @@ fn ClientCore::run_chat_open_direct_cold_k(
         return
       }
       match got {
-        StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => match self.station_events(st) {
-          Some(ev) => if !ev.put_thread_one(body) { bad[0] = true }
-          None => bad[0] = true
-        }
+        StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => if !self.put_station_thread_summary(st, th, body) { bad[0] = true }
         StationGot::Answered(404, _) => ()
         _ => bad[0] = true
       }
@@ -1334,10 +1329,7 @@ fn ClientCore::maybe_prioritize_catching_thread(
         }
         match got {
           StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
-            match self.station_events(st) {
-              Some(ev) => { let _ = ev.put_thread_one(body) }
-              None => ()
-            }
+            let _ = self.put_station_thread_summary(st, th, body)
             if catch_up_entries {
               self.run_f2a_continuation_k(st, th, acct, my_slot_id, ws, gen, 0, fn() -> Unit {
                 if self.account_epoch == acct && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) && slot_alive() {

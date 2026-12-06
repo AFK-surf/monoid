@@ -58,6 +58,7 @@ pub struct Shell {
   waiting : Map[Int64, effect::Deferred[Answer]]
   orphaned : Map[Int64, String]
   relay_access_by_endpoint : Map[Int64, RelayAccessSnapshot]
+  mut request_wakes : Option[RequestWakes]
   mut observer : Option[(Int64, String, base_codec::Json) -> Option[(effect::Exit[Answer]) -> Unit]]
   mut next : Int64
   calls_fn : (Int64, String, base_codec::Json, Option[Bytes]) -> Unit
@@ -80,6 +81,7 @@ pub fn Shell::stood_in(
     waiting: Map::new(),
     orphaned: Map::new(),
     relay_access_by_endpoint: Map::new(),
+    request_wakes: None,
     observer: None,
     next: 0.to_int64(),
     calls_fn: calls,
@@ -103,6 +105,7 @@ pub fn Shell::with_hooks(
     waiting: Map::new(),
     orphaned: Map::new(),
     relay_access_by_endpoint: Map::new(),
+    request_wakes: None,
     observer: None,
     next: base,
     calls_fn: calls,
@@ -155,6 +158,22 @@ pub fn Shell::call_k(
   bytes : Option[Bytes] = None,
   called : (Int64) -> Unit = fn(_ : Int64) -> Unit {},
 ) -> Unit {
+  match self.request_wakes {
+    Some(wakes) if op == "fetch" || op == "stream.open" || op == "stream.read" || op == "ws.open" => {
+      self.waking_call_k(wakes, op, args, bytes, called, k)
+    }
+    _ => self.call_raw_k(op, args, k, bytes, called)
+  }
+}
+
+fn Shell::call_raw_k(
+  self : Shell,
+  op : String,
+  args : base_codec::Json,
+  k : (effect::Exit[Answer]) -> Unit,
+  bytes : Option[Bytes],
+  called : (Int64) -> Unit,
+) -> Unit {
   self.next += 1.to_int64()
   let id = self.next
   called(id)
@@ -163,10 +182,11 @@ pub fn Shell::call_k(
   let f = self.calls_fn
   let seen = match self.observer { Some(watch) => watch(id, op, args); None => None }
   f(id, op, args, bytes)
-  let releases_handle = op == "iroh.bind" || op == "conn.openBi" || op == "conn.openUni" || op == "conn.acceptBi"
+  let waking = self.request_wakes.is_some() && (op == "fetch" || op == "stream.open" || op == "stream.read" || op == "ws.open")
+  let releases_handle = (waking && (op == "stream.open" || op == "ws.open")) || op == "iroh.bind" || op == "conn.openBi" || op == "conn.openUni" || op == "conn.acceptBi"
   let changes_relay_access = relay_access_changed(op)
   let reads_relay_access = op == "iroh.relayStatus"
-  if !releases_handle && !changes_relay_access && !reads_relay_access && seen.is_none() {
+  if !releases_handle && !changes_relay_access && !reads_relay_access && !waking && seen.is_none() {
     done.wait_k(k)
     return
   }
@@ -184,9 +204,14 @@ pub fn Shell::call_k(
           None => {
             self.waiting.remove(id)
             self.orphaned.set(id, op)
+            if waking { self.give_up(id) }
           }
           _ => ()
         }
+      }
+      effect::Exit::Interrupted if waking => {
+        self.waiting.remove(id)
+        self.give_up(id)
       }
       _ => ()
     }
@@ -196,6 +221,12 @@ pub fn Shell::call_k(
 }
 
 pub fn Shell::tell(self : Shell, op : String, args : base_codec::Json, bytes : Option[Bytes] = None) -> Unit {
+  if op == "stream.close" {
+    match (self.request_wakes, field_opt_int64(args, "id")) {
+      (Some(wakes), Some(id)) => wakes.heard.remove(id)
+      _ => ()
+    }
+  }
   if relay_access_changed(op) { self.clear_relay_access(args) }
   self.next += 1.to_int64()
   let f = self.calls_fn
@@ -215,6 +246,10 @@ fn Shell::discard_open(self : Shell, op : String, json : base_codec::Json) -> Un
   guard field_opt_int64(json, "id") is Some(id) else { return }
   if op == "iroh.bind" {
     self.iroh_close(id)
+  } else if op == "stream.open" {
+    self.stream_close(id)
+  } else if op == "ws.open" {
+    self.ws_close(id)
   } else {
     self.tell("istream.reset", base_codec::json_obj([
       ("id", base_codec::json_int64(id)),

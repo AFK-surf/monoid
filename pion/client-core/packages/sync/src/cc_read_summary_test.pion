@@ -1,0 +1,124 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "views"
+
+fn read_summary_call(core : ClientCore, id : Int, n : Int) -> Unit {
+  let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"chat.read\",\"params\":{\"station\":\"ws/s1\",\"thread\":7,\"seq\":" + n.to_string() + "}}")
+}
+
+fn read_summary_response(read : Int, unread : Int) -> HttpReply {
+  HttpReply::{
+    status: 200,
+    headers: [("content-type", "application/json")],
+    body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 10, read, unread)).to_bytes(),
+  }
+}
+
+test "partial thread reads coalesce one summary GET and converge the unread count" {
+  let rt = effect::Runtime::new()
+  let st = "ws/s1"
+  let summaries : Array[String] = []
+  let transport = StationTransport::{
+    request_k: fn(method_name, path, _headers, body, k) -> Unit {
+      if method_name == "PUT" && path == "/threads/7/read" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body }))
+      } else if method_name == "GET" && path == "/threads/7" {
+        summaries.push(path)
+        k(effect::Exit::Succeeded(read_summary_response(5, 5)))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_path, _headers, chunk, _done) -> Unit { chunk(": ready\n\n".to_bytes()) },
+  }
+  let (core, db, _) = b6c2a_cor_setup_core(rt, "partial-read-summary", st, transport)
+  b6c2a_r3_seed_thread(db, st, 7, 10, 2, 8)
+  b6c2a_cor_seed_entries(db, st, 7, 3, 10)
+  core.start()
+  let _ = rt.run_ready()
+  read_summary_call(core, 71, 3)
+  let _ = rt.run_ready()
+  read_summary_call(core, 72, 5)
+  let _ = rt.run_ready()
+  match store::get_thread(db, st, 7) {
+    sql::SqlResult::Ok(Some(row)) => b6c2a_cor_must(row.read == Some(5) && row.unread == Some(8), "partial read holds the last unread count")
+    _ => panic("missing thread before the summary")
+  }
+  b6c2a_cor_must(summaries.length() == 0, "GET waits for the read burst to end")
+  rt.advance(views::EVENTS_COALESCE_MS)
+  let _ = rt.run_ready()
+  b6c2a_cor_must(summaries == ["/threads/7"], "one GET for both reads")
+  match store::get_thread(db, st, 7) {
+    sql::SqlResult::Ok(Some(row)) => b6c2a_cor_must(row.read == Some(5) && row.unread == Some(5), "station unread count is held")
+    _ => panic("missing thread after the summary")
+  }
+  core.stop()
+}
+
+test "an authoritative cold-open summary settles a queued read ahead of an older PUT reply" {
+  let rt = effect::Runtime::new()
+  let st = "ws/s1"
+  let puts : Array[(Bytes, (effect::Exit[HttpReply]) -> Unit)] = []
+  let summaries : Array[String] = []
+  let transport = StationTransport::{
+    request_k: fn(method_name, path, _headers, body, k) -> Unit {
+      if method_name == "PUT" && path == "/threads/7/read" {
+        puts.push((body, k))
+        return
+      }
+      if method_name == "GET" && path == "/threads/7" {
+        summaries.push(path)
+        k(effect::Exit::Succeeded(read_summary_response(8, 2)))
+        return
+      }
+      let (status, text) = if path.starts_with("/chats?marks=1") {
+        (200, "{\"reads\":{\"7\":2},\"pins\":{},\"selves\":[]}")
+      } else if path.starts_with("/threads/7/entries") {
+        (200, base_codec::json_stringify(b6c2a_cor_entries_range_body(7, 1, 10, 10)))
+      } else if path == "/batch" || path == "/changed/shared" {
+        (404, "{\"error\":\"no route\"}")
+      } else {
+        (200, "[]")
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: status, headers: [("content-type", "application/json")], body: text.to_bytes() }))
+    },
+    stream_k: fn(_path, _headers, chunk, _done) -> Unit { chunk(": ready\n\n".to_bytes()) },
+  }
+  let (core, db, emitted) = b6c2a_cor_setup_core(rt, "authoritative-read-summary", st, transport)
+  let saved_mark = fn() -> String {
+    match db.all("SELECT v FROM shared_mark WHERE station = ? AND kind = ? AND k = ?", params=[
+      base_codec::json_str(st), base_codec::json_str("read"), base_codec::json_str("7"),
+    ]) {
+      sql::SqlResult::Ok(rows) if rows.length() == 1 => sql::col_text(rows[0], 0)
+      _ => ""
+    }
+  }
+  core.start()
+  b6c2a_cor_pump(rt, 50)
+  b6c2a_cor_must(saved_mark() == "2", "viewer marks confirm read 2 before the race")
+  read_summary_call(core, 71, 5)
+  let _ = rt.run_ready()
+  b6c2a_cor_must(puts.length() == 1 && bytes_to_str(puts[0].0) == "{\"n\":5}", "PUT(5) stays in flight")
+  read_summary_call(core, 72, 7)
+  let _ = b6c2a_cor_sub_chat(core, 73, st, 7)
+  b6c2a_cor_pump(rt, 50)
+  b6c2a_cor_must(summaries == ["/threads/7"], "chat subscription fetches one authoritative summary")
+  b6c2a_cor_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(8), "the live GET confirms read 8 before PUT returns")
+  b6c2a_cor_must(saved_mark() == "8", "the authoritative summary stores shared_mark 8")
+  (puts[0].1)(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"n\":5}".to_bytes() }))
+  let _ = rt.run_ready()
+  b6c2a_cor_must(puts.length() == 1, "there is no redundant PUT(7)")
+  b6c2a_cor_must(saved_mark() == "8", "older PUT leaves the stored confirmation at 8")
+  match store::get_thread(db, st, 7) {
+    sql::SqlResult::Ok(Some(row)) => b6c2a_cor_must(row.read == Some(8) && row.unread == Some(2), "late PUT keeps the summary")
+    _ => panic("missing thread after the PUT")
+  }
+  let mut settled = false
+  for frame in emitted {
+    if frame.contains("\"id\":72") && frame.contains("\"read\":8") { settled = true }
+  }
+  b6c2a_cor_must(settled, "the queued caller settles at read 8")
+  core.stop()
+}

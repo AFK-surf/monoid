@@ -489,9 +489,15 @@ fn StationEvents::apply_one_sse_event(
   }
   if ev_name == "kept" {
     let th = match j_opt_u64(payload, "thread") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
-    if j_opt_bool(payload, "kept").is_none() { return sql::SqlResult::Ok(0) }
-    changed_chats.push("thread:" + th.to_string())
-    return sql::SqlResult::Ok(1)
+    let kept = match j_opt_bool(payload, "kept") { Some(on) => on; None => return sql::SqlResult::Ok(0) }
+    match patch_chats_for_thread_bool_in_burst(b, self.station, th, "archiveReminderDismissed", kept) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(ids) => {
+        for id in ids { changed_chats.push(id) }
+        changed_chats.push("thread:" + th.to_string())
+        return sql::SqlResult::Ok(1)
+      }
+    }
   }
   if ev_name == "pin" {
     return self.apply_sse_pin(b, payload, changed_chats)
@@ -787,37 +793,9 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   if overview_patch_same(fields, payload) {
     return sql::SqlResult::Ok(0)
   }
-  let next : Array[(String, base_codec::Json)] = []
-  for i in 0..<fields.length() {
-    next.push(fields[i])
-  }
-  match base_codec::json_get(payload, "set") {
-    Some(base_codec::Json::Obj(set)) => {
-      for i in 0..<set.length() {
-        base_codec::json_obj_set(next, set[i].0, set[i].1)
-      }
-    }
-    _ => ()
-  }
-  let dropped : Map[String, Bool] = Map::new()
-  match base_codec::json_get(payload, "del") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(k) => dropped.set(k, true)
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  let kept : Array[(String, base_codec::Json)] = []
-  for i in 0..<next.length() {
-    if dropped.get(next[i].0).is_none() {
-      kept.push(next[i])
-    }
-  }
-  self.write_overview(b, base_codec::json_obj(kept), events)
+  let edits : Map[String, Option[base_codec::Json]] = Map::new()
+  overview_patch_edits(edits, payload)
+  self.write_overview(b, base_codec::json_obj(overview_with_edits(fields, edits)), events)
 }
 
 /// Whether an `overview-patch` says only what the overview held already says (`data.ts` `patchOverview`): each field it
@@ -862,33 +840,28 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
     return
   }
   self.overview_unread = false
-  let epoch = self.stream_epoch
-  // (one read at a time on a stream: a patch told while it is out is answered by what it brings)
-  if self.overview_fetch == Some(epoch) {
-    return
+  match self.overview_fetch {
+    Some(read) if read.stands(self) => return
+    _ => ()
   }
-  self.overview_fetch = Some(epoch)
-  let gen = match self.auth {
-    Some(t) => t.workspace_auth_gen(self.workspace)
-    None => 0
+  let read = OverviewRead::{
+    epoch: self.stream_epoch,
+    auth: self.overview_auth(),
+    account: self.current_account_epoch(),
+    whole: None,
+    edits: Map::new(),
   }
+  self.overview_fetch = Some(read)
   let req_fn = self.transport.request_k
   req_fn("GET", "/overview", [("accept", "application/json")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
-    if self.overview_fetch == Some(epoch) {
-      self.overview_fetch = None
-    }
-    let gen_now = match self.auth {
-      Some(t) => t.workspace_auth_gen(self.workspace)
-      None => 0
-    }
-    if self.stopped || self.stream_epoch != epoch || gen_now != gen {
-      return
-    }
+    if !read.stands(self) { return }
+    self.overview_fetch = None
     match ex {
       effect::Exit::Succeeded(reply) =>
       if reply.status >= 200 && reply.status < 300 {
         match base_codec::json_parse(bytes_to_str(reply.body)) {
-          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(reply_fields)) => {
+            let fs = overview_with_edits(read.whole.unwrap_or(reply_fields), read.edits)
             let burst = sql::Burst::new(self.db)
             let events : Array[CoreEvent] = []
             match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {

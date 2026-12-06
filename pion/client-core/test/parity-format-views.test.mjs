@@ -442,6 +442,7 @@ fn handle(world : World, req : base_codec::Json) -> String {
       sql::SqlResult::Ok(_) => ()
     }
 
+    let stream_chunks : Array[(Bytes) -> Unit] = []
     let held_put8 : Array[(effect::Exit[sync::HttpReply]) -> Unit] = []
     let put8_count : Array[Int] = [0]
     let held_put9 : Array[(effect::Exit[sync::HttpReply]) -> Unit] = []
@@ -504,7 +505,8 @@ fn handle(world : World, req : base_codec::Json) -> String {
         k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
       },
       stream_k: fn(_p : String, _h : Array[(String, String)], on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
-        on_chunk(": ok".to_bytes())
+        stream_chunks.push(on_chunk)
+        on_chunk(": ok\\n\\n".to_bytes())
       },
     }
 
@@ -560,6 +562,13 @@ fn handle(world : World, req : base_codec::Json) -> String {
     ])))
     let _ = io_read_line(world)
 
+    if jstr(args, "readEventFirst") == "yes" {
+      if stream_chunks.length() == 0 { panic("station stream not open") }
+      (stream_chunks[stream_chunks.length() - 1])("id: abcd.1\\nevent: read\\ndata: {\\"thread\\":7,\\"n\\":10}\\n\\n".to_bytes())
+      let _ = rt.run_ready()
+      io_println(world, "{\\"sql_rpc\\":{\\"op\\":\\"checkpoint_after_sse_read\\",\\"args\\":null}}")
+      let _ = io_read_line(world)
+    }
     // Full read on thread 7: chat.read(seq=10) -> clears chat.unread = 0 & chat_tag.unread = 0!
     let _ = core.handle_wire(jstr(args, "read7_10"))
     let _ = rt.run_ready()
@@ -1555,9 +1564,12 @@ test("W24-v5 real Station chat-shared (mine:false, unread:false, mineOf+said) + 
   db.close();
 });
 
-test("B6c-2a R5 real node:sqlite: partial read keeps boolean chat.unread=1 & unread:true filter hit, late PUT(5) never regresses 8, and 1-shot SELECT error rolls back cleanly", async () => {
+for (const readEventFirst of [false, true]) test(
+  `Real SQLite read reconciliation (${readEventFirst ? "SSE before PUT" : "PUT alone"})`,
+  async () => {
   const db = new DatabaseSync(":memory:");
   const now = 1795460000000;
+  let afterReadEvent;
   const wsId = "01M3HNG540559HJG7H4RCWW0TF";
   const stAddr = `${wsId}/st-1`;
   const wsJson = JSON.stringify({
@@ -1657,6 +1669,11 @@ test("B6c-2a R5 real node:sqlite: partial read keeps boolean chat.unread=1 & unr
                 sm7: db.prepare(`SELECT v FROM shared_mark WHERE station = '${stAddr}' AND kind = 'read' AND k = '7'`).get(),
               };
               child.stdin.write(JSON.stringify({ ok: null }) + "\n");
+            } else if (op === "checkpoint_after_sse_read") {
+              afterReadEvent = db.prepare(
+                "SELECT id, unread, tone, made FROM chat WHERE station = ? AND id IN ('c-partial', 'c-legacy') ORDER BY id"
+              ).all(stAddr);
+              child.stdin.write(JSON.stringify({ ok: null }) + "\n");
             } else if (op === "checkpoint_after_late_put_8") {
               snapAfterLatePut8 = {
                 th8: db.prepare(`SELECT last, read, unread FROM thread WHERE station = '${stAddr}' AND id = 8`).get(),
@@ -1710,6 +1727,7 @@ test("B6c-2a R5 real node:sqlite: partial read keeps boolean chat.unread=1 & unr
       JSON.stringify({
         op: "e2e_r5_read_reconcile",
         args: {
+          readEventFirst: readEventFirst ? "yes" : "no",
           wsJson,
           chat7,
           chat9,
@@ -1762,6 +1780,12 @@ test("B6c-2a R5 real node:sqlite: partial read keeps boolean chat.unread=1 & unr
   const legacy7Final = db.prepare(`SELECT unread, tone, made, json_type(json, '$.unread') AS jsonUnreadType FROM chat WHERE station = '${stAddr}' AND id = 'c-legacy'`).get();
   const tag7Final = db.prepare(`SELECT unread FROM chat_tag WHERE station = '${stAddr}' AND id = 'c-partial' AND tag = 'ops'`).get();
   const legacyTag7Final = db.prepare(`SELECT unread FROM chat_tag WHERE station = '${stAddr}' AND id = 'c-legacy' AND tag = 'ops'`).get();
+  if (readEventFirst) {
+    assert.deepEqual(afterReadEvent.map((row) => ({ ...row })), [
+      { id: "c-legacy", unread: 0, tone: null, made: -3 },
+      { id: "c-partial", unread: 0, tone: null, made: 3 },
+    ]);
+  }
   assert.equal(th7Final.read, 10);
   assert.equal(th7Final.unread, 0);
   assert.equal(chat7Final.unread, 0, "full read(10) clears chat.unread to 0");

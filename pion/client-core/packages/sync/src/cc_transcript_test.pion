@@ -659,3 +659,40 @@ test "transcript: a page asked for while the transcript moved on is asked again 
   }
   tr_must(core.chat_title_of_link("https://app.still.fail/o/" + other + "/st9/c-02", tr_st()).is_none(), "none once taken away")
 }
+
+test "live topic prefers an important activity and keeps previously returned steps as they were" {
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (core, _) = tr_core(rt, station)
+  core.events.start(rt)
+  let _ = rt.run_ready()
+  let _ = tr_sub(core, 61, "live", "k1")
+  let _ = rt.run_ready()
+  station.answer(TR_LATEST, 200, tr_page(0, 0, 0))
+  let _ = rt.run_ready()
+  station.push("live", "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":0,\"entries\":[{\"kind\":\"user\",\"text\":\"fix it\"},{\"kind\":\"tool_call\",\"tool\":\"apply_patch\",\"callId\":\"edit\",\"text\":\"{}\"},{\"kind\":\"tool_call\",\"tool\":\"Read\",\"callId\":\"read\",\"text\":\"{}\"}]}")
+  let _ = rt.run_ready()
+  let activity = fn(id : Int) -> base_codec::Json {
+    let reply = tr_sub(core, id, "live", "k1").unwrap_or(base_codec::json_null())
+    let value = base_codec::json_get(reply, "value").unwrap_or(base_codec::json_null())
+    let row = base_codec::json_get(value, "activity").unwrap_or(base_codec::json_null())
+    base_codec::json_get(row, "now").unwrap_or(base_codec::json_null())
+  }
+  let first = activity(62)
+  tr_must(proto_str(first, "key") == Some("edit") && j_bool(first, "important"), "the important edit is ahead of a routine read")
+  station.push("live", "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":3,\"entries\":[{\"kind\":\"tool_result\",\"callId\":\"edit\",\"ok\":true,\"text\":\"done\"}]}")
+  let _ = rt.run_ready()
+  let second = activity(63)
+  tr_must(proto_str(second, "key") == Some("read") && !j_bool(second, "important"), "the routine read follows the completed edit")
+  station.push("live", "{\"key\":\"k1\",\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"s1\",\"step\":\"Bash\"}}")
+  station.push("live", "{\"key\":\"k1\",\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"s2\",\"step\":\"Read\"}}")
+  let _ = rt.run_ready()
+  let held = tr_value(core, "live", "k1")
+  let before = tr_field(held, "steps")
+  station.push("live", "{\"key\":\"k1\",\"type\":\"step\",\"event\":{\"kind\":\"end\",\"id\":\"s1\"}}")
+  let _ = rt.run_ready()
+  let now = tr_field(tr_value(core, "live", "k1"), "steps")
+  tr_must(now != before && now.contains("\"ended\":true") && now.contains("\"id\":\"s2\""), "ending a step publishes a new value")
+  tr_must(tr_field(held, "steps") == before && !before.contains("\"ended\":true"), "the previously returned steps keep their original values")
+  core.stop()
+}

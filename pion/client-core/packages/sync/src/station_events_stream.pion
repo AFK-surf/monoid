@@ -59,30 +59,11 @@ pub fn StationEvents::apply_marks_to_db(
   if is_whole { self.rows_told_clear() }
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[(SharedViewer, Bool)] {
-    let old_hidden : Array[Int] = []
-    let old_muted : Array[Int] = []
-    if is_whole {
-      match b.all("SELECT kind, k FROM shared_mark WHERE station = ? AND kind IN ('hidden', 'muted')", params=[base_codec::json_str(self.station)]) {
+    let (was_hidden_known, was_muted_known) = self.shared_visibility_in_burst(b)
+    let targets = if is_whole {
+      match self.apply_whole_marks_in_burst(b, payload, affected, seen) {
+        sql::SqlResult::Ok(value) => value
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(rows) => {
-          for i in 0..<rows.length() {
-            let kind = sql::col_text(rows[i], 0)
-            match base_codec::parse_int64_str(sql::col_text(rows[i], 1)) {
-              Some(th_i64) => {
-                if kind == "hidden" {
-                  old_hidden.push(th_i64.to_int())
-                } else if kind == "muted" {
-                  old_muted.push(th_i64.to_int())
-                }
-              }
-              None => ()
-            }
-          }
-        }
-      }
-      match b.run("DELETE FROM shared_mark WHERE station = ?", params=[base_codec::json_str(self.station)]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
       }
     } else {
       for si in 0..<scoped_sessions.length() {
@@ -115,7 +96,7 @@ pub fn StationEvents::apply_marks_to_db(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
-        match patch_chats_for_thread_bool_in_burst(b, self.station, tid, "hidden", false) {
+        match patch_chats_for_thread_bool_in_burst(b, self.station, tid, "hidden", false, only_unshared=true) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(ids) => {
             for ci in 0..<ids.length() {
@@ -123,7 +104,7 @@ pub fn StationEvents::apply_marks_to_db(
             }
           }
         }
-        match patch_chats_for_thread_bool_in_burst(b, self.station, tid, "muted", false) {
+        match patch_chats_for_thread_bool_in_burst(b, self.station, tid, "muted", false, only_unshared=true) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(ids) => {
             for ci in 0..<ids.length() {
@@ -133,100 +114,27 @@ pub fn StationEvents::apply_marks_to_db(
         }
         push_unique_str(affected, seen, "thread:" + tk)
       }
-    }
-    match base_codec::json_get(payload, "reads") {
-      Some(base_codec::Json::Obj(fs)) => {
-        for i in 0..<fs.length() {
-          let (th_s, val_j) = fs[i]
-          match val_j {
-            base_codec::Json::Num(n, _) => {
-              let rn = n.to_int()
-              match upsert_shared_mark_in_burst(b, self.station, "read", th_s, Some(rn.to_string())) {
-                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                sql::SqlResult::Ok(_) => ()
-              }
-              match base_codec::parse_int64_str(th_s) {
-                Some(th_i64) => {
-                  match set_read_in_burst(b, self.station, th_i64.to_int(), rn) {
-                    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                    sql::SqlResult::Ok(_) => ()
-                  }
-                  push_unique_str(affected, seen, "thread:" + th_i64.to_string())
-                }
-                None => ()
-              }
-            }
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
-    match base_codec::json_get(payload, "pins") {
-      Some(base_codec::Json::Obj(fs)) => {
-        for i in 0..<fs.length() {
-          let (sess, val_j) = fs[i]
-          let at_opt : Option[Int64] = match val_j {
-            base_codec::Json::Num(n, repr) =>
-            if repr.length() > 0 && !repr.contains(".") {
-              match base_codec::parse_int64_str(repr) {
-                Some(v) => Some(v)
-                None => Some(n.to_int64())
-              }
-            } else {
-              Some(n.to_int64())
-            }
-            _ => None
-          }
-          match at_opt {
-            Some(at_v) => {
-              match upsert_shared_mark_in_burst(b, self.station, "pin", sess, Some(at_v.to_string())) {
-                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                sql::SqlResult::Ok(_) => ()
-              }
-              push_unique_str(affected, seen, sess)
-            }
-            None => ()
-          }
-        }
-      }
-      _ => ()
-    }
-    let new_hidden : Map[Int, Bool] = Map::new()
-    let new_muted : Map[Int, Bool] = Map::new()
-    let bool_lists : Array[(String, String)] = [
-      ("kept", "kept"),
-      ("hidden", "hidden"),
-      ("muted", "muted"),
-    ]
-    for bi in 0..<bool_lists.length() {
-      let (field, kind) = bool_lists[bi]
-      match base_codec::json_get(payload, field) {
-        Some(base_codec::Json::Arr(xs)) => {
-          for i in 0..<xs.length() {
-            match xs[i] {
+      match base_codec::json_get(payload, "reads") {
+        Some(base_codec::Json::Obj(fs)) => {
+          for i in 0..<fs.length() {
+            let (th_s, val_j) = fs[i]
+            match val_j {
               base_codec::Json::Num(n, _) => {
-                let th = n.to_int()
-                match upsert_shared_mark_in_burst(b, self.station, kind, th.to_string(), Some("1")) {
+                let rn = n.to_int()
+                match upsert_shared_mark_in_burst(b, self.station, "read", th_s, Some(rn.to_string())) {
                   sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                   sql::SqlResult::Ok(_) => ()
                 }
-                if kind == "hidden" {
-                  new_hidden.set(th, true)
-                } else if kind == "muted" {
-                  new_muted.set(th, true)
-                }
-                if kind == "hidden" || kind == "muted" {
-                  match patch_chats_for_thread_bool_in_burst(b, self.station, th, kind, true) {
-                    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                    sql::SqlResult::Ok(ids) => {
-                      for ci in 0..<ids.length() {
-                        push_unique_str(affected, seen, ids[ci])
-                      }
+                match base_codec::parse_int64_str(th_s) {
+                  Some(th_i64) => {
+                    match set_read_in_burst(b, self.station, th_i64.to_int(), rn) {
+                      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                      sql::SqlResult::Ok(_) => ()
                     }
+                    push_unique_str(affected, seen, "thread:" + th_i64.to_string())
                   }
+                  None => ()
                 }
-                push_unique_str(affected, seen, "thread:" + th.to_string())
               }
               _ => ()
             }
@@ -234,57 +142,93 @@ pub fn StationEvents::apply_marks_to_db(
         }
         _ => ()
       }
-    }
-    if is_whole {
-      for i in 0..<old_hidden.length() {
-        let th = old_hidden[i]
-        if hidden_known && new_hidden.get(th).is_none() {
-          match patch_chats_for_thread_bool_in_burst(b, self.station, th, "hidden", false) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(ids) => {
-              for ci in 0..<ids.length() {
-                push_unique_str(affected, seen, ids[ci])
+      match base_codec::json_get(payload, "pins") {
+        Some(base_codec::Json::Obj(fs)) => {
+          for i in 0..<fs.length() {
+            let (sess, val_j) = fs[i]
+            let at_opt : Option[Int64] = match val_j {
+              base_codec::Json::Num(n, repr) =>
+              if repr.length() > 0 && !repr.contains(".") {
+                match base_codec::parse_int64_str(repr) {
+                  Some(v) => Some(v)
+                  None => Some(n.to_int64())
+                }
+              } else {
+                Some(n.to_int64())
               }
+              _ => None
             }
-          }
-          push_unique_str(affected, seen, "thread:" + th.to_string())
-        }
-      }
-      for i in 0..<old_muted.length() {
-        let th = old_muted[i]
-        if muted_known && new_muted.get(th).is_none() {
-          match patch_chats_for_thread_bool_in_burst(b, self.station, th, "muted", false) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(ids) => {
-              for ci in 0..<ids.length() {
-                push_unique_str(affected, seen, ids[ci])
-              }
-            }
-          }
-          push_unique_str(affected, seen, "thread:" + th.to_string())
-        }
-      }
-    }
-    match base_codec::json_get(payload, "dismissed") {
-      Some(base_codec::Json::Arr(xs)) => {
-        for i in 0..<xs.length() {
-          match xs[i] {
-            base_codec::Json::Str(dk) => {
-              if dk.length() > 0 {
-                match upsert_shared_mark_in_burst(b, self.station, "dismissed", dk, Some("1")) {
+            match at_opt {
+              Some(at_v) => {
+                match upsert_shared_mark_in_burst(b, self.station, "pin", sess, Some(at_v.to_string())) {
                   sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                   sql::SqlResult::Ok(_) => ()
                 }
-                push_unique_str(affected, seen, "dismissed:" + dk)
+                push_unique_str(affected, seen, sess)
               }
+              None => ()
             }
-            _ => ()
           }
         }
+        _ => ()
       }
-      _ => ()
+      let bool_lists : Array[(String, String)] = [
+        ("kept", "kept"),
+        ("hidden", "hidden"),
+        ("muted", "muted"),
+      ]
+      for bi in 0..<bool_lists.length() {
+        let (field, kind) = bool_lists[bi]
+        match base_codec::json_get(payload, field) {
+          Some(base_codec::Json::Arr(xs)) => {
+            for i in 0..<xs.length() {
+              match xs[i] {
+                base_codec::Json::Num(n, _) => {
+                  let th = n.to_int()
+                  match upsert_shared_mark_in_burst(b, self.station, kind, th.to_string(), Some("1")) {
+                    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                    sql::SqlResult::Ok(_) => ()
+                  }
+                  if kind == "hidden" || kind == "muted" {
+                    match patch_chats_for_thread_bool_in_burst(b, self.station, th, kind, true, only_unshared=true) {
+                      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                      sql::SqlResult::Ok(ids) => {
+                        for ci in 0..<ids.length() {
+                          push_unique_str(affected, seen, ids[ci])
+                        }
+                      }
+                    }
+                  }
+                  push_unique_str(affected, seen, "thread:" + th.to_string())
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      match base_codec::json_get(payload, "dismissed") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for i in 0..<xs.length() {
+            match xs[i] {
+              base_codec::Json::Str(dk) => {
+                if dk.length() > 0 {
+                  match upsert_shared_mark_in_burst(b, self.station, "dismissed", dk, Some("1")) {
+                    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                    sql::SqlResult::Ok(_) => ()
+                  }
+                  push_unique_str(affected, seen, "dismissed:" + dk)
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      MarkTargets::{ sessions: scoped_sessions, threads: scoped_threads }
     }
-    let (was_hidden_known, was_muted_known) = self.shared_visibility_in_burst(b)
     let viewer = SharedViewer::{
       me: self.viewer_email, selves,
       hidden_known: hidden_known || (!is_whole && was_hidden_known),
@@ -332,7 +276,8 @@ pub fn StationEvents::apply_marks_to_db(
             }
           }
         }
-        match self.reproject_shared_marks_in_burst(b, is_whole, scoped_sessions, scoped_threads, selves, viewer.hidden_known, viewer.muted_known, affected, seen) {
+        let all = is_whole && (was_hidden_known != hidden_known || was_muted_known != muted_known)
+        match self.reproject_shared_marks_in_burst(b, all, targets.sessions, targets.threads, selves, viewer.hidden_known, viewer.muted_known, affected, seen) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
@@ -395,6 +340,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   let deferred_rows : Array[(String, Option[base_codec::Json])] = []
   let pending_events : Array[CoreEvent] = []
   let batch_updates : Array[base_codec::Json] = []
+  let overview_told : Array[(String, base_codec::Json)] = []
   let missed_flag : Array[Bool] = [false]
   let marks_dirty : Array[(String, base_codec::Json)] = []
   let newly_dirty : Array[Int] = []
@@ -522,6 +468,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => {
           applied += n
+          if ev_name == "overview" || ev_name == "overview-patch" { overview_told.push((ev_name, payload)) }
           if ev_name == "thread" && !ev_again {
             match (j_opt_u64(payload, "id"), base_codec::json_get(payload, "entries")) {
               (Some(th_u64), Some(base_codec::Json::Arr(xs))) => {
@@ -617,6 +564,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
     }
     sql::SqlResult::Ok(applied) => {
       self.burst_committed()
+      self.retell_overview(overview_told)
       for item in deferred_rows { self.shared_events.set(item.0, item.1) }
       if retold_marks.length() > 0 {
         for ticket in self.marks_reads.keys() {
@@ -1033,6 +981,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       None => ()
     }
   }
+  let rates_supported = [false]
   let child = rt.fork_quiet_named("sse-stream:" + self.station, fn(ck : (effect::Exit[Unit]) -> Unit) -> Unit {
     let on_headers = fn(resp_headers : Array[(String, String)]) -> Unit {
       if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
@@ -1056,6 +1005,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         Some(b) => self.note_station_build(b)
         None => ()
       }
+      rates_supported[0] = header_said(resp_headers, "stillfail-live-rates") == Some("1")
       stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
       self.woke.told_head = if stream_resumed[0] { header_said(resp_headers, "stillfail-head") } else { None }
       self.back_opened(rt.now(), stream_resumed[0], hub_watched[0])
@@ -1103,6 +1053,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         emit_open_span(1, false)
         self.attempts = 0
         self.stream_numbered()
+        self.live_rates.clear()
+        self.live_rates_supported = rates_supported[0]
         if self.handing_over {
           // (taken over from a stream open and heard: the records are current, its link stays as it was)
           self.handing_over = false
@@ -1115,6 +1067,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           let on_conn = self.on_connected
           on_conn()
         }
+        let memory = self.on_memory_event
+        memory("live-rates-opened", base_codec::Json::Null)
         // Start mesh healthChange watcher only when NOT via Hub (`link.ts:1043-1058`, `#10279`).
         stop_local_health()
         if !hub_watched[0] {

@@ -541,11 +541,27 @@ fn StationEvents::wants_moved(self : StationEvents, rt : effect::Runtime) -> Uni
   self.start(rt)
 }
 
-/// Upsert a single thread summary (`GET /threads/:id` or test fixture) preserving its existing `listed` flag
-/// (`sessions-threads.ts` `putThread`) without unlisting other threads.
-pub fn StationEvents::put_thread_one(self : StationEvents, view : base_codec::Json, listed : Option[Int] = None) -> Bool {
+/// Upsert one thread summary without unlisting other threads. Confirm its read cursor only
+/// when the caller has a current station reply.
+pub fn StationEvents::put_thread_one(
+  self : StationEvents,
+  view : base_codec::Json,
+  listed : Option[Int] = None,
+  confirmed : Bool = false,
+) -> Bool {
   let burst = sql::Burst::new(self.db)
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    if confirmed {
+      match (j_opt_u64(view, "id"), j_opt_u64(view, "read")) {
+        (Some(id), Some(n)) => match store::confirm_thread_read_mark(b, self.station, id.to_int(), n.to_int()) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          // A summary from before another confirmed read cannot replace its unread count.
+          sql::SqlResult::Ok(kept) if kept > n.to_int() => return sql::SqlResult::Ok(())
+          sql::SqlResult::Ok(_) => ()
+        }
+        _ => ()
+      }
+    }
     put_thread_in_burst(b, self.station, view, listed)
   }) {
     sql::SqlResult::Ok(_) => true

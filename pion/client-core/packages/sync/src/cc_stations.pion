@@ -114,7 +114,7 @@ pub fn ClientCore::attach_station_transport(
     self.station_contact(station).woke = Some(self.events.woke)
     self.bind_admitted_epoch_getter(station, self.sync, self.events, admitted_cred_epoch_getter, serving_link_getter)
     self.events.wants_host = self.host_wanted(station)
-    self.events.wants_open = Some(self.transcript_open_keys(station))
+    self.events.wants_open = self.station_live_wants(station)
     self.events.wants_logins = self.machine_login_screens_shown(station)
     self.events.wants_logs = self.job_logs_shown(station)
     if (self.live || was_running) && !self.events.is_running() {
@@ -134,7 +134,7 @@ pub fn ClientCore::attach_station_transport(
           self.station_contact(station).woke = Some(ev.woke)
           self.bind_admitted_epoch_getter(station, sy, ev, admitted_cred_epoch_getter, serving_link_getter)
           ev.wants_host = self.host_wanted(station)
-          ev.wants_open = Some(self.transcript_open_keys(station))
+          ev.wants_open = self.station_live_wants(station)
           ev.wants_logins = self.machine_login_screens_shown(station)
           ev.wants_logs = self.job_logs_shown(station)
           if (self.live || was_running) && !ev.is_running() {
@@ -163,7 +163,7 @@ pub fn ClientCore::attach_station_transport(
       self.extra_events.set(station, ev)
       self.extra_sync.set(station, sy)
       ev.wants_host = self.host_wanted(station)
-      ev.wants_open = Some(self.transcript_open_keys(station))
+      ev.wants_open = self.station_live_wants(station)
       ev.wants_logins = self.machine_login_screens_shown(station)
       ev.wants_logs = self.job_logs_shown(station)
       if self.live {
@@ -616,6 +616,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.search_stamps.clear()
   self.workspace_marks.changed(station, [])
   self.chat_move_reads.remove(station)
+  self.drive_transfers.reads.remove(station)
   self.profile_pace_reads.remove(station)
   match self.software_batches.get(station) {
     Some(batch) => self.software_batch_stale(batch)

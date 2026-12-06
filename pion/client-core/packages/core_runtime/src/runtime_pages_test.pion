@@ -155,3 +155,30 @@ test "runtime: Slack names refresh the chat pages that read the affected station
   let _ = drain_and_emit(sess)
   rp_must(reads.length() == 0, "an unchanged name refreshes neither page")
 }
+
+test "runtime: opening a chat migrates its former host place into the account database" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  let legacy = "place/" + station + "/42"
+  let pref = "place:" + station + "/42"
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(42), base_codec::json_int(3), base_codec::json_int(3), base_codec::json_int(0),
+      base_codec::json_int(1), base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"Lead\"}"),
+    ]),
+  ])
+  rp_held(h, [(1, "{\"n\":1,\"kind\":\"message\",\"text\":\"first\"}"), (2, "{\"n\":2,\"kind\":\"message\",\"text\":\"second\"}"), (3, "{\"n\":3,\"kind\":\"message\",\"text\":\"third\"}")], [])
+  send(h, sess, "{\"id\":400,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  let _ = h.rt.run_ready()
+  let held = match h.take_storage_get(legacy) { Some(c) => c; None => panic("no read of the former place") }
+  rp_must(h.take_storage_get(legacy).is_none(), "one host read for a chat")
+  rp_must(store::get_workspace_pref(sess.core.db, IT_WS1, pref) is sql::SqlResult::Ok(None), "the first view made no place write")
+  h.sh.answer(held.id, base_codec::json_obj([]), bytes=Some("{\"at\":2,\"offset\":null}".to_bytes()))
+  let _ = h.rt.run_ready()
+  rp_must(store::get_workspace_pref(sess.core.db, IT_WS1, pref) is sql::SqlResult::Ok(Some("{\"at\":2,\"offset\":null}")), "place committed to the account")
+  rp_must(pr_held(h, "storage.delete", legacy) == 1, "old file removed after commit")
+}

@@ -356,6 +356,8 @@ fn new_runtime_session(
   device_writes : Option[DeviceWrites] = None,
   cred_disk_delete_failed : Option[Map[String, Bool]] = None,
 ) -> RuntimeSession {
+  wire_request_wakes(sh)
+  wire_former_chat_places(core, sh)
   let refresh_coord = sync::AccountRefreshCoordinator::new()
   let pool = AccountDbPool::new(dir=dir)
   pool.adopt(core.db_account_sub, db, checked=checked_db)

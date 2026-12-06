@@ -25,6 +25,7 @@ pub struct ReadRecoveryState {
   in_flight : Map[String, (Int64, Int)]
   /// Monotonic generation counter across all `PUT /threads/:id/read` calls (never reset, so dropped/re-added stations reject stale callbacks).
   mut next_put_gen : Int64
+  summary_due : Map[String, Int64]
   /// Coalesced target queued while a `PUT /threads/:id/read` is in flight (`Option` via presence, `0` valid).
   queued_target : Map[String, Int]
   /// Last `upTo` auto-sent by `attend` while focused on `(station, thread)` (`attend.ts` `#reads`).
@@ -44,6 +45,7 @@ pub fn ReadRecoveryState::new() -> ReadRecoveryState {
     held_reads: Map::new(),
     in_flight: Map::new(),
     next_put_gen: 1L,
+    summary_due: Map::new(),
     queued_target: Map::new(),
     attend_sent: Map::new(),
     attend_failed: Map::new(),
@@ -70,6 +72,7 @@ pub fn ReadRecoveryState::clear(self : ReadRecoveryState) -> Unit {
   self.confirmed_reads.clear()
   self.held_reads.clear()
   self.in_flight.clear()
+  self.summary_due.clear()
   self.queued_target.clear()
   self.attend_sent.clear()
   self.attend_failed.clear()
@@ -101,6 +104,9 @@ pub fn ReadRecoveryState::drop_stations(self : ReadRecoveryState, stations : Arr
     let rk_pref = st + "\u{01}"
     drop_pref(self.held_reads, rk_pref)
     drop_pref_inflight(self.in_flight, rk_pref)
+    for key in self.summary_due.keys() {
+      if key.starts_with(rk_pref) { self.summary_due.remove(key) }
+    }
     drop_pref(self.queued_target, rk_pref)
     drop_pref(self.attend_sent, rk_pref)
     drop_pref(self.attend_failed, rk_pref)
@@ -410,7 +416,7 @@ pub fn ClientCore::read_thread_reconciled(
         }
         match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok((eff_read, eff_unread)) => {
+          sql::SqlResult::Ok((eff_read, eff_unread, _)) => {
             self.mark_thread_rows_dirty(st, thread)
             self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, eff_read, eff_unread))
             return sql::SqlResult::Ok(())
@@ -425,7 +431,7 @@ pub fn ClientCore::read_thread_reconciled(
   let tr = match tr_opt {
     Some(t) => t
     None => {
-      let (eff_read, eff_unread) = match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
+      let (eff_read, eff_unread, _) = match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(pair) => pair
       }
@@ -572,7 +578,8 @@ fn ClientCore::pump_read_thread_k(
           // and monotonic `shared_mark` in a single `Burst` tx (`store::update_thread_read`, `R5 P1-1/P1-2/P2-1`),
           // verifying `SqlResult::Ok` BEFORE advancing `confirmed_reads` or settling waiters.
           match store::update_thread_read(self.db, st, thread, target_conf, 0) {
-            sql::SqlResult::Ok((eff_read, eff_unread)) => {
+            sql::SqlResult::Ok((eff_read, eff_unread, needs_summary)) => {
+              if needs_summary { self.schedule_read_summary(st, thread, my_gen) }
               let conf_now = if eff_read > target_conf { eff_read } else { target_conf }
               self.read_recovery.confirmed_reads.set(mk, conf_now)
               self.read_recovery.attend_failed.remove(rk)

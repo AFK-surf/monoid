@@ -390,41 +390,66 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
     }
     self.history_tally(st)
   }
-  let sent = self.station_get_k(st, "/threads", "threads", fn(got : StationGot) -> Unit {
-    match got {
-      StationGot::Answered(status, body) =>
-      if status >= 200 && status < 300 && self.history_stands(st, f) {
-        let list = match body {
-          base_codec::Json::Arr(xs) => xs
-          _ => present::hw_arr(body, "threads")
-        }
-        let ok = match self.station_events(st) {
-          Some(ev) => ev.put_threads_listed(list)
-          None => false
-        }
-        heard("threads", ok)
-        listed(ok)
-      } else {
-        heard("threads", false)
-        listed(false)
-      }
-      StationGot::NotAnswered(_) => {
-        heard("threads", false)
-        listed(false)
-      }
-    }
-  }, on_drop=fn() -> Unit {
-    heard("threads", false)
-    listed(false)
-  })
-  if !sent {
-    heard("threads", false)
-    listed(false)
-  }
+  self.read_threads_list(st, f, turn, heard_epoch, 0, listed)
   self.sessions_read(st, done=Some(fn(ok : Bool) -> Unit {
     heard("sessions", ok)
     listed(ok)
   }))
+}
+
+/// A transient thread list failure leaves the cursor owed and retries under the same roster and account.
+fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFence, turn : Int, heard_epoch : Int, attempt : Int, listed : (Bool) -> Unit) -> Unit {
+  let stream = match self.station_events(st) { Some(ev) => ev.stream_no(); None => 0 }
+  let current = fn() -> Bool {
+    match self.history.links.get(st) {
+      Some(link) if link.lists_turn == turn => {
+        let now = self.history_fence(st, link.sweep)
+        now.acct == f.acct && now.epoch == f.epoch && now.station_epoch == f.station_epoch && now.gen == f.gen &&
+        self.history_stands(st, now)
+      }
+      _ => false
+    }
+  }
+  let finish = fn(ok : Bool, retry : Bool) -> Unit {
+    if !current() { return }
+    match self.station_events(st) {
+      Some(ev) => ev.heard_list_read("threads", heard_epoch, ok)
+      None => ()
+    }
+    if attempt == 0 {
+      listed(ok)
+    } else if ok {
+      self.history_start(st)
+    }
+    if retry && attempt < HISTORY_RETRIES {
+      let _ = self.rt.fork_quiet_named("threads-list-retry:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        // timer: a transient failure of the thread list, with the history retry cadence.
+        effect::sleep_k(retry_after_ms(attempt), fn(ex : effect::Exit[Unit]) -> Unit {
+          let same_stream = match self.station_events(st) {
+            Some(ev) => ev.stream_no() == stream && ev.connection_state() is ConnectionState::Connected
+            None => false
+          }
+          if ex is effect::Exit::Succeeded(_) && current() && same_stream {
+            self.read_threads_list(st, f, turn, heard_epoch, attempt + 1, listed)
+          }
+          done(ex)
+        })
+      })
+    }
+  }
+  let sent = self.station_get_k(st, "/threads", "threads", fn(got : StationGot) -> Unit {
+    if !current() { return }
+    match got {
+      StationGot::Answered(status, body) if status >= 200 && status < 300 => {
+        let list = match body { base_codec::Json::Arr(xs) => xs; _ => present::hw_arr(body, "threads") }
+        let ok = match self.station_events(st) { Some(ev) => ev.put_threads_listed(list); None => false }
+        finish(ok, false)
+      }
+      StationGot::Answered(status, _) => finish(false, status >= 500)
+      StationGot::NotAnswered(_) => finish(false, true)
+    }
+  }, may=current, on_drop=fn() { finish(false, false) })
+  if !sent { finish(false, false) }
 }
 
 /// `#historyStart`: a sweep of a station's history, what is caught up on first in the background, the rest once its
