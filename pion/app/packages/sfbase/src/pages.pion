@@ -1783,6 +1783,7 @@ pub fn reset() -> Unit {
   reporting_host.set(Option::None)
   reporting_said.set(Option::None)
   notices_reset()
+  live_watch_reset()
   faces_reset()
   bars_picked.set(Option::None)
   // what the app does whichever frame draws it (app_frame.mbt, open_links.mbt, menu_bar.mbt, shell.mbt)
@@ -1805,6 +1806,9 @@ pub fn reset() -> Unit {
   startup_window_owner.v = Option::None
   windows_here_opening_owner.v = Option::None
   tab_windows.clear(loc="src/sfbase/pages.mbt:1833:3-1833:22@stillfail")
+  tab_windows_viewing.clear()
+  viewer_window_steps.clear()
+  window_page_srcs.clear()
 }
 
 ///|

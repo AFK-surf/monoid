@@ -289,7 +289,13 @@ pub fn ClientCore::effective_read_position(self : ClientCore, station : String, 
   }
 }
 
-fn ClientCore::push_read_affected_subs(self : ClientCore, st : String, ws : String) -> Unit {
+fn ClientCore::push_read_affected_subs(self : ClientCore, st : String, ws : String, thread : Int = 0) -> Unit {
+  if thread > 0 {
+    match store::get_chat_by_thread(self.db, st, thread) {
+      sql::SqlResult::Ok(Some(row)) => self.workspace_marks_changed(st, [row.id])
+      _ => self.workspace_marks_changed(st, [])
+    }
+  }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     (t.name == "chats" && (topic_text(t, "scope") == "" || topic_text(t, "scope") == ws || topic_text(t, "scope") == "all")) ||
     (t.name == "chat" && (topic_text(t, "station") == "" || topic_text(t, "station") == st))
@@ -394,7 +400,7 @@ pub fn ClientCore::read_thread_reconciled(
   }
   self.mark_thread_rows_dirty(st, thread)
   self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, read_seq, unread_count))
-  self.push_read_affected_subs(st, ws)
+  self.push_read_affected_subs(st, ws, thread=thread)
 
   match on_settled {
     Some(cb) => {
@@ -504,7 +510,7 @@ fn ClientCore::pump_read_thread_k(
             }
           }
           self.mark_thread_rows_dirty(st, thread)
-          self.push_read_affected_subs(st, ws)
+          self.push_read_affected_subs(st, ws, thread=thread)
           self.settle_read_waiters_up_to(rk, target, Ok(returned_n))
         }
         _ => {
@@ -546,7 +552,7 @@ fn ClientCore::pump_read_thread_k(
                   None => self.viewer_marks.reads.remove(mk)
                 }
                 self.mark_thread_rows_dirty(st, thread)
-                self.push_read_affected_subs(st, ws)
+                self.push_read_affected_subs(st, ws, thread=thread)
               }
             }
           }

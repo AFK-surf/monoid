@@ -245,8 +245,7 @@ fn bt_resources_core(rt : effect::Runtime, st1 : ChStation, streams : BtStreams)
 
 /// A core of `u-alice` with `here` in Core (Maple `st1`, Elm `st2`, Maple's link alone up) and the workspaces `more`,
 /// its streams held by `streams`.
-fn bt_core(rt : effect::Runtime, st1 : ChStation, streams : BtStreams, here : String, more : Array[(String, String, String)]) -> ClientCore {
-  let sim_db = SimAccountDb::new(rt)
+fn bt_core(rt : effect::Runtime, st1 : ChStation, streams : BtStreams, here : String, more : Array[(String, String, String)], sim_db : SimAccountDb = SimAccountDb::new(rt)) -> ClientCore {
   let db = match sql::Sql::open(sim_db.sh, "acct-b1b") {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => panic("sql open failed")
@@ -521,4 +520,26 @@ test "B1b R2 board.drafts: its files to stage and pictures held by their station
   bp_must(core.board_staged.length() == 1 && core.board_pictures.length() == 1 && core.board_pictures[0].0 == OPS_WS + "/st1\nd1\nf9", "held by station: " + core.board_pictures.length().to_string())
   core.purge_workspace_memory(OPS_WS, [OPS_WS + "/st1"])
   bp_must(core.board_staged.length() == 0 && core.board_pictures.length() == 0, "let go of with its workspace")
+}
+
+test "B1b resources: a raw station observation survives restart before the new resource stream answers" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let streams = BtStreams::{ opened: [] }
+  let core = bt_core(rt, ChStation::new(), streams, "owner", [], sim_db=db)
+  let topic = "{\"topic\":\"stationResources\",\"station\":\"" + ch_st("st1") + "\"}"
+  let _ = ch_topic(core, 1, topic)
+  let _ = rt.run_ready()
+  ch_must(streams.opened.length() == 1 && streams.opened[0].0 == "/resources", "direct resource stream")
+  (streams.opened[0].1)(bt_use(7).to_bytes())
+  (streams.opened[0].2)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  ch_must(bt_told(core, 1).contains("\"cpu\":7"), "direct resource view received observation")
+  core.stop()
+
+  let cold_streams = BtStreams::{ opened: [] }
+  let cold = bt_core(rt, ChStation::new(), cold_streams, "owner", [], sim_db=db)
+  let raw = bc_s(ch_topic(cold, 1, topic))
+  ch_must(raw.contains("\"cpu\":7"), "kept observation before network: " + raw)
+  cold.stop()
 }

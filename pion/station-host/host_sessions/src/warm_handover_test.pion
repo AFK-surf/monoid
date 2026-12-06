@@ -14,8 +14,14 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
   let _ = station_sys::mkdir_p(dir + "/rig")
   let _ = station_sys::write_file_atomic(dir + "/rig/grants.json", "{}".to_bytes())
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-handoff','chat','s','claude','cc','m','/tmp','tok-1',1,1000,1000,NULL)", []).is_ok(), "insert session")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.exec(station_store::core_schema_ddl())?
+      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-handoff','chat','s','claude','cc','m','/tmp','tok-1',1,1000,1000,NULL)", [])?
+      Ok(())
+    }).is_ok(),
+    "schema and seed session",
+  )
 
   let ev_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
   let ev_box = match ev_r { Ok(m) => m; Err(e) => panic(e) }
@@ -27,6 +33,7 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
     remote_live: None,
     cmft: CmftState::new(),
     tiers: TierWaits::new(),
+    told: None,
     site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),

@@ -51,7 +51,11 @@ import "view"
 /// desktop's bar's 移到侧边 (its file to a tab beside the page), where offered. `source`: 源码 in its bars (not in a tab,
 /// whose own tools say it), its text shown as it is written in place of the reader.
 
-pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdown~ : Bool, back_label~ : () -> String, on_back~ : () -> Unit, host? : ReaderHost, width? : () -> Double, move_beside? : Option[(() -> Bool, () -> Unit)], source? : Option[() -> Unit], loc~ : String = "") -> view::View {
+pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdown~ : Bool, back_label~ : () -> String, on_back~ : () -> Unit, host? : ReaderHost, width? : () -> Double, move_beside? : Option[(() -> Bool, () -> Unit)], source? : Option[() -> Unit], window? : Option[(() -> Bool, () -> Unit)], back_to_main? : Option[() -> Unit], loc~ : String = "") -> view::View {
+  let window = match window { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let back_to_main = match back_to_main { Some(__mbt_v) => __mbt_v, None => Option::None }
+  // (in a window of its own beside the app's: no way back in it, 移回主窗口 at its bar's end)
+  let back_label = if back_to_main is Some(_) { fn() { "" } } else { back_label }
   let host = match host { Some(__mbt_v) => __mbt_v, None => .OwnPage }
   let move_beside = match move_beside { Some(__mbt_v) => __mbt_v, None => Option::None }
   let source = match source { Some(__mbt_v) => __mbt_v, None => Option::None }
@@ -147,7 +151,7 @@ pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdow
         if phone.untracked() {
           reader_narrow_chrome(c, r, file, back_label, back, source, paper, tab_w, loc="src/controls/reader_node.mbt:144:13-144:85@ui")
         } else {
-          reader_desk_chrome(c, r, file, back_label, back, move_beside, source, paper, tab_w, loc="src/controls/reader_node.mbt:146:13-146:96@ui")
+          reader_desk_chrome(c, r, file, back_label, back, move_beside, source, window, back_to_main, paper, tab_w, loc="src/controls/reader_node.mbt:146:13-146:96@ui")
         }
       }, loc="src/controls/reader_node.mbt:136:7-149:8@ui")
     }
@@ -632,7 +636,7 @@ fn reader_chunk_node(row : view::View, r : Reading, book : Book, k : Int, ems : 
 /// search's panel docked at the right under the bar (the layout's: reader_layout_nodes). The pointer at the window's
 /// top brings the bar back. The bar's middle by how wide the reader is laid out (`width`, reader_node's).
 
-fn reader_desk_chrome(parent : view::View, r : Reading, file : ViewerFile, back_label : () -> String, back : () -> Unit, move_beside : Option[(() -> Bool, () -> Unit)], source : Option[() -> Unit], paper : () -> ReaderPaper, width : () -> Double, loc~ : String = "") -> Unit {
+fn reader_desk_chrome(parent : view::View, r : Reading, file : ViewerFile, back_label : () -> String, back : () -> Unit, move_beside : Option[(() -> Bool, () -> Unit)], source : Option[() -> Unit], window : Option[(() -> Bool, () -> Unit)], back_to_main : Option[() -> Unit], paper : () -> ReaderPaper, width : () -> Double, loc~ : String = "") -> Unit {
   let ink = fn() { paper_viewer_ink(paper()) }
   let share = fn() {
     match r.book.get() {
@@ -692,6 +696,15 @@ fn reader_desk_chrome(parent : view::View, r : Reading, file : ViewerFile, back_
       }, loc="src/controls/reader_node.mbt:804:11-814:13@ui")
       Option::None => ()
     }
+    // (在新窗口打开, where a window of its own takes it: what it read and where it is handed to that window)
+    match window {
+      Some((offered, f)) =>
+      row.show(offered, fn(b) {
+        tool_node(b, fn() { ToolSaid::{ icon: "external", label: t("web-pages.screen.window"), on: false, disabled: false } }, ink, corner, f, tip=tips)
+        |> ignore
+      })
+      Option::None => ()
+    }
     // (源码: its text as it is written, in place of this reader)
     match source {
       Some(f) =>
@@ -701,6 +714,14 @@ fn reader_desk_chrome(parent : view::View, r : Reading, file : ViewerFile, back_
     }
     tool_node(row, fn() { ToolSaid::{ icon: "download", label: t("web-main.preview.download"), on: false, disabled: false } }, ink, corner, fn() { (file.save)() }, tip=tips, loc="src/controls/reader_node.mbt:831:7-838:8@ui")
     |> ignore
+    // (none where the window's own buttons are the app's: 移回主窗口 is among them, window_keys_node's `dock`)
+    match back_to_main {
+      Some(f) =>
+      row.show(at_once=true, fn() { !ui::window_keys_own_now() }, fn(b) {
+        tool_node(b, fn() { ToolSaid::{ icon: "window-dock", label: t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, f, tip=tips) |> ignore
+      })
+      Option::None => ()
+    }
   }, back, tips, loc="src/controls/reader_node.mbt:775:3-843:4@ui")
   |> ignore
   tips_at.v = Some(parent.box(fn(l) { l.over(.Is(true), loc="src/controls/reader_node.mbt:845:41-845:57@ui") |> ignore }, loc="src/controls/reader_node.mbt:845:22-845:70@ui"))

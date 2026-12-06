@@ -532,12 +532,14 @@ pub fn ClientCore::commit_cloud_workspace(
   // Detect cloud-reported Safe Mode transition when no local lock chain is loaded.
   let mut prev_ws_row_exists = false
   let mut prev_cloud_locked = false
+  let mut prev_roster = base_codec::Json::Null
   match store::get_workspace(self.db, ws.id) {
     sql::SqlResult::Ok(Some(row)) => {
       prev_ws_row_exists = true
       match base_codec::json_parse(row.json) {
         base_codec::JsonParseResult::Ok(pj) => {
           prev_cloud_locked = j_bool(pj, "locked")
+          prev_roster = workspace_profile_station_roster(pj)
         }
         base_codec::JsonParseResult::Err(_) => ()
       }
@@ -592,7 +594,22 @@ pub fn ClientCore::commit_cloud_workspace(
   let raw_json = base_codec::json_stringify(ws.raw)
   let kept_goes = full_read || !(merged_role_opt == Some("owner") || merged_role_opt == Some("admin"))
   let burst = sql::Burst::new(self.db)
+  let gone_stations : Array[String] = []
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match self.cloud_stations_gone(b, ws, prev_roster) {
+      sql::SqlResult::Ok(stations) => { for st in stations { gone_stations.push(st) } }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if gone_stations.length() > 0 {
+      let station_tables = match detect_existing_optional_tables(self.db) {
+        sql::SqlResult::Ok(tables) => tables
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      match forget_stations_in_burst(b, gone_stations, station_tables) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
     match b.run(sql_workspace_put(), params=[
       base_codec::json_str(ws.id),
       base_codec::json_str(raw_json),
@@ -718,6 +735,7 @@ pub fn ClientCore::commit_cloud_workspace(
     confirm_cloud_after = true
   }
   self.membership.leave_commit_guard()
+  let search_parents = if gone_stations.length() == 0 { [] } else { self.forget_station_memory(gone_stations) }
   if pause_streams_after {
     self.pause_workspace_streams_if_unadmitted(ws.id)
   }
@@ -759,6 +777,15 @@ pub fn ClientCore::commit_cloud_workspace(
       Some(cb) => cb(ws.id)
       None => ()
     }
+  }
+  if gone_stations.length() > 0 { self.refresh_forgotten_stations(gone_stations, search_parents) }
+  self.push_topic_changes("workspaceMarks")
+  if !protocol::json_equal(prev_roster, workspace_profile_station_roster(ws.raw)) {
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+      if t.name != "profiles" { return false }
+      let ws_scope = self.profiles_scope(t)
+      ws_scope == "" || ws_scope == ws.id
+    })
   }
   // (its stations may have changed, one taken out: what is pending of the person's own lock brought as they stand now,
   // `stationsChanged`)

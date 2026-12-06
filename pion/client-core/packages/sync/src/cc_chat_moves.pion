@@ -177,7 +177,7 @@ fn ClientCore::keep_chat_move(self : ClientCore, st : String, session : String, 
 fn ClientCore::refresh_chat_moves(self : ClientCore, st : String) -> Unit {
   self.outbox.tell(CoreEvent::ChatsChanged(st, []))
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    t.name == "chats" || (topic_text(t, "station") == st && (t.name == "chat" || t.name == "chatRow"))
+    t.name == "chats" || (topic_text(t, "station") == st && (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch"))
   })
 }
 

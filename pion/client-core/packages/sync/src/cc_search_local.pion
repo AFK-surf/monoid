@@ -1,0 +1,187 @@
+// Read the local message index after sending the first chat matches. A station reply only merges what is already held.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+struct LocalSearch {
+  workspace : String
+  mut ready : Bool
+  mut station_keys : String
+  mut hits : Option[Array[store::ListedMessage]]
+  mut chat_context : String
+  mut chat_matches : Option[Array[store::SearchChatHit]]
+}
+
+fn ClientCore::search_touches_stations(self : ClientCore, topic : protocol::Topic, stations : Array[String]) -> Bool {
+  if topic.name != "search" && topic.name != "chatSearch" {
+    return false
+  }
+  let only = topic_text(topic, "station")
+  for station in stations {
+    if (only.length() == 0 || only == station) && self.search_matches_station(topic, station) {
+      return true
+    }
+  }
+  false
+}
+
+fn ClientCore::search_local_state(self : ClientCore, topic : protocol::Topic, ws : String, defer_messages : Bool = true) -> LocalSearch {
+  let key = protocol::topic_key(topic)
+  let local = self.station_searches.local
+  match local.get(key) {
+    Some(held) if held.workspace == ws => return held
+    _ => ()
+  }
+  let held = LocalSearch::{ workspace: ws, ready: !defer_messages, station_keys: "", hits: None, chat_context: "", chat_matches: None }
+  let epoch = self.account_epoch
+  local.set(key, held)
+  if !defer_messages {
+    return held
+  }
+  let _ = self.rt.fork_quiet_named("search-local", fn(done : (effect::Exit[Unit]) -> Unit) {
+    match local.get(key) {
+      Some(current) if physical_equal(current, held) && self.account_epoch == epoch => {
+        if self.topic_held_now(key) {
+          held.ready = true
+          self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+        } else {
+          local.remove(key)
+        }
+      }
+      _ => ()
+    }
+    done(effect::Exit::Succeeded(()))
+  })
+  held
+}
+
+fn ClientCore::search_chat_state(self : ClientCore, topic : protocol::Topic, ws : String, briefs : Array[views::StationBrief], defer_messages : Bool) -> LocalSearch {
+  let held = self.search_local_state(topic, ws, defer_messages=defer_messages)
+  let parts = [base_codec::json_str(self.lang)]
+  for brief in briefs {
+    parts.push(base_codec::json_str(brief.address))
+    parts.push(base_codec::json_str(brief.name))
+    parts.push(base_codec::json_int(self.station_gen(brief.address)))
+  }
+  let context = base_codec::json_stringify(base_codec::json_arr(parts))
+  if context != held.chat_context {
+    held.chat_context = context
+    held.chat_matches = None
+  }
+  held
+}
+
+fn ClientCore::search_chat_matches(
+  self : ClientCore, state : LocalSearch, briefs : Array[views::StationBrief], words : Array[String], limit : Int,
+) -> sql::SqlResult[Array[store::SearchChatHit]] {
+  match state.chat_matches {
+    Some(rows) => return sql::SqlResult::Ok(rows)
+    None => ()
+  }
+  let stations : Array[String] = []
+  for brief in briefs { stations.push(brief.address) }
+  match views::listed_search_hits(self.db, briefs, stations, words, "", limit, self.lang) {
+    sql::SqlResult::Ok(rows) => {
+      state.chat_matches = Some(rows)
+      sql::SqlResult::Ok(rows)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn ClientCore::search_message_author(self : ClientCore, entry : base_codec::Json, chat : base_codec::Json, station : String, local : Bool) -> String {
+  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+  let slack_users : Array[String] = []
+  if local {
+    for user in present::cj_arr(self.choose_overview_or_null(station), "slackUsers") {
+      match user {
+        base_codec::Json::Str(id) => slack_users.push(id)
+        _ => ()
+      }
+    }
+  }
+  let viewer : Array[(String, base_codec::Json)] = []
+  if self.viewer_sub.length() > 0 {
+    viewer.push(("id", base_codec::json_str(self.viewer_sub)))
+  }
+  if self.viewer_marks.me.length() > 0 {
+    viewer.push(("email", base_codec::json_str(self.viewer_marks.me)))
+  }
+  let me = base_codec::json_obj(viewer)
+  present::search_author_name(entry, chat, me, slack_users, self.live_members(ws), self.lang, self.brand_name_now())
+}
+
+fn ClientCore::with_local_search_messages(
+  self : ClientCore, doc : base_codec::Json, topic : protocol::Topic, ws : String,
+  briefs : Array[views::StationBrief], words : Array[String], limit : Int, only_station : String = "",
+) -> base_codec::Json {
+  if words.length() == 0 || briefs.length() == 0 || limit <= 0 {
+    return doc
+  }
+  let by_station : Map[String, views::StationBrief] = Map::new()
+  let stations : Array[String] = []
+  for brief in briefs {
+    if only_station.length() == 0 || only_station == brief.address {
+      stations.push(brief.address)
+      by_station.set(brief.address, brief)
+    }
+  }
+  if stations.length() == 0 {
+    return doc
+  }
+  let held = self.search_local_state(topic, ws)
+  if !held.ready {
+    return doc
+  }
+  let keys = stations.join("\n")
+  if keys != held.station_keys {
+    held.station_keys = keys
+    held.hits = None
+  }
+  let hits = match held.hits {
+    Some(rows) => rows
+    None => match store::search_listed_messages(self.db, stations, words, topic_text(topic, "exclude"), limit + 1) {
+      sql::SqlResult::Ok(rows) => {
+        held.hits = Some(rows)
+        rows
+      }
+      sql::SqlResult::Err(_) => return doc
+    }
+  }
+  let messages : Array[base_codec::Json] = []
+  let clock = self.station_clock()
+  for hit in hits {
+    if messages.length() >= limit {
+      break
+    }
+    let brief = match by_station.get(hit.station) { Some(b) => b; None => continue }
+    let chat = views::search_message_chat(
+      brief, briefs.length() > 1, hit.chat_id, hit.thread, search_decode(hit.chat_json), hit.last_active,
+      self.viewer_marks, self.lang, now_ms=self.rt.now(), pinned_at=hit.pinned_at, unread=hit.unread,
+    )
+    let fields = search_marked(hit.text, words)
+    fields.push(("station", base_codec::json_str(hit.station)))
+    fields.push(("thread", base_codec::json_int(hit.thread)))
+    fields.push(("seq", base_codec::json_int(hit.seq)))
+    fields.push(("chat", chat))
+    fields.push(("by", base_codec::json_str(self.search_message_author(search_decode(hit.entry_json), chat, hit.station, true))))
+    match hit.at {
+      Some(at) => fields.push(("createdAt", base_codec::json_int64(at)))
+      None => ()
+    }
+    messages.push(present::present_times(base_codec::json_obj(fields), clock))
+  }
+  search_fields(doc, [("messages", base_codec::json_arr(messages)), ("messagesMore", base_codec::json_bool(hits.length() > limit))])
+}
+
+fn search_decode(json : String) -> base_codec::Json {
+  match base_codec::json_parse(json) {
+    base_codec::JsonParseResult::Ok(value) => value
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
+}

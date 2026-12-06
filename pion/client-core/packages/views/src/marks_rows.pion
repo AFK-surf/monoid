@@ -1,0 +1,170 @@
+import "base_codec"
+import "sql"
+
+struct MarkedRow {
+  id : String
+  title : String
+  at : Int64
+  thread : Option[Int]
+  decision_seq : Option[Int]
+  last_seq : Option[Int]
+  waits : Bool
+  mine : Bool
+  watch : Bool
+  unread : Bool
+  by_person : Bool
+  tone : Option[String]
+  failure : Option[String]
+  text : String
+}
+
+fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_codec::Json,
+  lang : String) -> Option[MarkedRow] {
+  let raw = parse_json_or_null(sql::col_text(r, 2))
+  if j_bool(raw, "archived") || is_led_subchat(raw) { return None }
+  let agents = j_arr(raw, "agents")
+  let mine = j_bool(raw, "mine")
+  let unread = match sql::col_opt_int64(r, 3) {
+    Some(v) => v != 0L
+    None => j_bool(raw, "unread")
+  }
+  let state = row_state(agents)
+  let decision = decision_for_viewer(raw, me)
+  let failed = mine && state == Some("failed") && started_by(raw, me)
+  let done = mine && unread && state != Some("run") && state != Some("block") && state != Some("failed")
+  let tone = if decision.is_some() { Some("wait") } else if failed { Some("alert") } else if done { Some("done") } else { None }
+  let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
+  let text = match j_opt_str(raw, "stateText") {
+    Some(v) => v
+    None => match j_opt_str_any(last, "text") {
+      Some(v) => plain_text_preview(v, lang=lang)
+      None => j_str(last, "preview")
+    }
+  }
+  Some(MarkedRow::{
+    id: sql::col_text(r, 0), title: j_opt_str_any(raw, "title").unwrap_or(""),
+    at: j_opt_int64(raw, "lastActiveAt").unwrap_or(sql::col_int64(r, 1)), thread: j_opt_int(raw, "thread"),
+    decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
+    waits: decision.is_some(), mine, watch: has_active_watch(agents), unread,
+    by_person: unread && marks_said_by_person(raw), tone,
+    failure: if failed { Some(failure_key_of(station, raw)) } else { None }, text,
+  })
+}
+
+struct MarksStation {
+  rows : Map[String, MarkedRow]
+  dirty : Map[String, Bool]
+  mut ordered : Array[MarkedRow]
+}
+
+struct MarksWorkspace {
+  inputs : base_codec::Json
+  rows : Array[Array[MarkedRow]]
+  fields : Array[(String, base_codec::Json)]
+  alert : Int
+  wait : Int
+  unread : Int
+  badge : Int
+}
+
+/// Marks for the mounted database, updated by committed chat changes.
+pub struct MarksMemo {
+  stations : Map[String, MarksStation]
+  workspaces : Map[String, MarksWorkspace]
+  mut viewer : String
+  mut email : String
+  mut lang : String
+}
+
+pub fn MarksMemo::new() -> MarksMemo {
+  MarksMemo::{ stations: Map::new(), workspaces: Map::new(), viewer: "", email: "", lang: "" }
+}
+
+pub fn MarksMemo::clear(self : MarksMemo) -> Unit {
+  self.stations.clear()
+  self.workspaces.clear()
+}
+
+pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Array[String]) -> Unit {
+  self.workspaces.remove(ws)
+  for st in self.stations.keys() {
+    if st.starts_with(ws + "/") || stations.contains(st) { self.stations.remove(st) }
+  }
+}
+
+/// An empty key list means the station must be read anew.
+pub fn MarksMemo::changed(self : MarksMemo, station : String, keys : Array[String]) -> Unit {
+  if keys.length() == 0 {
+    self.stations.remove(station)
+    return
+  }
+  match self.stations.get(station) {
+    Some(s) => { for key in keys { s.dirty.set(key, true) } }
+    None => ()
+  }
+}
+
+fn MarksMemo::set_viewer(self : MarksMemo, viewer : String, email : String, lang : String) -> Unit {
+  if self.viewer != viewer || self.email != email || self.lang != lang {
+    self.clear()
+    self.viewer = viewer
+    self.email = email
+    self.lang = lang
+  }
+}
+
+fn MarksMemo::of_station(self : MarksMemo, db : sql::Sql, station : String,
+  me : base_codec::Json, lang : String) -> sql::SqlResult[Array[MarkedRow]] {
+  let prior = self.stations.get(station)
+  let st = prior.unwrap_or(MarksStation::{ rows: Map::new(), dirty: Map::new(), ordered: [] })
+  let dirty = st.dirty.keys()
+  if prior.is_some() && dirty.length() == 0 { return sql::SqlResult::Ok(st.ordered) }
+  let where = " WHERE c.station = ? AND c.archived = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
+  let fields = "SELECT c.id, c.last_active, c.json, c.unread FROM "
+  let select = if prior.is_none() {
+    db.all("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)",
+      params=[base_codec::json_str(station)])
+  } else {
+    let ids : Array[base_codec::Json] = []
+    for key in dirty { ids.push(base_codec::json_str(key)) }
+    db.all(fields + "json_each(?) j CROSS JOIN chat c ON c.id = j.value" + where,
+      params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))), base_codec::json_str(station)])
+  }
+  let held = match select {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let mut changed = prior.is_none()
+  for key in dirty {
+    if st.rows.get(key).is_some() {
+      changed = true
+      st.rows.remove(key)
+    }
+  }
+  for r in held {
+    match read_marked_row(station, r, me, lang) {
+      Some(row) => { st.rows.set(row.id, row); changed = true }
+      None => ()
+    }
+  }
+  if changed {
+    let keys = st.rows.keys()
+    keys.sort()
+    let ordered : Array[MarkedRow] = []
+    for key in keys {
+      match st.rows.get(key) { Some(row) => ordered.push(row); None => () }
+    }
+    st.ordered = ordered
+  }
+  st.dirty.clear()
+  self.stations.set(station, st)
+  sql::SqlResult::Ok(st.ordered)
+}
+
+fn marks_same_rows(a : Array[Array[MarkedRow]], b : Array[Array[MarkedRow]]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if !physical_equal(a[i], b[i]) { return false }
+  }
+  true
+}

@@ -239,34 +239,40 @@ test "P1-4: prepare_session_chat_scope uses canonical cc_index (21-thread legacy
   let data_dir = "/tmp/sf-sess-chat-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(data_dir)
   let db = match sql_db::Db::create(data_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
-  // Install real cc-thread-index + session-chat-index tables, meta, and triggers (matching station/src/store/{cc-thread-index,session-chat-index}.ts)
-  debug_assert(db.exec(
-    "CREATE TABLE IF NOT EXISTS cc_index_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL); INSERT OR REPLACE INTO cc_index_meta(id,version) VALUES(1,1);" +
-    "CREATE TABLE IF NOT EXISTS session_chat_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL); INSERT OR REPLACE INTO session_chat_meta(id,version) VALUES(1,1);" +
-    "CREATE TABLE IF NOT EXISTS cc_sessions (session TEXT PRIMARY KEY, scan_after INTEGER, scan_end INTEGER, complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
-    "CREATE TABLE IF NOT EXISTS cc_session_rows (session TEXT NOT NULL, thread INTEGER NOT NULL, surface TEXT, created_at INTEGER, last_at INTEGER, name_present INTEGER NOT NULL DEFAULT 0, name_has_last INTEGER, name_last_at, name_created_at INTEGER, PRIMARY KEY(session,thread)) WITHOUT ROWID;" +
-    "CREATE TABLE IF NOT EXISTS cc_session_dirty (session TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY(session,thread)) WITHOUT ROWID;" +
-    "CREATE TABLE IF NOT EXISTS cc_order_turn (id INTEGER PRIMARY KEY CHECK(id=1), after_thread INTEGER, through_thread INTEGER);" +
-    "CREATE TABLE IF NOT EXISTS cc_order_dirty (thread INTEGER PRIMARY KEY, last_at INTEGER) WITHOUT ROWID;" +
-    "CREATE TABLE IF NOT EXISTS cc_order_dispatch (thread INTEGER PRIMARY KEY, after_session TEXT, through_session TEXT NOT NULL);" +
-    "CREATE TABLE IF NOT EXISTS session_chat_scopes (session TEXT PRIMARY KEY, scan_after INTEGER, scan_end INTEGER, complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
-    "CREATE TABLE IF NOT EXISTS session_chat_rows (session TEXT NOT NULL, has_last INTEGER NOT NULL, last_at NOT NULL, created_at INTEGER NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY(session,has_last DESC,last_at DESC,created_at DESC,thread DESC)) WITHOUT ROWID;" +
-    "CREATE TRIGGER cc_member_drop AFTER DELETE ON thread_sessions BEGIN DELETE FROM cc_session_rows WHERE session=OLD.session AND thread=OLD.thread; DELETE FROM cc_session_dirty WHERE session=OLD.session AND thread=OLD.thread; END;" +
-    "CREATE TRIGGER session_chat_cc_drop AFTER DELETE ON cc_session_rows BEGIN DELETE FROM session_chat_rows WHERE session=OLD.session AND has_last=OLD.name_has_last AND last_at=OLD.name_last_at AND created_at=OLD.name_created_at AND thread=OLD.thread AND OLD.name_present=1; END;"
-  ).is_ok(), "install real cc + session_chat schema & triggers")
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-21','sl-1','s','claude','cc','m','/tmp','tok-21',0,1000,1000,'w1')", []).is_ok(), "insert s-21")
-  // 21 threads: ONLY thread 1 has a `thread_state` row; threads 2..21 have newer entries without thread_state.
-  let mut tid = 1
-  while tid <= 21 {
-    let ts_s = tid.to_string()
-    let at_val = (tid * 1000).to_int64()
-    debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,'slack:T1','C' || ?2,'t' || ?2,NULL,'u1',?3,'s-21')", [base_codec::json_int(tid), base_codec::json_str(ts_s), base_codec::json_int64(at_val)]).is_ok(), "insert thread")
-    debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'s-21','sl-1',?2)", [base_codec::json_int(tid), base_codec::json_int64(at_val)]).is_ok(), "insert membership")
-    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'person','alice',?3,?4)", [base_codec::json_int(tid), base_codec::json_str(ts_s + ".1"), base_codec::json_str("msg-" + ts_s), base_codec::json_int64(at_val)]).is_ok(), "insert entry")
-    tid = tid + 1
-  }
-  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS thread_state (thread INTEGER PRIMARY KEY, last_n INTEGER NOT NULL, said_n INTEGER, person_n INTEGER, letters INTEGER NOT NULL); DELETE FROM thread_state; INSERT INTO thread_state(thread,last_n,said_n,person_n,letters) VALUES(1,1,1,1,0)").is_ok(), "only thread 1 has thread_state")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.exec(station_store::core_schema_ddl())?
+      // Install real cc-thread-index + session-chat-index tables, meta, and triggers (matching station/src/store/{cc-thread-index,session-chat-index}.ts)
+      let _ = t.exec(
+        "CREATE TABLE IF NOT EXISTS cc_index_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL); INSERT OR REPLACE INTO cc_index_meta(id,version) VALUES(1,1);" +
+        "CREATE TABLE IF NOT EXISTS session_chat_meta (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL); INSERT OR REPLACE INTO session_chat_meta(id,version) VALUES(1,1);" +
+        "CREATE TABLE IF NOT EXISTS cc_sessions (session TEXT PRIMARY KEY, scan_after INTEGER, scan_end INTEGER, complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
+        "CREATE TABLE IF NOT EXISTS cc_session_rows (session TEXT NOT NULL, thread INTEGER NOT NULL, surface TEXT, created_at INTEGER, last_at INTEGER, name_present INTEGER NOT NULL DEFAULT 0, name_has_last INTEGER, name_last_at, name_created_at INTEGER, PRIMARY KEY(session,thread)) WITHOUT ROWID;" +
+        "CREATE TABLE IF NOT EXISTS cc_session_dirty (session TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY(session,thread)) WITHOUT ROWID;" +
+        "CREATE TABLE IF NOT EXISTS cc_order_turn (id INTEGER PRIMARY KEY CHECK(id=1), after_thread INTEGER, through_thread INTEGER);" +
+        "CREATE TABLE IF NOT EXISTS cc_order_dirty (thread INTEGER PRIMARY KEY, last_at INTEGER) WITHOUT ROWID;" +
+        "CREATE TABLE IF NOT EXISTS cc_order_dispatch (thread INTEGER PRIMARY KEY, after_session TEXT, through_session TEXT NOT NULL);" +
+        "CREATE TABLE IF NOT EXISTS session_chat_scopes (session TEXT PRIMARY KEY, scan_after INTEGER, scan_end INTEGER, complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
+        "CREATE TABLE IF NOT EXISTS session_chat_rows (session TEXT NOT NULL, has_last INTEGER NOT NULL, last_at NOT NULL, created_at INTEGER NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY(session,has_last DESC,last_at DESC,created_at DESC,thread DESC)) WITHOUT ROWID;" +
+        "CREATE TRIGGER cc_member_drop AFTER DELETE ON thread_sessions BEGIN DELETE FROM cc_session_rows WHERE session=OLD.session AND thread=OLD.thread; DELETE FROM cc_session_dirty WHERE session=OLD.session AND thread=OLD.thread; END;" +
+        "CREATE TRIGGER session_chat_cc_drop AFTER DELETE ON cc_session_rows BEGIN DELETE FROM session_chat_rows WHERE session=OLD.session AND has_last=OLD.name_has_last AND last_at=OLD.name_last_at AND created_at=OLD.name_created_at AND thread=OLD.thread AND OLD.name_present=1; END;"
+      )?
+      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-21','sl-1','s','claude','cc','m','/tmp','tok-21',0,1000,1000,'w1')", [])?
+      // 21 threads: ONLY thread 1 has a `thread_state` row; threads 2..21 have newer entries without thread_state.
+      let mut tid = 1
+      while tid <= 21 {
+        let ts_s = tid.to_string()
+        let at_val = (tid * 1000).to_int64()
+        let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,'slack:T1','C' || ?2,'t' || ?2,NULL,'u1',?3,'s-21')", [base_codec::json_int(tid), base_codec::json_str(ts_s), base_codec::json_int64(at_val)])?
+        let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'s-21','sl-1',?2)", [base_codec::json_int(tid), base_codec::json_int64(at_val)])?
+        let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'person','alice',?3,?4)", [base_codec::json_int(tid), base_codec::json_str(ts_s + ".1"), base_codec::json_str("msg-" + ts_s), base_codec::json_int64(at_val)])?
+        tid = tid + 1
+      }
+      let _ = t.exec("CREATE TABLE IF NOT EXISTS thread_state (thread INTEGER PRIMARY KEY, last_n INTEGER NOT NULL, said_n INTEGER, person_n INTEGER, letters INTEGER NOT NULL); DELETE FROM thread_state; INSERT INTO thread_state(thread,last_n,said_n,person_n,letters) VALUES(1,1,1,1,0)")?
+      Ok(())
+    }).is_ok(),
+    "seed 21-thread legacy DB",
+  )
   db.close()
 
   let out = match prepare_session_chat_scope(data_dir, "s-21") {
@@ -308,8 +314,14 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let runners_dir = station_drivers::runners_dir(d1, "/")
   let _ = station_sys::mkdir_p(runners_dir)
   let db = match sql_db::Db::create(d1 + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-home','chat','s','claude','cc','m','/tmp','tok-h',1,1000,1000,NULL),('s-b','chat','s','claude','cc','m','/tmp','tok-b',1,1000,1000,'ws-b')", []).is_ok(), "insert sessions")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.exec(station_store::core_schema_ddl())?
+      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s-home','chat','s','claude','cc','m','/tmp','tok-h',1,1000,1000,NULL),('s-b','chat','s','claude','cc','m','/tmp','tok-b',1,1000,1000,'ws-b')", [])?
+      Ok(())
+    }).is_ok(),
+    "schema and seed sessions",
+  )
   let grants_raw = "{\"scopedGrants\":{\"ws-a\":{\"g1\":{}},\"ws-b\":{\"g2\":{}}},\"settings\":{\"ws-a\":{\"body\":{\"seq\":7}}},\"deviceSettings\":{\"ws-a\":{\"dev1\":{\"body\":{\"seq\":11}}}},\"settingsFloors\":{},\"deviceSettingsFloors\":{},\"wsPersons\":{\"ws-a\":\"" + person + "\",\"ws-b\":\"p2\"}}"
   let _ = station_sys::write_file_atomic(d1 + "/rig/grants.json", grants_raw.to_bytes())
   let cloud_mixed = "{\"origin\":\"https://app.still.fail\",\"station\":\"st-1\",\"workspace\":\"ws-a\",\"name\":\"st\",\"relay_url\":\"https://r\",\"joined\":[{\"workspace\":\"ws-b\",\"name\":\"st\"}],\"rig_due\":[\"ws-a\"],\"rig_pending\":{\"ws-a\":{\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\",\"person\":\"" + person + "\",\"at\":1000},\"ws-b\":{\"owner\":\"u2\",\"owner_email\":\"u2@example.com\",\"owner_name\":\"U2\",\"person\":\"" + person + "\",\"at\":987654321}}}"
@@ -373,6 +385,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
     remote_live: None,
     cmft: CmftState::new(),
     tiers: TierWaits::new(),
+    told: None,
     site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(), warm: warm_map, left: left_map,

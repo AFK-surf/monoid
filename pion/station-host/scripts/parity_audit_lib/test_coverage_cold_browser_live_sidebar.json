@@ -3,20 +3,25 @@
   "scope": "station/test/cold*.test.ts (8) + browser*.test.ts (7) + live*.test.ts (7) + sidebar*.test.ts (7)",
   "total": 29,
   "summary": {
-    "ported_new": 10,
-    "partial": 18,
-    "deferred_gap": 1
+    "partial": 22,
+    "deferred_gap": 2,
+    "ported_new": 5
   },
   "entries": [
     {
       "ts_file": "station/test/cold-archive-batches.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
+          "test": "parity(cold-archive-batches): sessions_put_away EXPLAIN QUERY PLAN and ArchiveCadence cursor state"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Bounded page sweep for emptying workspaces on low disk, rechecking free space before emptying, stopping once room is freed, and bounded-page transcript segmentation"
+        "Production bounded 64-row archive page sweep excluding future archives, low-disk workspace-emptying relieveArchived scheduler (free-space recheck before emptying and stopping once room is freed), and ColdRooms.segmentHistories bounded-page transcript segmentation."
       ],
-      "notes": "Pion host_upkeep implements pack_workspace/restore_workspace/restore_transcript, but has no bounded-page cold-archive sweep or low-disk workspace-emptying scheduler yet."
+      "notes": "Verifies sessions_put_away EXPLAIN QUERY PLAN (no TEMP B-TREE) and real production ArchiveCadence::from_cursor/cursor roundtrip; production archive sweep scheduler, low-disk relieveArchived, and transcript segmentation remain partial."
     },
     {
       "ts_file": "station/test/cold-archive.test.ts",
@@ -108,18 +113,26 @@
     },
     {
       "ts_file": "station/test/cold-routes.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/drive-members.test.ts",
           "test": "members' drive over the member door: upload, list, read whole with its headers; read-only and other workspaces refused"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-cold-files.test.ts",
+          "test": "blackbox HTTP: cold-routes archived workspace uploads shown from archive and restored when sent again"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-cold-files.test.ts",
+          "test": "blackbox HTTP: cold-routes big >8 MiB file streamed, /parts offset/length/traversal, /poster 404, unknown session 404"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "offset=size+10 past-EOF read, length=8 MiB+1 cap, name=../x traversal 404, whole-file >8 MiB streaming, resending an archived attachment, /sessions/:key/poster 404 on non-video/corrupt video, and serving chat files when readers do not answer"
+      "bugs_fixed": [
+        "host_sessions/src/uploads.pion: async tar.file + tar_settle restore_archived_attachments_async extracts archived uploads from <room>/workspace.tar.zst under archive.lock without blocking sessions actor when re-sent via POST /threads/:id/messages"
       ],
-      "notes": "drive-members.test.ts (lines 273-295, 317-334, 405-414) covers /sessions/:key/parts 200, stillfail-total, tail truncation, EOF empty body, invalid length 400, 20 MiB chunked reassembly SHA-256, and archived workspace.tar.zst reads; past-EOF offset=size+10, 8 MiB+1 cap, ../x traversal 404, >8 MiB whole-file streaming, archived attachment resend, poster 404, and reader-unavailable fallback remain partial."
+      "missing_assertions": [],
+      "notes": "All cold-routes.test.ts assertions covered end-to-end against compiled stillfail-station-pion binary in blackbox-http-cold-files.test.ts (archived workspace.tar.zst /files read, attachment resend restore, >8 MiB streaming, /parts offset/length/EOF/traversal, /poster 404, and direct WaitPool serving without external reader)."
     },
     {
       "ts_file": "station/test/cold-shared-transcripts.test.ts",
@@ -340,13 +353,18 @@
     },
     {
       "ts_file": "station/test/live-follow-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
+          "test": "parity(live-follow-bounded): real locate::Locator follows a new transcript past 513 old ones in bounded slices"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live locator yielding cooperatively with bounded path/row work (<= 256) per slice while following a new transcript past many old rollouts"
+        "Per-slice row/path count bound (<= 256) and new transcript content ('new') delivery notification assertion"
       ],
-      "notes": "No Pion test asserts the per-slice cooperative yield work bound while following a transcript past many old rollouts."
+      "notes": "Drives real locate::Locator::heard and locate::history_sources rotating to a new transcript past 513 old sources; per-slice row/path <= 256 bound and 'new' content notification remain partial."
     },
     {
       "ts_file": "station/test/live-follow-order.test.ts",
@@ -369,13 +387,18 @@
     },
     {
       "ts_file": "station/test/live-locate-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
+          "test": "parity(live-locate-bounded): real locate::Locator and history_sources walk 513 sources in bounded cooperative slices"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live subscription yielding cooperatively with bounded row/path visits (<= 256) per slice while locating a session"
+        "Per-slice scanned row/path bound (<= 256) and final locate completion assertion (current Locator snapshot reads all 513 rows once)"
       ],
-      "notes": "No Pion test asserts the <= 256 per-yield scan bound during live session location."
+      "notes": "Drives real locate::Locator::heard and locate::history_sources over 513 runtime_sessions rows with sql_db::Db::set_query_observer verifying single-snapshot SQL reads and 0 extra SQL reads across cooperative hints/accepted rounds; per-slice scanned row bound and final locate completion remain partial."
     },
     {
       "ts_file": "station/test/live-locate-hints.test.ts",
@@ -387,7 +410,7 @@
         },
         {
           "file": "pion/station/packages/locate/src/locate_test.pion",
-          "test": "Finder cache_dirs: Unicode/APFS folding (.j\u017fonl) & NFC/NFD aliases without polluting failed_dirs"
+          "test": "Finder cache_dirs: Unicode/APFS folding (.jſonl) & NFC/NFD aliases without polluting failed_dirs"
         }
       ],
       "bugs_fixed": [],

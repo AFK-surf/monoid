@@ -223,11 +223,12 @@ fn handle_ask_phone_grant_for_mcp(
                   }
                   doors.set(g.id, new_door)
                   let pk = own_str(ph.key)
+                  let pkg = own_str(ph.package_name)
                   let ws_s = own_str(workspace)
                   let sk = own_str(session)
                   let gid = own_str(g.id)
                   spawn(s, fn() -> Unit {
-                    run_reverse_grant_door_loop(w, lfd, pk, ws_s, sk, gid, "", actor_mailbox, dtok)
+                    run_reverse_grant_door_loop(w, lfd, pk, pkg, ws_s, sk, gid, "", actor_mailbox, dtok)
                   })
                   (p, 0, new_door)
                 }

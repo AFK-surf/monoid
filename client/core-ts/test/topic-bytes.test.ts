@@ -110,6 +110,7 @@ const NOT_MEASURED: Record<string, string> = {
   adminOverview: "still.fail's operators' console, not the app's", adminRelays: "still.fail's operators' console, not the app's",
   screenCard: "eight fields of one screen (screens.ts screenCard)", terminalCard: "six fields of one terminal (terminals.ts terminalCard)", imageNear: "the two pictures beside one, at most (placed.ts near)",
   stationDiag: "fourteen fields of one offline station's local diagnostics, capped at 2 hops, 8 addresses and 12 ways (< 2 KB: views/views.ts stationDiagView)",
+  chatWatch: "fourteen fixed scalar fields of one watched chat, no lists or maps (< 1 KB: views/views.ts #chatWatch)",
   shareIn: "30 chats (share-in.ts LISTED) and the workspace's stations, 64 at most (client/limits.ts STATIONS_PER_WORKSPACE)",
   chatFeedback: UNBOUNDED,
   preset: "one preset whole, as the `presets` topic weighed sends each: its name, instructions and folders held to preset-records.ts NAME_MAX, INSTRUCTIONS_MAX, DIRS_MAX",

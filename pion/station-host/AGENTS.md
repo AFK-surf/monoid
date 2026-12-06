@@ -211,7 +211,12 @@ answer in time, an error or a full pool: `medium`. A dispatch's tier is kept in 
 target's fingerprint is the run's (`cmft_auto_signature`), so later dispatches neither ask again nor pull it back to
 `medium`. `PUT /connects/:id` checks the run as `bindOf` does (`connect_put.pion` `bind_with_auto`: a tier named alone
 put on the run as it is then, its decision model unchanged or one `dec_models_list` names for the connect's
-workspace) and the overview says each connect's `autoModels` (`tests/e2e/cmft-auto-tiers.test.ts`).
+workspace) and the overview says each connect's `autoModels` (`tests/e2e/cmft-auto-tiers.test.ts`). A connect's `defaultVisibility`
+(station/src/sessions/visibility.ts) is `default_hidden.pion`: `model_tiers.pion` `ask_new` hides the chat a new session's
+first message began (never one it joined) at once for `hide` and asks `listed` beside its tier for `auto` (alone, on the same pool, its turns not held, of
+`dec_models_list`'s first model by `decision_priority` where its run is not automatic; a listing that came by its deadline taken though its tier was dropped), a chat that asks a person kept shown; a turn ending
+asking a person shows its chats again (`surface_asked` after `finish`), each change told to members' streams as its
+chat changed (`TurnOwner.told`). `PUT /connects/:id` checks it as `putConnect` does (`visibility_put`).
 
 Comma's copy of the workspace (station/src/comma/stats.ts, peer.ts) is host_sessions' index keeper
 (`comma_indexes.pion`, its own thread): the Stats and Task indexes in `<data>/comma-indexes/<sha256 of the workspace>.db`
@@ -620,8 +625,8 @@ MoonBit harness.
 
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
 assertions unchanged (`fault-replica-retire-faults.test.ts`: a 48 MiB room changing under its first pass, the station taking it
-killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (three shards, apart from `station-host`'s build and
-CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
+killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (five shards — `faults`, `moves`, `copies`, `live`,
+and `peers` for `peers.mjs` + `rig_tunnel.mjs` — apart from `station-host`'s build, unit tests, and CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
 directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host; `cross-engine-front.test.ts` the same with the
 launcher's mesh front, its endpoint taken up as bound at each hop, members and a peer answered over it; `cross-engine-front-stall.test.ts` a host whose sessions actor stands still (`STILLFAIL_TEST_SESSIONS_STALL_MS`) on the mesh all the same, the stall said, and gone with 0 within 3 s of handing back to Node once it goes on, or within 15 s of being handed back while it still stands still; `warm-runners-handover.test.ts`: Antigravity

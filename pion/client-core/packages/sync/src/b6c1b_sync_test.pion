@@ -612,3 +612,27 @@ test "b6c1b moved: a confirmed rename remains in the live chat list until the ne
   ch_must(core.local_outbox.queued_overlays.length() == 0, "the destination row retires the rename")
   core.stop()
 }
+
+test "memory kept: latest contact is saved at the cadence without another response" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  let started = 1700000001000L
+  let now = [started]
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { now[0] })
+  let contact = core.station_contact(st)
+  contact.heard(now[0], rt, core.station_contact_due)
+  now[0] = started + 1000L
+  rt.advance(1000)
+  contact.heard(now[0], rt, core.station_contact_due)
+  now[0] = started + 5000L
+  rt.advance(4000)
+  contact.heard(now[0], rt, core.station_contact_due)
+  ch_must(b6b_kept_contact(core, st) == started / 1000L, "held latest during throttle")
+  rt.advance(595000)
+  now[0] = started + 600000L
+  let _ = rt.run_ready()
+  let _ = core.drain_frame()
+  ch_must(b6b_kept_contact(core, st) == started / 1000L + 5L, "cadence writes the exact latest contact")
+}

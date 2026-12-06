@@ -157,7 +157,15 @@ pub fn ClientCore::mark_chat_read(
     Some(s) => if s.length() > 0 { s } else { self.station }
     None => self.station
   }
-  self.read_thread_reconciled(target_st, thread, read_seq, unread_count=unread_count)
+  let result = self.read_thread_reconciled(target_st, thread, read_seq, unread_count=unread_count)
+  match result {
+    sql::SqlResult::Ok(_) => match store::get_chat_by_thread(self.db, target_st, thread) {
+      sql::SqlResult::Ok(Some(row)) => self.workspace_marks_changed(target_st, [row.id])
+      _ => self.workspace_marks_changed(target_st, [])
+    }
+    _ => ()
+  }
+  result
 }
 
 /// Configure viewer identity & device metadata used by `views::project_*` and `views::project_safe_mode`.

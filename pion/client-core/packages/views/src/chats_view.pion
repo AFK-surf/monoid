@@ -391,6 +391,36 @@ fn marks_fingerprint(
 
 /// Project one raw chat record JSON + overlays + viewer marks into a conformed `ListedChat`.
 /// Strips detail-only fields (such as `watch`, `swipeAsk`, `decision`, `slackUrl`, etc.).
+fn listed_chat_title(raw : base_codec::Json, lang : String) -> String {
+  j_opt_str(raw, "title").unwrap_or(i18n::tr(lang, "core-views.new_chat"))
+}
+
+fn listed_chat_preview(last_obj : base_codec::Json, lang : String) -> String {
+  let raw_text0 = match j_opt_str_any(last_obj, "text") {
+    Some(t) => t
+    None => j_str(last_obj, "preview")
+  }
+  let ak_pre = match j_opt_str(last_obj, "authorKind") {
+    Some(k) => k
+    None => "person"
+  }
+  let raw_text = if ak_pre == "person" && raw_text0.starts_with("<cmft-event ") {
+    match cmft_view_extract_preview(raw_text0) {
+      Some((clean_t, _)) => clean_t
+      None => raw_text0
+    }
+  } else {
+    raw_text0
+  }
+  let cleaned = plain_text_preview(raw_text, lang=lang)
+  let preview = if cleaned.length() == 0 {
+    i18n::tr(lang, "core-views.file")
+  } else {
+    cleaned
+  }
+  preview
+}
+
 fn build_listed_chat(
   station_brief : StationBrief,
   multi_station : Bool,
@@ -413,10 +443,7 @@ fn build_listed_chat(
   let client_key = j_opt_str(raw, "clientKey")
   let title = match overlay.rename_title {
     Some(t) => t
-    None => match j_opt_str_any(raw, "title") {
-      Some(t) => if t.length() > 0 { t } else { i18n::tr(lang, "core-views.new_chat") }
-      None => i18n::tr(lang, "core-views.new_chat")
-    }
+    None => listed_chat_title(raw, lang)
   }
 
   // Pinned state: strictly aligned with `views.ts` (`typeof raw.pinned === "number"`).
@@ -570,28 +597,7 @@ fn build_listed_chat(
   let last_out : Option[base_codec::Json] = match base_codec::json_get(raw, "last") {
     Some(last_obj) => match last_obj {
       base_codec::Json::Obj(_) => {
-        let raw_text0 = match j_opt_str_any(last_obj, "text") {
-          Some(t) => t
-          None => j_str(last_obj, "preview")
-        }
-        let ak_pre = match j_opt_str(last_obj, "authorKind") {
-          Some(k) => k
-          None => "person"
-        }
-        let raw_text = if ak_pre == "person" && raw_text0.starts_with("<cmft-event ") {
-          match cmft_view_extract_preview(raw_text0) {
-            Some((clean_t, _)) => clean_t
-            None => raw_text0
-          }
-        } else {
-          raw_text0
-        }
-        let cleaned = plain_text_preview(raw_text, lang=lang)
-        let preview = if cleaned.length() == 0 {
-          i18n::tr(lang, "core-views.file")
-        } else {
-          cleaned
-        }
+        let preview = listed_chat_preview(last_obj, lang)
         let last_seq = match j_opt_int(last_obj, "seq") {
           Some(s) => s
           None => 0
@@ -765,8 +771,9 @@ fn build_listed_chat(
   push_opt_str(out, "tone", tone_opt)
   push_opt_str(out, "state", state_opt)
   push_opt_str(out, "connect", j_opt_str(raw, "connect"))
-  push_opt_str(out, "originKind", j_opt_str(raw, "originKind"))
-  push_opt_str(out, "originText", j_opt_str(raw, "originText"))
+  let (origin_kind, origin_text) = listed_chat_origin(raw, lang)
+  push_opt_str(out, "originKind", origin_kind)
+  push_opt_str(out, "originText", origin_text)
   push_opt_json(out, "opener", base_codec::json_get(raw, "opener"))
   push_opt_str(out, "stateText", state_text_out)
   push_opt_str(out, "stateLead", state_lead_out)

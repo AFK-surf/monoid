@@ -269,3 +269,12 @@ test "connect_auto: as views.ts connectAuto says a connect's automatic run" {
   let worker = shown("{\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\"},\"workerBind\":{\"runtime\":\"claude\",\"auto\":{\"decisionModel\":\"gone\"}},\"autoModels\":[]}")
   if worker != "{\"models\":[],\"worker\":{\"decisionModel\":\"gone\",\"decisionName\":\"gone\"}}" { panic(worker) }
 }
+
+test "connect_visibility: as views.ts connectVisibility says a connect's new conversations' listing" {
+  let j = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(v) => v; Err(_) => panic(s) } }
+  if connect_visibility(j("{\"kind\":\"slack\"}")) != None { panic("a station from before: no setting") }
+  if connect_visibility(j("{\"defaultVisibility\":\"show\"}")) != Some("show") { panic("show") }
+  if connect_visibility(j("{\"defaultVisibility\":\"hide\"}")) != Some("hide") { panic("hide") }
+  if connect_visibility(j("{\"defaultVisibility\":\"auto\"}")) != Some("auto") { panic("auto") }
+  if connect_visibility(j("{\"defaultVisibility\":\"odd\"}")) != None { panic("odd") }
+}

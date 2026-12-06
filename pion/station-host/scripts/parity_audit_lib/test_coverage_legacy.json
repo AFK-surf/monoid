@@ -257,13 +257,24 @@
   },
   {
     "ts_file": "station/test/legacy-edits-widget-gate.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "widget_sources gated trigger parity across nested/mixed writes and cross-connection repair (legacy-edits-widget-gate.test.ts:25)"
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_edits_widget_gate_parity_test.pion",
+        "test": "parity(legacy-edits-widget-gate): nested BEFORE/AFTER widget writes agree with direct trigger"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_edits_widget_gate_parity_test.pion",
+        "test": "parity(legacy-edits-widget-gate): replacements, IGNORE, colliding rowid, and 100-step mixed writes"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/legacy_edits_widget_gate_parity_test.pion",
+        "test": "parity(legacy-edits-widget-gate): another connection writes & repairs removed old edit index"
+      }
     ],
-    "notes": "No Pion test currently reads or writes widget_sources under legacy edit gated triggers."
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Real-SQLite parity tests driving production station_store::install_legacy_edits, builders_legacy::edits_step, and builders_core::widget_sources_step across nested BEFORE/AFTER triggers, replacements/IGNORE/colliding rowid, 100-step mixed writes, and cross-connection writes & index repair."
   },
   {
     "ts_file": "station/test/legacy-letter-recovery.test.ts",
