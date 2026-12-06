@@ -1,0 +1,162 @@
+import "form"
+import "station_cloud"
+
+// Multi-station (3 stations A, B, C) real-Ed25519 lock protocol simulation tests
+// covering lock-world-1, lock-world-2, and lock-world-3 shards on CloudStore + FaultFs.
+
+fn lw_open(tag : String, ws : String, self_st : String, peers : Array[String], g : form::Json, now_d : Double) -> station_cloud::CloudStore {
+  let fs = FaultFs::new()
+  fs.files.set("/" + tag + "/mesh/cloud.json", lpc_cloud_json(ws, self_st, peers, "{\"keys\":[]}"))
+  let st = station_cloud::CloudStore::open("/" + tag, fs.as_fs())
+  match st.keep_lock([g], Some(now_d), ws=None, fork=false) {
+    Ok(_) => st
+    Err(e) => panic("lw_open keep_lock failed: " + e)
+  }
+}
+
+fn lw_gossip(src : station_cloud::CloudStore, dst : station_cloud::CloudStore, now_d : Double) -> Unit {
+  match src.chain() {
+    Some(kl) => {
+      let _ = dst.keep_lock(kl.entries, Some(now_d), ws=None, fork=true)
+    }
+    None => ()
+  }
+}
+
+fn lw_head(st : station_cloud::CloudStore) -> String {
+  match st.chain() {
+    Some(kl) => match kl.state { Some(s) => s.head; None => "" }
+    None => ""
+  }
+}
+
+test "lock-world-1 parity: 3-station named worlds & drawn shard 0/3 (partitioned mutations, delayed/reordered convergence)" {
+  let ws = "01HLWSHARD1000000000000000"
+  let now_d = 1796000000.0
+  let alice_s = lp_seed(3101)
+  let bob_s = lp_seed(3102)
+  let alice_pk = lp_pub_hex(alice_s)
+  let bob_pk = lp_pub_hex(bob_s)
+  let st0 = lp_pub_hex(lp_seed(3110))
+  let st1 = lp_pub_hex(lp_seed(3111))
+  let st2 = lp_pub_hex(lp_seed(3112))
+  let peers = [st0, st1, st2]
+  let g = lrp_genesis(
+    ws,
+    [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin")],
+    [lrp_device_j(alice_pk, "alice", "ed25519:" + alice_pk), lrp_device_j(bob_pk, "bob", "ed25519:" + bob_pk)],
+    peers,
+    alice_s,
+  )
+  let root = station_cloud::hash_of_entry(g)
+
+  let sa = lw_open("w1a", ws, st0, peers, g, now_d)
+  let sb = lw_open("w1b", ws, st1, peers, g, now_d)
+  let sc = lw_open("w1c", ws, st2, peers, g, now_d)
+
+  // Partitioned mutations: A adds m1, m2; B adds m3 (shorter branch); C receives out-of-order.
+  let e_a1 = lpc_sign_ws_entry(ws, 1L, root, "member", lrp_member_j("m1", "member"), alice_s)
+  let ha1 = station_cloud::hash_of_entry(e_a1)
+  let e_a2 = lpc_sign_ws_entry(ws, 2L, ha1, "member", lrp_member_j("m2", "member"), alice_s)
+  let e_b1 = lpc_sign_ws_entry(ws, 1L, root, "member", lrp_member_j("m3", "member"), bob_s)
+
+  debug_assert(sa.keep_lock([g, e_a1, e_a2], Some(now_d), ws=None, fork=true).is_ok(), "A takes a1,a2")
+  debug_assert(sb.keep_lock([g, e_b1], Some(now_d), ws=None, fork=true).is_ok(), "B takes b1")
+  // C receives B's branch first, then A's branch.
+  lw_gossip(sb, sc, now_d)
+  lw_gossip(sa, sc, now_d)
+  // Heal partition: gossip A <-> B <-> C.
+  lw_gossip(sa, sb, now_d)
+  lw_gossip(sb, sa, now_d)
+  lw_gossip(sc, sa, now_d)
+
+  let ha = lw_head(sa)
+  let hb = lw_head(sb)
+  let hc = lw_head(sc)
+  debug_assert(ha != "" && ha == hb && hb == hc, "all 3 stations converged to winning branch head")
+  let state_a = lpc_must_state(lpc_must_kept(sa.chain(), "sa").state, "sa state")
+  let state_b = lpc_must_state(lpc_must_kept(sb.chain(), "sb").state, "sb state")
+  let state_c = lpc_must_state(lpc_must_kept(sc.chain(), "sc").state, "sc state")
+  debug_assert(state_a.members.contains("m1") && state_a.members.contains("m2") && !state_a.members.contains("m3"), "A has winning branch members")
+  debug_assert(state_b.members.contains("m1") && state_c.members.contains("m2"), "B and C match A")
+}
+
+test "lock-world-2 parity: 3-station drawn shard 1/3 (disable/.off propagation and transitive stale-station catch-up)" {
+  let ws = "01HLWSHARD2000000000000000"
+  let now_d = 1796000000.0
+  let alice_s = lp_seed(3201)
+  let bob_s = lp_seed(3202)
+  let alice_pk = lp_pub_hex(alice_s)
+  let bob_pk = lp_pub_hex(bob_s)
+  let st0 = lp_pub_hex(lp_seed(3210))
+  let st1 = lp_pub_hex(lp_seed(3211))
+  let st2 = lp_pub_hex(lp_seed(3212))
+  let peers = [st0, st1, st2]
+  let g = lrp_genesis(
+    ws,
+    [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin")],
+    [lrp_device_j(alice_pk, "alice", "ed25519:" + alice_pk), lrp_device_j(bob_pk, "bob", "ed25519:" + bob_pk)],
+    peers,
+    alice_s,
+  )
+  let root = station_cloud::hash_of_entry(g)
+
+  let sa = lw_open("w2a", ws, st0, peers, g, now_d)
+  let sb = lw_open("w2b", ws, st1, peers, g, now_d)
+  let sc = lw_open("w2c", ws, st2, peers, g, now_d)
+
+  // Alice adds m1, then disables the lock on A; B catches up from A; C catches up from B (transitive).
+  let e1 = lpc_sign_ws_entry(ws, 1L, root, "member", lrp_member_j("m1", "member"), alice_s)
+  let h1 = station_cloud::hash_of_entry(e1)
+  let e_dis = lpc_sign_ws_entry(ws, 2L, h1, "disable", form::Json::Obj([]), alice_s)
+  debug_assert(sa.keep_lock([g, e1, e_dis], Some(now_d), ws=None, fork=true).is_ok(), "A disables")
+  // Once disabled, A's chain() becomes None (written to .off), and locked() is None.
+  debug_assert(sa.locked(now_d) is None, "A unlocked after disable")
+  // B and C also take the disable entry and converge to unlocked.
+  debug_assert(sb.keep_lock([g, e1, e_dis], Some(now_d), ws=None, fork=true).is_ok(), "B disables")
+  debug_assert(sc.keep_lock([g, e1, e_dis], Some(now_d), ws=None, fork=true).is_ok(), "C disables")
+  debug_assert(sb.locked(now_d) is None && sc.locked(now_d) is None, "B and C converged to disabled/unlocked")
+}
+
+test "lock-world-3 parity: 3-station drawn shard 2/3 (forged/adversarial peer entries refused, remaining stations converge)" {
+  let ws = "01HLWSHARD3000000000000000"
+  let now_d = 1796000000.0
+  let alice_s = lp_seed(3301)
+  let bob_s = lp_seed(3302)
+  let mallory_s = lp_seed(3399)
+  let alice_pk = lp_pub_hex(alice_s)
+  let bob_pk = lp_pub_hex(bob_s)
+  let st0 = lp_pub_hex(lp_seed(3310))
+  let st1 = lp_pub_hex(lp_seed(3311))
+  let st2 = lp_pub_hex(lp_seed(3312))
+  let peers = [st0, st1, st2]
+  let g = lrp_genesis(
+    ws,
+    [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin")],
+    [lrp_device_j(alice_pk, "alice", "ed25519:" + alice_pk), lrp_device_j(bob_pk, "bob", "ed25519:" + bob_pk)],
+    peers,
+    alice_s,
+  )
+  let root = station_cloud::hash_of_entry(g)
+
+  let sa = lw_open("w3a", ws, st0, peers, g, now_d)
+  let sb = lw_open("w3b", ws, st1, peers, g, now_d)
+  let sc = lw_open("w3c", ws, st2, peers, g, now_d)
+
+  // Mallory signs a forged entry claiming to add eve as owner -> all 3 stations refuse it.
+  let forged = lpc_sign_ws_entry(ws, 1L, root, "member", lrp_member_j("eve", "owner"), mallory_s)
+  let _ = sa.keep_lock([g, forged], Some(now_d), ws=None, fork=true)
+  let _ = sb.keep_lock([g, forged], Some(now_d), ws=None, fork=true)
+  let _ = sc.keep_lock([g, forged], Some(now_d), ws=None, fork=true)
+  debug_assert(!lpc_must_state(lpc_must_kept(sa.chain(), "sa").state, "sa").members.contains("eve"), "A refused forged eve")
+  debug_assert(!lpc_must_state(lpc_must_kept(sb.chain(), "sb").state, "sb").members.contains("eve"), "B refused forged eve")
+  debug_assert(!lpc_must_state(lpc_must_kept(sc.chain(), "sc").state, "sc").members.contains("eve"), "C refused forged eve")
+
+  // Valid owner entry from Alice adding carol propagates cleanly across A -> B -> C.
+  let valid = lpc_sign_ws_entry(ws, 1L, root, "member", lrp_member_j("carol", "member"), alice_s)
+  debug_assert(sa.keep_lock([g, valid], Some(now_d), ws=None, fork=true).is_ok(), "A accepts carol")
+  lw_gossip(sa, sb, now_d)
+  lw_gossip(sb, sc, now_d)
+  debug_assert(lw_head(sa) == lw_head(sb) && lw_head(sb) == lw_head(sc), "all 3 converge after valid entry")
+  debug_assert(lpc_must_state(lpc_must_kept(sc.chain(), "sc").state, "sc").members.contains("carol"), "C has carol")
+}

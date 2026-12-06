@@ -1,0 +1,226 @@
+// Parity tests for policy-decisions-scope, process-jobs-index, projects-classification (need_human proposal refusal),
+// and projects-jsonl-and-sync (chmod 0600 PROJECTS.jsonl private-file refusal).
+
+import "base_codec"
+import "builders_legacy"
+import "host_shim"
+import "readops_core"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+test "parity(policy-decisions-scope): 253-session workspace isolation and query observer exact row-count bounds" {
+  let db = si_open_store()
+  let _ = db.exec("CREATE INDEX IF NOT EXISTS decision_checks_lately ON decision_checks (created_at, id)")
+  let _ = db.exec("CREATE INDEX IF NOT EXISTS decision_checks_session ON decision_checks (session, id)")
+  let _ = db.exec("CREATE INDEX IF NOT EXISTS sessions_by_connect ON sessions (connect, ws, key)")
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for n in 0..<253 {
+      let key = "session-" + n.to_string()
+      let ws_val = if n < 2 { base_codec::json_str("mine") } else if n == 2 { base_codec::json_null() } else { base_codec::json_str("elsewhere") }
+      let _ = t.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','s','claude','cc','/work',?2,?3,?3,?4)",
+        [base_codec::json_str(key), base_codec::json_str("token-" + n.to_string()), base_codec::json_int(n), ws_val],
+      )?
+      let sel = if n % 2 == 1 { "landed" } else { "answered" }
+      let _ = t.run(
+        "INSERT INTO decision_checks(session,created_at,result) VALUES(?1,100,?2)",
+        [base_codec::json_str(key), base_codec::json_str("{\"result\":{\"selected\":\"" + sel + "\"}}")],
+      )?
+    }
+    let _ = t.run("UPDATE sessions SET archived_at = 10 WHERE key = 'session-1'", [])?
+    let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('session-0',90,'{\"result\":{\"selected\":\"dropped\"}}')", [])?
+    let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('session-0',10,'{\"result\":{\"selected\":\"old\"}}')", [])?
+    let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('deleted-session',95,'{\"result\":{\"selected\":\"answered\"}}')", [])?
+    Ok(())
+  })
+
+  let visited = [0]
+  let vm_total = [0]
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], rows : Int, vm : Int) -> Unit {
+    if sql.contains("decision_checks") && (sql.contains("MAX(id)") || sql.contains("d.created_at >= ?1")) {
+      visited[0] = visited[0] + rows
+      vm_total[0] = vm_total[0] + vm
+    }
+  }))
+
+  // 1. Joined workspace "mine" (home=false): LATEST_DECISIONS_SCOPED_SQL reads exactly 2 rows; dec_query_recent_and_summary counts 2.
+  visited[0] = 0
+  vm_total[0] = 0
+  let r_j = match db.all(readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(51), base_codec::json_str("mine"), base_codec::json_int(0)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let vm_250 = vm_total[0]
+  debug_assert(r_j.length() == 2 && visited[0] == 2 && vm_250 > 0, "joined workspace reads exactly 2 rows, got visited=" + visited[0].to_string())
+  let (_, by_opt_j, checked_j, _) = dec_query_recent_and_summary(db, Some(OverviewScope::{ ws: "mine", home: false }), 51L)
+  debug_assert(checked_j == 2 && by_opt_j.get("dropped").unwrap_or([]).length() == 1, "session-0 latest id wins")
+
+  // 2. Home workspace "mine" (home=true): reads exactly 4 decision rows (session-0, session-1, session-2, deleted-session).
+  visited[0] = 0
+  let r_h = match db.all(readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(52), base_codec::json_str("mine"), base_codec::json_int(1)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  debug_assert(r_h.length() == 4 && visited[0] == 4, "home workspace reads exactly 4 rows, got visited=" + visited[0].to_string())
+  let (_, _, checked_h, _) = dec_query_recent_and_summary(db, Some(OverviewScope::{ ws: "mine", home: true }), 52L)
+  debug_assert(checked_h == 4, "home checked == 4")
+
+  // 3. Absent workspace: reads 0 rows.
+  visited[0] = 0
+  let r_a = match db.all(readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(53), base_codec::json_str("absent"), base_codec::json_int(0)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  debug_assert(r_a.length() == 0 && visited[0] == 0, "absent workspace reads 0 rows")
+
+  // 4. Moving session-0 to elsewhere reduces joined workspace to 1 row (session-1).
+  debug_assert(db.run("UPDATE sessions SET ws = 'elsewhere' WHERE key = 'session-0'", []).is_ok(), "move session-0")
+  visited[0] = 0
+  vm_total[0] = 0
+  let r_m = match db.all(readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(54), base_codec::json_str("mine"), base_codec::json_int(0)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let vm_before_recent_foreign = vm_total[0]
+  debug_assert(r_m.length() == 1 && visited[0] == 1 && vm_before_recent_foreign > 0, "after move reads 1 row, got " + visited[0].to_string())
+
+  // 5. Real SQLite vm_steps check (Option A): adding 750 RECENT foreign decision_checks
+  //    in the SAME time window (created_at=90 >= since=54, ws='elsewhere') must NOT inflate
+  //    vm_steps of LATEST_DECISIONS_SCOPED_SQL (proves workspace-scoped lookup avoids scanning
+  //    or evaluating detail rows for foreign workspaces even within the active time window).
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for n in 300..<1050 {
+      let key = "session-" + n.to_string()
+      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','s','claude','cc','/work',?2,?3,?3,'elsewhere')", [base_codec::json_str(key), base_codec::json_str("tok-" + n.to_string()), base_codec::json_int(n)])?
+      let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES(?1,90,'{\"result\":{\"selected\":\"foreign_recent\"}}')", [base_codec::json_str(key)])?
+    }
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("insert recent foreign rows failed: " + e.message)
+  }
+  visited[0] = 0
+  vm_total[0] = 0
+  let r_m2 = match db.all(readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(54), base_codec::json_str("mine"), base_codec::json_int(0)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let vm_after_recent_foreign = vm_total[0]
+  // Bounded work: 750 extra recent foreign rows add at most trivial B-tree height overhead (< 64 steps),
+  // whereas scanning/evaluating foreign rows in the >= 54 window would add thousands of VM steps.
+  debug_assert(
+    r_m2.length() == 1 && visited[0] == 1 && vm_after_recent_foreign <= vm_before_recent_foreign + 64,
+    "recent foreign rows must not inflate vm_steps: before=" + vm_before_recent_foreign.to_string() + " after=" + vm_after_recent_foreign.to_string(),
+  )
+  // Also verify EXPLAIN QUERY PLAN matches TS lines 59-63: covering index + session lookup before detail PK lookup.
+  let eqp_rows = match db.all("EXPLAIN QUERY PLAN " + readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(54), base_codec::json_str("mine"), base_codec::json_int(0)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let mut has_covering = false
+  let mut session_idx = -1
+  let mut detail_idx = -1
+  for i in 0..<eqp_rows.length() {
+    let d = text_column(eqp_rows[i], "detail")
+    if d.contains("COVERING INDEX decision_checks_lately") { has_covering = true }
+    if session_idx < 0 && d.contains("SEARCH s USING") { session_idx = i }
+    if detail_idx < 0 && d.contains("SEARCH d USING INTEGER PRIMARY KEY") { detail_idx = i }
+  }
+  debug_assert(has_covering && session_idx >= 0 && detail_idx > session_idx, "EXPLAIN QUERY PLAN must filter sessions before detail PK lookup")
+
+  db.set_query_observer(None)
+  db.close()
+}
+
+test "parity(process-jobs-index): recursive_triggers ON/OFF, >2^53 rowids, VACUUM mid-backfill, and failed batch rollback" {
+  for rec_on in [false, true] {
+    let dir = station_sys::tmpdir() + "/pji-parity-" + (if rec_on { "on-" } else { "off-" }) + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+    debug_assert(station_sys::mkdir_p(dir), "mkdir")
+    let db_path = dir + "/test.db"
+    let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+    debug_assert(db.exec(if rec_on { "PRAGMA recursive_triggers = ON" } else { "PRAGMA recursive_triggers = OFF" }).is_ok(), "pragma")
+    let _ = db.exec("DROP TABLE IF EXISTS process_job_meta; DROP TABLE IF EXISTS process_job_rows; DROP TABLE IF EXISTS process_job_replaced")
+    // Insert rows including a >2^53 rowid (9007199254740993) and normal rows.
+    debug_assert(db.exec(
+      "INSERT INTO jobs(rowid,id,token,session_key,state,pgid,name,command,cwd,port,started_at,log) VALUES" +
+      "(1,'j1','t1','s1','running',101,'n1','','',NULL,10,'')," +
+      "(2,'j2','t2','s1','exited',102,'n2','','',NULL,20,'')," +
+      "(3,'j3','t3','s1','running',103,'n3','','',8080,30,'')," +
+      "(9007199254740993,'jbig','tbig','s1','running',999,'nbig','','',NULL,40,'');"
+    ).is_ok(), "seed jobs with >2^53 rowid")
+    debug_assert(builders_legacy::process_jobs_install(db).is_ok(), "install")
+    // Step 1: advance 1 batch (limit=2)
+    match builders_legacy::process_jobs_step(db, limit=2) {
+      Ok(done1) => debug_assert(!done1, "first batch not complete yet")
+      Err(_) => panic("step1 failed")
+    }
+    // Failed batch rollback: install a temporary trigger that aborts INSERT into process_job_rows;
+    // verify process_jobs_step fails AND neither process_job_rows nor process_job_meta.cursor advances.
+    let before_rows = match db.first("SELECT COUNT(*) AS c FROM process_job_rows", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+    let before_cur = match db.first("SELECT cursor AS c FROM process_job_meta WHERE id=1", []) { Ok(Some(r)) => text_column(r, "c"); _ => "" }
+    debug_assert(db.exec("CREATE TRIGGER fail_pjr BEFORE UPDATE ON process_job_meta BEGIN SELECT RAISE(ABORT, 'injected'); END").is_ok(), "abort trigger")
+    match builders_legacy::process_jobs_step(db, limit=2) {
+      Ok(_) => panic("expected injected batch failure")
+      Err(_) => ()
+    }
+    debug_assert(db.exec("DROP TRIGGER fail_pjr").is_ok(), "drop abort trigger")
+    let after_fail_rows = match db.first("SELECT COUNT(*) AS c FROM process_job_rows", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+    let after_fail_cur = match db.first("SELECT cursor AS c FROM process_job_meta WHERE id=1", []) { Ok(Some(r)) => text_column(r, "c"); _ => "" }
+    debug_assert(after_fail_rows == before_rows && after_fail_cur == before_cur, "failed batch rolled back rows and cursor atomically")
+    // VACUUM mid-preparation (compacts rowids), then finish stepping to complete=1.
+    debug_assert(db.exec("VACUUM").is_ok(), "vacuum mid-backfill")
+    let mut done = false
+    for _ in 0..<20 {
+      if !done {
+        match builders_legacy::process_jobs_step(db, limit=2) {
+          Ok(d) => done = d
+          Err(_) => panic("step after vacuum failed")
+        }
+      }
+    }
+    debug_assert(done, "backfill completed after VACUUM")
+    // Verify list_process_jobs returns exact running+pgid set including jbig (>2^53 rowid).
+    let listed = match station_store::list_process_jobs(db) { Ok(xs) => xs; Err(e) => panic(e.message) }
+    let ids : Array[String] = []
+    for x in listed { ids.push(x.id) }
+    debug_assert(ids.contains("j1") && ids.contains("j3") && ids.contains("jbig") && !ids.contains("j2"), "exact running+pgid jobs after VACUUM & >2^53 rowid")
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
+test "parity(projects-classification): need_human about pointing to a proposal entry is refused" {
+  let db = si_open_store()
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','chat','s','claude','cc','/w','t1',1,1,'ws1')", []).is_ok(), "session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1.0',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','chat',1)", []).is_ok(), "join")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('turn1','s1','input',10)", []).is_ok(), "turn")
+  // Entry 1: agent proposal entry (proposal column non-NULL).
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,proposal) VALUES(1,1,'100.000001','message','agent','s1','Propose Alpha',100,'{\"id\":\"p1\",\"name\":\"Alpha\"}')", []).is_ok(), "proposal entry")
+  // Entry 2: normal visible agent question (proposal column NULL).
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,proposal) VALUES(1,2,'100.000002','message','agent','s1','Should we deploy?',101,NULL)", []).is_ok(), "question entry")
+
+  let owner = wt_test_owner(station_sys::tmpdir() + "/p-proposal-test")
+  let bad_args = base_codec::json_obj([
+    ("kind", base_codec::json_str("need_human")),
+    ("need", base_codec::json_str("approve project")),
+    ("about", base_codec::json_str("100.000001")),
+  ])
+  let res_bad = post_state_at(db, owner, "s1", bad_args, false, 200L)
+  debug_assert(prop(res_bad, "isError") is Bool(true), "need_human about proposal entry must be refused")
+  let bad_txt = base_codec::json_stringify(res_bad)
+  debug_assert(bad_txt.contains("proposal"), "refusal mentions proposal: " + bad_txt)
+
+  let ok_args = base_codec::json_obj([
+    ("kind", base_codec::json_str("need_human")),
+    ("need", base_codec::json_str("confirm deploy")),
+    ("about", base_codec::json_str("100.000002")),
+  ])
+  let res_ok = post_state_at(db, owner, "s1", ok_args, false, 201L)
+  debug_assert(!(prop(res_ok, "isError") is Bool(true)), "need_human about normal question succeeds")
+  db.close()
+}
+
+test "parity(projects-jsonl-and-sync): chmod 0600 PROJECTS.jsonl is refused by read_public_under_nofollow" {
+  if station_sys::os_name() != "win32" {
+    let dir = station_sys::tmpdir() + "/pjsonl-0600-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+    debug_assert(station_sys::mkdir_p(dir), "mkdir")
+    let path = dir + "/PROJECTS.jsonl"
+    debug_assert(station_sys::write_file_mode(path, "{\"name\":\"Secret\"}\n".to_bytes(), mode=384), "write 0600 PROJECTS.jsonl")
+    match station_sys::read_public_under_nofollow(dir, "PROJECTS.jsonl", 0L, 524288L) {
+      None => ()
+      Some(_) => panic("0600 PROJECTS.jsonl must not be readable as public workspace file")
+    }
+    debug_assert(station_sys::chmod(path, 420), "chmod 0644")
+    match station_sys::read_public_under_nofollow(dir, "PROJECTS.jsonl", 0L, 524288L) {
+      Some((raw, _)) => debug_assert(raw.to_string().contains("Secret"), "0644 PROJECTS.jsonl readable")
+      None => panic("0644 PROJECTS.jsonl should be readable")
+    }
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}

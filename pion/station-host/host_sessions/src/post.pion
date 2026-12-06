@@ -83,11 +83,14 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
       let id = match turn { Some(r) => sql_db::row_val(r,"id"); None => return Err(reject("no active turn")) }
       let target = match about {
         Some(ts) => {
-          let found = t.first("SELECT e.thread,e.n,e.ts,e.author_kind,e.author FROM thread_sessions m JOIN entries e ON e.thread=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND e.ts=?2 AND e.kind='message' AND (?3 IS NULL OR e.thread=?3) ORDER BY e.at DESC LIMIT 1",[sender,base_codec::json_str(ts),thread])?
+          let found = t.first("SELECT e.thread,e.n,e.ts,e.author_kind,e.author,e.proposal FROM thread_sessions m JOIN entries e ON e.thread=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND e.ts=?2 AND e.kind='message' AND (?3 IS NULL OR e.thread=?3) ORDER BY e.at DESC LIMIT 1",[sender,base_codec::json_str(ts),thread])?
           match found {
             None => return Err(reject("about must be the ts of a message in your conversation"))
             Some(r) => {
               if kind == "need_human" {
+                if !matches_null(sql_db::row_val(r,"proposal")) {
+                  return Err(reject("a project proposal is not a blocking question; do not end with need_human about it"))
+                }
                 let auth_ok = text_column(r,"author_kind") == "agent" && text_column(r,"author") == key
                 let latest_text = match t.first("SELECT text FROM merged WHERE thread=?1 AND n=?2",[sql_db::row_val(r,"thread"),sql_db::row_val(r,"n")])? {
                   Some(m) => text_column(m,"text").trim()

@@ -391,7 +391,7 @@ pub fn weixin_process_poll_batch_checked(
       is_mention: parsed.addressed,
       bind_runtime: cfg.bind_runtime,
       bind_profile: cfg.bind_profile,
-      ack: None,
+      explicit_runtime: "", explicit_model: "", ack: None,
       files_json: "",
     }
     if !is_current() {
@@ -500,7 +500,7 @@ pub fn run_weixin_worker(
             attachments: ev.attachments,
             is_mention: ev.is_mention,
             bind_runtime: ev.bind_runtime,
-            bind_profile: ev.bind_profile,
+            bind_profile: ev.bind_profile, explicit_runtime: ev.explicit_runtime, explicit_model: ev.explicit_model,
             ack: Some(ack_ch),
             files_json: ev.files_json,
           }
