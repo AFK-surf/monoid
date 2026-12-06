@@ -1140,3 +1140,78 @@ test("candidates whose cwd cannot be read (e.g. root WindowServer on macOS) are 
     await watch.close();
   }
 });
+
+test("MemoryWatch holds the task queue at high while paused commands remain and releases normal once all resume", async () => {
+  let pressure: Pressure | null = "high";
+  const seen: (Pressure | null)[] = [];
+  const signals: [number, NodeJS.Signals][] = [];
+  const table: ProcessInfo[] = [
+    p(1, 0, 1, 0, "init"),
+    p(10, 1, 10, 0.2, "node"),
+    p(20, 10, 20, 0.1, "claude"),
+    // Two big commands >= PAUSED_MIN (2 GiB) so the second is paused under high pressure.
+    p(30, 20, 30, 3.0, "cargo"),
+    p(40, 20, 40, 3.0, "rustc"),
+  ];
+  const watch = new MemoryWatch({
+    pressure: async () => pressure,
+    onPressure: (p) => seen.push(p),
+    table: async () => table,
+    totalBytes: () => 21 * GiB,
+    cwds: async () => new Map(),
+    jobs: () => [],
+    agents: async () => [{ pid: 20, session: "chat:a" }],
+    sessionAt: () => "chat:a",
+    tell: () => {},
+    stopJob: async () => {},
+    signal: (pid, sig) => signals.push([pid, sig]),
+    self: 10,
+  });
+  try {
+    // High pressure pauses the second big command (pid 40).
+    await watch.look();
+    assert.equal(watch.holdingQueue(), true);
+    assert.deepEqual(seen, ["high"]);
+    assert.ok(signals.some(([pid, sig]) => pid === 40 && sig === "SIGSTOP"));
+
+    // First normal look: EASED_LOOKS not yet met, pid 40 stays paused, so queue still sees "high".
+    pressure = "normal";
+    await watch.look();
+    assert.equal(watch.holdingQueue(), true);
+    assert.deepEqual(seen, ["high", "high"]);
+
+    // Second normal look: EASED_LOOKS met, pid 40 resumes (SIGCONT), #paused becomes empty -> queue sees "normal".
+    await watch.look();
+    assert.equal(watch.holdingQueue(), false);
+    assert.deepEqual(seen, ["high", "high", "normal"]);
+    assert.ok(signals.some(([pid, sig]) => pid === 40 && sig === "SIGCONT"));
+  } finally {
+    await watch.close();
+  }
+});
+
+test("MemoryWatch still reports effective pressure via onPressure when a non-pressed look throws mid-scan", async () => {
+  const seen: (Pressure | null)[] = [];
+  const watch = new MemoryWatch({
+    pressure: async () => "normal",
+    onPressure: (p) => seen.push(p),
+    table: async () => [p(1, 0, 1, 0, "init"), p(10, 1, 10, 0.2, "node")],
+    totalBytes: () => 21 * GiB,
+    cwds: async () => new Map(),
+    jobs: () => [],
+    agents: async () => {
+      throw new Error("agents scan failed");
+    },
+    sessionAt: () => null,
+    tell: () => {},
+    stopJob: async () => {},
+    signal: () => {},
+    self: 10,
+  });
+  try {
+    await assert.rejects(() => watch.look(), /agents scan failed/);
+    assert.deepEqual(seen, ["normal"]);
+  } finally {
+    await watch.close();
+  }
+});
