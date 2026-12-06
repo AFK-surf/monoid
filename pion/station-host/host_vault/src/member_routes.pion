@@ -46,18 +46,27 @@ fn query_pairs(query : String) -> Array[(String, String)] {
 // `GET|PUT|POST /vault/...` of member `m` (`rest` after `/vault`, its query apart).
 pub fn VaultDoor::member(self : VaultDoor, w : World, m : Member, method : String, rest : String, query : String, raw : String, told : Option[(VaultTold) -> Unit] = None) -> (Int, String) {
   let home = match station_cloud_home(w, self.data) { Some(h) => h; None => "" }
-  self.member_with(
+  let files = host_native::cloud_files(w)
+  let now_ms = clock_now_ms(w)
+  let db = match sql_db::Db::attach(self.actor.path, wait_ms=2000) { Ok(d) => d; Err(_) => return said(503, "vault_unavailable", "vault storage unavailable") }
+  let answer = self.route_with(
+    db,
     m,
     method,
     rest,
-    query,
+    query_pairs(query),
     raw,
-    clock_now_ms(w),
+    now_ms,
     home,
     fn() -> Bool { plain_library(w, self.data, m.workspace) },
-    fn(ws : String) -> Option[lock::LockState] { workspace_lock(w, self.data, self.station, ws) },
+    fn(ws : String) -> Option[lock::LockState] { vault_lock_with(self.data, self.station, ws, files, now_ms, db=Some(db)) },
     told=told,
+    chains_fn=Some(fn(ws : String) -> form::Json { personal_chains_for_boxes(self.data, ws, files, Some(db)) }),
+    own_chains_fn=Some(fn(ws : String, sub : String) -> Array[form::Json] { personal_own_chains_for_boxes(self.data, ws, sub, files, Some(db)) }),
+    chain_paths_fn=Some(fn(ws : String) -> form::Json { personal_chain_paths_for_boxes(self.data, ws, files, Some(db)) }),
   )
+  db.close()
+  answer
 }
 
 fn VaultDoor::member_with(
@@ -72,9 +81,12 @@ fn VaultDoor::member_with(
   plain_fn : () -> Bool,
   lock_fn : (String) -> Option[lock::LockState],
   told : Option[(VaultTold) -> Unit] = None,
+  chains_fn : Option[(String) -> form::Json] = None,
+  own_chains_fn : Option[(String, String) -> Array[form::Json]] = None,
+  chain_paths_fn : Option[(String) -> form::Json] = None,
 ) -> (Int, String) {
   let db = match sql_db::Db::attach(self.actor.path, wait_ms=2000) { Ok(d) => d; Err(_) => return said(503, "vault_unavailable", "vault storage unavailable") }
-  let answer = self.route_with(db, m, method, rest, query_pairs(query), raw, now_ms, home, plain_fn, lock_fn, told=told)
+  let answer = self.route_with(db, m, method, rest, query_pairs(query), raw, now_ms, home, plain_fn, lock_fn, told=told, chains_fn=chains_fn, own_chains_fn=own_chains_fn, chain_paths_fn=chain_paths_fn)
   db.close()
   answer
 }
@@ -92,10 +104,14 @@ fn VaultDoor::route_with(
   plain_fn : () -> Bool,
   lock_fn : (String) -> Option[lock::LockState],
   told : Option[(VaultTold) -> Unit] = None,
+  chains_fn : Option[(String) -> form::Json] = None,
+  own_chains_fn : Option[(String, String) -> Array[form::Json]] = None,
+  chain_paths_fn : Option[(String) -> form::Json] = None,
 ) -> (Int, String) {
   let body = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
   if rest == "/plain" || rest == "/plain/item" || rest == "/plain/lasts" {
-    match plain_route(db, m, method, rest, query, raw, lock_fn(m.workspace).is_some(), fn(t : VaultTold) -> Unit { match told { Some(f) => f(t); None => () } }) {
+    let security_locked = match lock_fn(m.workspace) { Some(l) => l.genesis != ""; None => false }
+    match plain_route(db, m, method, rest, query, raw, security_locked, fn(t : VaultTold) -> Unit { match told { Some(f) => f(t); None => () } }) {
       Some(answer) => return answer
       None => ()
     }
@@ -184,7 +200,7 @@ fn VaultDoor::route_with(
       let done = if rest == "/grants" {
         self.actor.approve_locked(m.workspace, home, m.sub, lock, body, now_ms / 1000L, viewer_email=lock_email)
       } else {
-        self.actor.deny_locked(m.workspace, m.sub, lock, body, viewer_email=lock_email, now=now_ms / 1000L)
+        self.actor.deny_locked(m.workspace, m.sub, lock, body, viewer_email=lock_email, now=now_ms / 1000L, personal_only=lock_state.genesis == "")
       }
       return match done {
         Ok(_) => (200, "{\"ok\":true}")
@@ -224,7 +240,9 @@ fn VaultDoor::route_with(
       })
       None => None
     },
-    before_write: None, boxed: None, verify_fn: None,
+    before_write: None,
+    boxed: Some(fn(l : lock::LockState, cert : form::Json) -> Bool { self.actor.boxed_in_db(db, l, cert) }),
+    verify_fn: None,
   }
   let viewer = station_vault::VaultViewer::{ sub: m.sub, workspace: m.workspace, role: m.role, device: m.device, lock_base: m.lock_base, lock_proof: m.lock_proof }
   let next = station_rules_bridge::base_to_form(body)
@@ -233,7 +251,7 @@ fn VaultDoor::route_with(
     ("PUT", "/vaults") => station_vault::handle_put_vault(ctx, viewer, next, query)
     ("POST", "/vaults/latest") => station_vault::handle_post_vaults_latest(ctx, viewer, next)
     ("GET", "/discover") => station_vault::handle_get_discover(ctx, viewer)
-    ("GET", "/boxes") => station_vault::handle_get_boxes(ctx, viewer)
+    ("GET", "/boxes") => station_vault::handle_get_boxes(ctx, viewer, chains_fn=chains_fn, own_chains_fn=own_chains_fn, chain_paths_fn=chain_paths_fn)
     ("PUT", "/boxes") => station_vault::handle_put_box(ctx, viewer, next, now_ms=now_ms)
     ("GET", "/items") => station_vault::handle_get_items(ctx, viewer, query)
     ("PUT", "/items") => station_vault::handle_put_item(ctx, viewer, next, query)

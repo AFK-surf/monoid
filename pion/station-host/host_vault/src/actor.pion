@@ -1,4 +1,5 @@
 import "base_codec"
+import "builders_requested"
 import "builders_vault"
 import "host_runtime"
 import "net"
@@ -82,16 +83,25 @@ fn write_indexes(path : String, queue : Channel[String], done_box : host_runtime
           Err(e) => { let _ = done_box.send(PrepareDone::{ ws, retryable: sql_db::is_busy(e) }); continue }
         }
       }
-      let retryable = match parse_pending_prep_key(ws) {
-        Some((target_ws, locked)) => match builders_vault::backfill_pending_preparation(db, base_codec::json_str(target_ws), locked, true) {
+      let retryable = if ws.starts_with("latest:") {
+        let sess = ws.slice(7, ws.length())
+        match builders_requested::cc_latest_step(db, sess, existing=true, limit=64) {
           Ok(_) => true
           Err(Sql(e)) => sql_db::is_busy(e)
           _ => false
         }
-        None => match builders_vault::backfill_use_preparation(db, base_codec::json_str(ws)) {
-          Ok(_) => true
-          Err(Sql(e)) => sql_db::is_busy(e)
-          _ => false
+      } else {
+        match parse_pending_prep_key(ws) {
+          Some((target_ws, locked)) => match builders_vault::backfill_pending_preparation(db, base_codec::json_str(target_ws), locked, true) {
+            Ok(_) => true
+            Err(Sql(e)) => sql_db::is_busy(e)
+            _ => false
+          }
+          None => match builders_vault::backfill_use_preparation(db, base_codec::json_str(ws)) {
+            Ok(_) => true
+            Err(Sql(e)) => sql_db::is_busy(e)
+            _ => false
+          }
         }
       }
       let _ = done_box.send(PrepareDone::{ ws, retryable })
@@ -162,6 +172,17 @@ fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : 
       }
       if ws != self.active_ws && !self.pending_ws.contains(ws) {
         self.pending_ws.push(ws)
+      }
+      self.next_to_prepare()
+    }
+    NeedsLatestThread(sess) => {
+      let key = "latest:" + sess
+      match self.waiting.get(key) {
+        Some(jobs) => jobs.push(job)
+        None => self.waiting.set(key, [job])
+      }
+      if key != self.active_ws && !self.pending_ws.contains(key) {
+        self.pending_ws.push(key)
       }
       self.next_to_prepare()
     }
