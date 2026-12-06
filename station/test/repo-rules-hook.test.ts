@@ -214,3 +214,28 @@ test("Antigravity CLI's protojson PostToolUse queues AGENTS.md and CLAUDE.md rul
   );
   assert.deepEqual(agyCall({ hookEventName: "PostInvocation", invocationNum: 3, initialNumSteps: 11 }), {});
 });
+
+test("the same rules in another worktree are told as one line naming the first; the same words touched again not at all", () => {
+  const words = "# One repository\n\nworktree rule GANNET\n";
+  for (const name of ["wt-a", "wt-b", "wt-c"]) {
+    mkdirSync(join(workspace, name, ".git"), { recursive: true });
+    mkdirSync(join(workspace, name, "src"), { recursive: true });
+    writeFileSync(join(workspace, name, "AGENTS.md"), words);
+  }
+  const first = told({ tool_name: "Bash", tool_input: { command: "ls wt-a/src" } }, "s8");
+  assert.match(first, /wt-a\/AGENTS\.md[\s\S]*GANNET/);
+  const both = told({ tool_name: "Bash", tool_input: { command: "ls wt-b/src wt-c/src" } }, "s8");
+  assert.doesNotMatch(both, /GANNET/);
+  assert.match(both, /wt-b\/AGENTS\.md says the same as .*wt-a\/AGENTS\.md, told before: follow it in .*wt-b\/ too\./);
+  assert.match(both, /wt-c\/AGENTS\.md says the same as .*wt-a\/AGENTS\.md/);
+  // Touched again with its words unchanged (a checkout rewrote it): nothing; changed: told whole.
+  const later = new Date(Date.now() + 30_000);
+  utimesSync(join(workspace, "wt-a", "AGENTS.md"), later, later);
+  assert.equal(told({ tool_name: "Bash", tool_input: { command: "ls wt-a/src" } }, "s8"), "");
+  const latest = new Date(Date.now() + 40_000);
+  writeFileSync(join(workspace, "wt-b", "AGENTS.md"), `${words}and PETREL\n`);
+  utimesSync(join(workspace, "wt-b", "AGENTS.md"), latest, latest);
+  assert.match(told({ tool_name: "Bash", tool_input: { command: "ls wt-b/src" } }, "s8"), /GANNET[\s\S]*PETREL/);
+  // Another session is told them whole.
+  assert.match(told({ tool_name: "Bash", tool_input: { command: "ls wt-c/src" } }, "s9"), /GANNET/);
+});

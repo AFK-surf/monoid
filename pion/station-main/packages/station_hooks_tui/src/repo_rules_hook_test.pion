@@ -636,3 +636,46 @@ test "js_string_of_json formats arrays and canonical JS numbers in state filenam
     None => assert(false, "empty array session_id [] produces -main.json")
   }
 }
+
+fn bash_in(session : String, command : String) -> String {
+  "{\"session_id\":\"" +
+  session +
+  "\",\"cwd\":\"/root/workspace\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"" +
+  command +
+  "\"}}"
+}
+
+test "the same rules in another worktree are told as one line naming the first; the same words touched again not at all" {
+  let fs = MemFs::new()
+  let words = "# One repository\n\nworktree rule GANNET\n"
+  let names = ["wt-a", "wt-b", "wt-c"]
+  for i in 0..<names.length() {
+    fs.mkdir("/root/workspace/" + names[i] + "/.git")
+    fs.mkdir("/root/workspace/" + names[i] + "/src")
+    fs.write("/root/workspace/" + names[i] + "/AGENTS.md", words, 1000.0)
+  }
+  let env = fs.env("/root/workspace", "/tmp", Some("/home/u"), None)
+
+  let first = additional_context(eval_repo_rules_hook(env, bash_in("s8", "ls wt-a/src")))
+  assert(str_contains(first, "/root/workspace/wt-a/AGENTS.md") && str_contains(first, "GANNET"), "first told whole")
+  let both = additional_context(eval_repo_rules_hook(env, bash_in("s8", "ls wt-b/src wt-c/src")))
+  assert(!str_contains(both, "GANNET"), "the same words not told again")
+  assert(
+    str_contains(
+      both,
+      "/root/workspace/wt-b/AGENTS.md says the same as /root/workspace/wt-a/AGENTS.md, told before: follow it in /root/workspace/wt-b/ too.",
+    ),
+    "wt-b named as the same",
+  )
+  assert(str_contains(both, "/root/workspace/wt-c/AGENTS.md says the same as /root/workspace/wt-a/AGENTS.md"), "wt-c named as the same")
+
+  // Touched again with its words unchanged: nothing; changed: told whole.
+  fs.write("/root/workspace/wt-a/AGENTS.md", words, 2000.0)
+  assert(eval_repo_rules_hook(env, bash_in("s8", "ls wt-a/src")) == "", "same words, new mtime")
+  fs.write("/root/workspace/wt-b/AGENTS.md", words + "and PETREL\n", 3000.0)
+  let changed = additional_context(eval_repo_rules_hook(env, bash_in("s8", "ls wt-b/src")))
+  assert(str_contains(changed, "GANNET") && str_contains(changed, "PETREL"), "changed words told whole")
+
+  // Another session is told them whole.
+  assert(str_contains(additional_context(eval_repo_rules_hook(env, bash_in("s9", "ls wt-c/src"))), "GANNET"), "other session")
+}

@@ -4,9 +4,11 @@
 // Antigravity CLI: discovers `AGENTS.md` (else `CLAUDE.md`, else `.claude/CLAUDE.md` at the
 // repository root) from the repo root down to each directory touched by a tool, deduplicates
 // per session/subagent by mtime, skips rules files edited by the tool itself, resets state on
-// compaction, and paginates output within Claude Code's 10,000-character hook budget.
+// compaction, paginates output within Claude Code's 10,000-character hook budget, and tells words
+// already told to their end (by SHA-256, `texts`) as one line naming the first file told with them.
 
 import "base_codec"
+import "crypto"
 import "js_json"
 import "nodepath"
 
@@ -570,6 +572,12 @@ pub fn eval_repo_rules_hook(env : RepoRulesEnv, input : String) -> String {
   }
   let kept = base_codec::json_stringify(base_codec::json_obj(seen_fields))
 
+  // The words told to their end, by their SHA-256: the file first told with them.
+  let texts : Array[(String, base_codec::Json)] = match base_codec::json_obj_get(seen_fields, "texts") {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => []
+  }
+
   let mut line : Array[WaitingRule] = []
   match base_codec::json_obj_get(seen_fields, "waiting") {
     Some(base_codec::Json::Arr(xs)) => {
@@ -690,6 +698,33 @@ pub fn eval_repo_rules_hook(env : RepoRulesEnv, input : String) -> String {
       next.at = 0
     }
     let rule_scope = scope_of(env.sep, next.file)
+    let hash = crypto::sha256_hex(text.to_bytes())
+    if next.at == 0 {
+      match base_codec::json_obj_get(texts, hash) {
+        Some(base_codec::Json::Str(first)) => {
+          if first == next.file {
+            line = remove_waiting_at(line, 0)
+            continue
+          }
+          let same = next.file +
+          " says the same as " +
+          first +
+          ", told before: follow it in " +
+          rule_scope +
+          env.sep +
+          " too."
+          let same_len = js_json::utf16_len(same)
+          if told.length() > 0 && same_len > room {
+            break
+          }
+          told.push(same)
+          room = room - (same_len + between_len)
+          line = remove_waiting_at(line, 0)
+          continue
+        }
+        _ => ()
+      }
+    }
     let head_prefix = "Contents of " +
     next.file +
     " (the repository's rules for agents working in " +
@@ -712,6 +747,8 @@ pub fn eval_repo_rules_hook(env : RepoRulesEnv, input : String) -> String {
       let chunk = last_head + slice_u16_to_str(units, next.at, text_len)
       told.push(chunk)
       room = room - (js_json::utf16_len(chunk) + between_len)
+      base_codec::json_obj_set(texts, hash, base_codec::json_str(next.file))
+      base_codec::json_obj_set(seen_fields, "texts", base_codec::json_obj(texts))
       line = remove_waiting_at(line, 0)
       continue
     }
