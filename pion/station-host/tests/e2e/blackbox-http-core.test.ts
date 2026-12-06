@@ -162,7 +162,7 @@ test("blackbox HTTP: marks (read, title, keep, hidden, muted, dismissed, closed-
     // Session title 80-char truncation, pin/unpin, widget-state 16KB cap.
     assert.deepEqual((await s.ask(s.member, "POST", `/sessions/${encKey}/title`, { title: "x".repeat(100) })).json, { ok: true });
     {
-      const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       assert.equal((db.prepare("SELECT title FROM sessions WHERE key = ?").get(key) as any).title, "x".repeat(80));
       db.close();
     }

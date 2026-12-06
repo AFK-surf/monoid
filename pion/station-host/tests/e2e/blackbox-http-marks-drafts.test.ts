@@ -75,7 +75,7 @@ test("blackbox HTTP: marks close-card optionId-first, legacy fallback, and mcpSe
     const tid = created.json.thread.id as number;
     const key = created.json.key as string;
 
-    const db = new DatabaseSync(join(s.a.data, "stillfail.db"));
+    const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { timeout: 5000 });
     db.exec("PRAGMA busy_timeout = 5000;");
     const postCard = (ts: string, withIds: boolean, withMcp = false) => {
       const card: Record<string, unknown> = {
@@ -136,7 +136,7 @@ test("blackbox HTTP: marks close-card optionId-first, legacy fallback, and mcpSe
 test("blackbox HTTP: conversation-list-marks (pin normalization, legacy non-anchor pin fold, unpin all, rename via non-anchor)", { skip, timeout: 60000 }, async () => {
   const s = await bootStation();
   try {
-    const db = new DatabaseSync(join(s.a.data, "stillfail.db"));
+    const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { timeout: 5000 });
     db.exec("PRAGMA busy_timeout = 5000;");
     const slackId = Number(db.prepare("INSERT INTO threads(surface, channel, thread_ts, title, created_by, created_at) VALUES ('slack:T1', 'C1', '200.1', 'T', 'U1', 1000)").run().lastInsertRowid);
     db.prepare("INSERT INTO sessions(key, connect, scope, title, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('b1:C1:200.1', 'b1', 'thread', NULL, 'claude', 'p', '/w/1', 't1', 1000, 1000, 'w1')").run();
@@ -256,7 +256,7 @@ test("blackbox HTTP: progress-prefs (GET/PUT /progress rev resolution, isolation
       assert.equal((await s.ask(s.owner, "PUT", "/progress", { progress: bad })).status, 400, `bad=${JSON.stringify(bad)}`);
     }
     // Verify SQLite uses progress_prefs_by_email index.
-    const db = new DatabaseSync(join(s.a.data, "stillfail.db"));
+    const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { timeout: 5000 });
     const plan = (db.prepare("EXPLAIN QUERY PLAN SELECT json FROM progress_prefs WHERE ws = ?1 AND email = ?2 LIMIT 2").all("w1", "lin@example.com") as any[]).map((x) => x.detail).join("\n");
     assert.ok(plan.includes("progress_prefs_by_email"), plan);
     db.close();
