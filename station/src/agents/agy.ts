@@ -475,6 +475,12 @@ export function agyIsConsumerToken(text: string): boolean {
   }
 }
 
+async function agyIsConsumerSubscription(profile: Profile): Promise<boolean> {
+  if (accessKind(profile) !== "subscription") return false;
+  const raw = await readFile(agyToken(profile.home), "utf8").catch(() => null);
+  return raw !== null && agyIsConsumerToken(raw);
+}
+
 /// Whether the effective launch environment overrides the Cloud Code endpoint or routes traffic through an explicit
 /// proxy (`CLOUD_CODE_URL`, `AGY_LLM_GATEWAY_PROXY_URL`, `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`). When set, the
 /// station skips its per-process loopback wrapper so operator overrides from the station environment, `config.json`
@@ -793,11 +799,39 @@ const AGY_LOCATION_REFUSED = "user location is not supported";
 const AGY_PERMISSION_DENIED = "⚠ permission '";
 const AGY_UNABLE_TO_SUBMIT = "⚠ unable to submit request";
 
-/// The process's arguments: the profile's files, no telemetry, and no approvals unless `textOnly` asks to keep approvals off.
-export const agyArgs = (home: string, textOnly = false) =>
-  textOnly
-    ? ["acp", "--gemini-dir", geminiDir(home), "--disable-telemetry"]
-    : ["acp", "--gemini-dir", geminiDir(home), "--dangerously-skip-permissions", "--disable-telemetry"];
+/// Per-process log file inside `stateDir` (`--log-file`), read on open to catch startup experiment failures and removed
+/// with `stateDir` on exit.
+export const agyLogFile = (stateDir: string) => join(stateDir, "acp.log");
+
+/// The process's arguments: the profile's files, no telemetry, no approvals unless `textOnly` asks to keep approvals
+/// off, and an optional per-process `--log-file` path.
+export const agyArgs = (home: string, textOnly = false, logFile?: string) => [
+  "acp",
+  "--gemini-dir",
+  geminiDir(home),
+  ...(textOnly ? [] : ["--dangerously-skip-permissions"]),
+  "--disable-telemetry",
+  ...(logFile !== undefined && logFile !== "" ? ["--log-file", logFile] : []),
+];
+
+/// Whether an Antigravity CLI startup log shows that post-auth `ListExperiments` failed without later loading Mendel
+/// flags: `agy` gates MCP tool declarations on `CASCADE_ENABLE_MCP_TOOLS`, so a turn started in that state omits all
+/// `mcp_stillfail_*` tools until the background poll recovers (~60 s later) on a subsequent turn. Fail-open on empty
+/// or unrecognized logs.
+export function agyExperimentsFailed(logText: string): boolean {
+  let failed = false;
+  for (const line of logText.split(/\r?\n/)) {
+    if (line.includes("Failed to poll ListExperiments:") && !line.includes("You are not logged into Antigravity")) {
+      failed = true;
+    } else if (
+      line.includes("UseAICodeMendel routing switch changed: false -> true") ||
+      line.includes("serving AICode FetchConfig flags")
+    ) {
+      failed = false;
+    }
+  }
+  return failed;
+}
 
 /// Environment of an Antigravity CLI process: the station's scrubbed environment, the profile's own variables (which
 /// win), its `--gemini-dir` (`ANTIGRAVITY_GEMINI_DIR`, for sandbox sync too), its sign-in in that file alone
@@ -1222,6 +1256,15 @@ export class AgyNoCatalog extends Error {
   }
 }
 
+/// What an opening whose startup `ListExperiments` poll failed fails with: the network's words (`failureOf`), retried
+/// like `AgyNoCatalog` so a turn never starts with `CASCADE_ENABLE_MCP_TOOLS` off and all `mcp_stillfail_*` tools
+/// omitted.
+export class AgyNoExperiments extends Error {
+  constructor() {
+    super("Antigravity CLI could not load its experiments: connection failed");
+  }
+}
+
 /// A borrowed sign-in is asked of its host again as a process opens on it once it has less than this left. A running
 /// `agy` never reads its sign-in's file again (1.5.9, measured 2026-11-15: a file renewed under it, its next call still
 /// "oauth2: token expired and refresh token is not set"), so one that runs out under a process fails its turn as a
@@ -1329,20 +1372,31 @@ export class AgyDriver extends AcpDriver<AgySession> {
     return session;
   }
 
-  /// One opening, opened again after `AGY_CATALOG_RETRY_MS` while its process offers no models (`AgyNoCatalog`); any
-  /// other failure is the caller's at once.
+  /// Opening attempts that still have `AGY_CATALOG_RETRY_MS` retries left for `AgyNoExperiments`: once retries run out
+  /// with a non-empty model catalog, `ready()` opens anyway and relies on `toolsLost` rather than hard-failing.
+  readonly #retryExperiments = new WeakSet<OpenOptions>();
+
+  /// One opening, opened again after `AGY_CATALOG_RETRY_MS` while its process offers no models (`AgyNoCatalog`) or a
+  /// consumer subscription failed to load experiments (`AgyNoExperiments`); any other failure is the caller's at once.
   /// Given up (`OpenOptions.signal`: timed out, stopped, suspended, closed), it opens nothing again and starts no process.
   protected async begin(options: OpenOptions, events: Events, probe: boolean): Promise<AgySession> {
     const signal = options.signal;
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw new Error("open aborted");
+      const retryExperiments = AGY_CATALOG_RETRY_MS[attempt] !== undefined;
       try {
-        return await this.beginOnce(options, events, probe);
+        return await this.beginOnce(options, events, probe, retryExperiments);
       } catch (error) {
         if (signal?.aborted) throw error;
         const wait = AGY_CATALOG_RETRY_MS[attempt];
-        if (!(error instanceof AgyNoCatalog) || wait === undefined) throw error;
-        log.warn("agents::agy", "its process offered no models (its network not up?); opened again after a wait", { key: options.key, attempt: attempt + 1, waitMs: wait });
+        if ((!(error instanceof AgyNoCatalog) && !(error instanceof AgyNoExperiments)) || wait === undefined) throw error;
+        log.warn(
+          "agents::agy",
+          error instanceof AgyNoExperiments
+            ? "its process could not load experiments (its network not up?); opened again after a wait"
+            : "its process offered no models (its network not up?); opened again after a wait",
+          { key: options.key, attempt: attempt + 1, waitMs: wait },
+        );
         // timer: retry after a failure (its wait interrupted as the opening is given up)
         const waited = Effect.runPromise(this.#clock.sleep(Duration.millis(wait)), signal === undefined ? undefined : { signal });
         await waited.catch((error: unknown) => {
@@ -1352,7 +1406,7 @@ export class AgyDriver extends AcpDriver<AgySession> {
     }
   }
 
-  private async beginOnce(options: OpenOptions, events: Events, probe: boolean): Promise<AgySession> {
+  private async beginOnce(options: OpenOptions, events: Events, probe: boolean, retryExperiments: boolean): Promise<AgySession> {
     const borrowed = this.lent?.borrowed(options.profile) === true;
     if (borrowed) await this.renewLent(options.profile);
     else if (accessKind(options.profile) === "subscription") await agyTakeBack(options.profile.home);
@@ -1383,7 +1437,9 @@ export class AgyDriver extends AcpDriver<AgySession> {
       }
       // (given up while it was made ready: no process started)
       if (options.signal?.aborted) throw new Error("open aborted");
-      const session = await super.begin(openOptions, events, probe);
+      const attemptOptions = retryExperiments ? { ...openOptions } : openOptions;
+      if (retryExperiments) this.#retryExperiments.add(attemptOptions);
+      const session = await super.begin(attemptOptions, events, probe);
       session.signInUntil = until;
       session.signInOpenedAt = borrowed ? wall.now() : null;
       return session;
@@ -1438,7 +1494,9 @@ export class AgyDriver extends AcpDriver<AgySession> {
     if (options.resume !== undefined && !(await access(join(sessions, `${options.resume}.jsonl`)).then(() => true, () => false))) throw new Error(`no Antigravity conversation ${options.resume}`);
     const stateDir = probe || options.textOnly ? undefined : agyStateDir(this.data, options.key);
     const env = agyEnv(options, stateDir);
-    const args = agyArgs(options.profile.home, options.textOnly === true);
+    // `agy --log-file` creates its parent directory itself at spawn, so direct launches do not pre-create `stateDir`.
+    const logFile = stateDir !== undefined && accessKind(options.profile) === "subscription" ? agyLogFile(stateDir) : undefined;
+    const args = agyArgs(options.profile.home, options.textOnly === true, logFile);
     let useProxy = false;
     let proxyBin: string | null = null;
     if (
@@ -1493,6 +1551,13 @@ export class AgyDriver extends AcpDriver<AgySession> {
   protected async ready(session: AgySession, options: OpenOptions, probe: boolean) {
     // Its backend not reached as it started: no model it would take (AGY_CATALOG_RETRY_MS). The opening's catch ends it.
     if (session.availableModels.length === 0) throw new AgyNoCatalog();
+    // Consumer subscriptions: startup ListExperiments failed even though models recovered (`agy` omits MCP tools until
+    // Mendel recovers ~60 s later). Retry through AGY_CATALOG_RETRY_MS; if retries exhaust with models loaded, open
+    // anyway and rely on the `toolsLost` fallback rather than hard-failing.
+    if (!probe && !options.textOnly && (await agyIsConsumerSubscription(options.profile)) && (await session.experimentsFailed())) {
+      if (this.#retryExperiments.has(options)) throw new AgyNoExperiments();
+      log.warn("agents::agy", "its process still reported ListExperiments failure after retries; opening anyway", { key: options.key });
+    }
     const model = probe ? undefined : (options.model ?? profileModel(options.profile));
     if (model === undefined) return;
     const target = agyVariant(model, options.effort, session.availableModels, session.defaultModelId);
@@ -1598,6 +1663,14 @@ export class AgySession extends AcpSession {
   /// Restores whether the recovered runner was actually launched under `agy-upstream-proxy`.
   setProxied(proxied: boolean) {
     this.#proxied = proxied;
+  }
+
+  /// Checks this process's startup `--log-file` for an unrecovered post-auth `ListExperiments` failure (fail-open when
+  /// the log is absent or unreadable).
+  async experimentsFailed(): Promise<boolean> {
+    if (this.#stateDir === null) return false;
+    const raw = await readFile(agyLogFile(this.#stateDir), "utf8").catch(() => "");
+    return agyExperimentsFailed(raw);
   }
 
   background(): BackgroundTask[] {

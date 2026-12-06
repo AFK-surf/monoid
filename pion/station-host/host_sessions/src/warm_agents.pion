@@ -47,7 +47,7 @@ struct WarmAgent {
 // process before left running, its session open on it and its output read on from what was acknowledged, as its
 // snapshot `snap` (Node's, "" for none) and its environment `env` say it. `known`: whether the Claude token it holds is
 // the one `spec` names.
-fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : String, link : RunnerSocket, first : WarmTurn, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, taken : Bool, snap : String, env : Array[String], known : Bool, runner_proxied~ : Option[Bool] = None) -> Result[WarmAgent,String] {
+fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : String, link : RunnerSocket, first : WarmTurn, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, taken : Bool, snap : String, env : Array[String], known : Bool, runner_proxied~ : Option[Bool] = None, retry_open~ : Bool = false) -> Result[WarmAgent,String] {
   let io = link_io(w,link)
   match spec.runtime {
     Agy => {
@@ -68,7 +68,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
       }
       Ok(WarmAgent::{
         turn: fn(t : WarmTurn) -> Result[Unit,String] {
-          let result = acp_exchange(Some(w),p,spec,t.prompt,t.input,stop)
+          let result = acp_exchange(Some(w),p,spec,t.prompt,t.input,stop,retry_open=retry_open)
           // (one let go as the station stops goes on under the next process: its transcript not cut)
           match result { Err(e) if !host_runtime::cancelled(leave) => p.kept.cut_short(host_runtime::cancelled(stop),e); _ => () }
           result

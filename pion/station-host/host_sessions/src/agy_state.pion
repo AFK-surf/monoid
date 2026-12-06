@@ -134,6 +134,26 @@ fn AgyState::unwatch(self : AgyState, w : World) -> Unit {
   if self.fd >= 0 { tcp_close(w,self.fd) }
 }
 
+// Removes an Antigravity CLI state directory and its files under `<data>/run/agy-state/<runner_id>/<uuid>`,
+// called both on `AgyState::close` and after `child_wait` when retrying a failed startup (on Windows an open
+// `--log-file` handle can prevent unlink until the child process exits).
+fn remove_agy_state_dir(data : String, key : String, dir : Option[String]) -> Unit {
+  let path = match dir { Some(d) if d != "" => d; _ => return }
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let root = data + sep + "run" + sep + "agy-state" + sep + station_drivers::runner_id(station_drivers::RuntimeKind::Agy, key)
+  let prefix = root + sep
+  if !path.starts_with(prefix) { return }
+  let leaf = path.slice(prefix.length(), path.length())
+  if !station_drivers::is_valid_agy_session_id(leaf) { return }
+  match station_sys::read_dir(path) {
+    Some(files) => {
+      for name in files { let _ = station_sys::unlink_under_nofollow(root, leaf + "/" + name) }
+    }
+    None => ()
+  }
+  let _ = station_sys::rmdir_under_nofollow(root, leaf)
+}
+
 fn AgyState::close(self : AgyState, w : World) -> Unit {
   if self.fd<0 { return }
   tcp_close(w,self.fd)

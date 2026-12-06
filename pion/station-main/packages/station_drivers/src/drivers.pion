@@ -686,7 +686,7 @@ pub fn agy_version_supports_proxy(raw : String) -> Bool {
 }
 
 /// Whether an Antigravity sign-in file belongs to a consumer Google subscription (`daily-cloudcode-pa.googleapis.com`)
-/// without a GCP project. Matches Node `agyIsConsumerToken`.
+/// without a GCP project, where fast-reset proxying and Mendel/CCPA `ListExperiments` apply. Matches Node `agyIsConsumerToken`.
 pub fn agy_is_consumer_token(text : String) -> Bool {
   let parsed = match base_codec::json_parse(text) {
     Ok(v) => v
@@ -728,6 +728,28 @@ pub fn agy_has_custom_upstream_env(env : Array[(String, String)]) -> Bool {
   false
 }
 
+/// Per-process log file path inside `state_dir` passed via `--log-file` (matches `agy.ts` `agyLogFile`).
+pub fn agy_log_file(state_dir : String, sep : String) -> String {
+  nodepath::join(sep, [state_dir, "acp.log"])
+}
+
+/// Whether an Antigravity CLI startup log shows that post-auth `ListExperiments` failed without later loading Mendel
+/// flags (matches `agy.ts` `agyExperimentsFailed`). Fail-open on empty or unrecognized logs.
+pub fn agy_experiments_failed(log_text : String) -> Bool {
+  let mut failed = false
+  let lines = log_text.split("\n")
+  for line in lines {
+    if line.contains("Failed to poll ListExperiments:") &&
+    !line.contains("You are not logged into Antigravity") {
+      failed = true
+    } else if line.contains("UseAICodeMendel routing switch changed: false -> true") ||
+    line.contains("serving AICode FetchConfig flags") {
+      failed = false
+    }
+  }
+  failed
+}
+
 pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   if !is_local_mcp_url(opts.mcp_url) {
     return Err("agy: mcp_url must be a local loopback address")
@@ -761,7 +783,12 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
   if !opts.text_only && !opts.probe {
     let run_id = (opts.next_uuid)()
     if run_id != "" {
-      env = env_set(env, "STILLFAIL_AGY_STATE_DIR", agy_state_dir(opts.data_dir, opts.key, run_id, opts.sep))
+      let state_dir = agy_state_dir(opts.data_dir, opts.key, run_id, opts.sep)
+      env = env_set(env, "STILLFAIL_AGY_STATE_DIR", state_dir)
+      if opts.profile.access_kind is AccessKind::Subscription {
+        args.push("--log-file")
+        args.push(agy_log_file(state_dir, opts.sep))
+      }
     }
   }
   let opening_meta = if opts.instructions == "" {
