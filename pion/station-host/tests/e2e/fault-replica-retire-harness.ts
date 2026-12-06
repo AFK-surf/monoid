@@ -42,8 +42,9 @@ export const fresh = (what: string) => {
 export const children: ChildProcess[] = [];
 export const closers: (() => void)[] = [];
 let registered = false;
-/// Recursively restores owner read/write/execute permissions on directories (and write on files) without following
-/// symlinks, so `rmSync` never fails with EACCES on read-only test trees (e.g. `0o555` dirs from archive tests).
+/// Recursively restores owner read/write/execute permissions on directories without following symlinks (and on
+/// non-hardlinked regular files on Windows only), so `rmSync` never fails with EACCES on read-only test trees
+/// while never mutating inode permissions of external hardlink or symlink targets.
 function makeWritableTree(p: string): void {
   let st;
   try {
@@ -63,7 +64,7 @@ function makeWritableTree(p: string): void {
       return;
     }
     for (const name of entries) makeWritableTree(join(p, name));
-  } else {
+  } else if (process.platform === "win32" && st.nlink === 1) {
     try {
       chmodSync(p, (st.mode & 0o777) | 0o600);
     } catch {}

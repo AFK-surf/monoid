@@ -417,6 +417,44 @@ test "runtime-migration-bounded parity: non-rewriting column add, original_runti
   }
   up4.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(d4)
+
+  // 5) Legacy DB lacking BOTH sessions.original_runtime AND runtime_sessions.runtime falls back to s.runtime/s.profile (tier 3),
+  //    and non-schema SQL errors (e.g. missing sessions table) propagate as Err(Sql) without being swallowed.
+  let d5 = scratch("rrs-rt-mig-5")
+  let db5 = match sql_db::Db::create(d5 + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db5) { Ok(_) => (); Err(e) => panic(e.message) }
+  match db5.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id) VALUES('s','ember','s','claude','cc','/w','s',1,1,'old');" +
+    "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s','old','cc',1,'claude');" +
+    "DROP TRIGGER sessions_original_runtime; DROP INDEX IF EXISTS runtime_sessions_ordered;" +
+    "ALTER TABLE runtime_sessions DROP COLUMN runtime; ALTER TABLE sessions DROP COLUMN original_runtime;",
+  ) { Ok(_) => (); Err(e) => panic("seed tier-3 db5: " + e.message) }
+  let srow5 = match db5.first("SELECT * FROM sessions WHERE key = 's'", []) { Ok(Some(r)) => r; _ => panic("missing session s in tier-3 db5") }
+  let srcs5 = match readops_core::runtime_session_sources(db5, base_codec::json_str("s"), srow5) {
+    Ok(xs) => xs
+    Err(e) => panic("tier-3 runtime_session_sources failed: " + readops_core::read_error_message(e))
+  }
+  debug_assert(srcs5.length() == 1 && srcs5[0].id == "old" && srcs5[0].runtime == "claude" && srcs5[0].profile == Some("cc"), "tier-3 runtime_session_sources falls back to s.runtime/s.profile")
+  debug_assert(match readops_local::session_of_runtime(db5, "claude", "old") { Ok(Some(k)) => k == "s"; _ => false }, "tier-3 session_of_runtime matches claude")
+  debug_assert(match readops_local::session_of_runtime(db5, "codex", "old") { Ok(None) => true; _ => false }, "tier-3 session_of_runtime rejects codex")
+  // Drop sessions table to inject a non-column, non-runtime_sessions SQL error; both readers MUST propagate Err(Sql).
+  match db5.exec("DROP TABLE sessions;") { Ok(_) => (); Err(e) => panic("drop sessions: " + e.message) }
+  debug_assert(
+    match readops_core::runtime_session_sources(db5, base_codec::json_str("s"), srow5) {
+      Err(readops_core::ReadError::Sql(_)) => true
+      _ => false
+    },
+    "runtime_session_sources must propagate non-schema/unrelated SQL errors without swallowing",
+  )
+  debug_assert(
+    match readops_local::session_of_runtime(db5, "claude", "old") {
+      Err(readops_core::ReadError::Sql(_)) => true
+      _ => false
+    },
+    "session_of_runtime must propagate non-schema/unrelated SQL errors without swallowing",
+  )
+  db5.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d5)
 }
 
 test "station-i18n-cards parity: render_proposal_body preserves [#p1] marker and renders English without Han" {

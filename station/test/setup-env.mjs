@@ -30,7 +30,7 @@ function makeWritableTree(p) {
     let entries;
     try { entries = readdirSync(p); } catch { return; }
     for (const name of entries) makeWritableTree(join(p, name));
-  } else {
+  } else if (process.platform === "win32" && st.nlink === 1) {
     try { chmodSync(p, (st.mode & 0o777) | 0o600); } catch {}
   }
 }
