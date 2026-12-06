@@ -266,7 +266,7 @@ test("cleared to go on afresh, its usage no longer says the context before nor i
   await r.close();
 });
 
-test("an Antigravity CLI chat's cache is taken to be over an hour after its last call, written to or not: then it goes afresh as Claude's would", async () => {
+test("an Antigravity CLI chat's cache is taken to be over an hour after its last call where it is switched on: then it goes afresh as Claude's would", async () => {
   const r = new Rig();
   const { key } = await done(r);
   r.store.db.prepare("UPDATE sessions SET runtime = 'agy' WHERE key = ?").run(key);
@@ -281,6 +281,10 @@ test("an Antigravity CLI chat's cache is taken to be over an hour after its last
   assert.equal(u.lastCallAt, at);
   assert.equal(goesAfresh(r.hub, key, Date.now()), false, "the station not set to: it goes on");
   r.edit((raw) => { raw.afreshWhenCold = true; raw.afreshAbove = 5; });
+  assert.equal(goesAfresh(r.hub, key, Date.now()), false, "its hour not counted (agy not among the runtimes on, the default): it goes on");
+  r.edit((raw) => { raw.afreshRuntimes = ["claude"]; });
+  assert.equal(goesAfresh(r.hub, key, Date.now()), false, "others on, agy off: it goes on");
+  r.edit((raw) => { raw.afreshRuntimes = ["agy"]; });
   assert.equal(goesAfresh(r.hub, key, Date.now()), true, "set to: woken past the hour, it starts afresh whatever the threshold");
   assert.equal(goesAfresh(r.hub, key, at + 30 * 60_000), false, "within the hour it goes on");
   await r.close();

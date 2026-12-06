@@ -27,7 +27,7 @@ export interface OperationParams {
   "station.switchToMonoid": {  };
   "station.resumeInterrupted": { keys?: string[] | null | undefined };
   "station.dismissInterrupted": { keys?: string[] | null | undefined };
-  "context.setAfresh": { afreshWhenCold?: boolean | null | undefined; afreshAbove?: number | null | undefined };
+  "context.setAfresh": { afreshWhenCold?: boolean | null | undefined; afreshAbove?: number | null | undefined; afreshRuntimes?: string[] | null | undefined };
   "diagnostics.setLogs": { logs: boolean };
   "elevation.set": { on: boolean };
   "screenService.set": { on: boolean };

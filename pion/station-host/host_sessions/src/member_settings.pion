@@ -250,11 +250,37 @@ fn agent_env_put(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::
   reply(200,base_codec::json_stringify(base_codec::json_obj([("env",agent_env_view(cfg))])))
 }
 
-// How a session goes on once its prompt cache is over (context.ts).
+let AFRESH_RUNTIMES : Array[String] = ["claude","agy"]
+
+// cache-policy.ts `afreshRuntimesOf`: the runtimes config.json keeps switched on, none where it keeps no list.
+fn afresh_runtimes_kept(j : base_codec::Json) -> Option[Array[String]] {
+  match j {
+    Arr(xs) => {
+      let out : Array[String] = []
+      for x in xs { match x { Str(s) => if !out.contains(s) { out.push(s) }; _ => return None } }
+      Some(out)
+    }
+    _ => None
+  }
+}
+
+// cache-policy.ts `afreshOn`: those kept, else `afreshWhenCold` for every runtime but Antigravity CLI.
+fn afresh_on(cfg : base_codec::Json, runtime : String) -> Bool {
+  match afresh_runtimes_kept(prop(cfg,"afreshRuntimes")) {
+    Some(kept) => kept.contains(runtime)
+    None => prop(cfg,"afreshWhenCold") is Bool(true) && runtime != "agy"
+  }
+}
+
+// How a session goes on once its prompt cache is over (context.ts `contextView`).
 fn context_view(cfg : base_codec::Json) -> base_codec::Json {
+  let on : Array[base_codec::Json] = []
+  for r in AFRESH_RUNTIMES { if afresh_on(cfg,r) { on.push(base_codec::json_str(r)) } }
+  let any = if afresh_runtimes_kept(prop(cfg,"afreshRuntimes")) is Some(_) { on.length() > 0 } else { prop(cfg,"afreshWhenCold") is Bool(true) }
   base_codec::json_obj([
-    ("afreshWhenCold",base_codec::json_bool(prop(cfg,"afreshWhenCold") is Bool(true))),
+    ("afreshWhenCold",base_codec::json_bool(any)),
     ("afreshAbove",match prop(cfg,"afreshAbove") { Num(n,r) if n >= 0.0 && n == n && n - n == 0.0 => base_codec::Json::Num(n,r); _ => base_codec::json_int(1) }),
+    ("afreshRuntimes",base_codec::json_arr(on)),
   ])
 }
 
@@ -264,11 +290,38 @@ fn context_settings(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_htt
   if !is_obj(body) { return said(400,"expected an object") }
   let on = base_codec::json_get(body,"afreshWhenCold")
   let above = base_codec::json_get(body,"afreshAbove")
-  if on.is_none() && above.is_none() { return said(400,"no context setting given") }
+  let runtimes = base_codec::json_get(body,"afreshRuntimes")
+  if on.is_none() && above.is_none() && runtimes.is_none() { return said(400,"no context setting given") }
   match on { Some(Bool(_)) | None => (); _ => return said(400,"afreshWhenCold is true or false") }
+  let listed : Option[Array[String]] = match runtimes {
+    None => None
+    Some(j) => match afresh_runtimes_kept(j) {
+      Some(xs) => {
+        for r in xs { if !AFRESH_RUNTIMES.contains(r) { return said(400,"afreshRuntimes is a list of claude, agy") } }
+        let kept : Array[String] = []
+        for r in AFRESH_RUNTIMES { if xs.contains(r) { kept.push(r) } }
+        Some(kept)
+      }
+      None => return said(400,"afreshRuntimes is a list of claude, agy")
+    }
+  }
   match above { Some(Num(n,_)) if n >= 0.0 && n - n == 0.0 => (); None => (); _ => return said(400,"afreshAbove is a nonnegative amount in USD") }
   match save_config(w,owner,fn(fields : Array[(String,base_codec::Json)]) -> Unit {
-    match on { Some(Bool(true)) => base_codec::json_obj_set(fields,"afreshWhenCold",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"afreshWhenCold"); None => () }
+    match listed {
+      // (kept with `afreshWhenCold` beside it, which an engine from before goes by)
+      Some(xs) => {
+        let arr : Array[base_codec::Json] = []
+        for r in xs { arr.push(base_codec::json_str(r)) }
+        base_codec::json_obj_set(fields,"afreshRuntimes",base_codec::json_arr(arr))
+        if xs.length() > 0 { base_codec::json_obj_set(fields,"afreshWhenCold",base_codec::json_bool(true)) } else { fields_drop(fields,"afreshWhenCold") }
+      }
+      // (a device from before: every runtime but Antigravity CLI again, the runtimes kept let go of)
+      None => match on {
+        Some(Bool(true)) => { fields_drop(fields,"afreshRuntimes"); base_codec::json_obj_set(fields,"afreshWhenCold",base_codec::json_bool(true)) }
+        Some(_) => { fields_drop(fields,"afreshRuntimes"); fields_drop(fields,"afreshWhenCold") }
+        None => ()
+      }
+    }
     match above { Some(Num(n,r)) => if n == 1.0 { fields_drop(fields,"afreshAbove") } else { base_codec::json_obj_set(fields,"afreshAbove",base_codec::Json::Num(n,r)) }; _ => () }
   }) { Err(e) => return said(400,e); Ok(_) => () }
   overview_changed(owner)

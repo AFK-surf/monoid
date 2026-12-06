@@ -1913,9 +1913,20 @@ fn station_diagnostics_node(b : view::View, core : settings::Core, address : Str
   })
 }
 
+let AFRESH_RUNTIMES : Array[String] = ["claude", "agy"]
+
+/// The runtimes a station goes afresh for (its overview's `context.afreshRuntimes`), in AFRESH_RUNTIMES' order.
+fn afresh_runtimes(context : Option[mbt_compat::MbtJson]) -> Array[String] {
+  let said = match settings::field(context, "afreshRuntimes") {
+    Some(mbt_compat::MbtJson::Array(xs)) => mbt_compat::arr_map(xs, fn(x) { match x { mbt_compat::MbtJson::String(r) => r; _ => "" } })
+    _ => []
+  }
+  mbt_compat::arr_filter(AFRESH_RUNTIMES, fn(r) { said.contains(r) })
+}
+
 ///|
-/// How it goes on with a session whose prompt cache is over (station_context's): the station default, and once it is
-/// on, its estimated cost threshold changed from the section's title (its managers').
+/// How it goes on with a session whose prompt cache is over (station_context's): the station default for each runtime,
+/// and once one is on, its estimated cost threshold changed from the section's title (its managers').
 fn station_context_node(b : view::View, core : settings::Core, address : String, context : () -> Option[mbt_compat::MbtJson], manager : Bool) -> Unit {
   let cost = fn() {
     match settings::field(context(), "afreshAbove") {
@@ -1925,6 +1936,7 @@ fn station_context_node(b : view::View, core : settings::Core, address : String,
   }
   let on = fn() { settings::flag(context(), "afreshWhenCold") }
   let busy = fn() { settings::is_doing(core, ["context.setAfresh"], [("station", address)]) }
+  let afresh_open = signals::signal(false)
   st_section_node(b, fn() { sf::t("web-pages.stations.context.section") }, ends=(fn() { cost() is Some(_) && on() && manager }, fn(e) {
     sf::action_node(e, fn() { sf::t("web-pages.stations.context.customAmount") }, fn() {
       match signals::untracked(cost) {
@@ -1934,15 +1946,38 @@ fn station_context_node(b : view::View, core : settings::Core, address : String,
     }, disabled=busy, loc="src/sfpages/station_node.mbt:2316:7-2321:24@stillfail")
   }), fn(sec) {
     sf::group_node(sec, fn(g) {
-      sf::switch_row_node(g, fn() { sf::t("web-pages.stations.context.afresh") }, on, fn(now) {
-        settings::act(core, sf::t("web-pages.stations.context.what"), "context.setAfresh", settings::obj([("station", settings::str(address)), ("afreshWhenCold", (if now { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
-      }, note=fn() {
+      let note = fn() {
         match cost() {
           Some(value) if value == 0.0 => sf::t("web-pages.stations.context.afreshZeroLine")
           Some(value) => sf::t("web-pages.stations.context.afreshCostLine", args=[("amount", "$" + mbt_compat::double_to_string(value))])
           Option::None => sf::t("web-pages.stations.context.afreshLineLegacy")
         }
-      }, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.mbt:2325:9-2346:10@stillfail")
+      }
+      // (a station from before has one switch for every runtime; one now says each runtime it goes afresh for, shown
+      // folded as the agents' variables are: what is on outside, each runtime's switch inside)
+      g.pick(fn() { settings::field(context(), "afreshRuntimes") is Some(mbt_compat::MbtJson::Array(_)) }, fn(p, each) {
+        if each {
+          sf::group_rows_node(p, fn(gr) {
+            sf::link_row_node(gr, fn() { sf::t("web-pages.stations.context.afresh") }, fn() { afresh_open.set(!afresh_open.untracked()) }, value=fn() {
+              let shown = mbt_compat::arr_map(afresh_runtimes(context()), settings::runtime_label)
+              if shown.length() == 0 { sf::t("web-pages.stations.context.off") } else { settings::join(shown, match sf::language() { "zh" | "zh-TW" | "ja" => "、"; _ => ", " }) }
+            }, note=note, folds=fn() { afresh_open.get() }, loc="src/sfpages/station_node.pion:afresh-runtimes@stillfail")
+            gr.show(fn() { afresh_open.get() }, fn(ed) {
+              for runtime in AFRESH_RUNTIMES {
+                sf::switch_row_node(ed, fn() { settings::runtime_label(runtime) }, fn() { afresh_runtimes(context()).contains(runtime) }, fn(now) {
+                  let was = afresh_runtimes(signals::untracked(context))
+                  let next = mbt_compat::arr_filter(AFRESH_RUNTIMES, fn(r) { if r == runtime { now } else { was.contains(r) } })
+                  settings::act(core, sf::t("web-pages.stations.context.what"), "context.setAfresh", settings::obj([("station", settings::str(address)), ("afreshRuntimes", mbt_compat::MbtJson::Array(mbt_compat::arr_map(next, settings::str)))]))
+                }, note=fn() { if runtime == "agy" { sf::t("web-pages.stations.context.agyLine") } else { "" } }, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.pion:afresh-runtime@stillfail")
+              }
+            }, loc="src/sfpages/station_node.pion:afresh-runtimes-open@stillfail")
+          }, loc="src/sfpages/station_node.pion:afresh-runtimes-rows@stillfail")
+        } else {
+          sf::switch_row_node(p, fn() { sf::t("web-pages.stations.context.afresh") }, on, fn(now) {
+            settings::act(core, sf::t("web-pages.stations.context.what"), "context.setAfresh", settings::obj([("station", settings::str(address)), ("afreshWhenCold", (if now { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+          }, note=note, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.mbt:2325:9-2346:10@stillfail")
+        }
+      }, loc="src/sfpages/station_node.pion:afresh-pick@stillfail")
     }, loc="src/sfpages/station_node.mbt:2324:7-2347:9@stillfail")
   })
 }

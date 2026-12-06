@@ -30,3 +30,24 @@ export const AGY_CACHE_MS = 60 * 60_000;
 export function thresholdFor(runtime: unknown, cacheMs: unknown, threshold: number | undefined): number | undefined {
   return threshold !== undefined && runtime === "agy" && cacheMs === AGY_CACHE_MS ? 0 : threshold;
 }
+
+/** The runtimes a station switches going afresh once a cache is over for, each on its own (`afreshRuntimes`). */
+export const AFRESH_RUNTIMES: readonly string[] = ["claude", "agy"];
+
+/** A station's `afreshRuntimes` as kept, or null where it keeps none (a station set from before). */
+export function afreshRuntimesOf(v: unknown): string[] | null {
+  return Array.isArray(v) && v.every((r) => typeof r === "string") ? [...new Set(v as string[])] : null;
+}
+
+/** Whether a chat of `runtime` goes afresh once its cache is over by its station's setting: as `afreshRuntimes` lists,
+ *  else (none kept) every runtime but Antigravity CLI while `afreshWhenCold` is on. */
+export function afreshOn(runtime: unknown, afreshWhenCold: boolean, runtimes: unknown): boolean {
+  const kept = afreshRuntimesOf(runtimes);
+  return kept !== null ? typeof runtime === "string" && kept.includes(runtime) : afreshWhenCold && runtime !== "agy";
+}
+
+/** Whether a cache of `runtime` that `cacheMs` says is over counts as over: an Antigravity CLI one's hour only where it
+ *  goes afresh once over (its station's switch for it, or its chat's own choice); every other's always. */
+export function agyCacheOver(runtime: unknown, cacheMs: unknown, on: boolean): boolean {
+  return on || runtime !== "agy" || cacheMs !== AGY_CACHE_MS;
+}

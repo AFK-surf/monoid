@@ -46,7 +46,8 @@ pub fn handle_l3_brief_op(op : String, args : base_codec::Json) -> Option[String
       Some(base_codec::Json::Bool(b)) => b
       _ => false
     }
-    let (cold, next) = present::cache_cold(get_json(args, "agents"), now, station_on, threshold, lang)
+    let runtimes = base_codec::json_get(args, "runtimes").unwrap_or(base_codec::Json::Null)
+    let (cold, next) = present::cache_cold(get_json(args, "agents"), now, station_on, threshold, lang, runtimes=runtimes)
     return Some(ok_resp(base_codec::json_obj([
       ("card", present::agent_card(agent, live, stations, lang)),
       ("latest", pb_arr(present::latest_of(agent, live, stations, lang))),

@@ -1643,6 +1643,7 @@ function fuzzAgent(rng) {
   if (rng.next() < 0.3) session.compactions = rng.pick([0, 1, 4]);
   if (rng.next() < 0.5) session.runtimeSessionId = "rs-1";
   if (rng.next() < 0.3) session.afresh = rng.pick([true, false]);
+  if (rng.next() < 0.4) session.runtime = rng.pick(["agy", "claude"]);
   const agent = { status, session };
   if (rng.next() < 0.7) agent.turns = [{ startedAt: 1795440000000, endedAt: 1795440000000 + rng.int(0, 7_200_000) }, { startedAt: 5, endedAt: 4 }, { startedAt: 1 }];
   if (rng.next() < 0.7) agent.jobs = [{ name: "web", port: 3000, state: "running" }, { name: "ci", watch: true, state: "running" }, { name: "build", state: "running" }, { name: "", state: "running" }, { name: 42, state: "running" }, { name: "old", state: "exited", exitCode: 0 }].filter(() => rng.next() < 0.7);
@@ -1701,8 +1702,9 @@ test("Sub-suite 9: an agent in brief and the words it reads a call with TS vs Pi
       const now = 1795441000000;
       const station = rng.next() < 0.5;
       const threshold = rng.pick([undefined, 0, 1, 2.5]);
-      const [cold, coldIn] = briefTs.cacheCold(agents, now, station, threshold);
-      const got = await rpc.call("brief.card", { agent, live, stations: stationsObj, lang, agents, now, station, ...(threshold !== undefined ? { threshold } : {}) });
+      const runtimes = rng.pick([undefined, [], ["agy"], ["claude", "codex"], ["codex", "agy"]]);
+      const [cold, coldIn] = briefTs.cacheCold(agents, now, station, threshold, runtimes ?? null);
+      const got = await rpc.call("brief.card", { agent, live, stations: stationsObj, lang, agents, now, station, ...(runtimes !== undefined ? { runtimes } : {}), ...(threshold !== undefined ? { threshold } : {}) });
       assertExact(briefTs.card(structuredClone(agent), structuredClone(live), stations), got.card, `card ${lang} #${i}`);
       assertExact(briefTs.latestOf(agent, live, stations), got.latest, `latestOf ${lang} #${i}`);
       assertExact(briefTs.usageNow(agent.session, live), got.usage, `usageNow ${lang} #${i}`);

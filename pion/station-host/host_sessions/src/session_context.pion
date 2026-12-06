@@ -168,13 +168,28 @@ fn cold_above(row : Map[String,base_codec::Json], settings : base_codec::Json) -
   match sql_db::row_val(row,"afresh") {
     Num(n,_) if n != 0.0 => Some(0.0)
     Num(_,_) => None
-    _ if prop(settings,"afreshWhenCold") is Bool(true) => Some(json_num_opt(settings,"afreshAbove").unwrap_or(1.0))
+    _ if runtime_listed(settings,text_column(row,"runtime")) => Some(json_num_opt(settings,"afreshAbove").unwrap_or(1.0))
     _ => None
   }
 }
 
-fn expired_above(ctx : UsageContext, runtime : String, above : Double, now : Double) -> Option[Double] {
+// Whether `context_view`'s runtimes switched on name this one.
+fn runtime_listed(settings : base_codec::Json, runtime : String) -> Bool {
+  match prop(settings,"afreshRuntimes") {
+    Arr(xs) => { for x in xs { match x { Str(s) => if s == runtime { return true }; _ => () } }; false }
+    _ => false
+  }
+}
+
+// An Antigravity CLI chat's hour counts only where agy is switched on or its chat chose to go afresh (cache-policy.ts
+// `agyCacheOver`).
+fn agy_hour_of(row : Map[String,base_codec::Json], settings : base_codec::Json) -> Bool {
+  runtime_listed(settings,text_column(row,"runtime")) || (sql_db::row_val(row,"afresh") is Num(n,_) && n != 0.0)
+}
+
+fn expired_above(ctx : UsageContext, runtime : String, above : Double, now : Double, agy_hour : Bool) -> Option[Double] {
   match (ctx.at,ctx.cache_ms) {
+    (Some(_),Some(ttl)) if runtime == "agy" && ttl == AGY_CACHE_MS && !agy_hour => None
     (Some(at),Some(ttl)) if at + ttl <= now => Some(if runtime == "agy" && ttl == AGY_CACHE_MS { 0.0 } else { above })
     _ => None
   }
@@ -186,7 +201,7 @@ fn maybe_clear_cold_context(w : World, db : sql_db::Db, owner : TurnOwner, row :
   let settings = context_view(config_now(w,owner.data))
   let above = match cold_above(row,settings) { Some(v) => v; None => return Ok(false) }
   let ctx = usage_context(db,key,fn(_model : String) -> Option[readops_local::Price] { None })?
-  if expired_above(ctx,text_column(row,"runtime"),above,now).is_none() { return Ok(false) }
+  if expired_above(ctx,text_column(row,"runtime"),above,now,agy_hour_of(row,settings)).is_none() { return Ok(false) }
   let models = if above > 0.0 { Some(cold_catalog_models(owner.data)) } else { None }
   let said = host_upkeep::config_lang(w,owner.data).tr("station.notice.afreshCold",[])
   let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
@@ -210,7 +225,7 @@ fn recheck_cold_context_in_tx(db : sql_db::Db, key : String, left : String, now 
       None => None
     }
   })?
-  match expired_above(ctx,text_column(row,"runtime"),above,now.to_double()) {
+  match expired_above(ctx,text_column(row,"runtime"),above,now.to_double(),agy_hour_of(row,settings)) {
     Some(v) if v == 0.0 || ctx.reread_cost.unwrap_or(-1.0) >= v =>
     clear_context_in_tx(db,key,left,"station.notice.afreshCold",said,now)
     _ => Ok(false)
