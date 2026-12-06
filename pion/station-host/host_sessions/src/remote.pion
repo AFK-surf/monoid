@@ -457,6 +457,8 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   }
   if req.method() == "outflow.read" {
     let data = self.data
+    let initial_home = home_ws_from_disk(data)
+    let initial_gen = station_cloud::home_workspace_gen(data)
     let guarded = peer_outflow_read_guarded(
       req.peer,
       req.workspace,
@@ -471,10 +473,25 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
         }
       },
     )
-    req.answer(match guarded {
-      Ok(raw) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), Some(raw.to_bytes())))
-      Err(e) => Err(e)
-    })
+    match guarded {
+      Ok(raw) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), Some(raw.to_bytes()))))
+      Err(e) if is_outflow_messages_pending(e) => {
+        let job = Job::PeerOutflowRead(PeerOutflowReadJob::{
+          data: data,
+          peer: req.peer,
+          workspace: req.workspace,
+          request: request,
+          stop: owner.stop,
+          initial_home: initial_home,
+          initial_gen: initial_gen,
+          req: req,
+        })
+        if !waits.submit(job) {
+          req.answer(Err(e))
+        }
+      }
+      Err(e) => req.answer(Err(e))
+    }
     return
   }
   if req.method() == "comma.say" {

@@ -33,7 +33,7 @@ fn record_home_ws_for(data : String, ws : String) -> Unit {
         m.set(data, (ws, prev_gen + 1L))
       }
     }
-    None => m.set(data, (ws, 1L))
+    None => m.set(data, (ws, 0L))
   }
   HOME_WS_STATE.unlock()
 }
