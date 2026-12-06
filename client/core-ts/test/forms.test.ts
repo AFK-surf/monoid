@@ -738,6 +738,19 @@ test("Portato is offered only by a station that can run it, and asks for no addr
   assert.deepEqual(flows.begin(topic, 1), { access: { kind: "api-provider", provider: "portato" } });
 });
 
+test("Splash is offered where the station lists it, needs no address or key, and runs all four API runtimes", () => {
+  const { s, flows, topic } = flow();
+  flows.change(topic, 1, "open", {});
+  s.set(overview, { ok: { apiProviders: [{ id: "custom" }, { id: "splash" }], updates: [{ id: "station" }, { id: "dsh" }, { id: "pi", name: "Pi", installed: true }] } });
+  const tiles = () => flows.value(topic).groups.find((g: J) => g.id === "local").providers.map((p: J) => p.id);
+  assert.ok(tiles().includes("splash"));
+  flows.change(topic, 1, "edit", { provider: "splash" });
+  const splashView = flows.value(topic);
+  assert.deepEqual([splashView.step, splashView.canSubmit, splashView.showKey, splashView.showEndpoint], ["connect", true, false, false]);
+  assert.equal(splashView.usesLine, "添加后可用于：Claude Code · Codex · DeepSeek Harness · Pi。station 在用到时自动启动它，闲置后自动关闭。");
+  assert.deepEqual(flows.begin(topic, 1), { access: { kind: "api-provider", provider: "splash" } });
+});
+
 test("Hermes variables are offered only on stations that support Hermes", () => {
   const { s, flows, topic } = flow();
   flows.change(topic, 1, "open", {});

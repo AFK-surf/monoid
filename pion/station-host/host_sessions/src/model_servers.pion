@@ -12,6 +12,7 @@ import "station_sys"
 let MODEL_SERVER_OFFERED_MS : Int64 = 30000L
 let MODEL_SERVER_PROBE_TIMEOUT_MS : Int = 1000
 let PORTATO_APP_PATH : String = "/Applications/Portato.app"
+let SPLASH_APP_PATH : String = "/Applications/Splash.app"
 
 struct ModelServerProbe {
   probe : (String, Int) -> Option[(Int, String)]
@@ -169,12 +170,58 @@ fn probe_portato(p : ModelServerProbe) -> ModelServerStatus {
   ModelServerStatus::{ id: "portato", offered: (p.exists)(bin), external_port: None }
 }
 
+fn is_splash_status(text : String) -> Bool {
+  match base_codec::json_parse(text) {
+    Ok(j) => {
+      let has_ver = match base_codec::json_get(j, "schema_version") {
+        Some(Num(_, _)) => true
+        _ => false
+      }
+      let has_transport = match base_codec::json_get(j, "transport") {
+        Some(Obj(_)) => true
+        _ => false
+      }
+      let has_caps = match base_codec::json_get(j, "capabilities") {
+        Some(Obj(_)) => true
+        _ => false
+      }
+      has_ver && has_transport && has_caps
+    }
+    Err(_) => false
+  }
+}
+
+fn probe_splash_external(p : ModelServerProbe) -> Option[Int] {
+  let base = p.lmstudio_host + ":8000"
+  let (rst, _) = match (p.probe)(base + "/ready", MODEL_SERVER_PROBE_TIMEOUT_MS) {
+    Some(r) => r
+    None => return None
+  }
+  if rst < 200 || rst >= 300 { return None }
+  match (p.probe)(base + "/status", MODEL_SERVER_PROBE_TIMEOUT_MS) {
+    Some((st, text)) if st >= 200 && st < 300 && is_splash_status(text) => Some(8000)
+    _ => None
+  }
+}
+
+fn probe_splash(p : ModelServerProbe) -> ModelServerStatus {
+  if (p.os != "darwin" && p.os != "macos") || p.arch != "arm64" {
+    return ModelServerStatus::{ id: "splash", offered: false, external_port: None }
+  }
+  let has_bin = program_in_dirs("splash", p.dirs, p.exists).is_some()
+  let has_app = (p.exists)(SPLASH_APP_PATH + "/Contents/Resources/splash/python/bin/python3") &&
+  (p.exists)(SPLASH_APP_PATH + "/Contents/Resources/splash/install/launcher.py")
+  let ext = probe_splash_external(p)
+  ModelServerStatus::{ id: "splash", offered: has_bin || has_app || ext.is_some(), external_port: ext }
+}
+
 fn discover_local_model_servers(p : ModelServerProbe) -> Array[ModelServerStatus] {
   [
     probe_portato(p),
     probe_ollama_local(p),
     probe_llama_cpp(p),
     probe_lmstudio(p),
+    probe_splash(p),
   ]
 }
 
