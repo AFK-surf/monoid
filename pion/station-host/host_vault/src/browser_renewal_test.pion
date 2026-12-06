@@ -54,7 +54,7 @@ test "sealed browser renewal is readable by the vault member and consumed only w
   actor.held.unlock()
   let caller = Caller::{token:"tok1",workspace:"w1"}
   let grant = match actor.claim_locked(caller,"w1","r1","browser",199L) { Ok(grant) => grant; Err(e) => panic(grant_error(e)) }
-  let use = BrowserUse::{use:grant,caller,home:"w1"}
+  let use = BrowserUse::{use:grant,caller,home:"w1",grant_ws:"w1"}
   let fresh = "refreshed sign-in fixture"
   debug_assert(actor.keep_sealed_browser_renewal(use,200L,fresh,st,200000L).is_ok(),"seal the expired browser state")
   debug_assert(db.first("SELECT 1 FROM vault_audit WHERE ws='w1' AND at=200 AND request='r1' AND item='i1' AND vault='v1' AND session='s1' AND kind='renewal' AND detail=''",[]) is Ok(Some(_)),"audit the encrypted renewal without its value")

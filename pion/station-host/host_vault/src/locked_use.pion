@@ -1,6 +1,7 @@
 import "base_codec"
 import "jscase"
 import "sql_db"
+import "station_rules_bridge"
 import "station_vault"
 import "vault"
 
@@ -60,6 +61,24 @@ pub fn VaultActor::locked_active(self : VaultActor, caller : Caller, home : Stri
     }
   })
   result.unwrap_or(false)
+}
+
+pub fn VaultActor::renew_locked(self : VaultActor, caller : Caller, home : String, run : RunGrant, now : Int64) -> Option[Int64] {
+  let result = with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Option[Int64], GrantError] {
+    let session = authenticate(db, caller, home)?
+    let key = held_key(caller.workspace, run.id)
+    match entries.get(key) {
+      Some(Granted(g, exp, uses)) if run.version == key && session == g.session && exp > now && current_listing(db, caller.workspace, g).is_ok() => {
+        let next = if g.idle_sec > 0L && now + g.idle_sec > exp { now + g.idle_sec } else { exp }
+        if next != exp {
+          entries.set(key, Held::Granted(g, next, uses))
+        }
+        Ok(Some(next))
+      }
+      _ => Ok(None)
+    }
+  })
+  result.unwrap_or(None)
 }
 
 pub fn VaultActor::release_locked(self : VaultActor, caller : Caller, home : String, id : String) -> Result[Bool, GrantError] {
@@ -162,6 +181,7 @@ pub fn VaultActor::deny_locked(
   d : base_codec::Json,
   viewer_email : String = "",
   now : Int64 = 0L,
+  personal_only : Bool = false,
 ) -> Result[Unit, GrantError] {
   if !valid_workspace(ws) || ws != field(d, "ws") || lock.ws != ws || integer(d, "v") != Some(1L) {
     return Err(Refused(403, "invalid workspace denial"))
@@ -191,7 +211,26 @@ pub fn VaultActor::deny_locked(
         if req_owner == "" || email_lc == "" || email_lc != req_owner {
           return Err(Refused(403, "only the person it is kept for decides it"))
         }
-        if !signer_allowed(lock, [viewer], d, "stillfail-vault-deny/1") {
+        let mut has_device = false
+        for dev in lock.devices.values() {
+          if dev.sub == viewer { has_device = true; break }
+        }
+        if !has_device {
+          for ei in 0..<lock.extra_devices.length() {
+            if lock.extra_devices[ei].1.sub == viewer { has_device = true; break }
+          }
+        }
+        let sig_ok = if signer_allowed(lock, [viewer], d, "stillfail-vault-deny/1") {
+          true
+        } else if personal_only && !has_device {
+          // Personal-lock workspace before any personal lock of this member is heard:
+          // accept a refusal validly signed by any Ed25519 key of theirs (decided by their credential).
+          let sig_key = match base_codec::json_get(d, "sig") { Some(s) => field(s, "key"); None => "" }
+          sig_key != "" && station_vault::record_signed_ok(station_rules_bridge::base_to_form(d), "stillfail-vault-deny/1")
+        } else {
+          false
+        }
+        if !sig_ok {
           return Err(Refused(403, "a refusal is signed by one of their devices in the lock"))
         }
       } else if is_describe || is_remove {
