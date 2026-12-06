@@ -75,6 +75,7 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
   ]
   if self.state.leaf != "" { fields.push(("stateDir",base_codec::json_str(self.state.root + "/" + self.state.leaf))) }
   if self.proxied { fields.push(("proxied",base_codec::json_bool(true))) }
+  match self.fast_reset { Some(v) => fields.push(("fastReset",base_codec::json_bool(v))); None => () }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
@@ -90,6 +91,7 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
   self.session = if id != "" { id } else { resume }
   self.owner = field(snap,"owner")
   self.default_model = field(snap,"defaultModelId")
+  match prop(snap,"fastReset") { Bool(v) => self.fast_reset = Some(v); _ => () }
   match runner_proxied {
     Some(true) => {
       self.proxied = true

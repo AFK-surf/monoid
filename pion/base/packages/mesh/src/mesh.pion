@@ -217,6 +217,7 @@ pub struct Mesh {
   // the relays of each fence a station was dialled in (`fence`), by the fence
   fences : Map[String, Array[String]]
   mut dialing : Int
+  way_dials : Map[String, Map[Int, effect::Fiber[Unit]]]
   mut retiring : Array[Link]
   mut dialling_main : Int
   pinned_prefix : Bytes
@@ -248,8 +249,8 @@ pub struct Mesh {
   // on-demand places, their holds and idle timers (`lease.pion`), and whether the program is in the background
   leases : Map[String, Lease]
   mut background : Bool
-  // what each link tells as its streams move (`Link.streamed`), emptied as it closes
-  streamed : Array[Option[(Link) -> Unit]]
+  // Shared by the links. Empty it during close to break the reference cycle.
+  owner : Array[Option[Mesh]]
 }
 
 pub fn Mesh::make_k(
@@ -408,6 +409,7 @@ pub fn Mesh::make_k(
                     pinned: Map::new(),
                     fences: Map::new(),
                     dialing: 0,
+                    way_dials: Map::new(),
                     retiring: [],
                     dialling_main: 0,
                     pinned_prefix: pp,
@@ -434,9 +436,9 @@ pub fn Mesh::make_k(
                     hot: Hot::new(),
                     leases: Map::new(),
                     background: false,
-                    streamed: [None],
+                    owner: [None],
                   }
-                  made.streamed[0] = Some(fn(l : Link) -> Unit { made.streams_moved(l) })
+                  made.owner[0] = Some(made)
                   k(effect::Exit::Succeeded(made))
                 }
               }
@@ -672,7 +674,7 @@ fn Mesh::dial(
   opening.dials = 1
   let tp = sp.traceparent_at_send
   opening.first = Some(
-    self.fibers.fork_named("mesh open", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.fork_place_dial(place, "mesh open", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.dial_all_k(
         place,
         credentials,
@@ -783,7 +785,7 @@ fn Mesh::dialled(
 fn Mesh::dial_again(self : Mesh, place : Place, opening : Opening) -> Unit {
   opening.dials += 1
   opening.hedge = Some(
-    self.fibers.fork_named("mesh dial again", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.fork_place_dial(place, "mesh dial again", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.dial_all_k(place, opening.credentials, opening.fresh, fn(ex : effect::Exit[Link]) -> Unit {
         match ex {
           effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
@@ -823,8 +825,12 @@ pub fn Mesh::is_current(self : Mesh, link : Link) -> Bool {
 }
 
 pub fn Mesh::replaced_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  // (one let go of while idle is not replaced: its place stands by until it is dialled again, `lease.pion`)
-  if !self.is_current(link) && !self.released_quietly(link) {
+  // An idle release is permanent for this link, even after the station dials again.
+  if link.released_idle {
+    effect::never_k(k)
+    return
+  }
+  if !self.is_current(link) {
     k(effect::Exit::Succeeded(()))
     return
   }
@@ -1229,7 +1235,8 @@ pub fn Mesh::close_k(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   self.count_open()
   self.keep_days()
   self.closed = true
-  self.streamed[0] = None
+  self.way_dials.clear()
+  self.owner[0] = None
   let lks = self.links.keys()
   let openings : Array[Opening] = []
   for i in 0..<lks.length() {

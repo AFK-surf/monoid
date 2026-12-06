@@ -104,17 +104,23 @@
         {
           "file": "pion/station-host/host_sessions/src/default_hidden_test.pion",
           "test": "default-visibility parity: joining existing chat skips begun/listing, and dropped tier still applies listing before deadline"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/default_hidden_test.pion",
+          "test": "default-visibility parity: choose_new_with asks tier+listed in one Jev request, non-tier listing is unheld, and Comma Worker vs Router visibility"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "live Slack/CMFT inbound dispatch with mock Jev HTTP server (station/test/default-visibility.test.ts:335-455,401)"
+      "bugs_fixed": [
+        "host_sessions/src/model_tiers.pion: extracted decide_many_with / choose_new_with from choose_new for deterministic Jev multi-question dispatch testing."
       ],
-      "notes": "Store default_hidden/shown_chats/surface_asked_rows (>20 chats), default_hidden_asked card trigger, Comma Router vs Worker visibility, PUT /connects/:id defaultVisibility, joining-existing-chat begun skip, CMFT model-override keeping listing after dropped tier, and blackbox HTTP E2E all verified."
+      "missing_assertions": [
+        "station/test/default-visibility.test.ts:335-455: live Slack/CMFT inbound actor unhold + async list-write E2E with mock Jev HTTP server"
+      ],
+      "notes": "Store default_hidden/shown_chats/surface_asked_rows (>20 chats), default_hidden_asked card trigger, Comma Router vs Worker visibility, PUT /connects/:id defaultVisibility, joining-existing-chat begun skip, CMFT model-override keeping listing after dropped tier, single-request tier+listed Jev dispatch, non-tier listing, provider-500 fail-open, and blackbox HTTP E2E verified; live actor unhold + async list-write E2E with mock Jev HTTP server remains partial."
     },
     {
       "ts_file": "station/test/hub-connector.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
@@ -143,19 +149,25 @@
         {
           "file": "pion/station-host/host_mesh/src/domain_mesh_hub_lock_xshare_rescue_test.pion",
           "test": "parity(hub-connector): connector commands rejected when connectors capability absent, unsupported op rejected, and connect.list degrades to null"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
+          "test": "parity(hub-connector): positional connect.call/connect.route CAS, bidirectional connector stream high-ID credit windowing, and Feishu binary resource metadata"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/hub_connect_surface_test.pion",
+          "test": "parity(hub-connector): hub_connect_begin_and_route sends positional begin args and claims thread via connect.route CAS"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_mesh/src/hub_peer.pion: separated DispatchPeer::Busy, Closed, and Unsupported; both local PeerQueue Busy (never entered handler) and global 64-slot saturation call hub_disconnect without advancing acked or writing seen() so Hub mailbox replays from the durable cursor, while connector events that entered a handler use bounded 3-attempt ConnectorRetry and release on disconnect in either ordering"
       ],
-      "missing_assertions": [
-        "live HubConnectSurface positional begin/api wire and bidirectional connector stream credit E2E (station/test/hub-connector.test.ts:97,116,320-336)"
-      ],
-      "notes": "Connector capability negotiation, connect.list fingerprint query, connect.route CAS + connect.call + hub_connector_answered/asks_lost, connect.event mailbox ack & 64-slot saturation replay, hub/{finish,abort} resume recovery, connector upload credit/cancellation, and Feishu resource API binary file metadata preservation all verified."
+      "missing_assertions": [],
+      "notes": "Connector capability negotiation, connect.list fingerprint query, positional connect.call begin/api + connect.route CAS (both Plane wire and hub_connect_surface::hub_connect_begin_and_route), hub_connector_answered/asks_lost, connect.event mailbox ack & 64-slot saturation replay, hub/{finish,abort} resume recovery, high-ID bidirectional connector stream credit windowing (legal <=32768 DATA chunks & Win replenishment), cancellation, and Feishu resource API binary file metadata preservation all verified."
     },
     {
       "ts_file": "station/test/model-tiers.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/model_tiers_test.pion",
@@ -217,10 +229,8 @@
       "bugs_fixed": [
         "pion/station-host/host_connects/src/live_connects.pion + host_sessions/src/{connect_peer_forward,connects_live,model_tiers,remote_connects}.pion: added explicit_runtime and explicit_model to ConnectInboundEvent, extracted ev.model in Slack events_api, serialized model in build_forward_connect_event, decoded in remote_inbound, and bypassed automatic tier decisions and TierWaits when explicit model is named"
       ],
-      "missing_assertions": [
-        "live Slack Socket Mode modal/message explicit-model dispatch with mock Jev HTTP server (station/test/model-tiers.test.ts:213-226)"
-      ],
-      "notes": "Full model-tiers parity closed: Jev/chat_logprobs routing, bind.auto/workerBind.auto, PUT /connects/:id, TierWaits deadlines, workspace-withheld/failed/spent decision profile isolation, live host cmft-auto-tiers E2E, and Slack/remote inbound explicit_runtime/explicit_model bypassing automatic tiers."
+      "missing_assertions": [],
+      "notes": "Full model-tiers parity closed: Jev/chat_logprobs routing, bind.auto/workerBind.auto, PUT /connects/:id, TierWaits deadlines, workspace-withheld/failed/spent decision profile isolation, live host cmft-auto-tiers E2E, provider-500 fail-open, and Slack/remote inbound explicit_runtime/explicit_model bypassing automatic tiers with 0 provider calls."
     }
   ]
 }

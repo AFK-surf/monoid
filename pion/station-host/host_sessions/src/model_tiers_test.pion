@@ -383,6 +383,25 @@ test "connect inbound explicit_runtime and explicit_model bypass automatic tier 
   mt_check(handle_connect_inbound_in_db(db, data, None, 1700001000200L, ev_auto, auto=connect_auto(cfg, "sl", false), made=made_auto) == Ok(true), "non-explicit uses auto")
   let row_auto = match db.first("SELECT runtime, model FROM sessions WHERE key='sl:C1:1700.101'", []) { Ok(Some(r)) => r; _ => panic("auto session") }
   mt_check(text_column(row_auto, "runtime") == "claude" && text_column(row_auto, "model") == "sonnet", "non-explicit starts on medium sonnet for automatic tiering")
+  // Production connects_live.pion::resolve_inbound_auto disables automatic tiering for explicit runtime/model
+  // while keeping it active for non-explicit inbound events (station/test/model-tiers.test.ts:213-240).
+  let auto_rt = resolve_inbound_auto(cfg, ev_rt)
+  let auto_m = resolve_inbound_auto(cfg, ev_m)
+  let auto_plain = resolve_inbound_auto(cfg, ev_auto)
+  mt_check(auto_rt.is_none() && auto_m.is_none(), "resolve_inbound_auto returns None when explicit runtime/model is set")
+  mt_check(auto_plain.is_some(), "resolve_inbound_auto returns Some(AutoRun) for non-explicit inbound event")
+  let jev = DecisionConfig::{ provider: "jev", endpoint: "http://127.0.0.1:1/systemone", model: "jev-latest", api_key: "", session_header: false, threshold: 0.85 }
+  let mut jev_calls = 0
+  let (tier_err, decided_err, why_err, _) = choose_new_with(Some(jev), "<@UBOT> design it", auto_plain.is_some(), false, fn(_b : base_codec::Json) -> Result[base_codec::Json, String] {
+    jev_calls += 1
+    Err("HTTP 500")
+  })
+  mt_check(jev_calls == 1 && tier_err == "medium" && !decided_err && why_err == "HTTP 500", "provider 500 fails open to medium")
+  let (tier_exp, decided_exp, _, _) = choose_new_with(Some(jev), "<@UBOT> design it", auto_rt.is_some(), false, fn(_b : base_codec::Json) -> Result[base_codec::Json, String] {
+    jev_calls += 1
+    Ok(base_codec::json_obj([]))
+  })
+  mt_check(jev_calls == 1 && tier_exp == "medium" && !decided_exp, "explicit model makes 0 decision provider calls")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

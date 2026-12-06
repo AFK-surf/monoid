@@ -444,6 +444,11 @@ fn handle_connect_inbound_in_db(
   }
 }
 
+fn resolve_inbound_auto(cfg : base_codec::Json, ev : host_connects::ConnectInboundEvent) -> Option[AutoRun] {
+  let has_explicit = ev.explicit_runtime != "" || ev.explicit_model != ""
+  if ev.kind == "slack-edit" || has_explicit { None } else { connect_auto(cfg, ev.connect_id, false) }
+}
+
 // (a session it makes for a connect's automatic run held for its tier, asked of the message: model_tiers.pion)
 fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent) -> Bool {
   let data = owner.data
@@ -456,7 +461,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     }
   }
   let has_explicit = ev.explicit_runtime != "" || ev.explicit_model != ""
-  let auto = if ev.kind == "slack-edit" || has_explicit { None } else { connect_auto(cfg, ev.connect_id, false) }
+  let auto = resolve_inbound_auto(cfg, ev)
   let home = match w {
     Some(world) => home_workspace(world, data)
     None => match station_sys::read_file_strict(data + "/mesh/cloud.json") {

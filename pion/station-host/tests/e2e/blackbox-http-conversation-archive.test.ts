@@ -80,21 +80,40 @@ test("blackbox HTTP: /threads/:id/archive, /sessions/:key/archive & DELETE /sess
     assert.equal((await ask(joinedOwner, "DELETE", `/sessions/${ek}/archive`)).status, 404);
     assert.equal((await ask(joinedOwner, "DELETE", `/sessions/${ek}`)).status, 404);
 
-    // 3. Archive & unarchive thread, then archive & unarchive session, then delete session.
-    assert.equal((await ask(homeOwner, "POST", `/threads/${tid}/archive`, {})).status, 200);
-    assert.equal((await ask(homeOwner, "DELETE", `/threads/${tid}/archive`)).status, 200);
-    assert.equal((await ask(homeOwner, "POST", `/sessions/${ek}/archive`, {})).status, 200);
-    assert.equal((await ask(homeOwner, "DELETE", `/sessions/${ek}/archive`)).status, 200);
-
     // Unknown thread/session -> 404.
     assert.equal((await ask(homeOwner, "POST", "/threads/999999/archive", {})).status, 404);
     assert.equal((await ask(homeOwner, "DELETE", "/sessions/chat%3Ano-such")).status, 404);
 
-    // Archive then delete succeeds and subsequent GET/DELETE return 404.
-    assert.equal((await ask(homeOwner, "POST", `/sessions/${ek}/archive`, {})).status, 200);
-    assert.equal((await ask(homeOwner, "DELETE", `/sessions/${ek}`)).status, 200);
+    // 3. Archive & unarchive thread, then archive & unarchive session, verifying archivedAt transitions.
+    assert.equal((await ask(homeOwner, "POST", `/threads/${tid}/archive`, {})).status, 200);
+    assert.equal((await ask(homeOwner, "DELETE", `/threads/${tid}/archive`)).status, 200);
+    const archivedS1 = await ask(homeOwner, "POST", `/sessions/${ek}/archive`, {});
+    assert.equal(archivedS1.status, 200, archivedS1.text);
+    assert.equal(typeof archivedS1.json?.archivedAt, "number");
+    const unarchivedS1 = await ask(homeOwner, "DELETE", `/sessions/${ek}/archive`);
+    assert.equal(unarchivedS1.status, 200, unarchivedS1.text);
+    assert.equal(unarchivedS1.json?.archivedAt, null);
+
+    // 4. Delete an active (unarchived) session immediately after unarchive succeeds 200 (no spurious 409 from warm restore),
+    // and subsequent GET/DELETE return 404.
+    const delActive = await ask(homeOwner, "DELETE", `/sessions/${ek}`);
+    assert.equal(delActive.status, 200, delActive.text);
+    assert.deepEqual(delActive.json, { ok: true });
     assert.equal((await ask(homeOwner, "GET", `/sessions/${ek}`)).status, 404);
     assert.equal((await ask(homeOwner, "DELETE", `/sessions/${ek}`)).status, 404);
+
+    // 5. Archive a second session then delete the archived session; subsequent GET/DELETE return 404.
+    const s2 = await ask(homeOwner, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Archive Then Delete" });
+    assert.equal(s2.status, 200, s2.text);
+    const ek2 = encodeURIComponent(s2.json.key as string);
+    const archivedS2 = await ask(homeOwner, "POST", `/sessions/${ek2}/archive`, {});
+    assert.equal(archivedS2.status, 200, archivedS2.text);
+    assert.equal(typeof archivedS2.json?.archivedAt, "number");
+    const delArchived = await ask(homeOwner, "DELETE", `/sessions/${ek2}`);
+    assert.equal(delArchived.status, 200, delArchived.text);
+    assert.deepEqual(delArchived.json, { ok: true });
+    assert.equal((await ask(homeOwner, "GET", `/sessions/${ek2}`)).status, 404);
+    assert.equal((await ask(homeOwner, "DELETE", `/sessions/${ek2}`)).status, 404);
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

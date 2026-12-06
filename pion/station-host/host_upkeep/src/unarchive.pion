@@ -241,33 +241,6 @@ pub fn restore_transcript(w : World, t : host_runtime::CancelToken, path : Strin
   })
 }
 
-// The logical transcripts under `dir` (archive.ts `jsonlFilesSoon`): each `.jsonl` file once, a put-away one by the name
-// it is restored to; no link followed, bounded as every walk is.
-pub fn jsonl_files_under(w : World, dir : String, out : Array[String]) -> Unit {
-  let queue = [dir]
-  let mut at = 0
-  let mut seen = 0
-  while at < queue.length() && seen < 100000 {
-    let here = queue[at]
-    at += 1
-    let names = match station_sys::read_dir(here) { Some(n) => n; None => continue }
-    names.sort()
-    for name in names {
-      seen += 1
-      let path = here + "/" + name
-      match lstat_fields(path) {
-        Some(f) if f[0] == "dir" => queue.push(path)
-        Some(f) if f[0] == "file" => {
-          let logical = if name.ends_with(".zst") { path.slice(0,path.length()-4) } else { path }
-          if logical.ends_with(".jsonl") && !out.contains(logical) { out.push(logical) }
-        }
-        _ => ()
-      }
-    }
-  }
-  let _ = w
-}
-
 // A room's `cold` mark taken away once all of it is back (cold.ts `restore`).
 pub fn room_thawed(room : String) -> Unit {
   let _ = station_sys::unlink(room + "/cold")

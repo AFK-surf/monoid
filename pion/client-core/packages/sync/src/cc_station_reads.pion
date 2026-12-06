@@ -103,7 +103,7 @@ fn ClientCore::station_get_k(
       })
       let stands = self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st)
       if stands {
-        match ex {
+        match station_http_outcome(ex) {
           effect::Exit::Succeeded(reply) => {
             let raw = bytes_to_str(reply.body)
             match base_codec::json_parse(raw) {

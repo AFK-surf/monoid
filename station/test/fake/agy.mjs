@@ -325,6 +325,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     else reply(m.id, {});
   } else if (m.method === 'test/finish-call') {
     update({ sessionUpdate: 'tool_call_update', toolCallId: 'd1', status: 'completed', content: [] });
+  } else if (m.method === 'test/finish-bg') {
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg1', status: 'completed', content: [] });
+  } else if (m.method === 'test/emit-thinking') {
+    update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'resuming thinking' } });
+  } else if (m.method === 'test/start-fg') {
+    update({ sessionUpdate: 'tool_call', toolCallId: 'fg2', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'echo fg' } });
+  } else if (m.method === 'test/finish-fg') {
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'fg2', status: 'completed', content: [] });
   } else if (m.method === 'session/cancel') {
     // Stuck in a request upstream that never answers (FB-80): it reads the cancel and does nothing.
     if (deaf) continue;
@@ -392,6 +400,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       update({ sessionUpdate: 'tool_call', toolCallId: 'bg1', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'npm run dev' } });
       update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'continuing after background' } });
       if (text === 'deaf-bg-and-fg') update({ sessionUpdate: 'tool_call', toolCallId: 'd1', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'sleep 3600' } });
+      continue;
+    }
+    if (text === 'deaf-bg-text') {
+      deaf = true;
+      update({ sessionUpdate: 'tool_call', toolCallId: 'bg1', title: 'run_workflow', kind: 'execute', status: 'in_progress', rawInput: { Description: 'bg workflow' } });
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Waiting for background workflow...' } });
       continue;
     }
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } });

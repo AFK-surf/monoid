@@ -58,15 +58,19 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
   }
 }
 
-fn clear_hub_pool(sess : RuntimeSession) -> Unit {
+fn take_hub_pool(sess : RuntimeSession) -> Option[sync::HubClientPool] {
   let pool = sess.hub_pool
   sess.hub_pool = None
   sess.core.local_outbox.station_sleeping = fn(_ : String) -> Bool { false }
   sess.core.set_hub_connector_pool(None, fn() {})
-  match pool {
-    Some(value) => value.close()
-    None => ()
+  if pool is Some(value) {
+    value.set_connector_changed(fn(_ : String, _ : Bool) -> Unit {})
   }
+  pool
+}
+
+fn clear_hub_pool(sess : RuntimeSession) -> Unit {
+  if take_hub_pool(sess) is Some(pool) { pool.close() }
 }
 
 fn reconcile_hub_routes(sess : RuntimeSession) -> Unit {

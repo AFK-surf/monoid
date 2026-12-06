@@ -31,6 +31,7 @@ fn watch_backup_config_fd(w : World, data : String, stop : host_runtime::CancelT
         match event {
           Source(_, _) => {
             host_clear_watch(fd)
+            host_upkeep::refresh_station_log_config(data)
             // (config.json's managed MCP servers followed as it changes: managed-mcp.ts `syncConfig`, cheap when the same)
             match mcp { Some(m) => m.config_changed(); None => () }
             let next = backup_config(w, data)

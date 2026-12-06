@@ -118,7 +118,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["newAccountProtection", opt("bool"), { doc: "True while the default new-account protection cap is active; absent otherwise." }],
     ["priority", opt("u64"), { client: opt("I54"), doc: "Explicit priority for pay-as-you-go API key profiles (smaller integer = higher priority); absent when unset or from an older station." }],
     ["directQuota", opt("bool"), { doc: "An Antigravity CLI subscription's: whether what its CLI leaves out of its quota is asked of Google's API with\nits sign-in, as the CLI would; absent on other profiles and from a station of before the setting." }],
-    ["agyFastReset", opt("bool"), { doc: "An Antigravity CLI subscription's: whether a local proxy cuts silent Google upstream stalls early so the CLI\nretries immediately (off by default); absent on other profiles and from a station of before the setting." }],
+    ["agyFastReset", opt("bool"), { doc: "An Antigravity CLI subscription's: whether a local transparent proxy cuts silent Google upstream stalls early and\nthe 4-minute silent-turn watchdog with auto-reopen is enabled (off by default: direct connection, 15-minute\ntimeout, no auto-reopen); absent on other profiles and from a station of before the setting." }],
     ["enabled", opt("bool"), { doc: "Whether this profile may be used; absent on stations from before disabling profiles." }],
     ["fast", opt("bool")],
     ["check", opt("ProfileCheck")],

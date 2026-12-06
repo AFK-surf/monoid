@@ -86,6 +86,7 @@ struct FakeHub {
   mut receive : Int64
   mut opened : Int
   mut closed : Int
+  mut refuse_open : Bool
   mut unpack_most : Int
   mut held_unpack : Int64
 }
@@ -155,7 +156,7 @@ fn FakeHub::new(
   FakeHub::{
     rt: rt, sh: sh, pool: pool, station: station, calls: calls, sent: [], text: [],
     credentials: credentials, signed: signed, fallback: fallback, fallback_parents: fallback_parents, allowed: allowed,
-    scanned: 0, receive: 0L, opened: 0, closed: 0, unpack_most: 0, held_unpack: 0L,
+    scanned: 0, receive: 0L, opened: 0, closed: 0, refuse_open: false, unpack_most: 0, held_unpack: 0L,
   }
 }
 
@@ -168,9 +169,13 @@ fn FakeHub::drain(self : FakeHub) -> Unit {
       self.scanned += 1
       match call.op {
         "ws.open" => {
-          self.opened += 1
-          hub_must(j_bool(call.args, "binary") && j_bool(call.args, "duplex"), "mixed frames and duplex transport enabled")
-          self.sh.answer(call.id, base_codec::json_obj([("id", base_codec::json_int(17))]))
+          if self.refuse_open {
+            self.sh.refuse(call.id, "dial failed")
+          } else {
+            self.opened += 1
+            hub_must(j_bool(call.args, "binary") && j_bool(call.args, "duplex"), "mixed frames and duplex transport enabled")
+            self.sh.answer(call.id, base_codec::json_obj([("id", base_codec::json_int(17))]))
+          }
         }
         "ws.next" => {
           hub_must(self.receive == 0L, "single reader")
@@ -763,6 +768,14 @@ test "hub wire reports Hub way/net with inner P2P reading, drives on demand and 
   }
   hub_must(stood.contains("\"p2p\":{\"path\":\"standby\"") && stood.contains("\"standby\":true") && stood.contains("\"rttMs\":null"),
     "standby p2p beside the Hub: " + stood)
+  let idle = hub_test_json(stood)
+  hub_must(base_codec::json_get(idle, "rttMs") is Some(base_codec::Json::Num(_, _)) && wrapped.hub_serves, "the Hub stays up and measured")
+  h.allowed[0] = false
+  wrapped.sync_on_demand()
+  hub_must(!wrapped.hub_serves && !on_demand[on_demand.length() - 1], "safe mode turns off the Hub route and on-demand P2P")
+  h.allowed[0] = true
+  wrapped.sync_on_demand()
+  hub_must(wrapped.hub_serves && on_demand[on_demand.length() - 1], "an eligible online Hub restores on-demand P2P")
   standby = false
   // The detail page's warm-up holds the link until it is let go of (its task interrupted, the hold given back).
   let release = wrapped.warm_p2p()
@@ -1110,23 +1123,42 @@ test "hub wire: an /events stream fallen back to the P2P link while the Hub lost
   h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"offline\"}")
   hub_must(!on_demand[on_demand.length() - 1], "the Hub lost it: off demand")
   let ended : Array[String] = []
-  let _ = h.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (wrapped.event_stream().open_k)("/events?since=7", [], fn(_ : Array[(String, String)]) -> Unit {}, fn(_ : Bytes) -> Unit {}, fn(ex : effect::Exit[Unit]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(_) => ended.push("ended")
-        _ => ended.push("other")
-      }
-      k(effect::Exit::Succeeded(()))
+  let open_events = fn(path : String) -> Unit {
+    let _ = h.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (wrapped.event_stream().open_k)(path, [], fn(_ : Array[(String, String)]) -> Unit {}, fn(_ : Bytes) -> Unit {}, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => ended.push(path)
+          _ => ended.push("other")
+        }
+        k(effect::Exit::Succeeded(()))
+      })
     })
-  })
+  }
+  open_events("/events?since=7")
   h.drain()
   hub_must(ended.length() == 0 && mesh_ended.length() == 0, "the stream runs on the P2P link")
   // the Hub serves it again: the P2P stream cut short (its stream given back), the events' stream ended to open anew
   h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"online\"}")
   h.drain()
   hub_must(mesh_ended == ["interrupted"], "the P2P stream cut short")
-  hub_must(ended == ["ended"], "the events' stream ended, to be opened anew over the Hub")
+  hub_must(ended == ["/events?since=7"], "the events' stream ended, to be opened anew over the Hub")
   hub_must(on_demand[on_demand.length() - 1], "on demand again")
+  // A failed WebSocket dial also falls back, then hands the cursor over when the shared retry reconnects.
+  let gone = h.receive
+  h.receive = 0L
+  h.sh.answer(gone, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+  h.drain()
+  hub_must(!on_demand[on_demand.length() - 1], "remote EOF disables on-demand P2P")
+  h.refuse_open = true
+  open_events("/events?since=8")
+  h.drain()
+  hub_must(ended.length() == 1 && wrapped.fallen_back.length() == 1, "a failed dial leaves events running on P2P")
+  h.refuse_open = false
+  h.rt.advance(2000)
+  h.drain()
+  h.welcome()
+  hub_must(mesh_ended == ["interrupted", "interrupted"] && ended == ["/events?since=7", "/events?since=8"], "the shared retry returns the fallback stream to the Hub")
+  hub_must(on_demand[on_demand.length() - 1], "the reconnected Hub restores on-demand P2P")
   h.stop()
 }
 
@@ -1150,18 +1182,46 @@ test "hub wire sleeping lifecycle, single flight wake, and viewer refusal" {
       _ => panic("expected station_sleeping")
     }
   }
+  let direct : Array[effect::Exit[HttpReply]] = []
+  h.allowed[0] = false
+  h.request("GET", "/overview", direct, headers=[("Stillfail-Wake", "1")])
+  hub_must(hub_test_status(direct, 0) == 200 && h.fallback == ["/overview"] && h.text.length() == 3 && h.sent.length() == 0,
+    "safe mode uses only mesh, even with foreground wake intent")
+  h.allowed[0] = true
+  h.fallback.clear()
   h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"wake_failed\"}")
+  let wake_failed : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", wake_failed)
+  hub_must(wake_failed.length() == 1 && wake_failed[0] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")),
+    "a passive read leaves a failed wake asleep")
   h.request("POST", "/threads/1/messages", out)
   h.request("POST", "/threads/1/messages", out)
+  let stream : Array[effect::Exit[Unit]] = []
+  let _ = h.rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (h.station.streams().read_k)("GET", "/preview/80/page", [(WAKE_HEADER, "1")], Bytes::new(0),
+      fn(_, _) { panic("wake refusal cannot expose response headers") },
+      fn(_) { panic("wake refusal cannot expose a response body") },
+      fn(ex) { stream.push(ex); done(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
   hub_must(h.text.length() == 4 && h.sent.length() == 0, "one wake and no OPEN yet")
   let first = h.text[3]
   hub_must(j_str(first, "type") == "client.wake" && j_str(first, "workspace") == "a" && j_str(first, "station") == "station", "valid wake request")
   let id = j_str(first, "id")
   h.control("{\"type\":\"client.wake.err\",\"id\":\"" + id + "\",\"code\":\"forbidden\",\"error\":\"viewer\"}")
-  hub_must(hub_test_status(out, 4) == 403 && hub_test_status(out, 5) == 403 && h.fallback.length() == 0, "both callers get the actionable refusal")
-  match out[4] {
-    effect::Exit::Succeeded(reply) => hub_must(bytes_to_str(reply.body).contains("member with write access"), "refusal gives the next step")
-    _ => panic("forbidden reply missing")
+  hub_must(out.length() == 6 && stream.length() == 1 && h.fallback.length() == 0 && h.sent.length() == 0,
+    "both transports finish without opening a route")
+  for got in [out[4], out[5]] {
+    match got {
+      effect::Exit::Failed(e) => hub_must(mesh::code_of(e) == "forbidden" && mesh::said(e).contains("member with write access"),
+        "HTTP wake fails with an actionable forbidden error")
+      _ => panic("HTTP wake must fail with forbidden")
+    }
+  }
+  match stream[0] {
+    effect::Exit::Failed(e) => hub_must(mesh::code_of(e) == "forbidden" && mesh::said(e).contains("member with write access"),
+      "stream wake fails with an actionable forbidden error")
+    _ => panic("stream wake must fail with forbidden")
   }
   h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"offline\",\"mode\":\"serverless\"}")
   let passive : Array[effect::Exit[HttpReply]] = []
@@ -1171,13 +1231,22 @@ test "hub wire sleeping lifecycle, single flight wake, and viewer refusal" {
     effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")) => ()
     _ => panic("an offline serverless station should report station_sleeping")
   }
+  let failed : Array[effect::Exit[HttpReply]] = []
+  h.request("POST", "/threads/1/messages", failed, headers=[(WAKE_HEADER, "1"), ("idempotency-key", "wake-test")])
+  let rejected = j_str(h.text[4], "id")
+  h.control("{\"type\":\"client.wake.err\",\"id\":\"" + rejected + "\",\"code\":\"error\"}")
+  hub_must(failed.length() == 1 && failed[0] is effect::Exit::Failed(effect::EffectError::Custom("station_wake_failed")) &&
+    h.sent.length() == 0 && h.fallback.length() == 0, "a failed wake opens neither route")
+  direct.clear()
   h.request("GET", "/chats?shared=1", out, headers=[(WAKE_HEADER, "1")])
   h.request("POST", "/threads/1/messages", out)
-  hub_must(h.text.length() == 5, "one wake for both writes to the offline serverless station")
-  let next = j_str(h.text[4], "id")
+  h.request("GET", "/preview/80/page", direct, headers=[(WAKE_HEADER, "1")])
+  hub_must(h.text.length() == 6 && h.sent.length() == 0 && h.fallback.length() == 0 && direct.length() == 0,
+    "both Hub opens and the mesh preview wait on one wake")
+  let next = j_str(h.text[5], "id")
   h.control("{\"type\":\"client.wake.ok\",\"id\":\"" + next + "\",\"status\":\"online\"}")
   hub_must(h.station.hub_serves, "a successful wake restores the online Hub route")
-  hub_must(h.sent.length() == 2 && h.fallback.length() == 0, "both callers open a Hub stream")
+  hub_must(h.sent.length() == 2 && h.fallback == ["/preview/80/page"] && hub_test_status(direct, 0) == 200, "the two Hub streams and the mesh preview start after wake")
   for n in 0..<2 {
     hub_must(!base_codec::json_stringify(h.meta(n)).contains(WAKE_HEADER), "wake intent was stripped")
     h.frame(hub_test_res(h.sent[n].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
@@ -1186,7 +1255,36 @@ test "hub wire sleeping lifecycle, single flight wake, and viewer refusal" {
   h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"offline\",\"mode\":\"resident\"}")
   hub_must(!h.station.hub_serves, "an offline event drops the online Hub route")
   h.get("/overview", passive)
-  hub_must(h.fallback.length() == 1 && h.text.length() == 5, "an offline resident station keeps existing mesh routing")
+  hub_must(h.fallback == ["/preview/80/page", "/overview"] && h.text.length() == 6, "an offline resident station keeps existing mesh routing")
+  h.stop()
+}
+
+test "hub wire refreshes a sleeping roster after reconnect without waking the station" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.handshake()
+  h.control(#|{"type":"client.stations.ok","id":"s:a","workspace":"a","stations":[{"station":"station","status":"sleeping"}]}
+  )
+  h.control(#|{"type":"client.stations.ok","id":"s:b","workspace":"b","stations":[]}
+  )
+  h.request("GET", "/preview/80/page", out, headers=[(WAKE_HEADER, "1")])
+  hub_must(out.length() == 2 && out[0] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")) &&
+    out[1] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")), "the Hub without client-wake keeps the station asleep")
+  hub_must(h.sent.length() == 0 && h.fallback.length() == 0 && h.text.length() == 3, "no wake or station request")
+
+  let gone = h.receive
+  h.receive = 0L
+  h.sh.answer(gone, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+  h.drain()
+  h.get("/overview", out)
+  hub_must(out.length() == 2 && h.sent.length() == 0 && h.fallback.length() == 0, "the passive request waits for the new roster")
+  h.welcome()
+  hub_must(h.opened == 2 && h.text.length() == 6 && j_str(h.text[4], "type") == "client.stations", "the second socket requests a fresh roster")
+  hub_must(h.sent.length() == 1 && h.fallback.length() == 0, "the online roster opens only a Hub stream")
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, #|{"status":200,"headers":[]}
+    , Bytes::new(0)))
+  hub_must(hub_test_status(out, 2) == 200, "the passive request succeeds after a wake elsewhere")
   h.stop()
 }
 
