@@ -99,7 +99,9 @@ pub fn is_finite(d : Double) -> Bool {
 
 ///| Rounds to 4 decimals (half away from zero), so scores print the same in every engine and language.
 pub fn round4(d : Double) -> Double {
-  if d >= 0.0 {
+  if !is_finite(d) {
+    0.0
+  } else if d >= 0.0 {
     (d * 10000.0 + 0.5).floor() / 10000.0
   } else {
     0.0 - ((0.0 - d) * 10000.0 + 0.5).floor() / 10000.0
@@ -334,6 +336,8 @@ pub struct Target {
   wake : String
   labels : form::Json
   taints : Array[Taint]
+  ///| Whether the target said its runtimes: an absent list is unknown (no check), `[]` is none installed.
+  has_runtimes : Bool
   runtimes : Array[String]
   egress : String
   os : String
@@ -352,6 +356,8 @@ pub struct Target {
   mem_pressure : String
   free_cpu_slots : Double
   cpu_slots : Double
+  reserved_cpu_slots : Double
+  queued_tasks : Double
   screen_held_by : String
 }
 
@@ -375,6 +381,7 @@ pub fn target_of(v : form::Json) -> Target {
       _ => form::Json::Obj([])
     },
     taints: taints_of(jfield(v, "taints")),
+    has_runtimes: jget(v, "runtimes") is Some(form::Json::Arr(_)),
     runtimes: jstrs(v, "runtimes"),
     egress: jstr(v, "egressGroup", ""),
     os: jstr(v, "os", ""),
@@ -393,6 +400,8 @@ pub fn target_of(v : form::Json) -> Target {
     mem_pressure: jstr(usage, "memPressure", "ok"),
     free_cpu_slots: jnum(usage, "freeCpuSlots", slots),
     cpu_slots: slots,
+    reserved_cpu_slots: jnum(usage, "reservedCpuSlots", 0.0),
+    queued_tasks: jnum(usage, "queuedTasks", 0.0),
     screen_held_by: held,
   }
 }
@@ -574,6 +583,8 @@ pub fn request_split_key(r : Request) -> String {
 
 pub struct Pool {
   name : String
+  ///| Whether `members` was given: absent means any target, `[]` means none.
+  has_members : Bool
   members : Array[String]
   labels : form::Json
   expr : String
@@ -606,14 +617,26 @@ pub struct Rule {
   tiers : Array[Tier]
   scorers : Array[Scorer]
   spillover_on : Array[String]
+  ///| Rank accounts paid for already before metered ones, and metered ones by `priority` (smaller first, unset
+  ///| last), before any score: today's `pickProfile` order, which no weight may trade away.
+  strict_metered_priority : Bool
 }
 
+///| `stickyMinMs` and the circuit's thresholds are carried for the host's account state machine, which keeps each
+///| account's `health.circuit` (open after `circuitOpenAfterFailures`, half open after `circuitHalfOpenAfterMs`, closed
+///| after `circuitCloseAfterSuccesses`); a decision reads only the state it is given.
 pub struct Resilience {
   never_move_quota_unavailable : Bool
   never_move_crowded : Bool
   host_grace_ms : Double
+  sticky_min_ms : Double
+  circuit_open_after_failures : Double
+  circuit_half_open_after_ms : Double
+  circuit_close_after_successes : Double
 }
 
+///| `penalize` marks every candidate of an over-share requester with the same cost: it orders requests against each
+///| other (a host's queue), never one request's candidates; `limit` refuses (a chat) or queues (a task) instead.
 pub struct FairShare {
   max_share : Double
   action : String
@@ -685,6 +708,7 @@ pub fn rule_of(v : form::Json) -> Rule {
     tiers: tiers,
     scorers: scorers_of(jfield(v, "scorers")),
     spillover_on: jstrs(v, "spilloverOn"),
+    strict_metered_priority: jbool(v, "strictMeteredPriority", false),
   }
 }
 
@@ -696,6 +720,7 @@ pub fn policy_of(v : form::Json) -> Policy {
   while i < ps.length() {
     pools.push(Pool::{
       name: jstr(ps[i], "name", ""),
+      has_members: jget(ps[i], "members") is Some(form::Json::Arr(_)),
       members: jstrs(ps[i], "members"),
       labels: jfield(ps[i], "labels"),
       expr: jstr(ps[i], "expr", ""),
@@ -736,6 +761,10 @@ pub fn policy_of(v : form::Json) -> Policy {
       never_move_quota_unavailable: jbool(r, "neverMoveOnQuotaUnavailable", true),
       never_move_crowded: jbool(r, "neverMoveOnCrowdedShortWindow", true),
       host_grace_ms: jnum(r, "hostDisconnectGraceMs", 600000.0),
+      sticky_min_ms: jnum(r, "stickyMinMs", 0.0),
+      circuit_open_after_failures: jnum(r, "circuitOpenAfterFailures", 3.0),
+      circuit_half_open_after_ms: jnum(r, "circuitHalfOpenAfterMs", 60000.0),
+      circuit_close_after_successes: jnum(r, "circuitCloseAfterSuccesses", 2.0),
     },
     fair_share: FairShare::{
       max_share: jnum(f, "perRequesterMaxShare", 1.0),
@@ -766,14 +795,22 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
         Some(s) => s
         None => (a.share_all, a.share_auto, a.share_stations)
       }
+      let billing = if p.billing != "" { p.billing } else { a.billing }
+      let priority = if p.priority >= 0.0 { p.priority } else { a.priority }
+      let raw = with_fields(a.raw, [
+        ("billing", form::Json::Str(billing)),
+        ("priority", if priority >= 0.0 { form::Json::Num(priority) } else { form::Json::Null }),
+        ("shareScope", share_scope_json(all, auto, stations)),
+        ("taints", taints_json(taints)),
+      ])
       return Account::{
-        raw: a.raw,
+        raw: raw,
         id: a.id,
         profile_id: a.profile_id,
         runtime: a.runtime,
         models: a.models,
-        billing: if p.billing != "" { p.billing } else { a.billing },
-        priority: if p.priority >= 0.0 { p.priority } else { a.priority },
+        billing: billing,
+        priority: priority,
         host: a.host,
         egress: a.egress,
         share_all: all,
@@ -794,4 +831,45 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
     i = i + 1
   }
   a
+}
+
+///| A copy of an object with `fields` set (replaced in place, else appended), so CEL and plugins read the same
+///| account the built-in filters judge.
+pub fn with_fields(v : form::Json, fields : Array[(String, form::Json)]) -> form::Json {
+  let out : Array[(String, form::Json)] = []
+  match v {
+    form::Json::Obj(e) => {
+      let mut i = 0
+      while i < e.length() {
+        out.push(e[i])
+        i = i + 1
+      }
+    }
+    _ => ()
+  }
+  let mut j = 0
+  while j < fields.length() {
+    form::json_obj_set(out, fields[j].0, fields[j].1)
+    j = j + 1
+  }
+  form::Json::Obj(out)
+}
+
+pub fn taints_json(ts : Array[Taint]) -> form::Json {
+  let out : Array[form::Json] = []
+  let mut i = 0
+  while i < ts.length() {
+    let t = ts[i]
+    let e : Array[(String, form::Json)] = [("key", form::Json::Str(t.key))]
+    if t.value != "" {
+      e.push(("value", form::Json::Str(t.value)))
+    }
+    e.push(("effect", form::Json::Str(t.effect)))
+    if t.expires_at_ms >= 0.0 {
+      e.push(("expiresAtMs", form::Json::Num(t.expires_at_ms)))
+    }
+    out.push(form::Json::Obj(e))
+    i = i + 1
+  }
+  form::Json::Arr(out)
 }

@@ -19,6 +19,12 @@ pub let cel_max_len : Int = 1024
 pub let cel_max_nodes : Int = 512
 pub let cel_max_depth : Int = 32
 pub let cel_max_steps : Int = 512
+pub let cel_max_string : Int = 4096
+pub let cel_max_list : Int = 512
+
+///| The roots a constraint may read; a pool's `expr` reads only `target` and `nowMs`.
+pub let cel_roots : Array[String] = ["target", "account", "req", "nowMs"]
+pub let cel_pool_roots : Array[String] = ["target", "nowMs"]
 
 pub struct CelError {
   code : String
@@ -520,7 +526,7 @@ fn ty_ok(t : Int, want : Int) -> Bool {
   t == ty_dyn || t == want
 }
 
-fn check_node(p : Program, i : Int) -> Result[Int, CelError] {
+fn check_node(p : Program, i : Int, roots : Array[String]) -> Result[Int, CelError] {
   let n = p.nodes[i]
   if n.kind == nk_null {
     return Ok(ty_null)
@@ -537,7 +543,7 @@ fn check_node(p : Program, i : Int) -> Result[Int, CelError] {
   if n.kind == nk_list {
     let mut k = 0
     while k < n.args.length() {
-      match check_node(p, n.args[k]) {
+      match check_node(p, n.args[k], roots) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
@@ -546,16 +552,13 @@ fn check_node(p : Program, i : Int) -> Result[Int, CelError] {
     return Ok(ty_list)
   }
   if n.kind == nk_ident {
-    if n.text == "target" || n.text == "account" || n.text == "req" {
-      return Ok(ty_obj)
+    if !has_str(roots, n.text) {
+      return Err(cel_err("CEL_IDENT", n.pos, "unknown identifier '" + n.text + "' (use " + roots_text(roots) + ")"))
     }
-    if n.text == "nowMs" {
-      return Ok(ty_num)
-    }
-    return Err(cel_err("CEL_IDENT", n.pos, "unknown identifier '" + n.text + "' (use target, account, req or nowMs)"))
+    return Ok(if n.text == "nowMs" { ty_num } else { ty_obj })
   }
   let ta = if n.a >= 0 {
-    match check_node(p, n.a) {
+    match check_node(p, n.a, roots) {
       Ok(t) => t
       Err(e) => return Err(e)
     }
@@ -563,7 +566,7 @@ fn check_node(p : Program, i : Int) -> Result[Int, CelError] {
     ty_dyn
   }
   let tb = if n.b >= 0 {
-    match check_node(p, n.b) {
+    match check_node(p, n.b, roots) {
       Ok(t) => t
       Err(e) => return Err(e)
     }
@@ -602,11 +605,11 @@ fn check_node(p : Program, i : Int) -> Result[Int, CelError] {
     if n.args.length() != want {
       return Err(cel_err("CEL_TYPE", n.pos, n.text + " takes " + want.to_string() + " arguments"))
     }
-    let t0 = match check_node(p, n.args[0]) {
+    let t0 = match check_node(p, n.args[0], roots) {
       Ok(t) => t
       Err(e) => return Err(e)
     }
-    let t1 = match check_node(p, n.args[1]) {
+    let t1 = match check_node(p, n.args[1], roots) {
       Ok(t) => t
       Err(e) => return Err(e)
     }
@@ -618,6 +621,9 @@ fn check_node(p : Program, i : Int) -> Result[Int, CelError] {
     }
     if n.text == "contains" && !(t0 == ty_dyn || t0 == ty_str || t0 == ty_list) {
       return Err(cel_err("CEL_TYPE", n.pos, "contains(string|list, value)"))
+    }
+    if n.text == "contains" && t0 == ty_str && !ty_ok(t1, ty_str) {
+      return Err(cel_err("CEL_TYPE", n.pos, "contains(string, string)"))
     }
     return Ok(ty_bool)
   }
@@ -661,6 +667,19 @@ fn check_node(p : Program, i : Int) -> Result[Int, CelError] {
   Ok(ty_num)
 }
 
+fn roots_text(roots : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < roots.length() {
+    if i > 0 {
+      sb.write_string(if i + 1 == roots.length() { " or " } else { ", " })
+    }
+    sb.write_string(roots[i])
+    i = i + 1
+  }
+  sb.to_string()
+}
+
 fn ta_obj(t : Int) -> Bool {
   t == ty_dyn || t == ty_obj || t == ty_null
 }
@@ -668,11 +687,16 @@ fn ta_obj(t : Int) -> Bool {
 ///| Compiles and statically checks a constraint: known roots and functions, operand types where they are known,
 ///| and a boolean (or not yet known) result.
 pub fn cel_check(src : String) -> Result[Program, CelError] {
+  cel_check_roots(src, cel_roots)
+}
+
+///| `cel_check` over a narrower set of roots.
+pub fn cel_check_roots(src : String, roots : Array[String]) -> Result[Program, CelError] {
   let p = match cel_compile(src) {
     Ok(p) => p
     Err(e) => return Err(e)
   }
-  let t = match check_node(p, p.root) {
+  let t = match check_node(p, p.root, roots) {
     Ok(t) => t
     Err(e) => return Err(e)
   }
@@ -775,6 +799,9 @@ fn Eval::run(self : Eval, i : Int) -> Result[form::Json, String] {
     }
   }
   if n.kind == nk_call {
+    if n.args.length() != 2 {
+      return Err(n.text + " takes 2 arguments")
+    }
     let x = match self.run(n.args[0]) {
       Ok(v) => v
       Err(e) => return Err(e)
@@ -822,13 +849,11 @@ fn Eval::run(self : Eval, i : Int) -> Result[form::Json, String] {
         None => Ok(form::Json::Null)
       }
       (form::Json::Null, _) => Ok(form::Json::Null)
-      (form::Json::Arr(xs), form::Json::Num(d)) => {
-        let k = d.to_int()
-        if k.to_double() != d || k < 0 || k >= xs.length() {
-          Err("list index out of range")
-        } else {
-          Ok(xs[k])
-        }
+      (form::Json::Arr(xs), form::Json::Num(d)) =>
+      if !is_finite(d) || d < 0.0 || d >= xs.length().to_double() || d.floor() != d {
+        Err("list index out of range")
+      } else {
+        Ok(xs[d.to_int()])
       }
       _ => Err("index of a " + kind_of(a) + " by a " + kind_of(b))
     }
@@ -850,10 +875,68 @@ fn Eval::call(self : Eval, name : String, x : form::Json, y : form::Json) -> Res
       _ => Err("startsWith(string, string) of a " + kind_of(x) + " and a " + kind_of(y))
     }
   }
-  match (x, y) {
-    (form::Json::Str(s), form::Json::Str(q)) => Ok(form::Json::Bool(s.contains(q)))
-    (form::Json::Arr(xs), _) => self.member_of(y, xs)
-    _ => Err("contains(string|list, value) of a " + kind_of(x) + " and a " + kind_of(y))
+  if name == "contains" {
+    return match (x, y) {
+      (form::Json::Str(s), form::Json::Str(q)) => Ok(form::Json::Bool(s.contains(q)))
+      (form::Json::Arr(xs), _) => self.member_of(y, xs)
+      _ => Err("contains(string|list, value) of a " + kind_of(x) + " and a " + kind_of(y))
+    }
+  }
+  Err("unknown function '" + name + "'")
+}
+
+///| Structural equality that spends a step on every value it compares, nested at most `cel_max_depth` deep, so an
+///| `==` over big lists cannot run past the budget.
+fn Eval::eq(self : Eval, a : form::Json, b : form::Json, depth : Int) -> Result[Bool, String] {
+  match self.step() {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  if depth > cel_max_depth {
+    return Err("values nest deeper than " + cel_max_depth.to_string())
+  }
+  match (a, b) {
+    (form::Json::Arr(xs), form::Json::Arr(ys)) => {
+      if xs.length() != ys.length() {
+        return Ok(false)
+      }
+      let mut i = 0
+      while i < xs.length() {
+        match self.eq(xs[i], ys[i], depth + 1) {
+          Ok(true) => ()
+          other => return other
+        }
+        i = i + 1
+      }
+      Ok(true)
+    }
+    (form::Json::Obj(xs), form::Json::Obj(ys)) => {
+      if xs.length() != ys.length() {
+        return Ok(false)
+      }
+      let mut i = 0
+      while i < xs.length() {
+        match form::json_obj_get(ys, xs[i].0) {
+          Some(y) => match self.eq(xs[i].1, y, depth + 1) {
+            Ok(true) => ()
+            other => return other
+          }
+          None => return Ok(false)
+        }
+        i = i + 1
+      }
+      Ok(true)
+    }
+    (form::Json::Arr(_), _) | (form::Json::Obj(_), _) | (_, form::Json::Arr(_)) | (_, form::Json::Obj(_)) => Ok(false)
+    _ => Ok(form::json_eq(a, b))
+  }
+}
+
+fn finite(d : Double) -> Result[form::Json, String] {
+  if is_finite(d) {
+    Ok(form::Json::Num(d))
+  } else {
+    Err("arithmetic overflowed")
   }
 }
 
@@ -864,8 +947,10 @@ fn Eval::member_of(self : Eval, v : form::Json, xs : Array[form::Json]) -> Resul
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    if form::json_eq(v, xs[k]) {
-      return Ok(form::Json::Bool(true))
+    match self.eq(v, xs[k], 0) {
+      Ok(true) => return Ok(form::Json::Bool(true))
+      Ok(false) => ()
+      Err(e) => return Err(e)
     }
     k = k + 1
   }
@@ -873,11 +958,11 @@ fn Eval::member_of(self : Eval, v : form::Json, xs : Array[form::Json]) -> Resul
 }
 
 fn Eval::binary(self : Eval, op : String, a : form::Json, b : form::Json) -> Result[form::Json, String] {
-  if op == "==" {
-    return Ok(form::Json::Bool(form::json_eq(a, b)))
-  }
-  if op == "!=" {
-    return Ok(form::Json::Bool(!form::json_eq(a, b)))
+  if op == "==" || op == "!=" {
+    return match self.eq(a, b, 0) {
+      Ok(same) => Ok(form::Json::Bool(if op == "==" { same } else { !same }))
+      Err(e) => Err(e)
+    }
   }
   if op == "in" {
     return match b {
@@ -909,18 +994,25 @@ fn Eval::binary(self : Eval, op : String, a : form::Json, b : form::Json) -> Res
   }
   if op == "+" {
     return match (a, b) {
-      (form::Json::Num(x), form::Json::Num(y)) => Ok(form::Json::Num(x + y))
-      (form::Json::Str(x), form::Json::Str(y)) => Ok(form::Json::Str(x + y))
+      (form::Json::Num(x), form::Json::Num(y)) => finite(x + y)
+      (form::Json::Str(x), form::Json::Str(y)) =>
+      if x.length() + y.length() > cel_max_string {
+        Err("a string longer than " + cel_max_string.to_string() + " bytes")
+      } else {
+        Ok(form::Json::Str(x + y))
+      }
       (form::Json::Arr(xs), form::Json::Arr(ys)) => {
+        if xs.length() + ys.length() > cel_max_list {
+          return Err("a list longer than " + cel_max_list.to_string() + " items")
+        }
         let out : Array[form::Json] = []
         let mut k = 0
-        while k < xs.length() {
-          out.push(xs[k])
-          k = k + 1
-        }
-        k = 0
-        while k < ys.length() {
-          out.push(ys[k])
+        while k < xs.length() + ys.length() {
+          match self.step() {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+          out.push(if k < xs.length() { xs[k] } else { ys[k - xs.length()] })
           k = k + 1
         }
         Ok(form::Json::Arr(out))
@@ -931,13 +1023,13 @@ fn Eval::binary(self : Eval, op : String, a : form::Json, b : form::Json) -> Res
   match (a, b) {
     (form::Json::Num(x), form::Json::Num(y)) => {
       if op == "-" {
-        Ok(form::Json::Num(x - y))
+        finite(x - y)
       } else if op == "*" {
-        Ok(form::Json::Num(x * y))
+        finite(x * y)
       } else if y == 0.0 {
         Err("division by zero")
       } else {
-        Ok(form::Json::Num(x / y))
+        finite(x / y)
       }
     }
     _ => Err("'" + op + "' of a " + kind_of(a) + " and a " + kind_of(b))
@@ -952,7 +1044,16 @@ pub fn cel_eval(p : Program, env : Array[(String, form::Json)]) -> Result[form::
 
 ///| A constraint's verdict: `Ok(true|false)`, or `Err` for a compile or evaluation error or a non-boolean result.
 pub fn cel_holds(src : String, env : Array[(String, form::Json)]) -> Result[Bool, String] {
-  let p = match cel_compile(src) {
+  let mut roots : Array[String] = []
+  let mut i = 0
+  while i < env.length() {
+    roots.push(env[i].0)
+    i = i + 1
+  }
+  if roots.length() == 0 {
+    roots = cel_roots
+  }
+  let p = match cel_check_roots(src, roots) {
     Ok(p) => p
     Err(e) => return Err(cel_error_text(e))
   }

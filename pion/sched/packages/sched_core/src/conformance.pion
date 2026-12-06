@@ -117,6 +117,25 @@ pub fn check_asserts(out : form::Json, asserts : Array[form::Json]) -> Array[Str
 ///| Runs every case: `{"ok", "cases", "failures": [{name, problems}]}`. With `update`, also answers `"vectors"`:
 ///| the file with each `expect` replaced by what this implementation gives (asserts still checked).
 pub fn run_conformance(vectors : form::Json, update : Bool) -> form::Json {
+  let shape_ok = match (jget(vectors, "version"), jget(vectors, "cases")) {
+    (Some(form::Json::Num(v)), Some(form::Json::Arr(xs))) => v == 1.0 && xs.length() > 0
+    _ => false
+  }
+  if !shape_ok {
+    return form::Json::Obj([
+      ("ok", form::Json::Bool(false)),
+      ("cases", form::Json::Num(0.0)),
+      (
+        "failures",
+        form::Json::Arr([
+          form::Json::Obj([
+            ("name", form::Json::Str("(file)")),
+            ("problems", str_list_json(["vectors are {version: 1, cases: [...]} with at least one case"])),
+          ]),
+        ]),
+      ),
+    ])
+  }
   let cases = jarr(vectors, "cases")
   let failures : Array[form::Json] = []
   let updated : Array[form::Json] = []

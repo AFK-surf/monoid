@@ -40,9 +40,10 @@ test "golden conformance vectors hold byte for byte" {
 
 test "cel evaluates the documented semantics" {
   let env = [
-    ("target", parse("{\"id\":\"pvg-a\",\"runtimes\":[\"claude\"],\"labels\":{\"pool\":\"general\"},\"usage\":{\"memHeadroomGiB\":12}}")),
+    ("target", parse("{\"id\":\"node-a\",\"runtimes\":[\"claude\"],\"labels\":{\"pool\":\"general\"},\"usage\":{\"memHeadroomGiB\":12}}")),
     ("req", parse("{\"require\":{\"minMemGiB\":8},\"model\":\"claude-opus-5-5\"}")),
     ("nowMs", form::Json::Num(1000.0)),
+    ("account", form::Json::Null),
   ]
   let yes = [
     "\"claude\" in target.runtimes",
@@ -50,7 +51,7 @@ test "cel evaluates the documented semantics" {
     "target.usage.memHeadroomGiB >= req.require.minMemGiB",
     "target.labels.missing == null && account == null && account.health == null",
     "has(target.labels, \"pool\") && !has(target.labels, \"gpu\") && !has(account, \"x\")",
-    "startsWith(target.id, \"pvg\") && contains(req.model, \"opus\") && contains([1, 2], 2)",
+    "startsWith(target.id, \"node\") && contains(req.model, \"opus\") && contains([1, 2], 2)",
     "(1 + 2) * 3 / 3 == 3 && -1 < 0 && \"a\" < \"b\" && \"pool\" in target.labels",
     "false && (1 / 0 == 1) || true",
     "[1] + [2] == [1, 2] && \"a\" + \"b\" == \"ab\" && nowMs > 999",
@@ -154,7 +155,7 @@ test "plugin hooks filter and score without changing decide_json" {
 test "legacy compile always validates and keeps tasks stations out of auto" {
   let out = compile_legacy_json(parse("{\"stations\":[{\"id\":\"t\",\"mode\":\"tasks\"},{\"id\":\"n\",\"acceptAutoChats\":false}],\"connects\":[{\"id\":\"c\",\"autoStation\":true}]}"))
   sched_must(path_str(out, "ok") == "true", "valid")
-  sched_must(path_str(out, "policy.pools.0.members") == "[\"(none)\"]", "no station takes automatic chats")
+  sched_must(path_str(out, "policy.pools.0.members") == "[]", "no station takes automatic chats")
   let world = "{\"targets\":[{\"id\":\"t\"},{\"id\":\"n\"}],\"accounts\":[{\"id\":\"x\",\"runtime\":\"claude\",\"hostStationId\":\"t\",\"shareScope\":\"all\"}]}"
   let input = "{\"policy\":" + form::json_stringify(jfield(out, "policy")) + ",\"world\":" + world +
   ",\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"connectId\":\"c\"},\"nowMs\":1}"
@@ -188,4 +189,104 @@ test "stable sort orders ties by target then profile" {
   sched_must(str_cmp("a", "ab") < 0 && str_cmp("b", "ab") > 0 && str_cmp("x", "x") == 0, "bytewise")
   sched_must(fnv1a32("") == 2166136261L && fnv1a32("a") == 3826002220L, "FNV-1a 32 reference values")
   sched_must(round4(1.23456) == 1.2346 && round4(-1.23456) == -1.2346, "round4")
+}
+
+fn repeat_json_list(item : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("[")
+  let mut i = 0
+  while i < n {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string(item)
+    i = i + 1
+  }
+  sb.write_string("]")
+  sb.to_string()
+}
+
+test "cel equality, concatenation and arithmetic stay within their budgets" {
+  let big = repeat_json_list("0", 200)
+  let eq_src = big + " == " + big
+  sched_must(eq_src.length() <= cel_max_len, "fits the length bound")
+  match cel_holds(eq_src, []) {
+    Err(e) => sched_must(e.contains("steps"), "== over 200-item lists spends steps: " + e)
+    Ok(_) => panic("== over two 200-item lists (403 nodes + 201 compared values) passed 512 steps")
+  }
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < 3000 {
+    sb.write_string("x")
+    i = i + 1
+  }
+  let target = parse("{\"id\":\"" + sb.to_string() + "\",\"xs\":" + repeat_json_list("1", 300) +
+    ",\"big\":1e200,\"half\":1.5}")
+  let env = [("target", target)]
+  match cel_holds("target.id + target.id == \"\"", env) {
+    Err(e) => sched_must(e.contains("4096"), "string cap: " + e)
+    Ok(_) => panic("a 6000-byte string was made")
+  }
+  match cel_holds("target.xs + target.xs == []", env) {
+    Err(e) => sched_must(e.contains("512"), "list cap: " + e)
+    Ok(_) => panic("a 600-item list was made")
+  }
+  match cel_holds("target.big * target.big > 0", env) {
+    Err(e) => sched_must(e.contains("overflow"), "overflow: " + e)
+    Ok(_) => panic("an infinite product passed")
+  }
+  sched_must(cel_holds("target.xs[target.half] == 1", env) is Err(_), "a fractional index")
+  sched_must(cel_holds("target.xs[300] == 1", env) is Err(_), "an index past the end")
+  sched_must(round4(0.0 / 0.0) == 0.0 && round4(1.0 / 0.0) == 0.0, "round4 of a non-finite number")
+}
+
+fn many_targets(n : Int, wake : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("[")
+  let mut i = 0
+  while i < n {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string("{\"id\":\"t-" + i.to_string() + "\",\"wakeState\":\"" + wake + "\"}")
+    i = i + 1
+  }
+  sb.write_string("]")
+  sb.to_string()
+}
+
+test "the trace is cut but control flow still counts every refusal" {
+  let input = "{\"policy\":{\"version\":1,\"rules\":[{\"id\":\"r\",\"spilloverOn\":[\"offline\"],\"tiers\":[{\"name\":\"a\"},{\"name\":\"b\",\"allowSleeping\":true}]}]},\"world\":{\"targets\":" +
+  many_targets(300, "offline") +
+  ",\"accounts\":[]},\"request\":{\"kind\":\"chat_placement\"},\"nowMs\":1}"
+  let out = decide_json(parse(input))
+  sched_must(path_str(out, "trace.filteredOutTruncated") == "true", "cut")
+  sched_must(jarr(jfield(out, "trace"), "filteredOut").length() == max_filtered, "at most max_filtered shown")
+  sched_must(path_str(out, "trace.evaluatedTiers.0.spilloverReason") == "offline", "every refusal still counted")
+  sched_must(path_str(out, "trace.evaluatedTiers.1.outcome") == "spilled", "spilled on offline to the next tier")
+}
+
+test "scored pairs are kept bounded however many there are" {
+  let input = "{\"policy\":{\"version\":1},\"world\":{\"targets\":" + many_targets(80, "hot") +
+  ",\"accounts\":[{\"id\":\"a\",\"runtime\":\"claude\",\"hostStationId\":\"t-0\",\"shareScope\":\"all\"},{\"id\":\"b\",\"runtime\":\"claude\",\"hostStationId\":\"t-1\",\"shareScope\":\"all\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"},\"nowMs\":1}"
+  let out = decide_json(parse(input))
+  sched_must(jarr(jfield(out, "trace"), "scored").length() == max_scored, "scored capped at max_scored")
+  sched_must(jarr(jfield(out, "decision"), "candidates").length() == max_candidates, "candidates capped")
+  sched_must(path_str(out, "decision.selected.targetId") == "t-0" || path_str(out, "decision.selected.targetId") == "t-1", "a host wins")
+}
+
+test "a plugin naming a score twice adds to one breakdown key" {
+  let input = parse("{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"s\"}],\"accounts\":[{\"id\":\"x\",\"runtime\":\"claude\",\"hostStationId\":\"s\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"},\"nowMs\":5}")
+  let hooks = PluginHooks::{
+    custom_filter: None,
+    custom_scorer: Some(fn(ctx : form::Json) -> Array[(String, Double)] { [("x", 1.0), ("x", 2.0)] }),
+  }
+  let out = decide_json_with_hooks(input, hooks)
+  sched_must(path_str(out, "trace.scored.0.breakdown.plugin:x") == "3", "merged: " + path_str(out, "trace.scored.0.breakdown"))
+}
+
+test "conformance refuses an empty or misshapen vectors file" {
+  sched_must(path_str(run_conformance(parse("{}"), false), "ok") == "false", "no cases")
+  sched_must(path_str(run_conformance(parse("{\"version\":1,\"cases\":[]}"), false), "ok") == "false", "zero cases")
+  sched_must(path_str(run_conformance(parse("{\"version\":2,\"cases\":[{}]}"), false), "ok") == "false", "version")
 }

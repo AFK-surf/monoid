@@ -243,7 +243,11 @@ fn embed_source(src : String) -> Result[String, String] {
   sb.write_string("fn conformance_vectors_text() -> String {\n  let parts : Array[String] = [\n")
   let mut at = 0
   while at < text.length() {
-    let end = if at + chunk < text.length() { at + chunk } else { text.length() }
+    let mut end = if at + chunk < text.length() { at + chunk } else { text.length() }
+    // (never between a character's bytes: a UTF-8 continuation byte stays with the bytes before it)
+    while end < text.length() && (text.code_unit_at(end) & 192) == 128 {
+      end = end + 1
+    }
     sb.write_string("    \"")
     let mut i = at
     while i < end {

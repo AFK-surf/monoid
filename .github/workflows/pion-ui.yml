@@ -3359,6 +3359,11 @@ jobs:
             "$PIONC" test --release pion/rules
             # (the scheduler core on the rules' `form`: format, type check, release tests with the golden vectors
             # embedded, then its CLI run over the vectors file itself and the embedded copy held to it)
+            # (`pionc test --release` leaves `debug_assert` out whole: the scheduler's tests check with a panic)
+            if grep -rn --include='*.pion' 'debug_assert(' pion/sched | grep -v '^[^:]*:[0-9]*:[[:space:]]*//'; then
+              echo "pion/sched calls debug_assert, which release tests leave out" >&2
+              exit 1
+            fi
             "$PIONC" fmt --check pion/sched
             "$PIONC" check --json pion/sched
             "$PIONC" test --release pion/sched
@@ -3461,6 +3466,8 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
+            # (only for the CAS key, which hashes pion/sched as pion-client-core-test's does)
+            pion/sched
             pion/app/scripts
             client/hermes-host
             cloud/src

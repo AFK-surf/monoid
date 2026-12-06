@@ -1,12 +1,14 @@
 ///| `compute_task`: which station or rig a `station_task` runs on, and when (the admission plan).
 ///|
-///| Each tier's targets are filtered by hardware and placement (`task_hardware_ok`); of those, the ones that can start
-///| now (enough free CPU slots, memory not critical, the screen free when it is needed) are scored and the best is
-///| `admit_now` (`wakeup` when it sleeps). When no tier has one, the first tier whose hardware fits decides: a short
-///| task (`taskClass` "small" or "interactive_check") needing at most 2 slots, where the tier allows backfill, is
-///| `backfill`ed onto the best target not at critical memory (and with its screen free when it needs one); anything
-///| else is `queue`d on the best fitting target, `why` saying what it waits for ("cpu_slots", "memory", "screen",
-///| "person"). No fitting hardware anywhere is `reject` (`why` "no_hardware").
+///| Each tier's targets (all its split branches, or only `explicitStation` when the request names one) are filtered by
+///| hardware and placement (`task_hardware_ok`: a target with fewer CPUs or slots in all than the task needs never
+///| fits, so the task is never queued forever); of those, the ones it can start on now are scored and the best is
+///| `admit_now` (`wakeup` when it sleeps). When no tier has one, the tiers whose hardware fits decide, in order:
+///| a short task (`taskClass` "small" or "interactive_check", at most 2 slots) is `backfill`ed in the first tier that
+///| allows backfill onto the best target whose free slots are there but promised to tasks queued before it
+///| (`queue_head`) — backfill never takes slots that are not free; anything else is `queue`d on the best fitting
+///| target of the first fitting tier, `why` saying what it waits for ("cpu_slots", "queue_head", "memory",
+///| "screen", "person"). No fitting hardware anywhere is `reject` (`why` "no_hardware").
 
 import "form"
 
@@ -16,32 +18,41 @@ fn is_short_task(class : String) -> Bool {
   class == "small" || class == "interactive_check"
 }
 
+struct Fit {
+  tier : Tier
+  targets : Array[Target]
+}
+
 fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
   let tols = self.tolerations_for(rule)
   let scorers = rule_scorers(rule, self.req.kind)
   if fair.limit {
-    self.refuse("*", "", "", "FAIR_SHARE_LIMIT", self.req.requester + " is over its fair share")
+    self.refuse("*", "", "fair-share", "FAIR_SHARE_LIMIT", self.req.requester + " is over its fair share")
     return self.result(rule.id, "queue", None, false, [], [], form::Json::Str("fair_share"), fair.trace)
   }
-  let mut fit_tier : Option[Tier] = None
-  let fit : Array[Target] = []
+  let fits : Array[Fit] = []
   let mut last_reason = "no_candidate"
   let mut ti = 0
   while ti < rule.tiers.length() {
     let tier = rule.tiers[ti]
     let cs = compile_constraints(tier)
     let pools = self.branches(tier)
+    let fit : Array[Target] = []
+    let reasons : Array[String] = []
     let mut bi = 0
     while bi < pools.length() {
-      let from = self.filtered.length()
+      let from = self.codes.length()
       let ready : Array[Candidate] = []
       let mut i = 0
       while i < self.targets.length() {
         let t = self.targets[i]
-        if self.in_pool(pools[bi], t) && self.task_hardware_ok(t, tier, tols, cs) {
-          if fit_tier is None {
-            fit.push(t)
-          }
+        let eligible = if self.req.explicit_station != "" {
+          t.id == self.req.explicit_station
+        } else {
+          self.in_pool(pools[bi], t)
+        }
+        if eligible && !has_target(fit, t.id) && self.task_hardware_ok(t, tier, tols, cs) {
+          fit.push(t)
           let why = self.task_blocker(t)
           if why == "" {
             ready.push(self.score(t, None, tier, scorers, tols, fair.penalty))
@@ -51,49 +62,69 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
         }
         i = i + 1
       }
-      if fit_tier is None && fit.length() > 0 {
-        fit_tier = Some(tier)
-      }
       if ready.length() > 0 {
-        rank(ready)
+        let best = keep_best(ready, self.keep_most(), false)
         self.trace_tier(tier, pools[bi], "matched", "")
         self.skip_rest(rule, ti)
-        return self.result(rule.id, admit_action(ready[0]), Some(ready[0]), false, ready, ready, form::Json::Null, fair.trace)
+        return self.result(rule.id, admit_action(best[0]), Some(best[0]), false, best, best, form::Json::Null, fair.trace)
       }
-      last_reason = self.spill_reason(from)
-      self.trace_tier(tier, pools[bi], "spilled", last_reason)
+      let reason = self.spill_reason(from)
+      reasons.push(reason)
+      self.trace_tier(tier, pools[bi], "spilled", reason)
       bi = bi + 1
     }
+    if fit.length() > 0 {
+      fits.push(Fit::{ tier: tier, targets: fit })
+    }
+    last_reason = tier_reason(reasons)
     if !spills(rule, last_reason) {
       self.skip_rest(rule, ti)
       break
     }
     ti = ti + 1
   }
-  let tier = match fit_tier {
-    Some(t) => t
-    None => return self.result(rule.id, "reject", None, false, [], [], form::Json::Str("no_hardware"), fair.trace)
+  if fits.length() == 0 {
+    return self.result(rule.id, "reject", None, false, [], [], form::Json::Str("no_hardware"), fair.trace)
   }
+  if is_short_task(self.req.task_class) && self.req.cpus <= backfill_max_cpus {
+    let mut fi = 0
+    while fi < fits.length() {
+      let f = fits[fi]
+      if f.tier.allow_backfill {
+        let fill : Array[Candidate] = []
+        let mut i = 0
+        while i < f.targets.length() {
+          if self.task_blocker(f.targets[i]) == "queue_head" {
+            fill.push(self.score(f.targets[i], None, f.tier, scorers, tols, fair.penalty))
+          }
+          i = i + 1
+        }
+        if fill.length() > 0 {
+          let best = keep_best(fill, self.keep_most(), false)
+          return self.result(rule.id, "backfill", Some(best[0]), false, best, best, form::Json::Str("queue_head"), fair.trace)
+        }
+      }
+      fi = fi + 1
+    }
+  }
+  let first = fits[0]
   let all : Array[Candidate] = []
   let mut i = 0
-  while i < fit.length() {
-    all.push(self.score(fit[i], None, tier, scorers, tols, fair.penalty))
+  while i < first.targets.length() {
+    all.push(self.score(first.targets[i], None, first.tier, scorers, tols, fair.penalty))
     i = i + 1
   }
-  rank(all)
-  if is_short_task(self.req.task_class) && tier.allow_backfill && self.req.cpus <= backfill_max_cpus {
-    let fill : Array[Candidate] = []
-    i = 0
-    while i < all.length() {
-      let why = self.task_blocker(all[i].target)
-      if why != "memory" && why != "person" && why != "screen" {
-        fill.push(all[i])
-      }
-      i = i + 1
+  let best = keep_best(all, self.keep_most(), false)
+  self.result(rule.id, "queue", Some(best[0]), false, best, best, form::Json::Str(self.task_blocker(best[0].target)), fair.trace)
+}
+
+fn has_target(ts : Array[Target], id : String) -> Bool {
+  let mut i = 0
+  while i < ts.length() {
+    if ts[i].id == id {
+      return true
     }
-    if fill.length() > 0 {
-      return self.result(rule.id, "backfill", Some(fill[0]), false, fill, all, form::Json::Str(self.task_blocker(fill[0].target)), fair.trace)
-    }
+    i = i + 1
   }
-  self.result(rule.id, "queue", Some(all[0]), false, all, all, form::Json::Str(self.task_blocker(all[0].target)), fair.trace)
+  false
 }

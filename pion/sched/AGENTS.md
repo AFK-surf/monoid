@@ -15,13 +15,14 @@ matches; `packages/sched_cli` (`stillfail-sched`) is a thin native CLI over it.
   recursion an expression can drive). Never add a construct that can run unbounded, and keep `validate_policy_json`
   refusing what it cannot check statically.
 - Output is bytes other languages compare: every score part is rounded to 4 decimals, every list ordered by a fixed
-  rule (score, then target id, then profile id, bytewise), every refusal a stable code. Changing a code, a default
+  rule (score, then target id, then profile id, bytewise; a rule with `strictMeteredPriority` puts accounts paid
+  for already first and metered ones by `priority` before the score), every refusal a stable code. Changing a code, a default
   weight, a field name or an order changes the contract: update `vectors/conformance.json` in the same change.
 - `vectors/conformance.json` is the cross-language golden file. Each case keeps readable `assert`s beside its frozen
   `expect`; `stillfail-sched conformance <file> --update` rewrites `expect` from this build (review the diff, never
   update to make a failing assert pass). `packages/sched_core/conformance_vectors_test.pion` is generated from it:
   `stillfail-sched embed-vectors pion/sched/vectors/conformance.json > pion/sched/packages/sched_core/conformance_vectors_test.pion`.
-- Test data uses made-up people, stations and accounts (`lin@example.com`, `vn-1`, `fl4-prover`), never real ones.
+- Test data uses made-up people, stations and accounts (`lin@example.com`, `edge-east-1`, `prover-acct`), never real ones.
 - No package calls `debug_assert`, which `pionc test --release` leaves out: tests check with `sched_must` (a `panic`).
 - Use the pionc of `pion/app/TOOLCHAIN` (what `pion-ui.yml` runs); an older pionc may refuse `test --release`.
 

@@ -147,7 +147,11 @@ pub fn Ctx::score(self : Ctx, t : Target, a : Option[Account], tier : Tier, scor
     total = total + v
     i = i + 1
   }
-  let soft = soft_untolerated(t.taints, tols, self.now)
+  let soft_account = match a {
+    Some(x) => soft_untolerated(x.taints, tols, self.now)
+    None => 0
+  }
+  let soft = soft_untolerated(t.taints, tols, self.now) + soft_account
   if soft > 0 {
     let v = round4(0.0 - prefer_no_schedule_penalty * soft.to_double())
     parts.push(("taint_prefer_no_schedule", v))
@@ -166,7 +170,7 @@ pub fn Ctx::score(self : Ctx, t : Target, a : Option[Account], tier : Tier, scor
       while k < extra.length() {
         if is_finite(extra[k].1) {
           let v = round4(extra[k].1)
-          parts.push(("plugin:" + extra[k].0, v))
+          add_part(parts, "plugin:" + extra[k].0, v)
           total = total + v
         }
         k = k + 1
@@ -174,6 +178,47 @@ pub fn Ctx::score(self : Ctx, t : Target, a : Option[Account], tier : Tier, scor
     }
   }
   Candidate::{ target: t, account: a, tier: tier.name, score: round4(total), breakdown: parts }
+}
+
+///| Adds to a part already named (a plugin naming one twice), so `breakdown` never repeats a key.
+fn add_part(parts : Array[(String, Double)], name : String, v : Double) -> Unit {
+  let mut i = 0
+  while i < parts.length() {
+    if parts[i].0 == name {
+      parts[i] = (name, round4(parts[i].1 + v))
+      return
+    }
+    i = i + 1
+  }
+  parts.push((name, v))
+}
+
+///| Where an account stands before any score when metered priority is strict: 0 for one paid for already, else
+///| 1 + its `priority` (unset after every set one).
+fn billing_class(c : Candidate) -> Double {
+  match c.account {
+    Some(a) =>
+    if a.billing != "metered" {
+      0.0
+    } else if a.priority >= 0.0 {
+      1.0 + a.priority
+    } else {
+      1.0e15
+    }
+    None => 0.0
+  }
+}
+
+pub fn candidate_cmp_strict(x : Candidate, y : Candidate) -> Int {
+  let bx = billing_class(x)
+  let by = billing_class(y)
+  if bx < by {
+    return -1
+  }
+  if bx > by {
+    return 1
+  }
+  candidate_cmp(x, y)
 }
 
 pub fn candidate_cmp(x : Candidate, y : Candidate) -> Int {
@@ -200,8 +245,23 @@ pub fn candidate_cmp(x : Candidate, y : Candidate) -> Int {
   }
 }
 
-pub fn rank(cs : Array[Candidate]) -> Unit {
-  stable_sort(cs, candidate_cmp)
+pub fn rank(cs : Array[Candidate], strict : Bool) -> Unit {
+  stable_sort(cs, if strict { candidate_cmp_strict } else { candidate_cmp })
+}
+
+///| Ranks and keeps the best `most`: what a decision holds while it scores stays bounded however many pairs there are.
+pub fn keep_best(cs : Array[Candidate], most : Int, strict : Bool) -> Array[Candidate] {
+  rank(cs, strict)
+  if cs.length() <= most {
+    return cs
+  }
+  let out : Array[Candidate] = []
+  let mut i = 0
+  while i < most {
+    out.push(cs[i])
+    i = i + 1
+  }
+  out
 }
 
 pub fn account_id_json(a : Option[Account]) -> form::Json {
