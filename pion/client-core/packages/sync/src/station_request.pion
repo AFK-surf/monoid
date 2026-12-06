@@ -149,7 +149,9 @@ pub fn read_within_k(
       k(effect::Exit::Interrupted)
       return
     }
-    (streams.read_k)(method_name, path, headers, body, on_head, on_piece, k)
+    (streams.read_k)(method_name, path, headers, body, on_head, fn(piece : Bytes) -> Unit {
+      if piece.length() > 0 { on_piece(piece) }
+    }, k)
     return
   }
   let (head_ms, body_ms) = read_idle_bounds(method_name, path, json)
@@ -175,7 +177,7 @@ pub fn read_within_k(
         },
         fn(piece : Bytes) -> Unit {
           last[0] = rt.now()
-          on_piece(piece)
+          if piece.length() > 0 { on_piece(piece) }
         },
         done,
       )
@@ -188,14 +190,17 @@ pub fn read_within_k(
 /// Collect a JSON response with the same idle deadline for its head and each piece of its body.
 fn read_json_reply_k(
   streams : StationStreams, method_name : String, path : String, headers : Array[(String, String)], body : Bytes,
-  k : (effect::Exit[HttpReply]) -> Unit, may : () -> Bool,
+  k : (effect::Exit[HttpReply]) -> Unit, may : () -> Bool, on_bytes : (Int64) -> Unit = fn(_n : Int64) -> Unit {},
 ) -> Unit {
   let head : Array[(Int, Array[(String, String)])] = [(0, [])]
   let pieces : Array[Bytes] = []
   read_within_k(
     streams, method_name, path, headers, body,
     fn(status : Int, hs : Array[(String, String)]) -> Unit { head[0] = (status, hs) },
-    fn(piece : Bytes) -> Unit { pieces.push(piece) },
+    fn(piece : Bytes) -> Unit {
+      pieces.push(piece)
+      on_bytes(piece.length().to_int64())
+    },
     fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
         effect::Exit::Succeeded(_) => {

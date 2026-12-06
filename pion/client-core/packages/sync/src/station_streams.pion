@@ -50,6 +50,7 @@ pub let SCREEN_DGRAM_HEADER : String = "x-screen-dgram"
 pub struct StationStreams {
   /// Number of proven fast paths available for the next batch.
   pub bulk_lanes : () -> Int
+  /// An empty piece signals wire progress while a decoder holds the body.
   pub read_k : (String, String, Array[(String, String)], Bytes, (Int, Array[(String, String)]) -> Unit, (Bytes) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit
   pub duplex_k : Option[(String, String, Array[(String, String)], Array[(String, base_codec::Json)], (effect::Exit[StationDuplex]) -> Unit) -> Unit]
   pub screen_k : Option[(String, Array[(String, String)], Bool, (Bool, Int64) -> base_codec::Json, (effect::Exit[ScreenSocket]) -> Unit) -> Unit]

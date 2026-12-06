@@ -16,6 +16,7 @@ pub fn ClientCore::history_focus(self : ClientCore, params : base_codec::Json) -
   let was = self.focus_workspaces()
   let was_shown = self.attend_shown()
   self.focus_window_said(params)
+  self.set_output_in_view(self.attend_shown())
   self.chat_open_note_focus(params, was_shown)
   if self.attend_shown() != was_shown || base_codec::json_get(params, "visible").is_some() {
     self.resources_tune()

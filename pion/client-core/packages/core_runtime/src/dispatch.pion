@@ -210,6 +210,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
         autodial_focus_moved(sess)
       }
     } else if call_name == "client.focus" {
+      flush_unseen_runtime_topics(sess)
       // (switched to a workspace whose stations wait to be dialed: dialed at once, `focusChanged`)
       autodial_focus_moved(sess)
     }

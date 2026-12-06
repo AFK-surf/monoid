@@ -1,0 +1,21 @@
+// accounts.test.ts: a missed picture is recovered from /v1/me and a repeated profile does not republish the account.
+
+test "B6c-2e the first profile the Cloud returns fills the account picture and writes it once" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":41,\"subscribe\":{\"topic\":\"accounts\"}}")
+  rcw_must(!ac_disk().contains("profile.png"), "the device starts without a picture")
+  let url = IT_ORIGIN + "/v1/me"
+  let profile = "{\"user\":{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"name\":\"Alice Updated\",\"picture\":\"https://pictures.example.com/profile.png\"},\"workspaces\":[]}"
+  pion_rt_test_emitted_clear()
+  read_me(h, sess)
+  rct_reply(h, url, 200, profile)
+  let _ = drain_and_emit(sess)
+  rcw_must(ac_disk().contains("Alice Updated") && ac_disk().contains("profile.png") && ac_disk().contains("ref-a"), "profile kept beside existing credentials")
+  rcw_must(emitted("profile.png") == 1, "the account subscriber sees the new picture")
+  pion_rt_test_emitted_clear()
+  read_me(h, sess)
+  rct_reply(h, url, 200, profile)
+  let _ = drain_and_emit(sess)
+  rcw_must(emitted("profile.png") == 0, "the same profile produces no new frame")
+}

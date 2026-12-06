@@ -118,6 +118,7 @@ pub fn Waited::idle_k(self : Waited, rt : effect::Runtime, ms : Int64, f : () ->
 /// A request under way (`Wait`): where, what, since when, the bytes of its answer.
 struct StatusWait {
   id : Int
+  workspace : String
   /// Its station as people know it (`#placeName`), "" for none.
   place : String
   what : String
@@ -130,7 +131,7 @@ struct Status {
   waited : Waited
   waits : Array[StatusWait]
   /// Bytes that came, and when (the rate over the last STATUS_RATE_WINDOW_MS).
-  received : Array[(Int64, Int64)]
+  received : Array[(Int64, Int64, String)]
   mut next : Int
   /// Moved on as the account is let go: what ends of an older one changes nothing.
   mut gen : Int
@@ -145,7 +146,7 @@ fn Status::new() -> Status {
 
 /// A wait under way (`Waiting`): it ends once, whichever way.
 pub struct StatusWaiting {
-  id : Int
+  wait : StatusWait
   gen : Int
   mut ended : Bool
 }
@@ -204,19 +205,26 @@ pub fn ClientCore::waited(self : ClientCore) -> Waited {
   self.status.waited
 }
 
-/// The waits as the `status` topic takes them (`status_waits`), each station said by its name.
-fn ClientCore::status_put_waits(self : ClientCore) -> Unit {
-  self.status_waits.clear()
-  for i in 0..<self.status.waits.length() {
-    let w = self.status.waits[i]
-    self.status_waits.push(views::StatusWaitEntry::{
-      place: if w.place.length() > 0 { Some(w.place) } else { None },
-      what: w.what,
-      connecting: false,
-      since_ms: w.since,
-      bytes: w.bytes,
-    })
+/// Station waits are scoped by their address. An aggregate view distinguishes the workspaces in their names.
+fn ClientCore::status_waits_of(self : ClientCore, workspace : Option[String]) -> Array[views::StatusWaitEntry] {
+  let waits : Array[views::StatusWaitEntry] = []
+  let places = if workspace.is_none() { self.xshare_places() } else { [] }
+  for w in self.status.waits {
+    if workspace.is_some() && workspace != Some(w.workspace) {
+      continue
+    }
+    let place = if w.place.length() == 0 { None } else if places.length() > 1 && w.workspace.length() > 0 {
+      let name = match xshare_place(places, w.workspace) {
+        Some(p) => p.name
+        None => w.workspace
+      }
+      Some(w.place + " · " + name)
+    } else {
+      Some(w.place)
+    }
+    waits.push(views::StatusWaitEntry::{ place, what: w.what, connecting: false, since_ms: w.since, bytes: w.bytes })
   }
+  waits
 }
 
 /// The `status` topic told again where it is shown.
@@ -238,21 +246,15 @@ fn ClientCore::status_begin(self : ClientCore, st : String, method_name : String
     Some(t) => t
     None => status_station_what(self.lang, method_name, path)
   }
-  let w = StatusWait::{ id: id, place: place.unwrap_or(self.station_display_name(st)), what: said, since: self.rt.now(), bytes: 0L }
+  let workspace = if st.length() == 0 { "" } else { self.membership.station_workspace(st, fallback_ws=self.workspace) }
+  let w = StatusWait::{ id, workspace, place: place.unwrap_or(self.station_display_name(st)), what: said, since: self.rt.now(), bytes: 0L }
   s.waits.push(w)
-  self.status_waits.push(views::StatusWaitEntry::{
-    place: if w.place.length() > 0 { Some(w.place) } else { None },
-    what: w.what,
-    connecting: false,
-    since_ms: w.since,
-    bytes: 0L,
-  })
   s.waited.begin()
   // (what reads the waits looks again when the first of them is slow: this one's moment, when it is the first)
   if s.waits.length() == 1 && self.status_downs.length() == 0 {
     self.status_changed()
   }
-  StatusWaiting::{ id: id, gen: s.gen, ended: false }
+  StatusWaiting::{ wait: w, gen: s.gen, ended: false }
 }
 
 /// It ended (answered, `n` bytes of answer, or stopped): once, and only for the account it began under.
@@ -260,21 +262,18 @@ fn ClientCore::status_end(self : ClientCore, w : StatusWaiting, n : Int64) -> Un
   if w.ended {
     return
   }
+  self.status_receive(w, n)
   w.ended = true
   let s = self.status
   if w.gen != s.gen {
     return
   }
   let now = self.rt.now()
-  if n > 0L {
-    s.received.push((now, n))
-    self.status_trim_received(now)
-  }
   let mut found : Option[StatusWait] = None
   let mut first = false
   let keep : Array[StatusWait] = []
   for i in 0..<s.waits.length() {
-    if s.waits[i].id == w.id {
+    if s.waits[i].id == w.wait.id {
       found = Some(s.waits[i])
       first = i == 0
     } else {
@@ -287,8 +286,6 @@ fn ClientCore::status_end(self : ClientCore, w : StatusWaiting, n : Int64) -> Un
   }
   match found {
     Some(f) => {
-      f.bytes += n
-      self.status_put_waits()
       s.waited.end(now)
       if s.waits.length() == 0 && self.status_downs.length() == 0 {
         s.cancel_look()
@@ -302,6 +299,20 @@ fn ClientCore::status_end(self : ClientCore, w : StatusWaiting, n : Int64) -> Un
   }
 }
 
+fn ClientCore::status_receive(self : ClientCore, w : StatusWaiting, n : Int64) -> Unit {
+  let s = self.status
+  if n <= 0L || w.ended || w.gen != s.gen { return }
+  w.wait.bytes += n
+  let now = self.rt.now()
+  let last = s.received.length() - 1
+  if last >= 0 && s.received[last].0 == now && s.received[last].2 == w.wait.workspace {
+    s.received[last] = (now, s.received[last].1 + n, w.wait.workspace)
+  } else {
+    s.received.push((now, n, w.wait.workspace))
+  }
+  self.status_trim_received(now)
+}
+
 fn ClientCore::status_trim_received(self : ClientCore, now : Int64) -> Unit {
   let s = self.status
   let mut drop = 0
@@ -311,7 +322,7 @@ fn ClientCore::status_trim_received(self : ClientCore, now : Int64) -> Unit {
   if drop == 0 {
     return
   }
-  let keep : Array[(Int64, Int64)] = []
+  let keep : Array[(Int64, Int64, String)] = []
   for i in drop..<s.received.length() {
     keep.push(s.received[i])
   }
@@ -323,21 +334,21 @@ fn ClientCore::status_trim_received(self : ClientCore, now : Int64) -> Unit {
 
 /// The bytes that came over the last STATUS_RATE_WINDOW_MS, and the window they are counted over (`gather`'s `recent`,
 /// `window`).
-fn ClientCore::status_recent(self : ClientCore, now : Int64) -> (Int64, Int64) {
-  let s = self.status
+fn ClientCore::status_recent(self : ClientCore, now : Int64, workspace : Option[String]) -> (Int64, Int64) {
   self.status_trim_received(now)
-  if s.received.length() == 0 {
-    return (0L, STATUS_RATE_WINDOW_MS)
-  }
   let mut sum = 0L
-  for i in 0..<s.received.length() {
-    if now - s.received[i].0 <= STATUS_RATE_WINDOW_MS {
-      sum += s.received[i].1
+  let mut first = now
+  for entry in self.status.received {
+    let (at, bytes, ws) = entry
+    if workspace.is_none() || workspace == Some(ws) {
+      if sum == 0L { first = at }
+      sum += bytes
     }
   }
-  let span = now - s.received[0].0
-  let floor = if span > 1000L { span } else { 1000L }
-  (sum, if floor < STATUS_RATE_WINDOW_MS { floor } else { STATUS_RATE_WINDOW_MS })
+  if sum == 0L { return (0L, STATUS_RATE_WINDOW_MS) }
+  let span = now - first
+  let window = if span < 1000L { 1000L } else { span }
+  (sum, window)
 }
 
 /// The next moment what is said of the waits changes on its own, read again then (`#lookAgain`): a shown wait's next
@@ -455,5 +466,4 @@ fn ClientCore::status_reset(self : ClientCore) -> Unit {
   if had {
     s.waited.ended_at = self.rt.now()
   }
-  self.status_waits.clear()
 }

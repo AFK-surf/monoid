@@ -734,6 +734,9 @@ pub fn ClientCore::commit_cloud_workspace(
   } else if self.membership.has_pending_auth_confirm(ws.id) {
     confirm_cloud_after = true
   }
+  if full_read {
+    self.membership.workspace_event_base.set(ws.id, (self.membership.effective_sub(), self.auth.workspace_auth_gen(ws.id)))
+  }
   self.membership.leave_commit_guard()
   let search_parents = if gone_stations.length() == 0 { [] } else { self.forget_station_memory(gone_stations) }
   if pause_streams_after {

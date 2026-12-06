@@ -213,28 +213,32 @@ fn finish_verified_auth_complete_k(
             }
             let _ = sess.core.auth.bump_all()
             emit_account_switch_refresh(sess)
-            // NEVER expose `access_token`, `refresh_token`, `code`, or `verifier`!
-            let account_view = base_codec::json_obj([
-              ("sub", base_codec::json_str(new_stored.sub)),
-              ("email", base_codec::json_str(new_stored.email)),
-              ("name", base_codec::json_str(new_stored.name)),
-              ("picture", base_codec::json_str(new_stored.picture)),
-            ])
-            // (`dev.signIn` answers nothing more: `asks.ts` `devSignIn`)
-            let ok_ev = if answer_null {
-              protocol::CoreEvent::Ok(id, base_codec::Json::Null, None)
-            } else if answer_account {
-              // (`auth.password` answers the account alone: `execute.ts` `authPassword`)
-              protocol::CoreEvent::Ok(id, base_codec::json_obj([("account", account_view)]), None)
-            } else {
-              protocol::CoreEvent::Ok(id, base_codec::json_obj([
-                ("ok", base_codec::json_bool(true)),
-                ("account", account_view),
-                ("returnTo", base_codec::json_str(return_to)),
-              ]), None)
+            if answer_null {
+              emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+              done()
+              return
             }
-            emit_reply(ok_ev)
-            done()
+            sign_in_profile_k(sess, eff_origin, new_stored, session_id, fn(picture : String) -> Unit {
+              // NEVER expose `access_token`, `refresh_token`, `code`, or `verifier`!
+              let account_view = base_codec::json_obj([
+                ("sub", base_codec::json_str(new_stored.sub)),
+                ("email", base_codec::json_str(new_stored.email)),
+                ("name", base_codec::json_str(new_stored.name)),
+                ("picture", base_codec::json_str(picture)),
+              ])
+              let ok_ev = if answer_account {
+                // (`auth.password` answers the account alone: `execute.ts` `authPassword`)
+                protocol::CoreEvent::Ok(id, base_codec::json_obj([("account", account_view)]), None)
+              } else {
+                protocol::CoreEvent::Ok(id, base_codec::json_obj([
+                  ("ok", base_codec::json_bool(true)),
+                  ("account", account_view),
+                  ("returnTo", base_codec::json_str(return_to)),
+                ]), None)
+              }
+              emit_reply(ok_ev)
+              done()
+            })
           }
         }
       },

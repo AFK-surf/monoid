@@ -329,11 +329,17 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
   let with_lang = if call_name == "workspace.addMembers" { j_set_field(enriched, "lang", base_codec::json_str(self.lang)) } else { enriched }
   let op_probe = ops_request(call_name, with_lang)
   match op_probe {
-    OpResult::Invalid(msg) =>
-    return Some(Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg })))
+    OpResult::Invalid(msg) => {
+      let error = if msg.starts_with("missing ") {
+        chat_param_missing(self.lang, msg.slice(8, msg.length()))
+      } else {
+        invalid_params(msg)
+      }
+      return Some(Some(protocol::CoreEvent::Err(id, error)))
+    }
     OpResult::Ok(req) => {
       match req.target {
-        OpTarget::Cloud(acc) => return Some(self.call_cloud_op(id, call_name, req, acc))
+        OpTarget::Cloud(acc) => return Some(self.call_cloud_op(id, call_name, req, acc, params))
         OpTarget::Station(st_target) => {
           if st_target.length() == 0 {
             return Some(Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station"))))

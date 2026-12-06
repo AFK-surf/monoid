@@ -56,7 +56,7 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
   }
   let raw_th = match proto_int(params, "thread") {
     Some(t) => t
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
+    None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread")))
   }
   let (resolved_st, th) = match store::resolve_chat_now_by_thread(self.db, src_st, raw_th) {
     sql::SqlResult::Ok(Some(loc)) => match loc.thread {
@@ -198,7 +198,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
   }
   let seq = match proto_int(params, "seq") {
     Some(s) => s
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing seq" }))
+    None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "seq")))
   }
   let option = match proto_str(params, "option") {
     Some(o) => o
@@ -207,7 +207,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
   // (`core/calls.ts` `decision.answer`: the option trimmed, none refused)
   let option = option.trim()
   if option.length() == 0 {
-    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "empty_option", message: i18n::tr(self.lang, "core-misc.params.empty_option") }))
+    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
   }
   // The card the chat's row asks at `seq` decides the answer, and nothing else does (`views/calls.ts`
   // `#pendingCard`, `decisions.ts` `asked`): a row that asks none there (answered, cleared, another `seq`, a chat

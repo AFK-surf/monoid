@@ -25,6 +25,40 @@ fn schedule_deferred_me_reconcile(sess : RuntimeSession, cs : sync::CloudSync) -
   })
 }
 
+/// Commit a pushed list entry or a versioned view without fetching a second copy.
+fn apply_runtime_cloud_patch(sess : RuntimeSession, sub : String, event : sync::CloudEvent) -> Bool {
+  if sess.stopped { return false }
+  let now = pion_core_wall_now_ms()
+  match event {
+    sync::CloudEvent::WorkspacesChanged(change) => {
+      match sess.core.cloud_list_patch(sub, change) {
+        Some(me) =>
+        match sess.core.accept_account_me(me, session_now(sess, sub).unwrap_or(""), req_seq=sess.core.membership.next_cloud_seq(), now_ms=now, network_read=false) {
+          Ok(true) => {
+            emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
+            let _ = reconcile_station_autodial(sess)
+            true
+          }
+          _ => false
+        }
+        None => false
+      }
+    }
+    sync::CloudEvent::WorkspaceChanged(ws, change) =>
+    match sess.core.cloud_workspace_patch(sub, ws, change, now) {
+      Some(changed) => {
+        if changed {
+          emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws))
+          let _ = reconcile_station_autodial(sess)
+        }
+        true
+      }
+      None => false
+    }
+    _ => false
+  }
+}
+
 /// Bind and wire production commit hooks + dynamic `/v1/events` WebSocket on live `sess.cloud`
 /// for the active DB account `(sub, session)`. Refuses cross-account binding with 0 side effects.
 fn wire_live_cloud_sync(
@@ -53,6 +87,18 @@ fn wire_live_cloud_sync(
     let _ = drain_and_emit(sess)
   }))
   cs.set_commit_hooks(
+    apply_event_patch=Some(fn(event : sync::CloudEvent) -> Bool { apply_runtime_cloud_patch(sess, sub, event) }),
+    on_me_listed=Some(fn(me : sync::CloudMe, req_seq : Int64) -> Unit {
+      match sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=req_seq, now_ms=pion_core_wall_now_ms()) {
+        Ok(true) => {
+          keep_account_profile(sess, me, req_seq)
+          emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
+          let _ = reconcile_station_autodial(sess)
+          read_linked_workspaces(sess, missing_only=true)
+        }
+        _ => ()
+      }
+    }),
     on_me_not_beta=Some(fn(sub : String, seq : Int64) -> Unit { runtime_not_beta(sess, sub, seq) }),
     on_me_fetched=Some(fn(me : sync::CloudMe, req_seq : Int64) -> Unit {
       if sess.core.membership.is_session_invalidated() {
@@ -60,6 +106,7 @@ fn wire_live_cloud_sync(
       }
       match sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=req_seq, now_ms=pion_core_wall_now_ms()) {
         Ok(true) => {
+          keep_account_profile(sess, me, req_seq)
           emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
           let _ = reconcile_station_autodial(sess)
           read_linked_workspaces(sess)
@@ -78,7 +125,7 @@ fn wire_live_cloud_sync(
       match sess.core.commit_cloud_workspace(ws, req_seq=req_seq, now_ms=pion_core_wall_now_ms(), captured_cred_epoch=cap_ep) {
         Ok(true) => {
           clear_ws_confirm_401_state(sess, ws.id, committed_req_seq=req_seq)
-          sess.core.memberships_workspace_committed(ws.id)
+          sess.core.memberships_workspace_committed(ws.id, same_rev_hint=cs.take_memberships_hint(ws.id))
           emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws.id))
           let _ = reconcile_station_autodial(sess)
         }
@@ -453,7 +500,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                 fk(effect::Exit::Succeeded(()))
                 return
               }
-              Ok(true) => ()
+              Ok(true) => { keep_account_profile(sess, me, me_seq) }
             }
             // (the account read again whole, its sign-ins with it, answered once they are read: `refreshAccount`)
             let sessions_read = [false]

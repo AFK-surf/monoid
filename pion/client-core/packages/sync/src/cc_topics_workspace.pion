@@ -18,6 +18,7 @@ fn ClientCore::evaluate_workspaces_topic(self : ClientCore, id : Int64, topic : 
     viewer_email=self.viewer_marks.me,
     allow_workspace=Some(fn(w : String) -> Bool { self.can_read_workspace(w) }),
     active_sub=self.membership.effective_sub(),
+    active_me_loaded=self.membership.cloud_me_loaded,
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

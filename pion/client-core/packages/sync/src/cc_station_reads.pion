@@ -94,7 +94,7 @@ fn ClientCore::station_get_k(
     }
     let answer = fn(ex : effect::Exit[HttpReply]) -> Unit {
       self.status_end(waiting, match ex {
-        effect::Exit::Succeeded(r) => r.body.length().to_int64()
+        effect::Exit::Succeeded(r) => if bounded { 0L } else { r.body.length().to_int64() }
         _ => 0L
       })
       let stands = self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st)
@@ -127,7 +127,8 @@ fn ClientCore::station_get_k(
     }
     let headers = [("accept", "application/json")]
     if bounded {
-      read_json_reply_k(self.station_streams_of(st).unwrap_or(streams_over(tr)), "GET", path, headers, Bytes::new(0), answer, may)
+      read_json_reply_k(self.station_streams_of(st).unwrap_or(streams_over(tr)), "GET", path, headers, Bytes::new(0), answer, may,
+        on_bytes=fn(n : Int64) -> Unit { self.status_receive(waiting, n) })
     } else {
       match on_request {
         Some(started) => started(tr.request_cancelable_k(self.rt, label + ":http", "GET", path, headers, Bytes::new(0), answer, before=may))

@@ -1,0 +1,96 @@
+// The profile in a successful /v1/me reply, as accounts.ts profile keeps it.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sync"
+import "views"
+
+fn keep_account_profile(sess : RuntimeSession, me : sync::CloudMe, req_seq : Int64) -> Unit {
+  let user = base_codec::json_get(me.raw, "user").unwrap_or(base_codec::Json::Null)
+  let picture = match opt_str_param(user, "picture") { Some(p) => p; None => return }
+  let name = match opt_str_param(user, "name") {
+    Some(n) if n.length() > 0 => Some(n)
+    _ => None
+  }
+  let sub = me.sub
+  let sid = match session_now(sess, sub) { Some(s) => s; None => return }
+  for account in sess.accounts {
+    if account.sub == sub && account.picture == picture && account.name == name.unwrap_or(account.name) {
+      return
+    }
+  }
+  let generation = sess.session_gen
+  let current = fn() -> Bool {
+    !sess.stopped && sess.session_gen == generation && session_now(sess, sub) == Some(sid) &&
+    sess.core.membership.cloud_commit_seq() == req_seq
+  }
+  let _ = sess.core.rt.fork_quiet_named("account-profile:" + sub, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if !current() { fk(effect::Exit::Succeeded(())); return }
+    let host = runtime_make_refresh_host(sess, sub, generation, true, sess.origin)
+    sess.refresh_coord.update_profile_k(host, sub, sid, picture, name, current, fn(profile : Option[views::StoredAccount]) -> Unit {
+      match profile {
+        Some(p) if current() => publish_profile(sess, p)
+        _ => ()
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+fn publish_profile(sess : RuntimeSession, profile : views::StoredAccount) -> Unit {
+  for i in 0..<sess.accounts.length() {
+    let a = sess.accounts[i]
+    if a.sub == profile.sub {
+      sess.accounts[i] = AccountInfo::{ ..a, name: profile.name, picture: profile.picture }
+      break
+    }
+  }
+  for i in 0..<sess.core.auth_store.accounts.length() {
+    let a = sess.core.auth_store.accounts[i]
+    if a.sub == profile.sub {
+      sess.core.auth_store.accounts[i] = views::StoredAccount::{ ..a, name: profile.name, picture: profile.picture }
+      break
+    }
+  }
+  sess.core.asks_accounts_said(runtime_account_pictures(sess))
+  persist_accounts_doc(sess.db, sess.core)
+  emit_topic_refresh(sess, "accounts")
+  let _ = drain_and_emit(sess)
+}
+
+// accounts.ts reads the picture after the verified credentials are kept.
+fn sign_in_profile_k(sess : RuntimeSession, origin : String, account : views::StoredAccount, sid : String, k : (String) -> Unit) -> Unit {
+  let base = if origin.ends_with("/") { origin.slice(0, origin.length() - 1) } else { origin }
+  let generation = sess.session_gen
+  let commit_seq = sess.core.membership.cloud_commit_seq()
+  let current = fn() -> Bool {
+    !sess.stopped && sess.session_gen == generation && session_now(sess, account.sub) == Some(sid) &&
+    sess.core.membership.cloud_commit_seq() == commit_seq
+  }
+  sess.sh.fetch_k("GET", base + "/v1/me", [("authorization", "Bearer " + account.access)], None, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+    let user = match ex {
+      effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
+        match base_codec::json_parse(bytes_to_str(reply.body)) {
+          base_codec::JsonParseResult::Ok(value) => base_codec::json_get(value, "user").unwrap_or(base_codec::Json::Null)
+          _ => base_codec::Json::Null
+        }
+      }
+      _ => base_codec::Json::Null
+    }
+    match opt_str_param(user, "picture") {
+      Some(picture) if picture.length() > 0 => {
+        if !current() { k(picture); return }
+        let host = runtime_make_refresh_host(sess, account.sub, generation, true, origin)
+        sess.refresh_coord.update_profile_k(host, account.sub, sid, picture, None, current, fn(profile : Option[views::StoredAccount]) -> Unit {
+          match profile {
+            Some(p) if current() => publish_profile(sess, p)
+            _ => ()
+          }
+          k(picture)
+        })
+      }
+      _ => k(account.picture)
+    }
+  })
+}
