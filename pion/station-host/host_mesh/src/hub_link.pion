@@ -8,6 +8,7 @@ import "station_mesh"
 
 let HUB_OUTBOX_MAX : Int = 8388608
 let HUB_OUTBOX_FRAMES : Int = 2048
+let HUB_RECONFIGURE_DRAIN_MS : Int64 = 2000L
 let HUB_SEED_PREFIX : String = "3034020100300b060960864801650304031304228020"
 
 enum HubOut {
@@ -88,11 +89,13 @@ struct HubRuntime {
   dir_exchanges : Map[Int64, HubDirExchangeWait]
   mut sleep : Option[HubSleeping]
   idle_ms : Int64
+  clock_ms : Option[() -> Int64]
 }
 
 fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_cloud::CloudFs, ms : Int64, dscp_env : Option[String] = None, idle_ms : Int64 = station_mesh::HUB_IDLE_MS,
   env_mode : String = "", wake_handle_file : String = "", wake_handle_env : String = "",
   sbx_workspace : String = "", sbx_sandbox : String = "", on_sleep : Option[() -> Bool] = None,
+  clock_ms : Option[() -> Int64] = None,
 ) -> HubRuntime {
   let cursor = station_mesh::HubCursor::empty()
   cursor.epoch = station_mesh::hub_cursor_next_epoch(cursor, ms)
@@ -105,7 +108,14 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
     packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0,
     asks: Map::new(), inbound: Map::new(), heads: Map::new(), state: Map::new(), dir_state: Map::new(), describes: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(),
-    fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), sleep: None, idle_ms,
+    fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), sleep: None, idle_ms, clock_ms,
+  }
+}
+
+fn HubRuntime::now_ms(self : HubRuntime, fallback : Int64) -> Int64 {
+  match self.clock_ms {
+    Some(clock) => clock()
+    None => fallback
   }
 }
 
@@ -160,12 +170,15 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
     None => ""
   }
   if h.word == word { h.reconfigure_by = 0L; return }
+  let at = h.now_ms(now)
   if h.sending != 0L || h.out_at < h.outbox.length() {
     // Finish sending the resets from hub_recheck before closing the socket.
-    if h.reconfigure_by == 0L { h.reconfigure_by = now + 250L }
-    if now < h.reconfigure_by { return }
+    // Sample monotonic time right when arming the drain deadline so slow
+    // lock-reload/config-read work beforehand cannot eat into the drain window.
+    if h.reconfigure_by == 0L { h.reconfigure_by = at + HUB_RECONFIGURE_DRAIN_MS }
+    if at < h.reconfigure_by { return }
   }
-  self.hub_disconnect(now, secs, "Hub configuration changed")
+  self.hub_disconnect(at, secs, "Hub configuration changed")
   h.word = word
   h.workspaces = workspaces
   h.settings = match info { Some((cfg, _)) => Some(cfg); None => None }
@@ -177,7 +190,7 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
   h.cloud_managed = match info { Some((_, managed)) => managed; None => false }
   h.token = None
   h.backoff = 0L
-  h.retry = now
+  h.retry = at
   match h.settings {
     Some(cfg) => {
       let tag = crypto::sha256_hex(cfg.url.to_bytes()).slice(0, 16)
@@ -249,6 +262,7 @@ fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   let cfg = match h.settings { Some(s) => s; None => return }
   if h.workspaces.length() == 0 { return }
   if h.handle.is_some() {
+    if h.reconfigure_by != 0L { return }
     self.hub_input(h.machine.tick(now), now, secs)
     let generation = self.inbox.description_generation.load()
     if h.machine.welcomed && generation != h.description_generation {
@@ -261,7 +275,7 @@ fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     }
     return
   }
-  if now < h.retry || h.opening != 0L { return }
+  if h.now_ms(now) < h.retry || h.opening != 0L { return }
   if h.key.is_none() {
     let file = (h.fs.read_text)(h.data + "/mesh/hub-mldsa87.key")
     let args : Array[(String, base_codec::Json)] = []
@@ -438,7 +452,7 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
     else {
       self.hub_send_next()
       if h.reconfigure_by != 0L && h.sending == 0L { self.hub_on_change(now, secs) }
-      self.hub_output_next()
+      if h.reconfigure_by == 0L { self.hub_output_next() }
     }
     return true
   }
