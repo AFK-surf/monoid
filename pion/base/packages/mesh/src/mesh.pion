@@ -217,6 +217,7 @@ pub struct Mesh {
   // the relays of each fence a station was dialled in (`fence`), by the fence
   fences : Map[String, Array[String]]
   mut dialing : Int
+  way_dials : Map[String, Map[Int, effect::Fiber[Unit]]]
   mut retiring : Array[Link]
   mut dialling_main : Int
   pinned_prefix : Bytes
@@ -408,6 +409,7 @@ pub fn Mesh::make_k(
                     pinned: Map::new(),
                     fences: Map::new(),
                     dialing: 0,
+                    way_dials: Map::new(),
                     retiring: [],
                     dialling_main: 0,
                     pinned_prefix: pp,
@@ -672,7 +674,7 @@ fn Mesh::dial(
   opening.dials = 1
   let tp = sp.traceparent_at_send
   opening.first = Some(
-    self.fibers.fork_named("mesh open", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.fork_place_dial(place, "mesh open", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.dial_all_k(
         place,
         credentials,
@@ -783,7 +785,7 @@ fn Mesh::dialled(
 fn Mesh::dial_again(self : Mesh, place : Place, opening : Opening) -> Unit {
   opening.dials += 1
   opening.hedge = Some(
-    self.fibers.fork_named("mesh dial again", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.fork_place_dial(place, "mesh dial again", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.dial_all_k(place, opening.credentials, opening.fresh, fn(ex : effect::Exit[Link]) -> Unit {
         match ex {
           effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
@@ -1233,6 +1235,7 @@ pub fn Mesh::close_k(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   self.count_open()
   self.keep_days()
   self.closed = true
+  self.way_dials.clear()
   self.owner[0] = None
   let lks = self.links.keys()
   let openings : Array[Opening] = []

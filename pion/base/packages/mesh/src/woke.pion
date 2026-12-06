@@ -351,7 +351,7 @@ fn Mesh::dial_hedged_k(
       self.adopt_way(place, link, releases)
     }
   }
-  let main = self.fibers.fork_named("mesh way dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let main = self.fork_place_dial(place, "mesh way dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     self.open_k(
       place,
       credentials,
@@ -382,7 +382,7 @@ fn Mesh::dial_hedged_k(
   })
   st.fibers.push(main)
   let started = [0L]
-  let hedge = self.fibers.fork_named("mesh wake hedge", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let hedge = self.fork_place_dial(place, "mesh wake hedge", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     effect::race_first_k(
       // timer: happy-eyeballs grace before hedging a slow main dial onto other pinned relays
       fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
@@ -429,7 +429,7 @@ fn Mesh::dial_hedged_k(
         for r in hedges {
           let relay = r
           if self.is_off(place, relay) { continue }
-          let way = self.fibers.fork_named("mesh way dial", fn(hk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          let way = self.fork_place_dial(place, "mesh way dial", fn(hk : (effect::Exit[Unit]) -> Unit) -> Unit {
             effect::race_first_k(
               fn(dk : (effect::Exit[Option[Link]]) -> Unit) -> Unit {
                 self.dial_pinned_k(

@@ -290,6 +290,7 @@ pub fn Mesh::release(self : Mesh, peer : String, link_scope : String = "") -> Bo
   self.links.remove(pk)
   lease.standby = true
   lease.releases += 1
+  self.cancel_place_dials(place)
   self.close_idle_way(link)
   match self.ways_of.get(pk) {
     Some(ws) => {

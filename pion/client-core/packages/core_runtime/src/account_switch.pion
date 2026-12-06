@@ -294,13 +294,20 @@ fn handle_sign_out_call(sess : RuntimeSession, id : Int64, params : base_codec::
 fn sign_out_found(sess : RuntimeSession, id : Int64, acct : AccountInfo) -> Unit {
   let sub = acct.sub
   let req_session_gen = sess.session_gen
-  // (the account's pre-registration for a first vault taken back at once, mounted or not, never waiting on the cloud:
-  // `clearAccountPreReg`, `cc_vault_prereg.pion`; the stations told only while that account is mounted)
-  // (no pre-registration of theirs made or sent again until the sign-out is over, however it ends)
+  // Keep the departing account's transport and credentials alive for its bounded withdrawal.
   sess.core.prereg_block(sub)
   sess.core.prereg_withdraw_k(sub, fn() -> Unit {
     let _ = drain_and_emit(sess)
+    if sess.stopped {
+      sess.core.prereg_unblock(sub)
+      return
+    }
+    sign_out_after_withdrawal(sess, id, acct, req_session_gen)
   })
+}
+
+fn sign_out_after_withdrawal(sess : RuntimeSession, id : Int64, acct : AccountInfo, req_session_gen : Int64) -> Unit {
+  let sub = acct.sub
   cloud_logout_k(sess, acct.refresh, fn() -> Unit {
     let k_over = fn() -> Unit { sess.core.prereg_unblock(sub) }
     if sess.stopped {

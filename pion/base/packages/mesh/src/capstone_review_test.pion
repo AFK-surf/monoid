@@ -23,7 +23,7 @@ fn review_many(retiring : Bool) -> Unit {
   let ways = client.ways_at(place).all.copy()
   ls_must(ways.length() >= 2, "two live ways before release")
   for way in ways {
-    if way.link.uid != current.uid && retiring { client.retire(place, way) }
+    if way.link.uid != current.uid && retiring { client.retire(place, way.link) }
   }
   let observer = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { client.replaced_k(current, k) })
   let _ = net.rt.run_ready()
@@ -82,6 +82,73 @@ test "capstone probe delayed way across redial" {
   ls_must(done.length() == 1 && calls[0] >= 2, "one current, another dialing")
   client.set_on_demand(server.id, true)
   ls_must(client.release(server.id), "released while other way in flight")
+  let _ = lfx_link(net, client, server.id, "after-release", Some(["direct"]))
+  let _ = held.succeed(())
+  net.rt.advance(300)
+  for way in client.live_ways(Place::{ peer: server.id, link_scope: "" }) {
+    ls_must(way.link.credential != "from-prior-dial", "stale pre-release dial is rejected after redial")
+  }
+  lfx_close(net, client, server)
+}
+
+test "capstone probe health-switch followed by idle release" {
+  let net = SimNet::new()
+  let (m, server) = lfx_pair(net, [], [])
+  let peer = server.id
+  let place = Place::{peer, link_scope: ""}
+  let _ = lfx_link(net, m, peer, "review", Some(["direct"]))
+  net.rt.advance(300)
+  let old = match m.current(peer) { Some(link) => link; None => panic("current missing") }
+  let opening = match m.links.get(place.map_key()) { Some(o) => o; None => panic("opening missing") }
+  let candidates = m.live_ways(place)
+  let mut switched = false
+  for w in candidates {
+    if w.link.uid != old.uid && !switched {
+      m.switch(place, opening, old, w.link)
+      ls_must(m.is_current(w.link) && old.usable(), "switched with old in grace")
+      switched = true
+    }
+  }
+  ls_must(switched, "two ways")
+  m.set_on_demand(peer, true)
+  ls_must(m.release(peer), "idle release after health switch")
+  let waiter = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { m.replaced_k(old,k) })
+  let _ = net.rt.run_ready()
+  ls_must(waiter.poll().is_none(), "observer after release remains pending")
+  ls_must(!old.usable() && old.released_idle, "health-switch retiring link must close in the idle release")
+  waiter.interrupt()
+  lfx_close(net, m, server)
+}
+
+test "capstone probe pending way is interrupted" {
+  let net = SimNet::new()
+  let (client, server) = lfx_pair(net, [], [], hot=true)
+  let held = effect::Deferred::new()
+  let calls = [0]
+  let cancelled = [false]
+  let done : Array[Link] = []
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(server.id, fn(_dev : String, _fresh : Bool, answer : (effect::Exit[Presented]) -> Unit) -> Unit {
+      calls[0] += 1
+      if calls[0] == 1 { answer(effect::Exit::Succeeded(Presented::new("first"))) }
+      else { held.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex { effect::Exit::Succeeded(_) => answer(effect::Exit::Succeeded(Presented::new("from-prior-dial")))
+          effect::Exit::Interrupted => { cancelled[0] = true; answer(effect::Exit::Interrupted) }
+          _ => answer(effect::Exit::Interrupted) }
+      }) }
+    }, fn(ex : effect::Exit[Link]) -> Unit {
+      if ex is effect::Exit::Succeeded(link) { done.push(link) }
+      k(effect::Exit::Succeeded(()))
+    }, off=Some(["direct"]))
+  })
+  net.rt.advance(500)
+  ls_must(done.length() == 1 && calls[0] >= 2, "one current, another dialing")
+  client.set_on_demand(server.id, true)
+  ls_must(client.release(server.id), "released while other way in flight")
+  let _ = net.rt.run_ready()
+  ls_must(client.dialing == 0, "after standby the pending way keeps dialing=" + client.dialing.to_string())
+  ls_must(cancelled[0], "release interrupts the pre-release credential wait")
+  ls_must(client.hot_wanted().length() == 0, "standby needs no relays once the pending dial is interrupted")
   let _ = lfx_link(net, client, server.id, "after-release", Some(["direct"]))
   let _ = held.succeed(())
   net.rt.advance(300)

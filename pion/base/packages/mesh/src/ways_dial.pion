@@ -103,6 +103,7 @@ fn Mesh::dial_pinned_k(
       effect::Exit::Succeeded(link) => k(effect::Exit::Succeeded(link))
       effect::Exit::Interrupted => {
         self.release_pinned()
+        if self.dialing == 0 { self.schedule_hot_sync() }
         k(effect::Exit::Interrupted)
       }
       effect::Exit::Failed(e) => {
@@ -353,6 +354,49 @@ fn Mesh::dial_at_if(
   }
 }
 
+/// Fork a dial that can outlive its winning sibling. Keep it under the mesh scope and by place for idle release.
+fn Mesh::fork_place_dial(
+  self : Mesh, place : Place, name : String, body : ((effect::Exit[Unit]) -> Unit) -> Unit,
+) -> effect::Fiber[Unit] {
+  let key = place.map_key()
+  let active = match self.way_dials.get(key) {
+    Some(active) => active
+    None => {
+      let active = Map::new()
+      self.way_dials.set(key, active)
+      active
+    }
+  }
+  // An interrupted fiber may have been stopped before its body started.
+  for old in active.keys() {
+    if let Some(f) = active.get(old) {
+      if f.is_done() { active.remove(old) }
+    }
+  }
+  let id = next_uid()
+  let f = self.fibers.fork_named(name, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    body(fn(ex : effect::Exit[Unit]) -> Unit {
+      if let Some(dials) = self.way_dials.get(key) {
+        if dials.contains(id) {
+          dials.remove(id)
+          if dials.length() == 0 { self.way_dials.remove(key) }
+        }
+      }
+      done(ex)
+    })
+  })
+  active.set(id, f)
+  f
+}
+
+fn Mesh::cancel_place_dials(self : Mesh, place : Place) -> Unit {
+  let key = place.map_key()
+  if let Some(active) = self.way_dials.get(key) {
+    self.way_dials.remove(key)
+    for id in active.keys() { active[id].interrupt() }
+  }
+}
+
 struct DialAllState {
   mut winner : Option[Link]
   mut taken : Bool
@@ -438,7 +482,7 @@ fn Mesh::dial_all_k(
   let st = DialAllState::{ winner: None, taken: false, left: attempts.length(), main_failure: None }
   for i in 0..<attempts.length() {
     let (is_main, dial) = attempts[i]
-    let _ = self.fibers.fork_named("mesh way dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let _ = self.fork_place_dial(place, "mesh way dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       dial(fn(ex : effect::Exit[Link]) -> Unit {
         match ex {
           effect::Exit::Interrupted => fk(effect::Exit::Interrupted)

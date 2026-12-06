@@ -262,3 +262,39 @@ test "vault preregistration cannot persist a late PUT after sign-out" {
     "the late PUT leaves no receipt or registration locally")
   device.core.stop()
 }
+
+test "vault preregistration withdrawal uses departing transport after account teardown" {
+  let (rt, st) = tb_station()
+  let host = VtHost::new()
+  let device = tb_world("prereg-signout-switched", rt, st, host, PlHost::new(lw_seed(852)))
+  st.keep_device_registration = true
+  st.hold_before_request = Some("PUT /lock/device-keys")
+  device.shown()
+  device.core.prereg_serves(LW_WS, LW_ST, true)
+  device.pump()
+  vt_must(st.held.length() == 1 && st.device_registration.is_none(), "registration PUT is held before station application")
+
+  let signed_out = [false]
+  device.core.prereg_withdraw_k("u-alice", fn() -> Unit { signed_out[0] = true })
+  device.pump()
+  vt_must(!signed_out[0] && st.count("DELETE /lock/device-keys") == 0, "withdrawal waits for the admitted PUT before sending DELETE")
+  device.core.clear_account_scoped_runtime_state()
+  let replacement = VtStation::new()
+  device.core.set_viewer("bob@example.com", sub="u-bob", role="owner")
+  device.core.membership.set_role(LW_WS, "owner")
+  device.core.attach_station_transport(LW_WS + "/" + LW_ST, replacement.transport(), workspace=LW_WS)
+  let other_key = prereg_sent_key("u-bob")
+  host.storage.set(other_key, "new account receipt".to_bytes())
+  st.hold_before_request = None
+  vr_release(rt, st.held)
+  device.pump()
+  vt_must(signed_out[0], "withdrawal completed")
+  vt_must(signed_out[0] && st.count("DELETE /lock/device-keys") == 1 && st.device_registration.is_none(),
+    "the station has no registration after sign-out")
+  vt_must(host.storage.get(prereg_sent_key("u-alice")).is_none() && device.core.lock_writes.personal.prereg.is_none(),
+    "the late PUT leaves no receipt or registration locally")
+  vt_must(replacement.count("DELETE /lock/device-keys") == 0, "the newly mounted transport receives no withdrawal")
+  vt_must(match host.storage.get(other_key) { Some(bytes) => bytes_to_str(bytes) == "new account receipt"; None => false },
+    "the newly mounted account retains its receipt")
+  device.core.stop()
+}
