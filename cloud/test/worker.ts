@@ -627,10 +627,12 @@ export class Station extends ProductionStation {
 export class Account extends ProductionAccount {
   #losing = new Losing();
   #liveLate = false;
-  /** The next calls of `signedIn` and `live` fail: before, or (`late`) after `live` ran (as an answer lost after charging). */
-  lose(times: number, overloaded?: boolean, late = false) {
+  #liveLateAdvanceMs = 0;
+  /** The next calls of `signedIn` and `live` fail: before, or (`late`) after `live` ran (as an answer lost after charging), optionally advancing the test clock before failing. */
+  lose(times: number, overloaded?: boolean, late = false, advanceMs = 0) {
     this.#losing.lose(times, overloaded);
     this.#liveLate = late;
+    this.#liveLateAdvanceMs = advanceMs;
   }
   askedSince() {
     return this.#losing.askedSince();
@@ -638,7 +640,13 @@ export class Account extends ProductionAccount {
   override async live(...args: Parameters<ProductionAccount["live"]>) {
     if (!this.#liveLate) this.#losing.call();
     const answer = await super.live(...args);
-    if (this.#liveLate) this.#losing.call();
+    if (this.#liveLate) {
+      if (this.#liveLateAdvanceMs > 0) {
+        later += this.#liveLateAdvanceMs;
+        this.#liveLateAdvanceMs = 0;
+      }
+      this.#losing.call();
+    }
     return answer;
   }
   override signedIn(claims: { sub: string; sid: string }): boolean {
@@ -646,7 +654,11 @@ export class Account extends ProductionAccount {
     return super.signedIn(claims);
   }
   async spendQuota(claims: Parameters<ProductionAccount["live"]>[0], times: number) {
-    for (let i = 0; i < times; i++) await super.live(claims, false, false);
+    let ok = 0;
+    for (let i = 0; i < times; i++) {
+      if ((await super.live(claims, false, false)) === true) ok++;
+    }
+    return ok;
   }
   #personLockLosing = new Losing();
   losePersonLock(times: number, overloaded = false) {

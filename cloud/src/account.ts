@@ -58,7 +58,7 @@ export class Account extends DurableObject<Env> {
    * credentials together waited on each other's writes for seconds (2026-11-24: 24 to 30 of them answered in the same
    * millisecond, 2 to 7 s late). An object evicted forgets its counts, and the minute starts again.
    */
-  #quotas = new Map<Quota, { minute: number; requests: number; seen: Set<string> }>();
+  #quotas = new Map<Quota, { minute: number; requests: number; seen: Set<string>; prevSeen: Set<string> }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -100,8 +100,19 @@ export class Account extends DurableObject<Env> {
     const minute = Math.floor(nowSeconds() / 60);
     const limit = of === "quota-credential" ? LIMITS.credentialsPerMinute : LIMITS.requestsPerMinute;
     const old = this.#quotas.get(of);
-    const quota = old?.minute === minute ? old : { minute, requests: 0, seen: new Set<string>() };
-    if (requestId && quota.seen.has(requestId)) return true;
+    const quota =
+      old?.minute === minute
+        ? old
+        : {
+            minute,
+            requests: 0,
+            seen: new Set<string>(),
+            prevSeen: old?.minute === minute - 1 ? old.seen : new Set<string>(),
+          };
+    if (requestId && (quota.seen.has(requestId) || quota.prevSeen.has(requestId))) {
+      this.#quotas.set(of, quota);
+      return true;
+    }
     if (quota.requests >= limit) return false;
     quota.requests++;
     if (requestId) quota.seen.add(requestId);

@@ -617,6 +617,20 @@ test("idempotent account, directory and socket DO calls retry once on transient 
     evRetry.webSocket!.close(1000);
     await evAccount.loseOpened(0);
     assert.equal((await h.fetch("/v1/me", { headers: auth(evQuotaUser.access_token) })).status, 429, "121st independent request after events retry is rate-limited");
+
+    // 10. Cross-minute boundary retry: request charges slot 120/120 in minute M, clock rolls into minute M+1 before retry;
+    //     retry succeeds without consuming a slot in minute M+1, all 120 new independent requests in M+1 succeed, 121st gets 429.
+    const crossUser = await h.login("cross-minute-quota-retry");
+    const crossClaims = decodeJwt(crossUser.access_token) as any;
+    const crossAccount = await h.object("ACCOUNTS", crossUser.subject);
+    assert.equal(await crossAccount.spendQuota(crossClaims, 119), 119);
+    await crossAccount.lose(1, false, true, 60_000);
+    assert.equal((await h.fetch("/v1/me", { headers: auth(crossUser.access_token) })).status, 200, "cross-minute retry succeeds");
+    assert.equal(await crossAccount.askedSince(), 2);
+    await crossAccount.lose(0);
+    assert.equal(await crossAccount.spendQuota(crossClaims, 119), 119, "first 119 new independent requests in M+1 succeed");
+    assert.equal((await h.fetch("/v1/me", { headers: auth(crossUser.access_token) })).status, 200, "120th new independent request in M+1 succeeds");
+    assert.equal((await h.fetch("/v1/me", { headers: auth(crossUser.access_token) })).status, 429, "121st new independent request in M+1 is rate-limited");
   } finally {
     await h.close();
   }
