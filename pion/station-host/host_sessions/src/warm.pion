@@ -1,3 +1,4 @@
+import "builders_legacy"
 import "crypto"
 import "base_codec"
 import "host_runtime"
@@ -298,16 +299,90 @@ fn end_foreign_runners(runners : String) -> Array[String] {
   kept
 }
 
+let RUNNER_TAKEUP_DIRTY_LIMIT : Int = 64
+let RUNNER_TAKEUP_KEY_LIMIT : Int = 8192
+let RUNNER_TAKEUP_NAMES_SQL : String = "SELECT session FROM sandbox_name_rows INDEXED BY sandbox_name_lookup WHERE name = ?1"
+let RUNNER_TAKEUP_DIRTY_SQL : String = "SELECT session FROM sandbox_name_dirty ORDER BY session LIMIT ?1"
+let RUNNER_TAKEUP_SESSIONS_SQL : String = "WITH keys AS (SELECT value AS key FROM json_each(?1) UNION SELECT key FROM sessions INDEXED BY sessions_running WHERE running = 1 AND runtime = 'codex') SELECT s.* FROM keys k CROSS JOIN sessions s ON s.key = k.key ORDER BY s.last_active_at DESC, s.rowid ASC"
+
+fn runner_key_part_of(id : String) -> Option[String] {
+  for k in station_drivers::runtime_kinds() {
+    let prefix = station_drivers::runtime_kind_to_str(k) + "-"
+    if id.starts_with(prefix) && id.length() > prefix.length() {
+      return Some(id.slice(prefix.length(), id.length()))
+    }
+  }
+  None
+}
+
+// 1:1 port of `station/src/store/sandbox-index.ts` `runnerTakeUpSessions`:
+// Single read-snapshot lookup over `sandbox_name_rows` + bounded `sandbox_name_dirty` (<= 64) + running Codex sessions,
+// preserving `ORDER BY s.last_active_at DESC, s.rowid ASC` (including 64-bit rowids) and colliding `key_part` names.
+// Returns `Ok(None)` when the index is absent, disabled, not yet phase 2, dirty > 64, keys > 8192, or any key has NUL.
+fn runner_takeup_sessions(db : sql_db::Db, parts : Array[String]) -> Result[Option[Array[Map[String, base_codec::Json]]], sql_db::SqlError] {
+  db.deferred_tx_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[Option[Array[Map[String, base_codec::Json]]], sql_db::SqlError] {
+    let keys : Array[String] = []
+    let seen : Map[String, Bool] = Map::new()
+    if parts.length() > 0 {
+      if !(db.has_schema("table", "sandbox_name_meta")?) { return Ok(None) }
+      let prepared = db.first(
+        "SELECT 1 FROM sandbox_name_meta WHERE id = 1 AND version = 1 AND enabled = 1 AND phase = 2",
+        [],
+      )?
+      if prepared.is_none() { return Ok(None) }
+      let dirty = db.all(RUNNER_TAKEUP_DIRTY_SQL, [base_codec::json_int(RUNNER_TAKEUP_DIRTY_LIMIT + 1)])?
+      if dirty.length() > RUNNER_TAKEUP_DIRTY_LIMIT { return Ok(None) }
+      let wanted : Map[String, Bool] = Map::new()
+      for p in parts { wanted.set(p, true) }
+      for p in wanted.keys() {
+        let rows = db.all(RUNNER_TAKEUP_NAMES_SQL, [base_codec::json_str(builders_legacy::sandbox_name(p))])?
+        for r in rows {
+          let sess = text_column(r, "session")
+          if sess != "" && builders_legacy::key_part(sess) == p && !seen.contains(sess) {
+            seen.set(sess, true)
+            keys.push(sess)
+          }
+        }
+      }
+      for r in dirty {
+        let sess = text_column(r, "session")
+        if sess != "" && wanted.contains(builders_legacy::key_part(sess)) && !seen.contains(sess) {
+          seen.set(sess, true)
+          keys.push(sess)
+        }
+      }
+    }
+    if keys.length() > RUNNER_TAKEUP_KEY_LIMIT { return Ok(None) }
+    let key_json : Array[base_codec::Json] = []
+    for k in keys {
+      if k.contains("\u{0000}") { return Ok(None) }
+      key_json.push(base_codec::json_str(k))
+    }
+    let rows = db.all(RUNNER_TAKEUP_SESSIONS_SQL, [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(key_json)))])?
+    Ok(Some(rows))
+  })
+}
+
 // `agents`: what the handover said of each session's process (Node's agent snapshot), by session.
 fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int64, agents~ : Map[String,String] = Map::new()) -> Unit {
   let runners = station_drivers::runners_dir(owner.data,"/")
   for id in end_foreign_runners(runners) { owner.keep_left(id,now) }
   let left = match left_runners_sys(runners) { Ok(v) => v; Err(_) => return }
   if left.length() == 0 { return }
+  let parts : Array[String] = []
+  for id in left {
+    match runner_key_part_of(id) { Some(p) => parts.push(p); None => () }
+  }
   let held : Map[String,String] = Map::new()
-  match db.all("SELECT key,runtime FROM sessions WHERE runtime IN ('claude','agy','dsh') AND archived_at IS NULL",[]) {
+  let rows_res = match runner_takeup_sessions(db, parts) {
+    Ok(Some(rows)) => Ok(rows)
+    Ok(None) => db.all("SELECT key,runtime,archived_at FROM sessions WHERE runtime IN ('claude','agy','dsh') AND archived_at IS NULL",[])
+    Err(e) => Err(e)
+  }
+  match rows_res {
     Ok(rows) => {
       for r in rows {
+        if !matches_null(sql_db::row_val(r, "archived_at")) { continue }
         let key = text_column(r,"key")
         match warm_runner_id(text_column(r,"runtime"),key) { Some(id) => held.set(id,key); None => () }
       }

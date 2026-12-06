@@ -14,7 +14,7 @@ import "station_store"
 // sessions (including waits whose deadline elapsed while stopped, clamped to 0 ms), strictly checking `outcome`.
 
 let WATCH_WAIT_SECONDS : Int64 = 60L
-let RECOVER_WAITS_INDEXED_SQL : String = "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM session_recover_waits w CROSS JOIN sessions s ON s.key = w.session CROSS JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND t.declared = 'waiting'"
+let RECOVER_WAITS_INDEXED_SQL : String = "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM session_recover_waits w CROSS JOIN sessions s ON s.key = w.session CROSS JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND (t.declared = 'waiting' OR (t.outcome = 'failed' AND t.detail LIKE 'rate_limit:%'))"
 
 struct WaitingTimer {
   due_mono_ms : Int64
@@ -60,12 +60,17 @@ fn is_retrying_wait(row : Map[String, base_codec::Json]) -> Bool {
   text_column(row, "outcome") == "failed" && text_column(row, "declared") == "waiting" && text_column(row, "detail").starts_with("overloaded")
 }
 
-// Only `completed` waiting turns or `overloaded` retrying waits may arm or recover a waiting timer
-// (1:1 `sessions_actors/src/actor_run_lifecycle.pion` `take_wait_k`). Minimal test tables lacking an `outcome` column
-// leave `outcome` as NULL/"".
+// True when a failed turn hit a rate limit and should recover its refill check on restart (`hub.ts` `takeRefill`).
+fn is_rate_limit_refill(row : Map[String, base_codec::Json]) -> Bool {
+  text_column(row, "outcome") == "failed" && text_column(row, "detail").starts_with("rate_limit:")
+}
+
+// Only `completed` waiting turns, `overloaded` retrying waits, or `rate_limit:` refill failures may arm or recover
+// (1:1 `sessions_actors/src/actor_run_lifecycle.pion` `take_wait_k` + `hub.ts` `takeRefill`). Minimal test tables
+// lacking an `outcome` column leave `outcome` as NULL/"".
 fn wait_outcome_eligible(row : Map[String, base_codec::Json]) -> Bool {
   let outcome = text_column(row, "outcome")
-  outcome == "" || outcome == "completed" || is_retrying_wait(row)
+  outcome == "" || outcome == "completed" || is_retrying_wait(row) || is_rate_limit_refill(row)
 }
 
 fn wait_over_prompt(seconds : Int64) -> String {
@@ -173,7 +178,7 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
     let sql = if indexed {
       RECOVER_WAITS_INDEXED_SQL
     } else {
-      "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM sessions s JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND t.declared = 'waiting'"
+      "SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM sessions s JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND COALESCE(s.running, 0) = 0 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND t.ended_at IS NOT NULL AND (t.declared = 'waiting' OR (t.outcome = 'failed' AND t.detail LIKE 'rate_limit:%'))"
     }
     match db.all(sql, []) {
       Ok(xs) => Ok(xs)
@@ -187,6 +192,19 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
     let key = text_column(row, "key")
     if key == "" || owner.waiting.contains(key) || owner.active.contains(key) { continue }
     if !wait_outcome_eligible(row) { continue }
+    if is_rate_limit_refill(row) {
+      let secs = wait_seconds_of(row)
+      let eff_secs = if secs > 0L { secs } else { 1L }
+      let clamped = match sql_db::row_val(row, "ended_at") {
+        Num(e, _) if secs > 0L => {
+          let left_ms = e.to_int64() + secs * 1000L - now_wall_ms
+          if left_ms > 0L { left_ms } else { 0L }
+        }
+        _ => 0L
+      }
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + clamped, seconds: eff_secs })
+      continue
+    }
     let secs = wait_seconds_of(row)
     if secs <= 0L { continue }
     let ended = match sql_db::row_val(row, "ended_at") {
@@ -240,6 +258,48 @@ fn defer_if_active_watch(db : sql_db::Db, owner : TurnOwner, key : String, last 
   }
 }
 
+// Evaluates a due `rate_limit:*` refill wait anchored on `last.ended_at` (falling back to `now_ms` only when missing).
+// Re-arms `owner.waiting[key]` to `now_mono_ms + (refill_at - now_ms)` and returns `None` while `refill_at > now_ms`;
+// otherwise returns `Some(("resume", GO_ON_AFTER_SPENT))` so `fire_due_waiting` resumes the session.
+fn resolve_due_refill(
+  db : sql_db::Db,
+  cfg : base_codec::Json,
+  owner : TurnOwner,
+  key : String,
+  srow : Map[String, base_codec::Json],
+  last : Map[String, base_codec::Json],
+  now_ms : Int64,
+  now_mono_ms : Int64,
+) -> Option[(String, String)] {
+  let since_ms = match sql_db::row_val(last, "ended_at") {
+    Num(e, _) if e > 0.0 => e.to_int64()
+    _ => now_ms
+  }
+  let active : Map[String, Int] = Map::new()
+  for k in owner.active.keys() {
+    let id = owner.active[k].profile
+    active.set(id, active.get(id).unwrap_or(0) + 1)
+  }
+  let refill_at = session_refills_at_with_config(
+    db,
+    cfg,
+    active,
+    text_column(srow, "profile"),
+    text_column(srow, "runtime"),
+    optional(text_column(srow, "model")),
+    now_ms,
+    since_ms,
+    fn(_id : String, _rt : String) -> Bool { false },
+  )
+  if refill_at > now_ms {
+    let wait_ms = refill_at - now_ms
+    let rsecs = (wait_ms + 999L) / 1000L
+    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + wait_ms, seconds: if rsecs < 1L { 1L } else { rsecs } })
+    return None
+  }
+  Some(("resume", station_drivers::GO_ON_AFTER_SPENT))
+}
+
 // Fires every unheld waiting timer whose deadline has arrived:
 // - Held rooms stay armed in `owner.waiting` until `Release(key)`.
 // - Active watch jobs (when `wait_watch` is not explicitly false) re-arm for `secs` without waking.
@@ -274,24 +334,33 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       _ => continue
     }
     if matches_null(sql_db::row_val(last, "ended_at")) { continue }
-    if text_column(last, "declared") != "waiting" { continue }
+    let refill = is_rate_limit_refill(last)
+    if !refill && text_column(last, "declared") != "waiting" { continue }
     if !wait_outcome_eligible(last) { continue }
     let db_secs = wait_seconds_of(last)
     let secs = if timer.seconds > 0L { timer.seconds } else { db_secs }
-    if secs <= 0L { continue }
+    if !refill && secs <= 0L { continue }
     let retrying = is_retrying_wait(last)
-    if !retrying && defer_if_active_watch(db, owner, key, last, secs, now_mono_ms) { continue }
+    let mut refill_spec : Option[(String, String)] = None
+    if refill {
+      let now_ms = clock_now_ms(w)
+      let cfg = match disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+      match resolve_due_refill(db, cfg, owner, key, srow, last, now_ms, now_mono_ms) {
+        Some(spec) => refill_spec = Some(spec)
+        None => continue
+      }
+    } else if !retrying && defer_if_active_watch(db, owner, key, last, secs, now_mono_ms) { continue }
     let rt = text_column(srow, "runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
     if owner.cmft.has_settling(key) || owner.borrow.waits(w, owner, text_column(srow, "profile"), rt, text_column(srow, "ws")) {
       // Previous CMFT turn usage is still settling, or borrowed login is being lent: retry once ready without dropping wakeup.
-      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + 500L, seconds: secs })
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + 500L, seconds: if secs > 0L { secs } else { 1L } })
       continue
     }
     let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) {
       Err(err) => {
         io_eprintln(w, "cmft: deferring waiting turn (" + key + "): " + err)
-        owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + CMFT_USAGE_RETRY_MIN_MS, seconds: secs })
+        owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + CMFT_USAGE_RETRY_MIN_MS, seconds: if secs > 0L { secs } else { 1L } })
         continue
       }
       Ok(p) => p
@@ -301,17 +370,23 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])
     e.app.gen().counters.now = clock_now_ms(w).to_double()
     let _ = owner.nudging.remove(key)
-    let turn_kind = if retrying { "resume" } else { "nudge" }
+    let turn_kind = match refill_spec {
+      Some((k_kind, _)) => k_kind
+      None => if retrying { "resume" } else { "nudge" }
+    }
     match e.store("startTurnFor", [base_codec::json_str(turn), k, base_codec::json_str(turn_kind), by]) {
       Err(err) => { io_eprintln(w, err); continue }
       _ => ()
     }
-    let body = if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
-      // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
-      let now_wall = clock_now_ms(w)
-      match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {
-        Some(words) => { owner.progress_reminded.set(key, now_wall); wait_over_prompt(secs) + "\n\n" + words }
-        None => wait_over_prompt(secs)
+    let body = match refill_spec {
+      Some((_, r_body)) => r_body
+      None => if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
+        // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
+        let now_wall = clock_now_ms(w)
+        match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {
+          Some(words) => { owner.progress_reminded.set(key, now_wall); wait_over_prompt(secs) + "\n\n" + words }
+          None => wait_over_prompt(secs)
+        }
       }
     }
     let prompt = user_line(body)

@@ -491,6 +491,69 @@ test "parity(job-chat-title): legacy-edit 503 bypass & recovery, named/archived/
   jn_msg(st5.db, 5L, 1L, "3", "earlier", 3L)
   jn_msg(st5.db, 6L, 1L, "15", "Newer origin text", 15L)
 
+  // Cross-compare full sidebar `viewer_chat_list` (titlesOnly=false) resolved via `chat_title(named.thread, named.firstText)` against `open_jobs`
+  let words = base_codec::json_obj([
+    ("untitled", base_codec::json_str("Untitled")),
+    ("directMessage", base_codec::json_str("Direct message")),
+    ("quotedOnly", base_codec::json_str("Quoted")),
+  ])
+  for arch in [false, true] {
+    let sidebar_res = conv_read(
+      st5.db,
+      "chats",
+      [
+        ("viewer", viewer),
+        ("archived", base_codec::json_bool(arch)),
+        ("words", words),
+      ],
+      now=10000L,
+    )
+    let sidebar_rows = match sidebar_res {
+      base_codec::Json::Arr(rs) => rs
+      _ => panic("viewer_chat_list returned non-array")
+    }
+    let by_id : Map[String, String] = Map::new()
+    let agents_by_id : Map[String, Array[String]] = Map::new()
+    for row in sidebar_rows {
+      let id = readops_core::js_text(readops_core::json_val_or_null(row, "id"))
+      let named = readops_core::json_val_or_null(row, "named")
+      let title = match named {
+        base_codec::Json::Obj(_) =>
+        readops_chats::chat_title(
+          readops_core::json_val_or_null(named, "thread"),
+          readops_core::json_val_or_null(named, "firstText"),
+          readops_core::json_val_or_null(named, "channel"),
+          "Untitled",
+          "Direct message",
+        )
+        _ => readops_core::js_text(readops_core::json_val_or_null(row, "title"))
+      }
+      by_id.set(id, title)
+      let ags : Array[String] = []
+      match readops_core::json_val_or_null(row, "agents") {
+        base_codec::Json::Arr(xs) => {
+          for x in xs {
+            ags.push(readops_core::js_text(readops_core::json_val_or_null(x, "key")))
+          }
+        }
+        _ => ()
+      }
+      agents_by_id.set(id, ags)
+    }
+    if arch {
+      debug_assert(by_id.get("old") == Some("Old name"), "archived sidebar old title: " + by_id.get("old").unwrap_or(""))
+      debug_assert(jn_job_chat_title(st5.db, viewer, "j-old") == by_id.get("old").unwrap_or(""), "open_jobs matches sidebar for old")
+    } else {
+      debug_assert(by_id.get("a") == Some("Newer origin text"), "sidebar a title: " + by_id.get("a").unwrap_or(""))
+      debug_assert(by_id.get("b") == Some("B name"), "sidebar b title: " + by_id.get("b").unwrap_or(""))
+      debug_assert(!by_id.contains("away"), "sidebar excludes away workspace")
+      debug_assert(jn_job_chat_title(st5.db, viewer, "j-a") == by_id.get("a").unwrap_or(""), "open_jobs matches sidebar for a")
+      debug_assert(jn_job_chat_title(st5.db, viewer, "j-b") == by_id.get("b").unwrap_or(""), "open_jobs matches sidebar for b")
+      let a_ags = agents_by_id.get("a").unwrap_or([])
+      debug_assert(a_ags.length() == 2 && a_ags[0] == "a" && a_ags[1] == "b", "sidebar a agents preserved")
+    }
+  }
+
   debug_assert(jn_job_chat_title(st5.db, viewer, "j-a") == "Newer origin text", "j-a title")
   debug_assert(jn_job_chat_title(st5.db, viewer, "j-b") == "B name", "j-b title")
   debug_assert(jn_job_chat_title(st5.db, viewer, "j-old") == "Old name", "j-old title")
