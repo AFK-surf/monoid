@@ -134,6 +134,40 @@ fn whole_refusal(w : World, data : String, plane : host_mesh::PlaneInbox, ws : S
   }
 }
 
+// Target disk space from `move.open` (`station.ts` `roomThere`): `Some((free, total))` or `None` when unanswered.
+fn room_there(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, to : String) -> Option[(Double, Option[Double])] {
+  if to == "" { return None }
+  match ask_station(lang,plane,ws,to,base_codec::json_obj([("method",base_codec::json_str("move.open")),("workspace",base_codec::json_str(ws))]),None) {
+    Ok(open) => match base_codec::json_get(open,"free") {
+      Some(Num(free,_)) => {
+        let total : Option[Double] = match base_codec::json_get(open,"total") { Some(Num(t,_)) => Some(t); _ => None }
+        Some((free,total))
+      }
+      _ => None
+    }
+    Err(_) => None
+  }
+}
+
+// Whole-move disk preflight (`station.ts` `roomForAll`): settles local sizes, asks target `move.open`/`move.sizes`,
+// and refuses before pausing connects or holding any chat when free space there would drop below `HEADROOM`.
+fn MoveHandle::whole_room_refusal(self : MoveHandle, w : World, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, home : String, ws : String, to : String, to_name : String) -> base_codec::Json {
+  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
+    Ok(db) => {
+      let check = host_upkeep::move_room_for_all(data,db,lang,home,ws,to_name,self.sizes,fn(req : base_codec::Json) -> Result[base_codec::Json,String] {
+        ask_station(lang,plane,ws,to,req,None)
+      },log_warn=Some(fn(msg : String) -> Unit { io_eprintln(w,msg) }),cancelled=Some(fn() -> Bool { self.stopping() }))
+      db.close()
+      match check {
+        Ok(Some(why)) => failed_item("chats",ws,why)
+        Ok(None) => base_codec::json_null()
+        Err(e) => { io_eprintln(w,"move: whole-move room check skipped: " + e); base_codec::json_null() }
+      }
+    }
+    Err(e) => { io_eprintln(w,"move: whole-move room check skipped: " + e.message); base_codec::json_null() }
+  }
+}
+
 // A whole move's routed connects of `ws` stopped taking what their platforms say, what they took before in the store
 // (the sessions actor says so): their ids; one not stopped in time fails the move before anything goes.
 fn MoveHandle::pause_connects(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String) -> Result[Map[String,String],base_codec::Json] {
