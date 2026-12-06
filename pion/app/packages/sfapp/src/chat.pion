@@ -11,6 +11,7 @@
 import "mbt_compat"
 import "sfbase"
 import "sfpages"
+import "signals"
 import "view"
 
 // A chat, read (Messages): its bar over its messages
@@ -70,8 +71,12 @@ fn unread_lead() -> Double {
 pub fn open_chat_at(r : sfbase::ChatRef, seq : Double, held? : Bool) -> Unit {
   let held = match held { Some(__mbt_v) => __mbt_v, None => false }
 
-  sfbase::history_push()
   sfbase::flash_held.v = held
+  // (shown in a window of its own: there, at that message, that window to the front)
+  if sfbase::chat_window_front_at(r, Some(seq)) {
+    return
+  }
+  sfbase::history_push()
   sfbase::go_to(r, seq, keep_place=false)
   sfbase::app.nav.push(sfbase::Page::Chat(r))
 }
@@ -82,13 +87,18 @@ pub fn open_chat_at(r : sfbase::ChatRef, seq : Double, held? : Bool) -> Unit {
 fn chat_left(src : sfbase::Source, r : sfbase::ChatRef, saved? : Option[sfbase::ChatView]) -> Unit {
   let saved = match saved { Some(__mbt_v) => __mbt_v, None => Option::None }
 
+  // (a window of this run beside the first reads it now (sfbase's window_chat.pion): the page here left, its chat
+  // not, the window's to tell as it goes)
+  if signals::untracked(fn() { sfbase::window_has_chat(r.station, r.session) }) {
+    return
+  }
   let k = r.station + "\u{1}" + r.session
   let kept = match saved { Some(view) => Some(view); Option::None => sfbase::chat_kept_from(src, r) }
   // (a page made as nodes tells it of what its list had in sight: sfpages' chat_read_node)
   let told = sfpages::chat_read_left(src, r, kept)
   match (kept, mbt_compat::ordered_map_get_mapkey(sfbase::readings, k)) {
     (Some(v), Some(rd)) if !told && !src.read_only => {
-      (src.call)("client.focus", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("left", sfbase::focus_chat(r, v, Option::None))])), sfbase::answer_unread)
+      sfbase::focus_said(src, mbt_compat::ordered_map_from_array([("left", sfbase::focus_chat(r, v, Option::None))]))
       match v.thread {
         Some(_) if rd.placed => sfbase::tell_place(src, r, v, rd, exact=true)
         _ => ()

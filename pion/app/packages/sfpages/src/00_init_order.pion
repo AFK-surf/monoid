@@ -15130,3 +15130,9 @@ let ot_lead : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full)
 let ot_failed : ui::Style = ui::css("w=Full gap=S1")
 
 let ot_failed_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, w=.Full)
+
+// (chat_read_node.pion's chat_read_moved, what sfbase's window_chat.pion tells as a chat's reader moves between windows)
+let __mbt_init_chat_window_moved : Unit = {
+  sfbase::chat_window_moved.v = chat_read_moved
+  sfbase::chat_window_closed_left.v = chat_read_closed_left
+}
