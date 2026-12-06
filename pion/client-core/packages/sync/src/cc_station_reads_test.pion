@@ -191,3 +191,19 @@ test "station reads: a late folder reply from before an auth boundary is dropped
     None => panic("read")
   }
 }
+
+test "station rates: confirmation wakes waiting subscribers for the existing station" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let st = OPS_WS + "/st1"
+  let gen = core.auth.bump_workspace(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 2L)
+  let waiting = sr_sub(core, 91, "stationRates", sr_station_more())
+  sr_must(waiting.contains("\"waiting\":true"), "station rates waits for station authorization")
+  sr_must(core.confirm_cloud_auth_key(OPS_WS, "workspace:" + OPS_WS, gen, captured_cred_epoch=2L), "workspace confirmed")
+  let _ = sr_frames_text(core)
+  sr_must(core.confirm_station_auth_key(OPS_WS, "chats:" + st, gen, 2L), "station confirmed")
+  let _ = rt.run_ready()
+  let pushed = sr_frames_text(core)
+  sr_must(pushed.contains("\"id\":91") && pushed.contains("\"items\":[]"), "station confirmation releases the waiting rates subscriber: " + pushed)
+}

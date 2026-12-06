@@ -672,6 +672,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
       None => ()
     }
   }
+  self.push_station_rates(station)
 }
 
 /// Register a station-specific `StationTransport` for multi-station routing.

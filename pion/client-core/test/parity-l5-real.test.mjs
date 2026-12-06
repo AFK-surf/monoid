@@ -1375,6 +1375,34 @@ test("shared SQLite: cold whole marks read only a changed chat by its index at 1
   }
 });
 
+test("shared SQLite: whole marks preserve the derived row and its kept projection", async () => {
+  const sql = makeNodeSql();
+  try {
+    const station = "ws/st";
+    const request = { station, workspace: "ws", viewerEmail: "viewer@example.com", openAccount: true };
+    const reads = { 17: 1 };
+    await rpc.call("l5real.sseApply", { ...request, marks: sharedMarks(reads), snapshot: [sharedFixture("row", 17, 1000)] }, { sql });
+    const key = "pion/1/en/" + JSON.stringify({ multi: false, thread: 17, me: request.viewerEmail, online: true, name: "Station" });
+    sql.run("INSERT INTO chat_row (station, id, key, whole, sent) VALUES (?, 'row', ?, '{}', '{}')", [station, key]);
+    const readRow = () => sql.all("SELECT made, hidden, json_extract(json, '$.muted') FROM chat WHERE station = ? AND id = 'row'", [station]);
+    assert.deepEqual(readRow(), [[3, 0, 0]]);
+    const marks = sharedMarks(reads, { hidden: [17], muted: [17] });
+    await rpc.call("l5real.sseApply", { ...request, marks }, { sql });
+    assert.deepEqual(readRow(), [[-3, 1, 1]], "whole marks preserve the derived row");
+    const readCache = () => sql.all("SELECT key, whole, sent FROM chat_row WHERE station = ? AND id = 'row'", [station]);
+    const cached = readCache();
+    assert.equal(cached.length, 1, "the kept projection survives whole marks");
+    assert.equal(cached[0][0], key);
+    assert.equal(JSON.parse(cached[0][1]).archived, false);
+    assert.equal(JSON.parse(cached[0][2]).id, "row");
+    await rpc.call("l5real.sseApply", { ...request, marks }, { sql });
+    assert.deepEqual(readRow(), [[-3, 1, 1]]);
+    assert.deepEqual(readCache(), cached, "repeating the same marks keeps the cached projection");
+  } finally {
+    sql.close();
+  }
+});
+
 test("shared SQLite: minimal sidecars and an interrupted delta leave chat, sidecar, metadata and marks together", async () => {
   const sql = makeNodeSql();
   try {

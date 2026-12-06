@@ -379,9 +379,8 @@ fn shared_marks_in_burst(
   }
 }
 
-// A kept event changes the marks first. As in Sync.#remake, only a row of
-// the shared list has the data needed to derive archiveReminderDismissed.
-fn StationEvents::reproject_told_kept(
+// Reproject the shared rows of a thread after writing its viewer mark.
+fn StationEvents::reproject_shared_thread_in_burst(
   self : StationEvents,
   b : sql::Burst,
   thread : Int,
@@ -472,7 +471,10 @@ fn StationEvents::reproject_shared_marks_in_burst(
     if has_kept { prior.push(source[10]) }
     match upsert_chat_change_in_burst(b, self.station, projected, prior=Some(prior), place=shared_row_place(projected)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(put) => if put.changed { push_unique_str(affected, seen, put.id) }
+      sql::SqlResult::Ok(put) => if put.changed {
+        push_unique_str(affected, seen, put.id)
+        if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
+      }
     }
   }
   sql::SqlResult::Ok(())

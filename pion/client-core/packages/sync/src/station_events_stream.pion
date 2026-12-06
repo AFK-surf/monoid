@@ -56,7 +56,7 @@ pub fn StationEvents::apply_marks_to_db(
   let staged_delta_reading = self.woke.staged_delta_reading
   let staged_ids : Array[String] = []
   let staged_first = [false]
-  if is_whole { self.rows_told_clear() }
+  self.rows_told_clear()
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[(SharedViewer, Bool)] {
     let (was_hidden_known, was_muted_known) = self.shared_visibility_in_burst(b)
@@ -291,7 +291,7 @@ pub fn StationEvents::apply_marks_to_db(
   match res {
     sql::SqlResult::Err(e) => {
       self.burst_rolled_back()
-      if is_whole { self.rows_told_clear() }
+      self.rows_told_clear()
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok((viewer, refetch)) => {
@@ -315,8 +315,8 @@ pub fn StationEvents::apply_marks_to_db(
       }
       if is_whole && !refetch && !self.shared_list_read {
         self.shared_events.clear()
-        self.take_rows_told(staged_first[0])
       }
+      self.take_rows_told(staged_first[0])
       match ready {
         Some(snapshot) => self.heard_list_read("chats", snapshot.reading, true)
         None => if ready_delta.is_some() && !refetch {

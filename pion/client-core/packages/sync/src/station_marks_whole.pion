@@ -98,7 +98,7 @@ fn StationEvents::apply_whole_marks_in_burst(
     } else if change.kind == "hidden" || change.kind == "muted" {
       let said = shared_field(payload, change.kind) is base_codec::Json::Arr(_)
       if said {
-        match patch_chats_for_thread_bool_in_burst(burst, self.station, th, change.kind, change.value.is_some()) {
+        match patch_chats_for_thread_bool_in_burst(burst, self.station, th, change.kind, change.value.is_some(), only_unshared=true) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(ids) => { for id in ids { push_unique_str(affected, seen, id) } }
         }

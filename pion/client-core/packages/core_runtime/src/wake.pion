@@ -50,7 +50,7 @@ fn Wake::request_wake(self : Wake) -> shell::RequestWake {
 fn wire_request_wakes(sh : shell::Shell) -> Unit {
   // The host errors use the same words as wake-words.ts.
   sh.enable_request_wakes(
-    "x-stillfail-hedge",
+    shell::REQUEST_HEDGE_HEADER,
     i18n::tr("zh", "core-misc.wake.dropped"),
     i18n::tr("zh", "core-misc.wake.gone"),
     i18n::tr("zh", "core-misc.wake.network"),

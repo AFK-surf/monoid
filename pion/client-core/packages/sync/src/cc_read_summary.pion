@@ -8,18 +8,25 @@ import "views"
 fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : Int, view : base_codec::Json) -> Bool {
   if j_opt_u64(view, "id") != Some(th.to_int64()) { return false }
   let ev = match self.station_events(st) { Some(events) => events; None => return false }
-  if !ev.put_thread_one(view, confirmed=true) { return false }
-  match j_opt_u64(view, "read") {
+  let (read, affected) = match ev.write_thread_one(view, None, true) {
+    Some(result) => result
+    None => return false
+  }
+  match read {
     Some(n) => {
       let key = rr_mark_key(st, th)
       let confirmed = self.read_recovery.confirmed_reads.get(key).unwrap_or(0)
-      if n.to_int() >= confirmed {
-        self.read_recovery.confirmed_reads.set(key, n.to_int())
+      if n >= confirmed {
+        self.read_recovery.confirmed_reads.set(key, n)
         let held = self.read_recovery.held_reads.get(rr_thread_key(st, th)).unwrap_or(0)
-        self.viewer_marks.reads.set(key, if held > n.to_int() { held } else { n.to_int() })
+        self.viewer_marks.reads.set(key, if held > n { held } else { n })
       }
     }
     None => ()
+  }
+  if affected.length() > 0 {
+    self.mark_thread_rows_dirty(st, th)
+    self.outbox.tell(CoreEvent::ChatsChanged(st, affected))
   }
   true
 }
@@ -42,7 +49,6 @@ fn ClientCore::schedule_read_summary(self : ClientCore, st : String, th : Int, r
             match got {
               StationGot::Answered(status, view) if status >= 200 && status < 300 => {
                 if self.put_station_thread_summary(st, th, view) {
-                  self.mark_thread_rows_dirty(st, th)
                   self.refresh_open_chat_subs(st, th)
                 }
               }

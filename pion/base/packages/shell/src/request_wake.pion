@@ -9,6 +9,9 @@ pub let STREAM_AWAY_MS : Int64 = 30000L
 let RESEND_MS : Int = 2000
 let HEDGES : Int = 3
 
+/// Private fetch control header, consumed before a request reaches the host.
+pub let REQUEST_HEDGE_HEADER : String = "x-stillfail-hedge"
+
 pub struct RequestWake {
   pub at : Int64
   pub away : Int64
@@ -99,6 +102,32 @@ fn wake_ascii_lower(s : String) -> String {
     out.write_byte((if b >= 65 && b <= 90 { b + 32 } else { b }) as Byte)
   }
   out.to_string()
+}
+
+fn has_request_hedge(args : base_codec::Json, header : String) -> Bool {
+  if header.length() == 0 { return false }
+  for field in parse_headers_json(args) {
+    if wake_ascii_lower(field.0) == header { return true }
+  }
+  false
+}
+
+fn strip_request_hedges(args : base_codec::Json, header : String) -> base_codec::Json {
+  let headers = parse_headers_json(args)
+  let kept : Array[(String, String)] = []
+  for field in headers {
+    let name = wake_ascii_lower(field.0)
+    if name != REQUEST_HEDGE_HEADER && (header.length() == 0 || name != header) { kept.push(field) }
+  }
+  if kept.length() == headers.length() { return args }
+  match args {
+    base_codec::Json::Obj(fields) => {
+      let wire = fields.copy()
+      base_codec::json_obj_set(wire, "headers", headers_to_json(kept))
+      base_codec::json_obj(wire)
+    }
+    _ => args
+  }
 }
 
 fn RequestWakes::unless_dropped_k(
@@ -210,25 +239,10 @@ fn Shell::waking_fetch_k(
   k : (effect::Exit[Answer]) -> Unit,
 ) -> Unit {
   let method_name = wake_ascii_lower(field_opt_str(args, "method").unwrap_or(""))
-  let mut hedge = method_name == "get" || method_name == "head"
-  let kept : Array[(String, String)] = []
-  for header in parse_headers_json(args) {
-    if wakes.hedge_header.length() > 0 && wake_ascii_lower(header.0) == wakes.hedge_header {
-      hedge = true
-    } else {
-      kept.push(header)
-    }
-  }
+  let hedge = method_name == "get" || method_name == "head" || has_request_hedge(args, wakes.hedge_header)
   if hedge {
-    let fields : Array[(String, base_codec::Json)] = []
-    match args {
-      base_codec::Json::Obj(fs) => { for field in fs { fields.push(field) } }
-      _ => ()
-    }
-    base_codec::json_obj_set(fields, "headers", headers_to_json(kept))
-    let sent = base_codec::json_obj(fields)
     wakes.hedged_k(self.rt.now(), fn(done : (effect::Exit[Answer]) -> Unit) -> Unit {
-      self.call_raw_k("fetch", sent, done, bytes, called)
+      self.call_raw_k("fetch", args, done, bytes, called)
     }, k)
     return
   }

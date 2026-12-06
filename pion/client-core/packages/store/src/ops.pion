@@ -35,15 +35,15 @@ pub fn sql_chat_set_unread_legacy_json() -> String {
 }
 
 /// Clear projected unread on the live rows the confirmed cursor covers.
-pub fn clear_thread_chat_unread(b : sql::Burst, station : String, thread : Int, n : Int) -> sql::SqlResult[Unit] {
+pub fn clear_thread_chat_unread(b : sql::Burst, station : String, thread : Int, n : Int) -> sql::SqlResult[Int] {
   let params = [base_codec::json_int(n), base_codec::json_str(station), base_codec::json_int(thread)]
-  match b.run(sql_chat_set_unread(), params=params) {
+  let changed = match b.run(sql_chat_set_unread(), params=params) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(n) => n
   }
   match b.run(sql_chat_set_unread_legacy_json(), params=params) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(n) => sql::SqlResult::Ok(changed + n)
   }
 }
 

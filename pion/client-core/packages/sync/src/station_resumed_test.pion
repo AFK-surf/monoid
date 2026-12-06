@@ -743,6 +743,21 @@ test "station rates: live output follows the current stream, resolves chat title
   rs_must(old.contains("\"online\":true") && old.contains("\"supported\":false") && old.contains("\"items\":[]"), "older station with no stale rates: " + old)
   let summary = subscribe(8, aggregate)
   rs_must(summary.contains("\"total\":\"—\"") && summary.contains("\"rows\":[]"), "unsupported aggregate: " + summary)
+  (second.k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  rt.advance(retry_after_ms(3))
+  let _ = rt.run_ready()
+  rs_must(st.streams.length() == 3, "reconnected to a station that reports rates")
+  let third = st.streams[2]
+  (third.on_headers)([("stillfail-live-rates", "1")])
+  send(third, "overview", "{}")
+  send(third, "live", "{\"key\":\"k2\",\"type\":\"rate\",\"tokensPerSecond\":30}")
+  rs_must(subscribe(9, per_station).contains("\"key\":\"k2\""), "live rate again before detach")
+  let _ = sr_frames_text(core)
+  core.detach_station_transport(station)
+  let _ = rt.run_ready()
+  let detached = sr_frames_text(core)
+  rs_must(detached.contains("\"id\":9") && detached.contains("\"items\":[]"), "detach clears the published station rates: " + detached)
 }
 
 test "cold fanout: a transient failure of each held list leaves the event cursor owed until recovery" {

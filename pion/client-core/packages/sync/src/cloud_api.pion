@@ -702,7 +702,9 @@ pub fn refresh_token_k(
     ("request_id", base_codec::json_str(req_id)),
     ("refresh_token", base_codec::json_str(refresh_token)),
   ])).to_bytes()
-  sh.fetch_k("POST", url, cloud_auth_headers(refresh_token, json_body=true, channel=false), Some(body), fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+  let headers = cloud_auth_headers(refresh_token, json_body=true, channel=false)
+  headers.push((shell::REQUEST_HEDGE_HEADER, "1"))
+  sh.fetch_k("POST", url, headers, Some(body), fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
     match ex {
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))

@@ -539,6 +539,33 @@ test "b6c1 shared-changed r3-review: delta notifies row observer" {
   b6c1_sc_must(rows[0] == 1, "expected one notified row, got " + rows[0].to_string())
 }
 
+test "shared marks notify the row observer after whole and scoped commits" {
+  let rt = effect::Runtime::new()
+  let h = ScDbHarness::new(rt, "marks-notice")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let ev = StationEvents::new("ws", "ws/s", h.db, ob, core_offline_transport())
+  b6c1_seed_baseline(ev, [b6c1_sc_row("c", "Held", 10.0)])
+  let notices : Array[RowTold] = []
+  ev.set_on_rows_changed(fn(_st, changes, _first) -> Unit { for change in changes { notices.push(change) } })
+  let send = fn(hidden : Bool, whole : Bool) -> Unit {
+    let marks = base_codec::json_obj([
+      ("reads", base_codec::json_obj([])),
+      ("pins", base_codec::json_obj([])),
+      ("selves", base_codec::json_arr([base_codec::json_str("alice@example.com")])),
+      ("hidden", base_codec::json_arr(if hidden { [base_codec::json_int(10)] } else { [] })),
+      ("muted", base_codec::json_arr([])),
+    ])
+    let result = ev.apply_marks_to_db(marks, whole, scoped_threads=if whole { [] } else { [10] })
+    b6c1_sc_must(result is sql::SqlResult::Ok(_), "marks commit")
+  }
+  send(true, true)
+  b6c1_sc_must(notices.length() == 1 && notices[0].id == "c", "whole mark commit notifies the changed row")
+  b6c1_sc_must(j_bool(notices[0].after.unwrap_or(base_codec::json_null()), "hidden"), "the committed row is hidden")
+  send(false, false)
+  b6c1_sc_must(notices.length() == 2 && notices[1].id == "c", "scoped mark commit notifies the changed row")
+  b6c1_sc_must(!j_bool(notices[1].after.unwrap_or(base_codec::json_null()), "hidden"), "the committed row is visible")
+}
+
 test "b6c1 shared-changed r3-review: stale staged delta cannot confirm chats across serving link change" {
   let rt = effect::Runtime::new()
   let h = ScDbHarness::new(rt, "b6c1-sc-stage-stale")

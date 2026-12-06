@@ -122,3 +122,45 @@ test "an authoritative cold-open summary settles a queued read ahead of an older
   b6c2a_cor_must(settled, "the queued caller settles at read 8")
   core.stop()
 }
+
+test "cold chat open stores a late summary and members at the newer confirmed read" {
+  let rt = effect::Runtime::new()
+  let st = "ws/s1"
+  let summaries : Array[String] = []
+  let transport = StationTransport::{
+    request_k: fn(_method_name, path, _headers, _body, k) -> Unit {
+      let (status, body) = if path == "/threads/7" {
+        summaries.push(path)
+        (200, "{\"id\":7,\"last\":8,\"read\":3,\"unread\":5,\"title\":\"Recovered thread\",\"sessions\":[{\"session\":\"s-fresh\"}]}")
+      } else if path.starts_with("/chats?marks=1") {
+        (200, "{\"reads\":{\"7\":8},\"pins\":{},\"selves\":[]}")
+      } else if path.starts_with("/threads/7/entries") {
+        (200, base_codec::json_stringify(b6c2a_cor_entries_range_body(7, 1, 8, 8)))
+      } else if path == "/batch" || path == "/changed/shared" {
+        (404, "{\"error\":\"no route\"}")
+      } else {
+        (200, "[]")
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status, headers: [("content-type", "application/json")], body: body.to_bytes() }))
+    },
+    stream_k: fn(_path, _headers, chunk, _done) -> Unit { chunk(": ready\n\n".to_bytes()) },
+  }
+  let (core, db, _) = b6c2a_cor_setup_core(rt, "late-confirmed-summary", st, transport)
+  core.start()
+  b6c2a_cor_pump(rt, 50)
+  let _ = b6c2a_cor_sub_chat(core, 73, st, 7)
+  b6c2a_cor_pump(rt, 50)
+  b6c2a_cor_must(summaries == ["/threads/7"], "cold chat asks for its summary")
+  match store::get_thread(db, st, 7) {
+    sql::SqlResult::Ok(Some(row)) => b6c2a_cor_must(row.read == Some(8) && row.unread == Some(0), "the cold summary uses the higher stored read")
+    _ => panic("a late summary still creates the missing thread")
+  }
+  match db.all("SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session", params=[
+    base_codec::json_str(st), base_codec::json_int(7),
+  ]) {
+    sql::SqlResult::Ok(rows) => b6c2a_cor_must(rows.length() == 1 && sql::col_text(rows[0], 0) == "s-fresh", "a late summary retains its members")
+    _ => panic("thread members could not be read")
+  }
+  b6c2a_cor_must(core.read_recovery.confirmed_reads.get(st + ":7") == Some(8), "the confirmed cursor uses the persisted mark")
+  core.stop()
+}
