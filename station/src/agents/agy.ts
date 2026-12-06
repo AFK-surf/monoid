@@ -542,7 +542,7 @@ export function probeAgyProxyVersion(
     const killTree = (signal: NodeJS.Signals) => {
       const pid = child?.pid;
       if (typeof pid !== "number" || pid <= 1) return;
-      if (process.platform !== "win32") {
+      if (platform.os !== "windows") {
         try {
           process.kill(-pid, signal);
           return;
@@ -557,7 +557,7 @@ export function probeAgyProxyVersion(
         env,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
-        detached: process.platform !== "win32",
+        detached: platform.os !== "windows",
       });
     } catch {
       return finish(false);
