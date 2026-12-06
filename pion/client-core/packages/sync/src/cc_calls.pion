@@ -25,7 +25,12 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       } else {
         protocol::CoreRequest::Subscribe(id, topic, keyed, None, None, gen)
       }
+      let previous = self.router.active_sub_topic(id)
       let ev = self.router.handle(asked)
+      match previous {
+        Some(was) if protocol::topic_key(was) != protocol::topic_key(topic) => self.topic_hidden(was)
+        _ => ()
+      }
       self.topic_shown(topic)
       ev
     }
@@ -34,7 +39,10 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       let ev = self.router.handle(req)
       self.close_chat_sub_snapshot(id)
       match was {
-        Some(topic) => self.topic_hidden(topic)
+        Some(topic) => {
+          self.chat_windows_let_go(topic)
+          self.topic_hidden(topic)
+        }
         None => ()
       }
       ev
@@ -54,6 +62,7 @@ pub fn ClientCore::drop_router_sub(self : ClientCore, id : Int64) -> Unit {
     Some(topic) => {
       let _ = self.router.handle(protocol::CoreRequest::Unsubscribe(id, true, false))
       self.close_chat_sub_snapshot(id)
+      self.chat_windows_let_go(topic)
       self.topic_hidden(topic)
     }
     None => ()
@@ -72,6 +81,11 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
   if !call_name.starts_with("client.") {
     self.use_count_call(call_name)
+  }
+  let params = if call_name == "chat.send" || moved_operation(call_name) {
+    self.aim_chat_write(params)
+  } else {
+    params
   }
   if call_name.starts_with("composer.") {
     match self.composer_call_gate(id, call_name, params) {
@@ -125,6 +139,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "password.approve" => return self.call_passwords(id, call_name, params)
     "password.deny" => return self.call_passwords(id, call_name, params)
     "password.signinFill" => return self.call_passwords(id, call_name, params)
+    "password.saveFromVault" => return self.call_passwords(id, call_name, params)
     "preset.setProject" => return self.call_preset_set_project(id, params)
     "history.tool" => return self.call_steps(id, call_name, params)
     "chat.publishPreview" => return self.call_steps(id, call_name, params)
@@ -155,6 +170,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "fill.start" => return self.call_fill(id, call_name, params)
     "fill.stop" => return self.call_fill(id, call_name, params)
     "fill.stopAll" => return self.call_fill(id, call_name, params)
+    "software.updateAll" => return self.call_software_update_all(id, params)
+    "widget.state" | "widget.setState" => return self.call_widget_state(id, call_name, params)
+    "workspace.renameStation" => return self.rename_station_mark(id, params)
     "workspace.setRelays" | "workspace.setWay" => return self.call_ways_set(id, call_name, params)
     "app.update" | "picture" | "buddies" => return self.call_ask(id, call_name, params)
     "changelog.seen" => return self.call_changelog_seen(id)
@@ -323,10 +341,10 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
           // (a read; `memory.put`, where a 409 refusal must reach the page; `move.start`/`move.back`/`move.stop`,
           // which go to the station at once and surface 409 refusals; and `signin.fill`, which carries
           // credentials that must never enter the outbox and whose station refusal must reach the sign-in card)
-          if req.method == "GET" || call_name == "memory.put" || call_name == "signin.fill" || call_name == "move.start" || call_name == "move.back" || call_name == "move.stop" {
+          if req.method == "GET" || req.effect is OpEffect::Drive(_, _) || call_name == "memory.put" || call_name == "signin.fill" || call_name == "move.start" || call_name == "move.back" || call_name == "move.stop" {
             return Some(self.call_station_read(id, call_name, req, st_target))
           }
-          if is_credential_changing_op(call_name) || is_credential_changing_path(req.path) || is_credential_changing_body(req.body) {
+          if call_name == "copies.restore" || is_credential_changing_op(call_name) || is_credential_changing_path(req.path) || is_credential_changing_body(req.body) {
             self.choose_perform_k(call_name, with_lang, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
               match r {
                 Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))

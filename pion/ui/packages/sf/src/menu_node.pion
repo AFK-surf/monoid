@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "headless"
 import "mbt_compat"
 import "motion"
@@ -78,7 +79,7 @@ pub fn menu_ticks_node(parent : view::View, open : () -> Bool, anchor : (view::V
 // moved to 00_init_order.pion: menu_confirm_w
 
 ///|
-fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) -> view::View, content : () -> Array[Option[MenuItem]], title : String, along : view::Along, offset : Double, by_key : Bool, keep_field : Bool, choose : (MenuItem) -> Unit, cancel : () -> Unit, shown? : () -> Unit, gone? : () -> Unit, extras? : (Int) -> MenuExtra, min_w? : Double, max_w? : Double, side? : view::Side, modal? : Bool, ticks : Bool, check_end? : Bool, sub_levels? : () -> Array[MenuLevel], level_back? : () -> Bool, panel_ref? : mbt_compat::Ref[Option[view::View]], host? : view::NodeId) -> Unit {
+fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) -> view::View, content : () -> Array[Option[MenuItem]], title : String, along : view::Along, offset : Double, by_key : Bool, keep_field : Bool, choose : (MenuItem) -> Unit, cancel : () -> Unit, shown? : () -> Unit, gone? : () -> Unit, extras? : (Int) -> MenuExtra, min_w? : Double, max_w? : Double, side? : view::Side, modal? : Bool, ticks : Bool, check_end? : Bool, sub_levels? : () -> Array[MenuLevel], level_back? : () -> Bool, panel_ref? : signals::Ref[Option[view::View]], host? : view::NodeId) -> Unit {
   let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { } }
   let gone = match gone { Some(__mbt_v) => __mbt_v, None => fn() { } }
   let extras = match extras { Some(__mbt_v) => __mbt_v, None => fn(_) { menu_no_extra } }
@@ -153,9 +154,9 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
       }
     }
     // (its panel, once made)
-    let panel : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-    let menu_ref : mbt_compat::Ref[Option[headless::Menu]] = mbt_compat::ref_new(Option::None)
-    let body_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let panel : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let menu_ref : signals::Ref[Option[headless::Menu]] = mbt_compat::ref_new(Option::None)
+    let body_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let reach = menu_row_reach(th.rows.pick)
     let side_pad = panel_pad - reach
     // (a level's head a row where its rows have a column before their words (menu_back_row_node): first as a row is)
@@ -200,19 +201,19 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
     }
     // (in-container submenu horizontal slide state: closed-form NodeWay, zero overhead when depth == 0)
     let slide_way = motion::NodeWay::new(1.0)
-    let slide_dir : mbt_compat::Ref[Double] = mbt_compat::ref_new(1.0)
-    let slide_w : mbt_compat::Ref[Double] = mbt_compat::ref_new(min_w)
-    let slide_p_h_from : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
-    let slide_x_from : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
-    let slide_y_from : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
-    let slide_gen : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-    let confirm_scroll_ref : mbt_compat::Ref[Option[view::Scroll]] = mbt_compat::ref_new(Option::None)
-    let confirm_view_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-    let slide_confirm_scroll_y : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
-    let slide_confirm_view_h : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+    let slide_dir : signals::Ref[Double] = mbt_compat::ref_new(1.0)
+    let slide_w : signals::Ref[Double] = mbt_compat::ref_new(min_w)
+    let slide_p_h_from : signals::Ref[Double] = mbt_compat::ref_new(0.0)
+    let slide_x_from : signals::Ref[Double] = mbt_compat::ref_new(0.0)
+    let slide_y_from : signals::Ref[Double] = mbt_compat::ref_new(0.0)
+    let slide_gen : signals::Ref[Int] = mbt_compat::ref_new(0)
+    let confirm_scroll_ref : signals::Ref[Option[view::Scroll]] = mbt_compat::ref_new(Option::None)
+    let confirm_view_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let slide_confirm_scroll_y : signals::Ref[Double] = mbt_compat::ref_new(0.0)
+    let slide_confirm_view_h : signals::Ref[Double] = mbt_compat::ref_new(0.0)
     // (the level going in, laid out unseen as wide as its rows make it while the levels slide (`lv_box`'s twin): how
     // wide the panel goes to, from as wide as it stood, rather than snapping to it as the level changes)
-    let ghost_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let ghost_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let leaving_snap : signals::Signal[Option[(Int, String, MenuLevelKind, Int)]] = signals::signal_ref(Option::None)
     let scrub_drag : MenuDrag = MenuDrag::{ tracking: false, layer: Some(layer), cancel: fn() { }, over: signals::signal(Option::None) }
     layer.owns(fn() {
@@ -220,7 +221,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
       scrub_drag.over.set(Option::None)
     })
     |> ignore
-    let prev_level : mbt_compat::Ref[(Int, String, MenuLevelKind, Int)] = mbt_compat::ref_new(signals::untracked(cur_level))
+    let prev_level : signals::Ref[(Int, String, MenuLevelKind, Int)] = mbt_compat::ref_new(signals::untracked(cur_level))
     layer.reacts(fn() { cur_level().0 }, at_start=false, fn(new_id) {
       said.v = false
       scrub_drag.over.set(Option::None)
@@ -333,7 +334,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
     let iconed = fn() {
       let items = cur_items()
       for let mut i = 0; i < items.length(); i = i + 1 {
-        if items[i] is Some(it) && it.chosen is Option::None && it.icon != "" {
+        if items[i] is Some(it) && (it.chosen is Option::None || check_end) && it.icon != "" {
           return true
         }
       }
@@ -718,7 +719,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
       let before_dismiss = fn(how : headless::OverlayDismiss) {
         how == .Back && level_back()
       }
-      let ov_ref : mbt_compat::Ref[Option[headless::Overlay]] = mbt_compat::ref_new(Option::None)
+      let ov_ref : signals::Ref[Option[headless::Overlay]] = mbt_compat::ref_new(Option::None)
       if modal {
         headless::overlay(layer, fn(_) { cancel() }, modal=true, held_back_goes_on=true, dismiss_on_escape=true, dismiss_on_outside=false, inert=fn() { layer.leaving() }, leaves_typing=keep_field, auto_focus=!keep_field, first_takes?=first_takes, initial_focus?=init_focus, before_dismiss=before_dismiss, in_node=true, fn(_, ov) { ov_ref.v = Some(ov) }, loc="src/controls/menu_node.mbt:900:11-915:12@ui")
         |> ignore
@@ -833,7 +834,7 @@ fn menu_confirm_warning_ink() -> Int64 {
 /// (`interactive=true`), the unseen width/height measurement ghost (`interactive=false`), and the sliding-out
 /// snapshot (`interactive=false`).
 
-fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfirm, interactive : Bool, width : () -> Double, max_h : () -> Double, level_back : () -> Bool, cancel : () -> Unit, scroll_ref? : mbt_compat::Ref[Option[view::Scroll]], view_ref? : mbt_compat::Ref[Option[view::View]], snap_scroll_y? : Double, snap_view_h? : Double, loc~ : String = "") -> Unit {
+fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfirm, interactive : Bool, width : () -> Double, max_h : () -> Double, level_back : () -> Bool, cancel : () -> Unit, scroll_ref? : signals::Ref[Option[view::Scroll]], view_ref? : signals::Ref[Option[view::View]], snap_scroll_y? : Double, snap_view_h? : Double, loc~ : String = "") -> Unit {
   let snap_scroll_y = match snap_scroll_y { Some(__mbt_v) => __mbt_v, None => 0.0 }
   let snap_view_h = match snap_view_h { Some(__mbt_v) => __mbt_v, None => 0.0 }
 
@@ -1119,8 +1120,9 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
           match it.chosen {
             // (at its row's end where the menu says so: none here)
             // (at its row's end where the menu says so: none here)
-            Some(true) => if check_end { "" } else { "\u{1}check" }
-            Some(false) => ""
+            // (a choice's icon in its place where its check is at its end)
+            Some(true) => if check_end { it.icon } else { "\u{1}check" }
+            Some(false) => if check_end { it.icon } else { "" }
             Option::None => it.icon
           }
         }
@@ -1351,7 +1353,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
   parent.box(made_for=loc, fn(parent) {
     let mut iconed = false
     for let mut i = 0; i < snap_items.length(); i = i + 1 {
-      if snap_items[i] is Some(it) && it.chosen is Option::None && it.icon != "" {
+      if snap_items[i] is Some(it) && (it.chosen is Option::None || check_end) && it.icon != "" {
         iconed = true
         break
       }
@@ -1413,7 +1415,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
                   _ =>
                   if item.chosen == Some(true) && !check_end {
                     icon_node(col, "check", 14.0, view::Live::By(fn() { library_theme().p.text }), loc="src/controls/menu_node.mbt:1683:21-1683:87@ui") |> ignore
-                  } else if item.chosen is Option::None && item.icon != "" {
+                  } else if (item.chosen is Option::None || check_end) && item.icon != "" {
                     icon_node(col, item.icon, 14.0, view::Live::By(fn() {
                       let p = library_theme().p
                       if item.danger {
@@ -1562,7 +1564,7 @@ fn menu_back_row_node(parent : view::View, title : () -> String, back : Option[(
 fn menu_level_past(items : Array[Option[MenuItem]], extra : (Int) -> MenuExtra, check_end : Bool) -> Double {
   let mut iconed = false
   for let mut i = 0; i < items.length(); i = i + 1 {
-    if items[i] is Some(it) && it.chosen is Option::None && it.icon != "" {
+    if items[i] is Some(it) && (it.chosen is Option::None || check_end) && it.icon != "" {
       iconed = true
       break
     }
@@ -1595,8 +1597,8 @@ struct MenuRowKey {
   idx : Int
   kind : Int
 }
-impl mbt_compat::MbtHash for MenuRowKey {
-  fn hash_combine(self : MenuRowKey, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for MenuRowKey {
+  fn hash_combine(self : MenuRowKey, hasher : collections::Hasher) -> Unit {
     self.lv_id.hash_combine(hasher)
     self.idx.hash_combine(hasher)
     self.kind.hash_combine(hasher)
@@ -1607,7 +1609,7 @@ pub fn MenuRowKey::hash(self : MenuRowKey) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for MenuRowKey {
+impl collections::MapKey for MenuRowKey {
   fn key_hash(self : MenuRowKey) -> Int {
     mbt_compat::mbt_hash(self)
   }

@@ -304,7 +304,7 @@ test "a match low in a long message is brought into view" {
   let line = mbt_compat::arr_iter(t.text_runs()).find_first(fn(r) { r.text.contains("有问题随时说") })
   match line {
     Some(r) => {
-      { let __mbt_aa_100 = r.top > 200.0 && r.bottom < 650.0; let __mbt_aa_101 : String = "the match was not brought near the middle: \{mbt_compat::mbt_debug_render(((r).__mbt_debug_repr()))}"; if !(__mbt_aa_100) { panic("assertion failed at search_wbtest.mbt:281: " + __mbt_aa_101) } }
+      { let __mbt_aa_100 = r.top > 200.0 && r.bottom < 650.0; let __mbt_aa_101 : String = "the match was not brought near the middle: \{mbt_compat::mbt_debug_render(invar_dbg_text_run(r))}"; if !(__mbt_aa_100) { panic("assertion failed at search_wbtest.mbt:281: " + __mbt_aa_101) } }
       { let __mbt_aa_102 = search_stroke_under(t, "有问题随时说", sf::theme().p.accent, sf::message_stroke.width); if !(__mbt_aa_102) { panic("assertion failed at search_wbtest.mbt:282: expected true") } }
     }
     None => { let __mbt_aa_103 = "the match low in the message is not visible"; panic("abort: fail at search_wbtest.mbt:284: " + __mbt_aa_103) }

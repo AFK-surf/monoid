@@ -296,6 +296,7 @@ pub fn read_connects(v : base_codec::Json) -> Array[RelayConnect] {
     let kind = match rp_s(c, "kind") {
       "feishu" => "feishu"
       "lark" => "lark"
+      "weixin" => "weixin"
       "group" => "group"
       _ => "slack"
     }

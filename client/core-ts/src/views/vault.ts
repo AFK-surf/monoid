@@ -3342,6 +3342,7 @@ export type AskAnswer = {
   answer: "approve" | "setUp" | "elsewhere" | "notHere" | "noKey" | "empty";
   lasts?: Scope;
   saveTargets?: { id: string; name: string; workspace?: boolean }[];
+  savePlain?: boolean;
   browseWorkspaces?: number;
   browseItems?: number;
 };
@@ -3633,7 +3634,13 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
       }
       return { answer: sourceNoKey ? "noKey" : "approve", lasts: lastsA() };
     }
-    if (unread) return save ? { answer: "approve" } : { answer: "approve", lasts: lastsOf(r) };
+    const savePlain =
+      save &&
+      r?.describe === undefined &&
+      r?.remove === undefined &&
+      (plain || r?.vault === PLAIN) &&
+      !r?.save?.typed;
+    if (unread) return save ? { answer: "approve", ...(savePlain ? { savePlain: true } : {}) } : { answer: "approve", lasts: lastsOf(r) };
     if (!plain && r?.vault !== PLAIN && untrusted) {
       return save ? { answer: "noKey" } : { answer: "noKey", lasts: lastsOf(r) };
     }
@@ -3652,7 +3659,11 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
               ? "noKey"
               : "approve";
       const saveTargets = answer === "approve" ? keyedTargets() : undefined;
-      return saveTargets !== undefined ? { answer, saveTargets } : { answer };
+      return {
+        answer,
+        ...(saveTargets !== undefined ? { saveTargets } : {}),
+        ...(savePlain ? { savePlain: true } : {}),
+      };
     }
     return { answer: noKey() ? "noKey" : "approve", lasts: lastsOf(r) };
   });
@@ -10182,4 +10193,107 @@ export class Vaults {
     this.#inner.views?.local.vaultDecided(id, outcome);
     this.#dropRequest(id);
   }
+
+  /// Unseal a pending `secret_save` request inside core so a client-side password manager plugin (e.g. Bitwarden) can
+  /// encrypt and store it without plaintext ever crossing the UI boundary.
+  unsealSaveRequest(id: string, typed?: unknown): Effect.Effect<SecretForExternalSave, CoreError> {
+    const self = this;
+    return Effect.gen(function* () {
+      const startCap = self.#authCap();
+      const wsCap = startCap.workspace(self.ws, { trackVaultGlobal: true, trackWsVault: true });
+      const { r } = yield* self.#request(id);
+      yield* wsCap.assertValid();
+      if (!r.save || r.save.oauth) return yield* Effect.fail(CoreError.invalid("not a save request"));
+      const s = r.save;
+      if (s.kind !== "token" && s.kind !== "login" && s.kind !== "ssh_key") {
+        return yield* fail("password_unsupported_kind", t("core-views.passwords.saveUnsupportedKind"));
+      }
+      if (s.typed) {
+        const given = typedFields(s, typed);
+        if (given === undefined) return yield* fail("vault_typed_empty", t("core-misc.vault.typedEmpty"));
+        if (given instanceof CoreError) return yield* Effect.fail(given);
+        return { kind: s.kind, name: s.name, fields: given, domains: s.hosts ?? [], notes: s.about ?? "", authCap: wsCap };
+      }
+      if (r.vault === PLAIN) return yield* fail("vault_no_key", t("core-misc.vault.notSealedHere"));
+      const { self: who } = yield* self.#ready();
+      const sealed = (r.sealed ?? []).find((x) => x.device === who.device);
+      if (sealed === undefined) return yield* fail("vault_no_key", t("core-misc.vault.notSealedHere"));
+      yield* wsCap.assertValid();
+      const priv = yield* self.#boxKey(t("core-misc.vault.reason.save", { name: s.name }));
+      yield* wsCap.assertValid();
+      if (boxPublic(priv) !== sealed.box) return yield* fail("vault_no_key", t("core-misc.vault.notSealedHere"));
+      const raw = yield* Effect.try({
+        try: () => JSON.parse(new TextDecoder().decode(openSeal(priv, sealed.secret, saveContext(self.ws, r.id)))) as unknown,
+        catch: asCoreError,
+      });
+      const fields: Record<string, string> = {};
+      if (isObject(raw)) {
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof v === "string") fields[k] = v;
+        }
+      }
+      if (s.kind === "ssh_key" && !fields.public_key && s.public_key) {
+        fields.public_key = s.public_key;
+      }
+      return { kind: s.kind, name: s.name, fields, domains: s.hosts ?? [], notes: s.about ?? "", authCap: wsCap };
+    });
+  }
+}
+
+export type SecretForExternalSave = {
+  readonly kind: Plain["kind"];
+  readonly name: string;
+  readonly fields: Record<string, string>;
+  readonly domains: readonly string[];
+  readonly notes: string;
+  /// Built-in vault authorization capability anchored before reading the source; re-checked before every external write.
+  readonly authCap: AuthScopeCapability;
+};
+
+/// Open an existing built-in vault item (encrypted or plain) or unseal a pending `secret_save` request inside core for
+/// a client-side password manager plugin (e.g. Bitwarden). Plaintext stays inside core and never crosses the UI.
+export function openForExternalSave(
+  inner: Inner,
+  ws: string,
+  source:
+    | { readonly item: string; readonly vault?: string }
+    | { readonly request: string; readonly typed?: unknown },
+  ctx: SpanContext | null,
+): Effect.Effect<SecretForExternalSave, CoreError> {
+  return Effect.gen(function* () {
+    const v = new Vaults(inner, ws, ctx);
+    if ("request" in source) {
+      return yield* v.unsealSaveRequest(source.request, source.typed);
+    }
+    const startCap = inner.store.authGen.capture();
+    const wsCap = startCap.workspace(ws, { trackVaultGlobal: true, trackWsVault: true });
+    const h = held(inner, ws);
+    const plainRow = h.plain[source.item];
+    if (plainRow && (source.vault === undefined || source.vault === PLAIN)) {
+      const opened = (yield* v.openPlain(source.item, source.vault)) as { plain: Plain };
+      yield* wsCap.assertValid();
+      const p = opened.plain;
+      return {
+        kind: p.kind,
+        name: p.name,
+        fields: p.fields,
+        domains: p.domains.length > 0 ? p.domains : (plainRow.listing?.hosts ?? []),
+        notes: p.notes !== "" ? p.notes : (plainRow.listing?.about ?? ""),
+        authCap: wsCap,
+      };
+    }
+    const opened = (yield* v.open(source.item, source.vault)) as { vault: string; plain: Plain };
+    const authCap = AuthCapability.all(wsCap, startCap.vault(ws, opened.vault));
+    yield* authCap.assertValid();
+    const p = opened.plain;
+    const listing = items(inner, ws, opened.vault)[source.item]?.listing;
+    return {
+      kind: p.kind,
+      name: p.name,
+      fields: p.fields,
+      domains: p.domains.length > 0 ? p.domains : (listing?.hosts ?? []),
+      notes: p.notes !== "" ? p.notes : (listing?.about ?? ""),
+      authCap,
+    };
+  });
 }

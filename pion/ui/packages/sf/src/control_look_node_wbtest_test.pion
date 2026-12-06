@@ -35,7 +35,7 @@ fn test_look() -> ControlLook {
 ///|
 /// A window (pointed at by `pointing`): a button "前" and the looked button "钮" (chosen while `chosen`, disabled while
 /// `off`), 80 by 40 each; what "钮" reads kept in `read`.
-fn look_case(chosen : signals::Signal[Bool], off : signals::Signal[Bool], read : mbt_compat::Ref[Option[headless::Button]], node : mbt_compat::Ref[Option[view::View]], pointing? : ui::Pointing) -> ui::Tester {
+fn look_case(chosen : signals::Signal[Bool], off : signals::Signal[Bool], read : signals::Ref[Option[headless::Button]], node : signals::Ref[Option[view::View]], pointing? : ui::Pointing) -> ui::Tester {
   let pointing = match pointing { Some(__mbt_v) => __mbt_v, None => .Mouse }
 
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=300.0, pointing=pointing, loc="src/controls/control_look_node_wbtest.mbt:32:11-32:68@ui")

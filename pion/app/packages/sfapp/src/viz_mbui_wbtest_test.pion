@@ -14,6 +14,7 @@ import "sf"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 
 // Native mbui declarative visualizations (.mbui) and sandboxed Wasm 1.0 mini-programs (.wasm) in chat messages,
@@ -84,8 +85,8 @@ test "standalone .wasm mini-program builds its native UI tree in mbui_init and d
   let standalone_b64 =
   "AGFzbQEAAAABFgRgAn9/AGADf39/AX9gA39/fwBgAAACTAQEbWJ1aQhzZXRfdHJlZQAABG1idWkNc3RhdGVfZ2V0X2kzMgABBG1idWkNc3RhdGVfc2V0X2kzMgACBG1idWkJZm9sbG93X3VwAAADAwIDAwUDAQABBxoCCW1idWlfaW5pdAAECm1idWlfZXZlbnQABQpoAi4AQQBBBkEAQQZBARABEAJBEEEDQegHQQBBBkEBEAFB+ABsahACQYABQfwCEAALNwEBf0EAQQZBARABQQFqIQBBAEEGIAAQAkEQQQNB6AcgAEH4AGxqEAIgAEEETgRAQSBBKxADCwsLxwMEAEEACwZyb3VuZHMAQRALA3FwcwBBIAsrV2FzbSDljovmtYvlrozmiJDvvJrlkJ7lkJDlt7Lovr4gMTQ4MCByZXEvcwBBgAEL/AJ7InRpdGxlIjoiV2FzbSDmspnnrrHlsI/nqIvluo8iLCJyb290Ijp7InR5cGUiOiJjYXJkIiwidGl0bGUiOiJXYXNtIOWunuaXtuWOi+a1i+WZqCIsInN1YnRpdGxlIjoi57qv5a2X6IqC56CB6Kej6YeKIMK3IDEwMCDkuIcgR2FzIOmXqOmZkCIsImJhZGdlIjoi6L2u5qyhICR7cm91bmRzfSIsImJhZGdlX3RvbmUiOiJhY2NlbnQiLCJjaGlsZHJlbiI6W3sidHlwZSI6InN0YXQiLCJsYWJlbCI6IumHh+agt+WQnuWQkCIsInZhbHVlIjoiJHtxcHN9IiwidW5pdCI6InJlcS9zIiwiZGVsdGEiOiIrMTIwL+i9riIsInRvbmUiOiJvayJ9LHsidHlwZSI6ImJ1dHRvbiIsImlkIjoic3RlcCIsImxhYmVsIjoi5omn6KGM5LiA6L2u5Y6L5rWLIiwidG9uZSI6InByaW1hcnkifV19fQ=="
   let widget = mbt_compat::opt_unwrap(sfbase::viz_mbui_parse("bench.wasm", "wasm:base64:" + standalone_b64))
-  let kept_state : mbt_compat::Ref[mbt_compat::MbtJson] = mbt_compat::ref_new(mbt_compat::MbtJson::Null)
-  let drafted : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let kept_state : signals::Ref[mbt_compat::MbtJson] = mbt_compat::ref_new(mbt_compat::MbtJson::Null)
+  let drafted : signals::Ref[String] = mbt_compat::ref_new("")
   new_run()
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
     sfbase::viz_mbui_node(root, "test:standalone:wasm", widget, fn() { kept_state.v }, sfbase::VizHears::{
@@ -142,7 +143,7 @@ test "wasm sandbox traps infinite loops deterministically by gas_limit and rejec
   "\",\"root\":{\"type\":\"card\",\"title\":\"沙箱测试\",\"children\":[{\"type\":\"button\",\"label\":\"触发死循环\"}]}}"
   let widget = mbt_compat::opt_unwrap(sfbase::viz_mbui_parse("loop.mbui", loop_raw))
   new_run()
-  let kept_err : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let kept_err : signals::Ref[String] = mbt_compat::ref_new("")
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
     sfbase::viz_mbui_node(root, "test:loop:trap", widget, fn() { mbt_compat::MbtJson::Null }, sfbase::VizHears::{
       keep: Some(fn(st) {

@@ -223,7 +223,13 @@ fn ClientCore::composer_told(self : ClientCore, keys : Array[String]) -> Unit {
   if keys.length() == 0 {
     return
   }
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "composer" && keys.contains(topic_text(t, "key")) })
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    if t.name != "composer" {
+      return false
+    }
+    let raw = topic_text(t, "key")
+    keys.contains(raw) || keys.contains(self.composers.canonical_key(raw))
+  })
 }
 
 /// Whether files added to `key` for `st` wait here (`#waitsFor`): a new chat's until its message goes (its station may
@@ -317,6 +323,37 @@ fn ClientCore::composer_keep_part(self : ClientCore, epoch : Int64, id : String,
     self.drive_kept.keep_k(outbox_kept_id(id), "outbox", 0L, size, type_, at.to_int64(), part, fn() -> Unit {
       self.composer_keep_part(epoch, id, src, type_, end)
     })
+  })
+}
+
+/// Keep the local copy when the upload finished before the outbox's copy was complete (`keepSent`).
+fn ClientCore::composer_keep_sent(
+  self : ClientCore,
+  kept : DriveKept,
+  id : String,
+  src : UploadSource,
+  type_ : String,
+  at : Int,
+  stands : () -> Bool,
+  done : () -> Unit,
+) -> Unit {
+  if !stands() || at >= src.size {
+    done()
+    return
+  }
+  let end = if at + views::UPLOAD_PART < src.size { at + views::UPLOAD_PART } else { src.size }
+  (src.read_k)(at, end, fn(got : Result[Bytes, String]) -> Unit {
+    if !stands() {
+      done()
+      return
+    }
+    match got {
+      Ok(bytes) if bytes.length() == end - at =>
+      kept.keep_k(id, "sent", 0L, src.size.to_int64(), type_, at.to_int64(), bytes, fn() -> Unit {
+        self.composer_keep_sent(kept, id, src, type_, end, stands, done)
+      })
+      _ => kept.forget_k(id, done)
+    }
   })
 }
 
@@ -475,11 +512,6 @@ fn ClientCore::composer_upload(self : ClientCore, st : String, id : String, name
               Some((w, h)) => j_set_field(j_set_field(file, "width", base_codec::json_int(w)), "height", base_codec::json_int(h))
               None => file
             }
-            upload.source = None
-            upload.done = Some(file)
-            self.composer_uploads.sources.remove(id)
-            self.composer_uploads.held.remove(id)
-            (src.release)()
             // (what its station said written down for its message, before the message can take it: where it went up,
             // a new chat's too)
             // (one never written down, past what is kept whole: written down now with what its station said)
@@ -494,8 +526,45 @@ fn ClientCore::composer_upload(self : ClientCore, st : String, id : String, name
                 ("done", file),
               ]))
             }
-            change(fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, Some(file), None, false) })
-            finish(Ok(file))
+            let complete = fn() -> Unit {
+              if !stands() {
+                failed(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }, false)
+                return
+              }
+              upload.source = None
+              upload.done = Some(file)
+              self.composer_uploads.sources.remove(id)
+              self.composer_uploads.held.remove(id)
+              (src.release)()
+              change(fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, Some(file), None, false) })
+              finish(Ok(file))
+            }
+            let path = cj_string(file, "path").unwrap_or("")
+            if path.length() == 0 || size <= 0L || size > views::KEEP_OUTBOX_MOST {
+              complete()
+              return
+            }
+            let parts = path.split("/")
+            let sent = sent_kept_id(st, parts[parts.length() - 1])
+            let cached = self.drive_kept
+            let from = outbox_kept_id(id)
+            cached.rename_k(from, sent, "sent", size, fn(moved : Bool) -> Unit {
+              if moved || !stands() {
+                complete()
+                return
+              }
+              cached.forget_k(from, fn() -> Unit {
+                if !stands() {
+                  complete()
+                  return
+                }
+                let type_ = match cached.upload_noted(id) {
+                  Some(note) => cj_string(note, "type").unwrap_or("")
+                  None => ""
+                }
+                self.composer_keep_sent(cached, sent, src, type_, 0, stands, complete)
+              })
+            })
           }
           UploadOut::Refused(status, body) => failed(upload_refused_error(self.lang, status, body), false)
           UploadOut::Failed(status, body) =>

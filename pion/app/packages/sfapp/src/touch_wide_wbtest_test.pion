@@ -118,7 +118,7 @@ test "touch wide: a message's words held, the passage's handles at its ends in t
       }
     }
   } else {
-    { let __mbt_aa_20 = "no handles over what the finger picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at touch_wide_wbtest.mbt:86: " + __mbt_aa_20) }
+    { let __mbt_aa_20 = "no handles over what the finger picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(invar_dbg_picking(__mbt_dbg_o_0)), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at touch_wide_wbtest.mbt:86: " + __mbt_aa_20) }
   }
 }
 

@@ -50,7 +50,7 @@ pub fn chat_move_watch(src : Source, station : String, session : String, prev_at
   let scope_ = "chat-move-watch/" + key
   let sub = hold(src, scope_, "chatRow", ({ let __mbt_pairs_35_41 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("session", mbt_compat::MbtJson::String(session))]; mbt_compat::ordered_map_from_array(__mbt_pairs_35_41) }))
   let stopped = mbt_compat::ref_new(false)
-  let dispose : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+  let dispose : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
   let stop = fn() {
     if stopped.v {
       return

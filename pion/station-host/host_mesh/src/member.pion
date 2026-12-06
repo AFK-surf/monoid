@@ -211,23 +211,6 @@ struct Door {
   mut sid : String
 }
 
-enum MemberStep { Credentials; CredentialRead; CredentialWrite; NextAsk; AskRead(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); ZstdWhole(Int64, Int, String, String); StreamZstdOpen(Int64); StreamZstdPush(Int64, Bool); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); ReverseOpen(Int64); Closing }
-
-// Inbound stream being drained and discarded after an early reply (413 / build floor) so sequential senders do not
-// block on QUIC receive flow control and the shell releases the stream handle cleanly once both halves end.
-struct DiscardStream {
-  conn : Int64
-  mut bytes : Int64
-  mut read_done : Bool
-  mut reply_done : Bool
-  mut aborted : Bool
-}
-
-struct MemberCall {
-  conn : Int64
-  step : MemberStep
-}
-
 struct MemberAsked {
   conn : Int64
   stream : Int64
@@ -264,6 +247,7 @@ struct Members {
   mut sink : Option[(MemberQueue,Int64)]
   // A person's own lock was kept anew: every door is checked again as the call that kept it is done.
   mut recheck : Bool
+  mut authority : Option[RosterLatch]
   // The people whose own lock could not be kept on disk (member_person.pion `PersonKept`).
   quarantined : Map[String,Array[form::Json]]
   // Per-device release builds and moved-workspace floor cache (member_builds.pion).
@@ -274,14 +258,11 @@ struct Members {
   seen : SeenDevices
   // Pre-registered TOFU device keys (member_lock_parts.pion).
   device_keys : DeviceKeysHolder
+  // Leaf transport attachments and NDJSON scope streams (member_leaf.pion).
+  leaves : MemberLeaves
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new()} }
-
-fn Plane::member_issue(self : Plane, conn : Int64, step : MemberStep, call : mesh_door::ShellEnvelope) -> Unit {
-  let id = self.issue(call)
-  self.members.calls.set(id,MemberCall::{conn:conn,step:step})
-}
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:None,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new()} }
 
 // A member's device connected (serve.ts `serve`).
 fn Plane::member_accepted(self : Plane, handle : Int64, device : String) -> Unit {
@@ -435,8 +416,12 @@ fn Plane::member_line(self : Plane, door : Door, line : base_codec::Json, first 
       door.exp = exp
       door.iat = iat
       door.sid = sid
+      self.leaf_authenticated(door.conn,viewer.workspace,exp,secs)
       let fields = [("ok",base_codec::json_bool(true)),("expires_at",base_codec::json_int64(exp))]
       if first {
+        if self.leaf_available() {
+          fields.push(("meshLeaf",base_codec::json_bool(true)))
+        }
         let name = match self.client.store.membership(viewer.workspace,secs.to_double()) { Some(m) if m.name != "" => m.name; _ => match self.client.store.state { Some(s) => s.name; None => "" } }
         fields.push(("station",base_codec::json_str(name)))
         match self.client.store.locked(secs.to_double(),ws=if viewer.home { None } else { Some(viewer.workspace) }) {
@@ -518,6 +503,7 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
     if d.conn == door.conn { self.duplex_cut(token, d) }
   }
   self.reverse_fail_conn(door.conn, "phone connection closed")
+  self.leaf_conn_closed(door.conn)
   self.member_issue(door.conn,Closing,mesh_door::direct_conn_close(door.conn,code,reason))
 }
 
@@ -530,6 +516,8 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
     DuplexRead(token) => { self.duplex_read_done(token,d.bytes,d.error); return true }
     DuplexWrite(token) => { self.duplex_write_done(token,d.error == ""); return true }
     DuplexEnd(token) => { self.duplex_end_done(token,d.error == ""); return true }
+    DuplexMedia(token,answer) => { self.duplex_media_done(token,answer,d.error == "" && decoded(d.json) is Bool(true)); return true }
+    DuplexPathsReply(answer) => { let _ = answer.send(if d.error == "" { d.json } else { "[]" }); return true }
     ReverseOpen(req_id) => { self.reverse_open_done(w,req_id,read_handle(decoded(d.json)),d.error); return true }
     StreamZstdOpen(token) => { self.stream_zstd_opened(token, d); return true }
     StreamZstdPush(token, finishing) => { self.stream_zstd_pushed(token, finishing, d); return true }
@@ -687,7 +675,7 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
     StreamZstdOpen(_) | StreamZstdPush(_, _) => ()
     StreamWrite(token) => self.stream_written(door,token,d.error == "")
     StreamEnd(token) => { match self.members.streams.get(token) { Some(st) => { self.stream_close_zstd(st); door.state.finish_request_stream(st.sid) }; None => () }; let _ = self.members.streams.remove(token) }
-    DuplexRead(_) | DuplexWrite(_) | DuplexEnd(_) | ReverseOpen(_) => ()
+    DuplexRead(_) | DuplexWrite(_) | DuplexEnd(_) | DuplexMedia(_,_) | DuplexPathsReply(_) | ReverseOpen(_) => ()
   }
   true
 }
@@ -794,6 +782,14 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   if api == "/ways" {
     let (status,answer) = self.ways_route(viewer,method,frame.body().to_string(),now,secs,clock_now_ms_host())
     self.member_reply(door,sid,status,"application/json",answer,zstd=want_zstd)
+    return
+  }
+  if api == "/mesh/leaf/events" && method == "GET" {
+    self.leaf_events_open(door,sid,viewer,secs)
+    return
+  }
+  if api == "/mesh/leaf" {
+    self.leaf_route(door,sid,viewer,method,frame.body(),secs)
     return
   }
   let (queue,wake) = match self.members.sink { Some(s) => s; None => { self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is starting; try again shortly\"}"); return } }

@@ -65,7 +65,7 @@ fn field_page_tester(at : (Int, Double, Double), old_field : Bool, f : ui::Field
 fn focus_page_field(t : ui::Tester, at : String) -> Result[Unit, MbtFailure] {
   t.act(view::Role::TextField, .Focus, label="页面输入框")
   t.draw()
-  { let __mbt_aa_1 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_2 : String = "\{at}: the page's field focused: \{mbt_compat::mbt_debug_render(match (mbt_compat::opt_map(t.focused(), fn(s) { (s.role, s.label) })) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_1.0).__mbt_debug_repr()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.1))]) }), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_1 == Some("页面输入框")) { return Err(Failure("assert_eq failed at modal_focus_wbtest.mbt:53" + ": " + __mbt_aa_2)) } }
+  { let __mbt_aa_1 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_2 : String = "\{at}: the page's field focused: \{mbt_compat::mbt_debug_render(match (mbt_compat::opt_map(t.focused(), fn(s) { (s.role, s.label) })) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([invar_dbg_role(__mbt_dbg_t_1.0), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.1))]) }), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_1 == Some("页面输入框")) { return Err(Failure("assert_eq failed at modal_focus_wbtest.mbt:53" + ": " + __mbt_aa_2)) } }
   Ok(())
 }
 

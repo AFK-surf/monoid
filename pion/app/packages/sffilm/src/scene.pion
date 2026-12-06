@@ -7,6 +7,7 @@ import "sfapp"
 import "sfbase"
 import "sffixture"
 import "sfkept"
+import "signals"
 import "ui"
 
 pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
@@ -14,7 +15,7 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
   let mode = arg("MBUI_FIXTURE")
   let dark = arg("MBUI_DARK") == "1"
   let late = whole_ms(arg("MBUI_CORE_MS"))
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(None)
   fn() -> sfbase::Source {
     match src.v {
       Some(s) => s

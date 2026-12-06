@@ -55,9 +55,9 @@ struct PillMorphState {
   is_closing : signals::Signal[Bool]
   superseded : signals::Signal[Bool]
   t_way : motion::NodeWay
-  shell_ref : mbt_compat::Ref[Option[view::View]]
-  last_shell_bounds : mbt_compat::Ref[Option[(Double, Double, Double, Double)]]
-  close_from : mbt_compat::Ref[(Double, Double, Double, Double)]
+  shell_ref : signals::Ref[Option[view::View]]
+  last_shell_bounds : signals::Ref[Option[(Double, Double, Double, Double)]]
+  close_from : signals::Ref[(Double, Double, Double, Double)]
   mut eval_px : Double
   mut eval_py : Double
   mut eval_w : Double
@@ -282,8 +282,8 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       let my_owner = trig.morph_owner
       let superseded = signals::signal(false)
       let layer_leave_end = mbt_compat::ref_new(0.0)
-      let cancel_restore : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
-      let cancel_close_delay : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+      let cancel_restore : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+      let cancel_close_delay : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
       trig.morph_cancel = Some(fn() {
         superseded.set(true)
         match cancel_close_delay.v {
@@ -311,8 +311,8 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       let ty_win = ay + ah * 0.5
       let is_closing = signals::signal(false)
       let t_way = motion::NodeWay::new(0.0)
-      let shell_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-      let last_shell_bounds : mbt_compat::Ref[Option[(Double, Double, Double, Double)]] = mbt_compat::ref_new(Option::None)
+      let shell_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+      let last_shell_bounds : signals::Ref[Option[(Double, Double, Double, Double)]] = mbt_compat::ref_new(Option::None)
       let horizontal_side = (match side { view::Side::Left | view::Side::Right => true, _ => false })
       let pm : PillMorphState = PillMorphState::{
         side: side,

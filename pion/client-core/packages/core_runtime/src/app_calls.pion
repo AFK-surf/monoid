@@ -13,6 +13,7 @@
 
 import "base_codec"
 import "sync"
+import "views"
 
 extern "C" fn pion_core_kept_read(id : Int64, at : Ptr, at_len : Int64, start : Int64, end : Int64) -> Unit
 extern "C" fn pion_core_listen_can() -> Int
@@ -168,13 +169,17 @@ fn listen_close_all() -> Unit {
 
 /// `picked.read {file, start, end}`: the bytes, else why not.
 pub fn picked_read_k(file : Int, start : Int64, end : Int64, k : (Result[Bytes, String]) -> Unit) -> Unit {
+  if start < 0L || end < start || end - start > views::UPLOAD_PART.to_int64() {
+    k(Err("Invalid file part"))
+    return
+  }
   let id = secure_call(fn(f : SecureFrame) -> Unit {
     if f.kind == 2 {
       k(Err(f.text))
     } else {
       k(Ok(f.bytes))
     }
-  })
+  }, settle_on_close=true)
   pion_core_picked_read(id, file, start, end)
 }
 
@@ -193,7 +198,7 @@ pub fn picked_hash_k(file : Int, k : (Option[String]) -> Unit) -> Unit {
       }
       base_codec::JsonParseResult::Err(_) => k(None)
     }
-  })
+  }, settle_on_close=true)
   pion_core_picked_hash(id, file)
 }
 

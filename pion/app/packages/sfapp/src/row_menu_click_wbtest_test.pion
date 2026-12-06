@@ -50,7 +50,7 @@ fn rmc_check_rows(t : ui::Tester, phase : String, click_each? : Bool) -> Unit {
       match target {
         .Dragged(_) => ()
         other =>
-        { let __mbt_aa_5 = false; let __mbt_aa_6 : String = "[\{phase}] row '\{s.label}' at (\{mbt_compat::double_to_string(px)}, \{mbt_compat::double_to_string(cy)}) frac=\{mbt_compat::double_to_string(frac)} rect=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} target_at=\{mbt_compat::mbt_debug_render(((other).__mbt_debug_repr()))}"; if !(__mbt_aa_5) { panic("assertion failed at row_menu_click_wbtest.mbt:33: " + __mbt_aa_6) } }
+        { let __mbt_aa_5 = false; let __mbt_aa_6 : String = "[\{phase}] row '\{s.label}' at (\{mbt_compat::double_to_string(px)}, \{mbt_compat::double_to_string(cy)}) frac=\{mbt_compat::double_to_string(frac)} rect=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} target_at=\{mbt_compat::mbt_debug_render(invar_dbg_target(other))}"; if !(__mbt_aa_5) { panic("assertion failed at row_menu_click_wbtest.mbt:33: " + __mbt_aa_6) } }
       }
     }
     if click_each {
@@ -68,7 +68,7 @@ fn rmc_check_rows(t : ui::Tester, phase : String, click_each? : Bool) -> Unit {
 }
 
 ///|
-fn rmc_make_source(order : signals::Signal[Array[Int]], ver : mbt_compat::Ref[Int]) -> sfbase::Source {
+fn rmc_make_source(order : signals::Signal[Array[Int]], ver : signals::Ref[Int]) -> sfbase::Source {
   let base = fixture_app("home")
   { let __mbt_su_b_10 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "chats" {

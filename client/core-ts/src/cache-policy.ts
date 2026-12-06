@@ -20,3 +20,13 @@ export function coldAfresh(chosen: unknown, enabled: boolean, threshold: number 
 export function afreshThreshold(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : DEFAULT_AFRESH_ABOVE;
 }
+
+/// How long the Antigravity CLI's Gemini prompt cache is taken to keep a conversation (station read/usage.ts `usageNow`:
+/// it tells no writes, and keeps what it holds from minutes to about an hour).
+export const AGY_CACHE_MS = 60 * 60_000;
+
+/** The threshold a cold context of `runtime` goes by: an Antigravity CLI one past its hour goes afresh whatever reading it
+ *  again would cost (its cost is its account's quota, which a cold Gemini context eats whole), where a threshold applies. */
+export function thresholdFor(runtime: unknown, cacheMs: unknown, threshold: number | undefined): number | undefined {
+  return threshold !== undefined && runtime === "agy" && cacheMs === AGY_CACHE_MS ? 0 : threshold;
+}

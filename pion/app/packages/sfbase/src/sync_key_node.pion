@@ -45,8 +45,8 @@ pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, ma
     let resting = motion::NodeWay::new(0.0)
     let back = motion::NodeWay::new(0.0)
     let ticked = motion::NodeWay::new(0.0)
-    let off_wait : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
-    let off_held : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+    let off_wait : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+    let off_held : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
     let last_key = mbt_compat::ref_new(signals::untracked(reset_on))
     host.reacts(fn() { (reset_on(), syncing() is Some(_)) }, fn(pair) {
       let (rk, on) = pair
@@ -212,7 +212,7 @@ pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, ma
       let fade = motion::NodeWay::new(if delay_ms <= 0.0 && signals::untracked(syncing) is Some(_) { 1.0 } else { 0.0 })
       // (there while it shows or fades out: nothing of it made, nothing read of the clock for it, once it has faded)
       let there = signals::signal(false)
-      let off_there : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+      let off_there : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
       mount(k, fn(immediate) {
         (off_there.v)()
         off_there.v = fn() { }

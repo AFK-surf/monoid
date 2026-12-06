@@ -326,7 +326,7 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
     let widths = tracks.widths
     let widths_for = fn(t : MdTable) { (tracks.of)(cells_of(t)) }
     // (its head's row's height, as it comes to in its room: where its copy key's middle is)
-    let head_h : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let head_h : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     // (its own key, whatever its words: two tables of the same each their own menu, copy and picture)
     let scrolled = fn(outer : view::View) {
       let id = outer.id()
@@ -463,7 +463,7 @@ fn table_words_look_line(head : Bool, scale : Double, line_share : Double, line_
 /// told `head_h` as it is made, its links taken by `on_link` (`on_link_hold`); a cell of only the message's images
 /// those images in a row (`cell_images`, md_table_body_node's).
 
-fn table_frame_node(beside : view::View, table : () -> Option[MdTable], widths : () -> (Array[Double], Double), table_id? : Int, head_h? : mbt_compat::Ref[Option[view::View]], on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], scale? : Option[() -> Double], cell_images? : (Array[MdInline]) -> Option[Array[(Double, (view::View, () -> Double) -> Unit)]], rows? : Option[(Int, Int)], rows_by? : () -> Option[(Int, Int)], cell_runs? : (Array[MdInline], Bool) -> Array[text::Run], line_share? : () -> Double, typography? : Option[() -> MdTypography], link_cards? : Option[(TipLayer, (LinkOf) -> Option[LinkCard])], on_link_shown? : Option[(view::View, Array[(String, String, Int)]) -> Unit], loc~ : String = "") -> Unit {
+fn table_frame_node(beside : view::View, table : () -> Option[MdTable], widths : () -> (Array[Double], Double), table_id? : Int, head_h? : signals::Ref[Option[view::View]], on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], scale? : Option[() -> Double], cell_images? : (Array[MdInline]) -> Option[Array[(Double, (view::View, () -> Double) -> Unit)]], rows? : Option[(Int, Int)], rows_by? : () -> Option[(Int, Int)], cell_runs? : (Array[MdInline], Bool) -> Array[text::Run], line_share? : () -> Double, typography? : Option[() -> MdTypography], link_cards? : Option[(TipLayer, (LinkOf) -> Option[LinkCard])], on_link_shown? : Option[(view::View, Array[(String, String, Int)]) -> Unit], loc~ : String = "") -> Unit {
   let table_id = match table_id { Some(__mbt_v) => __mbt_v, None => 0 }
   let head_h = match head_h { Some(__mbt_v) => __mbt_v, None => mbt_compat::ref_new(Option::None) }
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
@@ -685,7 +685,7 @@ fn table_key_node(beside : view::View, key : String, table : () -> Option[MdTabl
 
   let copied = signals::signal(false)
   // (what says it copied no more, a moment of the key's)
-  let copied_off : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let copied_off : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let menu_open = signals::signal(false)
   beside.box(made_for=loc, fn(k) {
     k.transitions_only().owns(fn() { (copied_off.v)() }) |> ignore
@@ -731,10 +731,10 @@ fn table_key_node(beside : view::View, key : String, table : () -> Option[MdTabl
 /// here (table_frame_node) on the page's ground, taken once: take_picture), `menu_open` while it is; once one is
 /// copied a check, `copied` for copied_ms (said on the timeline of `keeps`, the key's room: there however long a
 /// picture takes to be handed out, the key faded out meanwhile or not; `copied_off` calls it off, the key's own).
-fn table_copy_button_node(slot : view::View, keeps : view::View, key : String, table : () -> Option[MdTable], widths_for : (MdTable) -> (Array[Double], Double), copied : signals::Signal[Bool], copied_off : mbt_compat::Ref[() -> Unit], menu_open : signals::Signal[Bool], cell_runs? : (Array[MdInline], Bool) -> Array[text::Run]) -> Unit {
+fn table_copy_button_node(slot : view::View, keeps : view::View, key : String, table : () -> Option[MdTable], widths_for : (MdTable) -> (Array[Double], Double), copied : signals::Signal[Bool], copied_off : signals::Ref[() -> Unit], menu_open : signals::Signal[Bool], cell_runs? : (Array[MdInline], Bool) -> Array[text::Run]) -> Unit {
   let cell_runs = match cell_runs { Some(__mbt_v) => __mbt_v, None => table_cell_runs }
 
-  let button : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let button : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let said = fn() {
     // (a check a moment: said again, from then)
     (copied_off.v)()

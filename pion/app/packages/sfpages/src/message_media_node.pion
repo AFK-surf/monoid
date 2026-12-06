@@ -263,7 +263,7 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
   }
   let shown = signals::signal(false)
   let fade = motion::NodeWay::new(0.0)
-  let due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let due : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   parent.reacts(which, fn(w) {
     (due.v)()
     due.v = fn() { }

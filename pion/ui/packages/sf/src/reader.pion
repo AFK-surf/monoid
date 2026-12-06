@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "paint"
@@ -589,7 +590,7 @@ fn reader_marked(runs : Array[text::Run], drawn : (Int) -> Int, marks : Array[Te
 ///|
 /// A block's heading lines (where the core says the text's headings start) in 600 and a fifth larger, as drawn
 /// (render_chunk's text: `runs`, one run of it).
-fn reader_headings(runs : Array[text::Run], raw : String, start : Int, heads : mbt_compat::OrderedMap[Int, Bool], indent : Bool) -> Array[text::Run] {
+fn reader_headings(runs : Array[text::Run], raw : String, start : Int, heads : collections::OrderedMap[Int, Bool], indent : Bool) -> Array[text::Run] {
   // each heading's drawn range
   let ranges : Array[(Int, Int)] = []
   let n = mbt_compat::utf16_len(raw)

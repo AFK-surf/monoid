@@ -11,6 +11,7 @@
 import "mbt_compat"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 import "view"
 
@@ -86,7 +87,7 @@ fn tape_new_side_node(q : view::View, src : sfbase::Source, ws : String, tips : 
   let key = "new:" + ws
   let close = fn() { new_files_set(src, ws, false) }
   // (the last station it was at kept while none is said, so that sliding out it is not emptied)
-  let last : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+  let last : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
   let address = fn() {
     let now = match sfbase::workspace_in_view(src).0 {
       Some(w) if w.id == ws => new_drive_station(src, w)

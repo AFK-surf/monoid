@@ -217,6 +217,7 @@ export function tell(t: Told, change: StoreChange): boolean {
       return true;
     case "hidden":
       t.marks.push({ table: "hidden_chats", key: { viewer: change.viewer, thread: change.thread } });
+      t.marks.push({ table: "shown_chats", key: { viewer: change.viewer, thread: change.thread } });
       return true;
     case "muted":
       t.marks.push({ table: "muted_chats", key: { viewer: change.viewer, thread: change.thread } });

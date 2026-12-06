@@ -608,8 +608,8 @@ export function parsePrompt(text: string): [Sourced[], string] {
       ts: attr(attrs, "ts") ?? "",
       text: b[0],
       thread: attr(attrs, "thread"),
-      // A person in a Feishu chat is told as one in Slack is.
-      slack: attr(attrs, "via") === "slack" || attr(attrs, "via") === "feishu",
+      // A person in a Feishu or WeChat chat is told as one in Slack is.
+      slack: attr(attrs, "via") === "slack" || attr(attrs, "via") === "feishu" || attr(attrs, "via") === "weixin",
       station: isStationAuthor(attr(attrs, "via")),
       agent: bare(attrs, "bot"),
     });

@@ -1,0 +1,89 @@
+///| mbt_compat/iter: forwards to `collections` (invar#547 graduated `Iter`/`Iter2` there; one type for this repo and invar).
+
+import "collections"
+
+pub fn int_until(start : Int, end : Int, step~ : Int = 1, inclusive~ : Bool = false) -> collections::Iter[Int] {
+  collections::int_until(start, end, step=step, inclusive=inclusive)
+}
+
+pub fn mbt_iter_new[T](f : () -> Option[T]) -> collections::Iter[T] {
+  collections::iter_new(f)
+}
+
+pub fn mbt_iter2_new[K, V](f : () -> Option[(K, V)]) -> collections::Iter2[K, V] {
+  collections::iter2_new(f)
+}
+
+pub fn mbt_iter2_from_iter[K, V](it : collections::Iter[(K, V)]) -> collections::Iter2[K, V] {
+  collections::iter2_from_iter(it)
+}
+
+pub fn arr_iter2[T](xs : Array[T]) -> collections::Iter2[Int, T] {
+  collections::arr_iter2(xs)
+}
+
+pub fn arr_rev_iter[T](xs : Array[T]) -> collections::Iter[T] {
+  collections::arr_rev_iter(xs)
+}
+
+pub fn ordered_map_iter2[K, V](m : collections::OrderedMap[K, V]) -> collections::Iter2[K, V] {
+  collections::ordered_map_iter2(m)
+}
+
+pub fn arr_iter[T](xs : Array[T]) -> collections::Iter[T] {
+  collections::arr_iter(xs)
+}
+
+pub fn fixed_array_iter[T](xs : FixedArray[T]) -> collections::Iter[T] {
+  collections::fixed_array_iter(xs)
+}
+
+pub fn ordered_map_iter_lazy[K, V](m : collections::OrderedMap[K, V]) -> collections::Iter[(K, V)] {
+  collections::ordered_map_iter_lazy(m)
+}
+
+pub fn ordered_map_keys_iter[K, V](m : collections::OrderedMap[K, V]) -> collections::Iter[K] {
+  collections::ordered_map_keys_iter(m)
+}
+
+pub fn ordered_map_values_iter[K, V](m : collections::OrderedMap[K, V]) -> collections::Iter[V] {
+  collections::ordered_map_values_iter(m)
+}
+
+struct IterIntCell {
+  mut v : Int
+}
+
+/// Lazy iterator over Unicode scalars of `String` (MoonBit `String::iter`; lenient
+/// `seq_len`/`seq_scalar` decoding kept as before, not `collections::str_iter`'s strict one).
+pub fn str_iter(s : String) -> collections::Iter[Char] {
+  let pos = IterIntCell::{ v: 0 }
+  let n = s.length()
+  collections::iter_new(fn() -> Option[Char] {
+    let i = pos.v
+    if i >= n {
+      return None
+    }
+    let l = seq_len(s, i)
+    pos.v = i + l
+    Some(seq_scalar(s, i, l).unsafe_to_char())
+  })
+}
+
+/// Lazy reverse iterator over Unicode scalars of `String` (MoonBit `String::rev_iter`).
+pub fn str_rev_iter(s : String) -> collections::Iter[Char] {
+  collections::arr_rev_iter(str_scalars(s))
+}
+
+/// Lazy iterator over `ArrayView[T]`.
+pub fn array_view_iter[T](v : ArrayView[T]) -> collections::Iter[T] {
+  let pos = IterIntCell::{ v: 0 }
+  collections::iter_new(fn() -> Option[T] {
+    let i = pos.v
+    if i >= v.length() {
+      return None
+    }
+    pos.v = i + 1
+    Some(v.get(i))
+  })
+}

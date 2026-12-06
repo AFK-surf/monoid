@@ -581,6 +581,98 @@ test("an agy turn that hears nothing for AGY_STALL_MS with no call open fails as
   assert.equal(keptEnd(options.profile.home, s.id()).status, "error");
 });
 
+test("backgrounded agy tool calls do not disarm the stall watchdog (during turn, across handover, and after steering)", async () => {
+  const time = testClock();
+  const driver = new AgyDriver({ data, clock: time.clock });
+  drivers.push(driver);
+  const expectedStall = {
+    type: "turnEnded",
+    outcome: {
+      kind: "failed",
+      reason: "network",
+      message: `Antigravity CLI heard nothing from its model for ${AGY_STALL_MS / 60_000} minutes with no tool running: its process was ended`,
+      stalled: true,
+    },
+  };
+
+  // 1. Backgrounded tool call stays in_progress while the model resumes thinking, then stalls silently.
+  const bg = setup();
+  const s1 = await driver.open(bg.options, (e) => bg.events.push(e));
+  await s1.prompt("deaf-bg-call");
+  await until(() => heardDelta(bg.events, "continuing after background"));
+  await settle(5);
+  await time.adjust(AGY_STALL_MS - 1);
+  await settle(20);
+  assert.deepEqual(ended(bg.events), [], "not stalled before AGY_STALL_MS");
+  await time.adjust(1);
+  await until(() => closed(bg.events));
+  assert.deepEqual(ended(bg.events), [expectedStall], "backgrounded call does not disarm stall deadline");
+
+  // 2. Handover with ONLY a backgrounded call in live.open/live.background still stalls at AGY_STALL_MS.
+  const bgHand = setup();
+  const s2 = await driver.open(bgHand.options, (e) => bgHand.events.push(e));
+  await s2.prompt("deaf-bg-call");
+  await until(() => heardDelta(bgHand.events, "continuing after background"));
+  await driver.freeze();
+  const bgSnap = s2.snapshot();
+  assert.deepEqual(bgSnap.live.background, ["call:bg1"], "snapshot preserves live.background");
+  s2.detach();
+  await allLeft();
+  const next1 = new AgyDriver({ data, clock: time.clock });
+  drivers.push(next1);
+  const bgLater: RuntimeEvent[] = [];
+  await next1.adopt(bgHand.options, bgSnap, (e) => bgLater.push(e));
+  await settle(5);
+  await time.adjust(AGY_STALL_MS);
+  await until(() => closed(bgLater));
+  assert.deepEqual(ended(bgLater), [expectedStall], "seeded backgrounded call does not disarm stall after handover");
+
+  // 3. Handover with BOTH a backgrounded call (bg1) and a foreground call (d1): holds off while d1 runs,
+  //    then stalls at AGY_STALL_MS once d1 finishes even though bg1 remains open.
+  const mixed = setup();
+  const s3 = await driver.open(mixed.options, (e) => mixed.events.push(e));
+  await s3.prompt("deaf-bg-and-fg");
+  await until(() => mixed.events.some((e) => e.type === "live" && e.event.kind === "start" && e.event.id === "call:d1"));
+  await driver.freeze();
+  const mixedSnap = s3.snapshot();
+  assert.deepEqual(mixedSnap.live.background, ["call:bg1"], "mixed snapshot marks only bg1 as backgrounded");
+  s3.detach();
+  await allLeft();
+  const next2 = new AgyDriver({ data, clock: time.clock });
+  drivers.push(next2);
+  const mixedLater: RuntimeEvent[] = [];
+  const adoptedMixed = await next2.adopt(mixed.options, mixedSnap, (e) => mixedLater.push(e));
+  await settle(5);
+  await time.adjust(AGY_STALL_MS * 2);
+  await settle(20);
+  assert.deepEqual(ended(mixedLater), [], "foreground call d1 still holds off stall deadline");
+  adoptedMixed.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/finish-call" }));
+  await until(() => mixedLater.some((e) => e.type === "live" && e.event.kind === "end" && e.event.id === "call:d1"));
+  await settle(5);
+  await time.adjust(AGY_STALL_MS);
+  await until(() => closed(mixedLater));
+  assert.deepEqual(ended(mixedLater), [expectedStall], "finishing foreground call re-arms stall while bg1 remains open");
+
+  // 4. Steering into a turn with an open call (promptTakeover) clears the backgrounded call on superseded prompt answer.
+  const steered = setup();
+  const s4 = await driver.open(steered.options, (e) => steered.events.push(e));
+  await s4.prompt("hold-bg-call");
+  await until(() => steered.events.some((e) => e.type === "live" && e.event.kind === "start" && e.event.id === "call:bg1"));
+  await settle(5);
+  await time.adjust(AGY_STALL_MS * 2);
+  await settle(20);
+  assert.deepEqual(ended(steered.events), [], "foreground call holds off stall before steering");
+  const askedBeforeSteer = time.asked();
+  assert.equal(await s4.steer("deaf-silent"), true);
+  await time.begun(askedBeforeSteer + 1);
+  await time.adjust(AGY_STALL_MS - 1);
+  await settle(20);
+  assert.deepEqual(ended(steered.events), [], "not stalled before AGY_STALL_MS after steering");
+  await time.adjust(1);
+  await until(() => closed(steered.events));
+  assert.deepEqual(ended(steered.events), [expectedStall], "superseded prompt answer clears backgrounded call and arms stall");
+});
+
 test("non-agy ACP session keeps 15-minute stall timeout and omits stalled flag so it surfaces the failure notice immediately", async () => {
   const { AcpDriver, AcpSession } = await import("../src/agents/acp.ts");
   const { driverCapabilities } = await import("../src/agents/runtime.ts");
@@ -1494,6 +1586,10 @@ test("which profiles run it, and none of the machine's Google accounts", (t) => 
   assert.equal(env.GOOGLE_APPLICATION_CREDENTIALS, undefined);
   const own = agyEnv({ ...options, profile: { ...options.profile, access: { kind: "env" }, env: {} } });
   assert.equal(own.GEMINI_API_KEY, undefined);
+  // The most context it runs with (sessions/context-cap.ts) is where it compacts, over what the profile says.
+  assert.equal(env.AGY_CLI_AUTO_COMPACT_OVERRIDE, undefined);
+  const capped = agyEnv({ ...options, context: 400_000, profile: { ...options.profile, env: { ...(options.profile.env ?? {}), AGY_CLI_AUTO_COMPACT_OVERRIDE: "90%" } } });
+  assert.equal(capped.AGY_CLI_AUTO_COMPACT_OVERRIDE, "400000");
 });
 
 test("a Google account: signed in in its terminal interface (the way chosen, Google's page relayed, the code pasted back), in the profile's files; then checked, and its sessions run on it", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {

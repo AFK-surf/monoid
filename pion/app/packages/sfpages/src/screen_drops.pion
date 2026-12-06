@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -187,7 +188,7 @@ fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, plan
   let size = d.bytes.length()
   let len = if size - have < planned { size - have } else { planned }
   let part = mbt_compat::bytes_makei(len, fn(i) { d.bytes[have + i] })
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(self.station)), ("root", mbt_compat::MbtJson::String(d.folder)), ("path", mbt_compat::MbtJson::String(d.name.get())), ("id", mbt_compat::MbtJson::String(d.id.get())), ("offset", mbt_compat::MbtJson::Number(have.to_double(), Option::None)), ("total", mbt_compat::MbtJson::Number(size.to_double(), Option::None))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(self.station)), ("root", mbt_compat::MbtJson::String(d.folder)), ("path", mbt_compat::MbtJson::String(d.name.get())), ("id", mbt_compat::MbtJson::String(d.id.get())), ("offset", mbt_compat::MbtJson::Number(have.to_double(), Option::None)), ("total", mbt_compat::MbtJson::Number(size.to_double(), Option::None))])
   (self.src.call_bytes)("drive.upload.part", mbt_compat::MbtJson::Object(params), part, fn(r) {
     // let go of meanwhile: what the station says of it is not this list's any more
     if !self.is_active_principal() || !self.still_going(d) {

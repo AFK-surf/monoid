@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "motion"
@@ -162,7 +163,7 @@ pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> 
       if sfbase::restart_interrupted_gone.is_empty() {
         return
       }
-      let listed : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+      let listed : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
       for station in stations {
         listed.set(station, true)
       }
@@ -246,19 +247,19 @@ pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> 
 ///|
 /// One-shot exact key diff projected before a group collapse/expand toggle and consumed once by `scrolls_window`'s `laid`.
 struct CurtainPlan {
-  come : mbt_compat::OrderedMap[String, Bool]
-  go : mbt_compat::OrderedMap[String, Bool]
-  curtain : mbt_compat::OrderedMap[String, Bool]
+  come : collections::OrderedMap[String, Bool]
+  go : collections::OrderedMap[String, Bool]
+  curtain : collections::OrderedMap[String, Bool]
 }
 
 ///|
 /// Project the exact visible `"sub/..."`, `"r/..."`, and `"gmore/..."` keys in grouped mode for a given collapse predicate `is_collapsed`.
-fn grouped_visible_curtain_keys(cur_days : Array[sfbase::ChatDay], mlines : Array[String], active_row_key : String, gone_item : (String) -> Option[sfbase::ChatItem], is_collapsed : (String) -> Bool) -> mbt_compat::OrderedMap[String, Bool] {
-  let day_by_key : mbt_compat::OrderedMap[String, sfbase::ChatDay] = mbt_compat::ordered_map_new()
+fn grouped_visible_curtain_keys(cur_days : Array[sfbase::ChatDay], mlines : Array[String], active_row_key : String, gone_item : (String) -> Option[sfbase::ChatItem], is_collapsed : (String) -> Bool) -> collections::OrderedMap[String, Bool] {
+  let day_by_key : collections::OrderedMap[String, sfbase::ChatDay] = mbt_compat::ordered_map_new()
   for d in cur_days {
     day_by_key.set(d.key, d)
   }
-  let vis : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let vis : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let mut cur_gkey = ""
   let mut cur_collapsed = false
   let flush_gmore = fn(gk : String, col : Bool) {
@@ -311,12 +312,12 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
   let pane_grouped = signals::untracked(fn() { query().group_by == "project" })
   let read = fn() { sfbase::chats_of_query(src, id, query()) }
   let scroll = list_scroll(key)
-  let curtain_plan : mbt_compat::Ref[Option[CurtainPlan]] = mbt_compat::ref_new(Option::None)
-  let curtain_plan_gen : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let curtain_plan : signals::Ref[Option[CurtainPlan]] = mbt_compat::ref_new(Option::None)
+  let curtain_plan_gen : signals::Ref[Int] = mbt_compat::ref_new(0)
   // (the open chat's row kept in its collapsed group, and each row so kept or let go of until when it makes its way:
   // opening another chat lets it go as a row gone does, not at once)
-  let collapsed_kept : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let kept_moves : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let collapsed_kept : signals::Ref[String] = mbt_compat::ref_new("")
+  let kept_moves : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
   let kept_moving = fn(k : String) {
     match mbt_compat::ordered_map_get_mapkey(kept_moves, k) {
       Some(until) => v.cause_at() < until
@@ -360,7 +361,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
   let day_lines : signals::Signal[Array[String]] = signals::signal([])
   // (how many times the order shown has been said: what follows it told as it changes)
   let revision : signals::Signal[Int] = signals::signal(0)
-  let seen : mbt_compat::Ref[Array[sfbase::ChatDay]] = mbt_compat::ref_new([])
+  let seen : signals::Ref[Array[sfbase::ChatDay]] = mbt_compat::ref_new([])
   let stamp = mbt_compat::ref_new(0)
   // A count alone helps diagnose the work of opening a list, without recording any chat's name or contents.
   let recorded_rows = mbt_compat::ref_new(-1)
@@ -404,7 +405,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     said_stamp.v = at.0
     said_hold.v = hold
     let shown = sfbase::held_order(key, days, hold)
-    let by_name : mbt_compat::OrderedMap[String, sfbase::ChatItem] = mbt_compat::ordered_map_new()
+    let by_name : collections::OrderedMap[String, sfbase::ChatItem] = mbt_compat::ordered_map_new()
     let names : Array[String] = []
     for d in shown {
       for item in d.items {
@@ -487,9 +488,9 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     let active_rk = active_row_key_in(cur_days, signals::untracked(open_chat))
     let before = grouped_visible_curtain_keys(cur_days, mlines, active_rk, fn(k) { motion.gone_item(k) }, fn(gk) { signals::untracked(fn() { sfbase::group_collapsed(src, id, gk) }) })
     let after = grouped_visible_curtain_keys(cur_days, mlines, active_rk, fn(k) { motion.gone_item(k) }, next_collapsed)
-    let come : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-    let go : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-    let curtain : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+    let come : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+    let go : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+    let curtain : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
     { let __mbt_mit_472 = mbt_compat::ordered_map_iter_lazy(after); while true { match (__mbt_mit_472.next)() { Some((k, _)) => {
       if !mbt_compat::ordered_map_contains_mapkey(before, k) {
         come.set(k, true)
@@ -571,7 +572,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         // Walk `motion.lines(day_lines.get())` so archived-undo rows stay visible in grouped mode too.
         // Keep the currently active chat visible even when its project group is collapsed.
         let cur_days = days()
-        let day_by_key : mbt_compat::OrderedMap[String, sfbase::ChatDay] = mbt_compat::ordered_map_new()
+        let day_by_key : collections::OrderedMap[String, sfbase::ChatDay] = mbt_compat::ordered_map_new()
         for d in cur_days {
           day_by_key.set(d.key, d)
         }
@@ -688,9 +689,9 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
   })
   // Prewarm shaping and subpixel glyph rasterization for upcoming offscreen rows after a drawn frame
   // without creating View nodes or scheduling extra frames.
-  let warm_queued : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let warm_env : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let warmed : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
+  let warm_queued : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let warm_env : signals::Ref[String] = mbt_compat::ref_new("")
+  let warmed : collections::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
   v.owns(fn() {
     warm_queued.v = false
     warm_env.v = ""
@@ -1376,14 +1377,14 @@ fn search_tucked(view : Option[sfbase::ChatsView]) -> Bool {
 /// line is kept (their 撤销 offered there) till that is over.
 struct RowsMotion {
   mut last : Array[String]
-  mut last_items : mbt_compat::OrderedMap[String, sfbase::ChatItem]
+  mut last_items : collections::OrderedMap[String, sfbase::ChatItem]
   mut had : Bool
   mut stint : Int
   mut held : Int
   mut watched : Bool
-  quiet : mbt_compat::OrderedSet[String]
-  undo_lines : mbt_compat::OrderedMap[String, (Option[sfbase::ChatItem], String)]
-  closed : mbt_compat::OrderedSet[String]
+  quiet : collections::OrderedSet[String]
+  undo_lines : collections::OrderedMap[String, (Option[sfbase::ChatItem], String)]
+  closed : collections::OrderedSet[String]
   told : signals::Signal[Int]
   mut syncing : Bool
 }
@@ -1413,7 +1414,7 @@ fn day_keys(days : Array[sfbase::ChatDay]) -> Array[String] {
   for d in days {
     out.push("h/" + d.key)
     let mut bi = 0
-    let seen_sub : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+    let seen_sub : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
     for i, item in d.items {
       while bi < d.day_breaks.length() && d.day_breaks[bi].0 < i {
         bi += 1
@@ -1821,7 +1822,7 @@ fn day_line(key : String) -> Bool {
 /// what it said before the list was let go of; till it is, and as it is first told, nothing of it makes its way.
 /// `syncing`: what changed since the app was last with the stations is still coming (ChatsView's syncing): what the
 /// stations bring in then, and the batch that ends it, is there at once, but a row archived here from the list.
-fn RowsMotion::said(self : RowsMotion, v : view::View, lines : Array[String], by_name : mbt_compat::OrderedMap[String, sfbase::ChatItem], current : Bool, watched : Bool, stint : Int, asked : Int, live : Bool, syncing : Bool) -> Unit {
+fn RowsMotion::said(self : RowsMotion, v : view::View, lines : Array[String], by_name : collections::OrderedMap[String, sfbase::ChatItem], current : Bool, watched : Bool, stint : Int, asked : Int, live : Bool, syncing : Bool) -> Unit {
   let was = self.last
   let catching_up = syncing || self.syncing
   self.syncing = syncing
@@ -1865,7 +1866,7 @@ fn RowsMotion::said(self : RowsMotion, v : view::View, lines : Array[String], by
       _ => ()
     }
     // (archived from its row: its line kept whole after the last line before it that stays, its 撤销 there)
-    let here : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
+    let here : collections::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
     for k in lines {
       here.insert(k)
     }

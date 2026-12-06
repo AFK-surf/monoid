@@ -106,7 +106,7 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   }, loc="src/sfapp/narrow_shell.mbt:76:3-84:5@stillfail")
   // trackpad left-swipe forward along the app's history on web/desktop narrow windows, mirroring wide frames
   let fwd_hint = sfdesk::back_hint_new(v)
-  let fwd_held : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+  let fwd_held : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
   v.follows_forward(when=fn() { sfbase::history_forward_step(src) is Some(_) }, fn(step) {
     let f = match (step, fwd_held.v) {
       (view::BackStep::Began(_, _), _) => {
@@ -142,7 +142,7 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   |> ignore
   // (none kept of another workspace: those put by left for good only when switching between two distinct workspaces,
   // never on initial mount or transient None during unrelated workspace invalidation)
-  let last_ws : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+  let last_ws : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
   v.reacts(fn() { mbt_compat::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }) }, fn(next) {
     match (last_ws.v, next) {
       (Some(prev), Some(cur)) if prev != cur => {
@@ -753,11 +753,11 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     // (sfpages' service_page_node, preview_file_page_node)
     .Service(station, job) =>
     made("service/" + station + "/" + job, fn(p, core, _here, frame, _stint, _acts) {
-      sfpages::service_page_node(p, src, station, job, core.pop, fn() { frame().top }, fn() { frame().foot })
+      sfpages::page_of_service_node(p, src, .Service(station, job), core.pop, fn() { frame().top }, fn() { frame().foot })
     })
     .PreviewFile(station, key, path, name) =>
     made("preview-file/" + station + "/" + key + "/" + path, fn(p, core, _here, frame, _stint, _acts) {
-      sfpages::preview_file_page_node(p, src, station, key, path, name, core.pop, fn() { frame().top }, fn() {
+      sfpages::page_of_service_node(p, src, .PreviewFile(station, key, path, name), core.pop, fn() { frame().top }, fn() {
         frame().foot
       })
     })

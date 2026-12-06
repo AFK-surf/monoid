@@ -37,6 +37,7 @@ int32_t stq_clear_bindings(int64_t stmt);
 int32_t stq_step(int64_t stmt);
 // Single-owner thread contract: caller must serialize all calls on the same db/stmt handle.
 int32_t stq_stmt_readonly(int64_t stmt);
+int32_t stq_stmt_status(int64_t stmt, int32_t op, int32_t reset);
 // Single-owner thread contract: caller must serialize all calls on the same db/stmt handle.
 int32_t stq_bind_parameter_count(int64_t stmt);
 

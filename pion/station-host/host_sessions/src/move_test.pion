@@ -1,4 +1,7 @@
 import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 
 fn move_db() -> sql_db::Db {
@@ -47,6 +50,26 @@ test "GET /moved pages every chat shown there and none gone but not shown" {
   db.close()
 }
 
+test "GET /moved finds the first visible chat after 500 rows of another workspace" {
+  let db = move_db()
+  let _ = db.exec("WITH RECURSIVE keys(n) AS (VALUES (0) UNION ALL SELECT n+1 FROM keys WHERE n<500) INSERT INTO sessions SELECT printf('k%04d',n),CASE WHEN n<500 THEN 'handed:w2' ELSE 'handed:w3' END,NULL FROM keys")
+  let _ = db.exec("INSERT INTO handed_over SELECT key,'B',substr(ws,8),7,42,1 FROM sessions WHERE key LIKE 'k%'")
+  let page = match moved_rows(db, "w3", "w1", "", 500) {
+    Ok(rows) => rows
+    Err(e) => panic(e)
+  }
+  if page.length() != 1 || !(base_codec::json_get(page[0], "session") is Some(Str("k0500"))) {
+    panic("the first page must contain the one visible move")
+  }
+  if !(base_codec::json_get(moved_page_json(page, 500), "complete") is Some(Bool(true))) {
+    panic("short GET /moved page must report complete: true")
+  }
+  if !(base_codec::json_get(moved_page_json(page, 1), "complete") is Some(Bool(false))) {
+    panic("full GET /moved page must report complete: false")
+  }
+  db.close()
+}
+
 test "a chat said gone takes no letter here, from this station or another" {
   let db = move_db()
   debug_assert(can_accept_letter(db,"me").is_ok(),"one here takes it")
@@ -63,4 +86,85 @@ test "MoveHandle peer route list covers every handled move.* method without over
     debug_assert(!SERVED.contains(m),"MOVE_SERVED must not collide with remote SERVED: " + m)
     debug_assert(!m.starts_with("move.vault."),"MOVE_SERVED must not overlap move.vault.*: " + m)
   }
+}
+
+test "MoveHandle peer_tool holds UpdateHold while executing both told and direct paths and releases on completion or error" {
+  let h = MoveHandle::{
+    asks: Channel::new(4),
+    peers: host_mesh::PeerQueue::new(),
+    turns: Channel::new(4),
+    state: Mutex::new(Map::new()),
+    share: None,
+    waiting: Mutex::new(Map::new()),
+    pending: Mutex::new(Map::new()),
+    logins: host_upkeep::MachineLogins::new(),
+    rosters: host_mesh::RosterLatch::new(),
+    exchanging: Mutex::new(Map::new()),
+    unanswered: Mutex::new(Map::new()),
+  }
+  let plane = host_mesh::PlaneInbox::new()
+  let base = host_runtime::update_holds_count()
+
+  // 1. Told path (told != ""): UpdateHold is acquired before spawning, stays active during exec + on_told_end, and returns to base after.
+  let req_told = host_mesh::PeerRequest::local(
+    "w1",
+    "st-peer",
+    "{\"method\":\"move.tool\",\"told\":\"tool:move:abc\",\"args\":{\"action\":\"status\"}}",
+    plane,
+  )
+  let mut saw_before_exec = false
+  let mut saw_in_exec = false
+  let mut saw_in_end = false
+  let mut ran_told : Option[() -> Unit] = None
+  h.peer_tool_with(
+    req_told,
+    fn(f : () -> Unit) -> Unit {
+      saw_before_exec = host_runtime::update_holds_count() == base + 1
+      ran_told = Some(f)
+    },
+    fn(_ws : String, _raw : String) -> Result[String, String] {
+      saw_in_exec = host_runtime::update_holds_count() == base + 1
+      Ok("{\"ok\":true}")
+    },
+    fn(_peer : String, _ws : String, _told : String, _r : Result[String, String]) -> Unit {
+      saw_in_end = host_runtime::update_holds_count() == base + 1
+    },
+  )
+  debug_assert(saw_before_exec && host_runtime::update_holds_count() == base + 1, "told path acquires UpdateHold before spawn")
+  match ran_told { Some(f) => f(); None => panic("expected spawned told closure") }
+  debug_assert(saw_in_exec && saw_in_end, "told path keeps UpdateHold active across exec and tool_ended")
+  debug_assert(host_runtime::update_holds_count() == base, "told path releases UpdateHold after completion")
+
+  // 2. Direct path (told == "") returning Err: UpdateHold is active during exec and released on error.
+  let req_direct = host_mesh::PeerRequest::local(
+    "w1",
+    "st-peer",
+    "{\"method\":\"move.tool\",\"args\":{\"action\":\"plan\"}}",
+    plane,
+  )
+  let mut saw_direct_exec = false
+  let mut ran_direct : Option[() -> Unit] = None
+  h.peer_tool_with(
+    req_direct,
+    fn(f : () -> Unit) -> Unit { ran_direct = Some(f) },
+    fn(_ws : String, _raw : String) -> Result[String, String] {
+      saw_direct_exec = host_runtime::update_holds_count() == base + 1
+      Err("boom")
+    },
+    fn(_peer : String, _ws : String, _told : String, _r : Result[String, String]) -> Unit { panic("direct path must not call on_told_end") },
+  )
+  debug_assert(host_runtime::update_holds_count() == base + 1, "direct path acquires UpdateHold before spawn")
+  match ran_direct { Some(f) => f(); None => panic("expected spawned direct closure") }
+  debug_assert(saw_direct_exec, "direct path keeps UpdateHold active during exec")
+  debug_assert(host_runtime::update_holds_count() == base, "direct path releases UpdateHold on error")
+
+  // 3. Early refusal (empty workspace) never leaks an UpdateHold.
+  let req_bad = host_mesh::PeerRequest::local("", "st-peer", "{\"method\":\"move.tool\"}", plane)
+  h.peer_tool_with(
+    req_bad,
+    fn(_f : () -> Unit) -> Unit { panic("early refusal must not spawn") },
+    fn(_ws : String, _raw : String) -> Result[String, String] { panic("early refusal must not exec") },
+    fn(_peer : String, _ws : String, _told : String, _r : Result[String, String]) -> Unit { panic("early refusal must not end") },
+  )
+  debug_assert(host_runtime::update_holds_count() == base, "early refusal leaves UpdateHold count at base")
 }

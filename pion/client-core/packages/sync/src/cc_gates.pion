@@ -203,9 +203,9 @@ pub fn ClientCore::resolve_moved_chat_target(
         sql::SqlResult::Ok(Some(loc)) => {
           cur_st = loc.station
           cur_sess = Some(loc.session)
-          match loc.thread {
-            Some(mt) => { cur_th = Some(mt) }
-            None => ()
+          cur_th = match loc.thread {
+            Some(mt) => Some(mt)
+            None => self.lookup_thread_for_session(loc.station, loc.session)
           }
         }
         _ => ()
@@ -218,9 +218,9 @@ pub fn ClientCore::resolve_moved_chat_target(
           if loc.session.length() > 0 {
             cur_sess = Some(loc.session)
           }
-          match loc.thread {
-            Some(mt) => { cur_th = Some(mt) }
-            None => ()
+          cur_th = match loc.thread {
+            Some(mt) => Some(mt)
+            None => self.lookup_thread_for_session(loc.station, loc.session)
           }
         }
         _ => ()
@@ -314,19 +314,17 @@ pub fn ClientCore::resolve_consistent_chat_target(
         Some(t) => Some(t)
         None => self.lookup_thread_for_session(st_by_sk, sk)
       }
-      let eff_th = match th_by_th {
-        Some(t) => t
-        None => th
-      }
-      match db_th_for_sk {
-        Some(t2) => if t2 != eff_th {
-          return Err("chat_selector_mismatch: thread " + eff_th.to_string() + " disagrees with session " + sk)
-        }
-        None => ()
+      match (th_by_th, db_th_for_sk) {
+        (Some(t), Some(t2)) if t != t2 =>
+        return Err("chat_selector_mismatch: thread " + t.to_string() + " disagrees with session " + sk)
+        _ => ()
       }
       let db_sk_for_th = match sess_by_th {
         Some(s) => Some(s)
-        None => self.lookup_session_for_thread(st_by_th, eff_th)
+        None => match th_by_th {
+          Some(t) => self.lookup_session_for_thread(st_by_th, t)
+          None => None
+        }
       }
       let eff_sk = match sess_by_sk {
         Some(s) => s
@@ -334,11 +332,12 @@ pub fn ClientCore::resolve_consistent_chat_target(
       }
       match db_sk_for_th {
         Some(s2) => if s2.length() > 0 && s2 != eff_sk {
-          return Err("chat_selector_mismatch: session " + eff_sk + " disagrees with thread " + eff_th.to_string())
+          return Err("chat_selector_mismatch: session " + eff_sk + " disagrees with thread " + th.to_string())
         }
         None => ()
       }
-      Ok((st_by_th, Some(eff_th), Some(eff_sk)))
+      let eff_th = match th_by_th { Some(t) => Some(t); None => db_th_for_sk }
+      Ok((st_by_th, eff_th, Some(eff_sk)))
     }
     _ => Ok(self.resolve_moved_chat_target(st, thread, session))
   }

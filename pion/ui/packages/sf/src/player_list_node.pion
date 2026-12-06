@@ -88,19 +88,27 @@ fn PlayerNode::go(self : PlayerNode, other : String) -> Unit {
 /// while it plays. Its player, `n`'s: one opened under the key before it (a page gone that played the same file) let go
 /// first; where it is kept and it closed as `n` is let go (player_let_go).
 pub fn player_opened(n : view::View, key : String, file : ViewerFile, siblings : () -> Array[ViewerEntry]) -> player::Media {
-  if mbt_compat::ordered_map_get_mapkey(playings, key) is Some(was) && was.opened.untracked() {
+  // (moving here from the node that drew it, a window's or the page's it came back to: the same player, going on as it
+  // is, player_moves)
+  let moving = player_is_moving(key)
+  if mbt_compat::ordered_map_get_mapkey(playings, key) is Some(was) && was.opened.untracked() && !moving {
     player_let_go(key)
+  }
+  if moving {
+    player_moving.remove(key)
   }
   let pl = playing_for(key)
   pl.file = Some(file)
+  pl.holders += 1
   n.owns(fn() {
-    if mbt_compat::ordered_map_get_mapkey(playings, key) is Some(now) && physical_equal(now, pl) {
+    pl.holders -= 1
+    if pl.holders <= 0 && !player_is_moving(key) && mbt_compat::ordered_map_get_mapkey(playings, key) is Some(now) && physical_equal(now, pl) {
       player_let_go(key)
     }
   })
   |> ignore
   // (the wait on where it was left, given up as it opens)
-  let waiting : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let waiting : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let open = fn(start : Double) {
     if pl.opened.untracked() {
       return
@@ -168,7 +176,7 @@ pub fn player_opened(n : view::View, key : String, file : ViewerFile, siblings :
     }
   })
   // where it is, kept every 5 s while it is open and its length known (nothing shown waits for it: `later`)
-  let keeping : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let keeping : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   n.reacts(fn() { pl.media.status().duration > 0.0 }, fn(known) {
     (keeping.v)()
     keeping.v = fn() { }
@@ -479,7 +487,7 @@ fn cue_node(parent : view::View, pn : PlayerNode, shown : (view::View) -> Double
   }, loc="src/controls/player_list_node.mbt:469:3-497:5@ui")
   |> ignore
 }
-fn __mbt_local_player_opened_next_1(__mbt_cap_1_file : ViewerFile, __mbt_cap_1_keeping : mbt_compat::Ref[() -> Unit], __mbt_cap_1_n : view::View, __mbt_cap_1_pl : Playing, at : Double) -> Unit {
+fn __mbt_local_player_opened_next_1(__mbt_cap_1_file : ViewerFile, __mbt_cap_1_keeping : signals::Ref[() -> Unit], __mbt_cap_1_n : view::View, __mbt_cap_1_pl : Playing, at : Double) -> Unit {
   __mbt_cap_1_keeping.v = __mbt_cap_1_n.at_moment(at, later=true, fn() {
     if __mbt_cap_1_pl.media.started() {
       player_keep(__mbt_cap_1_pl, __mbt_cap_1_file)

@@ -235,7 +235,10 @@ fn MeshDir::roster_failed(self : MeshDir, why : String, now : Int64) -> Unit {
 
 fn MeshDir::front_failed(self : MeshDir, why : String, now : Int64) -> Unit {
   if why.contains("no operation mesh") {
-    if !self.old_front { self.said.push("the front is from before meshConfigure: the mesh directory waits for a front that takes it") }
+    if !self.old_front {
+      self.said.push("the front is from before meshConfigure: the mesh directory waits for a front that takes it")
+      let _ = self.plane.leaf_set_available(false)
+    }
     self.old_front = true
     return
   }
@@ -299,11 +302,18 @@ fn MeshDir::apply_rosters(self : MeshDir) -> Result[Unit, String] {
       via_hub: station_common::json_bool_field(item, "viaHub").unwrap_or(false),
     })
   }
+  let removed_ws : Array[String] = []
+  for ws in self.by_ws.keys() {
+    let old_sid = self.by_ws[ws]
+    if !next.contains(old_sid) { removed_ws.push(ws) }
+  }
   self.scopes.clear()
   self.by_ws.clear()
   for sid in next.keys() { self.scopes.set(sid, next[sid]); self.by_ws.set(next[sid].workspace, sid) }
   self.jobs_for_rosters()
   self.reconcile()
+  for ws in removed_ws { let _ = self.plane.leaf_scope_update(ws, None) }
+  for sid in self.scopes.keys() { self.push_leaf_scope(sid) }
   self.watchers_notify("")
   Ok(())
 }

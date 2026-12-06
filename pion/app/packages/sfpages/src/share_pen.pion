@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "paint"
 import "sf"
@@ -71,7 +72,7 @@ fn Pen::box(self : Pen, style? : ui::Style, style_by? : () -> ui::Style, left? :
   let flow = match flow { Some(__mbt_v) => __mbt_v, None => false }
   let line_gap = match line_gap { Some(__mbt_v) => __mbt_v, None => 0.0 }
 
-  let made : mbt_compat::Ref[Option[Pen]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[Pen]] = mbt_compat::ref_new(Option::None)
   self.v.box(fn(b) {
     let p = self.dress(b, pen_style(style, style_by), left?=left, top?=top, right?=right, bottom?=bottom, edges_by?=edges_by, tx=tx, ty=ty, flow=flow, line_gap=line_gap)
     inner(p)
@@ -103,7 +104,7 @@ fn Pen::show(self : Pen, when : () -> Bool, style? : ui::Style, style_by? : () -
 /// while it stays, let go as it goes, at once; each of the style `style_of` its item says, what it holds made by `row`
 /// given it and its item as it is now; put over it so far in from its edges as `edges_of` says of its item as it is
 /// now (Pen::box's `edges_by`).
-fn Pen::each[T : Eq, K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : Pen, items : () -> Array[T], key : (T) -> K, style_of? : (T) -> ui::Style, edges_of? : (T) -> (Option[Double], Option[Double], Option[Double], Option[Double]), row : (Pen, () -> T) -> Unit) -> Unit {
+fn Pen::each[T : Eq, K : collections::Hash + Eq + collections::MapKey](self : Pen, items : () -> Array[T], key : (T) -> K, style_of? : (T) -> ui::Style, edges_of? : (T) -> (Option[Double], Option[Double], Option[Double], Option[Double]), row : (Pen, () -> T) -> Unit) -> Unit {
   self.v.each(at_once=true, items, key, fn(b, item) {
     let it = fn() { item.get() }
     let style = match style_of {
@@ -252,7 +253,7 @@ fn pen_gives(b : view::View, in_row : Bool, base : Option[ui::Patch]) -> Unit {
 /// Over it all, filling it (an old view's layer: a ground drawn over what it holds, what is laid over a picture), a
 /// column; what it holds made by `inner`.
 fn Pen::layer(self : Pen, inner : (Pen) -> Unit) -> Pen {
-  let made : mbt_compat::Ref[Option[Pen]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[Pen]] = mbt_compat::ref_new(Option::None)
   self.v.box(fn(b) {
     b.over(.Is(true), loc="src/sfpages/share_pen.mbt:270:5-270:21@stillfail") |> ignore
     let p = Pen::{ v: b, row: false }
@@ -292,7 +293,7 @@ fn Pen::show_rich(self : Pen, when : () -> Bool, runs : () -> Array[text::Run], 
 ///|
 /// Words as Pen::rich_by makes them for each of `items`, by its key (Pen::each's), as `runs` works them out of its item
 /// as it is now, of `style` (or of the style `style_of` says of its key: which it is of the card).
-fn Pen::each_rich[T : Eq, K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : Pen, items : () -> Array[T], key : (T) -> K, runs : (() -> T) -> Array[text::Run], style~ : ui::TextStyle, style_of? : (K) -> ui::TextStyle, face? : Int) -> Unit {
+fn Pen::each_rich[T : Eq, K : collections::Hash + Eq + collections::MapKey](self : Pen, items : () -> Array[T], key : (T) -> K, runs : (() -> T) -> Array[text::Run], style~ : ui::TextStyle, style_of? : (K) -> ui::TextStyle, face? : Int) -> Unit {
   let face = match face { Some(__mbt_v) => __mbt_v, None => 0 }
 
   self.v.each(at_once=true, items, key, fn(w, item) {

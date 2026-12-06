@@ -152,7 +152,7 @@ fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner,
         Ok(Some(r)) => match sql_db::row_val(r, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
         _ => 0L
       }
-      group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, turn_tid, "")
+      group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, turn_tid, "", data=owner.data, remote_live=owner.remote_live)
       match owner.opener {
         Some(tell) => tell(turn,key,"failed",RESTART_CUT_OFF_NOTICE)
         None => ()

@@ -178,7 +178,7 @@ pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? 
 fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, row~ : Bool, solid? : Bool, body : (view::View) -> view::View, loc~ : String = "") -> view::View {
   let solid = match solid { Some(__mbt_v) => __mbt_v, None => false }
 
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   parent.box(made_for=loc, fn(f) {
     let live = fn() { !disabled() }
     let seen = motion::NodeWay::new(if signals::untracked(disabled) { field_disabled_alpha } else { 1.0 })

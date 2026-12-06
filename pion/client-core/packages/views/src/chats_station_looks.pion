@@ -70,6 +70,19 @@ pub struct StationTroubleIn {
   pub read : Bool
 }
 
+pub fn StationTroubleIn::list_state(s : StationTroubleIn) -> String {
+  let link_state = match cl_str(s.link, "state") { Some(x) => x; None => "connecting" }
+  if !s.online {
+    "offline"
+  } else if link_state == "error" {
+    "error"
+  } else if s.read {
+    if link_state == "reconnecting" { "connecting" } else { "online" }
+  } else {
+    "connecting"
+  }
+}
+
 /// `#chatsOf`'s `trouble`: the stations not working as they should, in a line, and the worst of it (`StationTrouble`);
 /// none while all are. One alone says its station; several say how many, or once what they all say (the device's
 /// network).
@@ -77,16 +90,7 @@ pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String) -> Optio
   // (each: its state, its line, the words said once when every one says the same, its address)
   let troubles : Array[(String, String, Option[String], String)] = []
   for s in stations {
-    let link_state = match cl_str(s.link, "state") { Some(x) => x; None => "connecting" }
-    let state = if !s.online {
-      "offline"
-    } else if link_state == "error" {
-      "error"
-    } else if s.read {
-      if link_state == "reconnecting" { "connecting" } else { "online" }
-    } else {
-      "connecting"
-    }
+    let state = s.list_state()
     if state == "offline" {
       let once = if cl_str(s.link, "cause") == Some("network") { Some(i18n::tr(lang, "core-views.station.network")) } else { None }
       troubles.push(("offline", down_words(s.link, s.name, lang), once, s.address))

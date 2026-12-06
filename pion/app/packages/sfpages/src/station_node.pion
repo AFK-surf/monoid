@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -229,7 +230,7 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
   // (a part pressed and what waits for what it reads: one at a time. Pressed, the choice shows it; what is shown is
   // `part`'s till what it reads is answered, then switched to it whole: station_node's)
   let pressed : signals::Signal[Option[String]] = signals::signal(Option::None)
-  let waiting : mbt_compat::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
+  let waiting : signals::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
   let press = fn(to : String) {
     signals::untracked(fn() {
       guard pressed.get() != Some(to) else { return }
@@ -270,7 +271,7 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
   // (what its blocks are worked out of: the station as their keys read it, so a change of what no key reads runs none
   // of what reads them; and the blocks worked out once, told only as one comes, goes or moves)
   // (and the capabilities it advertises: its terminals' rows are keys of its overview's parts)
-  let keyed = station_narrowed(s, ["copies", "drive", "permissions", "agentEnv", "search", "diagnostics", "elevation", "screenService", "autoChats", "features"])
+  let keyed = station_narrowed(s, ["copies", "drive", "permissions", "agentEnv", "search", "diagnostics", "elevation", "screenService", "autoChats", "context", "features"])
   let blocks_now = signals::computed(fn(_) {
     let s = keyed
     // (being retired, or taking a retired one's chats in: 迁移 first, over its parts, whichever is shown; or something
@@ -395,10 +396,10 @@ fn station_narrowed(s : () -> Option[mbt_compat::MbtJson], overview : Array[Stri
   let now = signals::computed(fn(_) {
     match s() {
       Some(mbt_compat::MbtJson::Object(m)) => {
-        let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+        let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
         { let __mbt_mit_380 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_380.next)() { Some((k, v)) => {
           if k == "overview" {
-            let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+            let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
             for f in overview {
               match settings::field(Some(v), f) {
                 Some(x) => o.set(f, x)
@@ -516,6 +517,10 @@ fn station_settings_keys(s : Option[mbt_compat::MbtJson], manager : Bool) -> Arr
   if has_env || has_search || settings::field(o, "diagnostics") is Some(mbt_compat::MbtJson::Object(_)) || settings::field(o, "elevation") is Some(mbt_compat::MbtJson::Object(_)) || settings::field(o, "screenService") is Some(mbt_compat::MbtJson::Object(_)) || settings::field(o, "autoChats") is Some(mbt_compat::MbtJson::Object(_)) {
     out.push("system")
   }
+  // How its chats go on once their prompt cache is over (station_context's)
+  if settings::field(o, "context") is Some(mbt_compat::MbtJson::Object(_)) {
+    out.push("context")
+  }
   if online && settings::items(settings::field(o, "copies"), "offers").length() > 0 {
     out.push("copies")
   }
@@ -525,7 +530,7 @@ fn station_settings_keys(s : Option[mbt_compat::MbtJson], manager : Bool) -> Arr
 ///|
 /// What a part of station `address`'s page reads by (each read's ask, said where the read is: a topic and its params),
 /// as it reads it: saying so where a part pressed handed it what it asked (sfbase's switch_answered, shown_read).
-fn station_part_read(core : settings::Core, address : String, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])) -> settings::Read {
+fn station_part_read(core : settings::Core, address : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson])) -> settings::Read {
   let r = (core.topic)(ask.0, ask.1).get()
   sfbase::shown_read(station_shown_at(address))
   r
@@ -540,31 +545,31 @@ pub fn station_shown_at(address : String) -> String {
 
 ///|
 /// Its screens (the core's `screens` of station `address`): what its overview's keys and its screens' parts read.
-fn station_screens_ask(address : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+fn station_screens_ask(address : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("screens", ({ let __mbt_pairs_620_15 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(address))]; mbt_compat::ordered_map_from_array(__mbt_pairs_620_15) }))
 }
 
 ///|
 /// How this device reaches station `address` (the core's `stationNet`): its resources' line.
-fn station_net_ask(address : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+fn station_net_ask(address : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("stationNet", ({ let __mbt_pairs_626_18 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(address))]; mbt_compat::ordered_map_from_array(__mbt_pairs_626_18) }))
 }
 
 ///|
 /// Local connection diagnostics of station `address` (the core's `stationDiag`): subscribed only while offline or silent.
-fn station_diag_ask(address : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+fn station_diag_ask(address : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("stationDiag", ({ let __mbt_pairs_632_19 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(address))]; mbt_compat::ordered_map_from_array(__mbt_pairs_632_19) }))
 }
 
 ///|
 /// The workspaces station `address` is in (the core's `memberships`): its 设置's, for its managers.
-fn station_memberships_ask(address : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+fn station_memberships_ask(address : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("memberships", ({ let __mbt_pairs_638_19 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(address))]; mbt_compat::ordered_map_from_array(__mbt_pairs_638_19) }))
 }
 
 ///|
 /// The draft `form` of station `address`'s agents' variables (the core's `agentEnvForm`): its 设置's editor's.
-fn station_env_form_ask(address : String, form : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+fn station_env_form_ask(address : String, form : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("agentEnvForm", ({ let __mbt_pairs_644_20 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(address)), ("form", settings::str(form))]; mbt_compat::ordered_map_from_array(__mbt_pairs_644_20) }))
 }
 
@@ -572,11 +577,11 @@ fn station_env_form_ask(address : String, form : String) -> (String, mbt_compat:
 /// What block `key` of station `address`'s page (`s` whole, as it is now) reads as it is first drawn, each by the ask its
 /// read is made by: what comes of an answer is station_part_then's. Its variables' editor's draft opened as the editor's
 /// first build opens it, once (station_env_form).
-fn station_block_asks(core : settings::Core, here : settings::Here, address : String, s : Option[mbt_compat::MbtJson], manager : Bool, key : String) -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
+fn station_block_asks(core : settings::Core, here : settings::Here, address : String, s : Option[mbt_compat::MbtJson], manager : Bool, key : String) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
   match key {
     "diag" => [station_diag_ask(address)]
     "resources" => if settings::flag(s, "online") { [station_net_ask(address), resources_ask(here, address)] } else { [resources_ask(here, address)] }
-    "allScreens" => ({ let __mbt_sp_1 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_1.push(station_screens_ask(address)); let __mbt_sps_3 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = if terminals_offered(core, s) { [terminals_ask(address)] } else { [] }; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1 })
+    "allScreens" => ({ let __mbt_sp_1 : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_1.push(station_screens_ask(address)); let __mbt_sps_3 : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = if terminals_offered(core, s) { [terminals_ask(address)] } else { [] }; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1 })
     "userPages" | "agentPages" | "screens" => [station_screens_ask(address)]
     "devices" => if (core.devices_on)() { [settings::devices_ask(here)] } else { [] }
     "processes" => [resources_ask(here, address)]
@@ -598,14 +603,14 @@ fn station_block_asks(core : settings::Core, here : settings::Here, address : St
 ///|
 /// What part `part` of station `address`'s page (`s` whole, as it is now) reads as it is first drawn (station_node's
 /// press asks it): each of its blocks' (station_block_asks), its overview's screens first, which say which blocks it has.
-fn station_part_asks(core : settings::Core, here : settings::Here, address : String, s : Option[mbt_compat::MbtJson], manager : Bool, part : String) -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
+fn station_part_asks(core : settings::Core, here : settings::Here, address : String, s : Option[mbt_compat::MbtJson], manager : Bool, part : String) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
   let keys = match part {
     "processes" => ["processes"]
     "settings" => station_settings_keys(s, manager)
     _ => ({ let __mbt_sp_4 : Array[String] = []; __mbt_sp_4.push("screens"); let __mbt_sps_6 : Array[String] = station_overview_keys_by(s, Option::None, terminals=terminals_offered(core, s), has_devices=true, workspaces=manager && (core.workspaces_on)()); for __mbt_spe_5 in __mbt_sps_6 { __mbt_sp_4.push(__mbt_spe_5) }; __mbt_sp_4 })
   }
-  let out : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []
-  let said : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let out : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = []
+  let said : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   for key in keys {
     for ask in station_block_asks(core, here, address, s, manager, key) {
       let k = ask.0 + mbt_compat::MbtJson::Object(ask.1).stringify()
@@ -629,7 +634,7 @@ fn station_logins_shown(view : Option[mbt_compat::MbtJson], online : Bool) -> Ar
 ///|
 /// What part `part` of station `address`'s page (`s` whole, as it is now) reads as it is first drawn once what the press
 /// asked is answered (switch_answered's `then`).
-fn station_part_then(_address : String, _s : Option[mbt_compat::MbtJson], _part : String) -> (((String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson]) -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
+fn station_part_then(_address : String, _s : Option[mbt_compat::MbtJson], _part : String) -> (((String, collections::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson]) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
   fn(_read) { [] }
 }
 
@@ -1052,7 +1057,7 @@ fn all_screens_row_node(row : view::View, core : settings::Core, here : () -> se
   let v = fn() { all_screens_v(core, address) }
   // (the screen `id` as `screens` has it now, else as it was last)
   let screen_of = fn(id : String) -> () -> Option[mbt_compat::MbtJson] {
-    let last : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
+    let last : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
     fn() {
       match mbt_compat::arr_iter(settings::items(v(), "screens")).find_first(fn(sc) { settings::text(Some(sc), "id") == id }) {
         Some(sc) => {
@@ -1122,7 +1127,7 @@ fn all_screens_block(b : view::View, core : settings::Core, here : () -> setting
   let row = mbt_compat::str_exact_view(key, start=11)
   // (as tall as its block, its piece of the card in it as tall: card_piece_node)
   b.grow(.Is(1.0), loc="src/sfpages/station_node.mbt:1297:3-1297:18@stillfail") |> ignore
-  let last : mbt_compat::Ref[sf::CardPiece] = mbt_compat::ref_new(sf::CardPiece::CardWhole)
+  let last : signals::Ref[sf::CardPiece] = mbt_compat::ref_new(sf::CardPiece::CardWhole)
   let piece = fn() {
     let rows = all_screens_rows(core, address, s())
     match mbt_compat::arr_search(rows, row) {
@@ -1518,8 +1523,8 @@ struct LoginRowKey {
   name : String
   at : Int
 }
-impl mbt_compat::MbtHash for LoginRowKey {
-  fn hash_combine(self : LoginRowKey, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for LoginRowKey {
+  fn hash_combine(self : LoginRowKey, hasher : collections::Hasher) -> Unit {
     self.name.hash_combine(hasher)
     self.at.hash_combine(hasher)
   }
@@ -1529,7 +1534,7 @@ pub fn LoginRowKey::hash(self : LoginRowKey) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for LoginRowKey {
+impl collections::MapKey for LoginRowKey {
   fn key_hash(self : LoginRowKey) -> Int {
     mbt_compat::mbt_hash(self)
   }

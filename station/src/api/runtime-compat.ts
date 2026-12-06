@@ -239,7 +239,7 @@ export function runtimeCompatible(r: Request, answer: Answer): Answer {
   // Account writes return an overview, sometimes wrapped with the newly created id. Read-only old clients must
   // not be broken by an unrelated account edit either. Files/preview/module replies never enter this branch.
   const entries = /^\/threads\/[^/]+\/entries$/.test(path);
-  const account = /^\/(profiles|logins|automatic-decisions|archiving|auto-chats|connects|slack|feishu|group|me\/slack)(\/|$)/.test(path);
+  const account = /^\/(profiles|logins|automatic-decisions|archiving|auto-chats|connects|slack|feishu|group|weixin|me\/slack)(\/|$)/.test(path);
   const text = answer.body.toString("utf8");
   const named = text.includes(IDENTITY);
   if (!type && !account && !entries && !named) return answer;

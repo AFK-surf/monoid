@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -278,6 +279,8 @@ pub struct VaultAsk {
   pub station : String
   pub answer : String
   pub lasts : String
+  pub hosts : Array[String]
+  pub save_plain : Bool
 }
 
 ///|
@@ -627,6 +630,8 @@ pub fn message_of(m : mbt_compat::MbtJson) -> Message {
             station: settings::text(a, "station"),
             answer: settings::text(a, "answer"),
             lasts: settings::text(a, "lasts"),
+            hosts: settings::strings(a, "hosts"),
+            save_plain: settings::flag(a, "savePlain"),
           })
           _ => Option::None
         },
@@ -1247,14 +1252,14 @@ fn stations_read(v : Option[mbt_compat::MbtJson]) -> Array[Station] {
 ///|
 /// The workspace's stations as a list's rows (`stations {scope}`: what a row shows, never a station whole), asked one
 /// way wherever they are read so the core is asked them once (the settings' stations_of is the same ask).
-pub fn stations_asked(scope_ : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn stations_asked(scope_ : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   ({ let __mbt_pairs_1334_3 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1334_3) })
 }
 
 ///|
 /// What the workspace's stations' rows are asked of the core by (a topic and its params): what station_rows reads by,
 /// and what a press asks ahead of what reads them.
-pub fn station_rows_ask(scope_ : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+pub fn station_rows_ask(scope_ : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("stations", stations_asked(scope_))
 }
 
@@ -1280,7 +1285,7 @@ pub fn station_marks(src : Source, scope_ : String) -> Array[Station] {
 
 ///|
 /// A chat's topics' params: its station and session.
-pub fn chat_params(r : ChatRef) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn chat_params(r : ChatRef) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   ({ let __mbt_pairs_1367_3 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(r.station)), ("session", mbt_compat::MbtJson::String(r.session))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1367_3) })
 }
 
@@ -1315,7 +1320,7 @@ pub fn job_chat(job : Option[mbt_compat::MbtJson]) -> Option[ChatRef] {
 /// `whole` (where what opens waits for what it shows: gates_opens, MBUI_OPEN_WHOLE): its draft, its workspace's stations
 /// and its jobs' summary too, all its page reads at once as it is first drawn (page_opens), so the composer opens as
 /// tall as its draft and its bar with its jobs' mark, never a frame after.
-pub fn chat_opens(r : ChatRef, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState, whole? : Bool) -> Bool {
+pub fn chat_opens(r : ChatRef, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState, whole? : Bool) -> Bool {
   let whole = match whole { Some(__mbt_v) => __mbt_v, None => false }
 
   // (asked with its view, not after it: all of it asked at once)
@@ -1444,7 +1449,7 @@ fn chat_opening(station : String, v : mbt_compat::MbtJson) -> Opening {
 /// What each link of message `m` is to, as the core says (each link's `to`), by its address: of a person's words' runs
 /// (the first run of each), or of an agent's Markdown (read as the row is, as its words are); none of a person's words
 /// said without runs; `told`: only as the message tells them (its runs, its tree), none read of its words here.
-pub fn message_links_to(m : Message, told? : Bool) -> mbt_compat::OrderedMap[String, sf::LinkTo] {
+pub fn message_links_to(m : Message, told? : Bool) -> collections::OrderedMap[String, sf::LinkTo] {
   let told = match told { Some(__mbt_v) => __mbt_v, None => false }
 
   links_to_of(m.words, m.author_kind, m.mine, m.text, m.md, told=told)
@@ -1453,10 +1458,10 @@ pub fn message_links_to(m : Message, told? : Bool) -> mbt_compat::OrderedMap[Str
 ///|
 /// message_links_to of a message's parts (its `words`, `authorKind`, `mine`, `text` and `md`), so what reads them of its
 /// JSON alone (chat_opening) reads them as a Message's are read.
-fn links_to_of(words : Option[mbt_compat::MbtJson], author_kind : String, mine : Bool, said : String, md : Option[mbt_compat::MbtJson], told~ : Bool) -> mbt_compat::OrderedMap[String, sf::LinkTo] {
+fn links_to_of(words : Option[mbt_compat::MbtJson], author_kind : String, mine : Bool, said : String, md : Option[mbt_compat::MbtJson], told~ : Bool) -> collections::OrderedMap[String, sf::LinkTo] {
   match words {
     Some(mbt_compat::MbtJson::Array(runs)) => {
-      let out : mbt_compat::OrderedMap[String, sf::LinkTo] = mbt_compat::ordered_map_new()
+      let out : collections::OrderedMap[String, sf::LinkTo] = mbt_compat::ordered_map_new()
       for r in runs {
         let href = settings::text(Some(r), "link")
         if href != "" && !mbt_compat::ordered_map_contains_mapkey(out, href) {
@@ -1487,14 +1492,14 @@ pub fn card_login_station(chat_station : String, other : String) -> String {
 ///|
 /// What the core is asked for login `id` of `station` (its card's, and its chat's as it opens: chat_opens): its
 /// `machineLogin`.
-pub fn machine_login_ask(station : String, id : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+pub fn machine_login_ask(station : String, id : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("machineLogin", ({ let __mbt_pairs_1576_20 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1576_20) }))
 }
 
 ///|
 /// What the core is asked for station `station`'s logins (what may be done of them: a login's card's, its page's
 /// 登录's): its `machineLogins`.
-pub fn machine_logins_ask(station : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+pub fn machine_logins_ask(station : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("machineLogins", ({ let __mbt_pairs_1583_21 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1583_21) }))
 }
 
@@ -1503,13 +1508,13 @@ pub fn machine_logins_ask(station : String) -> (String, mbt_compat::OrderedMap[S
 /// each what the others have waiting), asked one way wherever a workspace opening reads them: one topic whichever
 /// workspace is shown, held across a switch. Asked of the one shown, each switch asked another, sent whole (24.6 KB of
 /// the real-size two) for what it said of the others alone.
-pub fn marks_asked() -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn marks_asked() -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   mbt_compat::ordered_map_new()
 }
 
 ///|
 /// The bar needs only whether there are jobs and whether its button has an alarm; the jobs sheet reads the whole list.
-pub fn chat_jobs_summary_params(r : ChatRef) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn chat_jobs_summary_params(r : ChatRef) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let params = chat_params(r)
   params.set("summary", mbt_compat::MbtJson::True)
   params

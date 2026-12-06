@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -113,7 +114,7 @@ struct MemoryParsed {
 #derive(Eq)
 struct MemoryPageModel {
   keys : Array[String]
-  rows : mbt_compat::OrderedMap[String, MemoryRow]
+  rows : collections::OrderedMap[String, MemoryRow]
   builtin_fold_piece : sf::CardPiece
 }
 
@@ -188,10 +189,10 @@ fn parse_memory_value(m : Option[mbt_compat::MbtJson]) -> MemoryParsed {
       let other_raw : Array[(String, MemoryRow)] = []
       let builtin_raw : Array[(String, MemoryRow)] = []
       let builtin_names : Array[String] = []
-      let seen_p : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-      let seen_s : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-      let seen_b : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-      let unique_key = fn(seen : mbt_compat::OrderedMap[String, Bool], prefix : String, name : String) -> String {
+      let seen_p : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+      let seen_s : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+      let seen_b : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+      let unique_key = fn(seen : collections::OrderedMap[String, Bool], prefix : String, name : String) -> String {
         let base = prefix + name
         if mbt_compat::ordered_map_get_mapkey(seen, base) is Option::None {
           seen.set(base, true)
@@ -246,7 +247,7 @@ fn build_memory_page_model(p : MemoryParsed, builtin_open : Bool) -> MemoryPageM
     return MemoryPageModel::{ keys: ["waiting"], rows: mbt_compat::ordered_map_new(), builtin_fold_piece: sf::CardWhole }
   }
   let keys : Array[String] = []
-  let rows : mbt_compat::OrderedMap[String, MemoryRow] = mbt_compat::ordered_map_new()
+  let rows : collections::OrderedMap[String, MemoryRow] = mbt_compat::ordered_map_new()
   if p.global_rows.is_empty() {
     keys.push("global_empty")
   } else {

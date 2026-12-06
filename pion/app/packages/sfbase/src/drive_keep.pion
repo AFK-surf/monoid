@@ -8,10 +8,12 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
 import "sf"
+import "signals"
 import "ui"
 
 // Files kept on the device (still.fail's Android app: FileKinds.kt download, DriveScreen.kt saveToDownloads,
@@ -43,7 +45,7 @@ pub fn dv_fetch_key(station : String, root : String, path : String) -> String {
 /// A `drive.read`'s part kept on the device and answered from there when it is kept (the core's drive-kept.ts, as
 /// DriveCache.kt keeps a drive's files on the phone): `keep` a file read whole or from its start (`file`) or a video's
 /// or song's ranges as played (`played`), the file as its folder lists it (`mtime`, `size`: changed since, read anew).
-pub fn drive_keep(p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], keep : String, mtime : Double, size : Double) -> Unit {
+pub fn drive_keep(p : collections::OrderedMap[String, mbt_compat::MbtJson], keep : String, mtime : Double, size : Double) -> Unit {
   p.set("keep", mbt_compat::MbtJson::String(keep))
   p.set("mtime", mbt_compat::MbtJson::Number(mtime, Option::None))
   p.set("size", mbt_compat::MbtJson::Number(size, Option::None))
@@ -157,7 +159,7 @@ pub fn keep_bytes_now(name : String, mime : String, bytes : Bytes, way? : hostap
 pub fn drive_fetch(src : Source, station : String, root : String, path : String, part : (Bytes) -> Bool, done : (Option[mbt_compat::MbtJson]) -> Unit, row? : String, listed? : Option[(Double, Double)]) -> Unit {
   let key = row.unwrap_or(dv_fetch_key(station, root, path))
   dv_fetches.put(key, 0)
-  let got : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let got : signals::Ref[Int] = mbt_compat::ref_new(0)
   let __mbt_cap_1_done = done; let __mbt_cap_1_got = got; let __mbt_cap_1_key = key; let __mbt_cap_1_listed = listed; let __mbt_cap_1_part = part; let __mbt_cap_1_path = path; let __mbt_cap_1_root = root; let __mbt_cap_1_src = src; let __mbt_cap_1_station = station; ()
   __mbt_local_drive_fetch_next_1(__mbt_cap_1_done, __mbt_cap_1_got, __mbt_cap_1_key, __mbt_cap_1_listed, __mbt_cap_1_part, __mbt_cap_1_path, __mbt_cap_1_root, __mbt_cap_1_src, __mbt_cap_1_station)
 }
@@ -191,8 +193,8 @@ fn keep_now_with(name : String, mime : String, bytes : Bytes, on_kept : (String)
     Option::None => toast_later(failed)
   }
 }
-fn __mbt_local_drive_fetch_next_1(__mbt_cap_1_done : (Option[mbt_compat::MbtJson]) -> Unit, __mbt_cap_1_got : mbt_compat::Ref[Int], __mbt_cap_1_key : String, __mbt_cap_1_listed : Option[Option[(Double, Double)]], __mbt_cap_1_part : (Bytes) -> Bool, __mbt_cap_1_path : String, __mbt_cap_1_root : String, __mbt_cap_1_src : Source, __mbt_cap_1_station : String) -> Unit {
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_1_station)), ("root", mbt_compat::MbtJson::String(__mbt_cap_1_root)), ("path", mbt_compat::MbtJson::String(__mbt_cap_1_path)), ("offset", mbt_compat::MbtJson::Number(__mbt_cap_1_got.v.to_double(), Option::None)), ("length", mbt_compat::MbtJson::Number(drive_part.to_double(), Option::None))])
+fn __mbt_local_drive_fetch_next_1(__mbt_cap_1_done : (Option[mbt_compat::MbtJson]) -> Unit, __mbt_cap_1_got : signals::Ref[Int], __mbt_cap_1_key : String, __mbt_cap_1_listed : Option[Option[(Double, Double)]], __mbt_cap_1_part : (Bytes) -> Bool, __mbt_cap_1_path : String, __mbt_cap_1_root : String, __mbt_cap_1_src : Source, __mbt_cap_1_station : String) -> Unit {
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_1_station)), ("root", mbt_compat::MbtJson::String(__mbt_cap_1_root)), ("path", mbt_compat::MbtJson::String(__mbt_cap_1_path)), ("offset", mbt_compat::MbtJson::Number(__mbt_cap_1_got.v.to_double(), Option::None)), ("length", mbt_compat::MbtJson::Number(drive_part.to_double(), Option::None))])
   match __mbt_cap_1_listed {
     Some(Some((mtime, size))) => drive_keep(p, "file", mtime, size)
     _ => ()

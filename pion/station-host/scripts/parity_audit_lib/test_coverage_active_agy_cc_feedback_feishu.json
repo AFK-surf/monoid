@@ -320,23 +320,30 @@
       {
         "file": "pion/station-host/host_sessions/src/feedback_test.pion",
         "test": "feedback_send makes the report as Node makes it: its key for the same words of a session, the session's context"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-memory-report-ws.test.ts",
+        "test": "blackbox HTTP: feedback-notice (POST /threads/:id/report on stable, payload, viewer duplicate, 400/404, 502 cloud error)"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "POST /threads/:id/report failure-notice report builder, logLines 300-line/48KiB cap, home scrubbing, and 502 cloud error propagation"
+      "report.logs 300-line / 48 KiB truncation, session/time-window filtering, and home-path scrubbing assertions"
     ],
-    "notes": "feedback_report core context/key hashing is covered; POST /threads/:id/report HTTP route and logLines scrubbing remain partial."
+    "notes": "Verified POST /threads/:id/report on stable channel (payload fields, viewer duplicate key, calm/empty/unknown 400/404, cloud 429 -> 502) on real stillfail-station-pion binary; report.logs cap/window/scrubbing assertions remain partial."
   },
   {
     "ts_file": "station/test/feedback-replies.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "feedback_reply argument validation, 404 feedback_not_found wording, offline cloud refusal, and absence of team-reply notice tools"
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/feedback_replies_parity_test.pion",
+        "test": "parity(feedback-replies): feedback_reply sends trimmed answer, validates args, formats 404/offline, and exposes no team-reply tool"
+      }
     ],
-    "notes": "host_sessions/src/feedback.pion implements feedback_reply and never exposes team replies; feedback_reply mock-HTTP unit tests remain partial."
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Verified real SQLite feedback_session, feedback_reply_run trimmed payload and exact wording, argument validation, 404 feedback_not_found wording, offline cloud refusal, and absence of team-reply notice tools in station_tools()."
   },
   {
     "ts_file": "station/test/feishu.test.ts",
@@ -400,5 +407,32 @@
       "quoted parent message fetch (blockquote text, deferred image attachment, recalled-message fallback, and once-per-conversation dedupe)"
     ],
     "notes": "Feishu inbound thread_ts routing is covered; quoted parent message fetch and deferred attachment download remain partial."
+  },
+  {
+    "ts_file": "station/test/weixin.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-main/packages/station_connects/src/station_connects_test.pion",
+        "test": "weixin: thread parsing, origin pinning, markdown/card/cdn parity, bound-user admission and QR status"
+      },
+      {
+        "file": "pion/station-main/packages/station_connects/src/station_connects_test.pion",
+        "test": "weixin crypto: AES-128-ECB PKCS#7, key parsing, and MD5 vectors"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/weixin_live_test.pion",
+        "test": "weixin_process_poll_batch enforces bound-user admission and fail-closed empty userId"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/weixin_routes_test.pion",
+        "test": "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refresh, bind scrub, cancel"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "full mock-HTTP WeixinClient getUpdates/sendMessage/uploadMedia retry and session-expired matrix against a live Pion station binary"
+    ],
+    "notes": "Core Weixin protocol, AES-128-ECB crypto, bound-user admission, media URL pinning, and QR registration flows are unit-tested in Pion; full HTTP mock client retry E2E remains partial."
   }
 ]

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "headless"
 import "mbt_compat"
 import "motion"
@@ -93,13 +94,13 @@ pub fn pick_node(parent : view::View, open : () -> Bool, anchor : (view::View) -
       // the first found that is; ↓ ↑ moving it bring it into sight: `keyed`)
       let active : signals::Signal[Option[String]] = signals::signal(if mbt_compat::arr_iter(choices).any(fn(x) { x.key == chosen && !x.disabled }) { Some(chosen) } else { Option::None }, same=fn(a, b) { a == b })
       let keyed : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
-      let off_of : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+      let off_of : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
       for x in choices {
         if !mbt_compat::ordered_map_contains_mapkey(off_of, x.key) {
           off_of.set(x.key, x.disabled)
         }
       }
-      let search : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+      let search : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
       // (a combobox (@headless.combobox): its search keeps the keyboard, ↓ ↑ move what is active among what is found,
       // Enter picks it, Escape clears what is typed first, then closes it; what it is to a screen reader its own)
       headless::combobox(p, fn() { title }, fn() { mbt_compat::arr_map(found(), fn(x) { x.key }) }, fn() { active.get() }, fn(k) {
@@ -160,7 +161,7 @@ pub fn pick_node(parent : view::View, open : () -> Bool, anchor : (view::View) -
           l.scrolls(list, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), for_in?=mbt_compat::opt_map(search.v, fn(v) { v.id() }), fn(b) {
             b.padding(.Is((side, 0.0, side, 0.0)), loc="src/controls/pick_node.mbt:181:15-181:52@ui") |> ignore
             // (its choices by key, once: they are what it was given, the same while it is open; the first of a key the one)
-            let by_key : mbt_compat::OrderedMap[String, Choice] = mbt_compat::ordered_map_new()
+            let by_key : collections::OrderedMap[String, Choice] = mbt_compat::ordered_map_new()
             for x in choices {
               if !mbt_compat::ordered_map_contains_mapkey(by_key, x.key) {
                 by_key.set(x.key, x)

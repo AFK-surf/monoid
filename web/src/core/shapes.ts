@@ -64,7 +64,7 @@ export interface Creator {
 	id: string;
 	name: string;
 	email?: string;
-	/** local | cloud | slack | feishu */
+	/** local | cloud | slack | feishu | weixin */
 	via: string;
 	/** A Slack person's picture, as their Slack shows it; absent for others and from a station that does not say. */
 	picture?: string;
@@ -588,6 +588,20 @@ export interface FeishuApp {
 	console?: string;
 }
 
+/** A personal WeChat (ClawBot / iLink) connect. */
+export interface WeixinConnect {
+	/** The iLink bot account id returned by QR login. */
+	botId?: string;
+	/** The iLink API base URL for this bot. */
+	baseUrl?: string;
+	/** Display name for the WeChat bot. */
+	botName?: string;
+	/** The bound WeChat user id returned by QR login. */
+	userId?: string;
+	/** Whether a bot token is saved (never exposed to clients). */
+	hasToken?: boolean;
+}
+
 /** A group connect: the IM server of AFK-surf/group it is a member of. */
 export interface GroupConnect {
 	/** The IM server's endpoint id (64 hex). */
@@ -675,6 +689,8 @@ export interface Connect {
 	slack: SlackTokens;
 	/** A Feishu (Lark) connect's app; absent for another kind. */
 	feishu?: FeishuApp;
+	/** A personal WeChat (ClawBot / iLink) connect; absent for another kind. */
+	weixin?: WeixinConnect;
 	/** A group connect's server and who it is there; absent for another kind. */
 	group?: GroupConnect;
 	connection: ConnectState;
@@ -929,6 +945,12 @@ export interface Profile {
 	claudeArtifacts?: boolean;
 	/** Optional active-session concurrency cap for this profile; None when unlimited or from an older station. */
 	maxConcurrentSessions?: number;
+	/**
+	 * The most context, in tokens, its chats that chose none run with on a runtime that takes one (`profile.put`
+	 * `contextDefault`, null to clear); 0 the model's whole window; absent where its runtimes take none, or from a
+	 * station older than the setting.
+	 */
+	contextDefault?: number;
 	/** True while the default new-account protection cap is active; absent otherwise. */
 	newAccountProtection?: boolean;
 	/** Explicit priority for pay-as-you-go API key profiles (smaller integer = higher priority); absent when unset or from an older station. */
@@ -1110,6 +1132,20 @@ export interface FeishuRegistration {
 	appId?: string;
 	/** feishu | lark: where the app was made (Lark once its tenant says so). */
 	domain?: string;
+}
+
+/** A WeChat (ClawBot / iLink) bot being bound by scanning, as its station follows it: only its starter sees it. */
+export interface WeixinRegistration {
+	id: string;
+	/** The iLink QR code URL to scan with WeChat. */
+	url: string;
+	expiresAt: number;
+	/** waiting | scanned | verify | done | expired | failed */
+	state: string;
+	error?: string;
+	botId?: string;
+	connectId?: string;
+	rebindConnectId?: string;
 }
 
 export interface DiskRoom {
@@ -1614,11 +1650,15 @@ export interface Overview {
 	comma?: boolean;
 	/** The station has the group connect: Group is offered as a platform. Absent from one without it. */
 	group?: boolean;
+	/** The station has the WeChat connect: WeChat is offered as a platform. Absent from one without it. */
+	weixin?: boolean;
 	/**
 	 * The Feishu bots the viewer is making by scanning. Absent from a station without the Feishu
 	 * connect, which is then not offered.
 	 */
 	feishuRegistrations?: FeishuRegistration[];
+	/** The WeChat bindings the viewer is scanning. Absent from a station without the WeChat connect. */
+	weixinRegistrations?: WeixinRegistration[];
 	disk?: DiskRoom;
 	logins: PendingLogin[];
 	/** This machine's own logins (none from a station older than them). */
@@ -2069,6 +2109,11 @@ export interface PrefsView {
 	lastChat?: Record<string, string>;
 	/** The station each station's things were last chosen to move to on this device (its page of 迁移), by its address: that one's id. */
 	moveTo?: Record<string, string>;
+	/**
+	 * Where a secret an agent asks to keep was last chosen to go on this device (its card's Save to choice), by workspace:
+	 * a vault's id, or `bitwarden:` for the person's Bitwarden.
+	 */
+	saveTo?: Record<string, string>;
 	/**
 	 * The chat last open, by workspace, as the core keeps it from `client.focus` (a settings page leaves it as it
 	 * was; a new chat shown, none): what the workspace's page goes back to.
@@ -2646,6 +2691,8 @@ export interface VaultAsk {
 	lasts?: string;
 	/** With answer approve, a save when more than one keyed vault exists: personal vaults first, workspace vaults after. */
 	saveTargets?: VaultTarget[];
+	/** With a secret_save card: true when the request is against a legacy plaintext vault without typed user input (client cannot unseal it for an external password manager). */
+	savePlain?: boolean;
 }
 
 /** A matched personal item in the connected password manager. */

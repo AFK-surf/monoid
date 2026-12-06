@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "settings"
@@ -45,7 +46,7 @@ struct LsHeld {
 
 ///|
 /// Whether a topic's params are chat s-c1's.
-fn ls_mine(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
+fn ls_mine(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
   name == "chat" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "session") == ls_ref.session
 }
 

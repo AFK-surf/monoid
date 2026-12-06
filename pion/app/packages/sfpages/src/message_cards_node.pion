@@ -133,7 +133,7 @@ fn ask_in_place_node[T](v : view::View, decided : () -> Bool, now : () -> T, roo
       line(p)
       return
     }
-    let held : mbt_compat::Ref[Option[T]] = mbt_compat::ref_new(Option::None)
+    let held : signals::Ref[Option[T]] = mbt_compat::ref_new(Option::None)
     let open = fn() -> T {
       match held.v {
         Some(h) if decided() => h
@@ -325,6 +325,8 @@ fn vault_asked_of(ask : sfbase::VaultAsk) -> settings::Asked {
     cross_workspace: ask.cross_workspace,
     cross_workspace_name: ask.cross_workspace_name,
     cross_vault_name: ask.cross_vault_name,
+    hosts: ask.hosts,
+    save_plain: ask.save_plain,
   }
 }
 
@@ -369,7 +371,7 @@ fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
       settings::vault_card_node(r, core, fn() { settings::workspace_of(here.station) }, fn() { mbt_compat::opt_map(card(), fn(c) { c.vault }).unwrap_or("") }, asked, fn() {
         let c = card()
         settings::card_answer(ask().answer, ask().lasts, mine_to_node(here, mbt_compat::opt_map(c, fn(c) { c.assignee }).unwrap_or("")), who=mbt_compat::opt_bind(c, fn(c) { c.assignee_text }))
-      }, fn() { if ask().status != "" { Some((ask().status, ask().scope_)) } else { Option::None } })
+      }, fn() { if ask().status != "" { Some((ask().status, ask().scope_)) } else { Option::None } }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() })
       Option::None => settings::vault_ask_words_node(r, asked)
     }
   }, fn(p) {

@@ -10,13 +10,14 @@
 
 import "mbt_compat"
 import "motion"
+import "signals"
 import "ui"
 
 // Tests for `field_bar_node`: liquid-glass editing bar over a focused text field, above/below flip,
 // narrow 320pt + 1.3x + English 4-item fit with zero truncation and zero audit faults, and actions.
 
 ///|
-fn field_bar_tester(f : ui::Field, w? : Double, h? : Double, y? : Double, words_scale? : Double, labels? : FieldBarLabels, copied? : mbt_compat::Ref[Int]) -> ui::Tester {
+fn field_bar_tester(f : ui::Field, w? : Double, h? : Double, y? : Double, words_scale? : Double, labels? : FieldBarLabels, copied? : signals::Ref[Int]) -> ui::Tester {
   let w = match w { Some(__mbt_v) => __mbt_v, None => 390.0 }
   let h = match h { Some(__mbt_v) => __mbt_v, None => 844.0 }
   let y = match y { Some(__mbt_v) => __mbt_v, None => 300.0 }

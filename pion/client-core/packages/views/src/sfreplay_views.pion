@@ -588,14 +588,21 @@ fn trim_trailing_slashes(s : String) -> String {
 /// if another station in the same workspace declares `copies.formerly` containing `id`,
 /// follow to that replacement station's address.
 pub fn resolve_station_now(db : sql::Sql, address : String) -> String {
+  match read_station_now(db,address) {
+    sql::SqlResult::Ok(s) => s
+    sql::SqlResult::Err(_) => address
+  }
+}
+
+pub fn read_station_now(db : sql::Sql, address : String) -> sql::SqlResult[String] {
   let slash = last_index_of_byte(address, 47 as Byte)
   if slash <= 0 {
-    return address
+    return sql::SqlResult::Ok(address)
   }
   let ws_prefix = address.slice(0, slash + 1)
   let sid = address.slice(slash + 1, address.length())
   if sid.length() == 0 {
-    return address
+    return sql::SqlResult::Ok(address)
   }
   match store::station_page_documents(db, address.slice(0, slash), "formerly") {
     sql::SqlResult::Ok(rows) => {
@@ -615,7 +622,7 @@ pub fn resolve_station_now(db : sql::Sql, address : String) -> String {
             for fi in 0..<formerly.length() {
               match formerly[fi] {
                 base_codec::Json::Str(old_id) => if old_id == sid {
-                  return r.address
+                  return sql::SqlResult::Ok(r.address)
                 }
                 _ => ()
               }
@@ -625,9 +632,9 @@ pub fn resolve_station_now(db : sql::Sql, address : String) -> String {
         }
       }
     }
-    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  address
+  sql::SqlResult::Ok(address)
 }
 
 /// Parse an in-app `still.fail` / `monoid` link into its structured destination and follow

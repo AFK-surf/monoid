@@ -22,8 +22,10 @@
   turn kept only the last run's units in one, while multiple runner images carrying the same clang and headers tore main's
   store apart and left a push's image's units hours behind main's.
 - Jobs that build or test the Pion station keep pionc's CAS (`~/.cache/pion/cas`) per job slot (`pion-cas-v2-*`) and
-  share station `pion.lock` checkouts (`~/.cache/pion/git`) once across slots (`pion-station-git-v1-*`) through
-  `actions/pion-cas`: restored before the build, saved after it on main alone (the
+  share `pion.lock` checkouts (`~/.cache/pion/git`, bare `repos/` mirrors pruned before save because pionc never reads
+  `repos/` on checkout hits; lockfile bumps re-clone once on main) once per scope across slots
+  (`pion-station-git-v1-*` for station/station-main/harness, `pion-station-git-host-v1-*` for `pion/station-host` and
+  `station-pion`) through `actions/pion-cas`: restored before the build, saved after it on main alone (the
   repository's Actions cache is full, and a branch's entries were evicted within minutes) with its `reserve` seconds left
   before `JOB_END`, one CAS slot per job (two jobs saving one key keep only the first's), skipped on
   self-hosted runners, whose disk keeps it. The full Pion station's real-process closed loop
@@ -66,10 +68,10 @@
 - A release's deltas (`scripts/release-deltas.ts`: the `deltas-<part>` jobs, each waiting for its own part's build
   alone, `put_feed` in `scripts/release.sh`) never fail or hold back a release: what goes wrong is a warning and that
   delta is left out, the feed whole without it. Their time is bounded by `--deadline` inside the job's own 5 minutes;
-  a part that needs more is made faster, split (the station's, a job a platform: `--platform`, put's `--merge`) or gets
+  a part that needs more is made faster, split (the station's, three balanced platform shards: `--platform`, put's `--merge`) or gets
   fewer bases, not longer (10 bases: the owner, 2026-11-11). All `deltas-*` jobs (`deltas-android`, its `javac`
-  `ubuntu-24.04`'s JDK, `deltas-desktop`, `deltas-desktop-win`, `deltas-desktop-win-arm64`, and the station's five platforms) run on `ubuntu-24.04`:
-  fast R2 transfers keep them around 53–77 s, whereas running `deltas-station` on `ci-1` stalled 200–304 s downloading
+  `ubuntu-24.04`'s JDK, `deltas-desktop`, `deltas-desktop-win`, `deltas-desktop-win-arm64`, and the station's three platform shards) run on `ubuntu-24.04`:
+  fast R2 transfers keep them around 53–116 s, whereas running `deltas-station` on `ci-1` stalled 200–304 s downloading
   staged archives over Shanghai international egress.
 - Stable (`workflows/stable.yml`) runs from main's head against the release's older checkout: a step that needs newer
   scripts takes them from `$GITHUB_SHA` (`git show`, a sparse checkout). Its station is built into a directory and

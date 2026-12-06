@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d3036ca3a01b4e5c3f3b3b3fb86c07bd26d1d16de6ae5653dd0c28991ab9ab8
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "zip"
@@ -20,10 +21,10 @@ import "zip"
 ///|
 /// What the made-up settings changed since they started (a station renamed, a chat restored), and how often.
 struct SettingsFixture {
-  names : mbt_compat::OrderedMap[String, String]
-  restored : mbt_compat::OrderedMap[String, Bool]
+  names : collections::OrderedMap[String, String]
+  restored : collections::OrderedMap[String, Bool]
   mut version : Int
-  marks : mbt_compat::OrderedMap[String, String]
+  marks : collections::OrderedMap[String, String]
   mut auto : Bool
   mut congestion : String
   mut afresh : Bool
@@ -66,14 +67,14 @@ struct SettingsFixture {
   vault_workspace_requests : Array[String]
   mut vault_workspace_roster_extra : Bool
   mut vault_discover : String
-  skills_shared : mbt_compat::OrderedMap[String, Bool]
+  skills_shared : collections::OrderedMap[String, Bool]
   mut resets_used : Int
   mut reset_expiry : Bool
   mut reset_kinds : Bool
   mut fable_used : Bool
   models_added : Array[String]
-  models_disabled : mbt_compat::OrderedMap[String, Array[String]]
-  profiles_withheld : mbt_compat::OrderedMap[String, Array[String]]
+  models_disabled : collections::OrderedMap[String, Array[String]]
+  profiles_withheld : collections::OrderedMap[String, Array[String]]
   mut key_enabled : Bool
   mut cc_enabled : Bool
   mut cc_claude_artifacts : Bool
@@ -146,7 +147,7 @@ fn fx_kept_file(key : String, name : String, size : Double, bytes : Double, open
   if fx.kept_cleared.contains(name) {
     return Option::None
   }
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", str(key)), ("name", str(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None)), ("bytes", mbt_compat::MbtJson::Number(bytes, Option::None)), ("opened", mbt_compat::MbtJson::Number(opened, Option::None))])
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", str(key)), ("name", str(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None)), ("bytes", mbt_compat::MbtJson::Number(bytes, Option::None)), ("opened", mbt_compat::MbtJson::Number(opened, Option::None))])
   match station {
     Some(s) => o.set("station", str(s))
     Option::None => ()
@@ -393,6 +394,8 @@ fn fixture_reset() -> Unit {
   fx_connect_stations.clear()
   fx_connect_auto.clear()
   fx_worker_model.v = ""
+  fx_auto_run.v = ""
+  fx_visibility.v = ""
   fx_runs_none.v = false
   rigs_fixture_reset()
   move_fixture_reset()
@@ -1515,7 +1518,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connect-run" | "settings-connect-switch" | "settings-slack-app" => "connect:ws1/st1#k1"
     // the page of a connect of another kind, none of its sessions yet
     // the page of a connect of another kind, none of its sessions yet
-    "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" => "connect:ws1/st1#k1"
+    "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" | "settings-connect-visibility" | "settings-connect-visibility-auto" | "settings-connect-comma-visibility" => "connect:ws1/st1#k1"
     "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
     "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
@@ -1628,7 +1631,7 @@ fn fx_quota_windows() -> Array[mbt_compat::MbtJson] {
 ///|
 fn fx_profile(id : String, name : String, kind : String, tone : String, check : String, group : String, title : String, more : Array[(String, mbt_compat::MbtJson)]) -> mbt_compat::MbtJson {
   let rt = if group == "chatgpt" { "codex" } else if group == "agy" { "agy" } else { "claude" }
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", str(id)), ("name", str(name)), ("runtime", str(rt)), ("runtimes", mbt_compat::MbtJson::Array([str(rt)])), ("access", obj([("kind", str(kind)), ("key", str(if kind == "subscription" { "" } else { "sk-…a41f" }))])), ("home", mbt_compat::MbtJson::String("")), ("homeExists", mbt_compat::MbtJson::True), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-opus-5-5"), mbt_compat::MbtJson::String("claude-sonnet-5"), mbt_compat::MbtJson::String("claude-haiku-5")])), ("named", mbt_compat::MbtJson::Array([])), ("env", mbt_compat::MbtJson::Array([])), ("usedBy", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("k1")])), ("loginCommand", mbt_compat::MbtJson::String("")), ("checkText", str(check)), ("checkTone", str(tone)), ("planText", str(if id == "cc" { "Ultra" } else if id == "cx" { "Pro 200" } else { "" })), (// (the core's words of it: present.ts profile)
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", str(id)), ("name", str(name)), ("runtime", str(rt)), ("runtimes", mbt_compat::MbtJson::Array([str(rt)])), ("access", obj([("kind", str(kind)), ("key", str(if kind == "subscription" { "" } else { "sk-…a41f" }))])), ("home", mbt_compat::MbtJson::String("")), ("homeExists", mbt_compat::MbtJson::True), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-opus-5-5"), mbt_compat::MbtJson::String("claude-sonnet-5"), mbt_compat::MbtJson::String("claude-haiku-5")])), ("named", mbt_compat::MbtJson::Array([])), ("env", mbt_compat::MbtJson::Array([])), ("usedBy", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("k1")])), ("loginCommand", mbt_compat::MbtJson::String("")), ("checkText", str(check)), ("checkTone", str(tone)), ("planText", str(if id == "cc" { "Ultra" } else if id == "cx" { "Pro 200" } else { "" })), (// (the core's words of it: present.ts profile)
     "signInProvider", str(if group == "chatgpt" { "ChatGPT" } else { "Claude" })), ("signInKind", str(if group == "chatgpt" { "chatgpt" } else { "claude" })), ("group", str(group)), ("groupTitle", str(title)), ("makers", obj([])), ("names", obj([("claude-opus-5-5", str("Opus 5.5")), ("claude-sonnet-5", str("Sonnet 5")), ("claude-haiku-5", str("Haiku 5"))])), ("series", mbt_compat::MbtJson::Array([obj([("name", str("Opus")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-opus-5-5")]))]), obj([("name", str("Sonnet")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-sonnet-5")]))]), obj([("name", str("Haiku")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-haiku-5")]))])])), ("modelsText", str({
     let dis = fx.models_disabled.get(id).unwrap_or([])
     let all = ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"]
@@ -1686,13 +1689,13 @@ fn fx_cc_name() -> String {
 
 ///|
 fn fx_profiles() -> Array[mbt_compat::MbtJson] {
-  let profiles = ({ let __mbt_sp_9 = []; __mbt_sp_9.push(fx_profile("cc", fx_cc_name(), "subscription", if fx.cc_enabled { fx_cc_tone() } else { "neutral" }, if fx.cc_enabled { "可用" } else { "已停用" }, "claude", "Claude 订阅", fx_cc_with([("enabled", (if fx.cc_enabled { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("share", obj(({ let __mbt_sp_10 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_10.push(("id", str("sh1"))); __mbt_sp_10.push(("role", str("host"))); __mbt_sp_10.push(("host", str("st1"))); __mbt_sp_10.push(("users", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("st2")]))); let __mbt_sps_12 : Array[(String, mbt_compat::MbtJson)] = fx_cc_follows(); for __mbt_spe_11 in __mbt_sps_12 { __mbt_sp_10.push(__mbt_spe_11) }; __mbt_sp_10 }))), ("fast", mbt_compat::MbtJson::False), ("backgroundOnMessage", mbt_compat::MbtJson::True), ("claudeArtifacts", (if fx.cc_claude_artifacts { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("maxConcurrentSessions", fx.cc_max_sessions), ("newAccountProtection", (if fx.cc_protection { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws2")])), ("loginCommand", str("claude setup-token")), ("login", match fx.login {
+  let profiles = ({ let __mbt_sp_9 = []; __mbt_sp_9.push(fx_profile("cc", fx_cc_name(), "subscription", if fx.cc_enabled { fx_cc_tone() } else { "neutral" }, if fx.cc_enabled { "可用" } else { "已停用" }, "claude", "Claude 订阅", fx_cc_with([("enabled", (if fx.cc_enabled { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("share", obj(({ let __mbt_sp_10 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_10.push(("id", str("sh1"))); __mbt_sp_10.push(("role", str("host"))); __mbt_sp_10.push(("host", str("st1"))); __mbt_sp_10.push(("users", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("st2")]))); let __mbt_sps_12 : Array[(String, mbt_compat::MbtJson)] = fx_cc_follows(); for __mbt_spe_11 in __mbt_sps_12 { __mbt_sp_10.push(__mbt_spe_11) }; __mbt_sp_10 }))), ("fast", mbt_compat::MbtJson::False), ("backgroundOnMessage", mbt_compat::MbtJson::True), ("claudeArtifacts", (if fx.cc_claude_artifacts { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("maxConcurrentSessions", fx.cc_max_sessions), ("contextDefault", mbt_compat::MbtJson::Number(0.0, Option::None)), ("newAccountProtection", (if fx.cc_protection { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws2")])), ("loginCommand", str("claude setup-token")), ("login", match fx.login {
     "" => mbt_compat::MbtJson::Null
     "failed" =>
     obj([("profile", str("cc")), ("runtime", str("claude")), ("state", str("failed")), ("error", str("授权码已过期")), ("startedAt", mbt_compat::MbtJson::Number(0.0, Option::None)), ("expiresAt", mbt_compat::MbtJson::Number(0.0, Option::None))])
     state => fx_login_job("cc", state)
   })]))); __mbt_sp_9.push(fx_profile("cx", "ChatGPT 团队", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", fx_cx_more())); for __mbt_spe_13 in if fx_key_priority_profiles.v {
-    let key_defs : mbt_compat::OrderedMap[String, (String, String, String, String)] = mbt_compat::ordered_map_from_array([
+    let key_defs : collections::OrderedMap[String, (String, String, String, String)] = mbt_compat::ordered_map_from_array([
       ("ds", ("DeepSeek", "deepseek", "deepseek", "DeepSeek Harness · Claude Code")),
       ("vertex", ("Google Vertex AI", "google-vertex", "google", "Antigravity CLI")),
       ("or", ("OpenRouter", "openrouter", "openrouter", "Claude Code · Codex · DeepSeek Harness")),
@@ -1943,7 +1946,7 @@ fn fx_station_profile_groups(profiles : Array[mbt_compat::MbtJson]) -> Array[mbt
 
 ///|
 fn fx_station_profile_states(profiles : Array[mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-  let states : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let states : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for p in profiles {
     let pv = Some(p)
     let trouble = field(pv, "trouble")
@@ -2070,7 +2073,7 @@ fn fx_cx_more() -> Array[(String, mbt_compat::MbtJson)] {
     "gpt-5-mini", "o9", "o9-mini",
   ]; mbt_compat::arr_append(__mbt_cas_18, fx.models_added); __mbt_cas_18 }
 
-  let names : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let names : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for m in ids {
     names.set(m, str(mbt_compat::str_to_upper(m)))
   }
@@ -2957,7 +2960,7 @@ fn pairing_places() -> Array[mbt_compat::MbtJson] {
 
 ///|
 /// A made-up settings topic, None for one these do not make.
-pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn fixture_topic(mode : String, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   if name == "lock" && mode.starts_with("lock-") {
     return Some(waiting_lock(mode))
   }
@@ -3176,6 +3179,31 @@ pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedM
     fixture_offline_connects(fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub"))
     "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), mode)
+    // connect k1's new conversations' visibility (settings-connect-visibility: no decision model, hidden; -auto: with
+    // decision models, on auto; settings-connect-comma-visibility: a Comma connect's Workers' hidden)
+    "connects" if mode == "settings-connect-visibility" => match fixture_topic("settings-connect", name, params) {
+      Some(v) => Some(fx_with_visibility(v, "hide"))
+      None => None
+    }
+    "connects" if mode == "settings-connect-visibility-auto" => match fixture_topic("settings-connect-auto", name, params) {
+      Some(v) => Some(fx_with_visibility(v, "auto"))
+      None => None
+    }
+    "connects" if mode == "settings-connect-comma-visibility" => match fixture_topic("settings-connect-comma", name, params) {
+      Some(v) => Some(fx_with_visibility(v, "hide"))
+      None => None
+    }
+    // connect k1 on a station with decision models (settings-connect-auto): its automatic run offered, on as asked
+    "connects" if mode == "settings-connect-auto" || mode == "settings-connect-auto-on" => match fixture_topic("settings-connect", name, params) {
+      Some(v) => Some(fx_with_auto(v, mode == "settings-connect-auto-on"))
+      None => None
+    }
+    // a Comma connect's Router on its automatic run, its Workers following it (-comma-auto) or on one of their own
+    // (-comma-auto-worker)
+    "connects" if mode == "settings-connect-comma-auto" || mode == "settings-connect-comma-auto-worker" => match fixture_topic("settings-connect-comma", name, params) {
+      Some(v) => Some(fx_with_auto(v, true, worker=mode == "settings-connect-comma-auto-worker"))
+      None => None
+    }
     "connects" =>
     Some(fx_moved(obj([("me", obj([("email", str("lin@example.com"))])), ("items", mbt_compat::MbtJson::Array([obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", match mode {
       "settings-connect-comma" => fx_connect_as("comma")
@@ -4058,6 +4086,19 @@ pub fn fixture_call(name : String, params : mbt_compat::MbtJson) -> Option[Resul
       Some(Ok(obj([("saved", mbt_compat::MbtJson::True)])))
     }
     "pick.set" if text(p, "of").starts_with("connect-worker:") => Some(Ok(obj([])))
+    // connect k1's automatic run turned on (its decision model named) or off (null), as the station saves it
+    // connect k1's new conversations' visibility, as the station saves it
+    "connect.put" if field(field(p, "input"), "defaultVisibility") is Some(_) => {
+      fx_visibility.v = text(field(p, "input"), "defaultVisibility")
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "connect.put" if field(field(field(p, "input"), "bind"), "auto") is Some(_) => {
+      fx_auto_run.v = text(field(field(field(p, "input"), "bind"), "auto"), "decisionModel")
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "pick.save" | "pick.set" if text(p, "of").starts_with("connect-tier:") => Some(Ok(obj([])))
     // its × (`workerBind: null`): back on the Router's
     // its × (`workerBind: null`): back on the Router's
     "connect.put" if field(field(p, "input"), "workerBind") is Some(mbt_compat::MbtJson::Null) => {
@@ -5001,5 +5042,75 @@ fn fx_cc_follows() -> Array[(String, mbt_compat::MbtJson)] {
     [("allowAuto", mbt_compat::MbtJson::True), ("allow", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("st1"), mbt_compat::MbtJson::String("st2")]))]
   } else {
     []
+  }
+}
+
+///|
+/// The connects' list of settings-connect with connect k1's automatic run (ConnectView `auto`): its station's decision
+/// models, and its run where turned on (`fx_auto_run`).
+fn fx_with_auto(v : mbt_compat::MbtJson, on : Bool, worker : Bool = false) -> mbt_compat::MbtJson {
+  let run = if fx_auto_run.v != "" { fx_auto_run.v } else if on { "jev-latest" } else { "" }
+  match v {
+    mbt_compat::MbtJson::Object(o) => {
+      let m = o.copy()
+      match m.get("items") {
+        Some(mbt_compat::MbtJson::Array(items)) if items.length() > 0 => {
+          let out = mbt_compat::arr_map(items, fn(x) { x })
+          match items[0] {
+            mbt_compat::MbtJson::Object(io) => {
+              let first = io.copy()
+              let models = mbt_compat::MbtJson::Array([obj([("id", str("jev-latest")), ("name", str("Jev"))]), obj([("id", str("qwen3.6-flash")), ("name", str("Qwen3.6 Flash"))])])
+              let fs : Array[(String, mbt_compat::MbtJson)] = [("models", models)]
+              if run != "" {
+                fs.push(("run", obj([("decisionModel", str(run)), ("decisionName", str(if run == "jev-latest" { "Jev" } else { "Qwen3.6 Flash" }))])))
+              }
+              if worker {
+                fs.push(("worker", obj([("decisionModel", str("qwen3.6-flash")), ("decisionName", str("Qwen3.6 Flash"))])))
+                match first.get("connect") {
+                  Some(mbt_compat::MbtJson::Object(c)) => { let cm = c.copy(); cm.set("workerBindOn", mbt_compat::MbtJson::True); first.set("connect", mbt_compat::MbtJson::Object(cm)) }
+                  _ => ()
+                }
+              }
+              first.set("auto", obj(fs))
+              out[0] = mbt_compat::MbtJson::Object(first)
+            }
+            _ => ()
+          }
+          m.set("items", mbt_compat::MbtJson::Array(out))
+        }
+        _ => ()
+      }
+      mbt_compat::MbtJson::Object(m)
+    }
+    other => other
+  }
+}
+
+///|
+/// The connects' list with connect k1's new conversations' visibility (ConnectView `defaultVisibility`): as put
+/// (`fx_visibility`), else `given`.
+fn fx_with_visibility(v : mbt_compat::MbtJson, given : String) -> mbt_compat::MbtJson {
+  let said = if fx_visibility.v != "" { fx_visibility.v } else { given }
+  match v {
+    mbt_compat::MbtJson::Object(o) => {
+      let m = o.copy()
+      match m.get("items") {
+        Some(mbt_compat::MbtJson::Array(items)) if items.length() > 0 => {
+          let out = mbt_compat::arr_map(items, fn(x) { x })
+          match items[0] {
+            mbt_compat::MbtJson::Object(io) => {
+              let first = io.copy()
+              first.set("defaultVisibility", str(said))
+              out[0] = mbt_compat::MbtJson::Object(first)
+            }
+            _ => ()
+          }
+          m.set("items", mbt_compat::MbtJson::Array(out))
+        }
+        _ => ()
+      }
+      mbt_compat::MbtJson::Object(m)
+    }
+    other => other
   }
 }

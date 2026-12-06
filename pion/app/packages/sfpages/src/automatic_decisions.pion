@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -51,7 +52,7 @@ pub fn completion_node(v : view::View, core : settings::Core, here : () -> setti
   let topic = fn() { settings::stations_of(core, here()) }
   // (the stations' drafts the page's own, as the old frame kept them by station: each opened as its rows first come,
   // kept while the station goes offline and comes back, all dropped as the page is let go)
-  let forms : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let forms : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
   let form_of = fn(station : String) -> String {
     match mbt_compat::ordered_map_get_mapkey(forms, station) {
       Some(f) => f
@@ -485,7 +486,7 @@ fn policy_dialog(core : settings::Core, station : String, form : String, policy 
   }
   let draft = fn() { (core.topic)("policyForm", ({ let __mbt_pairs_634_49 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(station)), ("form", settings::str(form))]; mbt_compat::ordered_map_from_array(__mbt_pairs_634_49) })).get().value }
   let serial = (desk_dialogs.v + 1).to_string()
-  let filled : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let filled : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   // a field's words put in once, as the dialog opens; then what is typed is the draft's
   let words_of = fn(part : String, value : String) -> ui::Field {
     let f = settings::field_of("policy/" + serial + "/" + part)

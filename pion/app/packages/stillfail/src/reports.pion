@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 73ed131e23348bc4fb11387132b4f7feb8738e446e70536a279a8ae7598e58e4
 
+import "collections"
 import "core"
 import "hostapi"
 import "mbt_compat"
@@ -92,7 +93,7 @@ fn hang_summary_worst_page(by_page : Array[(String, Int, Int, Int, Int)]) -> Str
 ///|
 fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double) -> mbt_compat::MbtJson {
   let hangs = s.stalls + s.late + s.blocking
-  let attrs : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([
+  let attrs : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([
     ("shown_s", mbt_compat::MbtJson::Number(mbt_compat::double_round(s.shown_ms / 1000.0), Option::None)),
     ("hangs", mbt_compat::MbtJson::Number(hangs.to_double(), Option::None)),
     ("stalls", mbt_compat::MbtJson::Number(s.stalls.to_double(), Option::None)),
@@ -176,7 +177,7 @@ fn emit_bar_switch_metric(json : String) -> Unit {
   }
   let parsed = match mbt_compat::mbt_json_parse(json) { Ok(__mbt_ok_4) => __mbt_ok_4, Err(_) => return }
   guard parsed is mbt_compat::MbtJson::Object(m) else { return }
-  let attrs : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let attrs : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   match mbt_compat::ordered_map_get_mapkey(m, "from") {
     Some(mbt_compat::MbtJson::String(s)) if s != "" => attrs.set("from", mbt_compat::MbtJson::String(s))
     _ => ()
@@ -423,11 +424,11 @@ fn reports_start() -> Unit {
     for h in held {
       host_tell("hang", h.json().stringify(), "", 0, 0) |> ignore
     }
-    let json = match s.json() {
+    let json = match mbt_compat::json_of_codec(s.json()) {
       mbt_compat::MbtJson::Object(m) => {
         m.set("hangs_unsent", mbt_compat::MbtJson::Number(unsent.to_double(), Option::None))
         if !unsent_by.is_empty() {
-          let by : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+          let by : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
           { let __mbt_mit_347 = mbt_compat::ordered_map_iter_lazy(unsent_by); while true { match (__mbt_mit_347.next)() { Some((k, v)) => {
             by.set(k, mbt_compat::MbtJson::Number(v.to_double(), Option::None))
           }, None => break } } }
@@ -435,7 +436,7 @@ fn reports_start() -> Unit {
         }
         // (what the core said meanwhile to ids nothing held, let be unread, by what the ids were: how many, their
         // length; none: not said)
-        let unheld : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+        let unheld : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
         for u in core::unheld_said() {
           unheld.set(u.0, mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(u.1.to_double(), Option::None), mbt_compat::MbtJson::Number(u.2.to_double(), Option::None)]))
         }
@@ -473,7 +474,7 @@ fn reports_start() -> Unit {
           if reporting_allowed() {
             let now = core::monotonic_ms()
             let composed_ms = bar_round2(if now >= placed_at { now - placed_at } else { 0.0 })
-            let attrs : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+            let attrs : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
             if from != "" {
               attrs.set("from", mbt_compat::MbtJson::String(from))
             }
@@ -507,7 +508,7 @@ fn reports_start() -> Unit {
       let (bytes, parts) = match value {
         Some(v) => {
           let (n, heavy) = core::weights(v)
-          let said : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+          let said : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
           if n >= weights_floor {
             for p in heavy {
               said.set(p.0, mbt_compat::MbtJson::Number(p.1.to_double(), Option::None))

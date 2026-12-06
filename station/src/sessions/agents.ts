@@ -28,7 +28,7 @@ import { DevinDriver } from "../agents/devin.ts";
 import { copilotDoor } from "../share/copilot-door.ts";
 import { CopilotDriver } from "../agents/copilot.ts";
 import { KiroDriver } from "../agents/kiro.ts";
-import { Jobs, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
+import { Jobs, liveMachine, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
 import { candidates as modelsRun } from "./model-choice.ts";
 import { liveMemory } from "../jobs/memory.ts";
 import { WorkspaceWatch, workspaceWorking, type WorkspaceReading } from "../jobs/workspace-size.ts";
@@ -447,12 +447,20 @@ export const AgentsLive = (control: Control) =>
       hub.hold("starting");
       // Background jobs and web services: their agents told through the hub; a service's link is its session's page
       // with its port.
+      let memoryHolding = () => false;
       const jobs = new Jobs({
         store,
         data,
         program: hub.program(),
         homeWorkspace: () => hub.wsOf(null),
         jobsEnds: (ids) => readers.jobsEnds(ids),
+        machine: {
+          ...liveMachine,
+          pressure: async () => {
+            const p = await liveMachine.pressure();
+            return (p === "normal" || p === null) && memoryHolding() ? "high" : p;
+          },
+        },
         notify: (session, text) => {
           try {
             hub.notify(session, text);
@@ -529,6 +537,7 @@ export const AgentsLive = (control: Control) =>
       const memory = liveMemory({ data, store, jobs, notify: (session, text) => hub.notify(session, text),
         clock: hub.clock, runnerNames: (runners) => hub.runnerNameSessions(runners), directory: (dir) => hub.sessionInDirectory(dir),
         processJobs: hub.processJobLookup() });
+      memoryHolding = () => memory.holdingQueue();
       memory.start();
       yield* Effect.addFinalizer(() => Effect.promise(() => memory.close()));
       // Tasks of stations no longer in the workspace, or no longer allowed, stop: once the mesh is up, and as the roster

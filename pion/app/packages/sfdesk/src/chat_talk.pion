@@ -12,6 +12,7 @@ import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sfpages"
+import "signals"
 import "ui"
 import "view"
 
@@ -41,7 +42,7 @@ fn chat_body_nodes(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ti
   let on_stack = match on_stack { Some(__mbt_v) => __mbt_v, None => fn() { true } }
 
   // (the composer's node: what is carried over it is its own to show, chat_drop_node)
-  let held : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let held : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   // (what covers its top is the bar as it is drawn; its room under it, room)
   sfpages::chat_page_body_node(v, src, r, tips=tips, stint=stint, shows=shows, visible?=visible, on_stack=on_stack, cover=fn() { chat_bar_room(in_pane=in_pane) }, room=list_head_gap, foot_clear_extra=fn() { 36.0 }, composer=fn(n) {
     held.v = Some(n)

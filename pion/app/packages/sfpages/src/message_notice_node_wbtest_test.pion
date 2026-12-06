@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "settings"
@@ -50,7 +51,7 @@ fn nt_msg(words? : String, md? : Option[mbt_compat::MbtJson], failed? : Bool, de
   let count = match count { Some(__mbt_v) => __mbt_v, None => 1 }
   let last = match last { Some(__mbt_v) => __mbt_v, None => 9 }
 
-  let n : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("failed", (if failed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("words", mbt_compat::MbtJson::String(words))])
+  let n : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("failed", (if failed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("words", mbt_compat::MbtJson::String(words))])
   if count > 1 {
     n.set("count", mbt_compat::MbtJson::Number(count.to_double(), Option::None))
     n.set("lastSeq", mbt_compat::MbtJson::Number(last.to_double(), Option::None))
@@ -126,7 +127,7 @@ fn nt_src(doing : Option[mbt_compat::MbtJson], calls : Array[(String, mbt_compat
   let read_only = match read_only { Some(__mbt_v) => __mbt_v, None => false }
 
   let base = sffixture::fixture("history")
-  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : Bool = read_only; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : Bool = read_only; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name == "doing" {
       sfbase::Topic::{ value: Some(doing.unwrap_or(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([]))])))), error: Option::None, version: 1 }
     } else {
@@ -149,7 +150,7 @@ fn nt_view(offline? : Bool) -> sfbase::ChatView {
 ///|
 /// The notice as the nodes draw it in its row (notice_said_node), `m` as it changes, kept open in `opened`; what
 /// is presented over it drawn; `row`, the row's node and key as it is made.
-fn nt_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, opened? : sf::LiveMap[String, Bool], copied? : sf::LiveMap[String, Double], view? : sfbase::ChatView, platform? : Int, row? : mbt_compat::Ref[Option[(view::View, String)]]) -> ui::Tester {
+fn nt_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, opened? : sf::LiveMap[String, Bool], copied? : sf::LiveMap[String, Double], view? : sfbase::ChatView, platform? : Int, row? : signals::Ref[Option[(view::View, String)]]) -> ui::Tester {
   let opened = match opened { Some(__mbt_v) => __mbt_v, None => sf::LiveMap::new() }
   let copied = match copied { Some(__mbt_v) => __mbt_v, None => sf::LiveMap::new() }
   let view = match view { Some(__mbt_v) => __mbt_v, None => nt_view() }
@@ -500,7 +501,7 @@ test "a notice about a profile the station says what to do of: · 重新登录 o
 
 ///|
 test "the row's node, with the row's key as it is made, across the list round its pill" {
-  let row : mbt_compat::Ref[Option[(view::View, String)]] = mbt_compat::ref_new(Option::None)
+  let row : signals::Ref[Option[(view::View, String)]] = mbt_compat::ref_new(Option::None)
   let t = nt_new(760.0, nt_src(Option::None, []), fn() { nt_msg() }, row=row)
   t.run_for(ui::move_most_ms)
   match row.v {

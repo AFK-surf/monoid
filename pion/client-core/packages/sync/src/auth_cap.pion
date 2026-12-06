@@ -124,7 +124,7 @@ pub fn AuthGenTracker::set_default_workspace_resolver(
 }
 
 fn is_default_workspace_scoped_topic(name : String) -> Bool {
-  name == "chats" || name == "chat" || name == "chatRow" || name == "chatJobs" ||
+  name == "chats" || name == "chat" || name == "chatRow" || name == "chatWatch" || name == "chatJobs" ||
   name == "stations" || name == "profiles" || name == "profilesOverview" ||
   name == "settings" || name == "stationUpdates" ||
   name == "archive" || name == "fleet" || name == "usage" || name == "usageWorkload" || name == "agentRates" ||
@@ -756,6 +756,20 @@ pub fn AuthGenTracker::handshake_json(self : AuthGenTracker) -> base_codec::Json
     }
     vault_fields.push((k, base_codec::json_int(vg)))
   }
+  let vault_all_keys : Array[String] = []
+  for i in 0..<vwa_ks.length() {
+    vault_all_keys.push(vwa_ks[i])
+  }
+  sort_strings_ac(vault_all_keys)
+  let vault_all_fields : Array[(String, base_codec::Json)] = []
+  for i in 0..<vault_all_keys.length() {
+    let ws = vault_all_keys[i]
+    let ag = match self.vault_ws_all_gens.get(ws) {
+      Some(v) => if v > self.vault_global_gen { v } else { self.vault_global_gen }
+      None => self.vault_global_gen
+    }
+    vault_all_fields.push((ws, base_codec::json_int(ag)))
+  }
   let auth_obj = base_codec::json_obj([
     ("conn", base_codec::json_int64(self.conn_seq)),
     ("global", base_codec::json_int(self.global_gen)),
@@ -764,6 +778,7 @@ pub fn AuthGenTracker::handshake_json(self : AuthGenTracker) -> base_codec::Json
     ("scopes", base_codec::json_obj(scope_fields)),
     ("workspaces", base_codec::json_obj(ws_fields)),
     ("vaults", base_codec::json_obj(vault_fields)),
+    ("vaultsAll", base_codec::json_obj(vault_all_fields)),
   ])
   base_codec::json_obj([
     ("id", base_codec::json_int(0)),

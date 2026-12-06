@@ -67,6 +67,8 @@ fn ClientCore::station_get_k(
   on_drop : () -> Unit = fn() -> Unit { () },
   may : () -> Bool = fn() -> Bool { true },
   require_json : Bool = false,
+  bounded : Bool = false,
+  on_request : Option[(RequestHandle) -> Unit] = None,
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -88,7 +90,7 @@ fn ClientCore::station_get_k(
       fk(effect::Exit::Succeeded(()))
       return
     }
-    (tr.request_k)("GET", path, [("accept", "application/json")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+    let answer = fn(ex : effect::Exit[HttpReply]) -> Unit {
       self.status_end(waiting, match ex {
         effect::Exit::Succeeded(r) => r.body.length().to_int64()
         _ => 0L
@@ -97,30 +99,20 @@ fn ClientCore::station_get_k(
       if stands {
         match ex {
           effect::Exit::Succeeded(reply) => {
-            if require_json && reply.status >= 200 && reply.status < 300 {
-              if reply.body.length() == 0 {
-                k(StationGot::NotAnswered("invalid_json"))
+            let raw = bytes_to_str(reply.body)
+            match base_codec::json_parse(raw) {
+              base_codec::JsonParseResult::Ok(body) => k(StationGot::Answered(reply.status, body))
+              base_codec::JsonParseResult::Err(_) =>
+              if reply.status >= 200 && reply.status < 300 && require_json {
+                k(StationGot::NotAnswered("bad_response"))
               } else {
-                match base_codec::json_parse(bytes_to_str(reply.body)) {
-                  base_codec::JsonParseResult::Ok(j) => k(StationGot::Answered(reply.status, j))
-                  base_codec::JsonParseResult::Err(_) => k(StationGot::NotAnswered("invalid_json"))
+                let body = if raw.length() == 0 || (reply.status >= 200 && reply.status < 300) {
+                  base_codec::json_obj([])
+                } else {
+                  base_codec::json_obj([("error", base_codec::json_str(raw))])
                 }
+                k(StationGot::Answered(reply.status, body))
               }
-            } else {
-              let body = if reply.body.length() == 0 {
-                base_codec::json_obj([])
-              } else {
-                match base_codec::json_parse(bytes_to_str(reply.body)) {
-                  base_codec::JsonParseResult::Ok(j) => j
-                  base_codec::JsonParseResult::Err(_) =>
-                  if reply.status >= 200 && reply.status < 300 {
-                    base_codec::json_obj([])
-                  } else {
-                    base_codec::json_obj([("error", base_codec::json_str(bytes_to_str(reply.body)))])
-                  }
-                }
-              }
-              k(StationGot::Answered(reply.status, body))
             }
           }
           effect::Exit::Failed(e) => k(StationGot::NotAnswered(effect_error_text(e)))
@@ -130,7 +122,16 @@ fn ClientCore::station_get_k(
         on_drop()
       }
       fk(effect::Exit::Succeeded(()))
-    })
+    }
+    let headers = [("accept", "application/json")]
+    if bounded {
+      read_json_reply_k(self.station_streams_of(st).unwrap_or(streams_over(tr)), "GET", path, headers, Bytes::new(0), answer, may)
+    } else {
+      match on_request {
+        Some(started) => started(tr.request_cancelable_k(self.rt, label + ":http", "GET", path, headers, Bytes::new(0), answer, before=may))
+        None => (tr.request_k)("GET", path, headers, Bytes::new(0), answer)
+      }
+    }
   })
   true
 }
@@ -168,7 +169,7 @@ fn ClientCore::topic_held_now(self : ClientCore, key : String) -> Bool {
     }
   }
   // (a search a chat's sub-chats shown read for their words: `views.ts` `sources`' `stationSearch`)
-  key.contains("\"stationSearch\"") && self.search_held_by_subchats(key)
+  self.station_searches.readers.get(key).is_some() || (key.contains("\"stationSearch\"") && self.scope_search_holds(key))
 }
 
 /// The topics a station answers itself, read here as they are shown (not kept in the database).
@@ -180,10 +181,20 @@ fn is_station_read_topic(name : String) -> Bool {
 /// and of what was confirmed: a station's own topic as that station's chats are (`chats:<station>`), the workspace's
 /// transfers as the workspace or any of its stations is.
 fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic, ws : String, resource_key : String) -> Bool {
+  if topic.name == "profilesOverview" {
+    let scope_ws = topic_scope(self, topic)
+    return scope_ws.length() == 0 || scope_ws == ws
+  }
+  if topic.name == "profilePace" {
+    return resource_key == "chats:" + topic_text(topic, "station")
+  }
   if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" {
     return topic_text(topic, "workspace") == ws
   }
   // (its stations' use, billing/fleet, and long-running work followed again as the workspace or any of its stations is confirmed)
+  if topic.name == "stationResources" {
+    return resource_key == "chats:" + topic_text(topic, "station")
+  }
   if topic.name == "resources" || topic.name == "usage" || topic.name == "fleet" || views::owed_scope_reads_of(topic.name).length() > 0 {
     let sc = topic_text(topic, "scope")
     return (if sc.length() > 0 { sc } else { self.workspace }) == ws
@@ -196,10 +207,14 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.station_topic_shown(topic)
   self.host_topics_moved(topic)
   self.transcript_topic_shown(topic)
+  if topic_has_minute_words(topic) { self.topic_clock_follow(showing=true) }
+  if topic.name == "profilePace" || topic.name == "profilesOverview" {
+    self.profile_pace_shown(topic)
+  }
   if topic.name == "stationSearch" {
     self.search_shown(topic, false)
-  } else if topic.name == "chatSubchats" {
-    self.subchats_shown(topic)
+  } else if topic.name == "search" {
+    self.search_prune()
   } else if topic.name == "jobLog" {
     self.job_log_shown(topic)
   } else if topic.name == "driveTransfers" {
@@ -233,7 +248,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     if st.length() > 0 && self.slack_app_kept(st, connect).is_none() {
       self.slack_app_read(st, connect)
     }
-  } else if topic.name == "resources" {
+  } else if topic.name == "resources" || topic.name == "stationResources" {
     // (its stations' use followed while it is shown: `resourcesWatch`, a fiber of the topic's)
     self.resources_tune()
   } else if topic.name == "stationMove" {
@@ -279,8 +294,14 @@ fn ClientCore::station_stream_opened(
   resumed : Bool = false,
   restored : Bool = false,
 ) -> Unit {
+  self.station_contact(st).heard(self.choose_now(), self.rt, self.station_contact_due)
   self.downloads_station_back(st)
   self.fill_station_back(st)
+  self.read_profile_pace_if_shown(st)
+  if !resumed {
+    self.read_chat_moves(st)
+    self.read_station_marks(st)
+  }
   // (a chat's sub-chats searched on it: asked as it is reached, `views.ts` `#chatSubchats`' `link` source)
   self.subchats_link_moved()
   // (its transfers only while its workspace's list is shown, which reads every station of it as it starts: the stream
@@ -310,13 +331,47 @@ fn ClientCore::station_stream_opened(
   if !resumed || self.board_owed_to(st) {
     self.board_carry(st)
   }
-  // (what it holds of the vault read again: `vault.ts` `install`'s `read`)
+  // (what it holds of the vault read again: `vault.ts` `install`'s `read`; followed by the person's own lock read
+  // of that station alone, matching `core-ts` `stations.also` Priority.background order so `GET /lock/person`
+  // runs behind vault reads on a newly opened station)
   let (ws, id) = gi_address_parts(st)
+  let open_epoch = self.account_epoch
+  let open_gen = self.auth.workspace_auth_gen(ws)
+  let was_reached = self.stars_reached(st)
+  let read_personal_now = fn(had_person : Bool) -> Unit {
+    let auth_ok = self.auth.workspace_auth_gen(ws) == open_gen
+    if self.account_epoch == open_epoch && (auth_ok || had_person) && (!was_reached || self.stars_reached(st)) && self.adb_owner_at(st).is_some() {
+      self.personal_read_soon(Some(st), join=!had_person)
+    }
+  }
+  let open_seq = self.vault.opening_seq
+  self.vault.opening_seq += 1L
+  let read_personal = fn() -> Unit {
+    if self.vault.opening_read.get(st) != Some(open_seq) {
+      return
+    }
+    self.vault.opening_read.remove(st)
+    let had_person = self.vault.opening_person.get(st) == Some(open_seq)
+    if had_person {
+      self.vault.opening_person.remove(st)
+    }
+    if !resumed && was_reached && self.personal_pinned().length() > 0 {
+      // Match `core-ts` `stations.also` Priority.background tail ordering behind initial station sync
+      // (chats/overview/lock/vault/passwords/settings/ways/git-identity) so a station removed right after
+      // joining does not get queried for `/lock/person` before its removal propagates.
+      self.rt.after_with(LOCK_OTHERS_MS, fn() -> Unit { read_personal_now(had_person) }, true, "personal:after-open")
+    } else {
+      read_personal_now(had_person)
+    }
+  }
   if resumed && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {
     self.vault_backfill_asks(st, [])
     self.vault_backfill_joins(st, None)
+    self.vault.opening_read.set(st, open_seq)
+    read_personal()
   } else {
-    self.vault_station_opened(st)
+    self.vault.opening_read.set(st, open_seq)
+    self.vault_read_station_k(st, false, read_personal)
   }
   self.passwords_station_opened(st, resumed=resumed)
   self.ws_settings_opened(st)
@@ -351,15 +406,22 @@ fn ClientCore::station_stream_opened(
   }
   // (this person's chats' grants of their phone, read whole as the station is reached: `adb.ts` `readGrants`)
   if self.adb_owner_at(st).is_some() {
-    // (the person's own lock read of that station alone as it is reached: `readGrants`' `#readPersonal`)
-    self.personal_read_soon(Some(st))
     self.adb_read_grants_k(st, fn() -> Unit { () })
   }
 }
 
 /// What a station told of what it holds in memory alone (`station/sync.ts` `#event`), as its stream's drain hands it.
 pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String, data : base_codec::Json) -> Unit {
-  if name == "billed-fallback" {
+  if name == "stationMarks" && j_str(data, "workspace") == choose_scope_of(st) {
+    self.read_station_marks(st)
+  } else if name == "usage" {
+    self.read_profile_pace_if_shown(st)
+    self.usage_event_told(st, data)
+  } else if name == "chat-moved" {
+    self.chat_move_told(st, data)
+  } else if name == "session-came" {
+    self.chat_move_summary(st, data)
+  } else if name == "billed-fallback" {
     // (a session falling back to a pay-as-you-go account: `attention.ts` `install`'s `also`)
     self.notice_billed(st, data)
   } else if is_vault_event(name) {
@@ -412,7 +474,10 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
       None => false
     }
     if !(again && self.personal_read_since(st)) {
-      self.personal_read_soon(Some(st), join=false)
+      match self.vault.opening_read.get(st) {
+        Some(seq) => self.vault.opening_person.set(st, seq)
+        None => self.personal_read_soon(Some(st), join=false)
+      }
     }
   } else if name == "live" {
     // (a session's live events, of those shown alone: `sync.ts` `#onLive`)
@@ -440,9 +505,6 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
       self.carry_preset_projects(st)
     }
-  } else if name == "usage" {
-    // (its usage changed from `from` on: read incrementally where shown, `sync.ts` `#event` `"usage"`)
-    self.usage_event_told(st, data)
   }
 }
 
@@ -450,8 +512,13 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
 pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.host_topics_moved(topic)
   self.transcripts_hidden(topic)
+  if topic_has_minute_words(topic) || topic.name == "profiles" { self.topic_clock_follow() }
   if topic.name == "stationSearch" {
     self.search_hidden(topic)
+  } else if topic.name == "search" || topic.name == "chatSearch" {
+    self.search_prune()
+  } else if topic.name == "chatSubchats" && !self.topic_held_now(protocol::topic_key(topic)) {
+    self.subchats_watch(topic, [])
   } else if topic.name == "driveBrowse" {
     self.browse_held.stopped(topic_text(topic, "place"))
   } else if topic.name == "drive" {
@@ -463,7 +530,7 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     self.machine_logins_wants_again(topic_text(topic, "station"))
   } else if chat_page_topic_names().contains(topic.name) {
     self.page_topic_hidden(topic)
-  } else if topic.name == "resources" {
+  } else if topic.name == "resources" || topic.name == "stationResources" {
     self.resources_tune()
   } else if topic.name == "jobLog" {
     // (its log no longer asked of the stream)

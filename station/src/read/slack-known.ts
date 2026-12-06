@@ -48,6 +48,10 @@ export function configTeams(raw: Json): Map<string, Team> {
       out.set(c.id, { id: c.id, name: "", book: "group" });
       continue;
     }
+    if (c?.kind === "weixin") {
+      out.set(c.id, { id: c.id, name: typeof c?.weixin?.botName === "string" ? c.weixin.botName : "", book: "weixin" });
+      continue;
+    }
     const team = c?.slack?.team;
     if (typeof team?.id === "string" && team.id !== "") out.set(c.id, { id: team.id, name: typeof team.name === "string" ? team.name : "", book: "slack" });
   }
@@ -60,6 +64,7 @@ export function remoteTeams(raw: Json): Map<string, Team> {
   for (const [id, r] of Object.entries(raw !== null && typeof raw === "object" ? raw : {}) as [string, any][]) {
     const d = r?.described;
     if (d?.kind === "feishu") out.set(id, { id, name: typeof d?.identity?.team === "string" ? d.identity.team : "", book: "feishu" });
+    else if (d?.kind === "weixin") out.set(id, { id, name: typeof d?.identity?.botName === "string" ? d.identity.botName : "", book: "weixin" });
     else if (d?.kind === "slack" && typeof d?.team === "string" && d.team !== "") out.set(id, { id: d.team, name: typeof d?.identity?.team === "string" ? d.identity.team : "", book: "slack" });
   }
   return out;
@@ -99,7 +104,7 @@ const FILES: Record<string, (kept: Kept, v: Json | undefined) => void> = {
 export class KnownNames {
   readonly #data: string;
   readonly #config: () => Json;
-  readonly #kept: Kept = { remote: new Map(), books: { slack: {}, feishu: {}, comma: {}, group: {} } };
+  readonly #kept: Kept = { remote: new Map(), books: { slack: {}, feishu: {}, comma: {}, group: {}, weixin: {} } };
   #watcher: FSWatcher | null = null;
   readonly #reading = new Map<string, Promise<void>>();
   readonly #again = new Set<string>();

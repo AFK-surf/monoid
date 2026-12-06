@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "motion"
@@ -16,6 +17,7 @@ import "sf"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 import "view"
 
@@ -36,7 +38,7 @@ fn vault_src(requests : Array[String], available : Bool, calls : Array[String], 
     if name == "vaults" {
       sfbase::Topic::{
         value: Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_23_26 : Array[(String, mbt_compat::MbtJson)] = [("available", (if available { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("locked", mbt_compat::MbtJson::True), ("setUp", (if set_up { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("requests", mbt_compat::MbtJson::Array(mbt_compat::arr_map(requests, fn(r) {
-          let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(r))])
+          let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(r))])
           if lasts != "" {
             o.set("lasts", mbt_compat::MbtJson::String(lasts))
           }
@@ -76,7 +78,7 @@ fn ask_card(src : sfbase::Source, save? : Bool, typed? : String, status? : Strin
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 2 }
 
   let viewer = mbt_compat::MbtJson::Object(({ let __mbt_pairs_75_29 : Array[(String, mbt_compat::MbtJson)] = [("me", mbt_compat::MbtJson::Object(({ let __mbt_pairs_75_50 : Array[(String, mbt_compat::MbtJson)] = [("email", mbt_compat::MbtJson::String("me@x.com"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_75_50) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_75_29) }))
-  let ask : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(if typed != "" { "OpenCode Go" } else if save { "测试服务登录" } else { "GitHub token" })), ("mode", mbt_compat::MbtJson::String(mode)), ("answer", mbt_compat::MbtJson::String(answer))])
+  let ask : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(if typed != "" { "OpenCode Go" } else if save { "测试服务登录" } else { "GitHub token" })), ("mode", mbt_compat::MbtJson::String(mode)), ("answer", mbt_compat::MbtJson::String(answer))])
   if timeout_kind != "" {
     ask.set("timeoutKind", mbt_compat::MbtJson::String(timeout_kind))
     ask.set("timeoutSeconds", mbt_compat::MbtJson::Number(timeout_seconds.to_double(), Option::None))
@@ -97,7 +99,7 @@ fn ask_card(src : sfbase::Source, save? : Bool, typed? : String, status? : Strin
       ask.set("scope", mbt_compat::MbtJson::String("chat"))
     }
   }
-  let card : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("type", mbt_compat::MbtJson::String("options")), ("vault", mbt_compat::MbtJson::String("r1")), ("vaultAsk", mbt_compat::MbtJson::Object(ask))])
+  let card : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("type", mbt_compat::MbtJson::String("options")), ("vault", mbt_compat::MbtJson::String("r1")), ("vaultAsk", mbt_compat::MbtJson::Object(ask))])
   if assignee != "" {
     card.set("assignee", mbt_compat::MbtJson::String(assignee))
     card.set("assigneeText", mbt_compat::MbtJson::String("待 林晓 决策"))
@@ -398,7 +400,7 @@ test "the vault's page's request where it is not this device's to answer, or dec
 /// phone's window, drawn.
 fn vault_ask(src : sfbase::Source) -> ui::Tester {
   let w : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "", emoji: "", icon: "", email: "" }
-  let asked : settings::Asked = settings::Asked::{ name: "GitHub token", reason: "", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "proxy", command: "", how_text: "", save_kind: "", save_vault_name: "", save_shared: false, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "" }
+  let asked : settings::Asked = settings::Asked::{ name: "GitHub token", reason: "", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "proxy", command: "", how_text: "", save_kind: "", save_vault_name: "", save_shared: false, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", hosts: [], save_plain: false }
   let t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=2, loc="src/sfapp/vault_cards_wbtest.mbt:429:11-429:69@stillfail")
   let core = sfbase::settings_core(src, w)
   ui::set_view_app(fn(root) {
@@ -561,7 +563,7 @@ test "授权时限 on every screen: opened from the card's length, nothing in it
     let at = "platform \{platform} wide \{wide}"
     let calls = []
     let t = vt_open(calls, platform=platform, wide=wide)
-    { let __mbt_aa_94 = t.focused() is Some(f) && vt_parts.contains(f.label); let __mbt_aa_95 : String = "\{at}: \{mbt_compat::mbt_debug_render(match (t.focused()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if __mbt_aa_94 { panic("assertion failed at vault_cards_wbtest.mbt:589: " + __mbt_aa_95) } }
+    { let __mbt_aa_94 = t.focused() is Some(f) && vt_parts.contains(f.label); let __mbt_aa_95 : String = "\{at}: \{mbt_compat::mbt_debug_render(match (t.focused()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(invar_dbg_sem_node(__mbt_dbg_o_0)), None => mbt_compat::mbt_debug_none() })}"; if __mbt_aa_94 { panic("assertion failed at vault_cards_wbtest.mbt:589: " + __mbt_aa_95) } }
     { let __mbt_aa_96 = t.ime().0; let __mbt_aa_97 : String = "\{at}: the input method up"; if __mbt_aa_96 { panic("assertion failed at vault_cards_wbtest.mbt:590: " + __mbt_aa_97) } }
     let y = fn(w : String) { mbt_compat::opt_map(vt_seen(t, w), fn(r) { r.1 }).unwrap_or(-1.0) }
     let order = mbt_compat::arr_map(["授权时限", "时长", "36 小时", "失效方式", "闲置后到期", "固定时间后到期", "完成"], y)
@@ -643,16 +645,16 @@ test "授权时限 on every screen, 自定义: nothing typed, or longer than 30 
         t.key(ui::key_code_backspace)
         t.key(ui::key_code_backspace)
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_127 = vt_done(t) is Some(d) && d.disabled; let __mbt_aa_128 : String = "\{at}: nothing typed: \{mbt_compat::mbt_debug_render(match (vt_done(t)) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_127) { panic("assertion failed at vault_cards_wbtest.mbt:649: " + __mbt_aa_128) } }
+        { let __mbt_aa_127 = vt_done(t) is Some(d) && d.disabled; let __mbt_aa_128 : String = "\{at}: nothing typed: \{mbt_compat::mbt_debug_render(match (vt_done(t)) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(invar_dbg_sem_node(__mbt_dbg_o_0)), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_127) { panic("assertion failed at vault_cards_wbtest.mbt:649: " + __mbt_aa_128) } }
         t.type_text("9999")
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_129 = vt_done(t) is Some(d) && d.disabled; let __mbt_aa_130 : String = "\{at}: 9999 hours: \{mbt_compat::mbt_debug_render(match (vt_done(t)) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_129) { panic("assertion failed at vault_cards_wbtest.mbt:652: " + __mbt_aa_130) } }
+        { let __mbt_aa_129 = vt_done(t) is Some(d) && d.disabled; let __mbt_aa_130 : String = "\{at}: 9999 hours: \{mbt_compat::mbt_debug_render(match (vt_done(t)) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(invar_dbg_sem_node(__mbt_dbg_o_0)), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_129) { panic("assertion failed at vault_cards_wbtest.mbt:652: " + __mbt_aa_130) } }
         for _ in 0..<4 {
           t.key(ui::key_code_backspace)
         }
         t.type_text("2")
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_131 = vt_done(t) is Some(d) && !d.disabled; let __mbt_aa_132 : String = "\{at}: 2 hours: \{mbt_compat::mbt_debug_render(match (vt_done(t)) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_131) { panic("assertion failed at vault_cards_wbtest.mbt:658: " + __mbt_aa_132) } }
+        { let __mbt_aa_131 = vt_done(t) is Some(d) && !d.disabled; let __mbt_aa_132 : String = "\{at}: 2 hours: \{mbt_compat::mbt_debug_render(match (vt_done(t)) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(invar_dbg_sem_node(__mbt_dbg_o_0)), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_131) { panic("assertion failed at vault_cards_wbtest.mbt:658: " + __mbt_aa_132) } }
         vt_press(t, "完成")
         vt_allow_after(t)
         { let __mbt_aa_133 = vt_vault_calls(calls); let __mbt_aa_134 = ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r-demo\",\"scope\":\"chat\",\"timeout\":{\"kind\":\"idle\",\"seconds\":7200}}"]; let __mbt_aa_135 : String = at; if !(__mbt_aa_133 == __mbt_aa_134) { panic("assert_eq failed at vault_cards_wbtest.mbt:661" + ": " + __mbt_aa_135) } }
@@ -768,9 +770,10 @@ test "a save request card defaults to personal vault and only shows shared notic
   }
   let w : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "", emoji: "", icon: "", email: "" }
   // Even if an older station sent save_shared=true, default stays personal vault with no shared warning.
-  let asked : settings::Asked = settings::Asked::{ name: "Sentry DSN", reason: "存入错误上报配置", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "env", command: "", how_text: "环境变量 · SENTRY_DSN", save_kind: "token", save_vault_name: "Workspace 密钥库", save_shared: true, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "" }
+  let asked : settings::Asked = settings::Asked::{ name: "Sentry DSN", reason: "存入错误上报配置", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "env", command: "", how_text: "环境变量 · SENTRY_DSN", save_kind: "token", save_vault_name: "Workspace 密钥库", save_shared: true, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", hosts: [], save_plain: false }
 
-  // 1. Default save goes to personal vault (v1) with no shared notice.
+  // 1. Default save shows the personal vault (v1) with no shared notice, and names no vault: the core keeps it where it
+  // would with no choice (the person's own vault), never a vault the person did not choose.
   new_run()
   let calls1 : Array[String] = []
   let t1 = ui::Tester::new(fn(_c) { }, w=480.0, h=844.0, platform=0, loc="src/sfapp/vault_cards_wbtest.mbt:799:12-799:70@stillfail")
@@ -782,7 +785,7 @@ test "a save request card defaults to personal vault and only shows shared notic
   { let __mbt_aa_163 = t1.find("个人密钥库") is Some(_); if !(__mbt_aa_163) { panic("assertion failed at vault_cards_wbtest.mbt:805: expected true") } }
   { let __mbt_aa_164 = t1.find("将存入团队共享密钥库「Workspace 密钥库」") is Option::None; if !(__mbt_aa_164) { panic("assertion failed at vault_cards_wbtest.mbt:806: expected true") } }
   vt_press(t1, "存入")
-  { let __mbt_aa_165 = vt_vault_calls(calls1); let __mbt_aa_166 = ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r1\",\"scope\":\"once\",\"vault\":\"v1\"}"]; if !(__mbt_aa_165 == __mbt_aa_166) { panic("assert_eq failed at vault_cards_wbtest.mbt:808") } }
+  { let __mbt_aa_165 = vt_vault_calls(calls1); let __mbt_aa_166 = ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r1\",\"scope\":\"once\"}"]; if !(__mbt_aa_165 == __mbt_aa_166) { panic("assert_eq failed at vault_cards_wbtest.mbt:808") } }
 
   // 2. Manually switching chooser to Workspace 密钥库 shows shared notice and approves with vault=v-ws.
   new_run()
@@ -834,7 +837,7 @@ fn browse_ask_card(src : sfbase::Source, hint? : String, workspaces? : Int, item
   let status = match status { Some(__mbt_v) => __mbt_v, None => "" }
 
   let viewer = mbt_compat::MbtJson::Object(({ let __mbt_pairs_869_29 : Array[(String, mbt_compat::MbtJson)] = [("me", mbt_compat::MbtJson::Object(({ let __mbt_pairs_869_50 : Array[(String, mbt_compat::MbtJson)] = [("email", mbt_compat::MbtJson::String("me@x.com"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_869_50) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_869_29) }))
-  let browse : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let browse : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   if hint != "" {
     browse.set("workspace", mbt_compat::MbtJson::String(hint))
   }
@@ -844,7 +847,7 @@ fn browse_ask_card(src : sfbase::Source, hint? : String, workspaces? : Int, item
     browse.set("workspaces", mbt_compat::MbtJson::Number(dw.to_double(), Option::None))
     browse.set("items", mbt_compat::MbtJson::Number(di.to_double(), Option::None))
   }
-  let ask : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("")), ("reason", mbt_compat::MbtJson::String("查找个人仓库部署用的 Token")), ("mode", mbt_compat::MbtJson::String("proxy")), ("hosts", mbt_compat::MbtJson::Array([])), ("browse", mbt_compat::MbtJson::Object(browse)), ("browseWorkspaces", mbt_compat::MbtJson::Number(workspaces.to_double(), Option::None)), ("browseItems", mbt_compat::MbtJson::Number(items.to_double(), Option::None)), ("answer", mbt_compat::MbtJson::String(answer))])
+  let ask : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("")), ("reason", mbt_compat::MbtJson::String("查找个人仓库部署用的 Token")), ("mode", mbt_compat::MbtJson::String("proxy")), ("hosts", mbt_compat::MbtJson::Array([])), ("browse", mbt_compat::MbtJson::Object(browse)), ("browseWorkspaces", mbt_compat::MbtJson::Number(workspaces.to_double(), Option::None)), ("browseItems", mbt_compat::MbtJson::Number(items.to_double(), Option::None)), ("answer", mbt_compat::MbtJson::String(answer))])
   if status != "" {
     ask.set("status", mbt_compat::MbtJson::String(status))
   }
@@ -978,7 +981,7 @@ test "vault item cross-workspace audit row shows target workspace pill and opens
 ///|
 test "vault_pending clears when vault.approve succeeds so buttons do not stay stuck disabled" {
   new_run()
-  let pending_done : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
+  let pending_done : signals::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
   let base = vault_src(["r1"], true, [])
   let src : sfbase::Source = { let __mbt_su_b_206 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_206.topic_read, topic_key: __mbt_su_b_206.topic_key, topic_keyed: __mbt_su_b_206.topic_keyed, topic_scope: __mbt_su_b_206.topic_scope, topic_alive: __mbt_su_b_206.topic_alive, topic_lease_own: __mbt_su_b_206.topic_lease_own, waits: __mbt_su_b_206.waits, generation: __mbt_su_b_206.generation, call: fn(_name, _params, done) { pending_done.v = Some(done) }, call_bytes: __mbt_su_b_206.call_bytes, read_bytes: __mbt_su_b_206.read_bytes, read_going: __mbt_su_b_206.read_going, stream: __mbt_su_b_206.stream, cancel: __mbt_su_b_206.cancel, sign_in: __mbt_su_b_206.sign_in, signing_in: __mbt_su_b_206.signing_in, sign_in_step: __mbt_su_b_206.sign_in_step, picture: __mbt_su_b_206.picture, picture_waits: __mbt_su_b_206.picture_waits, fatal: __mbt_su_b_206.fatal, file: __mbt_su_b_206.file, poster: __mbt_su_b_206.poster, draft_picture: __mbt_su_b_206.draft_picture, images: __mbt_su_b_206.images, now: __mbt_su_b_206.now, leave: __mbt_su_b_206.leave, release: __mbt_su_b_206.release, refresh: __mbt_su_b_206.refresh, read_only: __mbt_su_b_206.read_only, reads_ahead: __mbt_su_b_206.reads_ahead, asks_devices: __mbt_su_b_206.asks_devices, asks_outline: __mbt_su_b_206.asks_outline, switches_ahead: __mbt_su_b_206.switches_ahead, asks_station_updates: __mbt_su_b_206.asks_station_updates, asks_station_move: __mbt_su_b_206.asks_station_move, asks_station_workspaces: __mbt_su_b_206.asks_station_workspaces, asks_terminals: __mbt_su_b_206.asks_terminals, asks_agent_rates: __mbt_su_b_206.asks_agent_rates, swr_views: __mbt_su_b_206.swr_views, gates_opens: __mbt_su_b_206.gates_opens } }
   let t = ask_card(src)
@@ -1025,7 +1028,7 @@ test "a secret_save request on an untrusted device (noKey) guides to Vault autho
 
 ///|
 test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross, keeps plain approve, and keeps canSign=true + setUp=false as SetUp" {
-  let make_src = fn(can_sign : Bool, set_up : Bool, req_obj : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Source {
+  let make_src = fn(can_sign : Bool, set_up : Bool, req_obj : collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Source {
     let base = sffixture::fixture("settings")
     { let __mbt_su_b_223 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "vaults" {

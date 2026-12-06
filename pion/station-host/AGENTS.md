@@ -170,7 +170,10 @@ conversation kept as one it ran in and none now); the next conversation that sta
 `wasCleared`: instructions.ts `cleared`, or `afresh` where cleared to go on afresh, and `longChat`).
 
 The overview is one for the station's own door and a member's (`overview_admin.pion`, `profiles_view.pion`: Node's
-`profilesView` shape, which the core's `Overview` shape checks). A member's is of their workspace alone
+`profilesView` shape, which the core's `Overview` shape checks). Local model server discovery (`model_servers.pion`:
+Ollama, llama.cpp, LM Studio, Portato with 1 s probe timeouts and a 30 s cache refreshed off-actor by
+`releases_catalog.pion`, waking overview updates on change) feeds `overview.apiProviders`, alongside `ModelCatalog` ETag
+persistence and `If-None-Match` revalidation (`releases_catalog.pion`). A member's is of their workspace alone
 (`overview_scope.pion`: its connects, chats counted and at work, the mesh's name; the copies that serve it and, of the
 stations a share names, this one and those of their workspace, a home member's too), told to each member stream's
 device whenever it changes for them, and whole to a stream that comes back (`first_told`). Members' profile routes
@@ -195,6 +198,25 @@ spoken to over Streamable HTTP on the connect pool (`cmft_mcp.pion`: a legacy SS
 its turn held until they answer or five seconds pass, each call carrying the turn's `source_message_ids`. Its turn's
 `cmft.draft` and `cmft.usage` go over the connect's socket (host_connects `comma_notices.pion`: a usage report the
 socket could not take is kept, 256 at most, and sent again first).
+
+A connect's automatic run (`bind.auto`, a Comma Worker's `workerBind.auto`: station/src/sessions/model-tiers.ts) is
+host_sessions' `model_tiers.pion`: the sessions actor never asks a model. A new session of such a connect (a platform
+thread's in `connects_live.pion`, a dispatch's in `cmft_dispatch.pion` where Cue names no runtime or model) is made on
+`medium` (its accounts kept whole, picked as a dispatch's are: `tier_pick`) and held (`TierWaits`, passed by in
+`deliver_pending`) until a monotonic deadline `TIER_DECISION_MS` after it was queued, which the actor's own wait wakes it
+for (`waiting_delay_ms`, `fire_due_waiting`): a wait pool thread asks the decision model of a profile the connect's
+workspace may use and can use now (`TierJob`, for what is left of the deadline); `Request::TierDecided` puts it on its
+tier where it is still held and no turn of it began, and one after its deadline is dropped. No decision model, no
+answer in time, an error or a full pool: `medium`. A dispatch's tier is kept in its `meta_json` (`_auto_tier`) and its
+target's fingerprint is the run's (`cmft_auto_signature`), so later dispatches neither ask again nor pull it back to
+`medium`. `PUT /connects/:id` checks the run as `bindOf` does (`connect_put.pion` `bind_with_auto`: a tier named alone
+put on the run as it is then, its decision model unchanged or one `dec_models_list` names for the connect's
+workspace) and the overview says each connect's `autoModels` (`tests/e2e/cmft-auto-tiers.test.ts`). A connect's `defaultVisibility`
+(station/src/sessions/visibility.ts) is `default_hidden.pion`: `model_tiers.pion` `ask_new` hides the chat a new session's
+first message began (never one it joined) at once for `hide` and asks `listed` beside its tier for `auto` (alone, on the same pool, its turns not held, of
+`dec_models_list`'s first model by `decision_priority` where its run is not automatic; a listing that came by its deadline taken though its tier was dropped), a chat that asks a person kept shown; a turn ending
+asking a person shows its chats again (`surface_asked` after `finish`), each change told to members' streams as its
+chat changed (`TurnOwner.told`). `PUT /connects/:id` checks it as `putConnect` does (`visibility_put`).
 
 Comma's copy of the workspace (station/src/comma/stats.ts, peer.ts) is host_sessions' index keeper
 (`comma_indexes.pion`, its own thread): the Stats and Task indexes in `<data>/comma-indexes/<sha256 of the workspace>.db`
@@ -241,6 +263,9 @@ The vault's member routes (host_vault `member_routes.pion`): its plain items (`p
 and `PUT /vault/joins/dismiss`. A use asked by an agent (`secret_use`, `secret_save`, `secret_reask`) posts its card in the
 asking chat as it is asked (host_sessions `vault_cards.pion`), and a person's decision is told to that session before the
 answer goes (`told.pion` `VaultDoor::decided`, `Request::Notified`): never an answer that says a card was posted when none was.
+Website sign-in status and its scrubbed card result commit together in Node's `card_outbox`. The sessions actor replays
+the results after it owns the run lock, using the current card and text. Vault decisions that need a legacy sign-in
+lookup wait in `signin_save_pending`; the same bounded `signin-save` builder used by Node advances one batch at a time.
 
 Managed MCP servers (station/src/tools/managed-mcp*.ts) are host_upkeep's `ManagedMcp` actor (`managed_mcp*.pion`,
 `mcp_client.pion`: stdio and streamable HTTP; a legacy `type: "sse"` server is refused by name), restarted with a backoff
@@ -514,8 +539,8 @@ report (accounts.ts `modelEfforts`) and a Slack 429's own `Retry-After` (the she
 A chat here of a thread of a connect another station runs (connects/remote.ts, workspace.ts `taken`) takes that
 connect's events as that station hands them (`connect.event`, host_sessions `remote_connects.pion`: the connect known here
 as `<id>@<origin>`, what its station said of it kept in `<data>/remote-connects.json` in Node's shape), and its
-`chat_post` there goes back through that station (`connect.call` `post` in Node's arguments, on the wait pool); a file
-with it is refused with the reason, never dropped.
+`chat_post` there goes back through that station (`connect.call` `upload` then `post` in Node's arguments, on the wait
+pool; deferred inbound files are fetched via `connect.call` `download` with local cache reuse).
 
 For a workspace with a connector-capable Hub, an owner or admin can prepare, finish, or abort a move to the
 Hub, or import a stopped Hub connector (`POST /connects/:id/hub/{prepare,finish,abort,import}`). Prepare pauses the
@@ -600,8 +625,8 @@ MoonBit harness.
 
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
 assertions unchanged (`fault-replica-retire-faults.test.ts`: a 48 MiB room changing under its first pass, the station taking it
-killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (three shards, apart from `station-host`'s build and
-CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
+killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (five shards — `faults`, `moves`, `copies`, `live`,
+and `peers` for `peers.mjs` + `rig_tunnel.mjs` — apart from `station-host`'s build, unit tests, and CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
 directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host; `cross-engine-front.test.ts` the same with the
 launcher's mesh front, its endpoint taken up as bound at each hop, members and a peer answered over it; `cross-engine-front-stall.test.ts` a host whose sessions actor stands still (`STILLFAIL_TEST_SESSIONS_STALL_MS`) on the mesh all the same, the stall said, and gone with 0 within 3 s of handing back to Node once it goes on, or within 15 s of being handed back while it still stands still; `warm-runners-handover.test.ts`: Antigravity

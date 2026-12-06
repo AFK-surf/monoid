@@ -26,13 +26,16 @@
     },
     {
       "ts_file": "station/test/page-letter-index.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "letter_page_keys bounded batch builder, trigger reconciliation on old writes/conflicts/rowid replacements, changed-key backlog, and multi-connection snapshot tests"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/page_letter_card_delivery_parity_test.pion",
+          "test": "parity(page-letter-index): bounded batches, trigger reconciliation, 64-bit keys, backlog, and bounded GC"
+        }
       ],
-      "notes": "Requires Node letter-page-index builder and SQLite trigger/snapshot harness."
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verified builders_stateful::Letters::step, Letters::gc_step, and letters_ready_token with PAGE_LETTER_KEYS across missing index, mid-scan writes, INSERT OR IGNORE/REPLACE, rowid replacement, 64-bit keys, >64 changed-key backlog, and dropped-trigger GC."
     },
     {
       "ts_file": "station/test/parts.test.ts",
@@ -85,23 +88,29 @@
     },
     {
       "ts_file": "station/test/pending-card-header.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "pendingCardHeader / pendingCardHeaderIfReady replacement rules, malformed JSON fallback, and single-snapshot concurrent writer proxy check"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/page_letter_card_delivery_parity_test.pion",
+          "test": "parity(pending-card-header): replacement rules, malformed JSON fallback, closed_cards, and single-snapshot WAL check"
+        }
       ],
-      "notes": "Node Store.pendingCardHeaderIfReady has no direct Pion station_store equivalent yet."
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verified station_store::pending_card_header and pending_card_header_if_ready across card/options replacement, edit ignore, person-message close, NULL ts normalization, malformed JSON fallback, closed_cards, and WAL snapshot consistency."
     },
     {
       "ts_file": "station/test/pending-delivery-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "async reader pending-delivery recovery, edit-tail skip, single-snapshot edited text, actor suspend cancellation, and restart state preservation"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/page_letter_card_delivery_parity_test.pion",
+          "test": "parity(pending-delivery-reader): pending_deliveries order/edits/letters, edit-tail guard, snapshot, and pending_before"
+        }
       ],
-      "notes": "Requires async Reader pending-delivery harness and actor suspension orchestration."
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verified readops_core::pending_deliveries, station_store::Store::pending_before, pending_batches_read cross-connection snapshot isolation, and unprepared legacy edit-tail refusal."
     },
     {
       "ts_file": "station/test/pending-existence.test.ts",
@@ -156,13 +165,11 @@
     },
     {
       "ts_file": "station/test/permissions.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [{"file": "pion/station-host/host_connects/src/helper_permission_watch_test.pion", "test": "the Helper overview reports ordered macOS permissions and includes Local Network only when known"}],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "/permissions/request HTTP route, macOS TCC/Helper/Screen/Disk permission status and refusal wording"
-      ],
-      "notes": "Requires macOS Helper/Screen permission HTTP route harness."
+      "missing_assertions": ["HelperFiles event and TTL matrix, local-network settings and prompts for removable and network disks"],
+      "notes": "mac_screen_audio.mjs reaches the permissions route and overview event over real member QUIC, checking write permission and grant ordering. simulator_screen.mjs checks native Helper screen recording status through MCP."
     },
     {
       "ts_file": "station/test/person-carry.test.ts",
@@ -316,13 +323,18 @@
     },
     {
       "ts_file": "station/test/places-drive-main-thread.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/places_drive_parity_test.pion",
+          "test": "parity(places-drive-main-thread): drive_root_view and drive_roots_view report ok/missing/not_a_directory states"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Drive places HTTP route non-blocking behavior and protected-folder listing parity"
+        "Node main-thread syncCalls instrumentation and macOS HelperGrants /Volumes mount enumeration"
       ],
-      "notes": "Combines Node main-thread sync-call guard with Drive places HTTP assertions; not yet ported."
+      "notes": "Verified observable host_connects drive_root_view and drive_roots_view states (ok/missing/not_a_directory) against config.json; Node main-thread sync-call guard and macOS Helper grant prompts remain deferred."
     },
     {
       "ts_file": "station/test/places.test.ts",
@@ -345,13 +357,28 @@
     },
     {
       "ts_file": "station/test/plan.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Claude TodoWrite >4000 chars, TaskCreate/TaskUpdate incremental live stream, Codex update_plan, and ACP plan checklist extraction"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/sessions_jobs_live/src/plan_parity_test.pion",
+          "test": "parity(plan): Claude TodoWrite >4000 chars, latest call wins"
+        },
+        {
+          "file": "pion/station/packages/sessions_jobs_live/src/plan_parity_test.pion",
+          "test": "parity(plan): Claude TaskCreate/TaskUpdate whole and incremental line-by-line"
+        },
+        {
+          "file": "pion/station/packages/sessions_jobs_live/src/plan_parity_test.pion",
+          "test": "parity(plan): Codex update_plan replaces list whole"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/platform_cloud_disk_parity_test.pion",
+          "test": "parity(plan): ACP plan update extracts checklist items and ignores missing entries"
+        }
       ],
-      "notes": "Checklist extraction parity across Claude/Codex/ACP transcripts not yet ported to Pion unit tests."
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verified Claude TodoWrite (>4000 chars), Claude TaskCreate/TaskUpdate (whole and incremental), Codex update_plan via sessions_jobs_live::LiveCtx::read_plan, and ACP plan_of via parse_acp."
     },
     {
       "ts_file": "station/test/platform-apart.test.ts",
@@ -363,23 +390,33 @@
     },
     {
       "ts_file": "station/test/platform-cloud-disk-main-thread.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/platform_cloud_disk_parity_test.pion",
+          "test": "parity(platform-cloud-disk-main-thread): disk_free/is_disk_low error handling and idempotent cloud state check"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "diskFree/node.diskLow error handling, platform mounts/cwds caching, and control-plane applyState idempotent no-write check"
+        "Node main-thread syncCalls guard and macOS platform.mountsSoon/cwds caching"
       ],
-      "notes": "Combines Node main-thread sync-call guard with observable disk/presence assertions; not yet ported."
+      "notes": "Verified station_ops::disk_free/is_disk_low missing-path handling and station_cloud::parse_cloud_state/serialize_cloud_state idempotency; Node sync-call instrumentation remains deferred."
     },
     {
       "ts_file": "station/test/platform-edit-legacy-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "unprepared legacy-edit bounded scan and snapshot consistency for platform message edits"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/page_letter_card_delivery_parity_test.pion",
+          "test": "parity(platform-edit-legacy-bounded): missing/short/recent fast path, attachment/quote preserve, LegacyPending, and dedup"
+        }
       ],
-      "notes": "Requires legacy_edits_build + platform edit bounded scan harness."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/connect_edits.pion + legacy_edits_coord.pion + actor.pion + group_live.pion: edit_inbound_if_ready_in_db uses builders_legacy::merged_read_ready and bounded_edit_key instead of scanning entries on unprepared legacy DBs, preserves prior edit attachments/quotes, shares insert_edit_entry_in_tx with group_live.pion, queues deferred edits on LegacyPending to replay once LegacyEditsCoordinator finishes (with safe bounded fallback when no coordinator is active)"
+      ],
+      "missing_assertions": [],
+      "notes": "Fixed real production unbounded-scan bug and deferred-edit replay in connect_edits.pion, verified missing/short/dedup/queued-coordinator-replay/no-coordinator-fallback paths."
     },
     {
       "ts_file": "station/test/platform.test.ts",

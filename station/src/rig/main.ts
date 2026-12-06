@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Clock, Effect, Layer, Option, Stream, SubscriptionRef } from "effect";
-import { Jobs, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
+import { Jobs, liveMachine, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
 import { measure } from "../jobs/load.ts";
 import { liveMemory } from "../jobs/memory.ts";
 import { MIRROR_LOW_RECENT_MS, Remote, followRoster } from "../jobs/remote.ts";
@@ -105,8 +105,16 @@ export const RigLive = (control: Control) =>
       const time = new Fibers("rig");
       const run = join(data, "run");
 
+      let memoryHolding = () => false;
       const jobs = new Jobs({
         store, data,
+        machine: {
+          ...liveMachine,
+          pressure: async () => {
+            const p = await liveMachine.pressure();
+            return (p === "normal" || p === null) && memoryHolding() ? "high" : p;
+          },
+        },
         // No agent here to tell: what a task says is its record's, read by the station that sent it.
         notify: () => {},
         link: () => null,
@@ -146,6 +154,7 @@ export const RigLive = (control: Control) =>
       bus.whenAttached(() => void (roster = followRoster(cloud, remote, config)));
 
       const memory = liveMemory({ data, store, jobs, notify: () => {}, clock: time.clock });
+      memoryHolding = () => memory.holdingQueue();
       memory.start();
 
       // Its own files held to their bounds, and room made as its disk fills (ops/storage.ts, ops/disk.ts): a machine

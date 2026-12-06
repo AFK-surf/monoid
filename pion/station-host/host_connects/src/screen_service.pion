@@ -160,13 +160,16 @@ fn ScreenService::run(self : ScreenService, w : World, stop : host_runtime::Canc
     if host_runtime::cancelled(stop) { continue }
     let timed_out = clock_monotonic_us()-started >= SCREEN_SERVICE_TIMEOUT.to_int64()*1000L
     let after = screen_service_probe(w,stop,app)
-    let failed = match result {
-      Ok(raw) if raw.trim() == "4" => "declined"
-      Ok(raw) if raw.trim() == "0" && after.installed == on => ""
-      Err(_) if timed_out => "unanswered"
-      _ => "error"
-    }
-    self.set_probe(after,failed,done=true)
+    self.set_probe(after,screen_service_failure(result,timed_out,after.installed == on),done=true)
+  }
+}
+
+fn screen_service_failure(result : Result[String,String], timed_out : Bool, applied : Bool) -> String {
+  match result {
+    Ok(raw) if raw.trim() == "4" => "declined"
+    Ok(raw) if raw.trim() == "0" && applied => ""
+    Err(_) if timed_out => "unanswered"
+    _ => "error"
   }
 }
 

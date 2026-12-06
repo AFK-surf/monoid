@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 745ba186fa8add8de36cf4498ee3ee8477de9da21fe6490118bc81a2917b1259
 
+import "collections"
 import "mbt_compat"
 
 // What the core sends each topic the app asks on a workspace of real size, for the app's sweep of every screen at that
@@ -45,7 +46,7 @@ fn fixture_named(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
     mbt_compat::MbtJson::String(s) => mbt_compat::MbtJson::String(named(s))
     mbt_compat::MbtJson::Array(a) => mbt_compat::MbtJson::Array(mbt_compat::arr_map(a, fixture_named))
     mbt_compat::MbtJson::Object(m) => {
-      let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       { let __mbt_mit_38 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_38.next)() { Some((k, x)) => {
         o.set(named(k), fixture_named(x))
       }, None => break } } }
@@ -77,7 +78,7 @@ fn cmp_lex(a : String, b : String) -> Int {
 }
 
 ///|
-fn values() -> mbt_compat::OrderedMap[String, Array[(mbt_compat::OrderedMap[String, mbt_compat::MbtJson], mbt_compat::MbtJson)]] {
+fn values() -> collections::OrderedMap[String, Array[(collections::OrderedMap[String, mbt_compat::MbtJson], mbt_compat::MbtJson)]] {
   match table.v {
     Some(t) => t
     Option::None => {
@@ -86,7 +87,7 @@ fn values() -> mbt_compat::OrderedMap[String, Array[(mbt_compat::OrderedMap[Stri
       // independent of compiler cross-file `fn init` order across MoonBit and Pion.
       let sorted = put_raw.copy()
       mbt_compat::arr_sort_by(sorted, fn(a, b) { cmp_lex(a.0, b.0) })
-      let t : mbt_compat::OrderedMap[String, Array[(mbt_compat::OrderedMap[String, mbt_compat::MbtJson], mbt_compat::MbtJson)]] = mbt_compat::ordered_map_new()
+      let t : collections::OrderedMap[String, Array[(collections::OrderedMap[String, mbt_compat::MbtJson], mbt_compat::MbtJson)]] = mbt_compat::ordered_map_new()
       for raw in sorted {
         match (match mbt_compat::mbt_json_parse(raw.0) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => mbt_compat::MbtJson::Null }) {
           mbt_compat::MbtJson::Object(params) =>
@@ -117,16 +118,16 @@ fn values() -> mbt_compat::OrderedMap[String, Array[(mbt_compat::OrderedMap[Stri
 ///|
 /// Whether `asked` (as the app asks) asks the way `kept` was asked: every param but those naming a thing (`naming`, and
 /// `naming_too`) the same, one left out the same as false.
-fn asked_so(asked : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], kept : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], naming_too? : Array[String]) -> Bool {
+fn asked_so(asked : collections::OrderedMap[String, mbt_compat::MbtJson], kept : collections::OrderedMap[String, mbt_compat::MbtJson], naming_too? : Array[String]) -> Bool {
   let naming_too = match naming_too { Some(__mbt_v) => __mbt_v, None => [] }
 
-  let way = fn(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], k : String) -> mbt_compat::MbtJson {
+  let way = fn(m : collections::OrderedMap[String, mbt_compat::MbtJson], k : String) -> mbt_compat::MbtJson {
     match m.get(k) {
       Option::None | Some(mbt_compat::MbtJson::Null) | Some(mbt_compat::MbtJson::False) => mbt_compat::MbtJson::False
       Some(v) => v
     }
   }
-  let keys : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let keys : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   { let __mbt_mit_122 = mbt_compat::ordered_map_iter_lazy(asked); while true { match (__mbt_mit_122.next)() { Some((k, _)) => {
     keys.set(k, true)
   }, None => break } } }
@@ -144,7 +145,7 @@ fn asked_so(asked : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], kept : 
 ///|
 /// What the core would send `name` asked with `params` on the real workspace, where a v_*.mbt file has it asked so
 /// (`naming_too`: more params taken as naming a thing, not compared).
-pub fn real_size_value(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], naming_too? : Array[String]) -> Option[mbt_compat::MbtJson] {
+pub fn real_size_value(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], naming_too? : Array[String]) -> Option[mbt_compat::MbtJson] {
   let naming_too = match naming_too { Some(__mbt_v) => __mbt_v, None => [] }
 
   let asked = params.copy()
@@ -172,7 +173,7 @@ fn put_changes(asked : String, cause : String, messages : String) -> Unit {
 /// What changes of the real workspace, as the c_*.mbt files put it: the topic, the params it is asked with, the cause
 /// and its messages (with the fixture's names, as `real_size_value`'s values), each file once. A file whose JSON does
 /// not read is here with no messages.
-pub fn real_size_changes() -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[mbt_compat::MbtJson])] {
+pub fn real_size_changes() -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[mbt_compat::MbtJson])] {
   // Total-order sort by (cause desc, asked-JSON desc) so change order is deterministic and independent
   // of both compiler cross-file `fn init` order and sort stability across MoonBit and Pion.
   let sorted = changes_raw.copy()
@@ -184,7 +185,7 @@ pub fn real_size_changes() -> Array[(String, mbt_compat::OrderedMap[String, mbt_
       cmp_lex(b.0, a.0)
     }
   })
-  let out : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[mbt_compat::MbtJson])] = []
+  let out : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[mbt_compat::MbtJson])] = []
   for raw in sorted {
     let params = match (match mbt_compat::mbt_json_parse(raw.0) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => mbt_compat::MbtJson::Null }) {
       mbt_compat::MbtJson::Object(p) => p
@@ -206,7 +207,7 @@ pub fn real_size_changes() -> Array[(String, mbt_compat::OrderedMap[String, mbt_
 ///|
 /// What changes of `name` asked with `params` on the real workspace, by cause: each cause's messages, in order
 /// (`naming_too` as real_size_value's).
-pub fn real_size_changed(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], naming_too? : Array[String]) -> Array[(String, Array[mbt_compat::MbtJson])] {
+pub fn real_size_changed(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], naming_too? : Array[String]) -> Array[(String, Array[mbt_compat::MbtJson])] {
   let naming_too = match naming_too { Some(__mbt_v) => __mbt_v, None => [] }
 
   let asked = params.copy()

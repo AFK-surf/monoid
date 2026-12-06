@@ -410,7 +410,6 @@ fn delete_session_in_tx(t : sql_db::Db, key : String) -> Result[Bool, sql_db::Sq
     ("letter_deliveries", "DELETE FROM letter_deliveries WHERE session = ?1"),
     ("turns", "DELETE FROM turns WHERE session_key = ?1"),
     ("runtime_sessions", "DELETE FROM runtime_sessions WHERE session_key = ?1"),
-    ("bindings", "DELETE FROM bindings WHERE session_key = ?1"),
     ("job_notices", "DELETE FROM job_notices WHERE job_id IN (SELECT id FROM jobs WHERE session_key = ?1)"),
     ("jobs", "DELETE FROM jobs WHERE session_key = ?1"),
     ("session_up_job_scopes", "DELETE FROM session_up_job_scopes WHERE session = ?1"),
@@ -420,14 +419,9 @@ fn delete_session_in_tx(t : sql_db::Db, key : String) -> Result[Bool, sql_db::Sq
     ("pending_proposals", "DELETE FROM pending_proposals WHERE author = ?1"),
     ("session_creators", "DELETE FROM session_creators WHERE session_key = ?1"),
   ]
-  match delete_session_pins_in_tx(t, key_j) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  match delete_tables_for_arg(t, sess_stmts, key_j) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  delete_session_pins_in_tx(t, key_j)?
+  delete_session_bindings_in_tx(t, key_j)?
+  delete_tables_for_arg(t, sess_stmts, key_j)?
   let deleted = match t.run("DELETE FROM sessions WHERE key = ?1", [key_j]) {
     Ok(n) => n > 0
     Err(e) => return Err(e)
@@ -1677,13 +1671,37 @@ pub fn Store::set_chat_hidden(
   hidden : Bool,
 ) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(self.db, "st_set_chat_hidden", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let sql = if hidden {
-      "INSERT OR IGNORE INTO hidden_chats (viewer, thread) VALUES (?1, ?2)"
-    } else {
-      "DELETE FROM hidden_chats WHERE viewer = ?1 AND thread = ?2"
+    let args = [base_codec::json_str(viewer), sql_db::int64_to_json(thread)]
+    for sql in chat_hidden_sql(hidden) {
+      match t.run(sql, args) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
     }
-    match t.run(sql, [base_codec::json_str(viewer), sql_db::int64_to_json(thread)]) {
-      Ok(_) => Ok(())
+    Ok(())
+  })
+}
+
+/// What a viewer's hiding (`true`) or showing of a chat writes (`?1` the viewer, `?2` the thread): shown again, a chat
+/// its connect hid by default (`default_hidden`) is kept shown for this viewer alone (`shown_chats`).
+pub fn chat_hidden_sql(hidden : Bool) -> Array[String] {
+  if hidden {
+    ["INSERT OR IGNORE INTO hidden_chats (viewer, thread) VALUES (?1, ?2)", "DELETE FROM shown_chats WHERE viewer = ?1 AND thread = ?2"]
+  } else {
+    [
+      "DELETE FROM hidden_chats WHERE viewer = ?1 AND thread = ?2",
+      "INSERT OR IGNORE INTO shown_chats (viewer, thread) SELECT ?1, id FROM threads WHERE id = ?2 AND default_hidden = 1",
+    ]
+  }
+}
+
+/// A chat its connect keeps out of the list by default, or lets back in (1:1 with `store.ts` `setDefaultHidden`):
+/// whether it changed (told as its chat changed, so each device reads its marks of it again).
+pub fn Store::set_default_hidden(self : Store, thread : Int64, hidden : Bool) -> Result[Bool, sql_db::SqlError] {
+  let v = if hidden { 1 } else { 0 }
+  with_write_tx(self.db, "st_set_default_hidden", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    match t.run("UPDATE threads SET default_hidden = ?1 WHERE id = ?2 AND default_hidden != ?1", [base_codec::json_int(v), sql_db::int64_to_json(thread)]) {
+      Ok(n) => Ok(n > 0)
       Err(e) => Err(e)
     }
   })

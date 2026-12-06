@@ -91,9 +91,9 @@ pub fn drawer_node(parent : view::View, open : () -> Bool, label : () -> String,
       .Trailing => 1.0
     }
     let slide = motion::NodeWay::new(1.0)
-    let leave_speed : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
-    let drawer_ref : mbt_compat::Ref[Option[headless::Drawer]] = mbt_compat::ref_new(Option::None)
-    let card_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let leave_speed : signals::Ref[Double] = mbt_compat::ref_new(0.0)
+    let drawer_ref : signals::Ref[Option[headless::Drawer]] = mbt_compat::ref_new(Option::None)
+    let card_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let eff_w = fn() { dmin(spec.width, dmax(0.0, layer.window_w() - 2.0 * spec.inset)) }
     let travel = fn() { dmax(1.0, eff_w() + spec.inset) }
     let progress = fn(n : view::View) {

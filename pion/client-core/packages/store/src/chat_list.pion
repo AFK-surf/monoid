@@ -169,6 +169,10 @@ pub fn sql_account_doc_put() -> String {
   "INSERT OR REPLACE INTO account_doc (name, json, confirmed) VALUES (?, ?, ?)"
 }
 
+pub fn sql_account_doc_delete() -> String {
+  "DELETE FROM account_doc WHERE name = ?"
+}
+
 pub fn sql_workspace_put() -> String {
   "INSERT OR REPLACE INTO workspace (id, json, confirmed) VALUES (?, ?, ?)"
 }
@@ -794,6 +798,14 @@ pub fn put_account_doc(
   }
 }
 
+/// Delete an `account_doc` row by `name`.
+pub fn delete_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
+  match db.run(sql_account_doc_delete(), params=[base_codec::json_str(name)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
 /// Upsert a workspace roster record (`workspace` table).
 pub fn upsert_workspace(
   db : sql::Sql,
@@ -937,11 +949,12 @@ pub fn get_station_doc(db : sql::Sql, address : String, kind : String = "overvie
   }
 }
 
-fn merge_station_doc_json(ws_st : base_codec::Json, ov_opt : Option[base_codec::Json], sid : String) -> String {
+fn merge_station_doc_json(ws_st : base_codec::Json, ov_opt : Option[base_codec::Json], sid : String, prefer_roster_name : Bool) -> String {
   let base_fields : Array[(String, base_codec::Json)] = match ws_st {
     base_codec::Json::Obj(fs) => fs
     _ => []
   }
+  let cloud_seen = base_codec::json_get(ws_st, "last_seen")
   let ov_fields : Array[(String, base_codec::Json)] = match ov_opt {
     Some(base_codec::Json::Obj(fs)) => fs
     _ => []
@@ -959,6 +972,10 @@ fn merge_station_doc_json(ws_st : base_codec::Json, ov_opt : Option[base_codec::
   for i in 0..<base_fields.length() {
     let (k, v) = base_fields[i]
     seen.set(k, true)
+    if prefer_roster_name && k == "name" && v is base_codec::Json::Str(_) {
+      out.push((k, v))
+      continue
+    }
     match ov_map.get(k) {
       Some(ov_v) => out.push((k, ov_v))
       None => out.push((k, v))
@@ -974,6 +991,19 @@ fn merge_station_doc_json(ws_st : base_codec::Json, ov_opt : Option[base_codec::
   if seen.get("id").is_none() && sid.length() > 0 {
     out.push(("id", base_codec::json_str(sid)))
   }
+  match cloud_seen {
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n.floor() == n => {
+      let mut wrote = false
+      for i in 0..<out.length() {
+        if out[i].0 == "lastSeen" {
+          out[i] = ("lastSeen", base_codec::json_num(n))
+          wrote = true
+        }
+      }
+      if !wrote { out.push(("lastSeen", base_codec::json_num(n))) }
+    }
+    _ => ()
+  }
   base_codec::json_stringify(base_codec::json_obj(out))
 }
 
@@ -982,6 +1012,7 @@ fn merge_one_workspace_stations(
   ws_row_opt : Option[WorkspaceRow],
   ov_rows : Array[StationDocRow],
   out : Array[StationDocRow],
+  prefer_roster_name : Bool,
 ) -> Unit {
   let prefix = ws_id + "/"
   let ov_by_addr : Map[String, StationDocRow] = Map::new()
@@ -994,12 +1025,14 @@ fn merge_one_workspace_stations(
     }
   }
   let emitted : Map[String, Bool] = Map::new()
+  let mut has_ws_stations = false
   match ws_row_opt {
     Some(wr) => {
       match base_codec::json_parse(wr.json) {
         base_codec::JsonParseResult::Ok(wj) => {
           match base_codec::json_get(wj, "stations") {
             Some(base_codec::Json::Arr(ws_stations)) => {
+              has_ws_stations = true
               for i in 0..<ws_stations.length() {
                 let ws_st = ws_stations[i]
                 let sid = match base_codec::json_get(ws_st, "id") {
@@ -1023,7 +1056,7 @@ fn merge_one_workspace_stations(
                     out.push(StationDocRow::{
                       address: addr,
                       kind: "overview",
-                      json: merge_station_doc_json(ws_st, ov_j, sid),
+                      json: merge_station_doc_json(ws_st, ov_j, sid, prefer_roster_name),
                       confirmed: ov_row.confirmed,
                     })
                   }
@@ -1031,7 +1064,7 @@ fn merge_one_workspace_stations(
                     out.push(StationDocRow::{
                       address: addr,
                       kind: "overview",
-                      json: merge_station_doc_json(ws_st, None, sid),
+                      json: merge_station_doc_json(ws_st, None, sid, prefer_roster_name),
                       confirmed: wr.confirmed,
                     })
                   }
@@ -1046,16 +1079,20 @@ fn merge_one_workspace_stations(
     }
     None => ()
   }
-  // Append any overview rows for this workspace not listed in `workspace.json` (e.g. local cache / tests).
-  for i in 0..<ov_addrs.length() {
-    let addr = ov_addrs[i]
-    if emitted.get(addr).is_none() {
-      match ov_by_addr.get(addr) {
-        Some(ov_row) => {
-          emitted.set(addr, true)
-          out.push(ov_row)
+  // Append overview rows for this workspace ONLY when `workspace.json` does not carry an authoritative
+  // `stations` roster (local cache / unit tests); once Cloud's `stations` list is present, removed stations
+  // and stations converted to tasks-only rigs must not reappear from stale cached `overview` rows.
+  if !has_ws_stations {
+    for i in 0..<ov_addrs.length() {
+      let addr = ov_addrs[i]
+      if emitted.get(addr).is_none() {
+        match ov_by_addr.get(addr) {
+          Some(ov_row) => {
+            emitted.set(addr, true)
+            out.push(ov_row)
+          }
+          None => ()
         }
-        None => ()
       }
     }
   }
@@ -1073,7 +1110,7 @@ pub fn merge_workspace_stations_rows(
   if ws_id.length() == 0 {
     return out
   }
-  merge_one_workspace_stations(ws_id, ws_row_opt, ov_rows, out)
+  merge_one_workspace_stations(ws_id, ws_row_opt, ov_rows, out, true)
   out
 }
 
@@ -1084,6 +1121,7 @@ pub fn list_workspace_station_documents(
   db : sql::Sql,
   workspace : String,
   overviews : Option[Array[StationDocRow]] = None,
+  prefer_roster_name : Bool = false,
 ) -> sql::SqlResult[Array[StationDocRow]] {
   let source = match overviews { Some(rows) => sql::SqlResult::Ok(rows); None => list_stations(db, kind="overview") }
   let ov_rows = match source {
@@ -1096,7 +1134,7 @@ pub fn list_workspace_station_documents(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(w) => w
     }
-    merge_one_workspace_stations(workspace, ws_opt, ov_rows, out)
+    merge_one_workspace_stations(workspace, ws_opt, ov_rows, out, prefer_roster_name)
     return sql::SqlResult::Ok(out)
   }
   let ws_rows = match list_workspaces(db) {
@@ -1107,7 +1145,7 @@ pub fn list_workspace_station_documents(
   for i in 0..<ws_rows.length() {
     let wr = ws_rows[i]
     let tmp : Array[StationDocRow] = []
-    merge_one_workspace_stations(wr.id, Some(wr), ov_rows, tmp)
+    merge_one_workspace_stations(wr.id, Some(wr), ov_rows, tmp, prefer_roster_name)
     for j in 0..<tmp.length() {
       let row = tmp[j]
       if seen_addr.get(row.address).is_none() {

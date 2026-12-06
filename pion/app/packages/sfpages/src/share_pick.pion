@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -445,7 +446,7 @@ pub fn profiles_batch_why(row : Option[mbt_compat::MbtJson]) -> String {
 /// `(row_key, error_text)` for each failed call (deduplicating repeated row keys while preserving first error).
 fn batch_each(core : settings::Core, calls : Array[(String, String, mbt_compat::MbtJson)], done : (Array[(String, String)]) -> Unit) -> Unit {
   let failed : Array[(String, String)] = []
-  let seen_failed : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let seen_failed : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let left = mbt_compat::ref_new(calls.length())
   if calls.length() == 0 {
     done(failed)

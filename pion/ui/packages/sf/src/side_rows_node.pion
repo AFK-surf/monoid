@@ -106,7 +106,7 @@ pub fn update_key_node(parent : view::View, tips : TipLayer, side : Double, mark
   // (its tip on what holds it: said while busy too, the key taking no press then, as the pointer rests on it)
   parent.box(made_for=loc, fn(o) {
     // (the key, which a press lands on: its press shuts the tip, as one on what the tip is of does)
-    let key : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let key : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     headless::button(o, label, fn(_) { press() }, disabled=busy, fn(k, b) {
       key.v = Some(k)
       k
@@ -295,7 +295,7 @@ fn updating_node(parent : view::View, size : Double, color : () -> Int64, loc~ :
 /// pressed, `press`. The key's node.
 
 pub fn progress_key_node(parent : view::View, tips : TipLayer, side : Double, mark : Double, glyph : String, label : () -> String, coming : () -> Option[Double], failed : () -> Bool, press : () -> Unit, loc~ : String = "") -> view::View {
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   parent.box(made_for=loc, fn(o) {
     headless::button(o, label, fn(_) { press() }, fn(k, b) {
       made.v = Some(k)

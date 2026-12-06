@@ -18,6 +18,53 @@ fn is_whole_coalesced_event(name : String) -> Bool {
   name == "screens" || name == "terminals" || name == "move" || name == "workload"
 }
 
+fn patch_touches_updates(fs : Array[(String, base_codec::Json)]) -> Bool {
+  match base_codec::json_obj_get(fs, "set") {
+    Some(base_codec::Json::Obj(sfs)) =>
+    if base_codec::json_obj_get(sfs, "updates").is_some() {
+      return true
+    }
+    _ => ()
+  }
+  match base_codec::json_obj_get(fs, "del") {
+    Some(base_codec::Json::Arr(dxs)) => {
+      for di in 0..<dxs.length() {
+        match dxs[di] {
+          base_codec::Json::Str(k) if k == "updates" => return true
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+fn count_updates_events(slice : Array[wire::Event]) -> Int {
+  let mut count = 0
+  for i in 0..<slice.length() {
+    let name = slice[i].name
+    if name == "overview" {
+      match base_codec::json_parse(slice[i].data) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) =>
+        if base_codec::json_obj_get(fs, "updates").is_some() || count > 0 {
+          count += 1
+        }
+        _ => ()
+      }
+    } else if name == "overview-patch" {
+      match base_codec::json_parse(slice[i].data) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) =>
+        if patch_touches_updates(fs) {
+          count += 1
+        }
+        _ => ()
+      }
+    }
+  }
+  count
+}
+
 fn latest_non_empty_id(slice : Array[wire::Event], indices : Array[Int]) -> Option[String] {
   let mut idx = indices.length() - 1
   while idx >= 0 {
@@ -73,6 +120,10 @@ fn coalesce_between(slice : Array[wire::Event]) -> Array[Option[wire::Event]] {
       name,
       data: slice[latest].data,
     })
+  }
+  // Preserve multi-step `updates` state transitions (e.g. `updating -> idle`) within a burst.
+  if count_updates_events(slice) >= 2 {
+    return out
   }
   // Overview: last whole `overview` in the place of the first `overview` or `overview-patch` up to it.
   let mut whole = -1

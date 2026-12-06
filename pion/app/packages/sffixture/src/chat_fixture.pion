@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
+import "collections"
 import "mbt_compat"
 import "pixels"
 import "settings"
@@ -52,8 +53,8 @@ pub fn ago(s : String, full : String) -> mbt_compat::MbtJson {
 
 ///|
 /// A message: its seq, who said it, its words, and the rest as the view gives it.
-pub fn msg(seq : Int, kind : String, by : mbt_compat::MbtJson, text : String, when : String, more : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(seq.to_double(), Option::None)), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", mbt_compat::MbtJson::String("ts\{seq}")), ("authorKind", mbt_compat::MbtJson::String(kind)), ("author", mbt_compat::MbtJson::String(if kind == "agent" {
+pub fn msg(seq : Int, kind : String, by : mbt_compat::MbtJson, text : String, when : String, more : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(seq.to_double(), Option::None)), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", mbt_compat::MbtJson::String("ts\{seq}")), ("authorKind", mbt_compat::MbtJson::String(kind)), ("author", mbt_compat::MbtJson::String(if kind == "agent" {
     "s-c1"
   } else if kind == "person" {
     "ana@example.com"
@@ -75,7 +76,7 @@ pub fn msg(seq : Int, kind : String, by : mbt_compat::MbtJson, text : String, wh
 
 ///|
 pub fn file(name : String, w : Int, h : Int, size : Int) -> mbt_compat::MbtJson {
-  let f : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String("work/s-c1/" + name)), ("size", mbt_compat::MbtJson::Number(size.to_double(), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))])
+  let f : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String("work/s-c1/" + name)), ("size", mbt_compat::MbtJson::Number(size.to_double(), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))])
   if w > 0 {
     f.set("width", mbt_compat::MbtJson::Number(w.to_double(), Option::None))
     f.set("height", mbt_compat::MbtJson::Number(h.to_double(), Option::None))
@@ -267,7 +268,7 @@ pub fn fixture_file_png(name : String) -> Bytes {
 
 ///|
 /// The fixture's chat topics: the chat (by its session), the workspace's stations, its jobs, its login card.
-pub fn fixture_chat_topic(f : Fixture, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   let session = match mbt_compat::ordered_map_get_mapkey(params, "session") {
     Some(mbt_compat::MbtJson::String(s)) => s
     _ => ""
@@ -315,6 +316,8 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : mbt_compat::Order
           with_memory_mbui_viz_message(rich_chat(f.older))
         } else if f.mode == "chat-file-links" {
           with_file_links(rich_chat(f.older))
+        } else if f.mode.starts_with("chat-service-link") {
+          with_service_link(rich_chat(f.older))
         } else if f.mode == "chat-table-images" {
           with_table_images(rich_chat(f.older))
         } else if f.mode == "chat-table-cells" {
@@ -540,7 +543,7 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : mbt_compat::Order
     "machineLogin" if f.mode == "chat-login-again" =>
     Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("login-1")), ("title", mbt_compat::MbtJson::String("在 Willow 上登录 gh")), ("state", mbt_compat::MbtJson::String("failed")), ("active", mbt_compat::MbtJson::False), ("canAgain", mbt_compat::MbtJson::True), ("statusText", mbt_compat::MbtJson::String("超时了，没等到浏览器回来")), ("endedText", mbt_compat::MbtJson::String("在 Willow 上登录 gh 超时了"))])))
     "machineLogin" if f.mode == "chat-login" || f.mode == "chat-login-station" => {
-      let l : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("login-1")), ("title", mbt_compat::MbtJson::String("在 Willow 上登录 gh")), ("state", mbt_compat::MbtJson::String("browser")), ("step", mbt_compat::MbtJson::String("open")), ("url", mbt_compat::MbtJson::String("https://github.com/login")), ("domain", mbt_compat::MbtJson::String("github.com")), ("active", mbt_compat::MbtJson::True), ("statusText", mbt_compat::MbtJson::String("在浏览器里完成登录")), (// (the fixture's now is 0: 12 and a half minutes left of its 15)
+      let l : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("login-1")), ("title", mbt_compat::MbtJson::String("在 Willow 上登录 gh")), ("state", mbt_compat::MbtJson::String("browser")), ("step", mbt_compat::MbtJson::String("open")), ("url", mbt_compat::MbtJson::String("https://github.com/login")), ("domain", mbt_compat::MbtJson::String("github.com")), ("active", mbt_compat::MbtJson::True), ("statusText", mbt_compat::MbtJson::String("在浏览器里完成登录")), (// (the fixture's now is 0: 12 and a half minutes left of its 15)
         "expiresAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4126E36000000000UL.reinterpret_as_int64()), Option::None))])
       if f.mode == "chat-login-station" {
         l.set("browser", mbt_compat::MbtJson::True)
@@ -597,7 +600,7 @@ pub struct FixChat {
   pub sent : Array[mbt_compat::MbtJson]
   pub outbox : Array[mbt_compat::MbtJson]
   pub mut working : Double
-  pub line : mbt_compat::Ref[Int]
+  pub line : signals::Ref[Int]
   pub mut turns : Int
   pub mut about : Int
 }
@@ -742,7 +745,7 @@ fn fix_tick() -> Unit {
 /// A test's own clock (`clock`, fix_clock's) moved on to `ms`: what the station said it would do by then done, in the
 /// order it was said, and told (fix_now), as the core tells a change at its cause; what that says later in turn, done
 /// too once it is due by then.
-pub fn fix_clock_set(clock : mbt_compat::Ref[Double], ms : Double) -> Unit {
+pub fn fix_clock_set(clock : signals::Ref[Double], ms : Double) -> Unit {
   clock.v = ms
   while true {
     let mut due = None
@@ -946,7 +949,7 @@ pub fn with_sent(base : mbt_compat::MbtJson, session : String) -> mbt_compat::Mb
               match mbt_compat::ordered_map_get_mapkey(am, "session") {
                 Some(mbt_compat::MbtJson::Object(sm)) => {
                   let sc = sm.copy()
-                  let turn : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("fix-turn-\{fc.turns}")), ("kind", mbt_compat::MbtJson::String("message"))])
+                  let turn : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("fix-turn-\{fc.turns}")), ("kind", mbt_compat::MbtJson::String("message"))])
                   match (fc.about, thread) {
                     (n, Some(t)) if n >= 0 && fc.working < 0.0 =>
                     turn.set("about", mbt_compat::MbtJson::Object(({ let __mbt_pairs_1383_54 : Array[(String, mbt_compat::MbtJson)] = [("thread", t), ("seq", mbt_compat::MbtJson::Number(n.to_double(), Option::None)), ("ts", mbt_compat::MbtJson::String("reply\{n - 100}"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1383_54) })))
@@ -978,7 +981,7 @@ pub fn outgoing_json(id : String, params : mbt_compat::MbtJson, state : String, 
 ///|
 fn outgoing_json_made(id : String, params : mbt_compat::MbtJson, state : String, error : String, with_time : Bool) -> mbt_compat::MbtJson {
   let p = Some(params)
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("text", mbt_compat::MbtJson::String(settings::text(p, "text"))), ("attachments", mbt_compat::MbtJson::Array(fix_own(settings::items(p, "attachments")))), ("quotes", mbt_compat::MbtJson::Array(settings::items(p, "quotes"))), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("state", mbt_compat::MbtJson::String(state))])
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("text", mbt_compat::MbtJson::String(settings::text(p, "text"))), ("attachments", mbt_compat::MbtJson::Array(fix_own(settings::items(p, "attachments")))), ("quotes", mbt_compat::MbtJson::Array(settings::items(p, "quotes"))), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("state", mbt_compat::MbtJson::String(state))])
   if with_time {
     // (its time, as the core says it of `createdAt` from the moment it has it, sent or not: present.ts times)
     o.set("time", ago("刚刚", "10/19 09:12:00"))
@@ -1097,7 +1100,7 @@ pub fn fix_deliver(session : String, id : String) -> Unit {
     }
     // (its turn ended by the answer, as an agent's post with its state: words with 「进度」 answered by one saying how
     // far it got, its turn going on after it)
-    let reply : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("ts", mbt_compat::MbtJson::String("reply\{fix_serial.v}")), ("said", mbt_compat::MbtJson::True)])
+    let reply : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("ts", mbt_compat::MbtJson::String("reply\{fix_serial.v}")), ("said", mbt_compat::MbtJson::True)])
     if !words.contains("进度") {
       reply.set("ending", mbt_compat::MbtJson::String("all_done"))
     }
@@ -1245,7 +1248,7 @@ pub fn fixture_chat_call(f : Fixture, name : String, params : mbt_compat::MbtJso
         let o = Some(one)
         let id = settings::text(o, "id")
         let name = settings::text(o, "name")
-        let kept : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(settings::number(o, "size"), Option::None)), ("sent", mbt_compat::MbtJson::Number(settings::number(o, "size"), Option::None)), ("done", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String("uploads/" + id + "/" + name)), ("size", mbt_compat::MbtJson::Number(settings::number(o, "size"), Option::None))])))])
+        let kept : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(settings::number(o, "size"), Option::None)), ("sent", mbt_compat::MbtJson::Number(settings::number(o, "size"), Option::None)), ("done", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String("uploads/" + id + "/" + name)), ("size", mbt_compat::MbtJson::Number(settings::number(o, "size"), Option::None))])))])
         if settings::field(o, "blob") is Some(_) {
           fix_put_up.set("uploads/" + id + "/" + name, id)
         }
@@ -1579,7 +1582,7 @@ pub fn vault_post(typed : Bool, file? : Bool, use_secret? : Bool, timed? : Bool,
   let off = match off { Some(__mbt_v) => __mbt_v, None => false }
   let no_key = match no_key { Some(__mbt_v) => __mbt_v, None => false }
 
-  let ask : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = if remove {
+  let ask : collections::OrderedMap[String, mbt_compat::MbtJson] = if remove {
     ({ let __mbt_pairs_2075_5 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("办公室 Mac 主机管理员登录")), ("reason", mbt_compat::MbtJson::String("这个密码在 Office-Host-2 上登不上，能用的那个已经另存了，留着会让别的 agent 拿它去试")), ("mode", mbt_compat::MbtJson::String("env")), ("hosts", mbt_compat::MbtJson::Array([])), ("remove", mbt_compat::MbtJson::True), ("answer", mbt_compat::MbtJson::String("approve"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2075_5) })
   } else if describe {
     ({ let __mbt_pairs_2077_5 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("127.0.0.1 登录态")), ("reason", mbt_compat::MbtJson::String("原名称无法看出用途，补充可辨识的名称与使用说明")), ("mode", mbt_compat::MbtJson::String("browser")), ("hosts", mbt_compat::MbtJson::Array([])), ("describe", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("UniFi 管理后台登录状态（经 Studio 转发至 127.0.0.1:8443）")), ("about", mbt_compat::MbtJson::String("家中 UniFi 管理后台（192.168.0.1）的登录状态。访问方式：先在 Studio 上将 192.168.0.1:443 转发至 127.0.0.1:8443，再转发至本机，然后在对话的浏览器中打开 https://127.0.0.1:8443/。")), ("wasAbout", mbt_compat::MbtJson::String(""))]))), ("howText", mbt_compat::MbtJson::String("名称改为：UniFi 管理后台登录状态（经 Studio 转发至 127.0.0.1:8443）")), ("answer", mbt_compat::MbtJson::String("approve"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2077_5) })
@@ -1631,7 +1634,7 @@ pub fn vault_post(typed : Bool, file? : Bool, use_secret? : Bool, timed? : Bool,
 /// chat-phone's last post: an agent asking to debug the person's phone, its card as the core says
 /// it, answered here; decided, how it went.
 pub fn phone_post() -> mbt_compat::MbtJson {
-  let ask : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("request", mbt_compat::MbtJson::String("p-1")), ("reason", mbt_compat::MbtJson::String("装上刚编好的测试包，看首屏在折叠屏展开时排得对不对"))])
+  let ask : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("request", mbt_compat::MbtJson::String("p-1")), ("reason", mbt_compat::MbtJson::String("装上刚编好的测试包，看首屏在折叠屏展开时排得对不对"))])
   if fix_phone.v != "" {
     ask.set("status", mbt_compat::MbtJson::String(fix_phone.v))
     if fix_phone.v == "granted" {
@@ -1660,7 +1663,7 @@ pub fn phone_post() -> mbt_compat::MbtJson {
 pub fn rig_post(mine : Bool, device? : Bool) -> mbt_compat::MbtJson {
   let device = match device { Some(__mbt_v) => __mbt_v, None => false }
 
-  let ask : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("request", mbt_compat::MbtJson::String("r-1")), ("rig", mbt_compat::MbtJson::String("aa11")), ("name", mbt_compat::MbtJson::String("build-box")), ("owner", if mine { mbt_compat::MbtJson::String("s") } else { mbt_compat::MbtJson::String("u-chen") }), ("reason", mbt_compat::MbtJson::String("在 Linux 上跑一遍完整的 station 测试")), ("timeoutKind", mbt_compat::MbtJson::String("idle")), ("timeoutSeconds", mbt_compat::MbtJson::Number(Double::from_bits(0x40AC200000000000UL.reinterpret_as_int64()), Option::None)), ("session", mbt_compat::MbtJson::String("s-c1")), ("chat", mbt_compat::MbtJson::String("CHAT/1")), ("title", mbt_compat::MbtJson::String("修 CI")), ("by", mbt_compat::MbtJson::String("lin@example.com"))])
+  let ask : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("request", mbt_compat::MbtJson::String("r-1")), ("rig", mbt_compat::MbtJson::String("aa11")), ("name", mbt_compat::MbtJson::String("build-box")), ("owner", if mine { mbt_compat::MbtJson::String("s") } else { mbt_compat::MbtJson::String("u-chen") }), ("reason", mbt_compat::MbtJson::String("在 Linux 上跑一遍完整的 station 测试")), ("timeoutKind", mbt_compat::MbtJson::String("idle")), ("timeoutSeconds", mbt_compat::MbtJson::Number(Double::from_bits(0x40AC200000000000UL.reinterpret_as_int64()), Option::None)), ("session", mbt_compat::MbtJson::String("s-c1")), ("chat", mbt_compat::MbtJson::String("CHAT/1")), ("title", mbt_compat::MbtJson::String("修 CI")), ("by", mbt_compat::MbtJson::String("lin@example.com"))])
   if device {
     ask.set("device", mbt_compat::MbtJson::String("1b2c3d4e5f607182"))
     ask.set("deviceName", mbt_compat::MbtJson::String("开发板"))
@@ -1680,7 +1683,7 @@ pub fn rig_post(mine : Bool, device? : Bool) -> mbt_compat::MbtJson {
     }
     s => ask.set("status", mbt_compat::MbtJson::String(s))
   }
-  let card : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("type", mbt_compat::MbtJson::String("options")), ("rigAsk", mbt_compat::MbtJson::Object(ask)), ("assignee", if mine { mbt_compat::MbtJson::String("lin@example.com") } else { mbt_compat::MbtJson::String("chen@example.com") })])
+  let card : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("type", mbt_compat::MbtJson::String("options")), ("rigAsk", mbt_compat::MbtJson::Object(ask)), ("assignee", if mine { mbt_compat::MbtJson::String("lin@example.com") } else { mbt_compat::MbtJson::String("chen@example.com") })])
   if !mine {
     card.set("assigneeText", mbt_compat::MbtJson::String("等 陈 决定"))
   }
@@ -1692,7 +1695,7 @@ pub fn rig_post(mine : Bool, device? : Bool) -> mbt_compat::MbtJson {
 /// its card as the core says it; how it stands by the mode (chat-signin-code: a code asked; -person: a captcha, the
 /// person's; -done: signed in, its keeping waiting for this device; -kept: kept).
 pub fn signin_post(mode : String) -> mbt_compat::MbtJson {
-  let ask : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("g-1")), ("site", mbt_compat::MbtJson::String("github.com")), ("reason", mbt_compat::MbtJson::String("查看 PR #512 的 Actions 日志")), ("screen", mbt_compat::MbtJson::String("browser:T1"))])
+  let ask : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("g-1")), ("site", mbt_compat::MbtJson::String("github.com")), ("reason", mbt_compat::MbtJson::String("查看 PR #512 的 Actions 日志")), ("screen", mbt_compat::MbtJson::String("browser:T1"))])
   if mode.starts_with("chat-signin-bitwarden") {
     ask.set("origin", mbt_compat::MbtJson::String("https://github.com"))
     ask.set("farview", mbt_compat::MbtJson::False)
@@ -1839,7 +1842,7 @@ pub fn with_cards(f : Fixture, v : mbt_compat::MbtJson, session : String) -> mbt
       if vault_browse {
         all.push(msg(58, "agent", by_agent("Anthropic", "claude", "s-c1"), "已查看其它工作区的个人密钥列表", "2 分钟前", ({ let __mbt_pairs_2390_133 : Array[(String, mbt_compat::MbtJson)] = [("card", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("type", mbt_compat::MbtJson::String("options")), ("vault", mbt_compat::MbtJson::String("r-browse-done")), ("vaultAsk", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("")), ("reason", mbt_compat::MbtJson::String("查找个人仓库发布用的 token")), ("mode", mbt_compat::MbtJson::String("proxy")), ("hosts", mbt_compat::MbtJson::Array([])), ("browse", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("个人")), ("workspaces", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("items", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))), ("status", mbt_compat::MbtJson::String("granted")), ("answer", mbt_compat::MbtJson::String("approve"))])))]))), ("createdAt", mbt_compat::MbtJson::Number(1.0e9, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2390_133) })))
         all.push(msg(59, "agent", by_agent("Anthropic", "claude", "s-c1"), "申请使用跨工作区个人密钥 GitHub 个人 Token", "1 分钟前", ({ let __mbt_pairs_2408_144 : Array[(String, mbt_compat::MbtJson)] = [("card", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("type", mbt_compat::MbtJson::String("options")), ("vault", mbt_compat::MbtJson::String("r-cross-use")), ("vaultAsk", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("GitHub 个人 Token")), ("reason", mbt_compat::MbtJson::String("拉取个人仓库的 PR 状态以核对依赖版本")), ("mode", mbt_compat::MbtJson::String("proxy")), ("hosts", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("api.github.com")])), ("howText", mbt_compat::MbtJson::String("代理 · 限 api.github.com")), ("command", mbt_compat::MbtJson::String("gh pr list --repo me/tools")), ("cross", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("ws-personal")), ("workspaceName", mbt_compat::MbtJson::String("个人")), ("vaultName", mbt_compat::MbtJson::String("个人密钥库"))]))), ("answer", mbt_compat::MbtJson::String("approve")), ("lasts", mbt_compat::MbtJson::String("chat"))])))]))), ("createdAt", mbt_compat::MbtJson::Number(1.0e9, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2408_144) })))
-        let pending_browse : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("")), ("reason", mbt_compat::MbtJson::String("需要查找你的个人 GitHub 或 Cloudflare Token 以完成部署")), ("mode", mbt_compat::MbtJson::String("proxy")), ("hosts", mbt_compat::MbtJson::Array([])), ("browse", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("个人"))]))), ("browseWorkspaces", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("browseItems", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("answer", mbt_compat::MbtJson::String("approve"))])
+        let pending_browse : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("")), ("reason", mbt_compat::MbtJson::String("需要查找你的个人 GitHub 或 Cloudflare Token 以完成部署")), ("mode", mbt_compat::MbtJson::String("proxy")), ("hosts", mbt_compat::MbtJson::Array([])), ("browse", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("个人"))]))), ("browseWorkspaces", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("browseItems", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("answer", mbt_compat::MbtJson::String("approve"))])
         if fix_vault.v != "" {
           pending_browse.set("status", mbt_compat::MbtJson::String(fix_vault.v))
           pending_browse.set("browse", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("个人")), ("workspaces", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("items", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
@@ -2155,6 +2158,32 @@ pub fn with_file_links(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
 }
 
 ///|
+/// MBUI_FIXTURE=chat-service-link (-stopped: the service stopped; -long: its command a long one): a last message
+/// naming the first chat's web service (j-web) by a link within a sentence, its capsule over it and, with a mouse
+/// resting on it, its hover card.
+pub fn with_service_link(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+  match v {
+    mbt_compat::MbtJson::Object(m) => {
+      let o = m.copy()
+      let all = match mbt_compat::ordered_map_get_mapkey(m, "messages") {
+        Some(mbt_compat::MbtJson::Array(a)) => a.copy()
+        _ => []
+      }
+      let s = fn(x : String) { mbt_compat::MbtJson::String(x) }
+      let n = fn(x : Int) { mbt_compat::MbtJson::Number(x.to_double(), Option::None) }
+      let span = fn(a : Int, b : Int) { mbt_compat::MbtJson::Array([n(a), n(b)]) }
+      let to = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("card", s("service")), ("station", s("ws1/st1")), ("job", s("j-web"))]))
+      let attrs = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("href", s(service_link_href)), ("to", to)]))
+      let md = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([s("p"), mbt_compat::MbtJson::Array([span(0, 4), mbt_compat::MbtJson::Array([s("a"), mbt_compat::MbtJson::Array([span(5, 26)]), attrs]), span(79, 87)])])])
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), service_link_answer, "1 分钟前", mbt_compat::ordered_map_from_array([("md", md), ("ending", s("all_done"))])))
+      o.set("messages", mbt_compat::MbtJson::Array(all))
+      mbt_compat::MbtJson::Object(o)
+    }
+    _ => v
+  }
+}
+
+///|
 // moved to 00_init_order.pion: file_links_answer
 
 ///|
@@ -2430,7 +2459,7 @@ fn with_overload_notice(v : mbt_compat::MbtJson, after : Bool, canceled : Bool) 
       } else {
         "模型暂时满载，与账号额度无关；稍后自动重试，点停止可取消"
       }
-      let notice : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("failed", mbt_compat::MbtJson::True), ("words", mbt_compat::MbtJson::String(words))])
+      let notice : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("failed", mbt_compat::MbtJson::True), ("words", mbt_compat::MbtJson::String(words))])
       if after && !canceled {
         notice.set("retrySession", mbt_compat::MbtJson::String("s-c1"))
       }
@@ -2458,7 +2487,7 @@ fn with_failed_turn(v : mbt_compat::MbtJson, retried : Bool, repeated? : Int) ->
     mbt_compat::MbtJson::Object(m) => {
       let o = m.copy()
       let words = if sf::language() == "en" { "Connection lost; reply to retry" } else { "与模型服务的连接中断，回复即可重试" }
-      let notice : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("failed", mbt_compat::MbtJson::True), ("words", mbt_compat::MbtJson::String(words))])
+      let notice : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("failed", mbt_compat::MbtJson::True), ("words", mbt_compat::MbtJson::String(words))])
       if repeated > 1 {
         notice.set("count", mbt_compat::MbtJson::Number(repeated.to_double(), Option::None))
         notice.set("lastSeq", mbt_compat::MbtJson::Number((7 + repeated).to_double(), Option::None))
@@ -2491,7 +2520,7 @@ fn with_limit_turn(v : mbt_compat::MbtJson, moved : Bool) -> mbt_compat::MbtJson
       } else {
         "这个账号的 Fable 额度已用完"
       }
-      let notice : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("failed", mbt_compat::MbtJson::True), ("words", mbt_compat::MbtJson::String(words)), ("detail", mbt_compat::MbtJson::String("You've hit your Fable limit · resets Nov 20 at 9am (Asia/Tokyo). Switch to another model to continue."))])
+      let notice : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("failed", mbt_compat::MbtJson::True), ("words", mbt_compat::MbtJson::String(words)), ("detail", mbt_compat::MbtJson::String("You've hit your Fable limit · resets Nov 20 at 9am (Asia/Tokyo). Switch to another model to continue."))])
       if !moved {
         notice.set("reassignSession", mbt_compat::MbtJson::String("s-c1"))
       }
@@ -2516,11 +2545,11 @@ fn with_quota_turn(v : mbt_compat::MbtJson, after : Bool, resumed : Bool) -> mbt
       let o = m.copy()
       let en = sf::language() == "en"
       let words = if en { "Out of quota; continues when it refills" } else { "额度已用完，恢复后自动继续" }
-      let notice : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("failed", mbt_compat::MbtJson::True), ("words", mbt_compat::MbtJson::String(words)), ("detail", mbt_compat::MbtJson::String("You've hit your weekly usage limit · resets Nov 30 at 9am (Asia/Tokyo)."))])
+      let notice : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("failed", mbt_compat::MbtJson::True), ("words", mbt_compat::MbtJson::String(words)), ("detail", mbt_compat::MbtJson::String("You've hit your weekly usage limit · resets Nov 30 at 9am (Asia/Tokyo)."))])
       if after && !resumed {
         notice.set("continueSession", mbt_compat::MbtJson::String("s-c1"))
       }
-      let extra : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("notice", mbt_compat::MbtJson::Object(notice))])
+      let extra : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("notice", mbt_compat::MbtJson::Object(notice))])
       if !after {
         extra.set("reportable", mbt_compat::MbtJson::True)
       }
@@ -2547,7 +2576,7 @@ fn with_unanswered_turn(v : mbt_compat::MbtJson, retried : Bool) -> mbt_compat::
       } else {
         "本轮未产出结果即停止，回复即可继续"
       }
-      let notice : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("failed", mbt_compat::MbtJson::True), ("words", mbt_compat::MbtJson::String(words))])
+      let notice : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("failed", mbt_compat::MbtJson::True), ("words", mbt_compat::MbtJson::String(words))])
       if !retried {
         notice.set("againSession", mbt_compat::MbtJson::String("s-c1"))
       }
@@ -2652,7 +2681,7 @@ pub fn with_working(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
 ///|
 /// The core's cards of Willow's screens and its 共享调试 (`screenCard`, `adbCard`): the desktop someone looks at, a
 /// tab it previews (1280 × 800), a tab it no longer has; this phone's adb not shared.
-pub fn fixture_link_card(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn fixture_link_card(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   if name == "adbCard" {
     return Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String("共享调试")), ("line", mbt_compat::MbtJson::String("未共享")), ("sharing", mbt_compat::MbtJson::False), ("lendable", mbt_compat::MbtJson::True)])))
   }
@@ -2891,8 +2920,8 @@ pub fn fix_relay_places() -> mbt_compat::MbtJson {
 pub fn fixture_things(q : String, many? : Bool) -> mbt_compat::MbtJson {
   let many = match many { Some(__mbt_v) => __mbt_v, None => true }
 
-  let thing = fn(key : String, seq : Int, by : String, when : String, more : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-    let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("seq", mbt_compat::MbtJson::Number(seq.to_double(), Option::None)), ("createdAt", mbt_compat::MbtJson::Number(seq.to_double(), Option::None)), ("by", mbt_compat::MbtJson::String(by)), ("time", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("createdAt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", mbt_compat::MbtJson::String(when)), ("full", mbt_compat::MbtJson::String("10/19 0\{seq % 10}:12:00")), ("until", mbt_compat::MbtJson::String("")), ("past", mbt_compat::MbtJson::True)])))])))])
+  let thing = fn(key : String, seq : Int, by : String, when : String, more : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
+    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("seq", mbt_compat::MbtJson::Number(seq.to_double(), Option::None)), ("createdAt", mbt_compat::MbtJson::Number(seq.to_double(), Option::None)), ("by", mbt_compat::MbtJson::String(by)), ("time", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("createdAt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", mbt_compat::MbtJson::String(when)), ("full", mbt_compat::MbtJson::String("10/19 0\{seq % 10}:12:00")), ("until", mbt_compat::MbtJson::String("")), ("past", mbt_compat::MbtJson::True)])))])))])
     { let __mbt_mit_2961 = mbt_compat::ordered_map_iter_lazy(more); while true { match (__mbt_mit_2961.next)() { Some((k, v)) => {
       m.set(k, v)
     }, None => break } } }
@@ -2916,7 +2945,7 @@ pub fn fixture_things(q : String, many? : Bool) -> mbt_compat::MbtJson {
     thing("3/work/s-c1/插画参考.png", 3, "Ana", "昨天 22:40", ({ let __mbt_pairs_4239_69 : Array[(String, mbt_compat::MbtJson)] = [("file", file("插画参考.png", 1200, 800, 245760))]; mbt_compat::ordered_map_from_array(__mbt_pairs_4239_69) })),
   ]
   // (when each message was said, the day's heading and its time)
-  let when : mbt_compat::OrderedMap[Int, (String, String)] = mbt_compat::ordered_map_from_array([(9, ("今天", "19:20")), (4, ("今天", "17:05")), (3, ("昨天", "22:40"))])
+  let when : collections::OrderedMap[Int, (String, String)] = mbt_compat::ordered_map_from_array([(9, ("今天", "19:20")), (4, ("今天", "17:05")), (3, ("昨天", "22:40"))])
   let files = [
     thing("5/work/s-c1/build.log", 5, "Claude", "1 小时前", ({ let __mbt_pairs_4244_64 : Array[(String, mbt_compat::MbtJson)] = [("file", file("build.log", 0, 0, 18432))]; mbt_compat::ordered_map_from_array(__mbt_pairs_4244_64) })),
     thing("3/work/s-c1/性能报告.pdf", 3, "Claude", "2 小时前", ({ let __mbt_pairs_4245_71 : Array[(String, mbt_compat::MbtJson)] = [("file", file("性能报告.pdf", 0, 0, 1048576))]; mbt_compat::ordered_map_from_array(__mbt_pairs_4245_71) })),
@@ -2953,7 +2982,7 @@ pub fn fixture_things(q : String, many? : Bool) -> mbt_compat::MbtJson {
 ///|
 /// Pictures and videos (`media`, the latest first) by the day and the message they were sent with, as the core's
 /// `mediaDays` (things.ts): `when` each message's day and time.
-fn media_days(media : mbt_compat::MbtJson, when : mbt_compat::OrderedMap[Int, (String, String)]) -> mbt_compat::MbtJson {
+fn media_days(media : mbt_compat::MbtJson, when : collections::OrderedMap[Int, (String, String)]) -> mbt_compat::MbtJson {
   let days : Array[(String, Array[(Int, Array[mbt_compat::MbtJson])])] = []
   let list = match media {
     mbt_compat::MbtJson::Array(a) => a

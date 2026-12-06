@@ -900,10 +900,10 @@ pub fn hist_group(
           }
           match raw_target {
             Some(t) => {
-              let direct = hw_lookup(known.agents, t)
+              let direct = act_agent(known, t)
               let at = t.index_of("/chats/")
               let session = if at >= 0 { t.slice(at + 7, t.length()) } else { t }
-              let mapped = match direct { Some(d) => Some(d); None => hw_lookup(known.agents, session) }
+              let mapped = match direct { Some(d) => Some(d); None => act_agent(known, session) }
               match mapped {
                 Some(mp) =>
                 if mp.length() > 0 && hs_arg(a, "_target").is_none() {

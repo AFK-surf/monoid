@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 3136ed9f406169f247d13583dd0a21e50d9b40e7a0c6dc75d1a53a2baf7cbdb2
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "settings"
@@ -113,7 +114,7 @@ fn chat_nodes_reused_picked(t : ui::Tester, src : sfbase::Source, r : sfbase::Ch
   // composer (a message's words in pieces, Tester::run_rects), top to bottom: a real chat says the same words in many
   // messages, so which message each is is told by where it shows as well, the keys going down the list in their order)
   let lines : Array[(String, Double, Double, Double, Double, Double)] = []
-  let tried : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let tried : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   for m in said {
     // (each paragraph's start: a long message's pieces each one)
     for para in m.1.split("\n\n") {
@@ -188,7 +189,7 @@ fn chat_nodes_open_measured(win : (String, Double, Double, Int), after? : (ui::T
   let after = match after { Some(__mbt_v) => __mbt_v, None => fn(_, _, _) { [] } }
 
   let (_, w, h, platform) = win
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src.v {
       Some(s) => s
@@ -274,8 +275,8 @@ fn chat_nodes_window_words(n : Int) -> Array[String] {
 /// window `n` agents' answers of three paragraphs each (chat_nodes_window_words), the chat open at its end.
 fn chat_nodes_window_source(n : Int) -> sfbase::Source {
   let base = sffixture::fixture("chat")
-  let made : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
-  let list : mbt_compat::Ref[Option[signals::KeyedList[String, mbt_compat::MbtJson]]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
+  let list : signals::Ref[Option[signals::KeyedList[String, mbt_compat::MbtJson]]] = mbt_compat::ref_new(Option::None)
   let value = fn(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
     match made.v {
       Some(m) => return m
@@ -326,7 +327,7 @@ fn chat_nodes_window_source(n : Int) -> sfbase::Source {
         }
         let l : signals::KeyedList[String, mbt_compat::MbtJson] = signals::keyed_list()
         let ks : Array[String] = []
-        let vals : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+        let vals : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
         for m in settings::items(Some(value(v)), "messages") {
           let k = mbt_compat::MbtJson::Array([field_or_null(m, "seq"), field_or_null(m, "outgoing")]).stringify()
           ks.push(k)
@@ -412,25 +413,25 @@ test "a chat opened cold reads as Messages only the messages round what shows: t
 /// `s-c1`'s topic and the prefs subscribed through it, so what holds that chat is the client's to say.
 fn chat_kept_left_source(client : core::Client, called : Array[String]) -> sfbase::Source {
   let base = sffixture::fixture("chat")
-  let which = fn(name : String, p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+  let which = fn(name : String, p : collections::OrderedMap[String, mbt_compat::MbtJson]) {
     name == "prefs" || (name == "chat" && p.get("session") == Some(mbt_compat::MbtJson::String("s-c1")))
   }
   { let __mbt_su_b_19 = base; let __mbt_su_f_20 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, args, done) {
     called.push(name + " " + args.stringify())
     (base.call)(name, args, done)
-  }; let __mbt_su_f_21 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, p) {
+  }; let __mbt_su_f_21 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, p) {
     if !which(name, p) {
       return (base.topic_read)(name, p)
     }
     let sub = client.follow_topic(name, params=sfbase::core_topic_params(name, p))
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_22 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, p) {
+  }; let __mbt_su_f_22 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, p) {
     if which(name, p) {
       client.follow_topic(name, params=sfbase::core_topic_params(name, p)).waiting
     } else {
       (base.waits)(name, p)
     }
-  }; let __mbt_su_f_23 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
+  }; let __mbt_su_f_23 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
     if reason is sfbase::TopicLeave::Owned(stop) {
       stop()
       return
@@ -440,13 +441,13 @@ fn chat_kept_left_source(client : core::Client, called : Array[String]) -> sfbas
     } else {
       (base.leave)(name, p, reason)
     }
-  }; let __mbt_su_f_24 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, p) {
+  }; let __mbt_su_f_24 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, p) {
     if which(name, p) {
       client.release_topic(name, params=sfbase::core_topic_params(name, p))
     } else {
       (base.release)(name, p)
     }
-  }; let __mbt_su_f_25 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(name, p, field, keys) {
+  }; let __mbt_su_f_25 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(name, p, field, keys) {
     if !which(name, p) {
       return (base.topic_keyed)(name, p, field, keys)
     }
@@ -459,7 +460,7 @@ fn chat_kept_left_source(client : core::Client, called : Array[String]) -> sfbas
 ///|
 /// The core's answer to what `client` asks of the prefs and of chat `params` (core_topic_params'), from the fixture's:
 /// each subscription that waits answered with the fixture's value, as a core answers.
-fn chat_kept_left_answer(client : core::Client, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn chat_kept_left_answer(client : core::Client, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   let base = sffixture::fixture("chat")
   for q in [("prefs", mbt_compat::ordered_map_new(), mbt_compat::ordered_map_new()), ("chat", sfbase::core_topic_params("chat", params), params)] {
     match (client.peek_topic(q.0, params=q.1), (base.topic_read)(q.0, q.2).value) {

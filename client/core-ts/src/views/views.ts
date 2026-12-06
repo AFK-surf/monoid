@@ -128,7 +128,7 @@ export const WINDOW_UNTOLD = 50;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "workspaceWays", "projects", "project", "tags"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "workspaceWays", "projects", "project", "tags"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -479,14 +479,16 @@ function originOf(connect: J, origin: J): { originKind: string; originText: stri
   const channelName = text("channelName");
   // A Feishu chat's: its group by name, no #.
   const feishu = text("surface")?.startsWith("feishu:") === true || format.isFeishuChat(text("channel") ?? "");
+  // A WeChat chat's: its conversation by name, no #.
+  const weixin = text("surface")?.startsWith("weixin:") === true || format.isWeixinChat(text("channel") ?? "");
   // A Comma Task's: Comma and the Group, no place (a Task is not in a channel).
   const comma = text("surface")?.startsWith("comma:") === true;
   // A group connect's: its conversation by name (a group's, a private chat's other member's), no #.
   const group = text("surface")?.startsWith("group:") === true;
   const place = comma || (text("channel") === null && channelName === null) ? null : format.placeName(text("surface") ?? "slack", text("channel") ?? "", channelName ?? "");
   return {
-    originKind: comma ? "comma" : group ? "group" : feishu ? "feishu" : "slack",
-    originText: [comma ? "Comma" : group ? t("core-views.group") : feishu ? t("core-views.feishu") : "Slack", text("teamName"), place].filter((x) => x !== null).join(" · "),
+    originKind: comma ? "comma" : group ? "group" : feishu ? "feishu" : weixin ? "weixin" : "slack",
+    originText: [comma ? "Comma" : group ? t("core-views.group") : feishu ? t("core-views.feishu") : weixin ? t("core-views.weixin") : "Slack", text("teamName"), place].filter((x) => x !== null).join(" · "),
   };
 }
 
@@ -1132,6 +1134,32 @@ function connectCandidates(connect: J, connects: J[], sessions: J[], clock: pres
     });
 }
 
+/// A connect's automatic run as its page shows it (ConnectView `auto`, station sessions/model-tiers.ts): the decision
+/// models its station said with it (`autoModels`, none from a station before it: then nothing), its own run and its
+/// Workers'. Nothing where the station verified no decision model and none is on.
+export function connectAuto(connect: J): J | null {
+  const listed = get(connect, "autoModels");
+  if (!Array.isArray(listed)) return null;
+  const models = listed.filter((m) => typeof get(m, "id") === "string").map((m) => ({ id: str(get(m, "id"))!, name: str(get(m, "name")) ?? str(get(m, "id"))! }));
+  const runOf = (bind: J): J | null => {
+    const auto = get(bind, "auto");
+    const id = str(get(auto, "decisionModel"));
+    if (id === null || id === undefined || id === "") return null;
+    return { decisionModel: id, decisionName: models.find((m) => m.id === id)?.name ?? id };
+  };
+  const run = runOf(get(connect, "bind"));
+  const worker = get(connect, "kind") === "comma" ? runOf(get(connect, "workerBind")) : null;
+  if (models.length === 0 && run === null && worker === null) return null;
+  return { models, ...(run !== null ? { run } : {}), ...(worker !== null ? { worker } : {}) };
+}
+
+/// Whether a connect's new conversations show in the lists (ConnectView `defaultVisibility`, station
+/// sessions/visibility.ts); null where its station says none (one from before, which has no such setting).
+export function connectVisibility(connect: J): string | null {
+  const v = get(connect, "defaultVisibility");
+  return v === "show" || v === "hide" || v === "auto" ? v : null;
+}
+
 /// What the connects' list reads of a station's overview (`undefined`: not read): its connects, the Slack apps not
 /// taken yet, whether it has a profile (`profiled`, none known while it cannot be read), why it could not be read
 /// (`err`). Its rows are made again only as these change, not with each quota or decision of its overview.
@@ -1642,11 +1670,16 @@ export class Views implements Owner {
     this.#idle.delete(key);
     const live = this.#views.get(key);
     this.#views.delete(key);
-    // (nothing holds the list any more: told again as it is asked again)
-    if (view.topic === "chats") this.#windows.delete(windowKey(view));
+    // (nothing holds the list any more: told again as it is asked again; another topic of the same list, as another
+    // window or a keyed copy asks it, still held keeps it)
+    if (view.topic === "chats" && ![...this.#views.values()].some((l) => l.topic.topic === "chats" && windowKey(l.topic) === windowKey(view))) this.#windows.delete(windowKey(view));
     if (view.topic === "profilesOverview") this.#profilesOverviewListed.delete(String(view.scope));
-    // (nor the chat: its page tells its first window again before it asks it again)
-    if (view.topic === "chat") this.#chatWindows.delete(chatWindowKey(String(view.station), u64(view.thread), str(view.session) ?? null));
+    // (nor the chat: its page tells its first window again before it asks it again; another topic of it still held, a
+    // `compact` one beside it, keeps it)
+    if (view.topic === "chat") {
+      const chatKey = (t: Topic) => chatWindowKey(String(t.station), u64(t.thread), str(t.session) ?? null);
+      if (![...this.#views.values()].some((l) => l.topic.topic === "chat" && chatKey(l.topic) === chatKey(view))) this.#chatWindows.delete(chatKey(view));
+    }
     if (view.topic === "chat" || view.topic === "chatOutline") {
       const st = String(view.station);
       for (const k of [...this.#steadied.keys()]) {
@@ -1824,6 +1857,23 @@ export class Views implements Owner {
         perStation = () => [];
         topics.push({ topic: "prefs" }, { topic: "workspaces" });
         break;
+      case "chatWatch": {
+        scope = ofAddress(station);
+        perStation = (s) => (s === station ? [{ topic: "link", station: s }] : []);
+        topics.push({ topic: "accounts" }, { topic: "notify" });
+        const raw = this.#core.data.chatForSession(station, String(view.session ?? ""));
+        if (isObject(raw)) {
+          let running = 0;
+          for (const a of arr(get(raw, "agents"))) {
+            const key = str(get(a, "key"));
+            if (key !== null && present.markOf(a) === "run" && running < 3) {
+              topics.push({ topic: "live", station, key });
+              running++;
+            }
+          }
+        }
+        break;
+      }
       case "search": {
         scope = view.scope as string;
         // With words, what each station finds (views/search.ts).
@@ -2520,6 +2570,8 @@ export class Views implements Owner {
       }
       case "chatRow":
         return this.#wholeRow(view.station as string, view.session as string);
+      case "chatWatch":
+        return this.#chatWatch(view.station as string, view.session as string);
       case "search": {
         const chats = this.#chatsWhole(view.scope as string, false, false, String(view.query ?? "").trim() ? "found" : "visible");
         if (chats === undefined || !("ok" in chats)) return chats;
@@ -3969,6 +4021,115 @@ export class Views implements Owner {
     return { ok: row === null ? null : this.#unsentRow(station, row, undefined, raw) };
   }
 
+  /// Compact watched-chat projection (`chatWatch {station, session}`, emitted while unseen for native background
+  /// live notifications): checks account/workspace authorization, fail-closed `notify.preview` / muted workspace
+  /// redaction, station link status, and active `live.activity.now.text` of running agents without sending whole chats.
+  #chatWatch(station: string, session: string): Value | undefined {
+    const empty = (authorized: boolean, exists: boolean, preview: boolean): Value => ({
+      ok: {
+        authorized,
+        exists,
+        preview,
+        title: "",
+        state: "",
+        tone: "",
+        stateText: "",
+        activity: "",
+        lastText: "",
+        lastMine: false,
+        lastSeq: 0,
+        since: 0,
+        offline: "",
+        reconnecting: "",
+      },
+    });
+    const ws = ofAddress(station);
+    const accountsVal = this.value({ topic: "accounts" });
+    if (accountsVal !== undefined && "ok" in accountsVal && arr(accountsVal.ok).length === 0) {
+      return empty(false, false, false);
+    }
+    // Rely on `#stationsOr(ws)` (`workspace` topic -> `cloudSync.workspaceError`), which waits while any
+    // secondary account is still deferred on cold start and only errors once all accounts have answered.
+    const stations = this.#stationsOr(ws);
+    if (stations === undefined) return undefined;
+    if (!Array.isArray(stations)) {
+      const err = "err" in stations ? stations.err : undefined;
+      const revoked = err !== undefined && (
+        err.code === "not_found"
+        || err.code === "unauthorized"
+        || err.code === "forbidden"
+        || err.status === 401
+        || err.status === 403
+        || err.status === 404
+      );
+      return revoked ? empty(false, false, false) : undefined;
+    }
+    const s = stations.find((x) => x.address === station);
+    if (s === undefined) return empty(true, false, false);
+
+    const notify = this.ok({ topic: "notify" });
+    const muted = isObject(notify) && arr(get(notify, "muted")).some((id) => id === ws);
+    const preview = isObject(notify) && notify.preview === true && !muted;
+
+    const data = this.#core.data;
+    if (!data.listed(station, "chats")) return undefined;
+    this.local.settle(station, data.rowsRev(station));
+    const raw: J = data.chatForSession(station, session)
+      ?? this.local.pendingRows(station).find((r) => get(r, "session") === session || get(r, "clientKey") === session);
+    if (raw === undefined || this.local.beingArchived(station, raw)) return empty(true, false, preview);
+    const projected = this.#wholeOf(s, stations.length > 1, this.local.asChanging(station, raw));
+    if (projected === null) return empty(true, false, preview);
+    const baseRow = this.#unsentRow(station, projected, undefined, raw);
+    const words = rowWords(s, linkValue(this.value({ topic: "link", station })));
+    const row = stationOn(baseRow, words);
+
+    let activity = "";
+    let since = 0;
+    let runningCount = 0;
+    for (const a of arr(get(raw, "agents"))) {
+      if (present.markOf(a) !== "run") continue;
+      const wait = present.waiting(a);
+      const waitSince = isObject(wait) && typeof wait.since === "number" ? wait.since : 0;
+      const turnStarted = u64(get(get(a, "lastTurn"), "startedAt")) ?? 0;
+      const cand = waitSince > 0 ? waitSince : turnStarted;
+      if (cand > 0 && (since === 0 || cand < since)) since = cand;
+      const key = str(get(a, "key"));
+      if (key !== null && runningCount < 3) {
+        runningCount++;
+        if (activity === "") {
+          const live = this.ok({ topic: "live", station, key });
+          const text = str(get(get(get(live, "activity"), "now"), "text"));
+          if (text !== null && text.trim() !== "") activity = text.trim();
+        }
+      }
+    }
+
+    const last = get(row, "last");
+    const lastText = str(get(last, "preview")) ?? "";
+    const lastMine = get(get(last, "by"), "mine") === true;
+    const lastSeq = u64(get(last, "seq")) ?? 0;
+    const rawOffline = str(get(row, "offline")) ?? "";
+    const rawReconnecting = str(get(row, "reconnecting")) ?? "";
+    return {
+      ok: {
+        authorized: true,
+        exists: true,
+        preview,
+        title: preview ? (str(get(row, "title")) ?? "") : "",
+        state: str(get(row, "state")) ?? "",
+        tone: str(get(row, "tone")) ?? "",
+        stateText: preview ? (str(get(row, "stateText")) ?? "") : "",
+        activity: preview ? activity : "",
+        lastText: preview ? lastText : "",
+        lastMine,
+        lastSeq,
+        since,
+        offline: preview ? rawOffline : (rawOffline !== "" ? "offline" : ""),
+        reconnecting: preview ? rawReconnecting : (rawReconnecting !== "" ? "reconnecting" : ""),
+      },
+    };
+  }
+
   /// One chat's row whole (`chatPeek`), made from a local SQLite record or an on-demand station read (`raw`, active or
   /// archived): conforms to `ChatItem`, with `archived: true` when archived and `lastActiveAt` kept so `present.ts`
   /// `times()` produces `time.lastActiveAt.ago`. Memoized by frozen raw row + cached station `Around` key so repeat
@@ -4075,7 +4236,7 @@ export class Views implements Owner {
     if (c !== undefined && isObject(raw.origin)) {
       const o = raw.origin as J;
       const kind = str(get(c, "kind"));
-      const surface = kind === "feishu" ? `feishu:${id}` : kind === "comma" ? `comma:${id}` : "slack";
+      const surface = kind === "feishu" ? `feishu:${id}` : kind === "weixin" ? `weixin:${id}` : kind === "comma" ? `comma:${id}` : kind === "group" ? `group:${id}` : "slack";
       const where = this.#whereIn(station, [{ connect: c }], surface, str(o.channel) ?? "", str(o.channelName) ?? "", str(o.threadTs) ?? "", connects, get(o, "links"));
       if (where.slackUrl !== null) out.slackUrl = where.slackUrl;
       if (where.slackApp !== null) out.slackApp = where.slackApp;
@@ -5138,7 +5299,8 @@ export class Views implements Owner {
     const threads = arr(this.ok({ topic: "threads", station }));
     const resume = get(connect, "hubTransferPending") === true && this.#core.hubCanResume?.(scope) === true
       ? { hubCanResume: true } : {};
-    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...connectSessions(connect, sessions, threads) } };
+    const auto = connectAuto(connect);
+    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...(auto !== null ? { auto } : {}), ...(connectVisibility(connect) !== null ? { defaultVisibility: connectVisibility(connect) } : {}), ...connectSessions(connect, sessions, threads) } };
   }
 
   // ── a chat ──
@@ -5620,9 +5782,12 @@ export class Views implements Owner {
 
   /// A chat's page says how many of its messages it opens on at its end (`chat.window`): as many as fill its screen,
   /// told before the chat is asked; it asks more before them once it is read back and less than a screen of them is
-  /// above what shows (`chat.older` with its `rows`).
+  /// above what shows (`chat.older` with its `rows`). Told again while the chat is kept, it only grows (another window
+  /// showing the chat on a shorter screen never takes rows from one showing more), until its topic is let go of.
   setChatWindow(station: string, thread: number | null, session: string | null, rows: number): void {
-    this.#chatWindows.set(chatWindowKey(station, thread, session), rows);
+    const key = chatWindowKey(station, thread, session);
+    const was = this.#chatWindows.get(key);
+    this.#chatWindows.set(key, was === undefined ? rows : Math.max(was, rows));
   }
 
   /// How many of chat list `list`'s rows go out (`chatsWindow`'s): as it was told, WINDOW_UNTOLD where it was not.
@@ -6233,9 +6398,11 @@ export class Views implements Owner {
   #whereIn(station: string, agents: J[], surface: string, channel: string, channelName: string, threadTs: string, connects?: J[], rawLinks?: unknown): { place: string | null; slackUrl: string | null; slackApp: string | null; feishuUrl: string | null; commaUrl: string | null; commaApp: string | null } {
     const strOf = (v: J, k: string) => str(get(v, k)) ?? "";
     const feishu = surface.startsWith("feishu:") || format.isFeishuChat(channel);
+    const weixin = surface.startsWith("weixin:") || format.isWeixinChat(channel);
+    const group = surface.startsWith("group:");
     // (a Comma Task is in no channel, and opens in no Slack: originOf's rule)
     const comma = surface.startsWith("comma:");
-    const slack = !isOwnSurface(surface) && !feishu && !comma;
+    const slack = !isOwnSurface(surface) && !feishu && !weixin && !group && !comma;
     const place = comma ? null : format.placeName(surface, channel, channelName);
     // A Feishu chat opens in Feishu (Lark's own app for its connect's).
     const feishuConnect = (connects ?? arr(get(this.#chatOverview(station), "connects"))).find((c) => `feishu:${strOf(c, "id")}` === surface);

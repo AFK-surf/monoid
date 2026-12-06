@@ -14,6 +14,7 @@ import "sf"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 
 // A station's file in the draft, its card pressed (sfpages composer_ref.mbt): its panel on each screen (a sheet from
@@ -24,7 +25,7 @@ import "ui"
 ///|
 /// The chat with the fixture's two station files in its draft, in a window as `platform` and `wide` say (a phone's
 /// 390×844, or 1200×800), its calls kept in `calls`, its source in `src`; at rest.
-fn ref_chat(calls : Array[Made], src : mbt_compat::Ref[Option[sfbase::Source]], platform~ : Int, wide~ : Bool) -> ui::Tester {
+fn ref_chat(calls : Array[Made], src : signals::Ref[Option[sfbase::Source]], platform~ : Int, wide~ : Bool) -> ui::Tester {
   sf::presenters_reset()
   let t = wide_tester(calls, mode="chat-station-file", w=if wide { 1200.0 } else { 390.0 }, h=if wide { 800.0 } else { 844.0 }, platform=platform, before=fn(s) {
     src.v = Some(s)
@@ -95,7 +96,7 @@ test "a station's file's card pressed: its panel says where it is, how it goes a
   for s in ref_screens {
     let (at, platform, wide) = s
     let calls : Array[Made] = []
-    let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+    let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
     let t = ref_chat(calls, src, platform=platform, wide=wide)
     ref_open(t)
     t.run_for(ui::move_most_ms)
@@ -138,7 +139,7 @@ test "how it goes picked in its panel: the draft told (composer.mode), by path o
   for s in ref_screens {
     let (at, platform, wide) = s
     let calls : Array[Made] = []
-    let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+    let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
     let t = ref_chat(calls, src, platform=platform, wide=wide)
     ref_open(t)
     t.run_for(ui::move_most_ms)
@@ -179,7 +180,7 @@ test "a folder's card pressed: how it goes by its path or as a zip" {
   for s in ref_screens {
     let (at, platform, wide) = s
     let calls : Array[Made] = []
-    let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+    let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
     let t = ref_chat(calls, src, platform=platform, wide=wide)
     ref_tap(t, "设计稿")
     t.draw()
@@ -207,7 +208,7 @@ test "its panel put up from no card (a screen's fixture): a sheet with a finger,
   for s in [("sheet", 2, false), ("dialog", 0, true)] {
     let (at, platform, wide) = s
     let calls : Array[Made] = []
-    let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+    let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
     let t = ref_chat(calls, src, platform=platform, wide=wide)
     sfpages::ref_panel_put(mbt_compat::opt_unwrap(src.v), "ws1/st1:s-c1", "ws1/st1", "ref-发布清单.md", "发布清单.md")
     t.draw()
@@ -240,7 +241,7 @@ test "the file taken out of the draft while its panel is open: the panel closes,
   for s in ref_screens {
     let (at, platform, wide) = s
     let calls : Array[Made] = []
-    let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+    let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
     let t = ref_chat(calls, src, platform=platform, wide=wide)
     ref_open(t)
     t.run_for(ui::move_most_ms)

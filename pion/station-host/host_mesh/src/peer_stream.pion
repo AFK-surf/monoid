@@ -464,12 +464,12 @@ pub fn PlaneInbox::ask_file(self : PlaneInbox, ws : Option[String], peer : Strin
   let message = PlaneMessage::AskFile(ws,peer,base_codec::json_stringify(request),file.handle,file.size,Reply::{queue:queue,token:0L,wake:0L})
   if !self.input.send(move message) {
     let _ = file.close()
-    return PeerReply::{token:0L,result:Err("station mesh stopped"),unreached:false}
+    return PeerReply::{token:0L,result:Err("station mesh stopped"),unreached:false, stopped: false}
   }
   match queue.recv_timeout(FILE_WAIT_MS) {
     Ok(Some(r)) => r
-    Ok(None) => PeerReply::{token:0L,result:Err("station mesh stopped"),unreached:false}
-    Err(_) => PeerReply::{token:0L,result:Err("peer request timed out"),unreached:true}
+    Ok(None) => PeerReply::{token:0L,result:Err("station mesh stopped"),unreached:false, stopped: false}
+    Err(_) => PeerReply::{token:0L,result:Err("peer request timed out"),unreached:true, stopped: false}
   }
 }
 
@@ -618,19 +618,11 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
   match select_sink(self.net.sinks, method) {
     None => Some("unsupported peer request")
     Some(s) if s.spooled.contains(method) && self.net.data != "" => {
-      // (a sync's packed pieces are PACKED at most, dirsync.ts: as the bytes kept in memory are)
-      let max_b = if method == "file.put" { 1073741824L } else if method == "sync.put" { MAX_BODY.to_int64() } else if method == "session.put" {
+      // (a sync's packed pieces are PACKED at most, dirsync.ts; file.put / connect.call capped at 1 GiB)
+      let max_b = if method == "file.put" || method == "connect.call" { 1073741824L } else if method == "sync.put" { MAX_BODY.to_int64() } else if method == "session.put" {
         match outside_session_put_check(self.inbox.reach, q, env, outside) { Ok(sz) => sz; Err(why) => return Some(why) }
       } else { SPOOL_MOST }
-      if method == "file.put" {
-        match base_codec::json_get(env.request, "size") {
-          Some(Num(n, _)) => {
-            let sz = n.to_int64()
-            if sz < 0L || sz > 1073741824L { return Some("file limit exceeded") }
-          }
-          _ => ()
-        }
-      }
+      match spool_size_refusal(method, env.request) { Some(why) => return Some(why); None => () }
       let id = station_common::json_str_field(env.request, "id").unwrap_or("")
       let mut early_refuse : Option[String] = None
       let admitted = match s.gate {

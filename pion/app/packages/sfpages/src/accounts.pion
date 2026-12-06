@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -369,6 +370,29 @@ fn profile_fast(p : Option[mbt_compat::MbtJson]) -> Bool {
 /// Whether a Claude profile says whether its agents' work goes to the background when a message comes.
 fn profile_background(p : Option[mbt_compat::MbtJson]) -> Bool {
   mbt_compat::arr_iter(settings::items(p, "runtimes")).any(fn(r) { r == mbt_compat::MbtJson::String("claude") }) && settings::has(p, "backgroundOnMessage")
+}
+
+///|
+/// Whether a profile can keep its chats to a default most context: its station says one (`contextDefault`, 0 for the
+/// whole window, only where one of its runtimes takes one and the station knows the setting), and it is not another
+/// station's copy (its host's is what it runs with).
+fn profile_context_default_shown(p : Option[mbt_compat::MbtJson]) -> Bool {
+  !profile_copy(p) && settings::field(p, "contextDefault") is Some(mbt_compat::MbtJson::Number(_, _))
+}
+
+///|
+/// A default most context as its row and its choices say it (`profile_context_default`'s): 400K, 不限.
+fn profile_context_words(v : String) -> String {
+  if v == "" { sf::t("web-pages.profiles.contextDefaultWhole") } else { mbt_compat::utf16_slice(v, 0, mbt_compat::utf16_len(v) - 3) + "K" }
+}
+
+///|
+/// A profile's default most context as its choices key it: its tokens' digits, "" for the model's whole window.
+fn profile_context_default(p : Option[mbt_compat::MbtJson]) -> String {
+  match settings::field(p, "contextDefault") {
+    Some(mbt_compat::MbtJson::Number(n, _)) if n > 0.0 => mbt_compat::double_to_string(n)
+    _ => ""
+  }
 }
 
 ///|
@@ -2316,6 +2340,16 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               put(sf::t("web-pages.profiles.directQuota"), "directQuota", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
             }, note=fn() { if settings::flag(p(), "directQuota") { sf::t("web-pages.profiles.directQuotaOn") } else { sf::t("web-pages.profiles.directQuotaOff") } }, busy=busy, loc="src/sfpages/accounts.mbt:3089:15-3098:16@stillfail")
           }, loc="src/sfpages/accounts.mbt:3088:13-3099:15@stillfail")
+          // The most context its chats that chose none run with (`contextDefault`, sessions/context-cap.ts)
+          g.show(at_once=true, fn() { profile_context_default_shown(p()) }, fn(r) {
+            sf::link_row_node(r, fn() { sf::t("web-pages.profiles.contextDefault") }, fn() {
+              let steps = ["", "500000", "400000", "300000", "200000"]
+              sf::pick(sf::t("web-pages.profiles.contextDefault"), mbt_compat::arr_map(steps, fn(v) { sf::choice(v, profile_context_words(v)) }), profile_context_default(signals::untracked(p)), fn(v) {
+                let most = match mbt_compat::str_try_parse_int(v) { Ok(n) if n > 0 => mbt_compat::MbtJson::Number(n.to_double(), Option::None); _ => mbt_compat::MbtJson::Null }
+                settings::act(core, sf::t("web-pages.profiles.contextDefault"), "profile.put", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("input", settings::obj([("contextDefault", most)]))]))
+              }, from=.Node(r), search=false)
+            }, note=fn() { sf::t("web-pages.profiles.contextDefaultNote") }, value=fn() { profile_context_words(profile_context_default(p())) }, busy=busy, loc="src/sfpages/accounts.pion:profile_context_default_row")
+          }, loc="src/sfpages/accounts.pion:profile_context_default")
           let max_sessions_shown = signals::computed(fn(_) { profile_max_sessions(p()) }, loc="src/sfpages/accounts.mbt:3100:38-3100:92@stillfail")
           let max_sessions_protection = signals::computed(fn(_) { profile_in_protection(p()) }, loc="src/sfpages/accounts.mbt:3101:43-3101:98@stillfail")
           let max_sessions_cap = signals::computed(fn(_) {
@@ -2477,7 +2511,7 @@ fn env_editor_node(k : view::View, core : settings::Core, address : String, id :
     sf::button_node(f, fn() { sf::t("common.save") }, fn() {
       // what changed: a name gone or renamed null, a secret left blank kept as it is
       let now = rows.untracked()
-      let patch : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let patch : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       let kept = mbt_compat::arr_map(now, fn(r) { mbt_compat::str_trim(r.key.text(), chars=" \t\n") })
       for e in env {
         if !kept.contains(settings::text(Some(e), "key")) {
@@ -2532,7 +2566,7 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
   // (each series with its models, the Fusion pairs listed in their own section left out of them)
   let shown_series = fn() -> Array[(String, Array[String])] {
     let f = fusion()
-    let fusion_uids : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+    let fusion_uids : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
     if f is Some(mbt_compat::MbtJson::Object(_)) {
       let sides = settings::items(f, "sides")
       for lead in settings::items(f, "leads") {

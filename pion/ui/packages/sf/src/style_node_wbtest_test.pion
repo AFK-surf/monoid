@@ -19,7 +19,7 @@ import "view"
 
 ///|
 /// A window holding one node styled `said` where `on()`, `plain` where not, kept in `at`.
-fn style_tester(on : signals::Signal[Bool], plain : ui::Style, said : ui::Style, at : mbt_compat::Ref[Option[view::View]]) -> ui::Tester {
+fn style_tester(on : signals::Signal[Bool], plain : ui::Style, said : ui::Style, at : signals::Ref[Option[view::View]]) -> ui::Tester {
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=300.0, platform=0, loc="src/controls/style_node_wbtest.mbt:8:11-8:69@ui")
   ui::set_view_app(fn(root) {
     root.padding(.Is((20.0, 20.0, 0.0, 0.0)), loc="src/controls/style_node_wbtest.mbt:10:5-10:45@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/style_node_wbtest.mbt:10:5-10:71@ui") |> ignore
@@ -36,7 +36,7 @@ fn style_tester(on : signals::Signal[Bool], plain : ui::Style, said : ui::Style,
 
 ///|
 /// Whether node `at` is drawn on the hover's ground.
-fn style_grounded(t : ui::Tester, at : mbt_compat::Ref[Option[view::View]]) -> Bool {
+fn style_grounded(t : ui::Tester, at : signals::Ref[Option[view::View]]) -> Bool {
   let (x, y, w, h) = mbt_compat::opt_unwrap(at.v).placed_window_now()
   let hover = ui::tree_theme().color(.Hover)
   mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == hover && r.0 == x && r.1 == y && r.2 == w && r.3 == h })
@@ -45,7 +45,7 @@ fn style_grounded(t : ui::Tester, at : mbt_compat::Ref[Option[view::View]]) -> B
 ///|
 test "style_node: a ground said only after the node was made is drawn, and goes as it is said no more" {
   let on = signals::signal(false, same=fn(a, b) { a == b })
-  let at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let plain = ui::style(w=.Fixed(64.0), h=.Fixed(32.0))
   let t = style_tester(on, plain, plain.then(ui::css("bg=Hover")), at)
   let seen = [style_grounded(t, at)]
@@ -64,7 +64,7 @@ test "style_node: a ground said only after the node was made is drawn, and goes 
 ///|
 test "style_node: a ground said as the node was made goes as it is said no more, and comes back as it is said again" {
   let on = signals::signal(true, same=fn(a, b) { a == b })
-  let at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let plain = ui::style(w=.Fixed(64.0), h=.Fixed(32.0))
   let t = style_tester(on, plain, plain.then(ui::css("bg=Hover")), at)
   let seen = [style_grounded(t, at)]
@@ -80,7 +80,7 @@ test "style_node: a ground said as the node was made goes as it is said no more,
 ///|
 test "style_node: a least height said only after the node was made is laid out, and goes as it is said no more" {
   let on = signals::signal(false, same=fn(a, b) { a == b })
-  let at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let plain = ui::style(w=.Fixed(64.0))
   let t = style_tester(on, plain, plain.then(ui::style(min_h=.Fixed(50.0))), at)
   let high = fn() { mbt_compat::opt_unwrap(at.v).placed_window_now().3 }
@@ -140,7 +140,7 @@ test "style_node: w=Cut in a row is cut short where the row has not the room, as
 ///|
 test "style_node: a least width said Within is so many points where what holds it has the room, all of it where it has less" {
   let wide = signals::signal(true, same=fn(a, b) { a == b })
-  let at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=300.0, platform=0, loc="src/controls/style_node_wbtest.mbt:129:11-129:69@ui")
   ui::set_view_app(fn(root) {
     root.lines_up(.Is(Some(view::Along::Start)), loc="src/controls/style_node_wbtest.mbt:131:5-131:35@ui") |> ignore
@@ -166,7 +166,7 @@ test "style_node: a least width said Within is so many points where what holds i
 ///|
 test "style_node: a most width said Within is so many points where what holds it has the room, all of it where it has less" {
   let wide = signals::signal(true, same=fn(a, b) { a == b })
-  let at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(fn(_c) { }, w=500.0, h=300.0, platform=0, loc="src/controls/style_node_wbtest.mbt:155:11-155:69@ui")
   ui::set_view_app(fn(root) {
     root.lines_up(.Is(Some(view::Along::Start)), loc="src/controls/style_node_wbtest.mbt:157:5-157:35@ui") |> ignore
@@ -199,7 +199,7 @@ test "style_node: a share of what holds it as a size is laid on no node: a fault
   let told : Array[String] = []
   view::faults_stop.v = false
   view::fault_told.v = Some(fn(s) { told.push(s) })
-  let at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let plain = ui::style(w=.Pct(50.0), h=.Fixed(32.0))
   let _ = style_tester(signals::signal(false), plain, plain, at)
   view::faults_stop.v = true
@@ -369,8 +369,8 @@ test "style_node: w=Full sees its row through show, pick and each slots" {
 ///|
 test "style_node: w=Full and h=Full switch between grow and fills_across as the parent flips row and column" {
   let is_row = signals::signal(false, same=fn(a, b) { a == b })
-  let wide : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let tall : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let wide : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tall : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=300.0, platform=0, loc="src/controls/style_node_wbtest.mbt:363:11-363:69@ui")
   ui::set_view_app(fn(root) {
     root.lines_up(.Is(Some(view::Along::Start)), loc="src/controls/style_node_wbtest.mbt:365:5-365:35@ui") |> ignore
@@ -417,7 +417,7 @@ test "style_node: w=Full and h=Full switch between grow and fills_across as the 
 
 ///|
 test "style_node: explicit in_row=false overrides auto-detection inside a row" {
-  let at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=300.0, platform=0, loc="src/controls/style_node_wbtest.mbt:410:11-410:69@ui")
   ui::set_view_app(fn(root) {
     root.lines_up(.Is(Some(view::Along::Start)), loc="src/controls/style_node_wbtest.mbt:412:5-412:35@ui") |> ignore

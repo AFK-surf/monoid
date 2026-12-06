@@ -1,0 +1,124 @@
+import "base_codec"
+import "host_upkeep"
+
+// Parity contract for `station/test/config-durable.test.ts`:
+// host_upkeep::update_config serializes concurrent writers under upkeep_config_lock(),
+// writes atomically (0600) before returning, preserves both concurrent edits on disk,
+// runs on_fail strictly inside the lock on error, and refuses corrupt non-object JSON.
+fn config_durable_case(w : World, root : String) -> Result[Unit, String] {
+  let path = root + "/config.json"
+  fs_write(w, path, "{\"connects\":[]}\n")?
+
+  // 1. Concurrent edits from two threads: one appends connects:[{id:"taken"}], the other sets language:"en".
+  //    Both must survive on disk (no lost update).
+  let errs : Channel[String] = Channel::new(4)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = host_upkeep::update_config(w, root, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+        let next = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("taken"))])])
+        let mut found = false
+        for i in 0..<fields.length() {
+          if fields[i].0 == "connects" {
+            fields[i] = ("connects", next)
+            found = true
+          }
+        }
+        if !found { fields.push(("connects", next)) }
+        Ok(true)
+      })
+      match r { Ok(_) => (); Err(e) => { let _ = errs.send("t1: " + e) } }
+    })
+    spawn(s, fn() -> Unit {
+      let r = host_upkeep::update_config(w, root, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+        let mut found = false
+        for i in 0..<fields.length() {
+          if fields[i].0 == "language" {
+            fields[i] = ("language", base_codec::json_str("en"))
+            found = true
+          }
+        }
+        if !found { fields.push(("language", base_codec::json_str("en"))) }
+        Ok(true)
+      })
+      match r { Ok(_) => (); Err(e) => { let _ = errs.send("t2: " + e) } }
+    })
+  })
+  match errs.try_recv() {
+    Ok(Some(e)) => return Err(e)
+    _ => ()
+  }
+  let raw = fs_read(w, path)?
+  let parsed = match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(e) => return Err("reparse config.json: " + e)
+  }
+  let lang = match base_codec::json_get(parsed, "language") {
+    Some(Str(s)) => s
+    _ => ""
+  }
+  let connects_json = match base_codec::json_get(parsed, "connects") {
+    Some(v) => base_codec::json_stringify(v)
+    None => ""
+  }
+  if lang != "en" || connects_json != "[{\"id\":\"taken\"}]" {
+    return Err("lost concurrent edit: lang=" + lang + " connects=" + connects_json)
+  }
+
+  // 2. Ok(false) leaves existing config.json bytes untouched even if callback mutated fields,
+  //    and on a missing config.json does not create the file; Err(...) leaves disk unchanged and runs on_fail.
+  let before_noop = fs_read(w, path)?
+  let noop = host_upkeep::update_config(w, root, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    fields.push(("sentinel_noop", base_codec::json_bool(true)))
+    Ok(false)
+  })
+  if noop.is_err() { return Err("Ok(false) failed") }
+  if fs_read(w, path)? != before_noop {
+    return Err("Ok(false) must not write sentinel_noop to existing config.json")
+  }
+  let empty_dir = root + "/empty-noop"
+  if !fs_mkdir_p(w, empty_dir) { return Err("mkdir empty_dir failed") }
+  let noop_missing = host_upkeep::update_config(w, empty_dir, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    fields.push(("sentinel_noop", base_codec::json_bool(true)))
+    Ok(false)
+  })
+  if noop_missing.is_err() { return Err("Ok(false) on missing config failed") }
+  if fs_exists(w, empty_dir + "/config.json") {
+    return Err("Ok(false) must not create config.json when absent")
+  }
+  let rolled = AtomicInt::new(0)
+  let failed = host_upkeep::update_config(
+    w,
+    root,
+    fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+      fields.push(("dirty", base_codec::json_bool(true)))
+      Err("boom")
+    },
+    on_fail=Some(fn() -> Unit { let _ = rolled.fetch_add(1) }),
+  )
+  if failed.is_ok() || rolled.load() != 1 {
+    return Err("failed update must return Err and invoke on_fail once")
+  }
+  let after_fail = fs_read(w, path)?
+  if after_fail.contains("dirty") {
+    return Err("failed update must not write dirty fields to disk")
+  }
+
+  // 3. Corrupt non-object config.json is refused and never overwritten.
+  let bad_dir = root + "/bad"
+  if !fs_mkdir_p(w, bad_dir) { return Err("mkdir bad_dir failed") }
+  fs_write(w, bad_dir + "/config.json", "[]")?
+  let bad_rolled = AtomicInt::new(0)
+  let bad = host_upkeep::update_config(
+    w,
+    bad_dir,
+    fn(_fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] { Ok(true) },
+    on_fail=Some(fn() -> Unit { let _ = bad_rolled.fetch_add(1) }),
+  )
+  if bad.is_ok() || bad_rolled.load() != 1 {
+    return Err("non-object config.json must fail and invoke on_fail")
+  }
+  if fs_read(w, bad_dir + "/config.json")? != "[]" {
+    return Err("corrupt config.json was overwritten")
+  }
+  Ok(())
+}

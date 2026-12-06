@@ -29,7 +29,7 @@ fn edge_tip_rects(scale : Double, by : Double, away? : Bool) -> ((Double, Double
   t.check_looks(false)
   let shift = signals::signal(0.0, same=fn(a, b) { a == b })
   ui::set_view_app(fn(root) {
-    let layer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let layer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { layer.v })
     root.box(fn(h) {
       h
@@ -51,7 +51,7 @@ fn edge_tip_rects(scale : Double, by : Double, away? : Bool) -> ((Double, Double
   let tip = fn() {
     match mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip && s.label == "调整宽度" }) {
       __mbt_ap_1 if __mbt_ap_1.length() >= 1 && (match __mbt_ap_1[0] { s => true, _ => false }) => match __mbt_ap_1[0] { s => s.rect, _ => panic("unreachable") }
-      __mbt_ap_3 if __mbt_ap_3.length() == 0 => { let __mbt_aa_2 = "no tip: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.semantics(), fn(s) { (s.role, s.label) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_1.0).__mbt_debug_repr()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at edge_node_wbtest.mbt:51: " + __mbt_aa_2) }
+      __mbt_ap_3 if __mbt_ap_3.length() == 0 => { let __mbt_aa_2 = "no tip: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.semantics(), fn(s) { (s.role, s.label) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([invar_dbg_role(__mbt_dbg_t_1.0), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at edge_node_wbtest.mbt:51: " + __mbt_aa_2) }
       _ => panic("unreachable")
     }
   }
@@ -227,11 +227,11 @@ fn edge_felt(platform : Int, moves : Array[Double]) -> (Array[ui::Haptic], Array
 test "an edge felt: a finger's hold taken (LongPress), then its most reached (TextHandleMove), its least (again), the way between felt no more; a mouse's needs no hold and nothing is felt but the ends" {
   // (a finger: +60 is its most (300), +70 past it still there (felt once), -40 back between, -100 its least (200))
   let (felt, widths) = edge_felt(2, [30.0, 60.0, 70.0, -40.0, -100.0])
-  { let __mbt_aa_33 = felt; let __mbt_aa_34 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = felt; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = widths; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33 == [.LongPress, .TextHandleMove, .TextHandleMove]) { panic("assert_eq failed at edge_node_wbtest.mbt:278" + ": " + __mbt_aa_34) } }
+  { let __mbt_aa_33 = felt; let __mbt_aa_34 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = felt; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_haptic(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = widths; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33 == [.LongPress, .TextHandleMove, .TextHandleMove]) { panic("assert_eq failed at edge_node_wbtest.mbt:278" + ": " + __mbt_aa_34) } }
   { let __mbt_aa_35 = widths; let __mbt_aa_36 = [270.0, 300.0, 300.0, 200.0, 200.0, 200.0]; if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at edge_node_wbtest.mbt:279") } }
   // (a mouse: no hold, the ends alone)
   let (felt, _) = edge_felt(0, [60.0, -100.0])
-  { let __mbt_aa_37 = felt; let __mbt_aa_38 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = felt; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_37 == [.TextHandleMove, .TextHandleMove]) { panic("assert_eq failed at edge_node_wbtest.mbt:282" + ": " + __mbt_aa_38) } }
+  { let __mbt_aa_37 = felt; let __mbt_aa_38 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = felt; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_haptic(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_37 == [.TextHandleMove, .TextHandleMove]) { panic("assert_eq failed at edge_node_wbtest.mbt:282" + ": " + __mbt_aa_38) } }
   // (held and let go where it went down: nothing felt but the hold; let go after a hold, a drag's end at its width)
   let (felt, widths) = edge_felt(2, [])
   { let __mbt_aa_39 = (felt, widths); if !(__mbt_aa_39 == ([.LongPress], [240.0])) { panic("assert_eq failed at edge_node_wbtest.mbt:285") } }

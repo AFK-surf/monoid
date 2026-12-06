@@ -9,6 +9,7 @@
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "codec"
+import "collections"
 import "halt"
 import "hostapi"
 import "mbt_compat"
@@ -19,6 +20,7 @@ import "sf"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 import "view"
 
@@ -300,7 +302,7 @@ test "多选: the chat's picture opened from a message has that message alone ti
   { let __mbt_aa_97 = asked.length(); let __mbt_aa_98 = 1; if !(__mbt_aa_97 == __mbt_aa_98) { panic("assert_eq failed at publish_wbtest.mbt:273") } }
   { let __mbt_aa_99 = settings::field(Some(asked[0].params), "turn") is Option::None; if !(__mbt_aa_99) { panic("assertion failed at publish_wbtest.mbt:274: expected true") } }
   let ticks = t.all(.Checkbox, label="放进图片")
-  { let __mbt_aa_100 = ticks.length() >= 2; let __mbt_aa_101 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(ticks, fn(n) { n.check }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(match (__mbt_dbg_a_0[__mbt_dbg_i_0]) { Some(__mbt_dbg_o_1) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_1).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_100) { panic("assertion failed at publish_wbtest.mbt:276: " + __mbt_aa_101) } }
+  { let __mbt_aa_100 = ticks.length() >= 2; let __mbt_aa_101 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(ticks, fn(n) { n.check }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(match (__mbt_dbg_a_0[__mbt_dbg_i_0]) { Some(__mbt_dbg_o_1) => mbt_compat::mbt_debug_some(invar_dbg_check(__mbt_dbg_o_1)), None => mbt_compat::mbt_debug_none() }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_100) { panic("assertion failed at publish_wbtest.mbt:276: " + __mbt_aa_101) } }
   { let __mbt_aa_102 = mbt_compat::arr_filter(ticks, fn(n) { n.check == Some(.On) }).length(); let __mbt_aa_103 = 1; if !(__mbt_aa_102 == __mbt_aa_103) { panic("assert_eq failed at publish_wbtest.mbt:277") } }
   { let __mbt_aa_104 = ticks[ticks.length() - 1].check; if !(__mbt_aa_104 == Some(.On)) { panic("assert_eq failed at publish_wbtest.mbt:278") } }
   { let __mbt_aa_105 = sfpages::publish_message_left_out(4.0) &&
@@ -315,7 +317,7 @@ test "多选: the chat's picture opened from a message has that message alone ti
   t.wheel(195.0, 260.0, -150.0)
   t.run_for(ui::move_most_ms)
   let ticks_after = t.all(.Checkbox, label="放进图片")
-  { let __mbt_aa_109 = ticks_after.length() >= 2; let __mbt_aa_110 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(ticks_after, fn(n) { n.check }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(match (__mbt_dbg_a_0[__mbt_dbg_i_0]) { Some(__mbt_dbg_o_1) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_1).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_109) { panic("assertion failed at publish_wbtest.mbt:293: " + __mbt_aa_110) } }
+  { let __mbt_aa_109 = ticks_after.length() >= 2; let __mbt_aa_110 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(ticks_after, fn(n) { n.check }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(match (__mbt_dbg_a_0[__mbt_dbg_i_0]) { Some(__mbt_dbg_o_1) => mbt_compat::mbt_debug_some(invar_dbg_check(__mbt_dbg_o_1)), None => mbt_compat::mbt_debug_none() }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_109) { panic("assertion failed at publish_wbtest.mbt:293: " + __mbt_aa_110) } }
   let prev = ticks_after[ticks_after.length() - 2]
   { let __mbt_aa_111 = prev.check; if !(__mbt_aa_111 == Some(.Off)) { panic("assert_eq failed at publish_wbtest.mbt:295") } }
   let (x, y, w, h) = prev.rect
@@ -344,7 +346,7 @@ test "多选: a message not ticked fades, its box to tick does not" {
   let box_alpha = fn(i : Int) -> Double {
     let (x, y, w, h) = t.all(.Checkbox, label="放进图片")[i].rect
     let laid = t.boxes_held()
-    let by_index : mbt_compat::OrderedMap[Int, ui::Laid] = mbt_compat::ordered_map_new()
+    let by_index : collections::OrderedMap[Int, ui::Laid] = mbt_compat::ordered_map_new()
     for b in laid {
       by_index.set(b.index, b)
     }
@@ -473,7 +475,7 @@ test "分享图片: a page of HTML its words place is drawn live on the page and
   t.run_for(sfpages::publish_viz_settle_ms + 100.0)
   { let __mbt_aa_125 = t.shots().length(); let __mbt_aa_126 = 0; if !(__mbt_aa_125 == __mbt_aa_126) { panic("assert_eq failed at publish_wbtest.mbt:447") } }
   let png = publish_blank_png((bw * 2.0).to_int(), (bh * 2.0).to_int())
-  let drawn : mbt_compat::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
+  let drawn : signals::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
   t.each_frame(Some(fn() {
     for __mbt_for_127 in t.picture_images() { let (src, w, h) = __mbt_for_127;
       if src.starts_with("mem:publish/") { drawn.v = Some((w, h)) }

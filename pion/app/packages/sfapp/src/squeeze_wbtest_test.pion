@@ -11,6 +11,7 @@
 import "mbt_compat"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // What does not fit, measured (mbui's Tester::squeeze_faults): every screen sffix opens (the corner test's,
@@ -57,7 +58,7 @@ fn screen_in(mode : String, win : (String, Double, Double, Int, String), lang : 
   let window_inset = match window_inset { Some(__mbt_v) => __mbt_v, None => false }
 
   let (_, w, h, platform, width) = win
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   // (made as the window's tree is first made, its fake host in place: what the app's state and shell are made of)
   let made = fn() {
     match src.v {

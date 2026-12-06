@@ -64,7 +64,7 @@ test "hue_slider_node: lazy droplet loupe (slot 7 == -16), laid == 0 on drag/rel
   t.move_to(x1, cy)
   t.run_for(hue_drag_ms)
   for f in t.tree_frames() {
-    { let __mbt_aa_6 = f.laid; let __mbt_aa_7 = 0; let __mbt_aa_8 : String = "hue slider drag must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at accent_pick_wbtest.mbt:59" + ": " + __mbt_aa_8) } }
+    { let __mbt_aa_6 = f.laid; let __mbt_aa_7 = 0; let __mbt_aa_8 : String = "hue slider drag must not relayout: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at accent_pick_wbtest.mbt:59" + ": " + __mbt_aa_8) } }
   }
   let mut droplet_cx = 0.0
   for inst in t.drawn_instances() {
@@ -77,7 +77,7 @@ test "hue_slider_node: lazy droplet loupe (slot 7 == -16), laid == 0 on drag/rel
   t.release(x1, cy)
   t.run_for(hue_settle_ms)
   for f in t.tree_frames() {
-    { let __mbt_aa_11 = f.laid; let __mbt_aa_12 = 0; let __mbt_aa_13 : String = "hue slider release must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at accent_pick_wbtest.mbt:72" + ": " + __mbt_aa_13) } }
+    { let __mbt_aa_11 = f.laid; let __mbt_aa_12 = 0; let __mbt_aa_13 : String = "hue slider release must not relayout: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at accent_pick_wbtest.mbt:72" + ": " + __mbt_aa_13) } }
   }
   { let __mbt_aa_14 = t.drawn_glass().length(); let __mbt_aa_15 = 0; let __mbt_aa_16 : String = "settled hue slider must emit 0 glass"; if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at accent_pick_wbtest.mbt:74" + ": " + __mbt_aa_16) } }
   { let __mbt_aa_17 = custom_hue(chosen.untracked()).unwrap_or(-1) > 240; let __mbt_aa_18 : String = "drag to 80% should move hue > 240"; if !(__mbt_aa_17) { panic("assertion failed at accent_pick_wbtest.mbt:75: " + __mbt_aa_18) } }

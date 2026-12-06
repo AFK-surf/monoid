@@ -2,469 +2,63 @@
   "track": "Test-Matrix-Q",
   "domain": "wave4_q",
   "files": [
-    {
-      "ts_file": "station/test/quoted-file.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["messageForAgent quoting an earlier message's image path without re-attaching it, with fresh attachment beside it, and without carrying the quoted file"],
-      "notes": "Pion message prompt builder does not yet render quoted-file deduplication for agent prompts."
-    },
-    {
-      "ts_file": "station/test/read-tail.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["LiveHub transcript tail reading parity across repeated reads against Readers/MbProcess including cursors and full outputs"],
-      "notes": "readops_local::tail_read exists, but incremental LiveHub tail-read parity harness is not yet ported."
-    },
-    {
-      "ts_file": "station/test/reclaim-rebuildable-orphans.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/upkeep_test.pion", "test": "confirm_orphan_unreferenced blocks deletion when a new job or cwd reference arrives after scan"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Periodic archive packing retry/cursor advancement, 25h vs 23h idle node_modules cutoff, worktree cleanup, and cross-round cursor progress"],
-      "notes": "Active-job/cwd room preservation is verified in host_upkeep::upkeep_test; periodic archive backfill and 25h rebuildable cleanup remain to be ported."
-    },
-    {
-      "ts_file": "station/test/reclaim-storage.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_ops/src/machine_role_test.pion", "test": "machine_role: explicit config overrides markers and mounted-disk counterexample stays personal"}, {"file": "pion/station-main/packages/station_ops/src/machine_role_test.pion", "test": "disk: next_disk_low_paused hysteresis holds across soft band"}, {"file": "pion/station-main/packages/station_ops/src/machine_role_test.pion", "test": "disk: DiskLowGate caches probes within TTL and enforces hysteresis"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Exact worktree registration removal on deleteSession/emptyWorkspace, Upkeep stale worktree pruning, transcript usage accounting before delete, SESSION_PATHS_PAGE plan, and OS flock cache eviction"],
-      "notes": "Machine role resolution and DISK_LOW_BYTES hysteresis are covered in station_ops; lifecycle storage reclaim cases remain to be ported."
-    },
-    {
-      "ts_file": "station/test/recover-waits-index.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Bounded resumable recovery_step batches under concurrent mutations on both sides of cursor, noncanonical running values after reopen, batch rollback, and final activity ordering"],
-      "notes": "builders_legacy::recovery_step is implemented, but real-SQLite resumable batch/rollback parity tests are not yet ported."
-    },
-    {
-      "ts_file": "station/test/redundant-decision-at.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/jobs_and_decisions_parity_test.pion", "test": "parity(redundant-decision-at): new store omits decision_checks_at and read_indexes preserves an existing legacy index"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Shared install_decision_check_indexes (carried by PR #10372), two-connection old prepared statement read/write across reopen, 40 vs 400 row UDF visit counters, and >=64-row legacy staging backfill"],
-      "notes": "Verifies new stores omit decision_checks_at and existing legacy index is retained with exact row order; full covering index installer is owned by PR #10372."
-    },
-    {
-      "ts_file": "station/test/regenerate-title.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/infer_job_test.pion", "test": "a generated title is one line of at most 30 characters, its quotes and closing full stops gone (titles.ts cleanTitle)"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["regenerateTitle race against later manual rename, failure preserving old title, agent state preservation, stop on tool call, and cross-runtime profile model fallback"],
-      "notes": "Title sanitization rules are covered in infer_job_test; async regenerateTitle orchestration tests remain to be ported."
-    },
-    {
-      "ts_file": "station/test/relay.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/connects_routes_test.pion", "test": "a relay's note: each @name of the place's people their mention, the longest name first, never inside a word"}, {"file": "pion/station-host/host_sessions/src/connects_routes_test.pion", "test": "where a chat goes: places relayed to before first, the latest first, then by name; a group topic's title"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Cross-platform relay conversation start/notice/mention rejoin, left-agent exclusion, and multi-platform Slack/Feishu/group relay flows"],
-      "notes": "Mention substitution and historical-first relay place ordering are covered in connects_routes_test; full multi-platform relay flows remain to be ported."
-    },
-    {
-      "ts_file": "station/test/release-feed-again.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_cli/src/station_cli_test.pion", "test": "P2 & Nit: feed 503 backoff retry, jscase::lower, find_command strictness, version_build leading zeros, in-place env override"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["3-retry exhaustion error preservation, non-retryable 403 refusal, no-wait immediate failure, and truncated/gateway-interrupted delta download retries"],
-      "notes": "Feed 503 backoff retry is covered in station_cli_test; delta download retry edge cases remain to be ported."
-    },
-    {
-      "ts_file": "station/test/renewal-role.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_mesh/src/member_test.pion", "test": "member credentials: forged, another key's, another workspace's, another device's, expired and revoked ones refused"}, {"file": "pion/station-host/host_mesh/src/member_test.pion", "test": "a stream told as it goes is its viewer's as they were: another workspace, role or person is another one"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Real renewal/hello lock refusal verifying prior role and expiry preservation, lock refusal payload, and connection close sequencing"],
-      "notes": "Member credential validation and viewer role/workspace change stream invalidation are covered; full renewal-lock refusal sequence remains to be ported."
-    },
-    {
-      "ts_file": "station/test/repo-branch-cleanup.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "shared_repo_config_pairs disables auto maintenance and repack reachability bitmaps"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["On-disk duplicate config key collapse, Upkeep shared-clone pack compaction cadence, failed gc daily backoff, and relieveRepos idle cleanup"],
-      "notes": "SHARED_REPO_CLONE_CONFIG_ARGS parity is covered in station_sessions_test; Upkeep pack compaction and idle repo eviction tests remain to be ported."
-    },
-    {
-      "ts_file": "station/test/repo-branches.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["pruneRepoBranchesIn anti-lazy-fetch on promisor partial clones and conservative preservation of unverified branches"],
-      "notes": "host_upkeep::reclaim_repos implements branch pruning, but promisor partial-clone anti-lazy-fetch test is not yet ported."
-    },
-    {
-      "ts_file": "station/test/repo-rules-hook.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_hooks_tui/src/repo_rules_hook_test.pion", "test": "shell command collects repo rules root-down once and ignores outside-repo or URLs"}, {"file": "pion/station-main/packages/station_hooks_tui/src/repo_rules_hook_test.pion", "test": "subagent isolation, mtime change, self-edit skip, and compaction reset"}, {"file": "pion/station-main/packages/station_hooks_tui/src/repo_rules_hook_test.pion", "test": "large rules paginate under 10,000 UTF-16 chars in order across subsequent calls"}, {"file": "pion/station-main/packages/station_hooks_tui/src/repo_rules_hook_test.pion", "test": "Antigravity CLI PostToolUse queues rules and PostInvocation injects them; STILLFAIL_REPO_RULES=0 disables"}, {"file": "pion/station-main/packages/station_hooks_tui/src/repo_rules_hook_test.pion", "test": "waiting file modified mid-pagination restarts from line 1, and self-edit cancels waiting"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Exact full-line completeness and ordering equality across all three paginated files (repo-rules-hook.test.ts:107-108 asserts every line appears once in order)"],
-      "notes": "Core root-down collection, subagent/mtime/self-edit/compaction, AGY hook, and mid-pagination modification are covered; exact full-line reassembly check remains."
-    },
-    {
-      "ts_file": "station/test/requested-builder-permit.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Progress guarantee that a superseded idle builder exiting late still allows the next permit holder to release and complete a third ready request (Atomics/MbProcess internals are Node-only)"],
-      "notes": "Atomics slot and MbProcess exit timing are Node-specific, but permit-handoff progress for subsequent builder requests is tracked as a behavioral gap."
-    },
-    {
-      "ts_file": "station/test/rescue-client.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "rescue: plane stop drains in-flight rescue dials immediately"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "rescue: late connect handle after stage-0 timeout is closed"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "rescue: response reader caches expected length across chunks"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "P1-3: rescue dial success and late connect close flow through front_link SSOT dispatch"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "P2-5: rescue dial enforces strict 120s total deadline across connect and execution"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["parseRescueToolArgs validation for all 10 actions, splitRescueBudgets helper bounds, and resolveRescueTarget workspace/self/rig/Ed25519 cache checks"],
-      "notes": "Rescue dial framing, front_link dispatch, timeout cleanup, and 120s total budget are covered; tool argument validation and target resolution remain to be ported."
-    },
-    {
-      "ts_file": "station/test/rescue-trust.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_cloud/src/join_and_rescue_test.pion", "test": "rescue_hand_relay_token_with hands token once id known, on new token, on id change, and after failed write"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "P1-4: cold start on removed station flushes empty rescue trust snapshot to primary and bak"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Domain-separated Ed25519 signRescueBinding/verifyRescueBinding unit tests, readOwnRescueId symlink rejection, 0700/0600 trust snapshot rotation, and RescuePeerCache disk reload"],
-      "notes": "Relay token handoff and empty trust snapshot flush are covered; signing/cache/symlink unit checks remain to be ported."
-    },
-    {
-      "ts_file": "station/test/resource-chats-read.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Bounded SQLite read count proving naming processes only reads targeted sessions"],
-      "notes": "readops_views::resourcechats exists, but bounded SQLite read-count verification is not yet ported."
-    },
-    {
-      "ts_file": "station/test/resources-linux.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["ticksOfStat utime+stime (fields 14+15) after last paren, footprintOfStatus RssAnon+RssShmem+VmSwap/VmRSS fallback, diskOfIo read_bytes/write_bytes, missing/unreadable /proc handling, and live self read"],
-      "notes": "Linux /proc usage parsers (stat ticks, status footprint, io disk) are not yet unit-tested in Pion."
-    },
-    {
-      "ts_file": "station/test/resources-places-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["ResourceWatch avoiding unrelated session directory reads via SessionDirectoryBuilder index"],
-      "notes": "Bounded session-directory lookup test for ResourceWatch is not yet ported."
-    },
-    {
-      "ts_file": "station/test/resources-watch.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/process_watch_test.pion", "test": "ps's table and arguments are read as macOS and Linux print them"}, {"file": "pion/station-host/host_upkeep/src/process_watch_test.pion", "test": "each process is put to whose it is: jobs' groups, runners, the station, then a chat's directory named"}, {"file": "pion/station-host/host_upkeep/src/process_watch_test.pion", "test": "a look counts what each used since the last, the chat's own processes endable, its agent's not"}, {"file": "pion/station-host/host_upkeep/src/process_watch_test.pion", "test": "a page's ask never waits on the watch: one past the list's room, or after it stopped, is refused at once"}, {"file": "pion/station-host/host_upkeep/src/process_watch_test.pion", "test": "a look falls due however often a page asks meanwhile, and those asking between are answered from the last"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["parseNettop/appBundles parsing, followed stream past WANTED_MS, and resourceRoutes HTTP endpoint/filtering integration"],
-      "notes": "Core process attribution, delta usage accounting, PID reuse, and non-blocking watch queue are covered in host_upkeep."
-    },
-    {
-      "ts_file": "station/test/restate-card-concurrent-write.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Store.restateQueuedCard concurrent write preservation, deleted-post suppression, dual-connection guard installation, and trigger restoration"],
-      "notes": "restateQueuedCard and card_scan_guard triggers are not yet ported to Pion station_store."
-    },
-    {
-      "ts_file": "station/test/restate-card-live-repair.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Authorization outcome survival across legacy/native edit index removal, repairMergedEditLookup view repair, and single-snapshot reads"],
-      "notes": "Depends on restateQueuedCard and repairMergedEditLookup which are not yet ported to Pion station_store."
-    },
-    {
-      "ts_file": "station/test/review-pending-card-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Archive review forwarding the exact pendingCard ts and edited text to the review model (review-pending-card-reader.test.ts:45) without holding the store"],
-      "notes": "Contains cross-runtime behavioral assertion on the pendingCard payload sent to the review model."
-    },
-    {
-      "ts_file": "station/test/run-held.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Standalone run refusal with launcher exit code 3 when a launcher or another standalone station holds the data directory, and ignoring stale dead/self PIDs"],
-      "notes": "Standalone startup PID/launcher lock-refusal exit code tests are not yet ported."
-    },
-    {
-      "ts_file": "station/test/running-jobs-queued.test.ts",
-      "status": "ported_new",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/jobs_and_decisions_parity_test.pion", "test": "parity(running-jobs-queued): exact Node case (jobs=1, services=0) and distinct-counts case reject swapped counters"}],
-      "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "Full behavioral parity verified on real SQLite via host_sessions::running_load for both exact Node fixture (remote=1, jobs=1, services=0) and distinct-counts fixture (1,2,3,4), with mutation negative controls for queued filter and swapped jobs/services."
-    },
-    {
-      "ts_file": "station/test/safe-mode-rig-fanout.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_cloud/src/join_and_rescue_test.pion", "test": "CloudStore::reload picks up newly joined workspace from apply_join_workspace_response"}, {"file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion", "test": "a rig waiting for its lock is told nothing and keeps aside a log its lock does not bind"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Cloud.reload clearing joinedLocks after home promotion, applyState wrongHome guard, and RIG_SYNC_CONCURRENCY bounded fanout in followLock/followPersons"],
-      "notes": "Cloud reload and rig lock gating are partially covered; wrongHome and bounded rig fanout concurrency tests remain to be ported."
-    },
-    {
-      "ts_file": "station/test/sandbox-name-builder.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["SandboxNameBuilder previous-writer wait, foreground writer concurrency, off/on repair sweep, and stopped worker restart"],
-      "notes": "Async SandboxNameBuilder scheduler orchestration is not yet ported."
-    },
-    {
-      "ts_file": "station/test/sandbox-name-index.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["sandbox_enable/sandbox_disable/sandbox_step SQLite index materialization, dirty/cursor atomic rollback, previous activity-order tie-break, unknown index version handling, and single-snapshot reads"],
-      "notes": "SQLite sandbox-name index materialization, rollback, and ownership tie-break tests are not yet ported."
-    },
-    {
-      "ts_file": "station/test/sandbox.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/jobs_and_decisions_parity_test.pion", "test": "parity(sandbox): configured_sandboxes validates l4es targets and colab GPU tiers"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Invalid sandbox config error reporting, identity/size preservation, effectiveSandboxes default Colab exposure by colabAccountCount, station_list metadata, and generated task commands"],
-      "notes": "configured_sandboxes validation for l4es and Colab GPU tiers is covered; full config errors, effectiveSandboxes, and task commands remain to be ported."
-    },
-    {
-      "ts_file": "station/test/screen-input.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): macOS click/drag with shift carry shift, shift up clears flag, and Linux mouse payload has no macOS fields"}, {"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): wheel with command, combined mods, right-modifier dual keycodes, and Arrow/Fn flags"}, {"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): member handoff release drops button, modifiers, and still-down regular keys; helper close omits regular keys"}, {"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): member handoff releases an interrupted Ctrl+C on both Simulator and macOS wires"}],
-      "bugs_fixed": ["pion/station-host/host_connects/src/screen_input.pion: propagated held macOS modifier flags on mouse/scroll/key/release, isolated Linux mouse JSON array from macOS fields, added macOS Arrow (numericPad|fn) and Fn key flags, aligned watchOnly release() order (keys-before-mouse with original portal mods and mouse flags=0) vs helper-close release_helper() order (mouse-before-modifiers, omitting bare regular keys)", "pion/station-host/host_connects/src/screen_stream.pion: wired desktop stream-exit cleanup to release_helper() while keeping release() for watch-only handoff and non-desktop streams", "pion/station-host/host_connects/src/desktop_keycodes.pion: added missing MetaRight, ShiftRight, AltRight, ControlRight, and CapsLock macOS/Linux keycode mappings"],
-      "missing_assertions": ["Windows WinInput scancode/release parity and HelperView suppressing release writes after pipe close"],
-      "notes": "Verified macOS modifier flags (mouse/scroll/key/Arrow/Fn), Linux mouse payload isolation, dual keycodes for the 5 added keys, member handoff release of interrupted Ctrl+C on Simulator/macOS, and helper-close release semantics; Windows WinInput and HelperView pipe-close remain to be ported."
-    },
-    {
-      "ts_file": "station/test/screen-pace.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Pacer/Sizer/Sharpener/FrameLatency/LoopStall congestion control, bitrate ramp/cut, and resolution downsize/upsize hysteresis"],
-      "notes": "Screen congestion control (screen-pace.ts) is not yet ported to Pion."
-    },
-    {
-      "ts_file": "station/test/screen-service.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_connects/src/screen_service_test.pion", "test": "screen service quotes its binary and names the requesting Windows user"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "elevation_kept_in and elevation_on_in strip UTF-8 BOM and parse Node format"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "ElevationDoor enforces notAdmin, notInstalled, busy, and reconciles pre-restart step"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "elevation PowerShell scripts carry UAC RunAs, cancellation code 4, and task cleanup"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "ElevationDoor rolls back on disk write failure and on worker enqueue failure"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["screen-service specific overview, install/uninstall, re-entry, PUT /screen-service manager role gate, and ASK_MS timeout"],
-      "notes": "Binary single-quote quoting and Windows user naming (screen_service_test) plus shared UAC elevation workflow and exit-4 cancellation (elevation_test) are covered; screen-service route/timeout specifics remain to be ported."
-    },
-    {
-      "ts_file": "station/test/screens.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_connects/src/connects_test.pion", "test": "screens registry enumerates desktop screens and terminal frame codec roundtrips"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator publishes only booted UUIDs and gives visionOS its public name"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator location validation and finger release follow the member wire"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["GET /screens member fields/404/events, 90+ screen view streaming, ack pacing, exclusive control takeover, private clipboard marks, pointer lock, virtual gamepad, and mic epoch tests"],
-      "notes": "Desktop screen registry enumeration and CoreSimulator booted discovery/wire release are covered; full streaming/control/privacy/gamepad suite remains to be ported."
-    },
-    {
-      "ts_file": "station/test/seen-devices.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_mesh/src/member_lock_parts_test.pion", "test": "SeenDevices records devices, absorbs endpoint-only rows, filters by role and workspace, and persists"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Rewriting legacy multi-endpoint disk file into merged single-row format and verifying timestamps/fields/member/role mapping after endpoint rotation (seen-devices.test.ts:30-65)"],
-      "notes": "Core SeenDevices recording, base-key dedup, filtering, and persistence are covered; legacy file rewrite and post-rotation field/timestamp checks remain."
-    },
-    {
-      "ts_file": "station/test/selection-intent.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/infer_job_test.pion", "test": "a selection's intent read as Node reads it (selection-intent.ts parseIntentAnswer)"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["inferSelectionIntent filtering disabled/exhausted/borrowed profiles, AGY scoped quotas, rate_limit profile fallback, and Claude/chat-completions/Codex fallback chain"],
-      "notes": "parse_intent_answer JSON/fenced/plain-text parsing is covered; multi-runtime inferSelectionIntent fallback orchestration remains to be ported."
-    },
-    {
-      "ts_file": "station/test/self-memory.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["SelfMemoryGovernor RSS/front limits, stdin-behind child termination, idle reader trimming, program tree memory accounting, and front restart triggers"],
-      "notes": "SelfMemoryGovernor is not yet ported to Pion."
-    },
-    {
-      "ts_file": "station/test/sending-flush.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Directory filesystem flushOnce flushing a target file in the directory"],
-      "notes": "Filesystem directory flushOnce parity test is not yet ported."
-    },
-    {
-      "ts_file": "station/test/sending-pack.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["500-file zstd pack transfer, concurrent truncation/rewrite abort, partial pack resume, 40 MiB chunked transfer, and legacy station fallback"],
-      "notes": "Pion handover streams files individually rather than zstd packs (host_sessions AGENTS.md)."
-    },
-    {
-      "ts_file": "station/test/served-programs.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Cross-stream isolation and per-stream A/B merge target, C, and done ordering across 4 concurrent streams (served-programs.test.ts:186-239)"],
-      "notes": "Child-process claim framing is Node-specific, but cross-stream isolation and single-stream ordering invariants remain to be verified on Pion."
-    },
-    {
-      "ts_file": "station/test/services-io-main-thread.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Persisted file write/reread, chunked offset/size reads, file permissions, and log rotation outcomes across connects/comma/lock/feedback/rig services (services-io-main-thread.test.ts:35-165)"],
-      "notes": "Main-thread sync-fs probes are Node-only, but the persisted file/permission/rotation output assertions are cross-runtime behaviors tracked here."
-    },
-    {
-      "ts_file": "station/test/settle.test.ts",
-      "status": "node_only",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "Node-only self-test for the hub-fakes.ts settle() helper awaiting libuv fs/promises, handle close, and setImmediate turns."
-    },
-    {
-      "ts_file": "station/test/share-allow-auto.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/share_test.pion", "test": "a share following the workspace's whitelist reaches only the stations that said they are on it"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Unheard station exclusion and retry, restart re-query before answering, move-lending overlay with whitelist, and legacy share.autoChats refusal"],
-      "notes": "Core whitelist-following share distribution is covered in host_upkeep::share_test; multi-station restart/move edge cases remain to be ported."
-    },
-    {
-      "ts_file": "station/test/share-main-thread.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Same-name local skill conflict, symlink rename/removal, borrowed login renewal, post-move credentials, and stale copy cleanup (share-main-thread.test.ts:146-154, 216-235)"],
-      "notes": "Main-thread sync-fs probes are Node-only, but the skill/symlink/borrow/move filesystem outcome assertions are cross-runtime behaviors tracked here."
-    },
-    {
-      "ts_file": "station/test/share.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/share_test.pion", "test": "a shared profile goes without its files, login, machine proxy or a subscription's key"}, {"file": "pion/station-host/host_upkeep/src/share_test.pion", "test": "a share is lent only in the workspace its request was admitted in, to a station it may reach there"}, {"file": "pion/station-host/host_upkeep/src/share_parity_test.pion", "test": "share parity: copilot lease origin validation, caching, rejection and unreached fallback"}, {"file": "pion/station-host/host_upkeep/src/share_parity_test.pion", "test": "share parity: cross-station concurrency slots claim, cap, force, release, renew and expiry"}, {"file": "pion/station-host/host_upkeep/src/share_parity_test.pion", "test": "a shared skill's files: read, hashed and written as the memory's program does, never leaving the skill"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Multi-station revoke/re-add convergence when host forgot borrower, borrower pause retention while station list unknown, concurrent borrow/renew races, whole-account move-back cleanup, and post-restart borrowed state recovery"],
-      "notes": "24 core share/slot/copilot/skill/move-host tests pass in host_upkeep share_test.pion and share_parity_test.pion; multi-station revoke/move/restart edge cases remain tracked."
-    },
-    {
-      "ts_file": "station/test/shell-path.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Interactive/login shell PATH resolution without importing shell credentials, real bash startup file read, temporary PATH link resolution, bounded stuck-shell timeout, and cancelled sign-in race"],
-      "notes": "Shell PATH discovery and credential isolation tests are not yet ported."
-    },
-    {
-      "ts_file": "station/test/signed.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_cli/src/station_cli_test.pion", "test": "update: Ed25519 verification, tamper & downgrade rejection, rollback plan_back"}, {"file": "pion/station-main/packages/station_cli/src/station_cli_test.pion", "test": "update --apply-delta: SFDELTA1 roundtrip and --replace-wait / --replace-status"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["64-zero no-Node build acceptance, rawSha256/rawSize paired validation, placeholder key exclusion, channel downgrade matrix, and scripts/release-sign.ts CLI interop"],
-      "notes": "Core Ed25519 feed/rescue signature verification, tamper/unknown-key/downgrade rejection, and SFDELTA1 apply are covered in station_cli_test."
-    },
-    {
-      "ts_file": "station/test/signin-outcome-outbox.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Sign-in denial handover write, pending vault decision open state, transactional rollback, credential-free progress replay, and reissued sign-in card migration"],
-      "notes": "Async CardOutcomeWorker sign-in outcome replay harness is not yet ported."
-    },
-    {
-      "ts_file": "station/test/signin-save-builder.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["SigninSaveBuilder waiting for previous station even when index complete and retrying persisted decision after worker stop"],
-      "notes": "Async SigninSaveBuilder worker orchestration is not yet ported."
-    },
-    {
-      "ts_file": "station/test/signin-save-index.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_sessions/src/signin_save_parity_test.pion", "test": "parity(signin-save-index): bounded resumable session batches, cursor resume, and covering query plan"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["SQLITE_READ authorizer forbidding base-table scan during installSigninSaveIndex, 5000-row UDF visited-row counter (<=3), and production installSigninSaveIndex/signinForSave store wrappers"],
-      "notes": "Real SQLite builders_core::signin_save_step resumable batches, bidirectional EXCEPT diff, recursive triggers OFF/ON, and production SIGNIN_SAVE_RESUME_SAME_STATUS_SQL EXPLAIN QUERY PLAN asserting exact `(session=? AND status=? AND rowid>?)` seek verified (killed by rowid+0 mutation)."
-    },
-    {
-      "ts_file": "station/test/sim-chrome.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["iOS Simulator PDF /Rotate page sizing, digitizer display selection, case piece geometry, PNG rotation, and concurrent picture rendering"],
-      "notes": "iOS Simulator chrome rendering (sim-chrome.ts) is not yet ported to Pion."
-    },
-    {
-      "ts_file": "station/test/sim-debug.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator location validation and finger release follow the member wire"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator drops the original upload if install or launch fails"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["iOS Simulator installed/running apps listing, log tailing/restart/buffer bounds, and turn movie capture"],
-      "notes": "CoreSimulator app install/launch upload cleanup and member-wire location/finger release are covered in simulator_test; installed apps listing, log tailing, and movie capture remain to be ported."
-    },
-    {
-      "ts_file": "station/test/sim-mask.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["iOS Simulator PDF mask corner radius extraction, page clip skipping, and Apple/Illustrator Bezier curve forms"],
-      "notes": "iOS Simulator PDF mask parser (sim-mask.ts) is not yet ported to Pion."
-    },
-    {
-      "ts_file": "station/test/single-binding.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["bindSingle race against concurrent newSession creation, incoming message wait, and failure recovery"],
-      "notes": "Single-session connect binding race tests are not yet ported."
-    },
-    {
-      "ts_file": "station/test/skills-list.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_composer_skills_frontmatter_discovery_and_invocations"}, {"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_r1_skills_unicode_ws_frontmatter_and_runtime_homes"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["Full 6-runtime switching integration (claude/codex/copilot/cursor/pi/agy) and built-in station skill YAML frontmatter audit across repo"],
-      "notes": "Frontmatter parsing, Unicode slash invocation extraction, format_skill_invocations, to_listed_skills, and agy/copilot runtime homes are covered in station_sessions_test."
-    },
-    {
-      "ts_file": "station/test/spawn-emfile.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["Station survival under FD exhaustion (EMFILE/ENFILE), controlled git failure, and vault capture error code/output/reason (spawn-emfile.test.ts:21-28; ChildProcess null stdio is Node-only)"],
-      "notes": "Node ChildProcess null-stdio handling is runtime-specific, but FD-exhaustion survival and controlled git/vault error outputs are cross-runtime behaviors tracked here."
-    },
-    {
-      "ts_file": "station/test/speaks.test.ts",
-      "status": "ported_new",
-      "pion_tests": [{"file": "pion/station-main/packages/station_tools/src/speaks_parity_test.pion", "test": "parity(speaks): every tool the station declares is sorted into SPEAK, SPEAKS_WRITING, ASKS, or QUIET"}, {"file": "pion/station-main/packages/station_tools/src/speaks_parity_test.pion", "test": "parity(speaks): is_slack_write matches write methods, rejects reads, and slack_writes patterns are well-formed"}],
-      "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "Full 1:1 parity verified against station_tools::station_tools, speaks_tools, SPEAKS_WRITING, is_slack_write, and slack_writes with mutation negative control."
-    },
-    {
-      "ts_file": "station/test/src-reachable.test.ts",
-      "status": "node_only",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "Node-only static check verifying station/src/ files are reachable in esbuild metafile bundle and station/src/store/ declares no backfill step."
-    },
-    {
-      "ts_file": "station/test/src-sync-calls.test.ts",
-      "status": "node_only",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "Node-only static scanner forbidding synchronous execSync/node:fs/node:zlib calls on the TS station main thread."
-    }
+    {"ts_file": "station/test/quoted-file.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_sessions/src/quoted_binding_io_parity_test.pion", "test": "parity(quoted-file): format_incoming_message deduplicates quoted image path, keeps fresh attachment, and handles missing attachment"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Full quoted-file deduplication verified against host_sessions::format_incoming_message: quoted image path inline without re-attaching, fresh attachment kept beside it, and missing attachment omitting file path."},
+    {"ts_file": "station/test/read-tail.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_sessions/src/read_tail_sandbox_parity_test.pion", "test": "parity(read-tail): readops_local::tail_read incremental Claude chunks, cut lines, Codex chain, rewrite, and carried state"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Incremental tailRead parity verified via reader_data::Reader::answer_in_result -> readops_local::tail_read across cut Claude chunks, idle delta, Codex chain growth, shorter rewrite reset, and JSON-carried state resume."},
+    {"ts_file": "station/test/reclaim-rebuildable-orphans.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_upkeep/src/upkeep_test.pion", "test": "confirm_orphan_unreferenced blocks deletion when a new job or cwd reference arrives after scan"}], "bugs_fixed": [], "missing_assertions": ["Periodic archive packing retry/cursor advancement, 25h vs 23h idle node_modules cutoff, worktree cleanup, and cross-round cursor progress"], "notes": "Active-job/cwd room preservation is verified in host_upkeep::upkeep_test; periodic archive backfill and 25h rebuildable cleanup remain to be ported."},
+    {"ts_file": "station/test/reclaim-storage.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-main/packages/station_ops/src/machine_role_test.pion", "test": "machine_role: explicit config overrides markers and mounted-disk counterexample stays personal"}, {"file": "pion/station-main/packages/station_ops/src/machine_role_test.pion", "test": "disk: next_disk_low_paused hysteresis holds across soft band"}, {"file": "pion/station-main/packages/station_ops/src/machine_role_test.pion", "test": "disk: DiskLowGate caches probes within TTL and enforces hysteresis"}], "bugs_fixed": [], "missing_assertions": ["Exact worktree registration removal on deleteSession/emptyWorkspace, Upkeep stale worktree pruning, transcript usage accounting before delete, SESSION_PATHS_PAGE plan, and OS flock cache eviction"], "notes": "Machine role resolution and DISK_LOW_BYTES hysteresis are covered in station_ops; lifecycle storage reclaim cases remain to be ported."},
+    {"ts_file": "station/test/recover-waits-index.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_sessions/src/read_tail_sandbox_parity_test.pion", "test": "parity(recover-waits-index): builders_legacy::recovery_step bounded batches, concurrent mutations, noncanonical running, rollback, and activity order"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Real-SQLite builders_legacy::recovery_step parity verified for bounded batches, concurrent mutations on both sides of cursor, noncanonical running values (2/-1), atomic trigger-abort rollback, and final activity ordering."},
+    {"ts_file": "station/test/redundant-decision-at.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_sessions/src/jobs_and_decisions_parity_test.pion", "test": "parity(redundant-decision-at): new store omits decision_checks_at and read_indexes preserves an existing legacy index"}], "bugs_fixed": [], "missing_assertions": ["Shared install_decision_check_indexes (carried by PR #10372), two-connection old prepared statement read/write across reopen, 40 vs 400 row UDF visit counters, and >=64-row legacy staging backfill"], "notes": "Verifies new stores omit decision_checks_at and existing legacy index is retained with exact row order; full covering index installer is owned by PR #10372."},
+    {"ts_file": "station/test/regenerate-title.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_sessions/src/infer_job_test.pion", "test": "a generated title is one line of at most 30 characters, its quotes and closing full stops gone (titles.ts cleanTitle)"}], "bugs_fixed": [], "missing_assertions": ["regenerateTitle race against later manual rename, failure preserving old title, agent state preservation, stop on tool call, and cross-runtime profile model fallback"], "notes": "Title sanitization rules are covered in infer_job_test; async regenerateTitle orchestration tests remain to be ported."},
+    {"ts_file": "station/test/relay.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_sessions/src/connects_routes_test.pion", "test": "a relay's note: each @name of the place's people their mention, the longest name first, never inside a word"}, {"file": "pion/station-host/host_sessions/src/connects_routes_test.pion", "test": "where a chat goes: places relayed to before first, the latest first, then by name; a group topic's title"}], "bugs_fixed": [], "missing_assertions": ["Cross-platform relay conversation start/notice/mention rejoin, left-agent exclusion, and multi-platform Slack/Feishu/group relay flows"], "notes": "Mention substitution and historical-first relay place ordering are covered in connects_routes_test; full multi-platform relay flows remain to be ported."},
+    {"ts_file": "station/test/release-feed-again.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-main/packages/station_cli/src/station_cli_test.pion", "test": "P2 & Nit: feed 503 backoff retry, jscase::lower, find_command strictness, version_build leading zeros, in-place env override"}], "bugs_fixed": [], "missing_assertions": ["3-retry exhaustion error preservation, non-retryable 403 refusal, no-wait immediate failure, and truncated/gateway-interrupted delta download retries"], "notes": "Feed 503 backoff retry is covered in station_cli_test; delta download retry edge cases remain to be ported."},
+    {"ts_file": "station/test/renewal-role.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_mesh/src/member_test.pion", "test": "member credentials: forged, another key's, another workspace's, another device's, expired and revoked ones refused"}, {"file": "pion/station-host/host_mesh/src/member_test.pion", "test": "a stream told as it goes is its viewer's as they were: another workspace, role or person is another one"}], "bugs_fixed": [], "missing_assertions": ["Real renewal/hello lock refusal verifying prior role and expiry preservation, lock refusal payload, and connection close sequencing"], "notes": "Member credential validation and viewer role/workspace change stream invalidation are covered; full renewal-lock refusal sequence remains to be ported."},
+    {"ts_file": "station/test/repo-branch-cleanup.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "shared_repo_config_pairs disables auto maintenance and repack reachability bitmaps"}], "bugs_fixed": [], "missing_assertions": ["On-disk duplicate config key collapse, Upkeep shared-clone pack compaction cadence, failed gc daily backoff, and relieveRepos idle cleanup"], "notes": "SHARED_REPO_CLONE_CONFIG_ARGS parity is covered in station_sessions_test; Upkeep pack compaction and idle repo eviction tests remain to be ported."},
+    {"ts_file": "station/test/repo-branches.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion", "test": "parity(repo-branches): repo_git_argv --no-lazy-fetch on promisor partial clone preserves unconfirmed branch with 0 new packs"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Promisor partial-clone anti-lazy-fetch verified against host_upkeep::repo_git_argv (--no-lazy-fetch): 0 new pack files created and unconfirmed local-promisor-branch conservatively preserved."},
+    {"ts_file": "station/test/repo-rules-hook.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-main/packages/station_hooks_tui/src/repo_rules_hook_test.pion", "test": "shell command collects repo rules root-down once and ignores outside-repo or URLs"}, {"file": "pion/station-main/packages/station_hooks_tui/src/repo_rules_hook_test.pion", "test": "subagent isolation, mtime change, self-edit skip, and compaction reset"}, {"file": "pion/station-main/packages/station_hooks_tui/src/repo_rules_hook_test.pion", "test": "large rules paginate under 10,000 UTF-16 chars in order across subsequent calls"}, {"file": "pion/station-main/packages/station_hooks_tui/src/repo_rules_hook_test.pion", "test": "Antigravity CLI PostToolUse queues rules and PostInvocation injects them; STILLFAIL_REPO_RULES=0 disables"}, {"file": "pion/station-main/packages/station_hooks_tui/src/repo_rules_hook_test.pion", "test": "waiting file modified mid-pagination restarts from line 1, and self-edit cancels waiting"}], "bugs_fixed": [], "missing_assertions": ["Exact full-line completeness and ordering equality across all three paginated files (repo-rules-hook.test.ts:107-108 asserts every line appears once in order)"], "notes": "Core root-down collection, subagent/mtime/self-edit/compaction, AGY hook, and mid-pagination modification are covered; exact full-line reassembly check remains."},
+    {"ts_file": "station/test/requested-builder-permit.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_sessions/src/waveq2_restate_review_permit_parity_test.pion", "test": "parity(requested-builder-permit): Permit take_with/give_with/release_implicit and deferred FIFO request preservation"}], "bugs_fixed": [], "missing_assertions": ["Cross-builder shared permit slot handoff (Node SharedArrayBuffer/Atomics) and child-process exit timing across two spawned builder processes"], "notes": "Drives real single builders_core::Permit (take_with, give_with, is_holding, release_implicit, next_line_with) verifying permit acquire/release and FIFO deferred-request preservation; cross-builder shared permit slot handoff and child-process exit timing remain partial."},
+    {"ts_file": "station/test/rescue-client.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "rescue: plane stop drains in-flight rescue dials immediately"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "rescue: late connect handle after stage-0 timeout is closed"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "rescue: response reader caches expected length across chunks"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "P1-3: rescue dial success and late connect close flow through front_link SSOT dispatch"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "P2-5: rescue dial enforces strict 120s total deadline across connect and execution"}], "bugs_fixed": [], "missing_assertions": ["parseRescueToolArgs validation for all 10 actions, splitRescueBudgets helper bounds, and resolveRescueTarget workspace/self/rig/Ed25519 cache checks"], "notes": "Rescue dial framing, front_link dispatch, timeout cleanup, and 120s total budget are covered; tool argument validation and target resolution remain to be ported."},
+    {"ts_file": "station/test/rescue-trust.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-main/packages/station_cloud/src/join_and_rescue_test.pion", "test": "rescue_hand_relay_token_with hands token once id known, on new token, on id change, and after failed write"}, {"file": "pion/station-host/host_mesh/src/rescue_test.pion", "test": "P1-4: cold start on removed station flushes empty rescue trust snapshot to primary and bak"}], "bugs_fixed": [], "missing_assertions": ["Domain-separated Ed25519 signRescueBinding/verifyRescueBinding unit tests, readOwnRescueId symlink rejection, 0700/0600 trust snapshot rotation, and RescuePeerCache disk reload"], "notes": "Relay token handoff and empty trust snapshot flush are covered; signing/cache/symlink unit checks remain to be ported."},
+    {"ts_file": "station/test/resource-chats-read.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_sessions/src/read_tail_sandbox_parity_test.pion", "test": "parity(resource-chats-read): readops_views::resource_chats bounded SQLite seeks over 2000 unrelated sessions"}], "bugs_fixed": [], "missing_assertions": [], "notes": "readops_views::resource_chats verified over 2000 unrelated sessions with workspace isolation, thread title projection, and EXPLAIN QUERY PLAN proving bounded PK SEARCH (zero SCAN sessions)."},
+    {"ts_file": "station/test/resources-linux.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion", "test": "parity(resources-linux): ticks_of_stat, footprint_of_status, disk_of_io, linux_usage_with, and live /proc self read"}], "bugs_fixed": ["pion/station-host/host_upkeep/src/{process_watch,process_watch_run}.pion: added Linux /proc/{stat,status,io} parsers (RssAnon+RssShmem+VmSwap with VmRSS fallback, excluding RssFile) and wired linux_usage_with into look_once"], "missing_assertions": [], "notes": "Linux /proc parsers (ticks_of_stat after last paren, footprint_of_status excluding RssFile with VmRSS fallback, disk_of_io, linux_usage_with missing/unreadable status->footprint=0 and unreadable io, and live self read) ported and wired into host_upkeep look_once."},
+    {"ts_file": "station/test/resources-places-bounded.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_sessions/src/read_tail_sandbox_parity_test.pion", "test": "parity(resources-places-bounded): resolve_session_dir_arguments uses session_dir_rows index without scanning 40/400 unrelated sessions"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Bounded session-directory lookup for ProcessWatch verified against host_upkeep::resolve_session_dir_arguments (station_store::session_directory_arguments, PR #10413) over 40/400 unrelated sessions, confirming shared-repo cwd exclusion and EXPLAIN QUERY PLAN (session_dir_root)."},
+    {"ts_file": "station/test/resources-watch.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_upkeep/src/process_watch_test.pion", "test": "ps's table and arguments are read as macOS and Linux print them"}, {"file": "pion/station-host/host_upkeep/src/process_watch_test.pion", "test": "each process is put to whose it is: jobs' groups, runners, the station, then a chat's directory named"}, {"file": "pion/station-host/host_upkeep/src/process_watch_test.pion", "test": "a look counts what each used since the last, the chat's own processes endable, its agent's not"}, {"file": "pion/station-host/host_upkeep/src/process_watch_test.pion", "test": "a page's ask never waits on the watch: one past the list's room, or after it stopped, is refused at once"}, {"file": "pion/station-host/host_upkeep/src/process_watch_test.pion", "test": "a look falls due however often a page asks meanwhile, and those asking between are answered from the last"}], "bugs_fixed": [], "missing_assertions": ["parseNettop/appBundles parsing, followed stream past WANTED_MS, and resourceRoutes HTTP endpoint/filtering integration"], "notes": "Core process attribution, delta usage accounting, PID reuse, and non-blocking watch queue are covered in host_upkeep."},
+    {"ts_file": "station/test/restate-card-concurrent-write.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_sessions/src/waveq2_restate_review_permit_parity_test.pion", "test": "parity(restate-card-concurrent-write): concurrent edit, post delete, dropped guard trigger, and rowid replace"}], "bugs_fixed": [], "missing_assertions": ["Unrelated concurrent writes, dual-connection concurrent guard install (dual restate), dropping guard between check and registration, replaced guard trigger, and transforms == 1 assertion"], "notes": "Drives real multi-connection SQLite + production station_store::restate_queued_card / save_with_card_outcome across concurrent edits (native & legacy), post deletion, dropped guard trigger restoration, and rowid INSERT/UPDATE OR REPLACE invalidation; unrelated writes, dual guard install, check-vs-register drop, replaced trigger, and transforms==1 remain partial."},
+    {"ts_file": "station/test/restate-card-live-repair.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_sessions/src/waveq2_restate_review_permit_parity_test.pion", "test": "parity(restate-card-live-repair): survives removed native entries_edits index and post-snapshot entries_target drop"}], "bugs_fixed": [], "missing_assertions": ["Old edit index removal with before/after/older view-repair loop, native edit index added live, absent card non-transform, and same-snapshot card/old-index read"], "notes": "Drives real multi-connection SQLite + production station_store::restate_queued_card / install_legacy_edits / builders_legacy::edits_step across removed native entries_edits index (before/after repair) and post-snapshot entries_target drop (exact Pending -> edits_step -> Applied); old-index view-repair loop, live native-index addition, absent card non-transform, and same-snapshot read remain partial."},
+    {"ts_file": "station/test/review-pending-card-reader.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_sessions/src/waveq2_restate_review_permit_parity_test.pion", "test": "parity(review-pending-card-reader): dec_pending_card and dec_build_thread_evidence return edited pendingCard payload"}], "bugs_fixed": [], "missing_assertions": ["End-to-end HTTP review model request round-trip and off-store reader isolation hook (store.pendingCard throw guard)."], "notes": "Drives real SQLite + production dec_pending_card and dec_build_thread_evidence verifying edited pendingCard payload formatting."},
+    {"ts_file": "station/test/run-held.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_main/src/run_held_parity_test.pion", "test": "parity(run-held): standalone lock refusal exit code 3 for live station.json/hub.json and ignoring dead/self PIDs"}], "bugs_fixed": ["pion/station-host/host_main/src/lifecycle.pion: excluded self getpid() in owner() so a re-launched station never treats its own hub.json pid as another running station"], "missing_assertions": [], "notes": "Standalone startup lock refusal (station_ops::HELD == 3, host_run_lock returning -2 on contention) and station_ops::held_by ignoring dead/self PIDs while detecting live station.json/hub.json PIDs verified."},
+    {"ts_file": "station/test/running-jobs-queued.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_sessions/src/jobs_and_decisions_parity_test.pion", "test": "parity(running-jobs-queued): exact Node case (jobs=1, services=0) and distinct-counts case reject swapped counters"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Full behavioral parity verified on real SQLite via host_sessions::running_load for both exact Node fixture (remote=1, jobs=1, services=0) and distinct-counts fixture (1,2,3,4), with mutation negative controls for queued filter and swapped jobs/services."},
+    {"ts_file": "station/test/safe-mode-rig-fanout.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-main/packages/station_cloud/src/join_and_rescue_test.pion", "test": "CloudStore::reload picks up newly joined workspace from apply_join_workspace_response"}, {"file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion", "test": "a rig waiting for its lock is told nothing and keeps aside a log its lock does not bind"}], "bugs_fixed": [], "missing_assertions": ["Cloud.reload clearing joinedLocks after home promotion, applyState wrongHome guard, and RIG_SYNC_CONCURRENCY bounded fanout in followLock/followPersons"], "notes": "Cloud reload and rig lock gating are partially covered; wrongHome and bounded rig fanout concurrency tests remain to be ported."},
+    {"ts_file": "station/test/sandbox-name-builder.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_sessions/src/read_tail_sandbox_parity_test.pion", "test": "parity(sandbox-name-index): builders_legacy sandbox_enable/disable/step dual-conn, 300-step LCG fuzz, rollback, tie-break, version guard, and single-snapshot"}], "bugs_fixed": [], "missing_assertions": ["Async SandboxNameBuilder scheduler orchestration (retired in Node hub.ts:2432 with enabled=()=>false; Pion has no production reader)"], "notes": "Underlying builders_legacy sandbox_enable/disable/step SQLite index behavior is verified; Node retired SandboxNameBuilder (enabled=()=>false) so no dead production scheduler was added to Pion."},
+    {"ts_file": "station/test/sandbox-name-index.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_sessions/src/read_tail_sandbox_parity_test.pion", "test": "parity(sandbox-name-index): builders_legacy sandbox_enable/disable/step dual-conn, 300-step LCG fuzz, rollback, tie-break, version guard, and single-snapshot"}], "bugs_fixed": [], "missing_assertions": [], "notes": "SQLite sandbox_name index materialization, dual-connection WAL with recursive_triggers ON/OFF, 120-step deterministic LCG fuzz, atomic rollback, disable/re-enable prune, activity tie-break, version 999 guard, and single-snapshot deferred_tx_err read verified."},
+    {"ts_file": "station/test/sandbox.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_sessions/src/jobs_and_decisions_parity_test.pion", "test": "parity(sandbox): configured_sandboxes validates l4es targets and colab GPU tiers"}], "bugs_fixed": [], "missing_assertions": ["Invalid sandbox config error reporting, identity/size preservation, effectiveSandboxes default Colab exposure by colabAccountCount, station_list metadata, and generated task commands"], "notes": "configured_sandboxes validation for l4es and Colab GPU tiers is covered; full config errors, effectiveSandboxes, and task commands remain to be ported."},
+    {"ts_file": "station/test/screen-input.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): macOS click/drag with shift carry shift, shift up clears flag, and Linux mouse payload has no macOS fields"}, {"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): wheel with command, combined mods, right-modifier dual keycodes, and Arrow/Fn flags"}, {"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): member handoff release drops button, modifiers, and still-down regular keys; helper close omits regular keys"}, {"file": "pion/station-host/host_connects/src/screen_input_test.pion", "test": "parity(screen-input): member handoff releases an interrupted Ctrl+C on both Simulator and macOS wires"}], "bugs_fixed": ["pion/station-host/host_connects/src/screen_input.pion: propagated held macOS modifier flags on mouse/scroll/key/release, isolated Linux mouse JSON array from macOS fields, added macOS Arrow (numericPad|fn) and Fn key flags, aligned watchOnly release() order (keys-before-mouse with original portal mods and mouse flags=0) vs helper-close release_helper() order (mouse-before-modifiers, omitting bare regular keys)", "pion/station-host/host_connects/src/screen_stream.pion: wired desktop stream-exit cleanup to release_helper() while keeping release() for watch-only handoff and non-desktop streams", "pion/station-host/host_connects/src/desktop_keycodes.pion: added missing MetaRight, ShiftRight, AltRight, ControlRight, and CapsLock macOS/Linux keycode mappings"], "missing_assertions": ["Windows WinInput scancode/release parity and HelperView suppressing release writes after pipe close"], "notes": "Verified macOS modifier flags (mouse/scroll/key/Arrow/Fn), Linux mouse payload isolation, dual keycodes for the 5 added keys, member handoff release of interrupted Ctrl+C on Simulator/macOS, and helper-close release semantics; Windows WinInput and HelperView pipe-close remain to be ported."},
+    {"ts_file": "station/test/screen-pace.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen pacing stops at two frames until the first acknowledgement or its fail-open deadline"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen acknowledgements credit viewer wait and never count a duplicate delivery"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen latency reports a median and omits foreign clock timestamps"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen sizing waits for sustained traffic and preserves original quality"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen sharpening waits for actual quality recovery and observes a cooldown"}, {"file": "pion/station-host/host_connects/src/screen_link_stats_test.pion", "test": "screen startup rate uses the actual selected path and honors the user's cap"}, {"file": "pion/station-host/host_connects/src/screen_link_stats_test.pion", "test": "screen loss uses sent packet deltas before and after a change of path"}], "bugs_fixed": [], "missing_assertions": ["Node's exact LoopStall hints and full congestion ramp matrix"], "notes": "Production tests cover acknowledgement pacing, fail-open deadlines, latency, delayed resize and sharpening. The real member wire checks loss reports on both direct and launcher mesh paths."},
+    {"ts_file": "station/test/screen-service.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_connects/src/screen_service_test.pion", "test": "screen service quotes its binary and names the requesting Windows user"}, {"file": "pion/station-host/host_connects/src/screen_service_test.pion", "test": "screen service overview projects installation, capture state and member authority independently"}, {"file": "pion/station-host/host_connects/src/screen_service_test.pion", "test": "screen service verifies installation and distinguishes timeout from declined UAC"}], "bugs_fixed": [], "missing_assertions": ["A native Windows installer process proceeding through UAC and being killed at ASK_MS"], "notes": "The service's own tests exercise management and payload gates, concurrent requests, overview fields, exact install/uninstall commands, and installer outcome mapping."},
+    {"ts_file": "station/test/screens.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_connects/src/connects_test.pion", "test": "screens registry enumerates desktop screens and terminal frame codec roundtrips"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator publishes only booted UUIDs and gives visionOS its public name"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator location validation and finger release follow the member wire"}, {"file": "pion/station-host/host_connects/src/desktop_clipboard_test.pion", "test": "desktop clipboard preserves private marks and drops them for older clients"}, {"file": "pion/station-host/host_connects/src/desktop_clipboard_test.pion", "test": "only the desktop driver can get or set a clipboard"}, {"file": "pion/station-host/host_connects/src/desktop_mic_test.pion", "test": "only the desktop driver may feed the recording's active microphone epoch"}, {"file": "pion/station-host/host_connects/src/desktop_cursor_test.pion", "test": "the desktop sends the custom cursor image before the pointer that names it"}, {"file": "pion/station-host/host_connects/src/desktop_cursor_test.pion", "test": "desktop cursor frames ignore invalid coordinates and images"}, {"file": "pion/station-host/host_connects/src/desktop_viewport_test.pion", "test": "a native screen view crops and restores its original bounds"}, {"file": "pion/station-host/host_connects/src/desktop_viewport_test.pion", "test": "only a Helper-listed window can be selected by a viewer"}, {"file": "pion/station-host/host_connects/src/desktop_audio_test.pion", "test": "desktop audio waits for an acknowledged frame and honors mute"}, {"file": "pion/station-host/host_connects/src/desktop_audio_test.pion", "test": "desktop audio checks the offered codec and packet dimensions"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen pacing stops at two frames until the first acknowledgement or its fail-open deadline"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen acknowledgements credit viewer wait and never count a duplicate delivery"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen latency reports a median and omits foreign clock timestamps"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen sizing waits for sustained traffic and preserves original quality"}, {"file": "pion/station-host/host_connects/src/screen_pace_test.pion", "test": "screen sharpening waits for actual quality recovery and observes a cooldown"}], "bugs_fixed": [], "missing_assertions": ["Unmapped Node screenshot, per-source event, and screen stream edge cases"], "notes": "Real member tests exercise screen discovery, events, driver handoff, view isolation, X11 and Wayland input, QUIC H.264, browser gamepad and clipboard, and PCM/Opus and microphone sessions."},
+    {"ts_file": "station/test/seen-devices.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_mesh/src/member_lock_parts_test.pion", "test": "SeenDevices records devices, absorbs endpoint-only rows, filters by role and workspace, and persists"}], "bugs_fixed": [], "missing_assertions": ["Rewriting legacy multi-endpoint disk file into merged single-row format and verifying timestamps/fields/member/role mapping after endpoint rotation (seen-devices.test.ts:30-65)"], "notes": "Core SeenDevices recording, base-key dedup, filtering, and persistence are covered; legacy file rewrite and post-rotation field/timestamp checks remain."},
+    {"ts_file": "station/test/selection-intent.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_sessions/src/infer_job_test.pion", "test": "a selection's intent read as Node reads it (selection-intent.ts parseIntentAnswer)"}], "bugs_fixed": [], "missing_assertions": ["inferSelectionIntent filtering disabled/exhausted/borrowed profiles, AGY scoped quotas, rate_limit profile fallback, and Claude/chat-completions/Codex fallback chain"], "notes": "parse_intent_answer JSON/fenced/plain-text parsing is covered; multi-runtime inferSelectionIntent fallback orchestration remains to be ported."},
+    {"ts_file": "station/test/self-memory.test.ts", "status": "deferred_gap", "pion_tests": [], "bugs_fixed": [], "missing_assertions": ["SelfMemoryGovernor RSS/front limits, stdin-behind child termination, idle reader trimming, program tree memory accounting, and front restart triggers"], "notes": "SelfMemoryGovernor is not yet ported to Pion."},
+    {"ts_file": "station/test/sending-flush.test.ts", "status": "deferred_gap", "pion_tests": [], "bugs_fixed": [], "missing_assertions": ["Directory filesystem flushOnce flushing a target file in the directory"], "notes": "Filesystem directory flushOnce (sync -f <dir> / sync) parity test is not yet ported."},
+    {"ts_file": "station/test/sending-pack.test.ts", "status": "deferred_gap", "pion_tests": [], "bugs_fixed": [], "missing_assertions": ["500-file zstd pack transfer, concurrent truncation/rewrite abort, partial pack resume, 40 MiB chunked transfer, and legacy station fallback"], "notes": "Pion handover streams files individually rather than zstd packs (host_sessions AGENTS.md)."},
+    {"ts_file": "station/test/served-programs.test.ts", "status": "deferred_gap", "pion_tests": [], "bugs_fixed": [], "missing_assertions": ["Cross-stream isolation and per-stream A/B merge target, C, and done ordering across 4 concurrent streams (served-programs.test.ts:186-239)"], "notes": "Child-process claim framing is Node-specific, but cross-stream isolation and single-stream ordering invariants remain to be verified on Pion."},
+    {"ts_file": "station/test/services-io-main-thread.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_sessions/src/quoted_binding_io_parity_test.pion", "test": "parity(services-io-main-thread): persisted Feishu threads, Comma chunked file reads, person-chains 0600 & unwritable rejection, log tail, and rig 4MB rotation"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Cross-runtime persisted file/permission/chunked-read/rotation outcomes verified across host_connects feishu_threads, station_sys file_open_ro/pread, person-chains 0600 & directory-target rejection, and station_rig CommandLog 4 MiB rotation."},
+    {"ts_file": "station/test/settle.test.ts", "status": "node_only", "pion_tests": [], "bugs_fixed": [], "missing_assertions": [], "notes": "Node-only self-test for the hub-fakes.ts settle() helper awaiting libuv fs/promises, handle close, and setImmediate turns."},
+    {"ts_file": "station/test/share-allow-auto.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_upkeep/src/share_test.pion", "test": "a share following the workspace's whitelist reaches only the stations that said they are on it"}], "bugs_fixed": [], "missing_assertions": ["Unheard station exclusion and retry, restart re-query before answering, move-lending overlay with whitelist, and legacy share.autoChats refusal"], "notes": "Core whitelist-following share distribution is covered in host_upkeep::share_test; multi-station restart/move edge cases remain to be ported."},
+    {"ts_file": "station/test/share-main-thread.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion", "test": "parity(share-main-thread): same-name local skill conflict, symlink rename/removal, borrowed login renewal, and post-move credential handover"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Cross-runtime skill/symlink/borrow/move filesystem outcomes verified via host_upkeep skill_read/skill_write, symlink rename/unshare cleanup, local-skill conflict preservation, and upkeep_write_private 0600 borrowed/handed-over credentials."},
+    {"ts_file": "station/test/share.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_upkeep/src/share_test.pion", "test": "a shared profile goes without its files, login, machine proxy or a subscription's key"}, {"file": "pion/station-host/host_upkeep/src/share_test.pion", "test": "a share is lent only in the workspace its request was admitted in, to a station it may reach there"}, {"file": "pion/station-host/host_upkeep/src/share_parity_test.pion", "test": "share parity: copilot lease origin validation, caching, rejection and unreached fallback"}, {"file": "pion/station-host/host_upkeep/src/share_parity_test.pion", "test": "share parity: cross-station concurrency slots claim, cap, force, release, renew and expiry"}, {"file": "pion/station-host/host_upkeep/src/share_parity_test.pion", "test": "a shared skill's files: read, hashed and written as the memory's program does, never leaving the skill"}], "bugs_fixed": [], "missing_assertions": ["Multi-station revoke/re-add convergence when host forgot borrower, borrower pause retention while station list unknown, concurrent borrow/renew races, whole-account move-back cleanup, and post-restart borrowed state recovery"], "notes": "24 core share/slot/copilot/skill/move-host tests pass in host_upkeep share_test.pion and share_parity_test.pion; multi-station revoke/move/restart edge cases remain tracked."},
+    {"ts_file": "station/test/shell-path.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion", "test": "parity(shell-path): shell_path_argv credential isolation, bash .bashrc discovery, ephemeral symlink resolution, and bounded stuck-shell termination"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Shell PATH discovery and credential isolation verified against host_upkeep::shell_path_argv/parse_shell_path_output with realpath normalization (macOS /var -> /private/var), TEST_TOKEN withheld, /bin/bash .bashrc/.bash_profile read, ephemeral symlink resolution, and deterministic READY+cat+SIGKILL stuck-shell termination."},
+    {"ts_file": "station/test/signed.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-main/packages/station_cli/src/station_cli_test.pion", "test": "update: Ed25519 verification, tamper & downgrade rejection, rollback plan_back"}, {"file": "pion/station-main/packages/station_cli/src/station_cli_test.pion", "test": "update --apply-delta: SFDELTA1 roundtrip and --replace-wait / --replace-status"}], "bugs_fixed": [], "missing_assertions": ["64-zero no-Node build acceptance, rawSha256/rawSize paired validation, placeholder key exclusion, channel downgrade matrix, and scripts/release-sign.ts CLI interop"], "notes": "Core Ed25519 feed/rescue signature verification, tamper/unknown-key/downgrade rejection, and SFDELTA1 apply are covered in station_cli_test."},
+    {"ts_file": "station/test/signin-outcome-outbox.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "site sign-in denial closes immediately and its queued edit replays once"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "site sign-in rolls back the changed request and closed card if the outbox insert fails"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "a legacy browser save decision survives a rejected card edit and replays after the index advances"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "queued sign-in results preserve the previous station's card and later text-only edit"}, {"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "sign-in progress replays in order with only the card's public fields"}], "bugs_fixed": [], "missing_assertions": ["Reissued card rollback and cross-process takeover with a live previous writer"], "notes": "The host tests verify immediate close, ordered credential-free replay, transactional rollback, and keeping the previous host's text and card changes. The live site sign-in test checks that the pending keep resolves on the original card."},
+    {"ts_file": "station/test/signin-save-builder.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_sessions/src/site_signin_outbox_test.pion", "test": "a legacy browser save decision survives a rejected card edit and replays after the index advances"}], "bugs_fixed": [], "missing_assertions": ["Previous process and interrupted builder assertions through the launcher"], "notes": "The sessions actor starts after acquiring the run lock. It reuses the native bounded index builder and preserves a pending vault decision when its card transaction fails."},
+    {"ts_file": "station/test/signin-save-index.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_sessions/src/signin_save_parity_test.pion", "test": "parity(signin-save-index): bounded resumable session batches, cursor resume, and covering query plan"}], "bugs_fixed": [], "missing_assertions": ["SQLite authorizer and 5000-row UDF step-counter instrumentation"], "notes": "The under-test host installs the production triggers and uses its exact covering lookup. Real SQLite fixtures cover bounded resume, recursive triggers on/off, and the builder's rowid seek plan."},
+    {"ts_file": "station/test/sim-chrome.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator publishes only booted UUIDs and gives visionOS its public name"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator location validation and finger release follow the member wire"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator drops the original upload if install or launch fails"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator logs retain the newest lines and include the requested sequence"}], "bugs_fixed": [], "missing_assertions": ["Dedicated deterministic PDF rotation and concurrent asset render stress fixtures"], "notes": "The native iOS 27 fixture compares Xcode assets, screen geometry and mask transparency with the Node path."},
+    {"ts_file": "station/test/sim-debug.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator location validation and finger release follow the member wire"}, {"file": "pion/station-host/host_connects/src/simulator_test.pion", "test": "CoreSimulator drops the original upload if install or launch fails"}], "bugs_fixed": [], "missing_assertions": ["iOS Simulator installed/running apps listing, log tailing/restart/buffer bounds, and turn movie capture"], "notes": "CoreSimulator app install/launch upload cleanup and member-wire location/finger release are covered in simulator_test; installed apps listing, log tailing, and movie capture remain to be ported."},
+    {"ts_file": "station/test/sim-mask.test.ts", "status": "deferred_gap", "pion_tests": [], "bugs_fixed": [], "missing_assertions": ["iOS Simulator PDF mask corner radius extraction, page clip skipping, and Apple/Illustrator Bezier curve forms"], "notes": "iOS Simulator PDF mask parser (sim-mask.ts) is not yet ported to Pion."},
+    {"ts_file": "station/test/single-binding.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_sessions/src/quoted_binding_io_parity_test.pion", "test": "parity(single-binding): bind_single_in preserves later binding over new session, routes subsequent messages, and recovers after failure"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Single-session connect binding order, runtime/workspace validation, failure preservation, and post-failure recovery verified against host_sessions::bind_single_in."},
+    {"ts_file": "station/test/skills-list.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_composer_skills_frontmatter_discovery_and_invocations"}, {"file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion", "test": "w17b2_r1_skills_unicode_ws_frontmatter_and_runtime_homes"}], "bugs_fixed": [], "missing_assertions": ["Full 6-runtime switching integration (claude/codex/copilot/cursor/pi/agy) and built-in station skill YAML frontmatter audit across repo"], "notes": "Frontmatter parsing, Unicode slash invocation extraction, format_skill_invocations, to_listed_skills, and agy/copilot runtime homes are covered in station_sessions_test."},
+    {"ts_file": "station/test/spawn-emfile.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion", "test": "parity(spawn-emfile): controlled spawn failure and FD exhaustion survival under ulimit -n without panic or leaked handles"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Controlled spawn failure, controlled repo_git_argv error exit, isolated ulimit -n 20 EMFILE exhaustion, and intact parent FD survival verified."},
+    {"ts_file": "station/test/speaks.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-main/packages/station_tools/src/speaks_parity_test.pion", "test": "parity(speaks): every tool the station declares is sorted into SPEAK, SPEAKS_WRITING, ASKS, or QUIET"}, {"file": "pion/station-main/packages/station_tools/src/speaks_parity_test.pion", "test": "parity(speaks): is_slack_write matches write methods, rejects reads, and slack_writes patterns are well-formed"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Full 1:1 parity verified against station_tools::station_tools, speaks_tools, SPEAKS_WRITING, is_slack_write, and slack_writes with mutation negative control."},
+    {"ts_file": "station/test/src-reachable.test.ts", "status": "node_only", "pion_tests": [], "bugs_fixed": [], "missing_assertions": [], "notes": "Node-only static check verifying station/src/ files are reachable in esbuild metafile bundle and station/src/store/ declares no backfill step."},
+    {"ts_file": "station/test/src-sync-calls.test.ts", "status": "node_only", "pion_tests": [], "bugs_fixed": [], "missing_assertions": [], "notes": "Node-only static scanner forbidding synchronous execSync/node:fs/node:zlib calls on the TS station main thread."}
   ]
 }

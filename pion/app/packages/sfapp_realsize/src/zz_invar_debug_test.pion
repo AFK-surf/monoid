@@ -1,0 +1,11 @@
+// Test-only debug formatters for Invar types after AFK-surf/invar#544 (Wave M3a MbtDebugRepr retirement).
+
+///|
+fn invar_dbg_tree_frame(v : ui::TreeFrame) -> mbt_compat::MbtDebugRepr {
+  mbt_compat::mbt_debug_leaf("TreeFrame{made=\{v.made}, let_go=\{v.let_go}, laid=\{v.laid}, measured=\{v.measured}, bindings=\{v.bindings}}")
+}
+
+///|
+fn invar_dbg_role(v : view::Role) -> mbt_compat::MbtDebugRepr {
+  mbt_compat::mbt_debug_leaf(v.to_string())
+}

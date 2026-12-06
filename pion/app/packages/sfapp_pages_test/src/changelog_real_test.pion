@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sfapp"
@@ -73,7 +74,7 @@ fn real_changes(t : Int) -> Array[(Int, mbt_compat::MbtJson)] {
 /// The core's `changelog` asked with `params`: every tab, the one asked (`part`; the first where none or another is
 /// said) with its first `limit` changes by day and how many it has past them; without a `limit` (an app before it
 /// asked one: main's) every tab with all of its changes.
-fn real_changelog(params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
+fn real_changelog(params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
   let asked = match params.get("part") {
     Some(mbt_compat::MbtJson::String(p)) if mbt_compat::arr_iter(real_tabs).any(fn(x) { x.0 == p }) => p
     _ => real_tabs[0].0
@@ -113,7 +114,7 @@ fn real_changelog(params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) 
     }
     mbt_compat::MbtJson::Object(({ let __mbt_pairs_112_18 : Array[(String, mbt_compat::MbtJson)] = [("part", mbt_compat::MbtJson::String(part)), ("label", mbt_compat::MbtJson::String(label)), ("days", mbt_compat::MbtJson::Array(days))]; mbt_compat::ordered_map_from_array(__mbt_pairs_112_18) }))
   })
-  let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("app", mbt_compat::MbtJson::String("android")), ("build", mbt_compat::MbtJson::Number(Double::from_bits(0x40C0400000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", mbt_compat::MbtJson::Array(tabs))])
+  let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("app", mbt_compat::MbtJson::String("android")), ("build", mbt_compat::MbtJson::Number(Double::from_bits(0x40C0400000000000UL.reinterpret_as_int64()), Option::None)), ("tabs", mbt_compat::MbtJson::Array(tabs))])
   if more.v > 0 {
     out.set("more", mbt_compat::MbtJson::Number(more.v.to_double(), Option::None))
   }
@@ -143,7 +144,7 @@ fn changelog_real_walk() -> RealSeen {
   let asks = []
   // (while held, an ask not answered before is not answered yet: the core's round trip for a tab chosen)
   let hold = signals::signal(false)
-  let answered : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let answered : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let base = sffixture::fixture("settings")
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "changelog" && !(params.get("news") is Some(mbt_compat::MbtJson::True)) {
@@ -182,7 +183,7 @@ fn changelog_real_walk() -> RealSeen {
     best
   }
   // (the changes alive: their versions' words, where each is drawn down the window)
-  let versions : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let versions : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   for i, _ in real_tabs {
     for c in real_changes(i) {
       versions.set(settings::text(Some(c.1), "versionName"), true)

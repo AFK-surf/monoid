@@ -4,13 +4,18 @@
   "files": [
     {
       "ts_file": "station/test/card-answers-legacy-edits.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "answersSince legacy edit 503 pending, 62/63 bounded tail probe, 64-bit recent edit bypass, closed card legacy edit pending, single-snapshot probing, and Readers chatMarks handover cancellation"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_legacy_test.pion",
+          "test": "parity(card-answers-legacy-edits): 503 pending, 62/63 tail, 64-bit recent edit, closed card, snapshot & host chatMarks bring_on"
+        }
       ],
-      "notes": "Requires legacy_edits_build + multi-connection snapshot proxy and Readers handover orchestration."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/legacy_edits_coord.pion & member_reads.pion: wired readops_core::LEGACY_EDITS_PENDING into shared single-flight background LegacyEditsCoordinator with handover gating and per-reader CancelToken"
+      ],
+      "missing_assertions": [],
+      "notes": "Covers unprepared/prepared-dirty 503 pending, 62/63 tail bound, 64-bit recent edit bypass, closed card legacy pending, and real Host answer_read_at(chatMarks) async coordinator recovery."
     },
     {
       "ts_file": "station/test/card-answers-window.test.ts",
@@ -30,14 +35,18 @@
     },
     {
       "ts_file": "station/test/card-before-answered-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Store.cardEndedByMessage and Store.cardReplacedBy unprepared-index bounded scans",
-        "EXPLAIN QUERY PLAN on CARD_BEFORE_LATEST_PERSON and single-snapshot concurrent writer test"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_before_place_test.pion",
+          "test": "parity(card-before-answered-bounded): unprepared card/options order, EXPLAIN QUERY PLAN, VM_STEP, Slack order & snapshot"
+        }
       ],
-      "notes": "Node Store.cardEndedByMessage/cardReplacedBy and CARD_BEFORE_LATEST_PERSON have no direct Pion station_store equivalent yet."
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/card_before.pion & host_sessions/src/slack_cards.pion: implemented CARD_BEFORE_LATEST_PERSON_SQL, card_ended_by_message, card_replaced_by, and actual first-event Slack card-ended reason resolution"
+      ],
+      "missing_assertions": [],
+      "notes": "Verifies unprepared card/options bounded skip, event ordering with/without indexes, EXPLAIN QUERY PLAN, 40 vs 400 VM_STEP invariance, Slack first-ending-event ordering (person message before later card), and single-snapshot WAL concurrent writer."
     },
     {
       "ts_file": "station/test/card-edits-bounded.test.ts",
@@ -72,23 +81,33 @@
     },
     {
       "ts_file": "station/test/card-outbox-legacy-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Store.restateQueuedCard avoiding unprepared merged lookup, pre-post edit preservation, inconclusive probe deferral, and snapshot invalidation"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_restate_scan_test.pion",
+          "test": "parity(card-outbox-legacy-bounded): long/short/recent legacy restate, pre-post edit, inconclusive probe & snapshot invalidation"
+        }
       ],
-      "notes": "restateQueuedCard legacy-edit probing lives in Node Store; Pion station_store implements the outbox and card_message_page primitives."
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/card_restate.pion: implemented bounded restate_queued_card with 16-byte random cross-process tokens, bounded_edit_key, bounded_card_edit, and zero merged queries on unprepared legacy DBs"
+      ],
+      "missing_assertions": [],
+      "notes": "Verifies long/short/recent legacy restate deferral, zero FROM merged queries via Db::set_query_observer, pre-post edit preservation, inconclusive probe deferral, and WAL concurrent-writer snapshot invalidation."
     },
     {
       "ts_file": "station/test/card-outbox-scan.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Store.beginCardEditScan/endCardEditScan card_scan_guard trigger lifecycle, rowid/ts/schema invalidation, trigger restoration, and busy_timeout yield"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_restate_scan_test.pion",
+          "test": "parity(card-outbox-scan): card_scan_guard lifecycle, rowid/ts/schema invalidation, trigger restore & busy_timeout yield"
+        }
       ],
-      "notes": "card_scan_guard triggers and beginCardEditScan are not ported to Pion station_store yet."
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/card_scan_guard.pion & card_restate.pion: implemented ensure_card_scan_guard triggers (card_scan_guard_v1), 16-byte random cross-process tokens, begin_card_edit_scan, end_card_edit_scan, and try_now_db busy_timeout yield"
+      ],
+      "missing_assertions": [],
+      "notes": "Verifies guarded multi-page lookup, distinct 32-hex cross-process tokens, unrelated message non-invalidation, token supersession, rowid and (thread,ts) INSERT/UPDATE OR REPLACE invalidation (recursive OFF/ON), replaced trigger restoration, schema change invalidation, and busy_timeout yield/restore."
     },
     {
       "ts_file": "station/test/card-outbox-store.test.ts",
@@ -111,13 +130,18 @@
     },
     {
       "ts_file": "station/test/card-outbox-worker.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "CardOutcomeWorker busy retry on test clock, handover gating, stale-scan reread, stop/restart durability, 4-slot concurrency, and Readers integration"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_restate_scan_test.pion",
+          "test": "parity(card-outbox-worker): busy retry, handover gating, stale reread, 4-slot concurrency, guard cleanup & actor_card_tick E2E"
+        }
       ],
-      "notes": "Requires async CardOutcomeWorker scheduler and multi-reader integration harness."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/card_outbox_worker.pion, actor.pion, site_signin_outbox.pion, host_devices/src/phone_card_outbox.pion: unified CardOutcomeWorker with actor_card_tick, concrete edit+closed subscriber notifications, atomic head claim, and unconditional scan guard cleanup on failure/close"
+      ],
+      "missing_assertions": [],
+      "notes": "Verifies virtual-clock busy retry (249ms vs 250ms), handover gating before serving, 4-slot scan concurrency, stop/restart durability, stale scan reread, real actor_card_tick E2E subscriber edit+closed notifications, discarded missing-post suppression, and scan guard cleanup."
     },
     {
       "ts_file": "station/test/card-outbox.test.ts",
@@ -153,34 +177,50 @@
     },
     {
       "ts_file": "station/test/card-outcomes-no-history.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "addCardOutcomes authorizer non-scan check, legacy missing-history refusal in usageChatsReady/decisionCards/MinuteReader, and archive restore cardsIncomplete reporting"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_before_place_test.pion",
+          "test": "parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero entries column scan, incomplete persistence & usage_page"
+        }
       ],
-      "notes": "Requires addCardOutcomes migration authorizer test and MinuteReader/usage page integration."
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/card_outcomes.pion, host_main/src/schema.pion, host_sessions/src/actor.pion: implemented idempotent non-blocking v13 add_card_outcomes_nonblocking (0-column-read existence check + card_outcomes_incomplete + INDEXED BY entries_people_by_n trigger) wired into open_schema_db and actor_card_tick"
+      ],
+      "missing_assertions": [
+        "Compressed v12 archive restore (fileAway) with pre-card_outcomes entries remains Node-only because Pion station_store explicitly rejects legacy v12 databases"
+      ],
+      "notes": "Verifies existing v13 DB non-blocking install under write lock, zero entries column reads via Db::set_query_observer, card_outcomes_incomplete persistence across reopen, builders_requested::usage_chats_ready refusal, and Host answer_read_at(usage) cardsIncomplete reporting."
     },
     {
       "ts_file": "station/test/card-pending-legacy-edit.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "cardAt/pendingCard legacy edit 503 pending, 63/64 tail bound, answered/closed/invalid bypass, 64-bit unrelated edit key, single-snapshot read, and Readers reviewPendingCard handover"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_legacy_test.pion",
+          "test": "parity(card-pending-legacy-edit): card_at & review_pending_card 503, 63/64 tail, bypasses, 64-bit key, snapshot & async handover coord"
+        }
       ],
-      "notes": "Requires legacy_edit_meta backfill + multi-connection snapshot proxy and Readers handover."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/legacy_edits_coord.pion, member_reads.pion, actor.pion: wired readops_core::LEGACY_EDITS_PENDING into shared single-flight background LegacyEditsCoordinator with handover gating and per-reader CancelToken"
+      ],
+      "missing_assertions": [],
+      "notes": "Verifies card_at and review_pending_card 503 pending, 63/64 bounded tail, answered/closed/invalid bypass, 64-bit unrelated edit key, single-snapshot WAL read, and Host answer_read_at(reviewPendingCard) async coordinator with handover gate and independent cancellation."
     },
     {
       "ts_file": "station/test/card-place-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "cardPlace membership/pending-card lookup without sessionThreads scan or merged view",
-        "postCard external-writer retry, AbortSignal cancellation, and post-commit error non-retry"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_before_place_test.pion",
+          "test": "parity(card-place-bounded): bounded lookup, membership, NotReady defer, race refusal, busy retry, cancel & vault reask_in"
+        }
       ],
-      "notes": "Node sessions/card-place.ts helper and async busy-writer retry loop have no direct standalone Pion unit harness."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/card_place.pion & vault_cards.pion: implemented bounded card_place, atomic single-tx record_posted_card with in_tx_finalize and CancelToken, wired into production vault_cards::reask_in"
+      ],
+      "missing_assertions": [],
+      "notes": "Verifies bounded card_place without session_threads scan or merged view, left-member/missing-session semantics, NotReady deferral and recovery, concurrent card race refusal, busy external writer retry, cancel vs non-card surface persistence, post-commit non-retry, and production vault reask_in single-tx rollback & Told emission."
     },
     {
       "ts_file": "station/test/card-post-index.test.ts",

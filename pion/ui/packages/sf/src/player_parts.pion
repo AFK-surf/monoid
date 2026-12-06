@@ -104,6 +104,7 @@ pub struct Playing {
   pub opened : signals::Signal[Bool]
   pub mut subtitle_of : String
   pub mut keeps : Int
+  mut holders : Int
 }
 
 ///|
@@ -117,7 +118,7 @@ pub fn playing_for(key : String) -> Playing {
   match mbt_compat::ordered_map_get_mapkey(playings, key) {
     Some(p) => p
     Option::None => {
-      let p : Playing = Playing::{ media: new_media("drive-play"), file: Option::None, opened: signals::signal(false), subtitle_of: "", keeps: 0 }
+      let p : Playing = Playing::{ media: new_media("drive-play"), file: Option::None, opened: signals::signal(false), subtitle_of: "", keeps: 0, holders: 0 }
       playings.set(key, p)
       p
     }
@@ -152,8 +153,8 @@ fn player_read(file : ViewerFile) -> (Double, Int, (Bytes, Double, Bool) -> Unit
       fn() { }
     }
     (None, None) => {
-      let whole : mbt_compat::Ref[Option[Bytes]] = mbt_compat::ref_new(Option::None)
-      let waiting : Array[(Double, Int, (Bytes, Double, Bool) -> Unit, mbt_compat::Ref[Bool])] = []
+      let whole : signals::Ref[Option[Bytes]] = mbt_compat::ref_new(Option::None)
+      let waiting : Array[(Double, Int, (Bytes, Double, Bool) -> Unit, signals::Ref[Bool])] = []
       let asked = mbt_compat::ref_new(false)
       fn(offset, length, answer) {
         match whole.v {
@@ -232,6 +233,34 @@ pub fn player_let_go(key : String) -> Unit {
     Option::None => ()
   }
   playings.remove(key)
+}
+
+///|
+/// The file played as `key` about to move to the node that draws it next (a page sent to a window of its own, or taken
+/// back from one): its player goes on there as it is, playing or paused, where it is, never closed and opened again as
+/// the node that drew it goes (player_opened, which takes the move). No time is waited on it: the node it goes to is made
+/// in a frame of its own, another window's, which may end before or after this one's; a move that goes nowhere is called
+/// off (player_moves_cancel).
+pub fn player_moves(key : String) -> Unit {
+  guard mbt_compat::ordered_map_get_mapkey(playings, key) is Some(_) else { return }
+  player_moving.set(key, true)
+}
+
+///|
+/// Whether the player of `key` goes on into the node that draws it next (player_moves).
+pub fn player_is_moving(key : String) -> Bool {
+  mbt_compat::ordered_map_contains_mapkey(player_moving, key)
+}
+
+///|
+/// A move of `key`'s player called off (the window it was to go to never opened): let go of where no node draws it.
+pub fn player_moves_cancel(key : String) -> Unit {
+  guard mbt_compat::ordered_map_contains_mapkey(player_moving, key) else { return }
+  player_moving.remove(key)
+  match mbt_compat::ordered_map_get_mapkey(playings, key) {
+    Some(pl) if pl.holders <= 0 => player_let_go(key)
+    _ => ()
+  }
 }
 
 ///|
@@ -400,6 +429,7 @@ pub fn player_view_let_go(key : String) -> Unit {
 /// Every player let go of (the app begun again).
 fn players_reset() -> Unit {
   playings.clear()
+  player_moving.clear()
   player_views.clear()
 }
 

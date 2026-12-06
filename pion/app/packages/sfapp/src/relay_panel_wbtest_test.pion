@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -50,7 +51,7 @@ fn relay_made_view(params : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
     _ => "slack-1"
   }
   let base = fn(rows : Array[mbt_compat::MbtJson], recent : Bool, total : Int, empty : mbt_compat::MbtJson, unread : Array[mbt_compat::MbtJson], link : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
-    let view : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("link", link), ("bot", mbt_compat::MbtJson::String("slack-1")), ("bots", mbt_compat::MbtJson::Array([])), ("rows", mbt_compat::MbtJson::Array(rows)), ("recent", (if recent { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("total", mbt_compat::MbtJson::Number(total.to_double(), Option::None)), ("empty", empty), ("unread", mbt_compat::MbtJson::Array(unread))])
+    let view : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("link", link), ("bot", mbt_compat::MbtJson::String("slack-1")), ("bots", mbt_compat::MbtJson::Array([])), ("rows", mbt_compat::MbtJson::Array(rows)), ("recent", (if recent { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("total", mbt_compat::MbtJson::Number(total.to_double(), Option::None)), ("empty", empty), ("unread", mbt_compat::MbtJson::Array(unread))])
     if settings::text(Some(params), "place") != "" {
       view.set("via", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("bot", mbt_compat::MbtJson::String(chosen)), ("joins", (if (chosen == "slack-2") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("bots", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("slack-1")), ("label", mbt_compat::MbtJson::String("星火助手")), ("state", mbt_compat::MbtJson::String("in"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("slack-2")), ("label", mbt_compat::MbtJson::String("星火二号")), ("state", mbt_compat::MbtJson::String("join"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("slack-3")), ("label", mbt_compat::MbtJson::String("星火三号")), ("state", mbt_compat::MbtJson::String("invite")), ("invite", mbt_compat::MbtJson::String("/invite @星火三号"))]))]))])))
     }

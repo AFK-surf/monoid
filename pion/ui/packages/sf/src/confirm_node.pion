@@ -148,7 +148,7 @@ fn dialog_layer_node(parent : view::View, open : () -> Bool, cancel : () -> Unit
       }
     }, loc="src/controls/confirm_node.mbt:142:7-148:9@ui")
     |> ignore
-    let first_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let first_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     gate.collect(fn() {
       layer.box(fn(across) {
         across.row(.Is(true), loc="src/controls/confirm_node.mbt:153:9-153:29@ui") |> ignore
@@ -162,7 +162,7 @@ fn dialog_layer_node(parent : view::View, open : () -> Bool, cancel : () -> Unit
     layer.box(fn(s) { s.grow(.Is(1.0), loc="src/controls/confirm_node.mbt:161:25-161:40@ui") |> ignore }, loc="src/controls/confirm_node.mbt:161:7-161:53@ui") |> ignore
     let first = mbt_compat::opt_unwrap(first_ref.v)
     let use_first_stop = first_stop() && physical_equal(first, layer)
-    let ov_ref : mbt_compat::Ref[Option[headless::Overlay]] = mbt_compat::ref_new(Option::None)
+    let ov_ref : signals::Ref[Option[headless::Overlay]] = mbt_compat::ref_new(Option::None)
     headless::overlay(layer, fn(_) { cancel() }, modal=true, held_back_goes_on=true, dismiss_on_escape=true, dismiss_on_outside=false, inert=fn() { layer.leaving() }, auto_focus=true, first_takes?=if use_first_stop { first_takes } else { Option::None }, initial_focus?=if use_first_stop { Option::None } else { Some(first) }, before_dismiss=fn(how) {
       match how {
         headless::OverlayDismiss::Escape => within()
@@ -208,7 +208,7 @@ pub fn over_panel_node(parent : view::View, open : () -> Bool, cancel : () -> Un
 
 fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look, veil : () -> Int64, title : () -> String, words : () -> String, warning : String, facts : Array[(String, String)], body : Option[(view::View) -> Unit], action : () -> String, danger : Bool, cancel : () -> Unit, confirm : () -> Unit, disabled : () -> Bool, loc~ : String = "") -> view::View {
   let theme : () -> ui::Theme = fn() { ui::tree_theme() }
-  let cancel_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let cancel_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   parent.box(made_for=loc, fn(d) {
     d
     .width(.By(fn() { Some(dmin(confirm_w, over_room(layer).0 - dialog_margin)) }), loc="src/controls/confirm_node.mbt:249:5-250:83@ui")

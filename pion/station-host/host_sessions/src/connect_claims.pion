@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
@@ -102,8 +103,15 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
   for y in yields {
     let (id,winner) = y
     let entry = match host_upkeep::connect_entry(w,data,id) { Some(e) => e; None => continue }
+    let prev_weixin : Array[host_connects::LiveConnectConfig] = []
+    if field(entry,"kind") == "weixin" {
+      for c in host_connects::read_connects_config_path(data) {
+        if c.id == id && c.kind == "weixin" { prev_weixin.push(c) }
+      }
+    }
     match host_upkeep::connect_yield(w,data,id,winner) {
       Ok(true) => {
+        for wc in prev_weixin { host_connects::cleanup_weixin_state(data,wc) }
         any = true
         let holder = field(winner,"holder")
         if !said_true(winner,"removed") && holder != here {

@@ -118,10 +118,10 @@ fn sort_model_order(keys : Array[String], lang : String) -> Array[String] {
   out
 }
 
-let CONTEXT_STEPS : Array[Double] = [500000.0, 300000.0, 200000.0]
+let CONTEXT_STEPS : Array[Double] = [500000.0, 400000.0, 300000.0, 200000.0]
 
 /// `contextSteps`: how much less context than its whole window a model can run with on `runtime`, the most first.
-fn context_steps(overview : base_codec::Json, runtime : String, ids : Array[String]) -> Array[Double] {
+fn context_steps(overview : base_codec::Json, runtime : String, ids : Array[String], profiles : Array[base_codec::Json]) -> Array[Double] {
   let caps = cj_at(overview, "contextCaps")
   if !ch_has(ch_strings(cj_arr(caps, "runtimes")), runtime) {
     return []
@@ -133,7 +133,11 @@ fn context_steps(overview : base_codec::Json, runtime : String, ids : Array[Stri
   match context_window(overview, ids) {
     None => []
     Some(window) => {
-      let out : Array[Double] = []
+      // `contextSteps`: where its profiles keep chats that chose none to less, the whole window first, a step of its own.
+      let out : Array[Double] = match profiles_context_default(profiles, Some(window)) {
+        Some(_) => [window]
+        None => []
+      }
       for i in 0..<CONTEXT_STEPS.length() {
         let s = CONTEXT_STEPS[i]
         if s >= least && s < window {
@@ -142,6 +146,53 @@ fn context_steps(overview : base_codec::Json, runtime : String, ids : Array[Stri
       }
       out
     }
+  }
+}
+
+/// `profilesContextDefault`: the most context `profiles` keep a chat that chose none to (their `contextDefault`, where
+/// under the window): that where they all say it, 0 where they differ (or some say none), none where none says one.
+fn profiles_context_default(profiles : Array[base_codec::Json], window : Option[Double]) -> Option[Double] {
+  let w = match window {
+    Some(x) => x
+    None => return None
+  }
+  if profiles.length() == 0 {
+    return None
+  }
+  let said : Array[Option[Double]] = []
+  for i in 0..<profiles.length() {
+    said.push(match cj_num(profiles[i], "contextDefault") {
+      Some(d) if d > 0.0 && d < w => Some(d)
+      _ => None
+    })
+  }
+  let mut any = false
+  let mut same = true
+  for i in 0..<said.length() {
+    if said[i] is Some(_) {
+      any = true
+    }
+    if said[i] != said[0] {
+      same = false
+    }
+  }
+  if !any {
+    return None
+  }
+  if same { said[0] } else { Some(0.0) }
+}
+
+/// `defaultsOf`: each runtime's `profilesContextDefault` where it says one, as an option's `contextDefaults`.
+fn push_context_defaults(fields : Array[(String, base_codec::Json)], window : Option[Double], by_runtime : Array[(String, Array[base_codec::Json])]) -> Unit {
+  let out : Array[(String, base_codec::Json)] = []
+  for i in 0..<by_runtime.length() {
+    match profiles_context_default(by_runtime[i].1, window) {
+      Some(d) => out.push((by_runtime[i].0, cj_opt_num(Some(d))))
+      None => ()
+    }
+  }
+  if out.length() > 0 {
+    fields.push(("contextDefaults", base_codec::json_obj(out)))
   }
 }
 
@@ -535,11 +586,13 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String) -
     let efforts : Array[(String, base_codec::Json)] = []
     let contexts : Array[(String, base_codec::Json)] = []
     let accounts : Array[(String, base_codec::Json)] = []
+    let by_runtime : Array[(String, Array[base_codec::Json])] = []
     for a in 0..<rts.length() {
       let r = rts[a]
       let offered = stable_sorted_profiles(gather_profiles_of(g, r))
+      by_runtime.push((r, offered))
       efforts.push((r, ch_str_arr(common_efforts(offered, r, Some(m)))))
-      let steps = context_steps(overview, r, spelled)
+      let steps = context_steps(overview, r, spelled, offered)
       let cs : Array[base_codec::Json] = []
       for s in 0..<steps.length() {
         cs.push(cj_opt_num(Some(steps[s])))
@@ -561,6 +614,7 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String) -
       Some(w) => fields.push(("contextWindow", cj_opt_num(Some(w))))
       None => ()
     }
+    push_context_defaults(fields, context_window(overview, spelled), by_runtime)
     fields.push(("accounts", base_codec::json_obj(accounts)))
     fields.push(("spent", if all_back && g.backs.length() > 0 { spent_view(spent_min, now, lang) } else if all_back { spent_view(CH_FOREVER, now, lang) } else { base_codec::Json::Null }))
     out.push(base_codec::json_obj(fields))
@@ -658,7 +712,7 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
     push_maker_family(fields, m, made_by(overview, ids), lang)
     fields.push(("runtimes", ch_str_arr([runtime])))
     fields.push(("efforts", base_codec::json_obj([(runtime, ch_str_arr(common_efforts(offered, runtime, Some(m))))])))
-    let steps = context_steps(overview, runtime, ids)
+    let steps = context_steps(overview, runtime, ids, offered)
     let cs : Array[base_codec::Json] = []
     for s in 0..<steps.length() {
       cs.push(cj_opt_num(Some(steps[s])))
@@ -668,6 +722,7 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
       Some(w) => fields.push(("contextWindow", cj_opt_num(Some(w))))
       None => ()
     }
+    push_context_defaults(fields, context_window(overview, ids), [(runtime, offered)])
     fields.push(("accounts", base_codec::json_obj([(runtime, base_codec::json_arr(profile_lines(offered, runtime, Some(m), current, now, lang)))])))
     out.push(base_codec::json_obj(fields))
   }

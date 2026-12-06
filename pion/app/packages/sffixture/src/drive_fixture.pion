@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -128,7 +129,7 @@ pub fn fix_folder_json(root : String, path : String) -> mbt_compat::MbtJson {
 // moved to 00_init_order.pion: fix_transfers
 
 ///|
-pub fn fixture_drive_topic(f : Fixture, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn fixture_drive_topic(f : Fixture, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   let p = Some(mbt_compat::MbtJson::Object(params))
   match name {
     "workspace" => Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String("星火工作室")), ("manager", mbt_compat::MbtJson::True), ("role", mbt_compat::MbtJson::String("owner"))])))
@@ -375,7 +376,7 @@ pub fn fixture_markdown() -> String {
 /// composer.add has it) or still going.
 pub fn fix_draft_ref(key : String, name : String, dir : Bool, size : Double, mode : String, done : Bool) -> Unit {
   let path = fix_docs + "/" + name
-  let one : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ref-" + name)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None)), ("ref", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("path", mbt_compat::MbtJson::String(path)), ("dir", (if dir { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("mode", mbt_compat::MbtJson::String(mode))]))), ("drive", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("root", mbt_compat::MbtJson::String(fix_docs)), ("path", mbt_compat::MbtJson::String(name))])))])
+  let one : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ref-" + name)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None)), ("ref", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("path", mbt_compat::MbtJson::String(path)), ("dir", (if dir { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("mode", mbt_compat::MbtJson::String(mode))]))), ("drive", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("root", mbt_compat::MbtJson::String(fix_docs)), ("path", mbt_compat::MbtJson::String(name))])))])
   if done {
     one.set("sent", mbt_compat::MbtJson::Number(size, Option::None))
     one.set("done", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String("uploads/" + name)), ("size", mbt_compat::MbtJson::Number(size, Option::None))])))

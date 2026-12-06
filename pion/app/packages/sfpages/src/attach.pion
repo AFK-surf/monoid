@@ -147,7 +147,7 @@ fn attach_floating_node(v : view::View, src : sfbase::Source, key : String, clos
   }
   // (how far off its place all of it stands, for × to stand where ＋ is; and ×'s room, what is put there)
   let shift = signals::signal((0.0, 0.0))
-  let key_room : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let key_room : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   v.box(fn(all) {
     sf::style_node(all, fn() { attach_wave_box }, loc="src/sfpages/attach.mbt:157:3-157:48@stillfail")
     all.margin(.By(fn() {

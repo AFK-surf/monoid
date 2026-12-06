@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "dmath"
 import "mbt_compat"
 import "settings"
@@ -373,7 +374,7 @@ fn screen_stage_picture(stage : view::View, pg : ScreenPage, size : () -> Option
   stage.show(at_once=true, showing, fn(f) {
     f.over(.Is(true), loc="src/sfpages/screen_stage.mbt:375:5-375:21@stillfail") |> ignore
     // the picture, as far in as the zoom has it as each frame is drawn
-    let last_rect : mbt_compat::Ref[Option[SRect]] = mbt_compat::ref_new(Option::None)
+    let last_rect : signals::Ref[Option[SRect]] = mbt_compat::ref_new(Option::None)
     f.box(fn(pic) {
       let shown = fn() {
         if pg.handed_to_window() {
@@ -993,7 +994,7 @@ fn TwoFingers::went(self : TwoFingers, cx : Double, cy : Double, s : Double) -> 
 ///|
 /// A press on the stage, followed event by event.
 struct Gesture {
-  fingers : mbt_compat::OrderedMap[Int, (Double, Double)]
+  fingers : collections::OrderedMap[Int, (Double, Double)]
   mut pad : Bool
   mut drives : Bool
   mut mode : Int

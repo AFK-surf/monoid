@@ -9,10 +9,12 @@
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
 import "codec"
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
 import "sf"
+import "signals"
 import "ui"
 
 // Files downloaded to this device by the core (client/core-ts views/downloads.ts): a chat's, a drive's, a folder of it
@@ -29,7 +31,7 @@ import "ui"
 /// The ready ones being saved (by their id: taken, not taken again while the core's list still says ready), and how
 /// many could not be read since the last frame (下载失败).
 struct Downloads {
-  saving : mbt_compat::OrderedMap[String, Bool]
+  saving : collections::OrderedMap[String, Bool]
   mut unread : Int
 }
 
@@ -110,7 +112,7 @@ pub fn downloads_reset() -> Unit {
 /// downloaded by the core: one under way or ready is that one, a failed one starts again. `from`: where it was opened
 /// (Viewer::opened_from), listed with it.
 pub fn download_start(src : Source, station : String, key : String, name : String, size : Double, from? : mbt_compat::MbtJson) -> Unit {
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None))])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None))])
   match from {
     Some(f) => p.set("from", f)
     Option::None => ()
@@ -122,7 +124,7 @@ pub fn download_start(src : Source, station : String, key : String, name : Strin
 /// A file of a station's drive (`root`, `path`; its `name`, its `size` and `mtime` as its folder lists it, 0 where not
 /// known) downloaded by the core: one under way or ready is that one, a failed one starts again.
 pub fn download_start_drive(src : Source, station : String, root : String, path : String, name : String, size : Double, mtime : Double) -> Unit {
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(path)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None)), ("mtime", mbt_compat::MbtJson::Number(mtime, Option::None))])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(path)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None)), ("mtime", mbt_compat::MbtJson::Number(mtime, Option::None))])
   (src.call)("download.start", mbt_compat::MbtJson::Object(p), answer_unread)
 }
 
@@ -130,7 +132,7 @@ pub fn download_start_drive(src : Source, station : String, root : String, path 
 /// A folder of a station's drive downloaded by the core, zipped on the station first (`name`: what the zip is called
 /// until the station says).
 pub fn download_start_zip(src : Source, station : String, root : String, path : String, name : String) -> Unit {
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(path)), ("name", mbt_compat::MbtJson::String(name)), ("zip", mbt_compat::MbtJson::True)])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(path)), ("name", mbt_compat::MbtJson::String(name)), ("zip", mbt_compat::MbtJson::True)])
   (src.call)("download.start", mbt_compat::MbtJson::Object(p), answer_unread)
 }
 
@@ -192,7 +194,7 @@ pub fn keeping_of(src : Source, station : String, key : String, name : String) -
 /// everything else, from what of it is here already, to play from here; listed with what is brought (`keeping_of`,
 /// `wanted`), never saved. `from`: where it was asked, listed with it.
 pub fn fill_want(src : Source, station : String, key : String, name : String, size : Double, from : mbt_compat::MbtJson) -> Unit {
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None)), ("from", from)])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None)), ("from", from)])
   (src.call)("fill.want", mbt_compat::MbtJson::Object(p), answer_unread)
 }
 
@@ -233,7 +235,7 @@ pub fn downloads_frame(c : ui::Ctx, src : Source) -> Unit {
 ///|
 /// Each download of `listed` all here taken (once) and saved.
 fn take_ready(src : Source, listed : Array[mbt_compat::MbtJson]) -> Unit {
-  let ready : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let ready : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   for d in listed {
     if settings::text(Some(d), "state") == "ready" {
       ready.set(settings::text(Some(d), "id"), true)
@@ -295,13 +297,13 @@ fn take_ready(src : Source, listed : Array[mbt_compat::MbtJson]) -> Unit {
 /// when it could not be read: 下载失败).
 fn save_download(src : Source, id : String, name : String, size : Double, saved_key : String) -> Unit {
   let done = fn(at : String) {
-    let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id))])
+    let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id))])
     if at != "" {
       p.set("at", mbt_compat::MbtJson::String(at))
     }
     (src.call)("download.done", mbt_compat::MbtJson::Object(p), answer_unread)
   }
-  let keep : mbt_compat::Ref[Option[ui::Keep]] = mbt_compat::ref_new(Option::None)
+  let keep : signals::Ref[Option[ui::Keep]] = mbt_compat::ref_new(Option::None)
   // (a picture or a film into a phone's photo album, as keep_bytes keeps one)
   let way = keep_way_of(name)
   let (saved, failed_said) = keep_words(way)
@@ -351,7 +353,7 @@ pub fn file_here(src : Source, station : String, key : String, name : String, si
   } else if station != "" && station == this_machine() && path_whole(path) {
     then(path)
   } else {
-    let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None))])
+    let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None))])
     (src.call)("download.saved", mbt_compat::MbtJson::Object(p), fn(r) {
       match r {
         Ok(v) => then(settings::text(Some(v), "at"))
@@ -386,7 +388,7 @@ pub fn drive_file_here(src : Source, station : String, root : String, path : Str
   } else if station != "" && station == this_machine() && path_whole(root) {
     then(drive_local_path(root, path))
   } else {
-    let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(path)), ("size", mbt_compat::MbtJson::Number(size, Option::None)), ("mtime", mbt_compat::MbtJson::Number(mtime, Option::None))])
+    let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(path)), ("size", mbt_compat::MbtJson::Number(size, Option::None)), ("mtime", mbt_compat::MbtJson::Number(mtime, Option::None))])
     (src.call)("download.saved", mbt_compat::MbtJson::Object(p), fn(r) {
       match r {
         Ok(v) => then(settings::text(Some(v), "at"))
@@ -455,8 +457,8 @@ pub fn open_in_browser(src : Source, station : String, key : String, name : Stri
     }
   })
 }
-fn __mbt_local_save_download_next_1(__mbt_cap_1_done : (String) -> Unit, __mbt_cap_1_failed : () -> Unit, __mbt_cap_1_failed_said : String, __mbt_cap_1_id : String, __mbt_cap_1_keep : mbt_compat::Ref[Option[ui::Keep]], __mbt_cap_1_name : String, __mbt_cap_1_saved : String, __mbt_cap_1_saved_key : String, __mbt_cap_1_size : Double, __mbt_cap_1_src : Source, __mbt_cap_1_way : hostapi::KeepWay, at : Double) -> Unit {
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(__mbt_cap_1_id)), ("offset", mbt_compat::MbtJson::Number(at, Option::None)), ("length", mbt_compat::MbtJson::Number(drive_part.to_double(), Option::None))])
+fn __mbt_local_save_download_next_1(__mbt_cap_1_done : (String) -> Unit, __mbt_cap_1_failed : () -> Unit, __mbt_cap_1_failed_said : String, __mbt_cap_1_id : String, __mbt_cap_1_keep : signals::Ref[Option[ui::Keep]], __mbt_cap_1_name : String, __mbt_cap_1_saved : String, __mbt_cap_1_saved_key : String, __mbt_cap_1_size : Double, __mbt_cap_1_src : Source, __mbt_cap_1_way : hostapi::KeepWay, at : Double) -> Unit {
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(__mbt_cap_1_id)), ("offset", mbt_compat::MbtJson::Number(at, Option::None)), ("length", mbt_compat::MbtJson::Number(drive_part.to_double(), Option::None))])
   (__mbt_cap_1_src.read_bytes)("download.read", mbt_compat::MbtJson::Object(p), fn(r) {
     match r {
       Ok((head, bytes)) => {

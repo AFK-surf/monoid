@@ -72,6 +72,7 @@ struct Launcher {
   mut pending : String
   mut ready : Bool
   carried : Mutex[json::JsonValue]
+  handover : AtomicInt
   // (which files ports.json and mcp.json were as this process wrote them, -1 before: leave_run's)
   mut ports_id : Int64
   mut mcp_id : Int64
@@ -204,6 +205,7 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
         let out = json::stringify(obj([json::field("carry", out_val)]))
         self.carried.unlock()
         self.say(w, out)?
+        self.handover.store(1)
         return Ok(false)
       }
       "drain" => self.say(w,"{\"drained\":\"idle\"}")?
@@ -231,7 +233,7 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
 fn owner(w : World, path : String) -> Int {
   let m = read_object(w,path).unwrap_or(obj([]))
   let pid = json::as_int(field_value(m,"pid")).unwrap_or(0L)
-  if pid > 0L && pid <= 2147483647L && host_pid_alive(pid.to_int()) == 1 { pid.to_int() } else { 0 }
+  if pid > 0L && pid <= 2147483647L && pid.to_int() != getpid() && host_pid_alive(pid.to_int()) == 1 { pid.to_int() } else { 0 }
 }
 
 fn try_acquire(w : World, dir : String, standalone : Bool) -> Int {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 import "signals"
 import "ui"
@@ -24,7 +25,7 @@ pub struct Tabs2 {
   priv t : ui::Tester
   priv chosen : signals::Signal[String]
   priv told : Array[String]
-  priv made : mbt_compat::OrderedMap[String, Int]
+  priv made : collections::OrderedMap[String, Int]
 }
 
 ///|
@@ -38,7 +39,7 @@ fn tabs2(look? : TabsLook, manual? : Bool, keep_mounted? : Bool, w? : Double) ->
 
   let chosen = signals::signal("chat")
   let told : Array[String] = []
-  let made : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let made : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let names = [("chat", "对话"), ("files", "文件"), ("jobs", "任务")]
   let t = w2_case(w=w, fn(root) {
     tabs_node(root, fn() { "页面" }, mbt_compat::arr_map(names, fn(n) { (n.0, fn() { n.1 }) }), fn() { chosen.get() }, fn(k) {
@@ -208,7 +209,7 @@ test "tabs_node: indicator slide animation causes zero relayout (laid == 0)" {
     k.t.tree_frames_from_now()
     k.t.run_for(ui::move_most_ms)
     for f in k.t.tree_frames() {
-      { let __mbt_aa_59 = f.laid; let __mbt_aa_60 = 0; let __mbt_aa_61 : String = "tabs_node indicator slide relaid out: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_59 == __mbt_aa_60) { panic("assert_eq failed at tabs_node_wbtest.mbt:201" + ": " + __mbt_aa_61) } }
+      { let __mbt_aa_59 = f.laid; let __mbt_aa_60 = 0; let __mbt_aa_61 : String = "tabs_node indicator slide relaid out: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_59 == __mbt_aa_60) { panic("assert_eq failed at tabs_node_wbtest.mbt:201" + ": " + __mbt_aa_61) } }
     }
   }
 }
@@ -314,7 +315,7 @@ test "tabs_node(Pill): shared thumb primitive keeps rest 0 glass, held kind==6 l
   k.t.move_to(r_jobs.0 + r_jobs.2 / 2.0, cy)
   k.t.run_for(part_whole_ms / 2.0)
   for f in k.t.tree_frames() {
-    { let __mbt_aa_130 = f.laid; let __mbt_aa_131 = 0; let __mbt_aa_132 : String = "Pill drag must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_130 == __mbt_aa_131) { panic("assert_eq failed at tabs_node_wbtest.mbt:307" + ": " + __mbt_aa_132) } }
+    { let __mbt_aa_130 = f.laid; let __mbt_aa_131 = 0; let __mbt_aa_132 : String = "Pill drag must not relayout: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_130 == __mbt_aa_131) { panic("assert_eq failed at tabs_node_wbtest.mbt:307" + ": " + __mbt_aa_132) } }
   }
   // glass_solid() drops glass to 0; reduced_motion() keeps the held lens (only its motions at once).
   let held_glass = k.t.drawn_glass().length()

@@ -349,6 +349,15 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     return out;
   }
 
+  /// Drops foreground calls for the main session (`call:`) or one subagent (`sub:<child>:call:`) once that session
+  /// moves on to thinking, text, or a superseded steering prompt (`parse_acp` `Live.background_open`): a backgrounded
+  /// call that stays `in_progress` must not disarm `#armStall` for the rest of the turn.
+  #backgroundOpenCalls(prefix = "call:") {
+    for (const id of this.#calls) {
+      if (id.startsWith(prefix)) this.#calls.delete(id);
+    }
+  }
+
   /// What the running turn has open, as its events say.
   #watch(e: Json) {
     if (e?.type === "turnStarted") {
@@ -363,15 +372,29 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       this.#stopStall();
       return;
     }
+    if (e?.type === "answered") {
+      if (e.outcome === undefined && this.turn.busy) this.#backgroundOpenCalls("call:");
+      return;
+    }
     if (e?.type !== "live") return;
     const live = e.event;
     if (live?.kind === "start" && live.step === "tool" && typeof live.id === "string") this.#calls.add(live.id);
     else if (live?.kind === "end" && typeof live.id === "string") this.#calls.delete(live.id);
     else if (live?.kind === "tasks") this.#background = Array.isArray(live.tasks) ? live.tasks.length : 0;
+    else if (
+      typeof live?.id === "string" &&
+      ((live.kind === "start" && (live.step === "text" || live.step === "thinking")) || (live.kind === "delta" && live.field === "text"))
+    ) {
+      if (!live.id.startsWith("sub:")) this.#backgroundOpenCalls("call:");
+      else {
+        const saidAt = live.id.indexOf(":said:");
+        if (saidAt > 4) this.#backgroundOpenCalls(`${live.id.slice(0, saidAt)}:call:`);
+      }
+    }
   }
 
   /// Its running turn's deadline for hearing something, from now: only while it runs, is not being stopped (that has
-  /// its own deadline, own-process.ts `abort`), and has no call open and nothing in the background.
+  /// its own deadline, own-process.ts `abort`), and has no foreground call open and nothing in the background.
   #armStall() {
     this.#stopStall();
     const proc = this.proc as typeof this.proc | undefined;
@@ -391,18 +414,21 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.#stallDeadline = null;
   }
 
-  /// Seeds what is open of a turn taken up (a snapshot's or a crash's live steps): its tool calls (a subagent's too),
-  /// named by their live step ids (`call:…`, `sub:<child>:call:…`) so their `end` events clear them.
+  /// Seeds what is open of a turn taken up (a snapshot's or a crash's live steps): its foreground tool calls (a
+  /// subagent's too), excluding calls already backgrounded (`live.background`), named by their live step ids
+  /// (`call:…`, `sub:<child>:call:…`) so their `end` events clear them.
   #seed(state: Json) {
     this.#calls.clear();
     this.#background = 0;
+    const bg = new Set(Array.isArray(state?.live?.background) ? state.live.background.filter((id: unknown): id is string => typeof id === "string") : []);
     for (const id of Array.isArray(state?.live?.open) ? state.live.open : []) {
-      if (typeof id === "string" && id.startsWith("call:")) this.#calls.add(id);
+      if (typeof id === "string" && id.startsWith("call:") && !bg.has(id)) this.#calls.add(id);
     }
     for (const child of Array.isArray(state?.children) ? state.children : []) {
       if (!Array.isArray(child) || typeof child[0] !== "string") continue;
+      const childBg = new Set(Array.isArray(child[1]?.live?.background) ? child[1].live.background.filter((id: unknown): id is string => typeof id === "string") : []);
       for (const id of Array.isArray(child[1]?.live?.open) ? child[1].live.open : []) {
-        if (typeof id === "string" && id.startsWith("call:")) this.#calls.add(`sub:${child[0]}:${id}`);
+        if (typeof id === "string" && id.startsWith("call:") && !childBg.has(id)) this.#calls.add(`sub:${child[0]}:${id}`);
       }
     }
   }

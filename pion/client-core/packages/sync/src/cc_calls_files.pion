@@ -83,6 +83,7 @@ fn ClientCore::chat_part_k(
           },
           heard=heard,
           sink=sink,
+          held=held,
         )
       }
     }
@@ -178,6 +179,7 @@ fn ClientCore::drive_part_k(
         },
         heard=heard,
         sink=sink,
+        held=held,
       )
     }
   }
@@ -211,14 +213,30 @@ fn ClientCore::part_progress(
   st : String,
   progress : Bool,
   oc : Option[OpenCall],
-) -> (Option[(Int64) -> Unit], Option[(Bytes) -> Unit]) {
+  length : Int64,
+) -> (Option[(Int64) -> Unit], Option[(Bytes) -> Unit], () -> Unit) {
   match oc {
     Some(c) => {
       let loaded : Array[Int64] = [0L]
-      (None, Some(fn(piece : Bytes) -> Unit {
-        loaded[0] = loaded[0] + piece.length().to_int64()
+      let buffered : Array[Int] = [0]
+      let chunks : Array[Bytes] = []
+      let deliver = fn() -> Unit {
+        if buffered[0] == 0 {
+          return
+        }
+        let piece = if chunks.length() == 1 { chunks[0] } else { join_chunks(chunks) }
+        chunks.clear()
+        loaded[0] = loaded[0] + buffered[0].to_int64()
+        buffered[0] = 0
         let _ = self.open_call_progress(c, base_codec::json_obj([("loaded", base_codec::json_int64(loaded[0]))]), bytes=Some(piece))
-      }))
+      }
+      (None, Some(fn(piece : Bytes) -> Unit {
+        chunks.push(piece)
+        buffered[0] = buffered[0] + piece.length()
+        if length < 4096L || buffered[0] >= 4096 {
+          deliver()
+        }
+      }), deliver)
     }
     None =>
     if progress {
@@ -228,9 +246,9 @@ fn ClientCore::part_progress(
         if self.account_epoch == epoch && self.station_gen(st) == gen && self.station_read_open(st) && self.station_is_accounts(st) {
           self.reply_later(protocol::CoreEvent::Value(id, base_codec::json_obj([("loaded", base_codec::json_int64(n))]), None))
         }
-      }), None)
+      }), None, fn() -> Unit {})
     } else {
-      (None, None)
+      (None, None, fn() -> Unit {})
     }
   }
 }
@@ -251,6 +269,7 @@ fn ClientCore::part_open(self : ClientCore, id : Int64, st : String, stream : Bo
   }
   let c = self.open_call_begin(id, st)
   c.stop = fn() -> Unit { held.stop() }
+  c.on_cancel = Some(fn() -> Unit { held.stop(keep_partial=true) })
   Some(c)
 }
 
@@ -348,14 +367,17 @@ fn ClientCore::call_station_file_part(self : ClientCore, id : Int64, params : ba
   let gen = self.station_gen(st)
   let held = FileHeld::new()
   let oc = self.part_open(id, st, stream, held)
-  let (heard, sink) = self.part_progress(id, st, param_bool(p, "progress"), oc)
+  let (heard, sink, flush) = self.part_progress(id, st, param_bool(p, "progress"), oc, param_num(p, "length").to_int64())
   self.chat_part_k(st, key, name, param_num(p, "offset").to_int64(), param_num(p, "length").to_int64(), keep, false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
     // (a viewer's read of what is kept ended: what it let go may be brought whole after everything else)
     if keep.is_some() {
       self.fill_poke()
     }
     match r {
-      Ok((head, bytes)) => self.part_end(oc, epoch, gen, st, part_answer(id, head, bytes, false, stream=stream))
+      Ok((head, bytes)) => {
+        flush()
+        self.part_end(oc, epoch, gen, st, part_answer(id, head, bytes, false, stream=stream))
+      }
       Err(f) => self.part_end(oc, epoch, gen, st, protocol::CoreEvent::Err(id, f.error))
     }
   }, held=Some(held), heard=heard, sink=sink)
@@ -411,7 +433,7 @@ fn ClientCore::call_drive_read(self : ClientCore, id : Int64, params : base_code
   let gen = self.station_gen(st)
   let held = FileHeld::new()
   let oc = self.part_open(id, st, stream, held)
-  let (heard, sink) = self.part_progress(id, st, param_bool(p, "progress"), oc)
+  let (heard, sink, flush) = self.part_progress(id, st, param_bool(p, "progress"), oc, param_num(p, "length").to_int64())
   self.drive_part_k(st, root, path, param_num(p, "offset").to_int64(), param_num(p, "length").to_int64(), keep, false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
     // (a video's or song's read ended: what it let go may be brought whole after everything else)
     match kind {
@@ -419,7 +441,10 @@ fn ClientCore::call_drive_read(self : ClientCore, id : Int64, params : base_code
       _ => ()
     }
     match r {
-      Ok((head, bytes)) => self.part_end(oc, epoch, gen, st, part_answer(id, head, bytes, true, stream=stream))
+      Ok((head, bytes)) => {
+        flush()
+        self.part_end(oc, epoch, gen, st, part_answer(id, head, bytes, true, stream=stream))
+      }
       Err(f) => self.part_end(oc, epoch, gen, st, protocol::CoreEvent::Err(id, f.error))
     }
   }, held=Some(held), heard=heard, sink=sink)

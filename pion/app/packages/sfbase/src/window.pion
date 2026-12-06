@@ -8,8 +8,11 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
+import "hostapi"
 import "sf"
+import "signals"
 import "ui"
 
 // A page in a window of its own (a desktop's), beside the app's. On the Mac, Windows and Linux it is a window of this run
@@ -24,6 +27,10 @@ import "ui"
 // tab of a chat's side panel (SideTab: a file, a mini-program, a web service, a visualization; sfdesk's tab_full_node.mbt),
 // its third place beside the panel and the whole window, only in a window of this run: what it holds the run's,
 // handed over (window_has_tab), given back by its 移到侧边 (window_gives_back) or let go of as it closes (window_tab_left).
+// So do a drive's text read or its film played, a web service's page or a visualization's of their own, and the whole
+// window's viewer's picture, film or song, only in a window of this run too (what reads, plays or serves it handed over:
+// window_detach, Viewer::to_window), the place they left showing only that they are there (window_held_node) and every
+// way to them bringing that window to the front, until it is taken back (window_take_back) or closed.
 // What starts each says how its window is made (window_spec: role, title, size and least size).
 
 ///|
@@ -64,9 +71,24 @@ pub fn first_lone_page() -> Option[Page] {
 fn window_spec(p : Page) -> (String, Double, Double, Double, Double) {
   match p {
     Page::Terminal(_) => ("terminal", 880.0, 580.0, 420.0, 300.0)
+    // (a picture, a film or a song sent from the whole window's viewer: as big as that showed it)
+    .SideTab(f) if window_tab_viewing(f) => ("preview", 1120.0, 780.0, 420.0, 320.0)
     .SideTab(_) => ("tab", 960.0, 720.0, 420.0, 320.0)
+    // (a text read: its column and the panel beside it)
+    .DriveRead(_) => ("reader", 960.0, 820.0, 420.0, 360.0)
+    .DrivePlay(_) => ("player", 1120.0, 720.0, 480.0, 320.0)
+    .Service(_, _) | .PreviewFile(_, _, _, _) => ("service", 1120.0, 800.0, 420.0, 320.0)
     _ => ("screen", 1120.0, 760.0, 480.0, 360.0)
   }
+}
+
+///|
+/// Whether a window of its own for `p` is another run of the app where this run's host has none of its own (a station's
+/// screen, a terminal: started anew from what it shows), not only a window of this run, whose page the run's (a chat's
+/// tab, a drive's text read or its film played, a web service's page, a visualization's: what shows it, its reader, its
+/// player, its site view, handed over to that window, never shown again by another run).
+fn window_runs_alone(p : Page) -> Bool {
+  p is Page::Screen(_) || p is Page::Terminal(_)
 }
 
 ///|
@@ -103,6 +125,9 @@ pub fn window_title(p : Page) -> String {
     Page::Screen(at) => if at.title != "" { at.title } else { at.screen }
     Page::Terminal(at) => if at.cwd != "" { at.cwd } else { svc("web-pages.terminal.title") }
     .SideTab(f) => side_tab_title(f)
+    .DriveRead(at) | .DrivePlay(at) => dv_name(at.path)
+    .Service(_, _) => svc("android-chat.preview.service")
+    .PreviewFile(_, _, path, name) => if name != "" { name } else { viz_base_name(path) }
     _ => ""
   }
 }
@@ -112,13 +137,20 @@ pub fn window_title(p : Page) -> String {
 /// chat's tab (`screen`, `terminal`, `sideTab`), and how the window is made, as every host reads it (`role`, `title`,
 /// `w`, `h`, `minW`, `minH`: window_spec); None for a page that goes in none.
 pub fn window_text(p : Page) -> Option[String] {
-  let (what, title) : (mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String) = match p {
+  let (what, title) : (collections::OrderedMap[String, mbt_compat::MbtJson], String) = match p {
     Page::Screen(at) =>
     (({ let __mbt_pairs_128_9 : Array[(String, mbt_compat::MbtJson)] = [("screen", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(at.station)), ("screen", mbt_compat::MbtJson::String(at.screen)), ("title", mbt_compat::MbtJson::String(at.title)), ("owner", mbt_compat::MbtJson::String(window_page_owner(p)))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_128_9) }), window_title(p))
     Page::Terminal(at) if at.terminal != "" && terminal_base_id(at.terminal) != "new" =>
     (({ let __mbt_pairs_140_9 : Array[(String, mbt_compat::MbtJson)] = [("terminal", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(at.station)), ("terminal", mbt_compat::MbtJson::String(at.terminal)), ("watch", (if at.watch { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("cwd", mbt_compat::MbtJson::String(at.cwd))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_140_9) }), window_title(p))
     .SideTab(f) if f.tab != "" && f.chat.station != "" && f.chat.session != "" =>
-    (({ let __mbt_pairs_152_9 : Array[(String, mbt_compat::MbtJson)] = [("sideTab", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(f.chat.station)), ("session", mbt_compat::MbtJson::String(f.chat.session)), ("chatTitle", mbt_compat::MbtJson::String(f.chat.title)), ("tab", mbt_compat::MbtJson::String(f.tab))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_152_9) }), window_title(p))
+    (({ let __mbt_pairs_152_9 : Array[(String, mbt_compat::MbtJson)] = [("sideTab", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(f.chat.station)), ("session", mbt_compat::MbtJson::String(f.chat.session)), ("chatTitle", mbt_compat::MbtJson::String(f.chat.title)), ("tab", mbt_compat::MbtJson::String(f.tab)), ("viewer", if window_tab_viewing(f) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_152_9) }), window_title(p))
+    // (a drive's text read, its film played: a window of this run alone, what it shows told the host by its place)
+    .DriveRead(at) | .DrivePlay(at) if at.station != "" && at.path != "" =>
+    (mbt_compat::ordered_map_from_array([(if p is .DriveRead(_) { "driveRead" } else { "drivePlay" }, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(at.station)), ("root", mbt_compat::MbtJson::String(at.root.unwrap_or(""))), ("path", mbt_compat::MbtJson::String(at.path))])))]), window_title(p))
+    .Service(station, job) if station != "" && job != "" =>
+    (mbt_compat::ordered_map_from_array([("service", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("job", mbt_compat::MbtJson::String(job))])))]), window_title(p))
+    .PreviewFile(station, key, path, name) if station != "" && path != "" =>
+    (mbt_compat::ordered_map_from_array([("previewFile", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("path", mbt_compat::MbtJson::String(path)), ("name", mbt_compat::MbtJson::String(name))])))]), window_title(p))
     _ => return Option::None
   }
   let (role, w, h, min_w, min_h) = window_spec(p)
@@ -169,7 +201,8 @@ pub fn window_page_owner_of(s : String) -> Option[String] {
 }
 
 ///|
-/// The page a window of its own was started to show (window_text's), None when it names none. Pure function (no side effects).
+/// The page a window of its own was started to show (window_text's), None when it names none; a chat's tab from the
+/// whole window's viewer noted so (window_tab_viewing).
 pub fn window_page(s : String) -> Option[Page] {
   let v = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_28) => __mbt_ok_28, Err(_) => return Option::None }
   guard v is mbt_compat::MbtJson::Object(m) else { return Option::None }
@@ -197,9 +230,41 @@ pub fn window_page(s : String) -> Option[Page] {
         guard mbt_compat::ordered_map_get_mapkey(at, "session") is Some(.String(session)) && session != "" else { return Option::None }
         guard mbt_compat::ordered_map_get_mapkey(at, "tab") is Some(.String(tab)) && tab != "" else { return Option::None }
         let title = match mbt_compat::ordered_map_get_mapkey(at, "chatTitle") { Some(.String(t)) => t; _ => "" }
-        Some(.SideTab(TabFull::{ chat: ChatRef::{ station: station, session: session, title: title, station_name: "" }, tab: tab }))
+        let f = TabFull::{ chat: ChatRef::{ station: station, session: session, title: title, station_name: "" }, tab: tab }
+        // (one from the whole window's viewer: given back there, window_tab_viewing)
+        if mbt_compat::ordered_map_get_mapkey(at, "viewer") == Some(mbt_compat::MbtJson::True) {
+          tab_windows_viewing.set(window_key(.SideTab(f)).unwrap_or(""), true)
+        }
+        Some(.SideTab(f))
       }
-      _ => Option::None
+      _ =>
+      // (a drive's text read or its film played, as window_text says it)
+      match (mbt_compat::ordered_map_get_mapkey(m, "driveRead"), mbt_compat::ordered_map_get_mapkey(m, "drivePlay")) {
+        (Some(.Object(at)), _) | (_, Some(.Object(at))) => {
+          guard mbt_compat::ordered_map_get_mapkey(at, "station") is Some(.String(station)) && station != "" else { return Option::None }
+          guard mbt_compat::ordered_map_get_mapkey(at, "path") is Some(.String(path)) && path != "" else { return Option::None }
+          let root = match mbt_compat::ordered_map_get_mapkey(at, "root") { Some(.String(r)) if r != "" => Some(r); _ => Option::None }
+          let d = DriveAt::{ station: station, root: root, path: path }
+          Some(if mbt_compat::ordered_map_get_mapkey(m, "driveRead") is Some(_) { .DriveRead(d) } else { .DrivePlay(d) })
+        }
+        _ =>
+        // (a web service's page, a visualization's)
+        match (mbt_compat::ordered_map_get_mapkey(m, "service"), mbt_compat::ordered_map_get_mapkey(m, "previewFile")) {
+          (Some(.Object(at)), _) => {
+            guard mbt_compat::ordered_map_get_mapkey(at, "station") is Some(.String(station)) && station != "" else { return Option::None }
+            guard mbt_compat::ordered_map_get_mapkey(at, "job") is Some(.String(job)) && job != "" else { return Option::None }
+            Some(.Service(station, job))
+          }
+          (_, Some(.Object(at))) => {
+            guard mbt_compat::ordered_map_get_mapkey(at, "station") is Some(.String(station)) && station != "" else { return Option::None }
+            guard mbt_compat::ordered_map_get_mapkey(at, "path") is Some(.String(path)) && path != "" else { return Option::None }
+            let key = match mbt_compat::ordered_map_get_mapkey(at, "key") { Some(.String(k)) => k; _ => "" }
+            let name = match mbt_compat::ordered_map_get_mapkey(at, "name") { Some(.String(n)) => n; _ => "" }
+            Some(.PreviewFile(station, key, path, name))
+          }
+          _ => Option::None
+        }
+      }
     }
   }
 }
@@ -212,7 +277,17 @@ pub fn window_opens_for(p : Page) -> Bool {
   lone_page.v is Option::None &&
   ui::window_opens() &&
   window_text(p) is Some(_) &&
-  (!(p is .SideTab(_)) || ui::windows_here())
+  (window_runs_alone(p) || ui::windows_here())
+}
+
+///|
+/// window_opens_for of a page the first window's tree shows (its stack's, its whole window's viewer), read the same
+/// whichever window's runtime is in place as a binding of that tree runs (first_lone_page's).
+pub fn window_opens_from_first(p : Page) -> Bool {
+  first_lone_page() is Option::None &&
+  ui::window_opens() &&
+  window_text(p) is Some(_) &&
+  (window_runs_alone(p) || ui::windows_here())
 }
 
 ///|
@@ -233,11 +308,8 @@ pub fn open_window(p : Page) -> Bool {
   match (window_text(p), window_key(p)) {
     (Some(what), Some(key)) => {
       if ui::windows_here() {
-        // (a chat's tab: what it plays goes on there as it was, not paused as the node beside the chat goes)
-        match p {
-          .SideTab(f) => tab_viewer_moves(f.chat.station + ":" + f.chat.session, f.tab)
-          _ => ()
-        }
+        // (what it plays goes on there as it was, not paused nor closed as the node that drew it here goes)
+        window_page_moves(p)
         let owner = window_page_owner(p)
         { let __mbt_r = windows_here_opening_owner; __mbt_r.v = (match p {
           Page::Screen(at) => Some((at.station, at.screen, owner, Option::None))
@@ -255,9 +327,11 @@ pub fn open_window(p : Page) -> Bool {
           return true
         } else if p is .SideTab(f) {
           tab_viewer_moves_cancel(f.chat.station + ":" + f.chat.session, f.tab)
+        } else if p is .DrivePlay(at) {
+          sf::player_moves_cancel(reader_key(at))
         }
       }
-      if p is .SideTab(_) {
+      if !window_runs_alone(p) {
         return false
       }
       let opened = ui::window_open(what)
@@ -372,7 +446,8 @@ pub fn tab_window_front(r : ChatRef, tab : String) -> Option[String] {
 /// Window `wid` of this run gives what it shows back to the first window (a chat's tab moved back beside its chat, its
 /// 移到侧边), before it closes: forgotten now, nothing told as it closes (window_tab_left, window_page_left), a way to
 /// it from then on opening it there.
-pub fn window_gives_back(wid : Int) -> Unit {
+pub fn window_gives_back(wid : Int, told? : Bool) -> Unit {
+  let told = told.unwrap_or(true)
   guard mbt_compat::ordered_map_get_mapkey(windows_here_show, wid) is Some(p) else { return }
   let owner = mbt_compat::opt_unwrap_or_else(mbt_compat::ordered_map_get_mapkey(windows_here_owner, wid), fn() { window_page_owner(p) })
   windows_here_show.remove(wid)
@@ -382,10 +457,23 @@ pub fn window_gives_back(wid : Int) -> Unit {
     Some(key) if mbt_compat::ordered_map_get_mapkey(windows_open, key) is Some(.Here(w)) && w == wid => windows_open.remove(key)
     _ => ()
   }
-  windows_here_changed()
-  // (a chat's tab: what it plays goes on beside the chat as it was, not paused as the window's node goes)
+  // (what reads it the place's it went back to from now on, let go of as that page leaves)
+  window_page_srcs.remove(window_key_for_owner(p, owner).unwrap_or(""))
+  if told {
+    windows_here_changed()
+  }
+  // (what it plays goes on where it is given back as it was, not paused nor closed as the window's node goes)
+  window_page_moves(p)
+}
+
+///|
+/// Page `p` about to move between a window of this run and where it was (open_window, window_gives_back): what it
+/// plays goes on in the node that draws it next, as it was (a chat's tab's viewer: tab_viewer_moves; a drive's film's
+/// player: sf's player_moves).
+fn window_page_moves(p : Page) -> Unit {
   match p {
     .SideTab(f) => tab_viewer_moves(f.chat.station + ":" + f.chat.session, f.tab)
+    .DrivePlay(at) => sf::player_moves(reader_key(at))
     _ => ()
   }
 }
@@ -410,6 +498,10 @@ fn window_key_for_owner(p : Page, owner : String) -> Option[String] {
     Page::Screen(at) => Some(owner + "\u{2}screen\n" + at.station + "\n" + at.screen)
     Page::Terminal(at) if at.terminal != "" && terminal_base_id(at.terminal) != "new" => Some("terminal\n" + at.station + "\n" + at.terminal)
     .SideTab(f) if f.tab != "" => Some(owner + "\u{2}tab\n" + f.chat.station + "\n" + f.chat.session + "\n" + f.tab)
+    .DriveRead(at) => Some(owner + "\u{2}read\n" + at.station + "\n" + at.root.unwrap_or("") + "\n" + at.path)
+    .DrivePlay(at) => Some(owner + "\u{2}play\n" + at.station + "\n" + at.root.unwrap_or("") + "\n" + at.path)
+    .Service(station, job) => Some(owner + "\u{2}service\n" + station + "\n" + job)
+    .PreviewFile(station, key, path, _) => Some(owner + "\u{2}file\n" + station + "\n" + key + "\n" + path)
     _ => Option::None
   }
 }
@@ -565,6 +657,56 @@ pub fn lone_page_replace(next : Page) -> Unit {
 }
 
 ///|
+/// The page the window of this run this is shows changed to `next` in its place (a drive's film's next in its 选集):
+/// lone_page_replace's, what reads it carried over (window_page_srcs), the first window's stack following where its top
+/// was the page this window showed (its place there showing `next` held, never playing it a second time). Where another
+/// window of this run shows `next` already, that window to the front and nothing changed: whether it was put in place.
+pub fn window_here_replace(next : Page) -> Bool {
+  let wid = ui::current_window_id()
+  match signals::untracked(fn() { window_showing(next) }) {
+    Some(other) if other != wid => {
+      ui::window_front_here(other) |> ignore
+      return false
+    }
+    _ => ()
+  }
+  let was = lone_page.v
+  // (what plays it elsewhere, the first window's page of it, going on here as it is)
+  window_page_moves(next)
+  let src = mbt_compat::opt_bind(mbt_compat::opt_bind(was, window_key), fn(k) { mbt_compat::ordered_map_get_mapkey(window_page_srcs, k) })
+  lone_page_replace(next)
+  match (was, src) {
+    (Some(w), Some(s)) => {
+      window_page_srcs.remove(window_key(w).unwrap_or(""))
+      window_page_srcs.set(window_key(next).unwrap_or(""), s)
+    }
+    _ => ()
+  }
+  match was {
+    Some(w) if app.nav.top() == w => app.nav.replace(next)
+    _ => ()
+  }
+  true
+}
+
+///|
+/// Page `p`, taken back from a window of its own to the first window (移回主窗口), on top of the first window's stack:
+/// the pages over it there gone back from, else put on top.
+pub fn window_page_on_top(p : Page) -> Unit {
+  if app.nav.top() == p {
+    return
+  }
+  let pages = app.nav.pages()
+  for i in 0..<pages.length() {
+    if pages[i] == p {
+      app.nav.pop_to(i + 1) |> ignore
+      return
+    }
+  }
+  open_page(p)
+}
+
+///|
 /// Window `wid` of this run closed (@ui.when_window_closed): forgotten, and what it showed told (window_page_left).
 fn window_here_gone(wid : Int) -> Unit {
   guard mbt_compat::ordered_map_get_mapkey(windows_here_show, wid) is Some(p) else { return }
@@ -577,17 +719,46 @@ fn window_here_gone(wid : Int) -> Unit {
     _ => ()
   }
   match p {
+    .SideTab(f) if tab_windows_viewing.contains(window_key_for_owner(p, owner).unwrap_or("")) => {
+      // (a picture, a film or a song from the whole window's viewer, in no panel: its viewer let go of with it)
+      tab_windows_viewing.remove(window_key_for_owner(p, owner).unwrap_or(""))
+      tab_viewer_let_go(f.chat.station + ":" + f.chat.session, f.tab)
+      viewer_window_steps.remove(f.tab)
+    }
     .SideTab(f) => (window_tab_left.v)(f)
-    _ => (window_page_left.v)(p, owner)
+    _ => {
+      window_page_released(p, owner)
+      (window_page_left.v)(p, owner)
+    }
   }
   windows_here_changed()
+}
+
+///|
+/// Page `p` no window of this run shows now, its window closed (window_here_gone): what it held let go of, unless the
+/// first window's stack still has it (it is that page's then, let go of as it leaves: sfapp's pages_left), for a
+/// drive's text read (where it was, kept), a web service's page or a visualization's (its site view closed). A drive's
+/// film's player is let go of by its node as that goes (sf's player_opened).
+/// `owner`: the account it was opened under (window_key_for_owner's), whichever is in view since.
+fn window_page_released(p : Page, owner : String) -> Unit {
+  let key = window_key_for_owner(p, owner).unwrap_or("")
+  let src = mbt_compat::ordered_map_get_mapkey(window_page_srcs, key)
+  window_page_srcs.remove(key)
+  guard !(p is .DrivePlay(_)) && !app.nav.pages().contains(p) else { return }
+  match (p, src) {
+    (.DriveRead(at), _) => reader_left(at)
+    (.Service(station, job), Some(src)) => service_left(src, station, job)
+    (.PreviewFile(station, key, path, _), Some(src)) => service_left(src, station, "file:" + key + "\n" + path)
+    _ => ()
+  }
 }
 
 ///|
 /// The window showing `p`, where one is open, brought to the front and a toast here saying so: whether it was (the
 /// page is then not to be opened here as well). A window closed since is forgotten. (A chat's tab says no toast: the
 /// only words there are a screen's, and its window come to the front says it.)
-pub fn window_front(p : Page) -> Bool {
+pub fn window_front(p : Page, told? : Bool) -> Bool {
+  let told = told.unwrap_or(true)
   guard lone_page.v is Option::None && window_key(p) is Some(key) else { return false }
   guard mbt_compat::ordered_map_get_mapkey(windows_open, key) is Some(opened) else { return false }
   let there = match opened {
@@ -595,11 +766,93 @@ pub fn window_front(p : Page) -> Bool {
     .Run(what) => ui::window_front(what)
   }
   if there {
-    if !(p is .SideTab(_)) {
+    if told && window_runs_alone(p) {
       toast_later(sf::t("web-pages.screen.windowOpen"))
+    } else if told && !(p is .SideTab(_)) {
+      toast_later(sf::t("web-pages.window.openElsewhere"))
     }
   } else {
     windows_open.remove(key)
   }
   there
+}
+
+// One live view of each thing at a time (a chat's tab, a picture, a film or a song from the whole window's viewer, a
+// drive's text read or its film played, a web service's page, a visualization's): while a window of this run beside its
+// first shows it, the place it left shows none of it but that it is there (window_held_node: 跳转到窗口, 移回此处), every
+// way to it brings that window to the front (window_front), and it goes back where it was with what it holds as it is
+// (window_take_back), never read, played or opened again.
+
+///|
+/// The window of this run beside its first that shows `p` now, followed (open_window, window_gives_back, a window
+/// closed): None where none does.
+pub fn window_showing(p : Page) -> Option[Int] {
+  windows_here_version.get() |> ignore
+  guard window_key(p) is Some(key) else { return Option::None }
+  match mbt_compat::ordered_map_get_mapkey(windows_open, key) {
+    Some(.Here(wid)) if mbt_compat::ordered_map_contains_mapkey(windows_here_show, wid) => Some(wid)
+    _ => Option::None
+  }
+}
+
+///|
+/// Whether a window of this run beside its first shows `p` now, followed: what showed it here shows none of it then.
+pub fn window_shows(p : Page) -> Bool {
+  window_showing(p) is Some(_)
+}
+
+///|
+/// The window that shows `p` brought to the front at a press (跳转到窗口), saying nothing here: whether it was.
+pub fn window_jump(p : Page) -> Bool {
+  // (whichever window's runtime is in place as the press is told: the window that shows it, by its id)
+  match signals::untracked(fn() { window_showing(p) }) {
+    Some(wid) => ui::window_front_here(wid)
+    Option::None => false
+  }
+}
+
+///|
+/// Page `p` taken back from the window of this run that shows it (移回此处, 移回主窗口): what it holds handed back as it
+/// is (window_gives_back), the window closed, the first window to the front. Whether a window showed it.
+pub fn window_take_back(p : Page) -> Bool {
+  guard signals::untracked(fn() { window_showing(p) }) is Some(wid) else { return false }
+  // (told where it was only once the window is closed: what it holds, a site view, a player's picture, placed there
+  // after that window let go of it, never before)
+  window_gives_back(wid, told=false)
+  // (the press that asked it done first, in whichever window: closed as its frame ends, else at once)
+  ui::after_frame(fn() {
+    ui::window_close_here(wid)
+    windows_here_changed()
+  })
+  hostapi::window_front_id(0) |> ignore
+  true
+}
+
+///|
+/// Page `p` (a drive's text read or its film played, a web service's page, a visualization's) sent from where it is
+/// shown to a window of its own (在新窗口打开), what reads it `src`'s still: whether it went. Where it was, it shows
+/// that it is there from then on (window_held_node), the page staying where it is.
+pub fn window_detach(p : Page, src : Source) -> Bool {
+  guard window_opens_from_first(p) else { return false }
+  let key = window_key(p).unwrap_or("")
+  // (only a web service's page or a visualization's is let go of through its source, window_page_released)
+  let keeps_src = p is .Service(_, _) || p is .PreviewFile(_, _, _, _)
+  if keeps_src {
+    window_page_srcs.set(key, src)
+  }
+  if open_window(p) {
+    true
+  } else {
+    if keeps_src {
+      window_page_srcs.remove(key)
+    }
+    false
+  }
+}
+
+///|
+/// Whether chat tab `f` in a window of its own came there from the whole window's viewer (viewer_window_open), not from
+/// its chat's panel: given back there, not beside the chat. Followed.
+pub fn window_tab_viewing(f : TabFull) -> Bool {
+  tab_windows_viewing.contains(window_key(.SideTab(f)).unwrap_or(""))
 }

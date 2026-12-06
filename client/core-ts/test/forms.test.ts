@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { conform } from "../src/conform.ts";
 import { CoreError } from "../src/error.ts";
 import * as format from "../src/format.ts";
-import { DecisionForms, PolicyForms, ProfileFlows, Tokens } from "../src/forms.ts";
+import { ConnectFlows, DecisionForms, PolicyForms, ProfileFlows, Tokens } from "../src/forms.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { profile as shownProfile, signInOf } from "../src/present.ts";
 import type { Topic } from "../src/protocol.ts";
@@ -657,6 +657,43 @@ test("an_address_of_the_readers_own_and_its_protocol_are_asked_and_decide_what_i
   assert.deepEqual(flows.begin(topic, 1), { runtime: "codex", access: { kind: "env" } });
   assert.throws(() => flows.change(topic, 2, "edit", {}));
   assert.throws(() => flows.change(topic, 1, "edit", { provider: "nope" }));
+});
+
+test("weixin_rebind_does_not_report_done_until_connectId_is_saved", () => {
+  const s = store();
+  const flows = new ConnectFlows(s, () => undefined, () => {});
+  const topic: Topic = { topic: "connectFlow", station: "ws/st", form: "wx-rebind" };
+  const setOv = (regs: J[]) =>
+    s.set(overview, {
+      ok: {
+        weixin: true,
+        weixinRegistrations: regs,
+        connects: [{ id: "wc1", kind: "weixin", weixin: { botId: "wx_bot_1", hasToken: true } }],
+        profiles: [{ id: "p1", name: "Work", runtimes: ["claude"], models: ["claude-opus-5-5"], access: { kind: "subscription" }, check: { state: "ok" } }],
+      },
+    });
+  setOv([]);
+  flows.open(topic, 1, { rebindWeixin: "wc1" });
+  const [gen, name, params] = flows.begin(topic, 1, "register", {}, false);
+  assert.equal(name, "weixin.register");
+  assert.equal(params.rebindConnectId, "wc1");
+  flows.finish(topic, gen, "register", { ok: { id: "wr-rebind", url: "https://ilinkai.weixin.qq.com/qr", expiresAt: 9 } });
+
+  // Station reports state: "done" with connectId: null and an autoSave error -> MUST NOT close as done;
+  // instead ready() asks caller to try fallback createConnect once, keeping step on weixinScan.
+  setOv([{ id: "wr-rebind", url: "", expiresAt: 9, state: "done", botId: "wx_bot_1", connectId: null, rebindConnectId: "wc1", error: "save failed" }]);
+  assert.equal(flows.ready(topic), true);
+  let v = flows.value(topic);
+  assert.equal(v.step, "weixinScan");
+  assert.equal(v.weixin.connect, null);
+  assert.equal(v.weixin.error, "save failed");
+
+  // Once station persists and returns connectId -> transitions to done and needs no fallback create.
+  setOv([{ id: "wr-rebind", url: "", expiresAt: 9, state: "done", botId: "wx_bot_1", connectId: "wc1", rebindConnectId: "wc1", error: null }]);
+  assert.equal(flows.ready(topic), false);
+  v = flows.value(topic);
+  assert.equal(v.step, "done");
+  assert.equal(v.weixin.connect, "wc1");
 });
 
 test("LM Studio, llama.cpp and this machine's Ollama are offered where the station lists them, each with nothing to fill in", () => {

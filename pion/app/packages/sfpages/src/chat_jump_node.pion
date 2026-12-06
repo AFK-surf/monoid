@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -906,7 +907,7 @@ fn chat_float_stand(stand : view::View, jump : ChatJump, chat : String) -> Unit 
 /// Reading); what ⌘G opens it beside while it shows (`jump`'s outline_at). Its page's time on top `stint`.
 fn chat_outline_item(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, view : () -> sfbase::ChatView, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let chat = r.station + "\u{1}" + r.session
-  let button : mbt_compat::Ref[view::View] = mbt_compat::ref_new(o)
+  let button : signals::Ref[view::View] = mbt_compat::ref_new(o)
   let press = fn() {
     let cv = signals::untracked(view)
     guard cv.thread is Some(th) else { return }
@@ -965,8 +966,8 @@ struct RailTickKey {
   i : Int
   day : Bool
 }
-impl mbt_compat::MbtHash for RailTickKey {
-  fn hash_combine(self : RailTickKey, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for RailTickKey {
+  fn hash_combine(self : RailTickKey, hasher : collections::Hasher) -> Unit {
     self.i.hash_combine(hasher)
     self.day.hash_combine(hasher)
   }
@@ -976,7 +977,7 @@ pub fn RailTickKey::hash(self : RailTickKey) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for RailTickKey {
+impl collections::MapKey for RailTickKey {
   fn key_hash(self : RailTickKey) -> Int {
     mbt_compat::mbt_hash(self)
   }
@@ -1193,7 +1194,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         sfbase::go_to(r, seq)
       }
       // (the keys' or a screen reader's press: the outline beside it, at the message the reader is at)
-      let hover_close : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+      let hover_close : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
       sf::action_box_node(o, fn() { sf::t("web-main.outline.title") }, fn(press) {
         (hover_close.v)()
         let cv = signals::untracked(view)
@@ -1242,7 +1243,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
             Option::None => -1.0
           }
         }
-        let panel_held : mbt_compat::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
+        let panel_held : signals::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
         let panel_held_ver : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
         let hand = sf::hover_panel_node(tips, press, sf::t("web-main.outline.title"), fn(col, close) {
           let cv = signals::untracked(view)
@@ -1288,7 +1289,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         // (its ticks changed as the chat goes on while it shows (a message said, the reader moved along it): a live cause
         // of its own, judged as it reads them, so what comes on it and what moves along it goes its way, @view.transition;
         // as it is first there, at once)
-        let judged : mbt_compat::Ref[Option[Array[ChatRailTick]]] = mbt_compat::ref_new(Option::None)
+        let judged : signals::Ref[Option[Array[ChatRailTick]]] = mbt_compat::ref_new(Option::None)
         press.each(fn() {
           let ts = ticks.get()
           match judged.v {

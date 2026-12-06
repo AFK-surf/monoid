@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -36,8 +37,8 @@ import "view"
 /// drawn in as well (login_field), a login's card being in its chat and on its station's page at once.
 struct LoginsHere {
   pressed : sf::LiveMap[String, Bool]
-  fields : mbt_compat::OrderedMap[String, ui::Field]
-  last : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]
+  fields : collections::OrderedMap[String, ui::Field]
+  last : collections::OrderedMap[String, mbt_compat::MbtJson]
 }
 
 ///|
@@ -127,7 +128,7 @@ fn login_left(l : Option[mbt_compat::MbtJson], now : Double) -> Option[sfbase::L
 ///|
 /// What the core is asked for login `id` of `station` (login_of's, its card's; its chat's as it opens, sfbase's
 /// chat_opens): its `machineLogin`.
-fn login_ask(station : String, id : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+fn login_ask(station : String, id : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   sfbase::machine_login_ask(station, id)
 }
 
@@ -140,7 +141,7 @@ fn logins_of(core : settings::Core, station : String) -> Option[mbt_compat::MbtJ
 
 ///|
 /// What the core is asked for station `station`'s logins (logins_of's, its page's 登录's): its `machineLogins`.
-fn logins_ask(station : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+fn logins_ask(station : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   sfbase::machine_logins_ask(station)
 }
 

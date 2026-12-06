@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "settings"
@@ -597,7 +598,7 @@ pub fn fixture_json(json : String) -> sfbase::Source {
   let fallback = settings::flag(Some(screen), "fallback")
   let base = sffixture::fixture("")
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
-    let key : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(name))])
+    let key : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(name))])
     { let __mbt_mit_579 = mbt_compat::ordered_map_iter_lazy(params); while true { match (__mbt_mit_579.next)() { Some((k, v)) => {
       key.set(k, v)
     }, None => break } } }
@@ -880,8 +881,8 @@ pub fn open_mode(mode : String) -> Unit {
     // (in columns, 设计稿 open beside 文档: the page at it, chosen in the column before as coming to it chooses)
     sfbase::app.nav.push(sfbase::Page::Drive(if mode == "files-columns" { sfbase::DriveAt::{ ..docs, path: "设计稿" } } else { docs }))
     // what the made-up core is told before the first frame: the way shown, a tree's folder open, what is chosen
-    let browse = fn(params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
-      let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("owner", mbt_compat::MbtJson::String("page")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("root", mbt_compat::MbtJson::String(sffixture::fix_docs)), ("path", mbt_compat::MbtJson::String("")), ("place", mbt_compat::MbtJson::String(sfpages::place_name("page/0")))])
+    let browse = fn(params : collections::OrderedMap[String, mbt_compat::MbtJson]) {
+      let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("owner", mbt_compat::MbtJson::String("page")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("root", mbt_compat::MbtJson::String(sffixture::fix_docs)), ("path", mbt_compat::MbtJson::String("")), ("place", mbt_compat::MbtJson::String(sfpages::place_name("page/0")))])
       { let __mbt_mit_865 = mbt_compat::ordered_map_iter_lazy(params); while true { match (__mbt_mit_865.next)() { Some((k, v)) => {
         o.set(k, v)
       }, None => break } } }
@@ -1107,7 +1108,7 @@ pub fn fixture_corner_modes() -> Array[String] {
     "settings-connects-hub", "settings-connect-hub-source", "settings-connect-hub-hosted",
     "settings-new-connect", "settings-new-connect-platform", "settings-new-connect-scan", "settings-new-connect-app",
     // (a Comma connect's model step, and the pages of a Comma and a Feishu connect, none of their sessions yet)
-    "settings-new-connect-comma", "settings-connect-comma", "settings-connect-feishu",
+    "settings-new-connect-comma", "settings-connect-comma", "settings-connect-feishu", "settings-connect-auto", "settings-connect-auto-on", "settings-connect-comma-auto", "settings-connect-comma-auto-worker",
     // (Group offered and picked, a new group connect's server filled in, and a group connect's page)
     "settings-new-connect-platform-group", "settings-new-connect-group", "settings-connect-group",
     "settings-slack-app", "settings-memory", "settings-memory-doc", "settings-usage", "settings-archive", "settings-kept",

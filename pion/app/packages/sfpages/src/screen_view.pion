@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "motion"
@@ -73,7 +74,7 @@ struct ScreenUi {
   mut paste_from_key : Option[(String, Int)]
   mut paste_owed : Option[(Option[(String, Int)])]
   mut pasted_v : Bool
-  down_with : mbt_compat::OrderedMap[String, (String, String, Int, Int)]
+  down_with : collections::OrderedMap[String, (String, String, Int, Int)]
   mut awake : Bool
   mut sideways_told : Bool
   mut turnable : Bool
@@ -357,7 +358,7 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
       g.over(.Is(true), loc="src/sfpages/screen_view.mbt:408:7-408:23@stillfail").ground(.By(fn() { ui::tree_theme().color(if u.full.get() { .Theater } else { .Bg }) }), loc="src/sfpages/screen_view.mbt:408:7-408:108@stillfail") |> ignore
     }, loc="src/sfpages/screen_view.mbt:407:5-409:7@stillfail")
     |> ignore
-    let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let pg : ScreenPage = ScreenPage::{
       s: s,
       u: u,
@@ -656,7 +657,7 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
       screen_lease_set(src, key, holder_id, vis)
     }
   }
-  let pending : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let pending : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let apply = fn() {
     if pg.handed_to_window() {
       return
@@ -784,7 +785,7 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
   // the view's figures, each second of the clock while it is live and active (screen_count's, the frames' clock's whole
   // seconds): managed via `when_active(while_covered=true)` so resting removes the timer and waking resets the fps/bps
   // baseline (preventing accumulated spikes when returning to the screen).
-  let ticking : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+  let ticking : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
   let stats_active = mbt_compat::ref_new(false)
   let stop_tick = fn() {
     match ticking.v {
@@ -1000,7 +1001,7 @@ fn screen_native_acts(root : view::View, pg : ScreenPage, alive : () -> Bool) ->
 /// `holders` tracks ONLY real UI holders; `passkey_keepalive` is tracked separately so an in-flight passkey never
 /// masquerades as a real UI holder or prevents teardown when all UI hosts and standalone windows permanently close.
 struct ScreenLease {
-  holders : mbt_compat::OrderedMap[Int, Bool]
+  holders : collections::OrderedMap[Int, Bool]
   mut ever_had_holder : Bool
   mut passkey_keepalive : Bool
   mut src : sfbase::Source
@@ -1819,7 +1820,7 @@ pub fn screens_perf(span : Double) -> String {
 // kept across runs: the record's counts, put back as a screen closes (screens_perf)
 // moved to 00_init_order.pion: screens_perf_was
 
-fn __mbt_local_screen_life_node_tick_1(__mbt_cap_1_root : view::View, __mbt_cap_1_s : ScreenSess, __mbt_cap_1_stats_active : mbt_compat::Ref[Bool], __mbt_cap_1_ticking : mbt_compat::Ref[Option[() -> Unit]], __mbt_cap_1_u : ScreenUi, at : Double) -> Unit {
+fn __mbt_local_screen_life_node_tick_1(__mbt_cap_1_root : view::View, __mbt_cap_1_s : ScreenSess, __mbt_cap_1_stats_active : signals::Ref[Bool], __mbt_cap_1_ticking : signals::Ref[Option[() -> Unit]], __mbt_cap_1_u : ScreenUi, at : Double) -> Unit {
   __mbt_cap_1_ticking.v = Option::None
   if !__mbt_cap_1_stats_active.v || !__mbt_cap_1_root.alive() {
     return

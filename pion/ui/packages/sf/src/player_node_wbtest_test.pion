@@ -244,7 +244,7 @@ test "player_node fluid scrubber timeline and volume: 5pt rest, 7.5pt hover, 10p
         t.tree_frames_from_now()
         t.run_for(player_slider_settle_ms)
         for f in t.tree_frames() {
-          { let __mbt_aa_80 = f.laid; let __mbt_aa_81 = 0; let __mbt_aa_82 : String = "\{label} hover swell must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_80 == __mbt_aa_81) { panic("assert_eq failed at player_node_wbtest.mbt:268" + ": " + __mbt_aa_82) } }
+          { let __mbt_aa_80 = f.laid; let __mbt_aa_81 = 0; let __mbt_aa_82 : String = "\{label} hover swell must not relayout: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_80 == __mbt_aa_81) { panic("assert_eq failed at player_node_wbtest.mbt:268" + ": " + __mbt_aa_82) } }
         }
         { let __mbt_aa_83 = t.drawn_glass().length(); let __mbt_aa_84 = rest_glass; let __mbt_aa_85 : String = "\{label} hover must add 0 glass"; if !(__mbt_aa_83 == __mbt_aa_84) { panic("assert_eq failed at player_node_wbtest.mbt:270" + ": " + __mbt_aa_85) } }
         let tracks_hov = scrubber_bars(t, sl, track_col)
@@ -271,7 +271,7 @@ test "player_node fluid scrubber timeline and volume: 5pt rest, 7.5pt hover, 10p
       }
       t.run_for(player_slider_drag_ms)
       for f in t.tree_frames() {
-        { let __mbt_aa_100 = f.laid; let __mbt_aa_101 = 0; let __mbt_aa_102 : String = "narrow=\{narrow} \{label} drag must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_100 == __mbt_aa_101) { panic("assert_eq failed at player_node_wbtest.mbt:301" + ": " + __mbt_aa_102) } }
+        { let __mbt_aa_100 = f.laid; let __mbt_aa_101 = 0; let __mbt_aa_102 : String = "narrow=\{narrow} \{label} drag must not relayout: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_100 == __mbt_aa_101) { panic("assert_eq failed at player_node_wbtest.mbt:301" + ": " + __mbt_aa_102) } }
       }
       { let __mbt_aa_103 = t.drawn_glass().length(); let __mbt_aa_104 = rest_glass; let __mbt_aa_105 : String = "narrow=\{narrow} \{label} drag must add 0 glass"; if !(__mbt_aa_103 == __mbt_aa_104) { panic("assert_eq failed at player_node_wbtest.mbt:303" + ": " + __mbt_aa_105) } }
       // Release & move pointer off -> returns to 5pt with laid == 0 and 0 extra glass
@@ -289,7 +289,7 @@ test "player_node fluid scrubber timeline and volume: 5pt rest, 7.5pt hover, 10p
       }
       t.run_for(player_slider_settle_ms)
       for f in t.tree_frames() {
-        { let __mbt_aa_109 = f.laid; let __mbt_aa_110 = 0; let __mbt_aa_111 : String = "narrow=\{narrow} \{label} release must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_109 == __mbt_aa_110) { panic("assert_eq failed at player_node_wbtest.mbt:319" + ": " + __mbt_aa_111) } }
+        { let __mbt_aa_109 = f.laid; let __mbt_aa_110 = 0; let __mbt_aa_111 : String = "narrow=\{narrow} \{label} release must not relayout: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_109 == __mbt_aa_110) { panic("assert_eq failed at player_node_wbtest.mbt:319" + ": " + __mbt_aa_111) } }
       }
       { let __mbt_aa_112 = t.drawn_glass().length(); let __mbt_aa_113 = rest_glass; let __mbt_aa_114 : String = "narrow=\{narrow} \{label} settled must add 0 glass"; if !(__mbt_aa_112 == __mbt_aa_113) { panic("assert_eq failed at player_node_wbtest.mbt:321" + ": " + __mbt_aa_114) } }
       let tracks_done = scrubber_bars(t, sl, track_col)

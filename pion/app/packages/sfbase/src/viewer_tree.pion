@@ -9,6 +9,7 @@
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
 import "codec"
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "motion"
@@ -109,9 +110,9 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   sf::viewer_bars_at_once_lend(n, fn(at) {
     at == vw.bars_tapped_at && signals::untracked(fn() { vw.shown_kind() }) == Some(KImage)
   })
-  let top_zone_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let left_zone_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let right_zone_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let top_zone_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let left_zone_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let right_zone_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   // (over the pages, a modal layer: what is under it (the pages, the bar, what the shell draws round them) takes no key,
   // no wheel, no stop of Tab, and is read out none, as the old frame's modal overlay made it; what opens over all of it,
   // a menu, a sheet, its own)
@@ -732,7 +733,7 @@ fn Viewer::ground_ink(self : Viewer) -> Int64 {
 /// deterministic fail-open deadlines so closing can never deadlock.
 fn image_ends(n : view::View, vw : Viewer, _src : Source) -> Unit {
   // (closed and visually leaving: done at the end of the way it is said to go then)
-  let ends : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let ends : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   n.reacts(fn() {
     let phase = vw.close_phase.get()
     vw.fade.said()
@@ -794,7 +795,7 @@ fn image_ends(n : view::View, vw : Viewer, _src : Source) -> Unit {
   })
   // (constructive fail-open liveness: bound Grabbing and Decoding on the tree's deterministic clock so a silent host
   // drop or stalled decode can never lock the modal viewer on screen)
-  let wait_ends : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let wait_ends : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   n.reacts(fn() {
     let leaving_this = match pv_leaving.get() {
       Some(l) => physical_equal(l, vw)
@@ -1579,7 +1580,7 @@ fn Viewer::shown_on(self : Viewer, node : view::View) -> Double {
 
 ///|
 /// Track keyboard focus on a single bar control `v`, updating `vw.bar_focused` reactively.
-fn watch_bar_focus_node(v : view::View, vw : Viewer, seen : mbt_compat::OrderedMap[view::NodeId, Bool]) -> Unit {
+fn watch_bar_focus_node(v : view::View, vw : Viewer, seen : collections::OrderedMap[view::NodeId, Bool]) -> Unit {
   if seen.contains(v.id()) {
     return
   }
@@ -1606,7 +1607,7 @@ fn watch_bar_focus_node(v : view::View, vw : Viewer, seen : mbt_compat::OrderedM
 
 ///|
 /// Attach focus watchers to every currently focusable descendant inside `bar` (such as `back_node` and `close`).
-fn watch_bar_subtree_focus(bar : view::View, vw : Viewer, seen : mbt_compat::OrderedMap[view::NodeId, Bool]) -> Unit {
+fn watch_bar_subtree_focus(bar : view::View, vw : Viewer, seen : collections::OrderedMap[view::NodeId, Bool]) -> Unit {
   for f in bar.tree.focus_order() {
     if bar.tree.holds(bar.id(), f.id) {
       match bar.tree.view_of(f.id) {
@@ -1625,9 +1626,9 @@ fn watch_bar_subtree_focus(bar : view::View, vw : Viewer, seen : mbt_compat::Ord
 fn image_head(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, Double)) -> Unit {
   h.over(.Is(true), loc="src/sfbase/viewer_tree.mbt:1647:3-1647:19@stillfail") |> ignore
   let ink = fn() { sf::page_viewer_ink() }
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
-  let focus_seen : mbt_compat::OrderedMap[view::NodeId, Bool] = mbt_compat::ordered_map_new()
+  let focus_seen : collections::OrderedMap[view::NodeId, Bool] = mbt_compat::ordered_map_new()
   let watch_focus = fn(v : view::View) { watch_bar_focus_node(v, vw, focus_seen) }
   let whole = fn() { vw.bytes.get() is Some(_) }
   let dl = fn() { vw.download(src) }
@@ -1680,9 +1681,9 @@ fn image_head(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, 
 fn image_bar(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, Double)) -> Unit {
   h.over(.Is(true), loc="src/sfbase/viewer_tree.mbt:1725:3-1725:19@stillfail") |> ignore
   let ink = fn() { sf::page_viewer_ink() }
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
-  let focus_seen : mbt_compat::OrderedMap[view::NodeId, Bool] = mbt_compat::ordered_map_new()
+  let focus_seen : collections::OrderedMap[view::NodeId, Bool] = mbt_compat::ordered_map_new()
   let watch_focus = fn(v : view::View) { watch_bar_focus_node(v, vw, focus_seen) }
   sf::viewer_bar_watch_back(h, watch_focus)
   sf::viewer_bar_backdrop_lend(h, fn() {
@@ -1737,7 +1738,7 @@ fn image_bar(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, D
 /// that one at the press's moment (Viewer::go). Their tips in a layer of their own over all of it.
 fn image_steps(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, Double)) -> Unit {
   h.over(.Is(true), loc="src/sfbase/viewer_tree.mbt:1797:3-1797:19@stillfail") |> ignore
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   sf::viewer_steps_on_move(h, fn() {
     if !sf::pointer_rests() || vw.closing || marking.on {
@@ -1807,6 +1808,11 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   row.show(fn() { beside_offered(vw.file.path, vw.file.name) }, fn(r) {
     watch_focus(sf::tool_node(r, fn() { sf::ToolSaid::{ icon: "panel-open", label: sf::t("web-main.preview.moveBeside"), on: false, disabled: false } }, ink, corner, fn() { vw.move_beside(src) }, tip=tips, loc="src/sfbase/viewer_tree.mbt:1897:7-1904:8@stillfail"))
   }, loc="src/sfbase/viewer_tree.mbt:1895:3-1906:5@stillfail")
+  // 在新窗口打开: a chat's file a window of this run can show (Viewer::window_offered), what it holds handed there, the
+  // whole window closed
+  row.show(fn() { vw.window_offered() }, fn(r) {
+    watch_focus(sf::tool_node(r, fn() { sf::ToolSaid::{ icon: "external", label: sf::t("web-pages.screen.window"), on: false, disabled: false } }, ink, corner, fn() { vw.to_window() |> ignore }, tip=tips))
+  })
   let is_mini_app = fn() { vw.shown_kind() == Some(KMbui) || is_mbui_viz(vw.file.name) }
   // 分享 on a phone (shares_out): what is here handed to the system's share sheet; one told of, read whole first. Not
   // beside 预览 / 源码 (a table, a page) or for a `.mbui` mini-program: a phone's floating bar has no room for both with the name (words at 1.3)
@@ -1818,7 +1824,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   }, loc="src/sfbase/viewer_tree.mbt:1910:3-1924:5@stillfail")
   // 文件信息: anchored popover (Medium/Large) or sheet (Small) with full wrapped filename and structured metadata
   row.show(fn() { show_info && !is_mini_app() && !vw.coming() }, fn(r) {
-    let btn_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let btn_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let btn = sf::tool_node(r, fn() {
       sf::ToolSaid::{
         icon: "info",
@@ -2411,7 +2417,7 @@ fn viewer_player(n : view::View, src : Source, vw : Viewer) -> Unit {
         sf::player_node(s, m, vw.player_file(), stage, back_label=fn() { vw.desk_back(src) }, on_back=fn() { vw.shut_tree() }, still=fn() { if vw.shown_kind() == Some(KVideo) { vw.still(src) } else { "" } }, flying=fn() { tree_flies() }, going=fn() {
           vw.said_flying()
           vw.closing && !vw.tree_way.get()
-        }, move_beside=fn() { if beside_offered(vw.file.path, vw.file.name) { Some(fn() { vw.move_beside(src) }) } else { Option::None } }, loc="src/sfbase/viewer_tree.mbt:2572:9-2589:10@stillfail")
+        }, move_beside=fn() { if beside_offered(vw.file.path, vw.file.name) { Some(fn() { vw.move_beside(src) }) } else { Option::None } }, window=fn() { if vw.window_offered() { Some(fn() { vw.to_window() |> ignore }) } else { Option::None } }, loc="src/sfbase/viewer_tree.mbt:2572:9-2589:10@stillfail")
         |> ignore
       }
       Option::None => ()

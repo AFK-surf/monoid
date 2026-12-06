@@ -113,46 +113,46 @@ pub fn sql_chat_overlaid() -> String {
   "      ORDER BY (SELECT s.key FROM json_each(?3) AS s WHERE s.value = c.station), c.ord, c.id"
 }
 
-let counts_head : String = "SELECT count(*)\n      FROM chat AS c INDEXED BY chat_listed\n"
+let counts_head : String = "SELECT count(*),sum(c.state IS 'run')\n      FROM chat AS c INDEXED BY chat_listed\n"
 
-let counts_tag_head : String = "SELECT count(*)\n      FROM chat_tag AS t INDEXED BY chat_tag_station\n"
+let counts_tag_head : String = "SELECT count(*),sum(t.state IS 'run')\n      FROM chat_tag AS t INDEXED BY chat_tag_station\n"
 
 /// `counts`.
-pub fn sql_chat_counts() -> String {
+pub fn sql_chat_counts(stations : String = "IN (SELECT value FROM json_each(?1))") -> String {
   counts_head +
-  "      WHERE c.station IN (SELECT value FROM json_each(?1)) AND c.archived = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)\n" +
+  "      WHERE c.station " + stations + " AND c.archived = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)\n" +
   "        AND (?5 = '' OR c.thread IS NULL OR instr(?5, char(1) || c.station || char(2) || c.thread || char(1)) = 0)\n" +
   "        AND (?6 = '' OR c.session IS NULL OR instr(?6, char(1) || c.station || char(2) || c.session || char(1)) = 0)"
 }
 
 /// `countsProject`.
-pub fn sql_chat_counts_project() -> String {
+pub fn sql_chat_counts_project(stations : String = "IN (SELECT value FROM json_each(?1))") -> String {
   counts_head +
-  "      WHERE c.station IN (SELECT value FROM json_each(?1)) AND c.archived = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)\n" +
+  "      WHERE c.station " + stations + " AND c.archived = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)\n" +
   "        AND ((?5 = 1 AND (c.project IS NULL OR c.project = '')) OR (?5 = 2 AND c.project = ?6))\n" +
   "        AND (?7 = '' OR c.thread IS NULL OR instr(?7, char(1) || c.station || char(2) || c.thread || char(1)) = 0)\n" +
   "        AND (?8 = '' OR c.session IS NULL OR instr(?8, char(1) || c.station || char(2) || c.session || char(1)) = 0)"
 }
 
 /// `countsTag`.
-pub fn sql_chat_counts_tag() -> String {
+pub fn sql_chat_counts_tag(stations : String = "IN (SELECT value FROM json_each(?1))") -> String {
   counts_tag_head +
-  "      WHERE t.station IN (SELECT value FROM json_each(?1)) AND t.archived = 0 AND t.tag = ?2 AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND t.led = 0 AND (?5 = 0 OR t.watched = 1)\n" +
+  "      WHERE t.station " + stations + " AND t.archived = 0 AND t.tag = ?2 AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND t.led = 0 AND (?5 = 0 OR t.watched = 1)\n" +
   project_terms_t
 }
 
 /// `countsUnread`.
-pub fn sql_chat_counts_unread() -> String {
+pub fn sql_chat_counts_unread(stations : String = "IN (SELECT value FROM json_each(?1))") -> String {
   counts_head +
-  "      WHERE c.station IN (SELECT value FROM json_each(?1)) AND c.archived = 0 AND c.unread = 1\n" +
+  "      WHERE c.station " + stations + " AND c.archived = 0 AND c.unread = 1\n" +
   "        AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)\n" +
   project_terms_c
 }
 
 /// `countsTagUnread`.
-pub fn sql_chat_counts_tag_unread() -> String {
+pub fn sql_chat_counts_tag_unread(stations : String = "IN (SELECT value FROM json_each(?1))") -> String {
   counts_tag_head +
-  "      WHERE t.station IN (SELECT value FROM json_each(?1)) AND t.archived = 0 AND t.tag = ?2 AND t.unread = 1\n" +
+  "      WHERE t.station " + stations + " AND t.archived = 0 AND t.tag = ?2 AND t.unread = 1\n" +
   "        AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND t.led = 0 AND (?5 = 0 OR t.watched = 1)\n" +
   project_terms_t
 }
@@ -353,21 +353,43 @@ fn count_params(q : ChatWindowQuery, f : ChatListFilter, with_project : Bool) ->
 
 /// The count of the rows `f` filters across the list's stations, without those read separately (`#window`'s
 /// `counts`: `countsTagUnread`, `countsUnread`, `countsTag`, `countsProject` or `counts`).
-pub fn query_chat_count(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) -> sql::SqlResult[Int] {
-  let (stmt, with_project) = match f.tag {
-    Some(_) => (if f.unread { sql_chat_counts_tag_unread() } else { sql_chat_counts_tag() }, true)
-    None => if f.unread {
-      (sql_chat_counts_unread(), true)
-    } else if f.project_mode != 0 {
-      (sql_chat_counts_project(), true)
-    } else {
-      (sql_chat_counts(), false)
+pub fn read_chat_counts(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts : Map[String, (Int, Int)]) -> sql::SqlResult[Unit] {
+  let with_project = f.tag.is_some() || f.unread || f.project_mode != 0
+  let statement = fn(stations : String) -> String {
+    match f.tag {
+      Some(_) => if f.unread { sql_chat_counts_tag_unread(stations) } else { sql_chat_counts_tag(stations) }
+      None => if f.unread { sql_chat_counts_unread(stations) } else if with_project { sql_chat_counts_project(stations) } else { sql_chat_counts(stations) }
     }
   }
-  match db.all(stmt, params=count_params(q, f, with_project)) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.length() == 0 { 0 } else { sql::col_int(rows[0], 0) })
+  // Read each cold station through its own index, in one request to the SQLite host.
+  // A join of one-row aggregates returns one pair of integers per station, in request order.
+  let mut start = 0
+  while start < q.stations.length() {
+    let end = if start + 32 < q.stations.length() { start + 32 } else { q.stations.length() }
+    let places : Array[String] = []
+    for i in start..<end { places.push(q.stations[i]) }
+    let args = count_params(ChatWindowQuery::{ ..q, stations: places }, f, with_project)
+    let mut query = statement("IN (SELECT value FROM json_each(?1))")
+    if places.length() > 1 {
+      let parts : Array[String] = []
+      for i in 0..<places.length() {
+        let station = "= json_extract(?1, '$[" + i.to_string() + "]')"
+        parts.push("(" + statement(station) + ")")
+      }
+      query = "SELECT * FROM " + parts.join(" CROSS JOIN ")
+    }
+    match db.all(query, params=args) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for i in 0..<places.length() {
+          let pair = if rows.length() == 0 { (0, 0) } else { (sql::col_int(rows[0], i*2), sql::col_int(rows[0], i*2+1)) }
+          counts.set(places[i], pair)
+        }
+      }
+    }
+    start = end
   }
+  sql::SqlResult::Ok(())
 }
 
 /// The project groups' counts across the list's stations of the rows `f` filters but those apart (`#window`'s `groupSummary*`).

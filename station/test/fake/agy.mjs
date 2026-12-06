@@ -374,6 +374,18 @@ for await (const line of createInterface({ input: process.stdin })) {
         continue;
       }
     }
+    if (text === 'deaf-silent') { deaf = true; continue; }
+    if (text === 'hold-bg-call') {
+      update({ sessionUpdate: 'tool_call', toolCallId: 'bg1', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'npm run dev' } });
+      continue;
+    }
+    if (text === 'deaf-bg-call' || text === 'deaf-bg-and-fg') {
+      deaf = true;
+      update({ sessionUpdate: 'tool_call', toolCallId: 'bg1', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'npm run dev' } });
+      update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'continuing after background' } });
+      if (text === 'deaf-bg-and-fg') update({ sessionUpdate: 'tool_call', toolCallId: 'd1', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'sleep 3600' } });
+      continue;
+    }
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } });
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'first ' } });
     if (text === 'hold' || text === 'hold-steer' || text.includes('hold-turn')) continue;

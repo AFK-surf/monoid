@@ -14,6 +14,7 @@ import "motion"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 import "view"
 
@@ -24,7 +25,7 @@ import "view"
 ///|
 /// What is shared over another app (the fixture's share-in), its sheet risen, 390 by 844 to touch, a toast with its
 /// action (撤销, counted in `runs`) said and come in.
-fn over_sheet(runs : mbt_compat::Ref[Int]) -> ui::Tester {
+fn over_sheet(runs : signals::Ref[Int]) -> ui::Tester {
   new_run()
   let src = sffixture::fixture("share-in")
   open_drive_fixture("share-in")

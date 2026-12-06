@@ -10,6 +10,7 @@
 
 import "mbt_compat"
 import "sfbase"
+import "signals"
 import "ui"
 
 // The layout is the screen's, never the hand's: each page with touch and with keyboard and mouse,
@@ -36,7 +37,7 @@ import "ui"
 /// its screens: in its Mac windows, no window buttons in their top row, the bell lit with its panel open stands off
 /// the window's corner (to be stood right apart from this). A Windows window's corner is too square to follow.
 test "the hand grows no row of 待处理: a station offline and a decision to let go, 忽略 shown, as tall as at rest" {
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   // (made as the window's tree is first made, its fake host in place: what the app's state and shell are made of)
   let made = fn() {
     match src.v {
@@ -60,7 +61,7 @@ test "the hand grows no row of 待处理: a station offline and a decision to le
 /// 待处理 beside the rail's bell: the long jobs' names, the chats' titles and the station's trouble start on one line, their
 /// dots in one column (pengxiao, 2026-11-12: the chats' 11 left of the jobs' over them).
 test "待处理's rows, a long job's and a chat's, start their words on one line" {
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src.v {
       Some(s) => s
@@ -86,7 +87,7 @@ test "待处理's rows, a long job's and a chat's, start their words on one line
 /// its foot (全部已读, 通知设置) stays at the panel's foot in the window, where it was at first (pengxiao, 2026-11-12:
 /// 全部已读 was the last thing of the list, out of sight till scrolled to its end).
 test "待处理 longer than the window: its list scrolls, 全部已读 stays in sight at its foot" {
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src.v {
       Some(s) => s
@@ -128,7 +129,7 @@ test "待处理 longer than the window: its list scrolls, 全部已读 stays in 
 /// Page `mode` in window `win`, pointed at by `hand`, as laid out once it has opened.
 fn hand_layout(mode : String, win : (String, Double, Double, Int), hand : ui::Pointing) -> String {
   let (_, w, h, platform) = win
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   // (made as the window's tree is first made, its fake host in place: what the app's state and shell are made of)
   let made = fn() {
     match src.v {

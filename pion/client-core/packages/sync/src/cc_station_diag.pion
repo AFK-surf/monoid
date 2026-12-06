@@ -19,6 +19,8 @@ pub struct StationLinkSeen {
   cause : Option[String]
   /// Why, in words (`link.ts` `Link.state`'s `message`: a refusal's, a failure's, the stream gone silent or ended).
   message : Option[String]
+  /// Which side is too old (`link.ts` `TooOld`: `"app"` or `"station"`), when answered 426.
+  old : Option[String]
   /// Down and tried again now (`#retrying`).
   retrying : Bool
   /// Said by its stream (`StationEvents::link_said`), not made of its state alone.
@@ -31,7 +33,7 @@ pub struct StationLinkSeen {
 
 /// A link of `state` with nothing more said of it.
 fn link_seen(state : String, last : Option[String], cause : Option[String], misses : Int, retry_at : Option[Int64], down_at : Option[Int64]) -> StationLinkSeen {
-  StationLinkSeen::{ state, last, cause, message: None, retrying: false, told: false, misses, retry_at, down_at }
+  StationLinkSeen::{ state, last, cause, message: None, old: None, retrying: false, told: false, misses, retry_at, down_at }
 }
 
 /// The state of `st`'s stream as the runtime drains it (`CoreEvent::ConnectionChanged`), kept for its diagnostics;
@@ -92,6 +94,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
         last: link.last,
         cause,
         message: link.message(self.lang),
+        old: link.too_old(),
         retrying: link.retrying,
         told: true,
         misses: missed,
@@ -114,6 +117,12 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   }
   let came_back = seen.state == "online" && (match was { Some(w) => w.state != "online"; None => true })
   self.station_links.set(st, seen)
+  if seen.state != "online" {
+    match self.station_contacts.get(st) {
+      Some(contact) => { let _ = contact.flush(self.choose_now()) }
+      None => ()
+    }
+  }
   self.links_moved()
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationDiag" && topic_text(t, "station") == st })
   self.machine_logins_link_moved(st)
@@ -122,6 +131,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   self.resources_tune()
   // (reached again: the files its drafts kept waiting go up now, `link.ts` `setLink`'s `composers.stationBack`)
   if came_back {
+    self.search_station_attached(st)
     self.composer_station_back(st)
     // (and what was to go to it while it was not, taken for down, goes now: `viewCalls.stationBack`)
     self.local_outbox.flush_station_offline(self.rt, st)
@@ -164,6 +174,10 @@ pub fn ClientCore::station_link_json(self : ClientCore, st : String) -> Option[b
   }
   match seen.cause {
     Some(c) => fs.push(("cause", base_codec::json_str(c)))
+    None => ()
+  }
+  match seen.old {
+    Some(o) => fs.push(("old", base_codec::json_str(o)))
     None => ()
   }
   Some(base_codec::json_obj(fs))
@@ -209,8 +223,8 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
     // (none told yet: up where the host's link is, else being opened)
     None => link_seen(if self.link_up(st) { "online" } else { "connecting" }, None, None, 0, None, None)
   }
-  let last_seen = match base_codec::json_get(listed, "last_seen") {
-    Some(base_codec::Json::Num(n, _)) => if n > 0.0 { Some(n.to_int64()) } else { None }
+  let last_seen = match self.station_last_seen_with_cloud(st, base_codec::json_get(listed, "last_seen")) {
+    Some(n) if n > 0.0 => Some(n.to_int64())
     _ => None
   }
   let input = views::StationDiagInput::{

@@ -1397,9 +1397,9 @@ test("the_configurations_used_most_keep_their_context_each_on_its_own", async ()
   core.inner.choose.used("ws/st", { ...opus, context: 300_000 });
   core.inner.choose.used("ws/st", { ...opus, context: null });
   // (one no longer offered: none of it)
-  core.inner.choose.used("ws/st", { ...opus, context: 400_000 });
-  core.inner.choose.used("ws/st", { ...opus, context: 400_000 });
-  core.inner.choose.used("ws/st", { ...opus, context: 400_000 });
+  core.inner.choose.used("ws/st", { ...opus, context: 450_000 });
+  core.inner.choose.used("ws/st", { ...opus, context: 450_000 });
+  core.inner.choose.used("ws/st", { ...opus, context: 450_000 });
   await host.settle();
   apply(host, values);
   assert.deepEqual(v(values, 1).combos.map((c: J) => [c.model, c.context ?? null, c.text]), [["claude-opus-5-5", 300_000, "CC · High · 300K"], ["claude-opus-5-5", null, "CC · High"]]);
@@ -1716,6 +1716,55 @@ test("a Comma connect's Workers get a model control of their own (connect-worker
   await ask(host, core, ui, 9, "pick.save", { station: "ws/st", of: "connect-worker:c1" });
   const back = host.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/admin/api/connects/c1")).map((r) => JSON.parse(new TextDecoder().decode(r.body!)));
   assert.deepEqual(back, [{ workerBind: null }]);
+  core.close();
+});
+
+test("a connect's automatic run: its page says its decision models and runs, each tier picked (connect-tier:) and saved with the others", async () => {
+  const tiers = { low: { runtime: "codex", model: "gpt-6-astra", effort: "low" }, medium: { runtime: "claude", model: "claude-opus-5-5", effort: "medium" }, high: { runtime: "claude", model: "claude-opus-5-5", effort: "high" } };
+  const autoModels = [{ id: "jev-latest", name: "Jev" }];
+  const connect = (id: string, kind: string, extra: J) => ({ id, name: id, kind, mode: "multi-session", requireMention: true, enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", effort: "medium" }, connection: { state: "connected" }, slack: { appToken: "", botToken: "" }, sessions: 0, ...extra });
+  const { host, core } = await started({
+    ...base(),
+    "GET /overview": {
+      ...overview,
+      connectRuntimeChange: true,
+      connects: [
+        connect("on", "slack", { bind: { runtime: "claude", model: "claude-opus-5-5", effort: "medium", auto: { decisionModel: "jev-latest", tiers } }, autoModels }),
+        connect("off", "slack", { autoModels }),
+        connect("none", "slack", { autoModels: [] }),
+        connect("old", "slack", {}),
+        connect("cm", "comma", { workerBind: { runtime: "claude", auto: { decisionModel: "jev-latest", tiers } }, autoModels }),
+      ],
+      profiles: [profile("p2", "claude", ["claude-opus-5-5"], true, 80), profile("p3", "codex", ["gpt-6-astra"], true, 0)],
+    },
+    "PUT /connects/on": { ok: true },
+    "PUT /connects/cm": { ok: true },
+  });
+  const ui = core.connect();
+  const ids = ["on", "off", "none", "old", "cm"];
+  ids.forEach((id, i) => subscribe(core, ui, i + 1, { topic: "connect", scope: "ws", station: "ws/st", id }));
+  subscribe(core, ui, 10, { topic: "pick", station: "ws/st", of: "connect-tier:on:low" });
+  subscribe(core, ui, 11, { topic: "pick", station: "ws/st", of: "connect-tier:on:high" });
+  subscribe(core, ui, 12, { topic: "pick", station: "ws/st", of: "connect-worker-tier:cm:low" });
+  await host.settle();
+  const values = new Map();
+  apply(host, values);
+  assert.deepEqual(v(values, 1).auto, { models: [{ id: "jev-latest", name: "Jev" }], run: { decisionModel: "jev-latest", decisionName: "Jev" } });
+  assert.deepEqual(v(values, 2).auto, { models: [{ id: "jev-latest", name: "Jev" }] }, "offered, not on");
+  assert.equal(v(values, 3).auto, undefined, "no decision model and none on: not offered");
+  assert.equal(v(values, 4).auto, undefined, "a station from before: not offered");
+  assert.deepEqual(v(values, 5).auto.worker, { decisionModel: "jev-latest", decisionName: "Jev" });
+  assert.deepEqual([v(values, 10).value.runtime, v(values, 10).value.model, v(values, 10).value.effort], ["codex", "gpt-6-astra", "low"]);
+  assert.deepEqual([v(values, 11).value.runtime, v(values, 11).value.effort], ["claude", "high"]);
+  assert.equal(v(values, 12).value.runtime, "codex");
+  await ask(host, core, ui, 13, "pick.set", { station: "ws/st", of: "connect-tier:on:high", effort: "max" });
+  await ask(host, core, ui, 14, "pick.save", { station: "ws/st", of: "connect-tier:on:high" });
+  const put = host.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/admin/api/connects/on")).map((r) => JSON.parse(new TextDecoder().decode(r.body!)));
+  assert.deepEqual(put, [{ bind: { auto: { decisionModel: "jev-latest", tiers: { high: { model: "claude-opus-5-5", effort: "max", profile: null, runtime: "claude" } } } } }]);
+  await ask(host, core, ui, 15, "pick.set", { station: "ws/st", of: "connect-worker-tier:cm:low", effort: "medium" });
+  await ask(host, core, ui, 16, "pick.save", { station: "ws/st", of: "connect-worker-tier:cm:low" });
+  const worker = host.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/admin/api/connects/cm")).map((r) => JSON.parse(new TextDecoder().decode(r.body!)));
+  assert.deepEqual(worker, [{ workerBind: { auto: { decisionModel: "jev-latest", tiers: { low: { model: "gpt-6-astra", effort: "medium", profile: null, runtime: "codex" } } } } }]);
   core.close();
 });
 
@@ -3810,6 +3859,76 @@ test("connect_wizard_rechecks_a_scan_done_before_the_register_request_finishes",
   await host.settle();
   assert.equal(stationPosted(host, "/feishu/connects").length, 1);
   assert.equal(core.inner.forms.connects.value(connectTopic("quick")).feishu.connect, "quick-bot");
+  core.close();
+});
+
+test("connect_wizard_offers_weixin_qr_pin_verify_and_rebind", async () => {
+  const { host, core } = await choosing();
+  const withWeixin = (regs: J[], connects: J[] = []) => {
+    const at = { topic: "overview", station: "ws/st" };
+    core.inner.data.set(at, { ...(structuredClone(core.inner.store.get(at)) as J), weixin: true, weixinRegistrations: regs, connects });
+  };
+  const waiting = { id: "wx1", url: "https://liteapp.weixin.qq.com/q/7GiQu1?qrcode=abc", expiresAt: 1_790_000_600_000, state: "waiting", error: null, botId: null, connectId: null, rebindConnectId: null };
+  const verifiedReg = { ...waiting, state: "done", botId: "bot_wx@im.bot", connectId: "wx-bot" };
+  const rebindWaiting = { id: "wx2", url: "https://liteapp.weixin.qq.com/q/7GiQu1?qrcode=def", expiresAt: 1_790_000_600_000, state: "waiting", error: null, botId: null, connectId: null, rebindConnectId: "wx-bot" };
+  stationReplies(host, (req) => {
+    const path = req.url.replace("https://stillfail.test/admin/api", "");
+    if (req.method === "POST" && path === "/weixin/registrations") {
+      const body = req.body ? JSON.parse(typeof req.body === "string" ? req.body : new TextDecoder().decode(req.body)) : {};
+      const reg = body.rebindConnectId ? rebindWaiting : waiting;
+      return { id: reg.id, url: reg.url, expiresAt: reg.expiresAt, overview: { ...(structuredClone(core.inner.store.get({ topic: "overview", station: "ws/st" })) as J), weixin: true, weixinRegistrations: [reg] } };
+    }
+    if (req.method === "POST" && path === "/weixin/registrations/wx1/verify") {
+      return { id: "wx1", state: "done", overview: { ...(structuredClone(core.inner.store.get({ topic: "overview", station: "ws/st" })) as J), weixin: true, weixinRegistrations: [verifiedReg] } };
+    }
+    if (path === "/weixin/connects") return { id: "wx-bot" };
+    return undefined;
+  });
+  const ui = core.connect();
+  const topic = connectTopic("weixin");
+  const form = { station: "ws/st", form: "weixin" };
+  withWeixin([]);
+  await ask(host, core, ui, 1, "connect.flow.open", form);
+  const flow = core.inner.forms.connects;
+  let view = flow.value(topic);
+  assert.deepEqual([view.step, view.platforms], ["platform", ["slack", "weixin"]]);
+  flow.go(topic, ui, "weixinBind");
+  view = flow.value(topic);
+  assert.deepEqual([view.step, view.platform, view.back, view.number, view.total], ["weixinBind", "weixin", "platform", 2, 3]);
+  await ask(host, core, ui, 2, "pick.set", { station: "ws/st", of: "connect-new:weixin", model: "gpt-6-astra", runtime: "codex" });
+  await ask(host, core, ui, 3, "pick.save", { station: "ws/st", of: "connect-new:weixin" });
+  await ask(host, core, ui, 4, "connect.flow.register", form);
+  const regReq = stationPosted(host, "/weixin/registrations")[0];
+  assert.deepEqual([regReq.bind.runtime, regReq.bind.model, regReq.mode], ["codex", "gpt-6-astra", "multi-session"]);
+  view = flow.value(topic);
+  assert.equal(view.step, "weixinScan");
+  assert.equal(view.weixin.registration.id, "wx1");
+  assert.ok(view.weixin.qr && view.weixin.qr.size >= 21);
+  const shaped = present.decorate(topic, structuredClone(view), { now: 0, offsetMin: 0 });
+  assert.ok("ok" in conform("ConnectFlowView", shaped), JSON.stringify(conform("ConnectFlowView", shaped)));
+  // Transition to PIN verify state
+  withWeixin([{ ...waiting, state: "verify" }]);
+  await host.settle();
+  view = flow.value(topic);
+  assert.deepEqual([view.weixin.needsVerify, view.weixin.canVerify, view.weixin.qr ?? null], [true, false, null]);
+  await ask(host, core, ui, 5, "connect.flow.edit", { ...form, input: { weixin: { code: " 123456 " } } });
+  assert.equal(flow.value(topic).weixin.canVerify, true);
+  await ask(host, core, ui, 6, "connect.flow.verify", form);
+  await host.settle();
+  assert.deepEqual(stationPosted(host, "/weixin/registrations/wx1/verify")[0], { code: "123456" });
+  view = flow.value(topic);
+  assert.deepEqual([view.step, view.weixin.connect], ["done", "wx-bot"]);
+  // Rebind flow starts on weixinScan directly without needing model picker
+  const rebindTopic = connectTopic("weixin-rebind");
+  const rebindForm = { station: "ws/st", form: "weixin-rebind" };
+  await ask(host, core, ui, 7, "connect.flow.open", { ...rebindForm, input: { rebindWeixin: "wx-bot" } });
+  view = flow.value(rebindTopic);
+  assert.deepEqual([view.step, view.platform, view.back, view.number, view.total, view.weixin.rebind], ["weixinScan", "weixin", "close", 1, 1, "wx-bot"]);
+  await ask(host, core, ui, 8, "connect.flow.register", rebindForm);
+  assert.deepEqual(stationPosted(host, "/weixin/registrations")[1], { rebindConnectId: "wx-bot" });
+  withWeixin([{ ...rebindWaiting, state: "done", botId: "bot_wx2@im.bot", connectId: "wx-bot" }]);
+  await host.settle();
+  assert.deepEqual([flow.value(rebindTopic).step, flow.value(rebindTopic).weixin.connect], ["done", "wx-bot"]);
   core.close();
 });
 

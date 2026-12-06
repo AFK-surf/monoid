@@ -1075,7 +1075,7 @@ test "with a finger at Small, whatever kind of sheet closes for whatever kind: t
   let kinds = kinds_of(Anchor::At(0.0, 0.0, 0.0, 0.0), "", fn() { }).length()
   for i in 0..<kinds {
     for j in 0..<kinds {
-      let named : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+      let named : signals::Ref[String] = mbt_compat::ref_new("")
       let t = presenting_tester(phone, fn(from) {
         let nexts = kinds_of(from, "完成", fn() { })
         let firsts = kinds_of(from, "下一步", nexts[j].1)
@@ -1541,7 +1541,7 @@ test "Menu -> Confirm lifecycle: run() opening another confirm does not reuse cl
   { let __mbt_aa_475 = presenting(); if __mbt_aa_475 { panic("assertion failed at presenters_wbtest.mbt:1730: expected false") } }
 
   // 2) ChoiceHeld delayed confirm pushes inline; stale ChoiceHeld after dismiss calls let_go()
-  let held_ref : mbt_compat::Ref[Option[ChoiceHeld]] = mbt_compat::ref_new(Option::None)
+  let held_ref : signals::Ref[Option[ChoiceHeld]] = mbt_compat::ref_new(Option::None)
   let let_go_count = mbt_compat::ref_new(0)
   let t2 = presenting_tester(desk, fn(from) {
     menu([Some(menu_item_of("异步检查", fn() {
@@ -1700,7 +1700,7 @@ test "Nested Menu -> Submenu -> Confirm, Small Menu -> short Pick -> Confirm, Ch
 
   // 3) ChoiceHeld pop-during-wait invalidation on both Large and Small
   for tier in [desk, phone] {
-    let held_ref : mbt_compat::Ref[Option[ChoiceHeld]] = mbt_compat::ref_new(Option::None)
+    let held_ref : signals::Ref[Option[ChoiceHeld]] = mbt_compat::ref_new(Option::None)
     let let_go_n = mbt_compat::ref_new(0)
     let pushed_n = mbt_compat::ref_new(0)
     let tc = presenting_tester(tier, fn(from) {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "signals"
 
@@ -78,12 +79,12 @@ pub fn held_end() -> Unit {
 
 ///|
 /// The topic `name` with `params`, read for `scope` (let go of with it: let_go).
-pub fn hold(src : Source, scope_ : String, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> signals::Computed[TopicState] {
+pub fn hold(src : Source, scope_ : String, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> signals::Computed[TopicState] {
   let key = name + "\u{1}" + mbt_compat::MbtJson::Object(params).stringify()
   let topics = match mbt_compat::ordered_map_get_mapkey(held_topics, scope_) {
     Some(m) => m
     Option::None => {
-      let m : mbt_compat::OrderedMap[String, HeldTopic] = mbt_compat::ordered_map_new()
+      let m : collections::OrderedMap[String, HeldTopic] = mbt_compat::ordered_map_new()
       held_topics.set(scope_, m)
       m
     }
@@ -112,7 +113,7 @@ pub fn hold(src : Source, scope_ : String, name : String, params : mbt_compat::O
 ///|
 /// The topic `name` with `params` as `scope` holds it of `src`, where it does (hold's); None where it holds none such.
 /// It asks nothing and holds nothing.
-fn held_state(src : Source, scope_ : String, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[signals::Computed[TopicState]] {
+fn held_state(src : Source, scope_ : String, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[signals::Computed[TopicState]] {
   let key = name + "\u{1}" + mbt_compat::MbtJson::Object(params).stringify()
   match mbt_compat::ordered_map_get_mapkey(held_topics, scope_) {
     Some(m) =>

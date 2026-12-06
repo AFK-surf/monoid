@@ -3,14 +3,17 @@ name = "host_connects"
 version = "0.1.0"
 
 [dependencies]
+host_vault = { path = "../host_vault" }
 cookie = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "28205e0a433d812029db782263e9b7792bca6793", subdir = "packages/cookie" }
 protobuf = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "protobuf-v0.1.1", subdir = "packages/protobuf" }
 host_native = { path = "../host_native" }
 host_runtime = { path = "../host_runtime" }
 host_http = { path = "../host_http" }
+host_devices = { path = "../host_devices" }
 host_upkeep = { path = "../host_upkeep" }
 host_mesh = { path = "../host_mesh" }
 base_codec = { path = "../../base/packages/base_codec" }
+wire = { path = "../../base/packages/wire" }
 js_json = { path = "../../station/packages/js_json" }
 station_common = { path = "../../station-main/packages/station_common" }
 station_connects = { path = "../../station-main/packages/station_connects" }
@@ -35,13 +38,14 @@ net = { git = "https://github.com/AFK-surf/pion.git", rev = "ce7ca6a281496de4a38
 proc = { git = "https://github.com/AFK-surf/pion.git", rev = "ce7ca6a281496de4a387dc39b1b4ea13775f957c", subdir = "std/proc" }
 
 [link.linux]
-c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c"]
+c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c", "native/sim_pdf.c", "native/desktop_linux_pad.c"]
 libs = ["pthread", "util"]
 
 [link.macos]
-c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c"]
+c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c", "native/sim_pdf.c", "native/desktop_linux_pad.c"]
 libs = ["pthread"]
+frameworks = ["CoreGraphics", "ImageIO"]
 
 [link.windows]
-c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c"]
+c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c", "native/sim_pdf.c", "native/desktop_linux_pad.c"]
 libs = ["advapi32", "bcrypt", "ntdll", "ws2_32"]

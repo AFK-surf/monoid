@@ -258,7 +258,42 @@ pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -
     let outcome = stmt.column_text(5)
     let _ = stmt.finalize()
 
+    let mut claimed = false
     self.with_immediate_tx(fn() -> Result[Unit, String] {
+      // Atomically claim the outbox head BEFORE writing any edit so a concurrent consumer
+      // (such as host_sessions::CardOutcomeWorker) can never produce duplicate edits.
+      let d1 = match self.db.prepare("DELETE FROM card_outbox_head WHERE thread = ?1 AND ts = ?2 AND id = ?3") {
+        Ok(s) => s
+        Err(e) => return Err(sql_err(e))
+      }
+      let _ = d1.bind_int64(1, thread)
+      let _ = d1.bind_text(2, ts)
+      let _ = d1.bind_int64(3, oid)
+      let _ = d1.step()
+      let _ = d1.finalize()
+      if self.db.changes() == 0 {
+        return Ok(())
+      }
+      let d2 = match self.db.prepare("DELETE FROM card_outbox WHERE thread = ?1 AND ts = ?2 AND id = ?3") {
+        Ok(s) => s
+        Err(e) => return Err(sql_err(e))
+      }
+      let _ = d2.bind_int64(1, thread)
+      let _ = d2.bind_text(2, ts)
+      let _ = d2.bind_int64(3, oid)
+      let _ = d2.step()
+      let _ = d2.finalize()
+      let prom = match self.db.prepare(
+        "INSERT INTO card_outbox_head(id, thread, ts) SELECT id, thread, ts FROM card_outbox WHERE thread = ?1 AND ts = ?2 ORDER BY id LIMIT 1",
+      ) {
+        Ok(s) => s
+        Err(e) => return Err(sql_err(e))
+      }
+      let _ = prom.bind_int64(1, thread)
+      let _ = prom.bind_text(2, ts)
+      let _ = prom.step()
+      let _ = prom.finalize()
+      claimed = true
       match resolve_card_entry_n_in_tx(self.db, thread, ts) {
         Some(target_n) => {
           if close_card {
@@ -324,40 +359,11 @@ pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -
         }
         None => ()
       }
-      // completeCardOutcome: delete head + item, promote next oldest for (thread, ts).
-      let d1 = match self.db.prepare("DELETE FROM card_outbox_head WHERE thread = ?1 AND ts = ?2 AND id = ?3") {
-        Ok(s) => s
-        Err(e) => return Err(sql_err(e))
-      }
-      let _ = d1.bind_int64(1, thread)
-      let _ = d1.bind_text(2, ts)
-      let _ = d1.bind_int64(3, oid)
-      let _ = d1.step()
-      let _ = d1.finalize()
-
-      let d2 = match self.db.prepare("DELETE FROM card_outbox WHERE thread = ?1 AND ts = ?2 AND id = ?3") {
-        Ok(s) => s
-        Err(e) => return Err(sql_err(e))
-      }
-      let _ = d2.bind_int64(1, thread)
-      let _ = d2.bind_text(2, ts)
-      let _ = d2.bind_int64(3, oid)
-      let _ = d2.step()
-      let _ = d2.finalize()
-
-      let prom = match self.db.prepare(
-        "INSERT INTO card_outbox_head(id, thread, ts) SELECT id, thread, ts FROM card_outbox WHERE thread = ?1 AND ts = ?2 ORDER BY id LIMIT 1",
-      ) {
-        Ok(s) => s
-        Err(e) => return Err(sql_err(e))
-      }
-      let _ = prom.bind_int64(1, thread)
-      let _ = prom.bind_text(2, ts)
-      let _ = prom.step()
-      let _ = prom.finalize()
       Ok(())
     })?
-    applied = applied + 1
+    if claimed {
+      applied = applied + 1
+    }
   }
   Ok(applied)
 }
@@ -424,8 +430,58 @@ fn thread_title_of(db : sqlite_ffi::Db, tid : Int64, surface : String, channel :
 // Mirrors Node `station/src/store/store.ts:3465` (`latestThread`):
 // orders by last delivery rowid DESC, then `joined_at DESC`, then `rowid DESC`,
 // gracefully falling back when `deliveries` or `joined_at` is absent in minimal test DBs.
+let ADB_LATEST_THREAD_ROW_SQL : String = "SELECT t.id, COALESCE(t.surface, ''), COALESCE(t.channel, ''), COALESCE(t.thread_ts, ''), t.title, t.auto_title FROM latest_thread_rows r CROSS JOIN thread_sessions m ON m.session = r.session AND m.thread = r.thread CROSS JOIN threads t ON t.id = r.thread WHERE r.session = ?1 AND m.left_at IS NULL ORDER BY r.has_last DESC, r.last_delivery DESC, r.joined_at DESC, r.member_rowid DESC LIMIT 1"
+
+fn read_thread_tuple(stmt : sqlite_ffi::Stmt) -> (Int64, String, String, String, Option[String], Option[String]) {
+  (stmt.column_int64(0), stmt.column_text(1), stmt.column_text(2), stmt.column_text(3), read_opt_text_col(stmt, 4), read_opt_text_col(stmt, 5))
+}
+
 fn select_latest_session_thread(db : sqlite_ffi::Db, session_key : String) -> Option[(Int64, String, String, String, Option[String], Option[String])] {
   if !table_exists_in_tx(db, "thread_sessions") || !table_exists_in_tx(db, "threads") { return None }
+  // Fast path 1: prepared latest_thread_rows (PRIMARY KEY seek, zero TEMP B-TREE).
+  if table_exists_in_tx(db, "latest_thread_meta") && table_exists_in_tx(db, "latest_thread_scopes") && table_exists_in_tx(db, "latest_thread_rows") {
+    match db.prepare("SELECT (SELECT version FROM latest_thread_meta WHERE id = 1), COALESCE((SELECT complete FROM latest_thread_scopes WHERE session = ?1), 0)") {
+      Ok(st) => {
+        let _ = st.bind_text(1, session_key)
+        let ready = if st.step() == sqlite_ffi::SQLITE_ROW { st.column_int64(0) == 1L && st.column_int64(1) == 1L } else { false }
+        let _ = st.finalize()
+        if ready {
+          match db.prepare(ADB_LATEST_THREAD_ROW_SQL) {
+            Ok(rs) => {
+              let _ = rs.bind_text(1, session_key)
+              let got = if rs.step() == sqlite_ffi::SQLITE_ROW { Some(read_thread_tuple(rs)) } else { None }
+              let _ = rs.finalize()
+              return got
+            }
+            Err(_) => ()
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  // Fast path 2: O(1) LIMIT 2 single-membership probe without sorting deliveries.
+  match db.prepare("SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL LIMIT 2") {
+    Ok(ps) => {
+      let _ = ps.bind_text(1, session_key)
+      let tids : Array[Int64] = []
+      while ps.step() == sqlite_ffi::SQLITE_ROW { tids.push(ps.column_int64(0)) }
+      let _ = ps.finalize()
+      if tids.length() == 0 { return None }
+      if tids.length() == 1 {
+        match db.prepare("SELECT id, COALESCE(surface, ''), COALESCE(channel, ''), COALESCE(thread_ts, ''), title, auto_title FROM threads WHERE id = ?1") {
+          Ok(ts) => {
+            let _ = ts.bind_int64(1, tids[0])
+            let got = if ts.step() == sqlite_ffi::SQLITE_ROW { Some(read_thread_tuple(ts)) } else { None }
+            let _ = ts.finalize()
+            return got
+          }
+          Err(_) => ()
+        }
+      }
+    }
+    Err(_) => ()
+  }
   let has_deliv = table_exists_in_tx(db, "deliveries")
   let candidates : Array[String] = if has_deliv {
     [

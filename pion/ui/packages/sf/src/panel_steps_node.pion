@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 import "paint"
 import "signals"
@@ -72,7 +73,7 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
         // (each page's slide: where it is off to the dialog's side, in its widths (0 in place, -0.28 covered under the
         // step over it, 1 off to its end), from where, to where, from when, how long and initial velocity
         // (dialog-widths/ms), said as a page is put on or taken off; sheet_node's)
-        let ways : mbt_compat::OrderedMap[Int, signals::Signal[(Double, Double, Double, Double, Double)]] = mbt_compat::ordered_map_new()
+        let ways : collections::OrderedMap[Int, signals::Signal[(Double, Double, Double, Double, Double)]] = mbt_compat::ordered_map_new()
         let way_state_at = fn(wy : (Double, Double, Double, Double, Double), t : Double) -> (Double, Double) {
           if wy.3 <= 0.0 {
             (wy.1, 0.0)
@@ -90,8 +91,8 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
           way_state_at(wy, t).0
         }
         // (each page off to a side once its slide there is over: laid out nowhere then, kept as it was left)
-        let aways : mbt_compat::OrderedMap[Int, signals::Signal[Bool]] = mbt_compat::ordered_map_new()
-        let dues : mbt_compat::OrderedMap[Int, () -> Unit] = mbt_compat::ordered_map_new()
+        let aways : collections::OrderedMap[Int, signals::Signal[Bool]] = mbt_compat::ordered_map_new()
+        let dues : collections::OrderedMap[Int, () -> Unit] = mbt_compat::ordered_map_new()
         let away_after = fn(n : Int, wy : (Double, Double, Double, Double, Double)) {
           match mbt_compat::ordered_map_get_mapkey(dues, n) {
             Some(f) => f()
@@ -104,12 +105,12 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
             dues.set(n, layer.at_moment(wy.2 + wy.3, fn() { a.set(true) }, loc="src/controls/panel_steps_node.mbt:94:23-94:73@ui"))
           }
         }
-        let made_with : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+        let made_with : signals::Ref[Bool] = mbt_compat::ref_new(true)
         let top = fn() {
           let all = pages()
           all[all.length() - 1].0
         }
-        let shown_was : mbt_compat::Ref[Array[Int]] = mbt_compat::ref_new(signals::untracked(fn() { mbt_compat::arr_map(pages(), fn(pg) { pg.0 }) }))
+        let shown_was : signals::Ref[Array[Int]] = mbt_compat::ref_new(signals::untracked(fn() { mbt_compat::arr_map(pages(), fn(pg) { pg.0 }) }))
         d.reacts(at_start=false, fn() { mbt_compat::arr_map(pages(), fn(pg) { pg.0 }) }, fn(ids) {
           let was = shown_was.v
           shown_was.v = ids

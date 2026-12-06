@@ -296,7 +296,7 @@ pub fn last_turn_of(
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   match readops_core::one(
     db,
-    "SELECT * FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1",
+    "SELECT * FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1",
     [base_codec::json_str(key)],
   ) {
     Ok(Some(r)) => {

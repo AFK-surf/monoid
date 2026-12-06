@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -25,7 +26,7 @@ import "ui"
 ///|
 /// A source whose topic `counted` is `value` at version `version`, its changes said as the core client says a
 /// subscription's: a signal its readers follow (`changes`), set by the test as the value changes.
-fn pushed_source(value : mbt_compat::Ref[mbt_compat::MbtJson], version : mbt_compat::Ref[Int], changes : signals::Signal[Int]) -> sfbase::Source {
+fn pushed_source(value : signals::Ref[mbt_compat::MbtJson], version : signals::Ref[Int], changes : signals::Signal[Int]) -> sfbase::Source {
   { let __mbt_su_b_1 : sfbase::Source = sffixture::fixture("home"); sfbase::Source::{ topic_read: fn(_, _) {
     changes.get() |> ignore
     sfbase::Topic::{ value: Some(value.v), error: Option::None, version: version.v }
@@ -179,7 +180,7 @@ test "a chat's messages the core's change did not touch are kept as they were re
     }
   }, topic_key: __mbt_su_b_33.topic_key, topic_keyed: __mbt_su_b_33.topic_keyed, topic_scope: __mbt_su_b_33.topic_scope, topic_alive: __mbt_su_b_33.topic_alive, topic_lease_own: __mbt_su_b_33.topic_lease_own, waits: __mbt_su_b_33.waits, generation: __mbt_su_b_33.generation, call: __mbt_su_b_33.call, call_bytes: __mbt_su_b_33.call_bytes, read_bytes: __mbt_su_b_33.read_bytes, read_going: __mbt_su_b_33.read_going, stream: __mbt_su_b_33.stream, cancel: __mbt_su_b_33.cancel, sign_in: __mbt_su_b_33.sign_in, signing_in: __mbt_su_b_33.signing_in, sign_in_step: __mbt_su_b_33.sign_in_step, picture: __mbt_su_b_33.picture, picture_waits: __mbt_su_b_33.picture_waits, fatal: __mbt_su_b_33.fatal, file: __mbt_su_b_33.file, poster: __mbt_su_b_33.poster, draft_picture: __mbt_su_b_33.draft_picture, images: __mbt_su_b_33.images, now: __mbt_su_b_33.now, leave: __mbt_su_b_33.leave, release: __mbt_su_b_33.release, refresh: __mbt_su_b_33.refresh, read_only: __mbt_su_b_33.read_only, reads_ahead: __mbt_su_b_33.reads_ahead, asks_devices: __mbt_su_b_33.asks_devices, asks_outline: __mbt_su_b_33.asks_outline, switches_ahead: __mbt_su_b_33.switches_ahead, asks_station_updates: __mbt_su_b_33.asks_station_updates, asks_station_move: __mbt_su_b_33.asks_station_move, asks_station_workspaces: __mbt_su_b_33.asks_station_workspaces, asks_terminals: __mbt_su_b_33.asks_terminals, asks_agent_rates: __mbt_su_b_33.asks_agent_rates, swr_views: __mbt_su_b_33.swr_views, gates_opens: __mbt_su_b_33.gates_opens } }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-x", title: "", station_name: "" }
-  let seen : mbt_compat::Ref[Array[sfbase::Message]] = mbt_compat::ref_new([])
+  let seen : signals::Ref[Array[sfbase::Message]] = mbt_compat::ref_new([])
   let t = ui::Tester::new(fn(_) {
     seen.v = match sfbase::view_of_chat(src, r).0 {
       Some(v) => v.messages
@@ -217,8 +218,8 @@ test "a chat's unrelated metadata leaves its messages and rows as they were; an 
   let changes = signals::signal(1)
   let src = pushed_source(value, version, changes)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "metadata-only", title: "", station_name: "" }
-  let seen_view : mbt_compat::Ref[Option[sfbase::ChatView]] = mbt_compat::ref_new(Option::None)
-  let seen_list : mbt_compat::Ref[Array[sfbase::Entry]] = mbt_compat::ref_new([])
+  let seen_view : signals::Ref[Option[sfbase::ChatView]] = mbt_compat::ref_new(Option::None)
+  let seen_list : signals::Ref[Array[sfbase::Entry]] = mbt_compat::ref_new([])
   let t = ui::Tester::new(fn(_) {
     let (v, entries, _) = sfbase::view_of_chat(src, r)
     seen_view.v = v
@@ -279,13 +280,13 @@ test "a chat's unrelated metadata leaves its messages and rows as they were; an 
 ///|
 test "a message appended after unchanged history keeps its old entries and rebuilds the live tail" {
   let messages = [said(1, "第一句"), said(2, "第二句")]
-  let fields : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("thread", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", mbt_compat::MbtJson::Array(messages)), ("unreadLine", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("outbox", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("old")), ("text", mbt_compat::MbtJson::String("原发送"))]))])), ("stateText", mbt_compat::MbtJson::String("原状态")), ("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("status", mbt_compat::MbtJson::String("running")), ("session", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("agent"))])))]))]))])
+  let fields : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("thread", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", mbt_compat::MbtJson::Array(messages)), ("unreadLine", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("outbox", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("old")), ("text", mbt_compat::MbtJson::String("原发送"))]))])), ("stateText", mbt_compat::MbtJson::String("原状态")), ("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("status", mbt_compat::MbtJson::String("running")), ("session", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("agent"))])))]))]))])
   let value = mbt_compat::ref_new(mbt_compat::MbtJson::Object(fields))
   let version = mbt_compat::ref_new(1)
   let changes = signals::signal(1)
   let src = pushed_source(value, version, changes)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "append-entries", title: "", station_name: "" }
-  let entries : mbt_compat::Ref[Array[sfbase::Entry]] = mbt_compat::ref_new([])
+  let entries : signals::Ref[Array[sfbase::Entry]] = mbt_compat::ref_new([])
   let t = ui::Tester::new(fn(_) { entries.v = sfbase::view_of_chat(src, r).1 }, loc="src/sfapp/derived_wbtest.mbt:300:11-300:74@stillfail")
   t.draw()
   let before = entries.v
@@ -320,7 +321,7 @@ test "messages replaced or reordered in the same source array keep the unread li
   let changes = signals::signal(1)
   let src = pushed_source(value, version, changes)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "changed-history", title: "", station_name: "" }
-  let entries : mbt_compat::Ref[Array[sfbase::Entry]] = mbt_compat::ref_new([])
+  let entries : signals::Ref[Array[sfbase::Entry]] = mbt_compat::ref_new([])
   let t = ui::Tester::new(fn(_) { entries.v = sfbase::view_of_chat(src, r).1 }, loc="src/sfapp/derived_wbtest.mbt:342:11-342:74@stillfail")
   t.draw()
   let original = entries.v
@@ -428,7 +429,7 @@ test "a chat's page with nothing changed makes and lays out nothing again; a mes
   t.frame()
   t.frame()
   let idle = t.tree_frames()
-  { let __mbt_aa_99 = mbt_compat::arr_iter(idle).all(fn(f) { f.made == 0 && f.laid == 0 }); let __mbt_aa_100 : String = "made again with nothing changed: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = idle; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_99) { panic("assertion failed at derived_wbtest.mbt:457: " + __mbt_aa_100) } }
+  { let __mbt_aa_99 = mbt_compat::arr_iter(idle).all(fn(f) { f.made == 0 && f.laid == 0 }); let __mbt_aa_100 : String = "made again with nothing changed: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = idle; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_tree_frame(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_99) { panic("assertion failed at derived_wbtest.mbt:457: " + __mbt_aa_100) } }
   // its title renamed: said where it shows
   title.v = "发布清单"
   changes.set(2)

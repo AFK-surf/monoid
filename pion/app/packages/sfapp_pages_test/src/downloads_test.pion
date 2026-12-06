@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "motion"
@@ -211,7 +212,7 @@ test "downloads: a message's video right clicked, 加载: the core brings it bef
   // brought as loaded: how far over its picture, its menu stops it
   let id = "chat\nws1/st1\ns-c1\n演示录屏.mp4"
   let brought = fn(state : String, said : String, wanted : Bool) -> mbt_compat::MbtJson {
-    let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("key", mbt_compat::MbtJson::String("s-c1")), ("name", mbt_compat::MbtJson::String("演示录屏.mp4")), ("title", mbt_compat::MbtJson::String("演示录屏.mp4")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4154000000000000UL.reinterpret_as_int64()), Option::None)), ("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x4130000000000000UL.reinterpret_as_int64()), Option::None)), ("progress", mbt_compat::MbtJson::Number(Double::from_bits(0x3FC999999999999AUL.reinterpret_as_int64()), Option::None)), ("state", mbt_compat::MbtJson::String(state)), ("statusText", mbt_compat::MbtJson::String(said))])
+    let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("key", mbt_compat::MbtJson::String("s-c1")), ("name", mbt_compat::MbtJson::String("演示录屏.mp4")), ("title", mbt_compat::MbtJson::String("演示录屏.mp4")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4154000000000000UL.reinterpret_as_int64()), Option::None)), ("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x4130000000000000UL.reinterpret_as_int64()), Option::None)), ("progress", mbt_compat::MbtJson::Number(Double::from_bits(0x3FC999999999999AUL.reinterpret_as_int64()), Option::None)), ("state", mbt_compat::MbtJson::String(state)), ("statusText", mbt_compat::MbtJson::String(said))])
     if wanted {
       o.set("wanted", mbt_compat::MbtJson::True)
     }

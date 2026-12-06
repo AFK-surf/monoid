@@ -501,6 +501,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                   token=init_tok,
                   bound_sub=me.sub,
                   bound_session=sess_sid,
+                  shared_delete_failed=Some(sess.cred_disk_delete_failed),
                 )
                 wire_live_cloud_sync(sess, created, me.sub, sess_sid)
                 sess.cloud = Some(created)
@@ -644,6 +645,7 @@ fn rebind_cloud_for_account(
         token=access,
         bound_sub=sub,
         bound_session=session_id,
+        shared_delete_failed=Some(sess.cred_disk_delete_failed),
       )
       wire_live_cloud_sync(sess, created, sub, session_id)
       sess.cloud = Some(created)
@@ -661,7 +663,7 @@ fn attach_loopback_transport(sess : RuntimeSession) -> Bool {
     return false
   }
   // (its requests and stream say this core's build, and a station too old is refused, as over the mesh)
-  let http_tr = sess.core.with_own_build(sync::shell_http_transport(sess.sh, sess.origin))
+  let http_tr = sess.core.with_station_contact(sess.core.station, sess.core.with_own_build(sync::shell_http_transport(sess.sh, sess.origin)))
   sess.core.events.set_transport(http_tr)
   sess.core.events.set_event_stream(Some(sess.core.with_own_build_event_stream(sync::shell_http_event_stream(sess.sh, sess.origin))))
   sess.core.sync.set_transport(http_tr)

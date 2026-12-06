@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "dmath"
 import "halt"
 import "mbt_compat"
@@ -317,7 +318,7 @@ test "Markdown as nodes: a table of one block asks for nothing to scroll across 
   let (long_text, long_tree) = tw_table(["模型", "输入", "输出", "备注"], [["Opus 5.5", "$15", "$75", "最强的推理与写代码"], ["Sonnet 5.5", "$3", "$15", "日常的大多数事"], ["Haiku 5.5", "$0.8", "$4", "快而便宜，适合分类与摘要"], ["Opus 4", "$15", "$75", "上一代的最强"], ["Sonnet 4", "$3", "$15", "上一代的日常"]])
   let long = signals::signal(false)
   let asked = mbt_compat::ref_new(0)
-  let scrolls : mbt_compat::OrderedMap[Int, view::Scroll] = mbt_compat::ordered_map_new()
+  let scrolls : collections::OrderedMap[Int, view::Scroll] = mbt_compat::ordered_map_new()
   let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=220.0, h=400.0, platform=2, loc="src/controls/markdown_node_wbtest.mbt:344:12-344:87@ui")
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
@@ -422,11 +423,11 @@ test "Markdown emphasis (*…*): upright muted text updating across live theme s
     { let __mbt_aa_72 = drawn.length(); let __mbt_aa_73 = 1; let __mbt_aa_74 : String = "dark=\{dark}: drawn=\{drawn.length()}"; if !(__mbt_aa_72 == __mbt_aa_73) { panic("assert_eq failed at markdown_node_wbtest.mbt:485" + ": " + __mbt_aa_74) } }
     let runs = drawn[0].runs
     // No run in Markdown emphasis may set italic (no synthetic oblique on CJK or code).
-    { let __mbt_aa_75 = mbt_compat::arr_iter(runs).all(fn(r) { !r.italic }); let __mbt_aa_76 : String = "dark=\{dark}: found italic run in \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = runs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_75) { panic("assertion failed at markdown_node_wbtest.mbt:488: " + __mbt_aa_76) } }
+    { let __mbt_aa_75 = mbt_compat::arr_iter(runs).all(fn(r) { !r.italic }); let __mbt_aa_76 : String = "dark=\{dark}: found italic run in \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = runs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_run(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_75) { panic("assertion failed at markdown_node_wbtest.mbt:488: " + __mbt_aa_76) } }
     let run_of = fn(word : String) -> text::Run {
       match mbt_compat::arr_iter(runs).find_first(fn(r) { r.text == word }) {
         Some(r) => r
-        None => halt::saying("missing run \{word} in \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = runs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}", loc="src/controls/markdown_node_wbtest.mbt:492:17-492:69@ui")
+        None => halt::saying("missing run \{word} in \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = runs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_run(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}", loc="src/controls/markdown_node_wbtest.mbt:492:17-492:69@ui")
       }
     }
     // Plain body prose inherits default ink (0L) without emph; emphasized prose takes muted ink + emph.
@@ -622,7 +623,7 @@ test "inline markdown links distinguish chat (@), 4B web service capsule (live/s
   let stop_url = "https://app.example.com/o/ws1/st1/c-1?service=job_stop"
   let ext_url = "https://example.com/docs"
   let link = fn(href : String, label : String, to : Option[mbt_compat::MbtJson]) {
-    let attrs : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("href", s(href))])
+    let attrs : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("href", s(href))])
     match to {
       Some(t) => attrs.set("to", t)
       Option::None => ()

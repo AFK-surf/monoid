@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -412,7 +413,7 @@ fn steps_in_one_sheet(t : ui::Tester, row : String, scroll? : Double) -> Unit {
   { let __mbt_aa_105 = top0.length(); let __mbt_aa_106 = 1; let __mbt_aa_107 : String = "\{row}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = top0; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_105 == __mbt_aa_106) { panic("assert_eq failed at decide_wbtest.mbt:410" + ": " + __mbt_aa_107) } }
   let in_window = fn() { mbt_compat::arr_filter(t.words(), fn(w) { mbt_compat::utf16_len(w.0) > 1 && w.1 >= 0.0 && w.1 < 390.0 }) }
   let shown0 = in_window()
-  let before : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array(mbt_compat::arr_map(shown0, fn(w) { w.0 }))
+  let before : collections::OrderedSet[String] = mbt_compat::ordered_set_from_array(mbt_compat::arr_map(shown0, fn(w) { w.0 }))
   // Tap the topmost (sheet's) match for `row`, not the composer-top capsule behind the modal sheet.
   let tap_row = fn() {
     let matches = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == row && w.5 > 0.5 && w.1 >= 0.0 && w.1 < 390.0 })
@@ -425,7 +426,7 @@ fn steps_in_one_sheet(t : ui::Tester, row : String, scroll? : Double) -> Unit {
   tap_row()
   t.run_for(sf::presented_rest() - t.time())
   let shown1 = in_window()
-  let after : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array(mbt_compat::arr_map(shown1, fn(w) { w.0 }))
+  let after : collections::OrderedSet[String] = mbt_compat::ordered_set_from_array(mbt_compat::arr_map(shown1, fn(w) { w.0 }))
   let own = mbt_compat::arr_filter(shown1, fn(w) { !mbt_compat::ordered_set_contains_mapkey(before, w.0) })
   { let __mbt_aa_108 = own.length() > 0; let __mbt_aa_109 : String = "\{row}: nothing of its own in \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_108) { panic("assertion failed at decide_wbtest.mbt:428: " + __mbt_aa_109) } }
   let (next, next_x) = (own[0].0, own[0].1)
@@ -647,7 +648,7 @@ test "小屏: the chat's sheet's 在对话中查找 closes it and opens the find
 fn info_late_things(late : signals::Signal[Bool]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("chat-letters-info")
-  let src : sfbase::Source = { let __mbt_su_b_201 = base; let __mbt_su_f_202 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))) }; let __mbt_su_f_203 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_201 = base; let __mbt_su_f_202 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))) }; let __mbt_su_f_203 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name == "chatThings" && late.get() {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     } else {

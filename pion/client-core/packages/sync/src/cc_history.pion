@@ -115,14 +115,10 @@ pub struct HistoryState {
   station_epochs : Map[String, Int64]
   // what was asked of the stations this run, in order (for the tests: `ClientCore::history_asked_log`)
   asked_log : Array[String]
-  // the workspace the page says it shows (`client.focus`'s `workspace`, else its chat's), none while it says none
-  // (`attend.ts` `currentWorkspaces`): the page's, kept across accounts
-  mut focus_ws : Option[String]
-  mut focus_chat_ws : Option[String]
 }
 
 pub fn HistoryState::new() -> HistoryState {
-  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [], focus_ws: None, focus_chat_ws: None }
+  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [] }
 }
 
 pub fn HistoryState::clear(self : HistoryState) -> Unit {
@@ -233,8 +229,12 @@ pub fn ClientCore::history_syncing(self : ClientCore, stations : Array[String]) 
   present::syncing_words(self.lang, checking, behind)
 }
 
-fn ClientCore::history_told(self : ClientCore) -> Unit {
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chats" })
+fn ClientCore::history_told(self : ClientCore, station : String = "") -> Unit {
+  for pair in self.refresh_chats_headers() {
+    let (j,b) = self.encode_sub_event(pair.0,pair.1)
+    self.emit_wire_out(j,bytes=b)
+  }
+  self.outbox.tell(CoreEvent::OverlayApplied(if station == "" { self.station } else { station }, "", "history_catching"))
   // (how far a station caught up moved: the workspace in view's first round may be had, `#inViewFirst`)
   self.links_moved()
 }
@@ -245,7 +245,7 @@ fn ClientCore::history_catching_from(self : ClientCore, st : String) -> Unit {
   let link = self.history_link(st)
   link.catching_epoch += 1
   link.catching = Some(HistoryCatching::{ epoch: link.catching_epoch, tallied: false, behind: Map::new() })
-  self.history_told()
+  self.history_told(station=st)
 }
 
 /// `#tally`: what was missed is known (its threads listed): the first threads it left behind, each until its latest is
@@ -273,7 +273,7 @@ fn ClientCore::history_tally(self : ClientCore, st : String) -> Unit {
     }
     link.catching = Some(HistoryCatching::{ epoch: c.epoch, tallied: true, behind: m })
   }
-  self.history_told()
+  self.history_told(station=st)
 }
 
 /// `#lull`: a station's lane with nothing left to run: done catching up, whatever is still behind.
@@ -284,7 +284,7 @@ pub fn ClientCore::history_lull(self : ClientCore, st : String) -> Unit {
       match link.catching {
         Some(c) => if c.tallied {
           link.catching = None
-          self.history_told()
+          self.history_told(station=st)
         }
         None => ()
       }
@@ -317,7 +317,7 @@ pub fn ClientCore::history_caught_up(self : ClientCore, st : String, id : Int, g
   if c.behind.length() == 0 {
     link.catching = None
   }
-  self.history_told()
+  self.history_told(station=st)
 }
 
 // ── its lists, then its history ──

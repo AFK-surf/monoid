@@ -22,7 +22,9 @@ import { latest as latestNote } from "../agents/migrations.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Hub, newToken } from "../sessions/hub.ts";
-import { allowedIn, runtimeNamed } from "../sessions/config.ts";
+import { allowedIn, type AutoBind, type Connect, type ConnectBind, type DefaultVisibility, runtimeNamed, type Tier, TIERS } from "../sessions/config.ts";
+import { askOf } from "../sessions/model-tiers.ts";
+import { chooseNew, visibilityOf } from "../sessions/visibility.ts";
 import type { LiveMessage } from "../sessions/live.ts";
 import { serves } from "../sessions/pool.ts";
 import { STILLFAIL_SURFACE } from "../store/rows.ts";
@@ -614,11 +616,15 @@ export function resolveChannelInstructions(
 }
 
 const CMFT_APPLIED_TARGET_SIG_KEY = "_applied_target_sig";
+/// The tier a session of a connect's automatic run started on (sessions/model-tiers.ts), kept so a later dispatch goes
+/// on there and a changed automatic run puts it on that tier's run, never asking the decision again.
+const CMFT_AUTO_TIER_KEY = "_auto_tier";
 
 export function mergeSessionMetaJson(
   prevJson: string,
   incoming: Record<string, Json>,
   appliedTargetSig?: string,
+  autoTier?: Tier,
 ): string {
   const merged: Record<string, Json> = {};
   try {
@@ -626,7 +632,7 @@ export function mergeSessionMetaJson(
     if (isPlainObject(prev)) Object.assign(merged, prev);
   } catch {}
   for (const [k, v] of Object.entries(incoming)) {
-    if (k === CMFT_APPLIED_TARGET_SIG_KEY) continue;
+    if (k === CMFT_APPLIED_TARGET_SIG_KEY || k === CMFT_AUTO_TIER_KEY) continue;
     if (v === null || v === undefined) continue;
     if (typeof v === "string" && v === "") continue;
     merged[k] = v;
@@ -634,7 +640,33 @@ export function mergeSessionMetaJson(
   if (appliedTargetSig !== undefined) {
     merged[CMFT_APPLIED_TARGET_SIG_KEY] = appliedTargetSig;
   }
+  if (autoTier !== undefined) merged[CMFT_AUTO_TIER_KEY] = autoTier;
   return JSON.stringify(merged);
+}
+
+/// The tier kept for a session (`_auto_tier`), none where it has none.
+export function readAutoTier(metaJson: string | null | undefined): Tier | null {
+  if (!metaJson) return null;
+  try {
+    const parsed = JSON.parse(metaJson);
+    const tier = isPlainObject(parsed) ? parsed[CMFT_AUTO_TIER_KEY] : undefined;
+    return tier === "low" || tier === "medium" || tier === "high" ? tier : null;
+  } catch {}
+  return null;
+}
+
+/// A connect's bind as a CMFT dispatch reads it (`connectBindFor`): its profiles sorted, so one pool in another order is
+/// the same target (Pion `cp_bind_profiles`).
+export function cmftBindOf(bind: Pick<ConnectBind, "runtime" | "model" | "effort" | "profile" | "profiles">): CmftConnectBind {
+  const { runtime, model, effort, profile, profiles } = bind;
+  const profileIds = profiles && profiles.length > 0 ? [...new Set(profiles)].sort() : profile ? [profile] : null;
+  return { runtime, model: model ?? null, effort: effort ?? null, profileIds };
+}
+
+/// What an automatic run's sessions converge on, whichever tier each took: each tier's target as `msg` resolves it. A
+/// change of a tier's run changes it; the decision model does not.
+export function cmftAutoSignature(targets: Record<Tier, CmftSessionTarget>): string {
+  return JSON.stringify(["auto", ...TIERS.map((t) => cmftTargetSignature(targets[t]))]);
 }
 
 export function readAppliedTargetSig(metaJson: string | null | undefined): string | null {
@@ -1420,20 +1452,23 @@ export class CmftConnectRuntime {
   /// What a dispatch to connect `connectId` runs on when Cue does not say: a Worker's its own (`workerBind`), where it
   /// has one, else the connect's `bind` (a Router's always).
   private connectBindFor(connectId: string, worker: boolean): CmftConnectBind | null {
+    const bind = this.bindOfConnect(connectId, worker);
+    return bind ? cmftBindOf(bind) : null;
+  }
+
+  private bindOfConnect(connectId: string, worker: boolean): ConnectBind | undefined {
+    const found = this.connectOf(connectId);
+    return (worker ? found?.workerBind : undefined) ?? found?.bind;
+  }
+
+  private connectOf(connectId: string): Connect | undefined {
     const connects = this.deps.hub.config().connects;
-    const found = Array.isArray(connects) ? connects.find((c) => c.id === connectId) : undefined;
-    const bind = (worker ? found?.workerBind : undefined) ?? found?.bind;
-    if (!bind) return null;
-    const { runtime, model, effort, profile, profiles } = bind;
-    // Sorted, so one pool in another order is the same target (Pion `cp_bind_profiles`).
-    const profileIds =
-      profiles && profiles.length > 0 ? [...new Set(profiles)].sort() : profile ? [profile] : null;
-    return {
-      runtime,
-      model: model ?? null,
-      effort: effort ?? null,
-      profileIds,
-    };
+    return Array.isArray(connects) ? connects.find((c) => c.id === connectId) : undefined;
+  }
+
+  /// The automatic run of what a dispatch to connect `connectId` runs on (`bind.auto`; a Worker's `workerBind.auto`).
+  private connectAutoFor(connectId: string, worker: boolean): AutoBind | undefined {
+    return this.bindOfConnect(connectId, worker)?.auto;
   }
 
   private inferRuntimeForModel(
@@ -1555,6 +1590,8 @@ export class CmftConnectRuntime {
     targetWs: string,
     validatedMcp: readonly ValidatedSessionMcpServer[] | null,
   ): Promise<void> {
+    // (a session still held for its tier is woken as its tier is put, never on `medium` by a frame sent again)
+    if (this.tierHeld.has(chatKey)) return;
     const thread =
       this.deps.store.sessionHomeThread(chatKey)?.thread ??
       this.deps.store.threadAt(STILLFAIL_SURFACE, "CHAT", chatKey);
@@ -1586,7 +1623,121 @@ export class CmftConnectRuntime {
 
   /// Handles `cmft.dispatch` JSON-RPC requests arriving over a Comma `/v1/connect` socket.
   /// Never requires `STILLFAIL_MANAGED_PROFILES=1`; reuses the workspace's own accounts/models.
+  /// A session's dispatches one at a time, in the order Comma sent them (by chat key: another session's never waits);
+  /// one that failed lets the next go.
+  private readonly dispatching = new Map<string, Promise<void>>();
+  /// New sessions of an automatic run held, their turns waiting, while their tier is asked (model-tiers.ts).
+  private readonly tierHeld = new Map<string, Promise<void>>();
+  /// Each hold's own number: a tier asked under a hold let go meanwhile (a frame naming its runtime or model) is dropped.
+  private readonly tierHolds = new Map<string, number>();
+  private tierHoldsMade = 0;
+
+  /// Once every tier asked now is put and its session let go (tests).
+  async tiersSettled(): Promise<void> {
+    await Promise.all([...this.tierHeld.values()]);
+  }
+
   async dispatch(
+    connectId: string,
+    serverUrl: string,
+    workspace: string | null,
+    params: unknown,
+  ): Promise<{ ok: true; chat_key: string }> {
+    let key = "";
+    try {
+      key = cmftConnectSessionKey(connectId.trim(), parseCmftInbound(params, "mcp_only").threadKey);
+    } catch {}
+    if (key === "") return this.dispatchNow(connectId, serverUrl, workspace, params);
+    const before = this.dispatching.get(key) ?? Promise.resolve();
+    const run = before.then(() => this.dispatchNow(connectId, serverUrl, workspace, params));
+    const settled = run.then(() => {}, () => {});
+    this.dispatching.set(key, settled);
+    void settled.then(() => {
+      if (this.dispatching.get(key) === settled) this.dispatching.delete(key);
+    });
+    return run;
+  }
+
+  /// A new session of an automatic run, made on `medium` and answered at once (Comma waits 3.5 s for the answer): its
+  /// tier asked of its first message, within TIER_DECISION_MS, its turns held meanwhile; it goes on that tier where it
+  /// is still as it was made (no turn, not changed by a person, not archived), then its pending input is delivered.
+  /// Its listing asked with its tier where its connect's `visibility` is `auto` (sessions/visibility.ts), and the chat
+  /// `thread` kept out of the lists where so decided.
+  private async tierThenWake(chatKey: string, cid: string, auto: AutoBind, targets: Record<Tier, CmftSessionTarget>, text: string, targetWs: string, made: SessionRow, wake: () => void, visibility: DefaultVisibility, thread: number): Promise<void> {
+    // (held before anything is awaited: a dispatch after it delivers nothing of its own until this lets it go)
+    const hold = ++this.tierHoldsMade;
+    this.tierHolds.set(chatKey, hold);
+    this.tierHeld.set(chatKey, Promise.resolve());
+    const mine = () => this.tierHolds.get(chatKey) === hold;
+    try {
+      const both = await this.chooseNew(auto.decisionModel, targetWs, text, true, visibility);
+      const choice = both.tier!;
+      // (its listing came within its deadline whatever became of its tier: a frame naming a model drops the tier alone)
+      if (both.hidden) this.hideNew(chatKey, thread);
+      if (!mine()) {
+        log.info("cmft", "automatic run's tier dropped", { chat: chatKey, tier: choice.tier });
+        return;
+      }
+      log.info("cmft", "automatic run's tier chosen", { chat: chatKey, tier: choice.tier, ...(choice.decided ? {} : { fallback: choice.why }) });
+      if (choice.tier !== "medium") this.putOnTier(chatKey, choice.tier, targets[choice.tier], targetWs, made);
+    } catch (error) {
+      log.warn("cmft", "automatic run's tier not put", { chat: chatKey, error: (error as Error).message });
+    } finally {
+      if (mine()) {
+        this.tierHolds.delete(chatKey);
+        this.tierHeld.delete(chatKey);
+        // (the station stopping or the session gone meanwhile: its input stays pending for the next to take up)
+        try {
+          wake();
+        } catch (error) {
+          log.warn("cmft", "automatic run's held session not woken", { chat: chatKey, error: (error as Error).message });
+        }
+      }
+    }
+  }
+
+  /// A new session's tier and listing (sessions/visibility.ts), asked of decision model `model` (none: none usable).
+  /// Never fails: no transport to be had is none usable.
+  private chooseNew(model: string | undefined, targetWs: string, text: string, tier: boolean, visibility: DefaultVisibility) {
+    let transport: ReturnType<Hub["decisionTransport"]> | undefined;
+    try {
+      transport = model === undefined ? undefined : this.deps.hub.decisionTransport(model, targetWs || null);
+    } catch (error) {
+      log.warn("cmft", "no decision model for a new session", { error: (error as Error).message });
+      transport = undefined;
+    }
+    return chooseNew(text, { tier, visibility }, askOf(transport), this.deps.hub.clock);
+  }
+
+  /// Chat `thread` of new session `chatKey` kept out of the lists (store.ts `hideNew`); a failure only said.
+  private hideNew(chatKey: string, thread: number): void {
+    try {
+      this.deps.store.hideNew(thread);
+    } catch (error) {
+      log.warn("cmft", "new session not kept out of the lists", { chat: chatKey, error: (error as Error).message });
+    }
+  }
+
+  /// A session held for its tier let go at once, its tier no longer asked (a frame that names its runtime or model).
+  private letTierGo(chatKey: string): void {
+    if (!this.tierHolds.delete(chatKey)) return;
+    this.tierHeld.delete(chatKey);
+    log.info("cmft", "automatic run's tier let go", { chat: chatKey });
+  }
+
+  private putOnTier(chatKey: string, tier: Tier, target: CmftSessionTarget, targetWs: string, made: SessionRow): void {
+    const now = this.deps.store.getSession(chatKey);
+    if (now === null || now.archivedAt !== null || now.runtime !== made.runtime || now.model !== made.model || now.effort !== made.effort || now.profile !== made.profile) return;
+    if (this.deps.store.db.prepare("SELECT 1 FROM turns WHERE session_key = ?1 LIMIT 1").get(chatKey) !== undefined) return;
+    const picked = this.pickRuntimeAndProfile(targetWs || null, target.runtime, target.model, target.profileIds);
+    const effort = this.resolveAllowedEffort(targetWs || null, picked.runtime, picked.model, target.effort, picked.profileId);
+    this.deps.store.setSessionRuntime(chatKey, picked.runtime, picked.profileId, picked.profilePinned, picked.model, effort, now.fast, now.context, picked.profiles);
+    this.deps.store.db
+      .prepare("UPDATE cloud_channel_sessions SET meta_json = json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END, '$._auto_tier', ?1) WHERE chat_key = ?2")
+      .run(tier, chatKey);
+  }
+
+  private async dispatchNow(
     connectId: string,
     serverUrl: string,
     workspace: string | null,
@@ -1638,11 +1789,29 @@ export class CmftConnectRuntime {
       throw new Error("channel_inbound: duplicate id belongs to another session");
     }
 
-    const connectBind = this.connectBindFor(cid, isCmftWorker(msg));
-    const target = resolveCmftConnectTarget(msg, connectBind, (model, preferredRuntime) =>
-      this.inferRuntimeForModel(targetWs || null, model, preferredRuntime),
-    );
-    const nextTargetSig = cmftTargetSignature(target);
+    const worker = isCmftWorker(msg);
+    const connectBind = this.connectBindFor(cid, worker);
+    const infer = (model: string, preferredRuntime: string) => this.inferRuntimeForModel(targetWs || null, model, preferredRuntime);
+    // A connect's automatic run, where Cue names no runtime or model: a new session's tier asked of its first message
+    // (model-tiers.ts, `medium` failing open), an existing one's the tier it started on (`medium` for one from before).
+    const auto = msg.runtime.trim() === "" && msg.model.trim() === "" ? this.connectAutoFor(cid, worker) : undefined;
+    // (a frame naming its runtime or model wins over a tier still asked for its session: let go, the answer dropped)
+    if (auto === undefined && (msg.runtime.trim() !== "" || msg.model.trim() !== "")) this.letTierGo(chatKey);
+    let autoTier: Tier | undefined;
+    let tiering: { auto: AutoBind; targets: Record<Tier, CmftSessionTarget> } | null = null;
+    let target: CmftSessionTarget;
+    let nextTargetSig: string;
+    if (auto !== undefined) {
+      // (a new one made on `medium` and held for its tier after the answer: tierThenWake)
+      autoTier = existingSrow === null ? "medium" : (readAutoTier(existingCcRow?.metaJson) ?? "medium");
+      const targets = Object.fromEntries(TIERS.map((t) => [t, resolveCmftConnectTarget(msg, cmftBindOf(auto.tiers[t]), infer)])) as Record<Tier, CmftSessionTarget>;
+      if (existingSrow === null) tiering = { auto, targets };
+      target = targets[autoTier];
+      nextTargetSig = cmftAutoSignature(targets);
+    } else {
+      target = resolveCmftConnectTarget(msg, connectBind, infer);
+      nextTargetSig = cmftTargetSignature(target);
+    }
     const prevTargetSig = readAppliedTargetSig(existingCcRow?.metaJson);
     const targetSigChanged = prevTargetSig !== nextTargetSig;
     const now = this.deps.store.now();
@@ -1888,7 +2057,7 @@ export class CmftConnectRuntime {
           const nextMcpJson =
             msg.sessionMcp !== null ? JSON.stringify(msg.sessionMcp) : (prev?.sessionMcpJson ?? "{}");
           const appliedSig = targetApplied ? nextTargetSig : converged ? "" : (prevTargetSig ?? undefined);
-          const nextMetaJson = mergeSessionMetaJson(prev?.metaJson ?? "{}", msg.metadata, appliedSig);
+          const nextMetaJson = mergeSessionMetaJson(prev?.metaJson ?? "{}", msg.metadata, appliedSig, autoTier);
           db.prepare(
             `INSERT INTO cloud_channel_sessions
                (chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at)
@@ -1958,11 +2127,40 @@ export class CmftConnectRuntime {
       await this.syncSessionServers(chatKey, validatedMcp, CMFT_MCP_WAKE_TIMEOUT_MS);
     }
 
-    // Wake the actor for the atomically persisted pending delivery (`retryPending: true`).
-    this.deps.hub.deliver(threadId, entryN, [chatKey], displayText, {
-      retryPending: true,
-      workspace: targetWs || null,
-    });
+    // Wake the actor for the atomically persisted pending delivery (`retryPending: true`): a session held for its tier
+    // once its tier is put (its input meanwhile kept pending, delivered then).
+    const wake = () =>
+      this.deps.hub.deliver(threadId, entryN, [chatKey], displayText, {
+        retryPending: true,
+        workspace: targetWs || null,
+      });
+    // A new session's listing (sessions/visibility.ts, a Router's always shown): kept out of the lists at once (`hide`),
+    // or asked of its first message after the answer (`auto`), with its tier where it waits for one.
+    const visibility = existedBefore ? "show" : visibilityOf(this.connectOf(cid) ?? { kind: "comma" as const }, worker);
+    if (visibility === "hide") this.hideNew(chatKey, threadId);
+    const made = tiering !== null && !existedBefore ? this.deps.store.getSession(chatKey) : null;
+    if (tiering !== null && made !== null) {
+      const asked = this.tierThenWake(chatKey, cid, tiering.auto, tiering.targets, promptText, targetWs, made, wake, visibility, threadId).catch((error) => {
+        log.warn("cmft", "automatic run's tier failed", { chat: chatKey, error: (error as Error).message });
+      });
+      if (this.tierHeld.has(chatKey)) this.tierHeld.set(chatKey, asked);
+    } else {
+      if (visibility === "auto") {
+        let first: string | undefined;
+        try {
+          first = this.deps.hub.firstDecisionModel?.(targetWs || null);
+        } catch (error) {
+          log.warn("cmft", "no decision model for a new session", { chat: chatKey, error: (error as Error).message });
+        }
+        void this.chooseNew(first, targetWs, promptText, false, visibility)
+          .then((choice) => {
+            log.info("cmft", "new session's listing decided", { chat: chatKey, hidden: choice.hidden, ...(choice.listed?.decided ? {} : { fallback: choice.listed?.why ?? "" }) });
+            if (choice.hidden) this.hideNew(chatKey, threadId);
+          })
+          .catch((error) => log.warn("cmft", "new session's listing not decided", { chat: chatKey, error: (error as Error).message }));
+      }
+      if (!this.tierHeld.has(chatKey)) wake();
+    }
     return { ok: true, chat_key: chatKey };
   }
 

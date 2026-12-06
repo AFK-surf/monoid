@@ -99,7 +99,7 @@ test "a narrow page's choice as nodes too narrow for its options side by side: o
 struct SegRig {
   t : ui::Tester
   at : signals::Signal[Int]
-  chosen : mbt_compat::Ref[Int]
+  chosen : signals::Ref[Int]
 }
 
 ///|

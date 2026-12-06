@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -47,7 +48,7 @@ pub enum Page {
 /// Keep a chat's own reader while its navigation entry remains on the stack, including while another page covers it.
 /// Other pages keep only the readers of their visible views.
 pub fn page_chat_reader(src : Source, entry : view::View, serial : Int) -> (Page) -> Unit {
-  let held : mbt_compat::Ref[Option[(String, TopicLease)]] = mbt_compat::ref_new(Option::None)
+  let held : signals::Ref[Option[(String, TopicLease)]] = mbt_compat::ref_new(Option::None)
   // (let go of as its entry is put by on the stack's kept left, page_entry_parked: no chat held while it is not on the
   // stack; asked again as it is read again, put on once more)
   let let_go = fn() {
@@ -724,7 +725,7 @@ pub fn handoff_chat_open(r : ChatRef, reader : TopicLease) -> Unit {
 /// that does not read it then lets it go then, as it would have been had the open come in a build. Only a topic this
 /// page holds is handed over: one nothing reads is not asked for here (a lease of it would be a subscription of its
 /// own).
-pub fn open_handing(src : Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], open : () -> Unit) -> Unit {
+pub fn open_handing(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], open : () -> Unit) -> Unit {
   if !topic_held(name, params) {
     open()
     return
@@ -1585,7 +1586,7 @@ pub fn open_page(p : Page) -> Unit {
 /// old view builds whose first screen reads the core (the chat's, so far; another added only with the coordinator of
 /// the migration, 2026-11-12), not a table every page is put in. A page made as nodes says what it reads where it is
 /// made, and goes from here then.
-pub fn page_opens(p : Page, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit) -> Unit {
+pub fn page_opens(p : Page, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit) -> Unit {
   match p {
     .Chat(r) => {
       ask("chat", chat_params(r))
@@ -1782,6 +1783,7 @@ pub fn reset() -> Unit {
   reporting_host.set(Option::None)
   reporting_said.set(Option::None)
   notices_reset()
+  live_watch_reset()
   faces_reset()
   bars_picked.set(Option::None)
   // what the app does whichever frame draws it (app_frame.mbt, open_links.mbt, menu_bar.mbt, shell.mbt)
@@ -1804,6 +1806,9 @@ pub fn reset() -> Unit {
   startup_window_owner.v = Option::None
   windows_here_opening_owner.v = Option::None
   tab_windows.clear(loc="src/sfbase/pages.mbt:1833:3-1833:22@stillfail")
+  tab_windows_viewing.clear()
+  viewer_window_steps.clear()
+  window_page_srcs.clear()
 }
 
 ///|
@@ -1968,7 +1973,7 @@ pub fn kept_left_invalidate_workspace(ws : String) -> Unit {
   guard ws != "" else { return }
   kept_left_ws_gen.set(ws, kept_left_ws_gen_of(ws) + 1)
   workspace_owner_invalidate(ws)
-  let ws_serials : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let ws_serials : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   { let __mbt_mit_1988 = mbt_compat::ordered_map_iter_lazy(entry_identities); while true { match (__mbt_mit_1988.next)() { Some((serial, id)) => {
     if id.ws == ws {
       ws_serials.set(serial, true)

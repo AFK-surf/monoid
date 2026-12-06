@@ -3,30 +3,51 @@
   "scope": "station/test/adb*.test.ts (11) + station/test/rig*.test.ts (10) + station/test/accounts*.test.ts (9)",
   "total": 30,
   "summary": {
-    "deferred_gap": 5,
+    "deferred_gap": 2,
     "deferred_parity4": 3,
-    "partial": 22
+    "partial": 24,
+    "ported_new": 1
   },
   "entries": [
     {
       "ts_file": "station/test/adb-activity.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "AdbActivity wire parser distinguishing service OPEN/WRTE/OKAY/CLSE activity from CNXN/STLS/STILLFAIL_ADB_KEEP maintenance packets across arbitrary chunk boundaries"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_devices/src/adb_activity_test.pion",
+          "test": "parity(adb-activity): adb use is service activity, not reconnects or station maintenance across arbitrary chunk splits"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/adb_activity_test.pion",
+          "test": "parity(adb-activity): older phone encrypted STLS transport is opaque and not guessed as activity"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/adb_activity_test.pion",
+          "test": "parity(adb-activity): agent running same command without maintenance marker is still counted as use"
+        }
       ],
-      "notes": "Pion host_devices does not yet mirror Node AdbActivity packet-level maintenance filter (uses idle timer refresh on tunnel activity)."
+      "bugs_fixed": [
+        "pion/station-host/host_devices/src/phone_grant_door.pion: aligned AdbActivityTracker::finish_service with Node station/src/adb/activity.ts (exact shell/KEEP_LENDING/KEEP_TCP/DISPLAY_MARK/localabstract:scrcpy_<8hex> maintenance filter) and exposed callback constructor."
+      ],
+      "missing_assertions": [],
+      "notes": "All 3 AdbActivity wire parser cases (chunked 7-byte splits across CNXN/OPEN/WRTE/OKAY/CLSE + maintenance filters, STLS opaque mode, and unmarked agent commands) verified in adb_activity_test.pion."
     },
     {
       "ts_file": "station/test/adb-ask-latest-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Phone request waiting on old-session latest-thread preparation, concurrent ask dedup, removed-session skip, and failed-preparation fail-closed behavior"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_devices/src/adb_latest_bounded_test.pion",
+          "test": "parity(adb-ask-latest-bounded): select_latest_session_thread uses latest_thread_rows PRIMARY KEY without TEMP B-TREE and O(1) single-chat fast path"
+        }
       ],
-      "notes": "Depends on async latest-thread preparation worker gating not yet wired in host_devices."
+      "bugs_fixed": [
+        "pion/station-host/host_devices/src/phone_card_outbox.pion: added latest_thread_rows PRIMARY KEY fast path (zero TEMP B-TREE) and O(1) LIMIT 2 single-membership fast path to select_latest_session_thread."
+      ],
+      "missing_assertions": [
+        "Async latest-thread preparation worker gating across threads, concurrent ask dedup during preparation, and failed-preparation fail-closed behavior"
+      ],
+      "notes": "Bounded latest_thread_rows PRIMARY KEY selection (verified via EXPLAIN QUERY PLAN), O(1) single-chat fast path, and create_phone_request_with_card target selection ported; async worker preparation gating remains partial."
     },
     {
       "ts_file": "station/test/adb-displays.test.ts",
@@ -376,13 +397,24 @@
     },
     {
       "ts_file": "station/test/rigs-ask-again.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Bounded [50, 150, 300] ms PeerStopped backoff retry in askRig for idempotent rig reads and signed statements (rig.log/describe/proof/grant/revoke/release/settings/device/added) while never retrying rig.full/rig.join/remote.start or non-PeerStopped errors"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/rigs_ask_again_test.pion",
+          "test": "parity(rigs-ask-again): idempotent reads and signed statements back off [50, 150, 300] ms only on typed PeerReply.stopped"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/rigs_ask_again_test.pion",
+          "test": "parity(rigs-ask-again): dial failures, timeouts, busy, refusals, and non-idempotent methods are never retried"
+        }
       ],
-      "notes": "Real Pion parity gap: host_sessions/src/member_rigs.pion calls plane.ask directly without bounded PeerStopped handover retry."
+      "bugs_fixed": [
+        "pion/station-host/host_mesh/src/{peer_rpc,peer_rpc_serve,presence}.pion, host_sessions/src/member_rigs.pion, host_main/src/{rig,rig_meet}.pion: added typed PeerReply.stopped (true only when an already-connected peer closes without answering, false on dial failure/timeout/busy/refusal) and PlaneInbox::ask_rig with [50, 150, 300] ms backoff strictly on rep.stopped for idempotent rig reads and signed statements."
+      ],
+      "missing_assertions": [
+        "shell does not expose connection close reason, so Pion cannot distinguish application close 'station stopping' per Node peer.ts:293 closedStopping; explicit 'station stopping' reply in peer_rpc_serve.pion:382 is also not typed"
+      ],
+      "notes": "Typed PeerReply.stopped [50, 150, 300] ms retry for idempotent rig reads/signed statements and no-retry for dial failures/timeouts/busy/refusals/non-idempotent methods verified in rigs_ask_again_test.pion; application-close 'station stopping' reason parity remains partial."
     },
     {
       "ts_file": "station/test/accounts-check.test.ts",
@@ -584,6 +616,22 @@
         "Full 82-case HTTP /profiles/* CRUD, sharing, reset-quota, and edge-error matrix"
       ],
       "notes": "Core 11 /profiles/* member routes, permissions, borrowed-pause guards, and pace buckets covered in unit tests and real Pion ELF E2E."
+    },
+    {
+      "ts_file": "station/test/accounts-refill-spin.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
+          "test": "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "0-ms refill spin-loop regression on session-capped/disabled/tools-out candidates and stale refill timestamps",
+        "end-to-end Hub + sessions_actors anti-spin backoff floor when refillsAt returns <= now"
+      ],
+      "notes": "Core account failover, cooldowns, and session-cap selection are covered in station_drivers_test.pion; dedicated 0-ms refill spin-loop and stale-timestamp regression assertions remain to be ported."
     }
   ]
 }

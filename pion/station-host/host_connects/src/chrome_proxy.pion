@@ -41,7 +41,7 @@ fn chrome_proxy(w : World, link : SocketStream, connects : ConnectsHandle, sessi
     return Err("station stopping")
   }
   let result = match link.write(w,head) {
-    Ok(_) => chrome_pass(w,link,opened,con,wake,initial,connects.screen_views)
+    Ok(_) => chrome_pass(w,link,opened,con,wake,initial,connects,session)
     Err(e) => Err(e)
   }
   host_runtime::unsubscribe(w,link.stop,wake)
@@ -60,14 +60,15 @@ fn chrome_wire(w : World, link : SocketStream, conn : Int64, frames : GatePassed
   Ok(())
 }
 
-fn chrome_pass(w : World, link : SocketStream, upstream : ChromeProxyInfo, conn : Int64, wake : Int, initial : Bytes, views : ScreenViews) -> Result[Unit,String] {
+fn chrome_pass(w : World, link : SocketStream, upstream : ChromeProxyInfo, conn : Int64, wake : Int, initial : Bytes, connects : ConnectsHandle, session : String) -> Result[Unit,String] {
+  let views = connects.screen_views
   let gate = Gate::new(upstream.context,GateHooks::{
     context_of:fn(id : String) -> Option[String] {
       for known in upstream.tabs { if known == id { return Some(upstream.context) } }
       None
     },
     on_opened:fn(_ : String) -> Unit { views.changed() },
-    on_used:fn(_ : String,_ : Option[String]) -> Unit { () },
+    on_used:fn(target : String,url : Option[String]) -> Unit { connects.browser_activity(session,target,"chrome",url=url) },
     on_act:fn(target : String,_ : String) -> Option[String] {
       match views.acting("browser:"+target,true) { Some(who) => Some(who+" took the tab back; wait until they say it is done"); None => None }
     },

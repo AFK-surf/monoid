@@ -299,7 +299,7 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
 
 pub fn workspace_page_documents(db : sql::Sql, workspace : String, page : String) -> sql::SqlResult[Array[StationDocRow]] {
   match station_page_documents(db, workspace, page) {
-    sql::SqlResult::Ok(rows) => list_workspace_station_documents(db, workspace, overviews=Some(rows))
+    sql::SqlResult::Ok(rows) => list_workspace_station_documents(db, workspace, overviews=Some(rows), prefer_roster_name=page == "profiles")
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }

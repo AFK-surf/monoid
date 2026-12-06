@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -204,7 +205,7 @@ fn fix_dir_base(path : String) -> String {
 
 ///|
 /// Populate `summary`, `maker`, `runtime`, `dirName`, `dirRepo` on a fixture preset list row.
-fn fix_preset_row_meta(p : mbt_compat::MbtJson, out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
+fn fix_preset_row_meta(p : mbt_compat::MbtJson, out : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
   let one = Some(p)
   let parts : Array[String] = []
   let pm = settings::field(one, "model")
@@ -306,7 +307,7 @@ pub fn fix_preset_one(id : String) -> Option[mbt_compat::MbtJson] {
   let one = Some(p)
   let home = if mine { "ws1/st1" } else { settings::text(one, "station") }
   let name_of = fn(address : String) { settings::text(Some(fix_station(mbt_compat::str_unsafe_substring(address, start=4, end=mbt_compat::utf16_len(address)))), "name") }
-  let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(settings::text(one, "name"))), ("dirs", mbt_compat::MbtJson::Array(mbt_compat::arr_map(settings::items(one, "dirs"), fn(d) {
+  let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(settings::text(one, "name"))), ("dirs", mbt_compat::MbtJson::Array(mbt_compat::arr_map(settings::items(one, "dirs"), fn(d) {
     let at = if settings::text(Some(d), "station") == "" { home } else { settings::text(Some(d), "station") }
     mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::String(settings::text(Some(d), "path"))), ("repo", mbt_compat::MbtJson::String(settings::text(Some(d), "repo"))), ("station", mbt_compat::MbtJson::String(at)), ("stationName", mbt_compat::MbtJson::String(name_of(at)))]))
   }))), ("instructions", mbt_compat::MbtJson::String(settings::text(one, "instructions"))), ("autoStation", (if settings::flag(one, "autoStation") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("station", mbt_compat::MbtJson::String(settings::text(one, "station"))), ("stations", mbt_compat::MbtJson::Array(settings::items(one, "stations"))), ("mine", (if mine { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("whose", mbt_compat::MbtJson::String(if mine { "我" } else { settings::text(one, "whose") })), ("home", mbt_compat::MbtJson::String(home)), ("homeName", mbt_compat::MbtJson::String(name_of(home)))])
@@ -314,7 +315,7 @@ pub fn fix_preset_one(id : String) -> Option[mbt_compat::MbtJson] {
     Option::Some(m) if (match m { .Object(_) => true, _ => false }) => out.set("model", m)
     _ => ()
   }
-  let meta : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let meta : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   fix_preset_row_meta(p, meta) |> ignore
   match mbt_compat::ordered_map_get_mapkey(meta, "summary") {
     Some(s) => out.set("summary", s)
@@ -370,7 +371,7 @@ pub fn fix_candidates() -> mbt_compat::MbtJson {
   ], fn(x) {
     let (name, at, repo, chats, cached) = x
     let path = if cached { "/Users/me/.stillfail/repos/" + name } else { "/Users/me" + mbt_compat::str_unsafe_substring(at, start=1, end=mbt_compat::utf16_len(at)) }
-    let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::String(path)), ("name", mbt_compat::MbtJson::String(name)), ("repo", if repo == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(repo) }), ("chats", mbt_compat::MbtJson::Number(chats.to_double(), Option::None)), ("lastAt", mbt_compat::MbtJson::Number(Double::from_bits(0x427A194EE2F00000UL.reinterpret_as_int64()), Option::None)), ("where", mbt_compat::MbtJson::String(at))])
+    let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::String(path)), ("name", mbt_compat::MbtJson::String(name)), ("repo", if repo == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(repo) }), ("chats", mbt_compat::MbtJson::Number(chats.to_double(), Option::None)), ("lastAt", mbt_compat::MbtJson::Number(Double::from_bits(0x427A194EE2F00000UL.reinterpret_as_int64()), Option::None)), ("where", mbt_compat::MbtJson::String(at))])
     if cached {
       o.set("cached", mbt_compat::MbtJson::True)
     }
@@ -465,7 +466,7 @@ pub fn fix_station_many_net(address : String) -> Option[mbt_compat::MbtJson] {
 pub fn fix_crowded_model(model : String, name : String, family : String, maker : String, runtimes : Array[String], short_name? : String) -> mbt_compat::MbtJson {
   let short_name = match short_name { Some(__mbt_v) => __mbt_v, None => "" }
 
-  let obj : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String(model)), ("name", mbt_compat::MbtJson::String(name)), ("family", mbt_compat::MbtJson::String(family)), ("maker", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(maker))]))), ("runtimes", mbt_compat::MbtJson::Array(mbt_compat::arr_map(runtimes, fn(x) { mbt_compat::MbtJson::String(x) }))), ("ids", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(model)])), ("availability", mbt_compat::MbtJson::String("here"))])
+  let obj : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String(model)), ("name", mbt_compat::MbtJson::String(name)), ("family", mbt_compat::MbtJson::String(family)), ("maker", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(maker))]))), ("runtimes", mbt_compat::MbtJson::Array(mbt_compat::arr_map(runtimes, fn(x) { mbt_compat::MbtJson::String(x) }))), ("ids", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(model)])), ("availability", mbt_compat::MbtJson::String("here"))])
   if short_name != "" && short_name != name {
     obj.set("shortName", mbt_compat::MbtJson::String(short_name))
   }
@@ -656,7 +657,7 @@ pub fn fix_pick() -> mbt_compat::MbtJson {
   let changed = !n.d_none &&
   (n.d_model != n.model || n.d_effort != n.effort || n.d_runtime != n.runtime || n.d_profile != "" || !n.d_profiles.is_empty())
   let picked = fn(model : String, runtime : String, effort : String, profile : String, profiles : Array[String], none : Bool) -> mbt_compat::MbtJson {
-    let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String(model)), ("runtime", mbt_compat::MbtJson::String(runtime))])
+    let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String(model)), ("runtime", mbt_compat::MbtJson::String(runtime))])
     if n.tui.unwrap_or(n.default_tui) && runtime == "claude" { o.set("tui", mbt_compat::MbtJson::True) }
     if n.speed != "" { o.set("speed", mbt_compat::MbtJson::String(n.speed)) }
     if effort != "" {
@@ -831,7 +832,7 @@ fn fix_pick_options(all : Array[mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
     }
   }
   // (model: runtime, effort)
-  let used : mbt_compat::OrderedMap[String, (String, String)] = if n.crowded {
+  let used : collections::OrderedMap[String, (String, String)] = if n.crowded {
     ({ let __mbt_pairs_1249_5 : Array[(String, (String, String))] = [("gpt-6-astra", ("codex", "medium")), ("deepseek-v4-1-flash", ("dsh", "high")), ("swe-2", ("devin", "high"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1249_5) })
   } else {
     ({ let __mbt_pairs_1251_5 : Array[(String, (String, String))] = [("claude-opus-5-5", ("claude", "high")), ("gpt-6", ("codex", "medium"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1251_5) })
@@ -966,7 +967,7 @@ fn fix_new_chat_of(f : Fixture) -> mbt_compat::MbtJson {
       mbt_compat::MbtJson::Array(mbt_compat::arr_map(settings::items(Some(p), "dirs"), fn(d) {
         let name = fix_dir_base(settings::text(Some(d), "path"))
         let repo = settings::text(Some(d), "repo")
-        let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("repo", mbt_compat::MbtJson::String(repo))])
+        let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("repo", mbt_compat::MbtJson::String(repo))])
         if name == "still.fail" {
           m.set("icon", mbt_compat::MbtJson::String(fix_sf_icon))
         }
@@ -997,7 +998,7 @@ fn fix_new_chat_of(f : Fixture) -> mbt_compat::MbtJson {
 /// it runs on, its model's name, maker and runtimes, how hard it can think, Fast, the account it names.
 fn fix_pick_face() -> mbt_compat::MbtJson {
   let p = Some(fix_pick())
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for k in ["value", "efforts", "fastText"] {
     match settings::field(p, k) {
       Some(v) => o.set(k, v)
@@ -1006,7 +1007,7 @@ fn fix_pick_face() -> mbt_compat::MbtJson {
   }
   let vo = settings::field(p, "valueOption")
   if vo is Some(mbt_compat::MbtJson::Object(_)) {
-    let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
     for k in ["name", "shortName", "maker", "runtimes"] {
       match settings::field(vo, k) {
         Some(v) => m.set(k, v)
@@ -1017,7 +1018,7 @@ fn fix_pick_face() -> mbt_compat::MbtJson {
   }
   let account = settings::field(p, "account")
   if account is Some(mbt_compat::MbtJson::Object(_)) {
-    let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
     for k in ["text", "level"] {
       match settings::field(account, k) {
         Some(v) => m.set(k, v)

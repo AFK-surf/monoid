@@ -365,7 +365,7 @@ fn pdf_stage_node(parent : view::View, src : Source, vw : Viewer, width : () -> 
   // The list laid out at `k1` from `k0`, scrolled so what was laid out at `m` (a point of the stage, its y) is at `to`:
   // as far down its page (or the gap under it, or the head) as it was. Where the list is asked to be and not there yet
   // (a command before the layout that does the last), from there.
-  let asked : mbt_compat::Ref[Option[(Int, Double)]] = mbt_compat::ref_new(Option::None)
+  let asked : signals::Ref[Option[(Int, Double)]] = mbt_compat::ref_new(Option::None)
   let laid_again = fn(k0 : Double, k1 : Double, m : Double, to : Double, at : Double) {
     // (what the list is on by itself (a fling, a notch easing in) stopped where it shows)
     if !place.asking() {
@@ -415,7 +415,7 @@ fn pdf_stage_node(parent : view::View, src : Source, vw : Viewer, width : () -> 
   }
   // one finger zoomed: up and down the list's, across the zoom's, let go flung on; two: zoomed round the point between
   // them, moved as it moves (the list's hand: View::zooms)
-  let pinch : mbt_compat::Ref[(Double, Double, Double)] = mbt_compat::ref_new((0.0, 0.0, 0.0))
+  let pinch : signals::Ref[(Double, Double, Double)] = mbt_compat::ref_new((0.0, 0.0, 0.0))
   parent.zooms(down, fn() { zoomed() }, fn(h) {
     match h {
       .HandDown(at) => z.stop_fling(at=at) |> ignore
@@ -472,7 +472,7 @@ fn pdf_stage_node(parent : view::View, src : Source, vw : Viewer, width : () -> 
     }
   }
   // a pick dragged near the stage's sides, zoomed: the pages moved across as it goes (as the list is up and down)
-  let edged : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
+  let edged : signals::Ref[Double] = mbt_compat::ref_new(-1.0)
   m.across_edge = fn(wx, at) {
     guard at >= 0.0 else {
       edged.v = -1.0

@@ -188,8 +188,22 @@ fn comma_station_rows(ask : (String, base_codec::Json) -> Result[String, String]
   Ok(StationRows::{ station: station, usage: used, chats: chats })
 }
 
+let COMMA_PEER_PARALLEL : Int = 2
+
+fn comma_collect_peer_results[T](ids : Array[String], results : Map[Int, Result[T, String]]) -> (Array[T], Array[String]) {
+  let ok_rows : Array[T] = []
+  let unread : Array[String] = []
+  for i in 0..<ids.length() {
+    match results.get(i) {
+      Some(Ok(r)) => ok_rows.push(r)
+      _ => unread.push(ids[i])
+    }
+  }
+  (ok_rows, unread)
+}
+
 // A build of workspace `ws` (`CommaStats.build` + `#apply`): this station's rows and those of each other station that
-// answers, written where they changed; (stations unread, Stats rows changed, Task rows changed).
+// answers, read with bounded-2 parallelism while preserving roster order; (stations unread, Stats rows changed, Task rows changed).
 fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64) -> Result[(Int, Int, Int), String] {
   let cloud = cloud_of(data)
   let here = field(cloud, "station")
@@ -210,20 +224,68 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
       let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
       let roster = match queue.recv_timeout(5000L) { Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(e) => return Err(e) }; _ => return Err("the roster is not known now") }
       if !(prop(roster, "current") is Bool(true)) { return Err("the roster is not current") }
+      let peer_ids : Array[String] = []
       match prop(roster, "stations") {
         Arr(sts) => {
           for st in sts {
             let id = field(st, "id")
-            if id == "" || id == here { continue }
-            let there = fn(op : String, args : base_codec::Json) -> Result[String, String] {
-              let req = base_codec::json_obj([("method", base_codec::json_str("outflow.read")), ("workspace", base_codec::json_str(ws)), ("op", base_codec::json_str(op)), ("args", args), ("whole", base_codec::json_bool(true))])
-              match p.ask(Some(ws), id, req, None) { Ok(a) => Ok(match a.raw { Some(t) => t; None => a.result }); Err(e) => Err(e) }
-            }
-            // (a station that cannot answer keeps its rows as they were)
-            match comma_station_rows(there, Some(id), from, now, usage) { Ok(r) => stations.push(r); Err(_) => unread.push(id) }
+            if id != "" && id != here { peer_ids.push(id) }
           }
         }
         _ => ()
+      }
+      if peer_ids.length() > 0 {
+        let work : Channel[(Int, String)] = Channel::new(peer_ids.length())
+        for i in 0..<peer_ids.length() { let _ = work.send((i, peer_ids[i])) }
+        work.close()
+        let done : Channel[(Int, Option[(Option[String], String)])] = Channel::new(peer_ids.length())
+        let workers = if peer_ids.length() < COMMA_PEER_PARALLEL { peer_ids.length() } else { COMMA_PEER_PARALLEL }
+        scope(w, fn(ps : Scope) -> Unit {
+          for _ in 0..<workers {
+            spawn(ps, fn() -> Unit {
+              while true {
+                let item = match work.recv() { Some(v) => v; None => break }
+                let idx = item.0
+                let id = item.1
+                let there = fn(op : String, args : base_codec::Json) -> Result[String, String] {
+                  let req = base_codec::json_obj([("method", base_codec::json_str("outflow.read")), ("workspace", base_codec::json_str(ws)), ("op", base_codec::json_str(op)), ("args", args), ("whole", base_codec::json_bool(true))])
+                  match p.ask(Some(ws), id, req, None) { Ok(a) => Ok(match a.raw { Some(t) => t; None => a.result }); Err(e) => Err(e) }
+                }
+                let encoded = match comma_station_rows(there, Some(id), from, now, usage) {
+                  Ok(r) => {
+                    let u_str = match r.usage { Some(u) => Some(base_codec::json_stringify(u)); None => None }
+                    Some((u_str, base_codec::json_stringify(base_codec::json_arr(r.chats))))
+                  }
+                  Err(_) => None
+                }
+                let _ = done.send((idx, encoded))
+              }
+            })
+          }
+        })
+        done.close()
+        let results : Map[Int, Result[StationRows, String]] = Map::new()
+        while true {
+          let item = match done.recv() { Some(v) => v; None => break }
+          let idx = item.0
+          match item.1 {
+            Some((u_opt, chats_raw)) => {
+              let u_val = match u_opt {
+                Some(us) => match base_codec::json_parse(us) { Ok(j) => Some(j); Err(_) => None }
+                None => None
+              }
+              let chats_val = match base_codec::json_parse(chats_raw) {
+                Ok(Arr(cs)) => cs
+                _ => []
+              }
+              results.set(idx, Ok(StationRows::{ station: Some(peer_ids[idx]), usage: u_val, chats: chats_val }))
+            }
+            None => results.set(idx, Err("unread"))
+          }
+        }
+        let (peer_rows, peer_unread) = comma_collect_peer_results(peer_ids, results)
+        for r in peer_rows { stations.push(r) }
+        for u in peer_unread { unread.push(u) }
       }
     }
     None => ()

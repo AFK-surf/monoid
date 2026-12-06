@@ -211,6 +211,7 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   rs_must(st.streams.length() == 2, "second stream opened")
   let s1 = st.streams[1]
   rs_must(s1.path.contains("since=abcdef.1"), "second stream sends since=abcdef.1: " + s1.path)
+  let moves_before = rs_count_prefix(st, "GET /moved?")
   let chats_before = rs_count(st, "GET /chats?shared=1")
   let threads_before = rs_count(st, "GET /threads")
   let sessions_before = rs_count(st, "GET /sessions")
@@ -221,6 +222,14 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   rs_must(rs_count(st, "GET /threads") == threads_before, "resumed reconnect skipped GET /threads")
   rs_must(rs_count(st, "GET /sessions") == sessions_before, "resumed reconnect skipped GET /sessions")
   rs_must(store::heard_read(db, OPS_WS, station) == Some("abcdef.2"), "heard cursor preserved and advanced to abcdef.2")
+
+  (s1.on_chunk)("event: chat-moved\ndata: {\"session\":\"moved-chat\",\"station\":\"target\",\"thread\":7,\"there\":42}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  match store::get_moved(db, station, "moved-chat") {
+    sql::SqlResult::Ok(Some(dest)) => rs_must(dest.station == OPS_WS + "/target" && dest.thread == Some(7) && dest.there == Some(42), "resumed chat-moved keeps both threads")
+    _ => panic("resumed stream omitted a chat move")
+  }
+  rs_must(rs_count_prefix(st, "GET /moved?") == moves_before, "resumed replay does not read moved again")
 
   // 3. `event: missed` on that resumed stream still forces full afresh refresh.
   (s1.on_chunk)("event: missed\ndata: {}\n\n".to_bytes())

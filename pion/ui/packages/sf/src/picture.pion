@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "codec"
+import "collections"
 import "dmath"
 import "mbt_compat"
 import "pixels"
@@ -31,13 +32,13 @@ import "view"
 
 ///|
 /// Register the host app's vector drawables (brand marks, illustrations, etc.) for `drawable_node` / `drawable_vector`.
-pub fn register_drawables(items : mbt_compat::OrderedMap[String, pixels::Vector]) -> Unit {
+pub fn register_drawables(items : collections::OrderedMap[String, pixels::Vector]) -> Unit {
   drawables.v = items
 }
 
 ///|
 /// Register the host app's station glyph definitions (`"emoji|line;line|dot;dot"`) for `station_mark_node`.
-pub fn register_station_glyphs(items : mbt_compat::OrderedMap[String, String]) -> Unit {
+pub fn register_station_glyphs(items : collections::OrderedMap[String, String]) -> Unit {
   station_glyphs.v = items
   glyphs_read.clear()
 }
@@ -99,6 +100,7 @@ pub fn origin_mark_name(kind : String) -> String {
     "feishu" => "feishu"
     "comma" => "comma"
     "group" => "group"
+    "weixin" => "weixin"
     _ => "slack"
   }
 }
@@ -238,11 +240,11 @@ fn glyph_paths(name : String) -> Option[(Array[String], Array[String])] {
 pub fn rings_node(parent : view::View, shares : () -> Array[(Double, Int64)], side : Double, track : Int64, most~ : Int, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(v) {
     v
-    .width(.Is(Some(side)), loc="src/controls/picture.mbt:239:5-240:27@ui")
-    .height(.Is(Some(side)), loc="src/controls/picture.mbt:239:5-241:28@ui")
-    .picture(.By(fn() { Some(rings_drawn(shares(), side, track, most).1) }), loc="src/controls/picture.mbt:239:5-242:76@ui")
+    .width(.Is(Some(side)), loc="src/controls/picture.mbt:240:5-241:27@ui")
+    .height(.Is(Some(side)), loc="src/controls/picture.mbt:240:5-242:28@ui")
+    .picture(.By(fn() { Some(rings_drawn(shares(), side, track, most).1) }), loc="src/controls/picture.mbt:240:5-243:76@ui")
     |> ignore
-  }, loc="src/controls/picture.mbt:238:3-244:5@ui")
+  }, loc="src/controls/picture.mbt:239:3-245:5@ui")
 }
 
 ///|

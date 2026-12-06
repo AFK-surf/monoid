@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "dmath"
 import "glass"
 import "headless"
@@ -70,7 +71,7 @@ struct PlayerNode {
   mut root : Option[view::View]
   mut ui_scrubs : Int
   mut lock_epoch : Int
-  focused_controls : mbt_compat::OrderedMap[view::NodeId, Unit]
+  focused_controls : collections::OrderedMap[view::NodeId, Unit]
   mut pending : Bool
   mut single : () -> Unit
   mut note_end : () -> Unit
@@ -82,7 +83,7 @@ struct PlayerNode {
   mut caught : Bool
   mut pinched : Bool
   mut pinch : (Double, Double, Double)
-  fingers : mbt_compat::OrderedMap[Int, (Double, Double)]
+  fingers : collections::OrderedMap[Int, (Double, Double)]
   speed : ui::Velocity
   mut drag_pointer : Bool
   mut had_overlay : Bool
@@ -546,7 +547,7 @@ fn PlayerNode::follow(self : PlayerNode, n : view::View, name : String) -> Unit 
       pn.ready.set(true)
     }
   })
-  let stall : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let stall : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   n.reacts(fn() {
     pn.said()
     mbt_compat::opt_map(pn.p.native(), fn(v) { (v.id(), v.state(), v.decode_since()) })
@@ -562,7 +563,7 @@ fn PlayerNode::follow(self : PlayerNode, n : view::View, name : String) -> Unit 
     }
   })
   // (its controls: there as it is made, as Media's are as it opens)
-  let fade_end : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let fade_end : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   n.reacts(fn() { pn.wanted() }, fn(on) {
     (fade_end.v)()
     fade_end.v = fn() { }
@@ -578,7 +579,7 @@ fn PlayerNode::follow(self : PlayerNode, n : view::View, name : String) -> Unit 
   // in between, lock_epoch); released, the controls go back to what the last tap left them (awake), the hand moving
   // over the stage waking them never: only a tap or click shows or hides them (zuozijian, 2026-11-25).
   n.reacts(at_start=false, fn() { pn.chrome_locked() }, fn(_) { pn.lock_epoch = pn.lock_epoch + 1 })
-  let wait_end : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let wait_end : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   n.reacts(fn() {
     let ph = pn.phase(pn.status())
     ph == .Opening || ph == .Buffering
@@ -598,7 +599,7 @@ fn PlayerNode::follow(self : PlayerNode, n : view::View, name : String) -> Unit 
           Option::None => 0.0
         }
       }
-      let tick : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+      let tick : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
       let said_end = wait_end.v
       // (a time nothing shown waits for, as long as it waits: `later`, as Media's every second was)
       let __mbt_cap_1_bytes = bytes; let __mbt_cap_1_n = n; let __mbt_cap_1_pn = pn; let __mbt_cap_1_tick = tick; ()
@@ -638,8 +639,12 @@ fn PlayerNode::follow(self : PlayerNode, n : view::View, name : String) -> Unit 
 /// presses; no bar, no back, no 选集, nothing that fills the screen or turns it sideways, no keys, no finger's drag down
 /// to close it. The node.
 
-pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, loc~ : String = "") -> view::View {
+pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, window? : () -> Option[() -> Unit], back_to_main? : Option[() -> Unit], loc~ : String = "") -> view::View {
+  let back_to_main = match back_to_main { Some(__mbt_v) => __mbt_v, None => Option::None }
+  // (in a window of its own beside the app's: no way back in it, 移回主窗口 at its bar's end)
+  let back_label = if back_to_main is Some(_) { fn() { "" } } else { back_label }
   let list = match list { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
+  let window = match window { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
   let on_go = match on_go { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
   let embedded = match embedded { Some(__mbt_v) => __mbt_v, None => false }
   let margin = match margin { Some(__mbt_v) => __mbt_v, None => 0.0 }
@@ -695,7 +700,7 @@ pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, st
         phone_player_node(k, pn, file, stage, on_back, still, flying, going, loc="src/controls/player_node.mbt:705:9-705:77@ui")
         play_list_sheet_node(k, pn, loc="src/controls/player_node.mbt:706:9-706:36@ui")
       } else {
-        desk_player_node(k, pn, file, stage, back_label, on_back, still, flying, going, move_beside, loc="src/controls/player_node.mbt:708:9-708:101@ui")
+        desk_player_node(k, pn, file, stage, back_label, on_back, still, flying, going, move_beside, window, back_to_main, loc="src/controls/player_node.mbt:708:9-708:101@ui")
       }
     }, loc="src/controls/player_node.mbt:702:5-710:7@ui")
   }, loc="src/controls/player_node.mbt:666:3-711:5@ui")
@@ -1175,7 +1180,7 @@ fn media_key_node(parent : view::View, icon : () -> String, label : () -> String
   let faint = match faint { Some(__mbt_v) => __mbt_v, None => true }
   let ripples = match ripples { Some(__mbt_v) => __mbt_v, None => false }
 
-  let rippled : mbt_compat::Ref[Option[PressLook]] = mbt_compat::ref_new(Option::None)
+  let rippled : signals::Ref[Option[PressLook]] = mbt_compat::ref_new(Option::None)
   let down : Option[(view::Drag) -> Unit] = if ripples {
     Some(fn(d) { if rippled.v is Some(r) { (r.down)(d) } })
   } else {
@@ -1371,9 +1376,9 @@ fn timeline_node(parent : view::View, pn : PlayerNode, h : Double, ink : () -> M
       // it went down, a tap, there at once,
       // played or paused as it was (Media::seek_near: the nearest key frame)
       let inset = player_track_inset
-      let pending : mbt_compat::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
+      let pending : signals::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
       let dragging = mbt_compat::ref_new(false)
-      let held_due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+      let held_due : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
       let frac_at = fn(x : Double, w : Double) -> Option[Double] {
         if w <= 0.0 {
           Option::None
@@ -1406,7 +1411,7 @@ fn timeline_node(parent : view::View, pn : PlayerNode, h : Double, ink : () -> M
           Option::None => ()
         }
       }
-      let node : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+      let node : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
       let ui_held = mbt_compat::ref_new(false)
       let set_held = fn(on : Bool) {
         if ui_held.v != on {
@@ -1743,7 +1748,7 @@ fn PlayerNode::keys(self : PlayerNode, n : view::View, on_back : () -> Unit, fly
 /// moves what is zoomed in) and its picture; what lies in its middle; the bar along the top (beside the system's bars,
 /// theirs); the controls over its foot; the pointer along the top or over the foot keeping them while it is there.
 
-fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, stage : () -> (Double, Double), back_label : () -> String, on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, move_beside : () -> Option[() -> Unit], loc~ : String = "") -> Unit {
+fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, stage : () -> (Double, Double), back_label : () -> String, on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, move_beside : () -> Option[() -> Unit], window : () -> Option[() -> Unit], back_to_main : Option[() -> Unit], loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(n) {
     let z = pn.v.zoom
     let picture = fn() { !pn.audio(pn.status()) }
@@ -1765,7 +1770,7 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
     n.show(at_once=true, fn() { !embedded && native_on() && native_full.get() }, fn(b) {
       b.width(.Is(Some(0.0)), loc="src/controls/player_node.mbt:1941:7-1941:29@ui").height(.Is(Some(0.0)), loc="src/controls/player_node.mbt:1941:7-1941:51@ui").takes_back(fn() { native_full.set(false) }) |> ignore
     }, loc="src/controls/player_node.mbt:1940:5-1942:7@ui")
-    let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { tips_at.v })
     // the stage: a click or a finger's tap on it, a wheel over it (dispatched per gesture by pointer_rests() at Down)
     let back = fn() {
@@ -1873,6 +1878,16 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
           r.row(.Is(true), loc="src/controls/player_node.mbt:2059:13-2059:28@ui") |> ignore
           pn.watch_focus(tool_node(r, fn() { ToolSaid::{ icon: "list", label: t("web-pages.drive.player.list"), on: pn.listing.get(), disabled: false } }, bar_ink, corner, fn() { pn.list_open(!pn.listing.untracked()) }, tip=tips, loc="src/controls/player_node.mbt:2061:15-2068:16@ui"))
         }, loc="src/controls/player_node.mbt:2058:11-2070:13@ui")
+        // 在新窗口打开, where a window of its own takes it (the player handed to it as it is)
+        row.show(at_once=true, fn() { window() is Some(_) }, fn(r) {
+          r.row(.Is(true)) |> ignore
+          pn.watch_focus(tool_node(r, fn() { ToolSaid::{ icon: "external", label: t("web-pages.screen.window"), on: false, disabled: false } }, bar_ink, corner, fn() {
+            match signals::untracked(window) {
+              Some(f) => f()
+              Option::None => ()
+            }
+          }, tip=tips))
+        })
         row.show(at_once=true, fn() { move_beside() is Some(_) }, fn(r) {
           r.row(.Is(true), loc="src/controls/player_node.mbt:2072:13-2072:28@ui") |> ignore
           pn.watch_focus(tool_node(r, fn() { ToolSaid::{ icon: "panel-open", label: t("web-main.preview.moveBeside"), on: false, disabled: false } }, bar_ink, corner, fn() {
@@ -1883,6 +1898,15 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
           }, tip=tips, loc="src/controls/player_node.mbt:2074:15-2086:16@ui"))
         }, loc="src/controls/player_node.mbt:2071:11-2088:13@ui")
         pn.watch_focus(tool_node(row, fn() { ToolSaid::{ icon: "download", label: t("web-main.preview.download"), on: false, disabled: false } }, bar_ink, corner, fn() { (file.save)() }, tip=tips, loc="src/controls/player_node.mbt:2090:13-2097:14@ui"))
+        // (none where the window's own buttons are the app's: 移回主窗口 is among them, window_keys_node's `dock`)
+        match back_to_main {
+          Some(f) =>
+          row.show(at_once=true, fn() { !ui::window_keys_own_now() }, fn(r) {
+            r.row(.Is(true)) |> ignore
+            pn.watch_focus(tool_node(r, fn() { ToolSaid::{ icon: "window-dock", label: t("web-pages.window.backToMain"), on: false, disabled: false } }, bar_ink, corner, f, tip=tips))
+          })
+          Option::None => ()
+        }
       }, fn() { pn.leave(on_back) }, tips, loc="src/controls/player_node.mbt:2040:7-2102:8@ui")
       |> ignore
     }, loc="src/controls/player_node.mbt:2016:5-2104:7@ui")
@@ -2031,7 +2055,7 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
         g.row(.Is(true), loc="src/controls/player_node.mbt:2278:9-2278:24@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.mbt:2278:9-2278:51@ui").gap(.Is(keys_apart(size=media_key_d)), loc="src/controls/player_node.mbt:2278:9-2278:89@ui").fits(.Is(true), loc="src/controls/player_node.mbt:2278:9-2278:104@ui") |> ignore
         volume_node(g, pn, ink, tips, loc="src/controls/player_node.mbt:2279:9-2279:38@ui")
         // the speed, as a figure: its menu of speeds
-        let speed_slot : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let speed_slot : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         g.box(fn(slot) {
           slot.drops(.Is(player_drop_speed), loc="src/controls/player_node.mbt:2283:11-2283:44@ui") |> ignore
           speed_slot.v = Some(slot)
@@ -2045,7 +2069,7 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
           pn.act(fn() { pn.p.toggle_subtitle() })
           pn.wake()
         }
-        let subs_slot : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let subs_slot : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         g.show(at_once=true, fn() { pn.p.subtitle().0 }, fn(slot) {
           slot.drops(.Is(player_drop_subtitle), loc="src/controls/player_node.mbt:2297:11-2297:47@ui") |> ignore
           subs_slot.v = Some(slot)
@@ -2055,7 +2079,7 @@ fn desk_controls_node(parent : view::View, pn : PlayerNode, file : ViewerFile, i
         }, loc="src/controls/player_node.mbt:2296:9-2302:11@ui")
         // 保存此帧: paused, the frame shown at its own size
         let grabs = fn() { on() && !pn.plays() && ready() && !pn.grabbing.get() }
-        let save_slot : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let save_slot : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         g.show(at_once=true, picture, fn(slot) {
           slot.drops(.Is(player_drop_grab), loc="src/controls/player_node.mbt:2307:11-2307:43@ui") |> ignore
           save_slot.v = Some(slot)
@@ -2185,7 +2209,7 @@ fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips 
           pn.set_ui_scrub(on)
         }
       }
-      let last_vol : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+      let last_vol : signals::Ref[Int] = mbt_compat::ref_new(-1)
       let set_at = fn(d : view::Drag) {
         if d.w > 0.0 {
           let frac = dmin(1.0, dmax(0.0, d.x / d.w))
@@ -2353,7 +2377,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, st
       ended_card_node(mid, pn, ink, loc="src/controls/player_node.mbt:2699:7-2699:36@ui")
     }, loc="src/controls/player_node.mbt:2692:5-2700:7@ui")
     |> ignore
-    let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { tips_at.v })
     // the bar at the top: pure progressive blur scroll-edge, standalone left liquid glass back button,
     // bare adaptive-ink title (+ static playlist position), standalone right liquid glass action
@@ -3149,7 +3173,7 @@ fn stage_gesture(s : view::View, pn : PlayerNode, d : view::Drag, stage : () -> 
 /// How big a still is decoded for the stage (sfbase's stage_px).
 // moved to 00_init_order.pion: player_px
 
-fn __mbt_local_PlayerNode__follow_second_1(__mbt_cap_1_bytes : () -> Double, __mbt_cap_1_n : view::View, __mbt_cap_1_pn : PlayerNode, __mbt_cap_1_tick : mbt_compat::Ref[() -> Unit], at : Double, had : Double) -> Unit {
+fn __mbt_local_PlayerNode__follow_second_1(__mbt_cap_1_bytes : () -> Double, __mbt_cap_1_n : view::View, __mbt_cap_1_pn : PlayerNode, __mbt_cap_1_tick : signals::Ref[() -> Unit], at : Double, had : Double) -> Unit {
   __mbt_cap_1_tick.v = __mbt_cap_1_n.at_moment(at, later=true, fn() {
     let now = __mbt_cap_1_bytes()
     if had >= 0.0 {

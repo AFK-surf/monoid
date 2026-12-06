@@ -8,8 +8,10 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 import "paint"
+import "signals"
 import "ui"
 import "view"
 
@@ -31,8 +33,8 @@ enum WideItem {
   WideLead
   WideBlock(String)
 }
-impl mbt_compat::MbtHash for WideItem {
-  fn hash_combine(self : WideItem, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for WideItem {
+  fn hash_combine(self : WideItem, hasher : collections::Hasher) -> Unit {
     match self {
       .WideTop => hasher.combine_int(0)
       .WideHead => hasher.combine_int(1)
@@ -46,7 +48,7 @@ pub fn WideItem::hash(self : WideItem) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for WideItem {
+impl collections::MapKey for WideItem {
   fn key_hash(self : WideItem) -> Int {
     mbt_compat::mbt_hash(self)
   }
@@ -63,7 +65,7 @@ impl mbt_compat::MapKey for WideItem {
 
 fn wide_page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back : () -> Unit, frame : () -> PageFrame, lead : () -> String, actions : Option[(view::View) -> Unit], scroll : view::Scroll, about : () -> String, tips : TipLayer, head : Option[(view::View) -> Unit], near_foot : Option[(Double, () -> Bool, () -> Unit)], reused : Option[(String) -> Option[Int]], make_reused : Option[(view::View, Int, () -> String) -> Unit], loc~ : String = "") -> Unit {
   // (its blocks as last read, and whether their last change put another set in their place: pg_blocks_read)
-  let was : mbt_compat::Ref[mbt_compat::OrderedSet[String]] = mbt_compat::ref_new(mbt_compat::ordered_set_from_array([]))
+  let was : signals::Ref[collections::OrderedSet[String]] = mbt_compat::ref_new(mbt_compat::ordered_set_from_array([]))
   let other = mbt_compat::ref_new(false)
   let items = fn() -> Array[WideItem] {
     let f = frame()

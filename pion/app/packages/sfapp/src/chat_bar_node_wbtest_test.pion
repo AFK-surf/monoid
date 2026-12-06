@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -49,7 +50,7 @@ fn chat_bar_node_tester(title : String, extra_agents? : Int, archivable? : Bool,
       Option::None => has_jobs
     }
     if name == "chatJobs" && (jobs_now || jobs_on is Some(_)) {
-      let jobs : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = match got.value {
+      let jobs : collections::OrderedMap[String, mbt_compat::MbtJson] = match got.value {
         Some(mbt_compat::MbtJson::Object(m)) => m.copy()
         _ => mbt_compat::ordered_map_new()
       }
@@ -779,7 +780,7 @@ test "小屏输入框上方合并胶囊：单模型与多模型（390 与 320 �
   // 1) 390 wide with 2 agents + jobs: single merged capsule, Office-Host-2 complete, tap opens station_agents sheet
   let (t, _) = chat_bar_node_tester("整理发布清单", has_jobs=true, over=two_agents, w=390.0)
   let caps = mbt_compat::arr_filter(t.all(.Button), fn(b) { b.rect.1 > 400.0 && b.label.contains(station) })
-  { let __mbt_aa_267 = caps.length(); let __mbt_aa_268 = 1; let __mbt_aa_269 : String = "390 multi-agent: single merged capsule: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_filter(t.all(.Button), fn(b) { b.rect.1 > 400.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_267 == __mbt_aa_268) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:747" + ": " + __mbt_aa_269) } }
+  { let __mbt_aa_267 = caps.length(); let __mbt_aa_268 = 1; let __mbt_aa_269 : String = "390 multi-agent: single merged capsule: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_filter(t.all(.Button), fn(b) { b.rect.1 > 400.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_sem_node(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_267 == __mbt_aa_268) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:747" + ": " + __mbt_aa_269) } }
   { let __mbt_aa_270 = caps[0].label.contains("Gemini 4 Neon") && caps[0].label.contains("Opus 5.5"); let __mbt_aa_271 : String = "merged label: \{caps[0].label}"; if !(__mbt_aa_270) { panic("assertion failed at chat_bar_node_wbtest.mbt:748: " + __mbt_aa_271) } }
   { let __mbt_aa_272 = t.lines_of(station); let __mbt_aa_273 = [station]; let __mbt_aa_274 : String = "390 multi-agent: station name complete without truncation"; if !(__mbt_aa_272 == __mbt_aa_273) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:749" + ": " + __mbt_aa_274) } }
   { let __mbt_aa_275 = caps[0].rect.2 >= 140.0; let __mbt_aa_276 : String = "390 multi-agent: merged capsule not crushed: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = caps[0].rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_275) { panic("assertion failed at chat_bar_node_wbtest.mbt:750: " + __mbt_aa_276) } }

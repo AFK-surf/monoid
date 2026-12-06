@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "core"
 import "halt"
 import "mbt_compat"
@@ -32,7 +33,7 @@ fn swr_jobs_at(late : signals::Signal[Bool], swr : Bool, w? : Double) -> ui::Tes
 
   new_run()
   let base = sffixture::fixture("chat-jobs-pop")
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))) }; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))) }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     match (name, mbt_compat::ordered_map_contains_mapkey(params, "summary")) {
       ("chatJobs", false) if late.get() => sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
       // (the bar's summary as the core says it: whether it has any, none of them listed)
@@ -179,7 +180,7 @@ test "a view's own topic let go of and read again by a page (MBUI_SWR_VIEWS): it
   client.keep(sfbase::topic_kept, most=fn() { sfbase::kept_most_by(true) })
   client.show_kept(sfbase::topic_shown_kept)
   let src = signal_client_source(client)
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws/a")), ("key", mbt_compat::MbtJson::String("k1"))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws/a")), ("key", mbt_compat::MbtJson::String("k1"))])
   let made = mbt_compat::ref_new(0)
   let follow = fn(seen : Array[sfbase::TopicState]) {
     let live = src.topic("agentCard", params)

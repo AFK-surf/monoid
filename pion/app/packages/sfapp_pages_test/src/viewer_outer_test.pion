@@ -15,6 +15,7 @@ import "sf"
 import "sfapp"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 import "view"
 
@@ -50,7 +51,7 @@ fn outer_bytes(name : String) -> Bytes {
 /// each part of it asked (`station.file.part`) held in `parts` till the test answers it), a window `w` × `h`; the
 /// file's whole asked of the station (`station.file`) held in `held` (how much has come, and the answer) till the test
 /// gives it.
-fn outer_viewer(what : String, held : mbt_compat::Ref[Option[((mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], w? : Double, h? : Double, platform? : Int, native? : Bool, made? : Option[sfbase::Attachment], parts? : mbt_compat::Ref[Array[(Double, Int, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], words_over? : Bool) -> ui::Tester {
+fn outer_viewer(what : String, held : signals::Ref[Option[((mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], w? : Double, h? : Double, platform? : Int, native? : Bool, made? : Option[sfbase::Attachment], parts? : signals::Ref[Array[(Double, Int, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], words_over? : Bool) -> ui::Tester {
   let w = match w { Some(__mbt_v) => __mbt_v, None => 390.0 }
   let h = match h { Some(__mbt_v) => __mbt_v, None => 844.0 }
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 0 }
@@ -98,7 +99,7 @@ fn outer_viewer(what : String, held : mbt_compat::Ref[Option[((mbt_compat::MbtJs
 
 ///|
 /// The whole held, given: `what`'s bytes.
-fn outer_give(t : ui::Tester, held : mbt_compat::Ref[Option[((mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], name : String) -> Unit {
+fn outer_give(t : ui::Tester, held : signals::Ref[Option[((mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], name : String) -> Unit {
   match held.v {
     Some((_, done)) => done(Ok((mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()), outer_bytes(name))))
     Option::None => { let __mbt_aa_4 = "\{name}: its whole not asked for"; panic("abort: fail at viewer_outer_test.mbt:88: " + __mbt_aa_4) }
@@ -127,7 +128,7 @@ test "a table read as it comes: 正在打开 on its stage, then how much has com
   { let __mbt_aa_14 = v.bytes.get() is Some(_) && t.find("帧时间（毫秒）") is Some(_); let __mbt_aa_15 : String = "read: the table"; if !(__mbt_aa_14) { panic("assertion failed at viewer_outer_test.mbt:111: " + __mbt_aa_15) } }
   // (预览 and 源码 read out as a choice's options, 预览 the one chosen)
   let options = mbt_compat::arr_map(mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Radio }), fn(s) { (s.label, s.check) })
-  { let __mbt_aa_16 = options.contains(("预览", Some(view::Check::On))) && options.contains(("源码", Some(view::Check::Off))); let __mbt_aa_17 : String = "its bar's 预览 and 源码: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = options; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), match (__mbt_dbg_t_1.1) { Some(__mbt_dbg_o_12) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_12).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16) { panic("assertion failed at viewer_outer_test.mbt:114: " + __mbt_aa_17) } }
+  { let __mbt_aa_16 = options.contains(("预览", Some(view::Check::On))) && options.contains(("源码", Some(view::Check::Off))); let __mbt_aa_17 : String = "its bar's 预览 and 源码: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = options; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), match (__mbt_dbg_t_1.1) { Some(__mbt_dbg_o_12) => mbt_compat::mbt_debug_some(invar_dbg_check(__mbt_dbg_o_12)), None => mbt_compat::mbt_debug_none() }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16) { panic("assertion failed at viewer_outer_test.mbt:114: " + __mbt_aa_17) } }
 }
 
 ///|
@@ -166,7 +167,7 @@ test "a PDF whose read failed: why on its stage, its bar's name, 下载 and clos
 ///|
 /// The part of `parts` asked from `offset`, `length` long (a sniff's first 8192; what reads it as it comes, flow_part),
 /// not answered yet, answered with `bytes` of a whole `total` long.
-fn outer_part(t : ui::Tester, parts : mbt_compat::Ref[Array[(Double, Int, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], offset : Double, length : Int, bytes : Bytes, total : Double) -> Unit {
+fn outer_part(t : ui::Tester, parts : signals::Ref[Array[(Double, Int, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]], offset : Double, length : Int, bytes : Bytes, total : Double) -> Unit {
   match mbt_compat::arr_search_by(parts.v, fn(p) { p.0 == offset && p.1 == length }) {
     Some(i) => {
 
@@ -326,7 +327,7 @@ test "Markdown's 源码 from the reader's bar: its words as they are written, �
     { let __mbt_aa_82 = v.source && !sfbase::vf_reads(v) && mbt_compat::arr_iter(words()).any(fn(w) { w.starts_with("# 发布前要做的") }); let __mbt_aa_83 : String = "\{mbt_compat::double_to_string(size.0)}: 源码: \{v.source} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_82) { panic("assertion failed at viewer_outer_test.mbt:307: " + __mbt_aa_83) } }
     // (the viewer's own bar now, its 预览 and 源码 a choice, 源码 chosen)
     let options = mbt_compat::arr_map(mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Radio }), fn(s) { (s.label, s.check) })
-    { let __mbt_aa_84 = options.contains(("源码", Some(view::Check::On))); let __mbt_aa_85 : String = "\{mbt_compat::double_to_string(size.0)}: its bar's 预览 and 源码: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = options; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), match (__mbt_dbg_t_1.1) { Some(__mbt_dbg_o_12) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_12).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_84) { panic("assertion failed at viewer_outer_test.mbt:310: " + __mbt_aa_85) } }
+    { let __mbt_aa_84 = options.contains(("源码", Some(view::Check::On))); let __mbt_aa_85 : String = "\{mbt_compat::double_to_string(size.0)}: its bar's 预览 and 源码: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = options; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), match (__mbt_dbg_t_1.1) { Some(__mbt_dbg_o_12) => mbt_compat::mbt_debug_some(invar_dbg_check(__mbt_dbg_o_12)), None => mbt_compat::mbt_debug_none() }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_84) { panic("assertion failed at viewer_outer_test.mbt:310: " + __mbt_aa_85) } }
     t.tap_text("预览")
     t.run_for(ui::move_most_ms)
     t.run_for(sf::reader_place_ms)

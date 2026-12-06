@@ -83,8 +83,8 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
     Some(r) => Some(r)
     Option::None => parent.lent(rove_lent)
   }
-  let rippled : mbt_compat::Ref[Option[PressLook]] = mbt_compat::ref_new(Option::None)
-  let hand : mbt_compat::Ref[Option[TipHand]] = mbt_compat::ref_new(Option::None)
+  let rippled : signals::Ref[Option[PressLook]] = mbt_compat::ref_new(Option::None)
+  let hand : signals::Ref[Option[TipHand]] = mbt_compat::ref_new(Option::None)
   let down : Option[(view::Drag) -> Unit] = if ripples {
     Some(fn(d) { if rippled.v is Some(r) { (r.down)(d) } })
   } else {
@@ -230,7 +230,7 @@ fn tool_shapes(name : String) -> Array[paint::Shape] {
 
 pub fn copy_tool_node(parent : view::View, ink : () -> ViewerInk, corner : view::Live[Double], copy : () -> Bool, tip? : TipLayer, loc~ : String = "") -> view::View {
   let copied : signals::Signal[Bool] = signals::signal(false)
-  let copied_end : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let copied_end : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let n = tool_node(parent, fn() {
     if copied.get() {
       ToolSaid::{ icon: "check", label: t("common.copied"), on: false, disabled: false }

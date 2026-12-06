@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -172,7 +173,7 @@ fn station_kind_node(v : view::View, core : settings::Core, here : settings::Her
   let group_in = fn(s : Option[mbt_compat::MbtJson]) { mbt_compat::arr_iter(settings::items(s, "profileGroups")).find_first(fn(g) { settings::text(Some(g), "group") == kind }) }
   let said = fn() { settings::station_of(core, here, address) }
   // (the kind gone: the panel closes, what it showed last kept as it goes, not emptied under it)
-  let last : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
+  let last : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   let now = fn() {
     let s = said()
     match s {
@@ -207,7 +208,7 @@ fn station_kind_node(v : view::View, core : settings::Core, here : settings::Her
   let found = fn() {
     let words = if searched() { mbt_compat::str_to_lower(query.text().trim()) } else { "" }
     // (its accounts by id once, the first of an id as the station lists them, not looked for again for each)
-    let profiles : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+    let profiles : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
     for p in settings::items(settings::field(now(), "overview"), "profiles") {
       let id = settings::text(Some(p), "id")
       if !mbt_compat::ordered_map_contains_mapkey(profiles, id) {

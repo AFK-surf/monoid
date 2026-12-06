@@ -8,7 +8,9 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: cf2231c7a784f099f10f4ba2021fe209bf65c9b0f08c306f13b58f5f61965378
 
+import "collections"
 import "mbt_compat"
+import "signals"
 
 enum MbtFailure {
   Failure(String)
@@ -80,7 +82,7 @@ fn auth_client() -> (Client, Array[mbt_compat::MbtJson]) {
   c.sanitize_kept(fn(name, v) {
     match (name, v) {
       ("profiles", .Object(m)) => {
-        let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+        let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
         { let __mbt_mit_71 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_71.next)() { Some((k, val_)) => {
           if k != "machineLogins" && k != "manages" {
             out.set(k, val_)
@@ -89,12 +91,12 @@ fn auth_client() -> (Client, Array[mbt_compat::MbtJson]) {
         mbt_compat::MbtJson::Object(out)
       }
       ("station", .Object(m)) => {
-        let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+        let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
         { let __mbt_mit_80 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_80.next)() { Some((k, val_)) => {
           if k == "overview" {
             match val_ {
               .Object(ov) => {
-                let clean : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+                let clean : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
                 { let __mbt_mit_85 = mbt_compat::ordered_map_iter_lazy(ov); while true { match (__mbt_mit_85.next)() { Some((ok, oval)) => {
                   if ok != "machineLogins" && ok != "logins" {
                     clean.set(ok, oval)
@@ -240,7 +242,7 @@ test "PR-B2s: first handshake preserves active subs, Client::restarted waits for
   { let __mbt_aa_77 = rpc.contains("\"vaultGen\":1"); if !(__mbt_aa_77) { panic("assertion failed at auth_gen_test.mbt:228: expected true") } }
 
   // Pending vault.open call invalidated on vault lock -> UI callback gets Err(auth_stale), late Ok plaintext NEVER delivered!
-  let open_got : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let open_got : signals::Ref[String] = mbt_compat::ref_new("")
   let open_id = c.call("vault.open", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("wsA")), ("vault", mbt_compat::MbtJson::String("v1")), ("item", mbt_compat::MbtJson::String("i1"))])), on_done=fn(r) {
     match r {
       Ok(v) => open_got.v = "OK:" + v.stringify()
@@ -258,7 +260,7 @@ test "PR-B2s: first handshake preserves active subs, Client::restarted waits for
   { let __mbt_aa_85 = c.receive("{\"auth\":{\"conn\":1,\"global\":5}}"); if !(__mbt_aa_85) { panic("assertion failed at auth_gen_test.mbt:246: expected true") } }
   { let __mbt_aa_86 = c.receive("{\"id\":1,\"value\":{\"items\":[\"HIGH_GEN_CHAT\"]},\"conn\":1,\"authGen\":5}"); if !(__mbt_aa_86) { panic("assertion failed at auth_gen_test.mbt:247: expected true") } }
 
-  let restart_notified : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let restart_notified : signals::Ref[Int] = mbt_compat::ref_new(0)
   let _ = c.on_auth_boundary(fn(_) { restart_notified.v += 1 })
   let sent_before_restart = sent.length()
   c.restarted()
@@ -287,14 +289,14 @@ test "PR-B2s: first handshake preserves active subs, Client::restarted waits for
   { let __mbt_aa_113 = mbt_compat::opt_unwrap(chats_s.value).stringify().contains("NEW_CORE_CHAT"); if !(__mbt_aa_113) { panic("assertion failed at auth_gen_test.mbt:275: expected true") } }
 
   // Write calls (`vault.lock`, `auth.signOut`, `chat.send`) must NEVER be converted to `auth_stale` on boundary!
-  let send_got : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let send_got : signals::Ref[String] = mbt_compat::ref_new("")
   let send_id = c.call("chat.send", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/s1")), ("text", mbt_compat::MbtJson::String("hello"))])), on_done=fn(r) {
     match r {
       Ok(v) => send_got.v = "ok:" + v.stringify()
       Err(e) => send_got.v = "err:" + e.stringify()
     }
   })
-  let lock_got : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let lock_got : signals::Ref[String] = mbt_compat::ref_new("")
   let lock_id = c.call("vault.lock", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("wsA"))])), on_done=fn(r) {
     match r {
       Ok(v) => lock_got.v = "ok:" + v.stringify()
@@ -319,7 +321,7 @@ test "PR-B2s: first handshake preserves active subs, Client::restarted waits for
   { let __mbt_aa_128 = c.receive("{\"id\":" + new_vault_sub.id.to_string() + ",\"value\":{\"items\":[\"MASKED_VAULT\"]},\"conn\":2,\"authGen\":1,\"vaultGen\":2}"); if !(__mbt_aa_128) { panic("assertion failed at auth_gen_test.mbt:307: expected true") } }
   { let __mbt_aa_129 = new_sub.value is Option::None; let __mbt_aa_130 : String = "scope-level mask must block packets of masked gen even on newly created Sub"; if !(__mbt_aa_129) { panic("assertion failed at auth_gen_test.mbt:308: " + __mbt_aa_130) } }
   { let __mbt_aa_131 = new_vault_sub.value is Option::None; let __mbt_aa_132 : String = "Global mask must also block vault topics"; if !(__mbt_aa_131) { panic("assertion failed at auth_gen_test.mbt:309: " + __mbt_aa_132) } }
-  let blocked_got : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let blocked_got : signals::Ref[String] = mbt_compat::ref_new("")
   c.call("chat.send", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsB/s1")), ("text", mbt_compat::MbtJson::String("blocked"))])), on_done=fn(r) {
     match r {
       Ok(_) => blocked_got.v = "ok"
@@ -350,7 +352,7 @@ test "PR-B2s: first handshake preserves active subs, Client::restarted waits for
 
   // View-bound call (`terminal.input` with only `view`) is blocked by Workspace(wsB) mask once `terminal.view` bound it,
   // and stale stream progress sends `{ cancel: true }` to Core and fails with `auth_stale`!
-  let stream_err : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let stream_err : signals::Ref[String] = mbt_compat::ref_new("")
   let tv_id = c.stream("terminal.view", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsB/s1")), ("terminal", mbt_compat::MbtJson::String("t1")), ("view", mbt_compat::MbtJson::String("tv1"))])), on_value=fn(_, _) { }, on_done=fn(r) {
     match r {
       Err(e) => stream_err.v = e.stringify()
@@ -358,7 +360,7 @@ test "PR-B2s: first handshake preserves active subs, Client::restarted waits for
     }
   })
   let undo_ws = c.mask_scope(AuthScope::Workspace("wsB"))
-  let ti_got : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let ti_got : signals::Ref[String] = mbt_compat::ref_new("")
   c.call("terminal.input", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("view", mbt_compat::MbtJson::String("tv1")), ("text", mbt_compat::MbtJson::String("ls"))])), on_done=fn(r) {
     match r {
       Err(e) => ti_got.v = e.stringify()
@@ -371,7 +373,7 @@ test "PR-B2s: first handshake preserves active subs, Client::restarted waits for
   undo_ws()
 
   // Single-vault lock on v1 must NOT interrupt in-flight `vault.open` with explicit `vault: "v2"`.
-  let v2_open_got : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let v2_open_got : signals::Ref[String] = mbt_compat::ref_new("")
   let v2_id = c.call("vault.open", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("wsB")), ("vault", mbt_compat::MbtJson::String("v2")), ("item", mbt_compat::MbtJson::String("i2"))])), on_done=fn(r) {
     match r {
       Ok(v) => v2_open_got.v = "ok:" + v.stringify()
@@ -430,7 +432,7 @@ test "first_handshake completes on incremental boundary and subsequent full sync
 
   // A protected read call started for wsA in the window between the incremental boundary and the
   // first full syncAuth snapshot must NOT be spuriously failed with auth_stale when wsA's baseline arrives.
-  let read_got : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let read_got : signals::Ref[String] = mbt_compat::ref_new("")
   let read_id = c.call("drive.list", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("path", mbt_compat::MbtJson::String("/"))])), on_done=fn(r) {
     match r {
       Ok(v) => read_got.v = "ok:" + v.stringify()
@@ -454,7 +456,7 @@ test "auth_stale stream invalidation sends cancel before on_done synchronously r
   { let __mbt_aa_201 = c.receive("{\"auth\":{\"conn\":10,\"global\":1,\"aggregate\":1,\"vaultGlobal\":1,\"scopes\":{\"wsA\":1},\"vaults\":{}}}"); if !(__mbt_aa_201) { panic("assertion failed at auth_gen_test.mbt:446: expected true") } }
 
   // Case 1: auth boundary invalidation (`invalidate_scope_inner`) sends cancel BEFORE on_done's synchronous reopen.
-  let reopened1 : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let reopened1 : signals::Ref[Int] = mbt_compat::ref_new(0)
   let id1 = c.stream("screen.view", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("screen", mbt_compat::MbtJson::String("desktop")), ("view", mbt_compat::MbtJson::String("v1"))])), on_value=fn(_, _) { }, on_done=fn(r) {
     if r is Err(_) {
       reopened1.v = c.stream("screen.view", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("screen", mbt_compat::MbtJson::String("desktop")), ("view", mbt_compat::MbtJson::String("v2"))])), on_value=fn(_, _) { }, on_done=fn(_) { })
@@ -477,7 +479,7 @@ test "auth_stale stream invalidation sends cancel before on_done synchronously r
   { let __mbt_aa_205 = cancel1_idx >= 0 && reopen1_idx >= 0 && cancel1_idx < reopen1_idx; let __mbt_aa_206 : String = "cancel must be sent before synchronous reopen on auth boundary"; if !(__mbt_aa_205) { panic("assertion failed at auth_gen_test.mbt:487: " + __mbt_aa_206) } }
 
   // Case 2: stale progress frame in `Client::take` sends cancel BEFORE on_done's synchronous reopen.
-  let reopened2 : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let reopened2 : signals::Ref[Int] = mbt_compat::ref_new(0)
   let id2 = c.stream("screen.view", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("screen", mbt_compat::MbtJson::String("desktop")), ("view", mbt_compat::MbtJson::String("v3"))])), on_value=fn(_, _) { }, on_done=fn(r) {
     if r is Err(_) {
       reopened2.v = c.stream("screen.view", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("screen", mbt_compat::MbtJson::String("desktop")), ("view", mbt_compat::MbtJson::String("v4"))])), on_value=fn(_, _) { }, on_done=fn(_) { })
@@ -506,7 +508,7 @@ test "native shell-tapped screen.view progress frames are accepted without wire 
   let (c, sent) = auth_client()
   { let __mbt_aa_212 = c.receive("{\"auth\":{\"conn\":10,\"global\":1,\"aggregate\":1,\"vaultGlobal\":1,\"scopes\":{\"wsA\":1},\"vaults\":{}}}"); if !(__mbt_aa_212) { panic("assertion failed at auth_gen_test.mbt:527: expected true") } }
   let got : Array[String] = []
-  let ended : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let ended : signals::Ref[String] = mbt_compat::ref_new("")
   let id = c.stream("screen.view", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("screen", mbt_compat::MbtJson::String("desktop")), ("view", mbt_compat::MbtJson::String("v1"))])), on_value=fn(v, _) { got.push(v.stringify()) }, on_done=fn(r) {
     match r {
       Ok(_) => ended.v = "ok"
@@ -533,7 +535,7 @@ test "native shell-tapped screen.view progress frames are accepted without wire 
 
   // A tapped frame on a stream whose workspace is masked or after auth boundary must still be rejected.
   let got2 : Array[String] = []
-  let ended2 : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let ended2 : signals::Ref[String] = mbt_compat::ref_new("")
   let id2 = c.stream("screen.view", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("screen", mbt_compat::MbtJson::String("desktop")), ("view", mbt_compat::MbtJson::String("v2"))])), on_value=fn(v, _) { got2.push(v.stringify()) }, on_done=fn(r) {
     match r {
       Ok(_) => ended2.v = "ok"
@@ -546,7 +548,7 @@ test "native shell-tapped screen.view progress frames are accepted without wire 
   { let __mbt_aa_234 = ended2.v.contains("auth_stale"); let __mbt_aa_235 : String = "partial wire identity must fail strict check"; if !(__mbt_aa_234) { panic("assertion failed at auth_gen_test.mbt:610: " + __mbt_aa_235) } }
 
   // Non-screen.view stream (terminal.view) with a config payload without conn/authGen must still fail auth_stale.
-  let term_ended : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let term_ended : signals::Ref[String] = mbt_compat::ref_new("")
   let tid = c.stream("terminal.view", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("terminal", mbt_compat::MbtJson::String("t1")), ("view", mbt_compat::MbtJson::String("tv1"))])), on_value=fn(_, _) { }, on_done=fn(r) {
     match r {
       Ok(_) => term_ended.v = "ok"
@@ -558,7 +560,7 @@ test "native shell-tapped screen.view progress frames are accepted without wire 
 
   // Masked workspace blocks tapped frames too.
   let got3 : Array[String] = []
-  let ended3 : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let ended3 : signals::Ref[String] = mbt_compat::ref_new("")
   let id3 = c.stream("screen.view", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("screen", mbt_compat::MbtJson::String("desktop")), ("view", mbt_compat::MbtJson::String("v3"))])), on_value=fn(v, _) { got3.push(v.stringify()) }, on_done=fn(r) {
     match r {
       Ok(_) => ended3.v = "ok"
@@ -573,7 +575,7 @@ test "native shell-tapped screen.view progress frames are accepted without wire 
 
   // Workspace authGen bump invalidates active screen.view and drops late tapped frames.
   let got4 : Array[String] = []
-  let ended4 : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let ended4 : signals::Ref[String] = mbt_compat::ref_new("")
   let id4 = c.stream("screen.view", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("screen", mbt_compat::MbtJson::String("desktop")), ("view", mbt_compat::MbtJson::String("v4"))])), on_value=fn(v, _) { got4.push(v.stringify()) }, on_done=fn(r) {
     match r {
       Ok(_) => ended4.v = "ok"
@@ -588,7 +590,7 @@ test "native shell-tapped screen.view progress frames are accepted without wire 
   // Tapped frame arriving during awaiting_auth_sync (right after restarted()) must be rejected, never delivered.
   c.restarted()
   let got5 : Array[String] = []
-  let ended5 : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let ended5 : signals::Ref[String] = mbt_compat::ref_new("")
   let id5 = c.stream("screen.view", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("screen", mbt_compat::MbtJson::String("desktop")), ("view", mbt_compat::MbtJson::String("v5"))])), on_value=fn(v, _) { got5.push(v.stringify()) }, on_done=fn(r) {
     match r {
       Ok(_) => ended5.v = "ok"
@@ -602,7 +604,7 @@ test "native shell-tapped screen.view progress frames are accepted without wire 
   // Late tapped frame after normal stream completion must be ignored without delivering.
   { let __mbt_aa_258 = c.receive("{\"auth\":{\"conn\":11,\"global\":3,\"vaultGlobal\":1,\"scopes\":{\"wsA\":4},\"vaults\":{}}}"); if !(__mbt_aa_258) { panic("assertion failed at auth_gen_test.mbt:701: expected true") } }
   let got6 : Array[String] = []
-  let ended6 : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let ended6 : signals::Ref[String] = mbt_compat::ref_new("")
   let id6 = c.stream("screen.view", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("wsA/st1")), ("screen", mbt_compat::MbtJson::String("desktop")), ("view", mbt_compat::MbtJson::String("v6"))])), on_value=fn(v, _) { got6.push(v.stringify()) }, on_done=fn(r) {
     match r {
       Ok(_) => ended6.v = "ok"
@@ -635,5 +637,23 @@ test "an operator's admin.* call carries no workspace scope, its account still (
   let other = sent[sent.length() - 1].stringify()
   if !other.contains("\"authGen\":3") {
     panic("a workspace's call scoped to it: " + other)
+  }
+}
+
+///|
+test "r4 P2-3: Client::reset clears vaults_all_gen so new handshake vaultGlobal=1 is not overshadowed by old vaultsAll" {
+  let (c, _) = auth_client()
+  if !c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{},\"vaultsAll\":{\"W\":5}}}") {
+    panic("old handshake")
+  }
+  if c.vault_gen_of("W", vault="V") != 5 {
+    panic("expected vault_gen_of(W, V) == 5 before reset")
+  }
+  c.reset()
+  if !c.receive("{\"auth\":{\"conn\":2,\"global\":1,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{},\"vaultsAll\":{}}}") {
+    panic("new handshake after reset")
+  }
+  if c.vault_gen_of("W", vault="V") != 1 {
+    panic("expected vault_gen_of(W, V) == 1 after reset, got " + c.vault_gen_of("W", vault="V").to_string())
   }
 }

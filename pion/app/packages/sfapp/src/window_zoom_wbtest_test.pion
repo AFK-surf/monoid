@@ -15,6 +15,7 @@ import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "signals"
 import "ui"
 import "view"
 
@@ -293,7 +294,7 @@ test "window zoom: sharing controls stay clear of the window's corners" {
 
 ///|
 test "sharing controls keep clear of each different bottom corner" {
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src.v {
       Some(s) => s

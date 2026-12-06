@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "glass"
 import "headless"
 import "mbt_compat"
@@ -46,7 +47,7 @@ let accent_column_gap : Double = 8.0
 let accent_narrow_in : Double = 12.0
 
 // origin: accent_pick.mbt:332:1:34:46
-let custom_hue_kept : mbt_compat::Ref[Int] = mbt_compat::ref_new(210)
+let custom_hue_kept : signals::Ref[Int] = mbt_compat::ref_new(210)
 
 // origin: accent_pick.mbt:336:1:32:32
 let custom_hue_most : Double = 355.0
@@ -717,10 +718,10 @@ let dt_head_plain : ui::TextStyle = ui::text_style(size=.Caption, leading=.L4, c
 let dt_head_plain_on : ui::TextStyle = ui::text_style(size=.Caption, leading=.L4, weight=ui::Weight::Medium, color=.AccentText, wrap=false, w=.Hug)
 
 // origin: default_words.mbt:7:1:46:65
-let default_words_zh : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_from_array([("android-chat.agent.stop", "停止"), ("android-chat.marks.undo", "撤销"), ("android-chat.video.failed", "无法播放此视频"), ("android-chat.video.frames", "{at} / {n} 帧"), ("android-chat.video.next", "下一帧"), ("android-chat.video.pause", "暂停"), ("android-chat.video.play", "播放"), ("android-chat.video.prev", "上一帧"), ("android-chat.video.saveFrame", "保存此帧"), ("android-chat.video.saveFrame.failed", "无法保存此帧"), ("android-misc.drive.pick.filterClear", "清除筛选"), ("android-misc.drive.player.ahead", "快进 {n} 秒"), ("android-misc.drive.player.back", "快退 {n} 秒"), ("android-misc.drive.player.back15", "后退 15 秒"), ("android-misc.drive.player.damaged", "文件可能已损坏"), ("android-misc.drive.player.ended", "播放结束"), ("android-misc.drive.player.failed", "播放失败"), ("android-misc.drive.player.fill", "铺满"), ("android-misc.drive.player.fit", "适应"), ("android-misc.drive.player.forward15", "前进 15 秒"), ("android-misc.drive.player.full", "全屏"), ("android-misc.drive.player.next", "下一个"), ("android-misc.drive.player.nextOne", "下一个：{name}"), ("android-misc.drive.player.paused", "已暂停"), ("android-misc.drive.player.playing", "继续播放"), ("android-misc.drive.player.prev", "上一个"), ("android-misc.drive.player.retry", "重试"), ("android-misc.drive.player.speed", "播放速度"), ("android-misc.drive.player.subtitlesOff", "隐藏字幕"), ("android-misc.drive.player.subtitlesOn", "显示字幕"), ("android-misc.drive.player.unfull", "退出全屏"), ("android-misc.drive.player.unplayable", "此设备可能不支持此格式，或文件已损坏"), ("android-misc.drive.player.unplayableFormat", "此设备可能不支持此 {format} 文件，或文件已损坏"), ("android-misc.drive.player.unsupported", "此设备不支持此格式"), ("android-misc.drive.player.unsupportedFormat", "此设备不支持此 {format} 文件"), ("android-misc.drive.reader.nextHit", "下一处"), ("android-misc.drive.reader.prevHit", "上一处"), ("android-misc.invite.ignore", "忽略"), ("android-misc.invite.join", "加入"), ("android-misc.screen.key.down", "下方向键"), ("android-misc.screen.key.left", "左方向键"), ("android-misc.screen.key.right", "右方向键"), ("android-misc.screen.key.up", "上方向键"), ("android-settings.slack.zhipu", "智谱"), ("android-settings.stations.rtt", "当前延迟 "), ("common.back", "返回"), ("common.cancel", "取消"), ("common.close", "关闭"), ("common.copied", "已复制"), ("common.copy", "复制"), ("common.link.copy", "复制链接"), ("common.link.open", "打开链接"), ("common.login.otherWays", "其他方式"), ("common.more", "更多"), ("common.noMatch", "没有匹配的结果"), ("common.opening", "正在打开"), ("common.search", "搜索"), ("common.sort.asc", "升序"), ("common.sort.desc", "降序"), ("common.uploadConfirming", "等待 station 确认收到"), ("common.uploading", "正在上传"), ("desktop.contextMenu.copyImage", "复制图片"), ("desktop.contextMenu.copyLink", "复制链接"), ("desktop.contextMenu.openLink", "在浏览器中打开链接"), ("desktop.menu.close", "关闭窗口"), ("desktop.menu.minimize", "最小化"), ("desktop.window.maximize", "最大化"), ("desktop.window.restore", "还原"), ("web-main.about", "说明"), ("web-main.composer.expandPaste", "展开到输入框"), ("web-main.composer.retryUpload", "重试上传"), ("web-main.file.remove", "移除 {name}"), ("web-main.file.uploadingPart", "正在上传 {percent}% · {size}"), ("web-main.find.close", "关闭查找"), ("web-main.find.next", "下一个"), ("web-main.find.prev", "上一个"), ("web-main.history.details", "详情"), ("web-main.logins.cancelWhat", "取消登录"), ("web-main.logins.copyCode", "复制验证码"), ("web-main.logins.finish", "完成"), ("web-main.logins.pasteCode", "粘贴登录码"), ("web-main.menu.more", "更多操作"), ("web-main.preview.closeKey", "关闭（Esc）"), ("web-main.preview.download", "下载"), ("web-main.preview.loadingLabel", "正在读取"), ("web-main.preview.moveBeside", "移到侧边"), ("web-main.preview.nextKey", "下一张（→）"), ("web-main.preview.prevKey", "上一张（←）"), ("web-main.prose.copyCsv", "复制为 CSV"), ("web-main.prose.copyMarkdown", "复制为 Markdown"), ("web-main.resources.by", "按 {column} 排序"), ("web-main.prose.copyTable", "复制表格"), ("web-main.quota.left", "{label}剩余 {left}%"), ("web-main.quota.leftAlone", "剩余 {left}%"), ("web-main.quote.author", "{author}："), ("web-main.quote.jump", "跳到原消息"), ("web-main.quote.remove", "移除引用"), ("web-main.share.masked", "已打码"), ("web-main.stations.saveToPhotos", "保存到相册"), ("web-main.video.pauseKey", "暂停（空格）"), ("web-main.video.playKey", "播放（空格）"), ("web-pages.drive.pickClear", "清除"), ("web-pages.drive.player.back15", "后退 15 秒"), ("web-pages.drive.player.buffering", "正在缓冲"), ("web-pages.drive.player.captionsOff", "隐藏字幕"), ("web-pages.drive.player.captionsOn", "显示字幕"), ("web-pages.drive.player.forward15", "前进 15 秒"), ("web-pages.drive.player.full", "全屏"), ("web-pages.drive.player.held", "2× 播放中"), ("web-pages.drive.player.list", "选集"), ("web-pages.drive.player.mute", "静音"), ("web-pages.drive.player.next", "下一个"), ("web-pages.drive.player.nextIn", "{n} 秒后播放"), ("web-pages.drive.player.position", "播放进度"), ("web-pages.drive.player.prev", "上一个"), ("web-pages.drive.player.rate", "播放速度"), ("web-pages.drive.player.unfull", "退出全屏"), ("web-pages.drive.player.unmute", "取消静音"), ("web-pages.drive.player.volume", "音量"), ("web-pages.drive.reader.contents", "目录"), ("web-pages.drive.reader.contentsNote", "共 {n} 章 · 已读 {read}%"), ("web-pages.drive.reader.cut", "文件过大，仅显示前 {size}"), ("web-pages.drive.reader.empty", "空文件"), ("web-pages.drive.reader.face", "字体"), ("web-pages.drive.reader.failed", "无法打开：{error}"), ("web-pages.drive.reader.find", "搜索"), ("web-pages.drive.reader.findPlaceholder", "在全文中搜索"), ("web-pages.drive.reader.flush", "顶格"), ("web-pages.drive.reader.foundAt", "「{query}」{at} / {n}"), ("web-pages.drive.reader.foundCount", "找到 {n} 处"), ("web-pages.drive.reader.indent", "首行缩进"), ("web-pages.drive.reader.indentLabel", "缩进"), ("web-pages.drive.reader.layout", "排版"), ("web-pages.drive.reader.less", "减小{what}"), ("web-pages.drive.reader.lines", "行距"), ("web-pages.drive.reader.margin", "边距"), ("web-pages.drive.reader.more", "增大{what}"), ("web-pages.drive.reader.nextChapter", "下一章"), ("web-pages.drive.reader.noChapters", "此文件中未找到章节，可使用进度条跳转"), ("web-pages.drive.reader.notFound", "未找到"), ("web-pages.drive.reader.paper", "背景"), ("web-pages.drive.reader.paper.green", "护眼"), ("web-pages.drive.reader.paper.grey", "浅灰"), ("web-pages.drive.reader.paper.white", "纸白"), ("web-pages.drive.reader.paperGlyph", "文"), ("web-pages.drive.reader.position", "阅读进度"), ("web-pages.drive.reader.prevChapter", "上一章"), ("web-pages.drive.reader.reading", "正在读取 {got} / {of}"), ("web-pages.drive.reader.sans", "黑体"), ("web-pages.drive.reader.serif", "宋体"), ("web-pages.drive.reader.size", "字号"), ("web-pages.drive.reader.toEnd", "滚动到底部"), ("web-pages.drive.reader.width", "版面宽度"), ("web-pages.drive.reader.widthFull", "铺满"), ("web-pages.drive.reader.widthStandard", "标准"), ("web-pages.drive.reader.widthWide", "宽"), ("web-pages.files.closeTab", "关闭标签"), ("web-pages.notifications.now", "刚刚"), ("web-pages.screen.back", "后退"), ("web-pages.screen.forward", "前进"), ("web-pages.screen.keysPanel", "按键"), ("web-pages.screen.panel", "控制中心"), ("web-pages.screen.paste", "粘贴"), ("web-pages.screen.reload", "刷新页面"), ("web-pages.stations.latency", "当前延迟 {latency}"), ("web-pages.terminal.backspace", "退格 · ⌫"), ("web-pages.terminal.sendCmd", "回车 · ⏎")])
+let default_words_zh : collections::OrderedMap[String, String] = mbt_compat::ordered_map_from_array([("android-chat.agent.stop", "停止"), ("android-chat.marks.undo", "撤销"), ("android-chat.video.failed", "无法播放此视频"), ("android-chat.video.frames", "{at} / {n} 帧"), ("android-chat.video.next", "下一帧"), ("android-chat.video.pause", "暂停"), ("android-chat.video.play", "播放"), ("android-chat.video.prev", "上一帧"), ("android-chat.video.saveFrame", "保存此帧"), ("android-chat.video.saveFrame.failed", "无法保存此帧"), ("android-misc.drive.pick.filterClear", "清除筛选"), ("android-misc.drive.player.ahead", "快进 {n} 秒"), ("android-misc.drive.player.back", "快退 {n} 秒"), ("android-misc.drive.player.back15", "后退 15 秒"), ("android-misc.drive.player.damaged", "文件可能已损坏"), ("android-misc.drive.player.ended", "播放结束"), ("android-misc.drive.player.failed", "播放失败"), ("android-misc.drive.player.fill", "铺满"), ("android-misc.drive.player.fit", "适应"), ("android-misc.drive.player.forward15", "前进 15 秒"), ("android-misc.drive.player.full", "全屏"), ("android-misc.drive.player.next", "下一个"), ("android-misc.drive.player.nextOne", "下一个：{name}"), ("android-misc.drive.player.paused", "已暂停"), ("android-misc.drive.player.playing", "继续播放"), ("android-misc.drive.player.prev", "上一个"), ("android-misc.drive.player.retry", "重试"), ("android-misc.drive.player.speed", "播放速度"), ("android-misc.drive.player.subtitlesOff", "隐藏字幕"), ("android-misc.drive.player.subtitlesOn", "显示字幕"), ("android-misc.drive.player.unfull", "退出全屏"), ("android-misc.drive.player.unplayable", "此设备可能不支持此格式，或文件已损坏"), ("android-misc.drive.player.unplayableFormat", "此设备可能不支持此 {format} 文件，或文件已损坏"), ("android-misc.drive.player.unsupported", "此设备不支持此格式"), ("android-misc.drive.player.unsupportedFormat", "此设备不支持此 {format} 文件"), ("android-misc.drive.reader.nextHit", "下一处"), ("android-misc.drive.reader.prevHit", "上一处"), ("android-misc.invite.ignore", "忽略"), ("android-misc.invite.join", "加入"), ("android-misc.screen.key.down", "下方向键"), ("android-misc.screen.key.left", "左方向键"), ("android-misc.screen.key.right", "右方向键"), ("android-misc.screen.key.up", "上方向键"), ("android-settings.slack.zhipu", "智谱"), ("android-settings.stations.rtt", "当前延迟 "), ("common.back", "返回"), ("common.cancel", "取消"), ("common.close", "关闭"), ("common.copied", "已复制"), ("common.copy", "复制"), ("common.link.copy", "复制链接"), ("common.link.open", "打开链接"), ("common.login.otherWays", "其他方式"), ("common.more", "更多"), ("common.noMatch", "没有匹配的结果"), ("common.opening", "正在打开"), ("common.search", "搜索"), ("common.sort.asc", "升序"), ("common.sort.desc", "降序"), ("common.uploadConfirming", "等待 station 确认收到"), ("common.uploading", "正在上传"), ("desktop.contextMenu.copyImage", "复制图片"), ("desktop.contextMenu.copyLink", "复制链接"), ("desktop.contextMenu.openLink", "在浏览器中打开链接"), ("desktop.menu.close", "关闭窗口"), ("desktop.menu.minimize", "最小化"), ("desktop.window.maximize", "最大化"), ("desktop.window.restore", "还原"), ("web-main.about", "说明"), ("web-main.composer.expandPaste", "展开到输入框"), ("web-main.composer.retryUpload", "重试上传"), ("web-main.file.remove", "移除 {name}"), ("web-main.file.uploadingPart", "正在上传 {percent}% · {size}"), ("web-main.find.close", "关闭查找"), ("web-main.find.next", "下一个"), ("web-main.find.prev", "上一个"), ("web-main.history.details", "详情"), ("web-main.logins.cancelWhat", "取消登录"), ("web-main.logins.copyCode", "复制验证码"), ("web-main.logins.finish", "完成"), ("web-main.logins.pasteCode", "粘贴登录码"), ("web-main.menu.more", "更多操作"), ("web-main.preview.closeKey", "关闭（Esc）"), ("web-main.preview.download", "下载"), ("web-main.preview.loadingLabel", "正在读取"), ("web-main.preview.moveBeside", "移到侧边"), ("web-main.preview.nextKey", "下一张（→）"), ("web-main.preview.prevKey", "上一张（←）"), ("web-main.prose.copyCsv", "复制为 CSV"), ("web-main.prose.copyMarkdown", "复制为 Markdown"), ("web-main.resources.by", "按 {column} 排序"), ("web-main.prose.copyTable", "复制表格"), ("web-main.quota.left", "{label}剩余 {left}%"), ("web-main.quota.leftAlone", "剩余 {left}%"), ("web-main.quote.author", "{author}："), ("web-main.quote.jump", "跳到原消息"), ("web-main.quote.remove", "移除引用"), ("web-main.share.masked", "已打码"), ("web-main.stations.saveToPhotos", "保存到相册"), ("web-main.video.pauseKey", "暂停（空格）"), ("web-main.video.playKey", "播放（空格）"), ("web-pages.drive.pickClear", "清除"), ("web-pages.drive.player.back15", "后退 15 秒"), ("web-pages.drive.player.buffering", "正在缓冲"), ("web-pages.drive.player.captionsOff", "隐藏字幕"), ("web-pages.drive.player.captionsOn", "显示字幕"), ("web-pages.drive.player.forward15", "前进 15 秒"), ("web-pages.drive.player.full", "全屏"), ("web-pages.drive.player.held", "2× 播放中"), ("web-pages.drive.player.list", "选集"), ("web-pages.drive.player.mute", "静音"), ("web-pages.drive.player.next", "下一个"), ("web-pages.drive.player.nextIn", "{n} 秒后播放"), ("web-pages.drive.player.position", "播放进度"), ("web-pages.drive.player.prev", "上一个"), ("web-pages.drive.player.rate", "播放速度"), ("web-pages.drive.player.unfull", "退出全屏"), ("web-pages.drive.player.unmute", "取消静音"), ("web-pages.drive.player.volume", "音量"), ("web-pages.drive.reader.contents", "目录"), ("web-pages.drive.reader.contentsNote", "共 {n} 章 · 已读 {read}%"), ("web-pages.drive.reader.cut", "文件过大，仅显示前 {size}"), ("web-pages.drive.reader.empty", "空文件"), ("web-pages.drive.reader.face", "字体"), ("web-pages.drive.reader.failed", "无法打开：{error}"), ("web-pages.drive.reader.find", "搜索"), ("web-pages.drive.reader.findPlaceholder", "在全文中搜索"), ("web-pages.drive.reader.flush", "顶格"), ("web-pages.drive.reader.foundAt", "「{query}」{at} / {n}"), ("web-pages.drive.reader.foundCount", "找到 {n} 处"), ("web-pages.drive.reader.indent", "首行缩进"), ("web-pages.drive.reader.indentLabel", "缩进"), ("web-pages.drive.reader.layout", "排版"), ("web-pages.drive.reader.less", "减小{what}"), ("web-pages.drive.reader.lines", "行距"), ("web-pages.drive.reader.margin", "边距"), ("web-pages.drive.reader.more", "增大{what}"), ("web-pages.drive.reader.nextChapter", "下一章"), ("web-pages.drive.reader.noChapters", "此文件中未找到章节，可使用进度条跳转"), ("web-pages.drive.reader.notFound", "未找到"), ("web-pages.drive.reader.paper", "背景"), ("web-pages.drive.reader.paper.green", "护眼"), ("web-pages.drive.reader.paper.grey", "浅灰"), ("web-pages.drive.reader.paper.white", "纸白"), ("web-pages.drive.reader.paperGlyph", "文"), ("web-pages.drive.reader.position", "阅读进度"), ("web-pages.drive.reader.prevChapter", "上一章"), ("web-pages.drive.reader.reading", "正在读取 {got} / {of}"), ("web-pages.drive.reader.sans", "黑体"), ("web-pages.drive.reader.serif", "宋体"), ("web-pages.drive.reader.size", "字号"), ("web-pages.drive.reader.toEnd", "滚动到底部"), ("web-pages.drive.reader.width", "版面宽度"), ("web-pages.drive.reader.widthFull", "铺满"), ("web-pages.drive.reader.widthStandard", "标准"), ("web-pages.drive.reader.widthWide", "宽"), ("web-pages.files.closeTab", "关闭标签"), ("web-pages.notifications.now", "刚刚"), ("web-pages.screen.back", "后退"), ("web-pages.screen.forward", "前进"), ("web-pages.screen.keysPanel", "按键"), ("web-pages.screen.panel", "控制中心"), ("web-pages.screen.paste", "粘贴"), ("web-pages.screen.reload", "刷新页面"), ("web-pages.stations.latency", "当前延迟 {latency}"), ("web-pages.terminal.backspace", "退格 · ⌫"), ("web-pages.terminal.sendCmd", "回车 · ⏎")])
 
 // origin: default_words.mbt:180:1:46:65
-let default_words_en : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_from_array([("android-chat.agent.stop", "Stop"), ("android-chat.marks.undo", "Undo"), ("android-chat.video.failed", "Couldn't play this video"), ("android-chat.video.frames", "{at} / {n} frames"), ("android-chat.video.next", "Next frame"), ("android-chat.video.pause", "Pause"), ("android-chat.video.play", "Play"), ("android-chat.video.prev", "Previous frame"), ("android-chat.video.saveFrame", "Save frame"), ("android-chat.video.saveFrame.failed", "Couldn't save frame"), ("android-misc.drive.pick.filterClear", "Clear the filter"), ("android-misc.drive.player.ahead", "Ahead {n} s"), ("android-misc.drive.player.back", "Back {n} s"), ("android-misc.drive.player.back15", "Back 15 s"), ("android-misc.drive.player.damaged", "The file may be damaged"), ("android-misc.drive.player.ended", "Finished"), ("android-misc.drive.player.failed", "Couldn't play it"), ("android-misc.drive.player.fill", "Fill"), ("android-misc.drive.player.fit", "Fit"), ("android-misc.drive.player.forward15", "Forward 15 s"), ("android-misc.drive.player.full", "Full screen"), ("android-misc.drive.player.next", "Next"), ("android-misc.drive.player.nextOne", "Next: {name}"), ("android-misc.drive.player.paused", "Paused"), ("android-misc.drive.player.playing", "Playing"), ("android-misc.drive.player.prev", "Previous"), ("android-misc.drive.player.retry", "Try again"), ("android-misc.drive.player.speed", "Speed"), ("android-misc.drive.player.subtitlesOff", "Hide subtitles"), ("android-misc.drive.player.subtitlesOn", "Show subtitles"), ("android-misc.drive.player.unfull", "Exit full screen"), ("android-misc.drive.player.unplayable", "This format may not be supported or the file may be damaged"), ("android-misc.drive.player.unplayableFormat", "This {format} file may be unsupported or damaged"), ("android-misc.drive.player.unsupported", "This device doesn't support this format"), ("android-misc.drive.player.unsupportedFormat", "This {format} file isn't supported on this device"), ("android-misc.drive.reader.nextHit", "Next"), ("android-misc.drive.reader.prevHit", "Previous"), ("android-misc.invite.ignore", "Ignore"), ("android-misc.invite.join", "Join"), ("android-misc.screen.key.down", "Down arrow"), ("android-misc.screen.key.left", "Left arrow"), ("android-misc.screen.key.right", "Right arrow"), ("android-misc.screen.key.up", "Up arrow"), ("android-settings.slack.zhipu", "Zhipu"), ("android-settings.stations.rtt", "Latency "), ("common.back", "Back"), ("common.cancel", "Cancel"), ("common.close", "Close"), ("common.copied", "Copied"), ("common.copy", "Copy"), ("common.link.copy", "Copy link"), ("common.link.open", "Open link"), ("common.login.otherWays", "Other ways"), ("common.more", "More"), ("common.noMatch", "No matches"), ("common.opening", "Opening"), ("common.search", "Search"), ("common.sort.asc", "ascending"), ("common.sort.desc", "descending"), ("common.uploadConfirming", "Waiting for the station to confirm"), ("common.uploading", "Uploading"), ("desktop.contextMenu.copyImage", "Copy Image"), ("desktop.contextMenu.copyLink", "Copy Link"), ("desktop.contextMenu.openLink", "Open Link in Browser"), ("desktop.menu.close", "Close Window"), ("desktop.menu.minimize", "Minimize"), ("desktop.window.maximize", "Maximize"), ("desktop.window.restore", "Restore"), ("web-main.about", "About"), ("web-main.composer.expandPaste", "Show in text field"), ("web-main.composer.retryUpload", "Retry upload"), ("web-main.file.remove", "Remove {name}"), ("web-main.file.uploadingPart", "Uploading {percent}% · {size}"), ("web-main.find.close", "Close find"), ("web-main.find.next", "Next"), ("web-main.find.prev", "Previous"), ("web-main.history.details", "Details"), ("web-main.logins.cancelWhat", "cancel the login"), ("web-main.logins.copyCode", "Copy the code"), ("web-main.logins.finish", "Done"), ("web-main.logins.pasteCode", "Paste the code"), ("web-main.menu.more", "More"), ("web-main.preview.closeKey", "Close (Esc)"), ("web-main.preview.download", "Download"), ("web-main.preview.loadingLabel", "Loading"), ("web-main.preview.moveBeside", "Move beside"), ("web-main.preview.nextKey", "Next (→)"), ("web-main.preview.prevKey", "Previous (←)"), ("web-main.prose.copyCsv", "Copy as CSV"), ("web-main.prose.copyMarkdown", "Copy as Markdown"), ("web-main.resources.by", "Sort by {column}"), ("web-main.prose.copyTable", "Copy table"), ("web-main.quota.left", "{label}: {left}% left"), ("web-main.quota.leftAlone", "{left}% left"), ("web-main.quote.author", "{author}: "), ("web-main.quote.jump", "Go to message"), ("web-main.quote.remove", "Remove quote"), ("web-main.share.masked", "Hidden"), ("web-main.stations.saveToPhotos", "Save to Photos"), ("web-main.video.pauseKey", "Pause (Space)"), ("web-main.video.playKey", "Play (Space)"), ("web-pages.drive.pickClear", "Clear"), ("web-pages.drive.player.back15", "Back 15 s"), ("web-pages.drive.player.buffering", "Buffering"), ("web-pages.drive.player.captionsOff", "Hide subtitles"), ("web-pages.drive.player.captionsOn", "Show subtitles"), ("web-pages.drive.player.forward15", "Forward 15 s"), ("web-pages.drive.player.full", "Full screen"), ("web-pages.drive.player.held", "Playing at 2×"), ("web-pages.drive.player.list", "Playlist"), ("web-pages.drive.player.mute", "Mute"), ("web-pages.drive.player.next", "Next"), ("web-pages.drive.player.nextIn", "Plays in {n} s"), ("web-pages.drive.player.position", "Playback position"), ("web-pages.drive.player.prev", "Previous"), ("web-pages.drive.player.rate", "Speed"), ("web-pages.drive.player.unfull", "Exit full screen"), ("web-pages.drive.player.unmute", "Unmute"), ("web-pages.drive.player.volume", "Volume"), ("web-pages.drive.reader.contents", "Contents"), ("web-pages.drive.reader.contentsNote", "{n} chapters · {read}% read"), ("web-pages.drive.reader.cut", "File too large: only the first {size} is shown"), ("web-pages.drive.reader.empty", "This file is empty"), ("web-pages.drive.reader.face", "Font"), ("web-pages.drive.reader.failed", "Couldn't open it: {error}"), ("web-pages.drive.reader.find", "Search"), ("web-pages.drive.reader.findPlaceholder", "Search the whole text"), ("web-pages.drive.reader.flush", "Flush"), ("web-pages.drive.reader.foundAt", "“{query}” {at} of {n}"), ("web-pages.drive.reader.foundCount", "{n} found"), ("web-pages.drive.reader.foundCount.one", "1 found"), ("web-pages.drive.reader.indent", "Indented"), ("web-pages.drive.reader.indentLabel", "Indent"), ("web-pages.drive.reader.layout", "Layout"), ("web-pages.drive.reader.less", "Smaller {what}"), ("web-pages.drive.reader.lines", "Line height"), ("web-pages.drive.reader.margin", "Margin"), ("web-pages.drive.reader.more", "Bigger {what}"), ("web-pages.drive.reader.nextChapter", "Next"), ("web-pages.drive.reader.noChapters", "No chapters found in this file; jump with the progress bar"), ("web-pages.drive.reader.notFound", "Not found"), ("web-pages.drive.reader.paper", "Paper"), ("web-pages.drive.reader.paper.green", "Green"), ("web-pages.drive.reader.paper.grey", "Grey"), ("web-pages.drive.reader.paper.white", "Paper"), ("web-pages.drive.reader.paperGlyph", "Aa"), ("web-pages.drive.reader.position", "Reading position"), ("web-pages.drive.reader.prevChapter", "Previous"), ("web-pages.drive.reader.reading", "Reading {got} of {of}"), ("web-pages.drive.reader.sans", "Sans"), ("web-pages.drive.reader.serif", "Serif"), ("web-pages.drive.reader.size", "Size"), ("web-pages.drive.reader.toEnd", "Scroll to bottom"), ("web-pages.drive.reader.width", "Width"), ("web-pages.drive.reader.widthFull", "Full"), ("web-pages.drive.reader.widthStandard", "Standard"), ("web-pages.drive.reader.widthWide", "Wide"), ("web-pages.files.closeTab", "Close tab"), ("web-pages.notifications.now", "now"), ("web-pages.screen.back", "Back"), ("web-pages.screen.forward", "Forward"), ("web-pages.screen.keysPanel", "Keys"), ("web-pages.screen.panel", "Controls"), ("web-pages.screen.paste", "Paste"), ("web-pages.screen.reload", "Reload"), ("web-pages.stations.latency", "Latency {latency}"), ("web-pages.terminal.backspace", "Backspace · ⌫"), ("web-pages.terminal.sendCmd", "Enter · ⏎")])
+let default_words_en : collections::OrderedMap[String, String] = mbt_compat::ordered_map_from_array([("android-chat.agent.stop", "Stop"), ("android-chat.marks.undo", "Undo"), ("android-chat.video.failed", "Couldn't play this video"), ("android-chat.video.frames", "{at} / {n} frames"), ("android-chat.video.next", "Next frame"), ("android-chat.video.pause", "Pause"), ("android-chat.video.play", "Play"), ("android-chat.video.prev", "Previous frame"), ("android-chat.video.saveFrame", "Save frame"), ("android-chat.video.saveFrame.failed", "Couldn't save frame"), ("android-misc.drive.pick.filterClear", "Clear the filter"), ("android-misc.drive.player.ahead", "Ahead {n} s"), ("android-misc.drive.player.back", "Back {n} s"), ("android-misc.drive.player.back15", "Back 15 s"), ("android-misc.drive.player.damaged", "The file may be damaged"), ("android-misc.drive.player.ended", "Finished"), ("android-misc.drive.player.failed", "Couldn't play it"), ("android-misc.drive.player.fill", "Fill"), ("android-misc.drive.player.fit", "Fit"), ("android-misc.drive.player.forward15", "Forward 15 s"), ("android-misc.drive.player.full", "Full screen"), ("android-misc.drive.player.next", "Next"), ("android-misc.drive.player.nextOne", "Next: {name}"), ("android-misc.drive.player.paused", "Paused"), ("android-misc.drive.player.playing", "Playing"), ("android-misc.drive.player.prev", "Previous"), ("android-misc.drive.player.retry", "Try again"), ("android-misc.drive.player.speed", "Speed"), ("android-misc.drive.player.subtitlesOff", "Hide subtitles"), ("android-misc.drive.player.subtitlesOn", "Show subtitles"), ("android-misc.drive.player.unfull", "Exit full screen"), ("android-misc.drive.player.unplayable", "This format may not be supported or the file may be damaged"), ("android-misc.drive.player.unplayableFormat", "This {format} file may be unsupported or damaged"), ("android-misc.drive.player.unsupported", "This device doesn't support this format"), ("android-misc.drive.player.unsupportedFormat", "This {format} file isn't supported on this device"), ("android-misc.drive.reader.nextHit", "Next"), ("android-misc.drive.reader.prevHit", "Previous"), ("android-misc.invite.ignore", "Ignore"), ("android-misc.invite.join", "Join"), ("android-misc.screen.key.down", "Down arrow"), ("android-misc.screen.key.left", "Left arrow"), ("android-misc.screen.key.right", "Right arrow"), ("android-misc.screen.key.up", "Up arrow"), ("android-settings.slack.zhipu", "Zhipu"), ("android-settings.stations.rtt", "Latency "), ("common.back", "Back"), ("common.cancel", "Cancel"), ("common.close", "Close"), ("common.copied", "Copied"), ("common.copy", "Copy"), ("common.link.copy", "Copy link"), ("common.link.open", "Open link"), ("common.login.otherWays", "Other ways"), ("common.more", "More"), ("common.noMatch", "No matches"), ("common.opening", "Opening"), ("common.search", "Search"), ("common.sort.asc", "ascending"), ("common.sort.desc", "descending"), ("common.uploadConfirming", "Waiting for the station to confirm"), ("common.uploading", "Uploading"), ("desktop.contextMenu.copyImage", "Copy Image"), ("desktop.contextMenu.copyLink", "Copy Link"), ("desktop.contextMenu.openLink", "Open Link in Browser"), ("desktop.menu.close", "Close Window"), ("desktop.menu.minimize", "Minimize"), ("desktop.window.maximize", "Maximize"), ("desktop.window.restore", "Restore"), ("web-main.about", "About"), ("web-main.composer.expandPaste", "Show in text field"), ("web-main.composer.retryUpload", "Retry upload"), ("web-main.file.remove", "Remove {name}"), ("web-main.file.uploadingPart", "Uploading {percent}% · {size}"), ("web-main.find.close", "Close find"), ("web-main.find.next", "Next"), ("web-main.find.prev", "Previous"), ("web-main.history.details", "Details"), ("web-main.logins.cancelWhat", "cancel the login"), ("web-main.logins.copyCode", "Copy the code"), ("web-main.logins.finish", "Done"), ("web-main.logins.pasteCode", "Paste the code"), ("web-main.menu.more", "More"), ("web-main.preview.closeKey", "Close (Esc)"), ("web-main.preview.download", "Download"), ("web-main.preview.loadingLabel", "Loading"), ("web-main.preview.moveBeside", "Move beside"), ("web-main.preview.nextKey", "Next (→)"), ("web-main.preview.prevKey", "Previous (←)"), ("web-main.prose.copyCsv", "Copy as CSV"), ("web-main.prose.copyMarkdown", "Copy as Markdown"), ("web-main.resources.by", "Sort by {column}"), ("web-main.prose.copyTable", "Copy table"), ("web-main.quota.left", "{label}: {left}% left"), ("web-main.quota.leftAlone", "{left}% left"), ("web-main.quote.author", "{author}: "), ("web-main.quote.jump", "Go to message"), ("web-main.quote.remove", "Remove quote"), ("web-main.share.masked", "Hidden"), ("web-main.stations.saveToPhotos", "Save to Photos"), ("web-main.video.pauseKey", "Pause (Space)"), ("web-main.video.playKey", "Play (Space)"), ("web-pages.drive.pickClear", "Clear"), ("web-pages.drive.player.back15", "Back 15 s"), ("web-pages.drive.player.buffering", "Buffering"), ("web-pages.drive.player.captionsOff", "Hide subtitles"), ("web-pages.drive.player.captionsOn", "Show subtitles"), ("web-pages.drive.player.forward15", "Forward 15 s"), ("web-pages.drive.player.full", "Full screen"), ("web-pages.drive.player.held", "Playing at 2×"), ("web-pages.drive.player.list", "Playlist"), ("web-pages.drive.player.mute", "Mute"), ("web-pages.drive.player.next", "Next"), ("web-pages.drive.player.nextIn", "Plays in {n} s"), ("web-pages.drive.player.position", "Playback position"), ("web-pages.drive.player.prev", "Previous"), ("web-pages.drive.player.rate", "Speed"), ("web-pages.drive.player.unfull", "Exit full screen"), ("web-pages.drive.player.unmute", "Unmute"), ("web-pages.drive.player.volume", "Volume"), ("web-pages.drive.reader.contents", "Contents"), ("web-pages.drive.reader.contentsNote", "{n} chapters · {read}% read"), ("web-pages.drive.reader.cut", "File too large: only the first {size} is shown"), ("web-pages.drive.reader.empty", "This file is empty"), ("web-pages.drive.reader.face", "Font"), ("web-pages.drive.reader.failed", "Couldn't open it: {error}"), ("web-pages.drive.reader.find", "Search"), ("web-pages.drive.reader.findPlaceholder", "Search the whole text"), ("web-pages.drive.reader.flush", "Flush"), ("web-pages.drive.reader.foundAt", "“{query}” {at} of {n}"), ("web-pages.drive.reader.foundCount", "{n} found"), ("web-pages.drive.reader.foundCount.one", "1 found"), ("web-pages.drive.reader.indent", "Indented"), ("web-pages.drive.reader.indentLabel", "Indent"), ("web-pages.drive.reader.layout", "Layout"), ("web-pages.drive.reader.less", "Smaller {what}"), ("web-pages.drive.reader.lines", "Line height"), ("web-pages.drive.reader.margin", "Margin"), ("web-pages.drive.reader.more", "Bigger {what}"), ("web-pages.drive.reader.nextChapter", "Next"), ("web-pages.drive.reader.noChapters", "No chapters found in this file; jump with the progress bar"), ("web-pages.drive.reader.notFound", "Not found"), ("web-pages.drive.reader.paper", "Paper"), ("web-pages.drive.reader.paper.green", "Green"), ("web-pages.drive.reader.paper.grey", "Grey"), ("web-pages.drive.reader.paper.white", "Paper"), ("web-pages.drive.reader.paperGlyph", "Aa"), ("web-pages.drive.reader.position", "Reading position"), ("web-pages.drive.reader.prevChapter", "Previous"), ("web-pages.drive.reader.reading", "Reading {got} of {of}"), ("web-pages.drive.reader.sans", "Sans"), ("web-pages.drive.reader.serif", "Serif"), ("web-pages.drive.reader.size", "Size"), ("web-pages.drive.reader.toEnd", "Scroll to bottom"), ("web-pages.drive.reader.width", "Width"), ("web-pages.drive.reader.widthFull", "Full"), ("web-pages.drive.reader.widthStandard", "Standard"), ("web-pages.drive.reader.widthWide", "Wide"), ("web-pages.files.closeTab", "Close tab"), ("web-pages.notifications.now", "now"), ("web-pages.screen.back", "Back"), ("web-pages.screen.forward", "Forward"), ("web-pages.screen.keysPanel", "Keys"), ("web-pages.screen.panel", "Controls"), ("web-pages.screen.paste", "Paste"), ("web-pages.screen.reload", "Reload"), ("web-pages.stations.latency", "Latency {latency}"), ("web-pages.terminal.backspace", "Backspace · ⌫"), ("web-pages.terminal.sendCmd", "Enter · ⏎")])
 
 // origin: drawer_node.mbt:33:1:28:28
 let drawer_scrim : Int64 = 0x0000002EL
@@ -810,7 +811,7 @@ let name_stem_cut : ui::Style = ui::css("w=Cut")
 let card_box_round : ui::Style = ui::css("radius=Full")
 
 // origin: files.mbt:22:1:72:91
-let tiles_made : mbt_compat::OrderedMap[(String, Double), Array[(Array[Double], Bool)]] = mbt_compat::ordered_map_new_pair()
+let tiles_made : collections::OrderedMap[(String, Double), Array[(Array[Double], Bool)]] = mbt_compat::ordered_map_new_pair()
 
 // origin: files.mbt:79:5:33:33
 pub let card_mark : ui::Style = ui::css("w=S6 h=S6 align=ACenter justify=JCenter")
@@ -1249,7 +1250,7 @@ let glyph_blink_period : Double = 2600.0
 let glyph_breath_period : Double = 1400.0
 
 // origin: glyph.mbt:357:1:53:72
-let glyph_icon_last : mbt_compat::Ref[Option[(GlyphCounts, String)]] = mbt_compat::ref_new(Option::None)
+let glyph_icon_last : signals::Ref[Option[(GlyphCounts, String)]] = mbt_compat::ref_new(Option::None)
 
 // origin: glyph.mbt:403:1:33:33
 let glyph_icon_track : Double = 0.3
@@ -1290,13 +1291,13 @@ pub let hover_panel_open_ms : Double = 180.0
 pub let hover_panel_close_ms : Double = 160.0
 
 // origin: i18n.mbt:8:1:67:79
-let words_of : mbt_compat::Ref[(String, Array[(String, String)]) -> String] = mbt_compat::ref_new(default_words)
+let words_of : signals::Ref[(String, Array[(String, String)]) -> String] = mbt_compat::ref_new(default_words)
 
 // origin: i18n.mbt:31:1:41:41
 let words_told : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 
 // origin: i18n.mbt:34:1:32:44
-let words_told_at : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let words_told_at : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: icon_button_node.mbt:255:1:43:43
 let icon_button_disabled_alpha : Double = 0.45
@@ -1305,16 +1306,16 @@ let icon_button_disabled_alpha : Double = 0.45
 let icon_button_press_more : Double = 0.6
 
 // origin: icons.mbt:6:1:32:51
-let made : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+let made : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
 // origin: icons.mbt:11:1:59:78
-let parts_made : mbt_compat::OrderedMap[IconPartsKey, Array[paint::Shape]] = mbt_compat::ordered_map_new()
+let parts_made : collections::OrderedMap[IconPartsKey, Array[paint::Shape]] = mbt_compat::ordered_map_new()
 
 // origin: icons.mbt:86:1:32:32
 let play_mark_share : Double = 0.64
 
 // origin: icons.mbt:245:1:47:66
-let video_capsule_kept : mbt_compat::Ref[Option[WordsBoxKept]] = mbt_compat::ref_new(Option::None)
+let video_capsule_kept : signals::Ref[Option[WordsBoxKept]] = mbt_compat::ref_new(Option::None)
 
 // origin: icons.mbt:257:1:39:39
 let video_capsule_alone_in : Double = 8.0
@@ -1323,7 +1324,7 @@ let video_capsule_alone_in : Double = 8.0
 let video_capsule_row : ui::Style = ui::css("row align=ACenter")
 
 // origin: icons.mbt:426:1:46:65
-let icon_read : mbt_compat::OrderedMap[String, Array[Double]] = mbt_compat::ordered_map_new()
+let icon_read : collections::OrderedMap[String, Array[Double]] = mbt_compat::ordered_map_new()
 
 // origin: icons.mbt:507:5:34:34
 pub let spoke_step_ms : Double = ui::cycle_step_ms
@@ -1365,22 +1366,22 @@ let reveal_ground : ui::Style = ui::css("bg=Neutral")
 let reveal_clear : ui::Style = ui::css("bg=Clear")
 
 // origin: ink.mbt:122:5:74:98
-pub let ink_read : mbt_compat::Ref[Option[(String, String, (Option[String]) -> Unit) -> Unit]] = mbt_compat::ref_new(Option::None)
+pub let ink_read : signals::Ref[Option[(String, String, (Option[String]) -> Unit) -> Unit]] = mbt_compat::ref_new(Option::None)
 
 // origin: ink.mbt:126:1:35:61
-let inks : mbt_compat::OrderedMap[String, Option[String]] = mbt_compat::ordered_map_new()
+let inks : collections::OrderedMap[String, Option[String]] = mbt_compat::ordered_map_new()
 
 // origin: ink.mbt:129:1:34:34
 let inks_order : Array[String] = []
 
 // origin: ink.mbt:132:1:28:40
-let inks_used : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let inks_used : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: ink.mbt:135:1:25:25
 let inks_budget : Int = 4000000
 
 // origin: ink.mbt:138:1:38:57
-let inks_asked : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+let inks_asked : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
 // origin: ink.mbt:141:1:9:35
 // origin-probes: mbt_val_set_probe=143:49,143:87
@@ -1391,7 +1392,7 @@ let __mbt_init_ink_mbt_1 : Unit = {
 }
 
 // origin: ink_node.mbt:10:1:53:72
-let inks_told : mbt_compat::OrderedMap[String, signals::Signal[Int]] = mbt_compat::ordered_map_new()
+let inks_told : collections::OrderedMap[String, signals::Signal[Int]] = mbt_compat::ordered_map_new()
 
 // origin: ink_node.mbt:13:1:9:40
 let __mbt_init_ink_node_mbt_1 : Unit = {
@@ -1531,7 +1532,7 @@ let __mbt_init_lift_mbt_1 : Unit = {
 }
 
 // origin: lift.mbt:29:1:58:82
-let tree_sheet_place : mbt_compat::Ref[Option[() -> Option[(Double, Double)]]] = mbt_compat::ref_new(Option::None)
+let tree_sheet_place : signals::Ref[Option[() -> Option[(Double, Double)]]] = mbt_compat::ref_new(Option::None)
 
 // origin: link_node.mbt:83:1:26:26
 let link_icon : Double = 12.0
@@ -1564,7 +1565,7 @@ let row_keys_gap : Double = 2.0
 let side_more : ui::Style = ui::css("w=Full pb=S0_5")
 
 // origin: list_row_node.mbt:209:1:61:80
-let list_looks_kept : mbt_compat::Ref[Option[(ChatList, Double, ListLooks)]] = mbt_compat::ref_new(Option::None)
+let list_looks_kept : signals::Ref[Option[(ChatList, Double, ListLooks)]] = mbt_compat::ref_new(Option::None)
 
 // origin: loupe_node.mbt:31:1:27:27
 let loupe_zoom : Double = 1.25
@@ -1588,31 +1589,31 @@ let loupe_grow : Double = 1.0
 let paragraph_after : Double = 8.0
 
 // origin: markdown.mbt:36:5:69:108
-pub let markdown_read : mbt_compat::Ref[Option[(String, (Option[mbt_compat::MbtJson]) -> Unit) -> Unit]] = mbt_compat::ref_new(Option::None)
+pub let markdown_read : signals::Ref[Option[(String, (Option[mbt_compat::MbtJson]) -> Unit) -> Unit]] = mbt_compat::ref_new(Option::None)
 
 // origin: markdown.mbt:42:5:87:170
-pub let kept_call : mbt_compat::Ref[Option[(String, mbt_compat::MbtJson, Option[Bytes]) -> Option[Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]]]] = mbt_compat::ref_new(Option::None)
+pub let kept_call : signals::Ref[Option[(String, mbt_compat::MbtJson, Option[Bytes]) -> Option[Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]]]] = mbt_compat::ref_new(Option::None)
 
 // origin: markdown.mbt:113:1:42:61
-let markdown_asked : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+let markdown_asked : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
 // origin: markdown.mbt:124:1:44:63
-let parsed : mbt_compat::OrderedMap[String, Array[MdBlock]] = mbt_compat::ordered_map_new()
+let parsed : collections::OrderedMap[String, Array[MdBlock]] = mbt_compat::ordered_map_new()
 
 // origin: markdown.mbt:128:1:36:36
 let parsed_order : Array[String] = []
 
 // origin: markdown.mbt:131:1:39:58
-let core_parsed : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+let core_parsed : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
 // origin: markdown.mbt:134:1:25:25
 let parsed_most : Int = 4096
 
 // origin: markdown.mbt:137:1:38:57
-let parsed_cost : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let parsed_cost : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 
 // origin: markdown.mbt:140:1:30:42
-let parsed_used : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let parsed_used : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: markdown.mbt:116:1:9:40
 // origin-probes: mbt_val_set_probe=118:76,119:64
@@ -1754,10 +1755,10 @@ let mask_past : Double = 3.0
 let mask_corner : Double = 8.0
 
 // origin: math.mbt:142:1:56:75
-let math_drawings : mbt_compat::OrderedMap[String, text::InlineDrawing] = mbt_compat::ordered_map_new()
+let math_drawings : collections::OrderedMap[String, text::InlineDrawing] = mbt_compat::ordered_map_new()
 
 // origin: math.mbt:145:1:30:42
-let math_points : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let math_points : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: math.mbt:148:1:9:36
 // origin-probes: mbt_val_set_probe=149:58
@@ -1881,10 +1882,10 @@ let menu_confirm_back_h : Double = 28.0
 let menu_end_icon : Double = 14.0
 
 // origin: meter_atoms_node.mbt:356:1:38:57
-let chip_kept : mbt_compat::Ref[Option[WordsBoxKept]] = mbt_compat::ref_new(Option::None)
+let chip_kept : signals::Ref[Option[WordsBoxKept]] = mbt_compat::ref_new(Option::None)
 
 // origin: meter_atoms_node.mbt:360:1:44:63
-let chip_small_kept : mbt_compat::Ref[Option[WordsBoxKept]] = mbt_compat::ref_new(Option::None)
+let chip_small_kept : signals::Ref[Option[WordsBoxKept]] = mbt_compat::ref_new(Option::None)
 
 // origin: meter_atoms_node.mbt:365:1:34:34
 let meter_line_way : ui::Style = ui::css("row gap=S2 align=ACenter")
@@ -1966,19 +1967,19 @@ pub let native_bars : NativeBars = NativeBars::{
 let native_foot_made : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
 
 // origin: native_bars.mbt:134:1:39:58
-let native_foot_rest : mbt_compat::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
+let native_foot_rest : signals::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
 
 // origin: native_bars.mbt:153:5:30:30
 pub let native_in : Double = 4.0
 
 // origin: native_bars.mbt:225:1:48:67
-let native_claims : mbt_compat::OrderedMap[String, NativeClaim] = mbt_compat::ordered_map_new()
+let native_claims : collections::OrderedMap[String, NativeClaim] = mbt_compat::ordered_map_new()
 
 // origin: native_bars.mbt:229:1:37:49
-let native_claiming : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+let native_claiming : signals::Ref[String] = mbt_compat::ref_new("")
 
 // origin: native_bars.mbt:233:1:32:44
-let native_said_n : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let native_said_n : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: nav_bar.mbt:10:1:39:39
 let nav_title_words : ui::TextStyle = ui::text_style(size=ui::TextSize::Title, leading=.Font, weight=.Semibold, color=.Fg, wrap=false)
@@ -2311,7 +2312,7 @@ let looks : Array[Look] = []
 pub let narrow_most : Double = 640.0
 
 // origin: page.mbt:137:5:46:63
-pub let named_actions : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+pub let named_actions : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
 
 // origin: page.mbt:164:5:36:36
 pub let title_card_wide : Double = 10.0
@@ -2332,7 +2333,7 @@ let rows_head_narrow : ui::Style = ui::css("w=Full px=S2 gap=S1_5").then(ui::sty
 let rows_head_narrow_first : ui::Style = rows_head_narrow.then(ui::css("pt=S0_5"))
 
 // origin: page.mbt:171:1:26:38
-let in_card : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let in_card : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: page.mbt:182:1:33:33
 let cut_words : ui::TextStyle = ui::text_style(w=.Cut, wrap=false)
@@ -2506,7 +2507,7 @@ let panel_card_ground : ui::Style = ui::css("w=Full bg=A(Fg,O5) clip")
 pub let desk_list_out : Double = 12.0
 
 // origin: page.mbt:562:1:33:45
-let rows_held_now : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let rows_held_now : signals::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: page.mbt:584:5:43:43
 pub let desk_list_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, wrap=false).then(row_title_weight)
@@ -2668,7 +2669,7 @@ let pushed_narrow_lent : view::Lent[() -> Bool] = view::Lent::new()
 let back_bar_lent : view::Lent[Bool] = view::Lent::new()
 
 // origin: page_node.mbt:891:1:74:86
-let back_bar_balance : view::Lent[(signals::Signal[Double], mbt_compat::Ref[Int])] = view::Lent::new()
+let back_bar_balance : view::Lent[(signals::Signal[Double], signals::Ref[Int])] = view::Lent::new()
 
 // origin: page_node.mbt:896:1:32:32
 let pg_bar_pill_pad : Double = 3.0
@@ -2932,7 +2933,7 @@ let top_share_body : ui::Style = ui::css("pt=S0")
 let panel_list_fade : Double = 24.0
 
 // origin: panel_node.mbt:13:1:49:68
-let presented_popovers : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+let presented_popovers : collections::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
 
 // origin: panel_node.mbt:514:1:55:55
 let floating_sheet_lent : view::Lent[FloatingSheet] = view::Lent::new()
@@ -2947,13 +2948,13 @@ let panel_in_lent : view::Lent[PanelIn] = view::Lent::new()
 pub let panel_tips_lent : view::Lent[TipLayer] = view::Lent::new()
 
 // origin: panel_parts_node.mbt:131:1:55:74
-let panel_opens_lent : view::Lent[mbt_compat::Ref[Option[view::View]]] = view::Lent::new()
+let panel_opens_lent : view::Lent[signals::Ref[Option[view::View]]] = view::Lent::new()
 
 // origin: panel_parts_node.mbt:152:1:51:51
 let panel_reshape_lent : view::Lent[() -> Unit] = view::Lent::new()
 
 // origin: panel_parts_node.mbt:170:1:55:74
-let panel_field_lent : view::Lent[mbt_compat::Ref[Option[PanelField]]] = view::Lent::new()
+let panel_field_lent : view::Lent[signals::Ref[Option[PanelField]]] = view::Lent::new()
 
 // origin: panel_parts_node.mbt:363:1:49:49
 let foot_rows_lent : view::Lent[() -> Double] = view::Lent::new()
@@ -2968,7 +2969,7 @@ let panel_said_runs_look : view::RunsLook = view::RunsLook::{ ..view::runs_plain
 let step_body_one : ui::Style = ui::css("gap=S0")
 
 // origin: panel_steps_node.mbt:424:1:46:65
-let steps_reshaping : mbt_compat::OrderedMap[Int, () -> Unit] = mbt_compat::ordered_map_new()
+let steps_reshaping : collections::OrderedMap[Int, () -> Unit] = mbt_compat::ordered_map_new()
 
 // origin: parts.mbt:23:1:37:37
 let button_reshape : motion::Spec = motion::moved()
@@ -3067,7 +3068,7 @@ let menu_open : signals::Signal[String] = signals::signal("", same=fn(a, b) { a 
 let menu_open_by : signals::Keyed[String] = signals::keyed()
 
 // origin: parts.mbt:258:1:44:56
-let menu_open_at : mbt_compat::Ref[(Double, Double)] = mbt_compat::ref_new((0.0, 0.0))
+let menu_open_at : signals::Ref[(Double, Double)] = mbt_compat::ref_new((0.0, 0.0))
 
 // origin: parts.mbt:264:1:43:43
 let menu_going : signals::Keyed[String] = signals::keyed()
@@ -3470,10 +3471,10 @@ let pick_bar_desk_round : Double = 12.0
 let pick_row_line : Double = 20.0
 
 // origin: picture.mbt:8:1:52:83
-let drawables : mbt_compat::Ref[mbt_compat::OrderedMap[String, pixels::Vector]] = mbt_compat::ref_new(mbt_compat::ordered_map_new())
+let drawables : signals::Ref[collections::OrderedMap[String, pixels::Vector]] = mbt_compat::ref_new(mbt_compat::ordered_map_new())
 
 // origin: picture.mbt:13:1:49:80
-let station_glyphs : mbt_compat::Ref[mbt_compat::OrderedMap[String, String]] = mbt_compat::ref_new(mbt_compat::ordered_map_new())
+let station_glyphs : signals::Ref[collections::OrderedMap[String, String]] = mbt_compat::ref_new(mbt_compat::ordered_map_new())
 
 // origin: picture.mbt:71:1:35:35
 let mono_makers : Array[String] = ["anthropic", "openai", "kimi", "xai", "mistral", "xiaomi", "ant-ling", "openrouter", "command-code", "open-design", "vercel", "cloudflare", "azure", "groq", "together", "fireworks", "cerebras", "huggingface", "nvidia", "baseten", "dsh", "cursor", "devin", "hermes", "pi", "copilot", "github", "kiro", "meta", "stepfun", "tencent", "meituan", "ollama", "lmstudio", "llamacpp"]
@@ -3481,47 +3482,47 @@ let mono_makers : Array[String] = ["anthropic", "openai", "kimi", "xai", "mistra
 // origin: picture.mbt:80:1:33:33
 let ink_tools : Array[String] = ["github", "cursor", "vercel", "openai", "devin"]
 
-// origin: picture.mbt:130:5:53:65
-pub let picture_of : mbt_compat::Ref[(String, Int) -> String] = mbt_compat::ref_new(fn(url, _) { url })
+// origin: picture.mbt:131:5:53:65
+pub let picture_of : signals::Ref[(String, Int) -> String] = mbt_compat::ref_new(fn(url, _) { url })
 
-// origin: picture.mbt:151:1:37:37
+// origin: picture.mbt:152:1:37:37
 let data_images_made : MadeImages = MadeImages::new(128)
 
-// origin: picture.mbt:154:1:9:39
+// origin: picture.mbt:155:1:9:39
 let __mbt_init_picture_mbt_1 : Unit = {
   ui::on_reset(fn() { data_images_made.clear() })
 }
 
-// origin: picture.mbt:170:1:34:34
-// origin-probes: mbt_div_probe=170:42,170:58
+// origin: picture.mbt:171:1:34:34
+// origin-probes: mbt_div_probe=171:42,171:58
 let mark_em : (Double, Double) = (1984.0 / 2048.0, 494.0 / 2048.0)
 
-// origin: picture.mbt:175:1:40:40
+// origin: picture.mbt:176:1:40:40
 let workspace_badge_tile : ui::Style = ui::css("align=ACenter justify=JCenter")
 
-// origin: picture.mbt:180:1:46:46
+// origin: picture.mbt:181:1:46:46
 let workspace_badge_letter : ui::TextStyle = ui::text_style(size=.Meta, leading=.Font, weight=.Semibold, color=.Muted, wrap=false)
 
-// origin: picture.mbt:213:1:65:84
-let glyphs_read : mbt_compat::OrderedMap[String, (Array[String], Array[String])] = mbt_compat::ordered_map_new()
+// origin: picture.mbt:214:1:65:84
+let glyphs_read : collections::OrderedMap[String, (Array[String], Array[String])] = mbt_compat::ordered_map_new()
 
-// origin: picture.mbt:217:1:27:27
+// origin: picture.mbt:218:1:27:27
 let opencode_w : Double = 0.5
 
-// origin: picture.mbt:220:1:27:27
+// origin: picture.mbt:221:1:27:27
 let opencode_h : Double = 0.6667
 
-// origin: picture.mbt:224:1:34:34
+// origin: picture.mbt:225:1:34:34
 let opencode_frame : ui::Style = ui::css("border=B1_5 border_color=Fg")
 
-// origin: picture.mbt:295:1:26:26
+// origin: picture.mbt:296:1:26:26
 let ring_hole : Double = 1.0
 
-// origin: picture.mbt:299:1:27:27
+// origin: picture.mbt:300:1:27:27
 let ring_apart : Double = 0.2
 
 // origin: picture_out.mbt:27:5:60:79
-pub let picture_out_now_by : mbt_compat::Ref[(Option[Bytes], Bool) -> Bool] = mbt_compat::ref_new(fn(png, _) {
+pub let picture_out_now_by : signals::Ref[(Option[Bytes], Bool) -> Bool] = mbt_compat::ref_new(fn(png, _) {
   match png {
     Some(png) => {
       ui::clipboard_set_png(png, label=product())
@@ -3541,7 +3542,10 @@ let player_px : Int = 4096
 pub let player_speeds : Array[Double] = [0.1, 0.25, 0.5, 1.0, 1.25, 1.5, 2.0]
 
 // origin: player_parts.mbt:95:1:39:58
-let playings : mbt_compat::OrderedMap[String, Playing] = mbt_compat::ordered_map_new()
+let playings : collections::OrderedMap[String, Playing] = mbt_compat::ordered_map_new()
+
+// (player_moves': the keys whose player goes on in the node that draws it next)
+let player_moving : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
 // origin: player_parts.mbt:112:5:36:36
 pub let player_place_ms : Double = 1000.0
@@ -3559,7 +3563,7 @@ let player_subtitle_most : Double = 8.0 * 1024.0 * 1024.0
 let native_full : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: player_parts.mbt:340:1:46:65
-let player_views : mbt_compat::OrderedMap[String, PlayerView] = mbt_compat::ordered_map_new()
+let player_views : collections::OrderedMap[String, PlayerView] = mbt_compat::ordered_map_new()
 
 // origin: player_parts.mbt:579:1:33:33
 let player_dark_line : Double = 0.12
@@ -3751,67 +3755,67 @@ let pointer_white : Int64 = 0xFFFFFFFFL
 let pointer_halo : Double = 1.0
 
 // origin: pointer.mbt:424:1:41:60
-let pointer_pngs : mbt_compat::OrderedMap[String, Bytes] = mbt_compat::ordered_map_new()
+let pointer_pngs : collections::OrderedMap[String, Bytes] = mbt_compat::ordered_map_new()
 
 // origin: popover_shell_node.mbt:54:1:52:52
 let pill_morph_lent : view::Lent[PillMorphState] = view::Lent::new()
 
 // origin: presented_node.mbt:13:1:33:52
-let tree_presented : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+let tree_presented : collections::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
 
 // origin: presented_node.mbt:19:1:38:57
-let tree_as_sheet : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+let tree_as_sheet : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
 
 // origin: presented_node.mbt:417:1:41:60
-let window_tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+let window_tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
 
 // origin: presented_node.mbt:554:1:42:42
 let foot_fills_lent : view::Lent[Bool] = view::Lent::new()
 
 // origin: presented_rest.mbt:10:1:58:77
-let presented_sheet_rests : mbt_compat::OrderedMap[Int, (Bool) -> Double] = mbt_compat::ordered_map_new()
+let presented_sheet_rests : collections::OrderedMap[Int, (Bool) -> Double] = mbt_compat::ordered_map_new()
 
 // origin: presented_rest.mbt:14:1:39:51
-let presented_sheet_next : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let presented_sheet_next : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: presented_rest.mbt:20:1:43:55
-let presented_sheet_ended : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
+let presented_sheet_ended : signals::Ref[Double] = mbt_compat::ref_new(-1.0)
 
 // origin: presenters.mbt:348:1:45:57
-let presented_now : mbt_compat::Ref[Array[Presented]] = mbt_compat::ref_new([])
+let presented_now : signals::Ref[Array[Presented]] = mbt_compat::ref_new([])
 
 // origin: presenters.mbt:352:1:34:46
-let presented_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let presented_count : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: presenters.mbt:357:1:33:45
-let presented_last : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let presented_last : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: presenters.mbt:365:1:71:83
-let presented_said : mbt_compat::Ref[signals::Signal[Array[(Int, Bool, Bool)]]] = mbt_compat::ref_new(presented_said_new())
+let presented_said : signals::Ref[signals::Signal[Array[(Int, Bool, Bool)]]] = mbt_compat::ref_new(presented_said_new())
 
 // origin: presenters.mbt:376:1:107:140
-let presented_items_said : mbt_compat::OrderedMap[Int, signals::Signal[Array[Option[(String, String, Bool, Bool, Option[Bool], Bool)]]]] = mbt_compat::ordered_map_new()
+let presented_items_said : collections::OrderedMap[Int, signals::Signal[Array[Option[(String, String, Bool, Bool, Option[Bool], Bool)]]]] = mbt_compat::ordered_map_new()
 
 // origin: presenters.mbt:405:1:34:53
-let took_place : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+let took_place : collections::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
 
 // origin: presenters.mbt:410:1:55:67
-let presented_drawn_said : mbt_compat::Ref[signals::Keyed[Int]] = mbt_compat::ref_new(signals::keyed())
+let presented_drawn_said : signals::Ref[signals::Keyed[Int]] = mbt_compat::ref_new(signals::keyed())
 
 // origin: presenters.mbt:435:1:35:47
-let presented_alone : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let presented_alone : signals::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: presenters.mbt:440:1:34:34
 let presented_how : Array[How] = []
 
 // origin: presenters.mbt:445:1:34:46
-let presented_held : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let presented_held : signals::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: presenters.mbt:451:1:43:62
-let presented_window_of : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+let presented_window_of : collections::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
 
 // origin: presenters.mbt:1026:1:33:45
-let panel_body_now : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let panel_body_now : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: presenters.mbt:1030:1:36:36
 let sheet_column_box : ui::Style = ui::css("w=Full")
@@ -3820,19 +3824,19 @@ let sheet_column_box : ui::Style = ui::css("w=Full")
 let no_card_out : ui::Style = ui::css("")
 
 // origin: presenters.mbt:1047:1:34:46
-let words_in_now : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+let words_in_now : signals::Ref[Double] = mbt_compat::ref_new(0.0)
 
 // origin: presenters.mbt:1345:1:46:65
-let closing_held : mbt_compat::Ref[Option[Array[() -> Unit]]] = mbt_compat::ref_new(Option::None)
+let closing_held : signals::Ref[Option[Array[() -> Unit]]] = mbt_compat::ref_new(Option::None)
 
 // origin: presenters.mbt:1749:1:27:27
 let pushed_gap : Double = 8.0
 
 // origin: presenters.mbt:1770:1:36:48
-let presented_sheets : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let presented_sheets : signals::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: presenters.mbt:1775:1:37:49
-let presented_win_h : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+let presented_win_h : signals::Ref[Double] = mbt_compat::ref_new(0.0)
 
 // origin: presenters.mbt:1779:1:34:34
 let small_upper_share : Double = 0.5
@@ -3865,7 +3869,7 @@ let stage_margin : Double = ui::Space::px(.S6)
 let dialog_frame_h : Double = dialog_room + dialog_pad + dialog_pad
 
 // origin: presenters.mbt:1999:1:27:39
-let choosing : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let choosing : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: presenters.mbt:2141:1:34:34
 let pick_value : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
@@ -3877,7 +3881,7 @@ pub let sheet_most : Double = 0.94
 let sheet_long_pick : Double = 0.66
 
 // origin: presenters.mbt:2156:1:33:45
-let sheet_win_h : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+let sheet_win_h : signals::Ref[Double] = mbt_compat::ref_new(0.0)
 
 // origin: presenters.mbt:2161:1:49:49
 let sheet_win_lent : view::Lent[() -> Double] = view::Lent::new()
@@ -3949,7 +3953,7 @@ let qr_node_box : ui::Style = ui::css("radius=Xl")
 let quote_prose_runs_look : view::RunsLook = view::RunsLook::{ ..view::runs_plain, words: true }
 
 // origin: reader.mbt:195:1:39:58
-let readings : mbt_compat::OrderedMap[String, Reading] = mbt_compat::ordered_map_new()
+let readings : collections::OrderedMap[String, Reading] = mbt_compat::ordered_map_new()
 
 // origin: reader.mbt:304:1:46:53
 let layout_open : signals::Signal[Option[String]] = signals::signal(Option::None)
@@ -4508,7 +4512,7 @@ let std_two_line_least : Double = 56.0
 let std_narrow_note_gap : Double = 0.0
 
 // origin: run_begins.mbt:17:5:46:58
-pub let run_begun_by_app : mbt_compat::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
+pub let run_begun_by_app : signals::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
 
 // origin: search_input_node.mbt:273:1:39:39
 let panel_search_ground : ui::Style = ui::css("row w=Full px=S3 gap=S2 align=ACenter radius=Full bg=Tint")
@@ -4724,13 +4728,13 @@ let share_tabs_scroll_item : ui::Style = ui::css("justify=JCenter align=ACenter"
 let share_tabs_item : ui::Style = ui::css("py=S1")
 
 // origin: sheet_node.mbt:18:1:60:79
-let sheet_foot_covers : mbt_compat::OrderedMap[Int, (view::View) -> Double] = mbt_compat::ordered_map_new()
+let sheet_foot_covers : collections::OrderedMap[Int, (view::View) -> Double] = mbt_compat::ordered_map_new()
 
 // origin: sheet_node.mbt:22:1:34:46
-let sheet_foot_next : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let sheet_foot_next : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: sheet_node.mbt:32:1:50:62
-let sheet_foot_ver : mbt_compat::Ref[signals::Signal[Int]] = mbt_compat::ref_new(sheet_foot_ver_new())
+let sheet_foot_ver : signals::Ref[signals::Signal[Int]] = mbt_compat::ref_new(sheet_foot_ver_new())
 
 // origin: sheet_node.mbt:59:1:33:33
 let sheet_drag_close : Double = 80.0
@@ -4805,7 +4809,7 @@ let sheet_actions_at : ui::Style = ui::css("row w=Full pt=S1_5 gap=S2 justify=JE
 let sheet_row_across : ui::Style = ui::css("row w=Full py=S3 gap=S3 align=ACenter")
 
 // origin: shortcuts.mbt:7:1:50:62
-let shortcut_keys_of : mbt_compat::Ref[(String) -> String] = mbt_compat::ref_new(fn(_) { "" })
+let shortcut_keys_of : signals::Ref[(String) -> String] = mbt_compat::ref_new(fn(_) { "" })
 
 // origin: side_rows.mbt:9:5:35:35
 pub let nav_fade : motion::Spec = motion::tween(dur_ms, ease=.Out)
@@ -5129,7 +5133,7 @@ let submenu_corridor_ms : Double = 300.0
 let panel_submenus_lent : view::Lent[signals::Signal[Option[view::View]]] = view::Lent::new()
 
 // origin: submenu_row_node.mbt:35:1:63:80
-let panel_submenu_aim_lent : view::Lent[mbt_compat::Ref[Option[() -> Bool]]] = view::Lent::new()
+let panel_submenu_aim_lent : view::Lent[signals::Ref[Option[() -> Bool]]] = view::Lent::new()
 
 // origin: submenu_row_node.mbt:42:1:51:51
 let submenu_layer_lent : view::Lent[view::View] = view::Lent::new()
@@ -5216,13 +5220,13 @@ let table_shot_in : Double = ui::Space::S4.px()
 let table_shot_scale : Double = 2.0
 
 // origin: table_node.mbt:16:1:55:74
-let md_answered : mbt_compat::OrderedMap[String, signals::Signal[Int]] = mbt_compat::ordered_map_new()
+let md_answered : collections::OrderedMap[String, signals::Signal[Int]] = mbt_compat::ordered_map_new()
 
 // origin: table_node.mbt:21:1:37:56
-let md_readers : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let md_readers : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 
 // origin: table_node.mbt:28:1:45:64
-let md_held : mbt_compat::OrderedMap[String, Array[MdBlock]] = mbt_compat::ordered_map_new()
+let md_held : collections::OrderedMap[String, Array[MdBlock]] = mbt_compat::ordered_map_new()
 
 // origin: table_node.mbt:31:1:9:42
 let __mbt_init_table_node_mbt_1 : Unit = {
@@ -5234,7 +5238,7 @@ let __mbt_init_table_node_mbt_1 : Unit = {
 }
 
 // origin: table_node.mbt:525:1:38:50
-let table_widths_worked : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let table_widths_worked : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: tabs_node.mbt:601:1:28:28
 let tabs_line_h : Double = 36.0
@@ -5285,7 +5289,7 @@ let tag_box : ui::Style = ui::css("row h=S4_5 px=S1 gap=S1 align=ACenter radius=
 let tag_words : ui::TextStyle = ui::text_style(size=.Caption, leading=.L4, weight=ui::Weight::Medium, color=.Muted, wrap=false)
 
 // origin: tag_node.mbt:97:1:37:56
-let tag_kept : mbt_compat::Ref[Option[WordsBoxKept]] = mbt_compat::ref_new(Option::None)
+let tag_kept : signals::Ref[Option[WordsBoxKept]] = mbt_compat::ref_new(Option::None)
 
 // origin: tag_node.mbt:112:1:28:28
 let badge_kind : TagKind = TagKind::{
@@ -5413,7 +5417,7 @@ pub let window_in : Double = 6.0
 let sheet_float_inset : Double = window_in
 
 // origin: tokens.mbt:417:5:58:77
-pub let pane_round : mbt_compat::Ref[Option[FixedArray[paint::CornerOf]]] = mbt_compat::ref_new(Option::None)
+pub let pane_round : signals::Ref[Option[FixedArray[paint::CornerOf]]] = mbt_compat::ref_new(Option::None)
 
 // origin: tokens.mbt:729:5:39:39
 pub let list_words_room : ui::Space = room(text_in)
@@ -5506,7 +5510,7 @@ let narrow_items : Items = Items::{
 let dark_set : signals::Signal[Option[Bool]] = signals::signal(Option::None, same=fn(a, b) { a == b })
 
 // origin: tokens.mbt:1176:1:34:53
-let layout_held : mbt_compat::Ref[Option[Layout]] = mbt_compat::ref_new(Option::None)
+let layout_held : signals::Ref[Option[Layout]] = mbt_compat::ref_new(Option::None)
 
 // origin: tokens.mbt:1247:5:39:39
 pub let accents : Array[AccentTone] = [AccentTone::{
@@ -5599,7 +5603,7 @@ let accent_set : signals::Signal[String] = signals::signal("", same=fn(a, b) { a
 let grounds_plain : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: tokens.mbt:1607:1:47:66
-let themes_made : mbt_compat::OrderedMap[ThemeCacheKey, Theme] = mbt_compat::ordered_map_new()
+let themes_made : collections::OrderedMap[ThemeCacheKey, Theme] = mbt_compat::ordered_map_new()
 
 // origin: tokens.mbt:1640:1:28:28
 let behind_light : Int64 = 0x0000000AL
@@ -5635,7 +5639,7 @@ pub let code_edge : ui::Color = .A(.Fg, .Exact(0.18))
 pub let phone_max : ui::Len = .Fixed(420.0)
 
 // origin: tokens.mbt:1876:1:56:75
-let ui_theme_made : mbt_compat::Ref[Option[(Palette, Type, ui::Theme)]] = mbt_compat::ref_new(Option::None)
+let ui_theme_made : signals::Ref[Option[(Palette, Type, ui::Theme)]] = mbt_compat::ref_new(Option::None)
 
 // origin: tokens.mbt:1946:5:33:33
 pub let files_gap : ui::Space = .Exact(11.0)
@@ -6332,6 +6336,9 @@ pub let panel_icon_size : Double = 16.0
 // origin: tokens.mbt:2705:5:36:36
 pub let chooser_chevron : Double = 12.0
 
+// A choice's icon before its words (chooser_by's `icon_of`), as large as a menu row's
+pub let chooser_icon : Double = 14.0
+
 // origin: tokens.mbt:2713:5:33:33
 pub let menu_row_min : Double = 36.0
 
@@ -6876,7 +6883,7 @@ pub let quiet_card_corner : Double = dialog_card_corner
 let panel_card_group : ui::Style = panel_card_ground.then(ui::style(radius=rounded(dialog_card_corner)))
 
 // origin: tokens.mbt:2931:5:40:52
-pub let composer_round : mbt_compat::Ref[Double] = mbt_compat::ref_new(card_corner)
+pub let composer_round : signals::Ref[Double] = mbt_compat::ref_new(card_corner)
 
 // origin: tokens_data.mbt:88:1:35:35
 let token_corner_inset : Double = 8.0
@@ -7243,7 +7250,7 @@ pub let mouse_chat_list : ChatList = ChatList::{
 }
 
 // origin: tokens.mbt:1102:1:28:40
-let current : mbt_compat::Ref[Theme] = mbt_compat::ref_new(Theme::{
+let current : signals::Ref[Theme] = mbt_compat::ref_new(Theme::{
   dark: false,
   touch: false,
   p: light_palette,
@@ -7356,19 +7363,19 @@ pub let tool_side : Double = ui::Space::px(.S8)
 let tool_faint : Double = 0.35
 
 // origin: transient_overlay.mbt:23:1:32:44
-let transient_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let transient_seq : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: transient_overlay.mbt:27:1:46:65
-let transient_active : mbt_compat::Ref[Option[TransientSlot]] = mbt_compat::ref_new(Option::None)
+let transient_active : signals::Ref[Option[TransientSlot]] = mbt_compat::ref_new(Option::None)
 
 // origin: transient_overlay.mbt:31:1:49:68
-let transient_tip_active : mbt_compat::Ref[Option[TransientTip]] = mbt_compat::ref_new(Option::None)
+let transient_tip_active : signals::Ref[Option[TransientTip]] = mbt_compat::ref_new(Option::None)
 
 // origin: transient_overlay.mbt:35:1:42:61
-let window_hover_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+let window_hover_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
 
 // origin: transient_overlay.mbt:39:1:57:73
-let window_hover_root : mbt_compat::Ref[Option[(view::View, String)]] = mbt_compat::ref_new(Option::None)
+let window_hover_root : signals::Ref[Option[(view::View, String)]] = mbt_compat::ref_new(Option::None)
 
 // origin: presented_windows.mbt:6:1:9:49
 let __mbt_init_presented_windows_mbt_1 : Unit = {
@@ -7566,7 +7573,7 @@ let __mbt_init_run_begins_mbt_1 : Unit = {
 }
 
 // origin: viewer_host.mbt:72:1:36:55
-let host_told : mbt_compat::Ref[Option[ViewerHost]] = mbt_compat::ref_new(Option::None)
+let host_told : signals::Ref[Option[ViewerHost]] = mbt_compat::ref_new(Option::None)
 
 // origin: viewer_steps_node.mbt:6:1:55:55
 let viewer_steps_move_lent : view::Lent[() -> Unit] = view::Lent::new()
@@ -7651,3 +7658,9 @@ let window_keys_pill_h : Double = bar_key_side + 2.0 * window_keys_pill_pad
 
 // origin: window_keys.mbt:57:1:32:32
 let window_keys_gap : Double = 2.0
+
+// Whether the window in place has 移回主窗口 in the pill of its own buttons (window_keys_node's `dock`), kept apart for
+// each window: its pill a key wider, what stands before it kept clear of that too (window_keys_w).
+let window_keys_docked : signals::Ref[signals::Signal[Bool]] = mbt_compat::ref_new(signals::signal(false, same=fn(a, b) { a == b }))
+
+let __mbt_init_window_keys_docked : Unit = ui::window_kept_ref(window_keys_docked, fn() { signals::signal(false, same=fn(a, b) { a == b }) })

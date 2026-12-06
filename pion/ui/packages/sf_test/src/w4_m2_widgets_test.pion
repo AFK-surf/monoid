@@ -44,9 +44,9 @@ fn w4_m2_tester(w? : Double, h? : Double, platform? : Int, body : (view::View) -
 ///|
 test "w4-m2: hover_card_node delay, bridge, held, and outside-press dismiss via @headless.HoverCard" {
   let held = signals::signal(false)
-  let hand : mbt_compat::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
+  let hand : signals::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
   let t = w4_m2_tester(fn(root) {
-    let layer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let layer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = sf::TipLayer::new(fn() { layer.v })
     root.box(fn(k) {
       k
@@ -129,7 +129,7 @@ test "w4-m2: submenu_row_node aiming corridor and touch open via @headless.Subme
 ///|
 test "w4-m2: tip_node warmup, Role::Tooltip, and repeats truncation via @headless.TooltipGroup" {
   let t = w4_m2_tester(w=600.0, h=300.0, platform=0, fn(root) {
-    let layer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let layer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = sf::TipLayer::new(fn() { layer.v })
     root.row(view::Live::Is(true), loc="src/controls/w4_m2_widgets_test.mbt:116:5-116:23@ui").gap(view::Live::Is(12.0), loc="src/controls/w4_m2_widgets_test.mbt:116:5-116:37@ui").padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)), loc="src/controls/w4_m2_widgets_test.mbt:116:5-116:75@ui") |> ignore
     for name in ["第一项", "第二项"] {

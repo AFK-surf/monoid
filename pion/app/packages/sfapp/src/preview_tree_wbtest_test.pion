@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "dmath"
 import "hostapi"
 import "mbt_compat"
@@ -726,7 +727,7 @@ test "viewer on the tree: its whole answered later, between frames, as the core 
 test "viewer on the tree: the one beside it read ahead, stepped to before its answer came: read once, shown whole as it comes" {
   new_run()
   let base = sffixture::fixture("chat-preview-step")
-  let asked : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let asked : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let later = 2000.0
   let src : sfbase::Source = { let __mbt_su_b_159 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_159.topic_read, topic_key: __mbt_su_b_159.topic_key, topic_keyed: __mbt_su_b_159.topic_keyed, topic_scope: __mbt_su_b_159.topic_scope, topic_alive: __mbt_su_b_159.topic_alive, topic_lease_own: __mbt_su_b_159.topic_lease_own, waits: __mbt_su_b_159.waits, generation: __mbt_su_b_159.generation, call: __mbt_su_b_159.call, call_bytes: __mbt_su_b_159.call_bytes, read_bytes: __mbt_su_b_159.read_bytes, read_going: fn(name, params, on_value, done) {
     let file = settings::text(Some(params), "name")
@@ -763,7 +764,7 @@ fn neighbours_after_picture(fails : Bool) -> Unit {
   let (steps, a) = (opened.steps, opened.file)
   sfbase::close_now()
   let asked : Array[String] = []
-  let answer : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+  let answer : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
   let src : sfbase::Source = { let __mbt_su_b_166 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_166.topic_read, topic_key: __mbt_su_b_166.topic_key, topic_keyed: __mbt_su_b_166.topic_keyed, topic_scope: __mbt_su_b_166.topic_scope, topic_alive: __mbt_su_b_166.topic_alive, topic_lease_own: __mbt_su_b_166.topic_lease_own, waits: __mbt_su_b_166.waits, generation: __mbt_su_b_166.generation, call: __mbt_su_b_166.call, call_bytes: __mbt_su_b_166.call_bytes, read_bytes: __mbt_su_b_166.read_bytes, read_going: fn(name, params, on_value, done) {
     let file = settings::text(Some(params), "name")
     if name == "station.file" {
@@ -896,7 +897,7 @@ test "viewer on the tree: what is beside a picture read ahead as it opens, befor
 
 ///|
 /// A made-up source whose whole files read through it (as they come: read_going) are counted in `asked`.
-fn counted(base : sfbase::Source, asked : mbt_compat::Ref[Int]) -> sfbase::Source {
+fn counted(base : sfbase::Source, asked : signals::Ref[Int]) -> sfbase::Source {
   { let __mbt_su_b_186 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_186.topic_read, topic_key: __mbt_su_b_186.topic_key, topic_keyed: __mbt_su_b_186.topic_keyed, topic_scope: __mbt_su_b_186.topic_scope, topic_alive: __mbt_su_b_186.topic_alive, topic_lease_own: __mbt_su_b_186.topic_lease_own, waits: __mbt_su_b_186.waits, generation: __mbt_su_b_186.generation, call: __mbt_su_b_186.call, call_bytes: __mbt_su_b_186.call_bytes, read_bytes: __mbt_su_b_186.read_bytes, read_going: fn(name, params, on_value, done) {
     if name == "station.file" {
       asked.v = asked.v + 1
@@ -1132,7 +1133,7 @@ test "viewer on the tree, a wide window: a picture as it comes says how much has
   new_run()
   let base = sffixture::fixture("chat-preview-step")
   // (each picture's whole held, how much of it has come told by the test)
-  let said : mbt_compat::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
+  let said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
   let src : sfbase::Source = { let __mbt_su_b_238 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_238.topic_read, topic_key: __mbt_su_b_238.topic_key, topic_keyed: __mbt_su_b_238.topic_keyed, topic_scope: __mbt_su_b_238.topic_scope, topic_alive: __mbt_su_b_238.topic_alive, topic_lease_own: __mbt_su_b_238.topic_lease_own, waits: __mbt_su_b_238.waits, generation: __mbt_su_b_238.generation, call: __mbt_su_b_238.call, call_bytes: __mbt_su_b_238.call_bytes, read_bytes: __mbt_su_b_238.read_bytes, read_going: fn(name, params, on_value, done) {
     if name == "station.file" {
       said.set(settings::text(Some(params), "name"), on_value)
@@ -1158,8 +1159,8 @@ test "viewer on the tree, a phone's screen: a picture as it comes, its floating 
   new_run()
   let base = sffixture::fixture("chat-preview-step")
   // (its whole held: how much of it has come told by the test, then the whole given)
-  let said : mbt_compat::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
-  let held : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+  let said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
+  let held : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
   let src : sfbase::Source = { let __mbt_su_b_243 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_243.topic_read, topic_key: __mbt_su_b_243.topic_key, topic_keyed: __mbt_su_b_243.topic_keyed, topic_scope: __mbt_su_b_243.topic_scope, topic_alive: __mbt_su_b_243.topic_alive, topic_lease_own: __mbt_su_b_243.topic_lease_own, waits: __mbt_su_b_243.waits, generation: __mbt_su_b_243.generation, call: __mbt_su_b_243.call, call_bytes: __mbt_su_b_243.call_bytes, read_bytes: __mbt_su_b_243.read_bytes, read_going: fn(name, params, on_value, done) {
     if name == "station.file" {
       let file = settings::text(Some(params), "name")
@@ -1218,7 +1219,7 @@ test "viewer on the tree, a phone's screen: a picture as it comes, its floating 
 test "viewer on the tree, a phone's screen: a picture coming, how much in its bar: at rest between what the core says; closed as it comes, nothing of it reading the clock once it is gone" {
   new_run()
   let base = sffixture::fixture("chat-preview-step")
-  let said : mbt_compat::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
+  let said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
   let src : sfbase::Source = { let __mbt_su_b_301 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_301.topic_read, topic_key: __mbt_su_b_301.topic_key, topic_keyed: __mbt_su_b_301.topic_keyed, topic_scope: __mbt_su_b_301.topic_scope, topic_alive: __mbt_su_b_301.topic_alive, topic_lease_own: __mbt_su_b_301.topic_lease_own, waits: __mbt_su_b_301.waits, generation: __mbt_su_b_301.generation, call: __mbt_su_b_301.call, call_bytes: __mbt_su_b_301.call_bytes, read_bytes: __mbt_su_b_301.read_bytes, read_going: fn(name, params, on_value, done) {
     if name == "station.file" {
       said.set(settings::text(Some(params), "name"), on_value)
@@ -1499,7 +1500,7 @@ fn looked_preview(look : signals::Signal[String], platform : Int) -> ui::Tester 
 ///|
 /// A picture opened on a fold half open (its crease across, so a small screen however wide: tabletop.mbt), `w` wide,
 /// its whole held by the test while `hold` (how much has come told by it: `said`, the whole given: `given`).
-fn folded_preview(w : Double, hold : Bool, said : mbt_compat::OrderedMap[String, (mbt_compat::MbtJson) -> Unit], given : mbt_compat::OrderedMap[String, () -> Unit]) -> ui::Tester {
+fn folded_preview(w : Double, hold : Bool, said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit], given : collections::OrderedMap[String, () -> Unit]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("chat-preview-image")
   let src : sfbase::Source = { let __mbt_su_b_405 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_405.topic_read, topic_key: __mbt_su_b_405.topic_key, topic_keyed: __mbt_su_b_405.topic_keyed, topic_scope: __mbt_su_b_405.topic_scope, topic_alive: __mbt_su_b_405.topic_alive, topic_lease_own: __mbt_su_b_405.topic_lease_own, waits: __mbt_su_b_405.waits, generation: __mbt_su_b_405.generation, call: __mbt_su_b_405.call, call_bytes: __mbt_su_b_405.call_bytes, read_bytes: __mbt_su_b_405.read_bytes, read_going: fn(name, params, on_value, done) {
@@ -1522,8 +1523,8 @@ fn folded_preview(w : Double, hold : Bool, said : mbt_compat::OrderedMap[String,
 
 ///|
 test "viewer on the tree, a fold half open wider than a phone: its floating bar its nodes, its kind and size after its name with its tools, none of the old bar's and no zoom's tools (zoomed by the hand and the keys); made narrower than a phone, the kind and size gone, the bar the same nodes" {
-  let said : mbt_compat::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
-  let given : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+  let said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
+  let given : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
   let t = folded_preview(890.0, true, said, given)
   { let __mbt_aa_406 = sf::layout(890.0) is sf::Layout::Small; let __mbt_aa_407 : String = "a small screen however wide"; if !(__mbt_aa_406) { panic("assertion failed at preview_tree_wbtest.mbt:1558: " + __mbt_aa_407) } }
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
@@ -1764,7 +1765,7 @@ test "viewer on the tree, a wide window, a mouse: its bars hidden, the bar acros
 ///|
 /// A picture opened in a wide window (1280 by 844, a mouse's), held coming till the test gives it (`given`), how much
 /// of it has come said as the test says it (`said`: the core's progress, as it calls it).
-fn held_wide_preview(given : mbt_compat::OrderedMap[String, () -> Unit], platform? : Int, corner? : Double, w? : Double, said? : mbt_compat::OrderedMap[String, (mbt_compat::MbtJson) -> Unit]) -> ui::Tester {
+fn held_wide_preview(given : collections::OrderedMap[String, () -> Unit], platform? : Int, corner? : Double, w? : Double, said? : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit]) -> ui::Tester {
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 0 }
   let corner = match corner { Some(__mbt_v) => __mbt_v, None => 0.0 }
   let w = match w { Some(__mbt_v) => __mbt_v, None => 1280.0 }
@@ -1819,7 +1820,7 @@ fn wide_bar_inset(t : ui::Tester, v : sfbase::Viewer, inset : Bool) -> ((Double,
 ///|
 test "viewer on the tree, a wide window, the bar across the top the same coming and whole, the window gone full screen and back (its title bar the system's, then the app's again), the same viewer, on a Mac and on Windows: clear of the window's buttons at its left (a Mac's) while they are in it, its last tool inside a full-capsule pill clear of own window buttons (Windows') or of rounded window corners (window_corner_past); a press on its blank moving the window then, nothing under it taking the press" {
   for platform in [0, 3] {
-    let given : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+    let given : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
     let t = held_wide_preview(given, platform=platform)
     let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
     { let __mbt_aa_509 = v.coming() && v.in_tree; let __mbt_aa_510 : String = "\{platform}: coming, the tree's viewer"; if !(__mbt_aa_509) { panic("assertion failed at preview_tree_wbtest.mbt:1863: " + __mbt_aa_510) } }
@@ -1915,7 +1916,7 @@ fn wide_name_middle(t : ui::Tester, name : String) -> Double {
 
 ///|
 test "viewer on the tree, a wide window, the bar across the top: an image keeps the center clear coming and whole, with the back button anchored steadily on the left" {
-  let given : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+  let given : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
   let t = held_wide_preview(given)
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
   { let __mbt_aa_538 = v.coming(); let __mbt_aa_539 : String = "coming"; if !(__mbt_aa_538) { panic("assertion failed at preview_tree_wbtest.mbt:1959: " + __mbt_aa_539) } }
@@ -1933,7 +1934,7 @@ test "viewer on the tree, a wide window, the bar across the top: an image keeps 
 ///|
 test "viewer on the tree, a wide window, the bar across the top: its full-capsule tools pill stands clear of rounded window corners (window_corner_past + 2pt pad), on a Mac (16pt corner), on Windows 11 (8pt) and on an Android tablet (0pt), 1280 wide and 840" {
   for __mbt_for_554 in [(0, 16.0, 1280.0), (3, 8.0, 1280.0), (2, 0.0, 1280.0), (2, 0.0, 840.0)] { let (platform, corner, w) = __mbt_for_554;
-    let given : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+    let given : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
     let t = held_wide_preview(given, platform=platform, corner=corner, w=w)
     let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
     (mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(given, v.file.name)))()
@@ -1947,7 +1948,7 @@ test "viewer on the tree, a wide window, the bar across the top: its full-capsul
     }
     // (tools live inside a 2pt-padded full-capsule liquid glass pill positioned clear of rounded window corners)
     let want = sf::window_corner_past(sf::viewer_bar_in) + 2.0
-    { let __mbt_aa_552 = (last - want).abs() < 0.001; let __mbt_aa_553 : String = "\{platform} \{mbt_compat::double_to_string(w)}: its last tool \{mbt_compat::double_to_string(last)} in, want \{mbt_compat::double_to_string(want)}; roots \{mbt_compat::mbt_debug_render(((ui::tree_corner_roots_now()).__mbt_debug_repr()))} and \{mbt_compat::mbt_debug_render(((ui::corner_roots()).__mbt_debug_repr()))}"; if !(__mbt_aa_552) { panic("assertion failed at preview_tree_wbtest.mbt:1987: " + __mbt_aa_553) } }
+    { let __mbt_aa_552 = (last - want).abs() < 0.001; let __mbt_aa_553 : String = "\{platform} \{mbt_compat::double_to_string(w)}: its last tool \{mbt_compat::double_to_string(last)} in, want \{mbt_compat::double_to_string(want)}; roots \{mbt_compat::mbt_debug_render(invar_dbg_corner_roots(ui::tree_corner_roots_now()))} and \{mbt_compat::mbt_debug_render(invar_dbg_corner_roots(ui::corner_roots()))}"; if !(__mbt_aa_552) { panic("assertion failed at preview_tree_wbtest.mbt:1987: " + __mbt_aa_553) } }
   }
 }
 
@@ -2003,10 +2004,10 @@ test "viewer on the tree, an Android tablet 840 wide, a picture whose name is fa
 /// come said once: 1 KB of 4 KB); else whole. Where the bar across the top has its way back, each of its tools, its
 /// progress bar and the words beside it (each x, w; none: (-1, 0)), and whether it is as `hold` says and the bar its
 /// nodes ("nodes" 1, else 0).
-fn wide_bar_room(what : String, w : Double, platform : Int, fs : Double, hold : Bool) -> mbt_compat::OrderedMap[String, (Double, Double)] {
+fn wide_bar_room(what : String, w : Double, platform : Int, fs : Double, hold : Bool) -> collections::OrderedMap[String, (Double, Double)] {
   new_run()
   let base = sffixture::fixture("chat-preview-" + what)
-  let said : mbt_compat::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
+  let said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
   let src : sfbase::Source = { let __mbt_su_b_573 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_573.topic_read, topic_key: __mbt_su_b_573.topic_key, topic_keyed: __mbt_su_b_573.topic_keyed, topic_scope: __mbt_su_b_573.topic_scope, topic_alive: __mbt_su_b_573.topic_alive, topic_lease_own: __mbt_su_b_573.topic_lease_own, waits: __mbt_su_b_573.waits, generation: __mbt_su_b_573.generation, call: __mbt_su_b_573.call, call_bytes: __mbt_su_b_573.call_bytes, read_bytes: __mbt_su_b_573.read_bytes, read_going: fn(name, params, on_value, done) {
     if hold && name == "station.file" {
       said.set(settings::text(Some(params), "name"), on_value)
@@ -2033,7 +2034,7 @@ fn wide_bar_room(what : String, w : Double, platform : Int, fs : Double, hold : 
     t.draw()
   }
   t.run_for(motion::progress_known_ms)
-  let out : mbt_compat::OrderedMap[String, (Double, Double)] = mbt_compat::ordered_map_new()
+  let out : collections::OrderedMap[String, (Double, Double)] = mbt_compat::ordered_map_new()
   // (coming and the bar its nodes: 1; else 0)
   out.set("nodes", (if v.coming() == hold && sfbase::bar_as_nodes(v, w) { 1.0 } else { 0.0 }, 0.0))
   let at = fn(k : String, l : String) {
@@ -2078,7 +2079,7 @@ test "viewer on the tree, the bar across the top, a name far longer than its mid
             sf::window_corner_past(sf::viewer_bar_in) + 2.0
           }
           let at = "platform \{platform}, words \{mbt_compat::double_to_string(fs)}, \{mbt_compat::double_to_string(w)} wide, \{if hold { "coming" } else { "whole" }}"
-          let get = fn(m : mbt_compat::OrderedMap[String, (Double, Double)], k : String) { mbt_compat::ordered_map_get_mapkey(m, k).unwrap_or((-1.0, 0.0)) }
+          let get = fn(m : collections::OrderedMap[String, (Double, Double)], k : String) { mbt_compat::ordered_map_get_mapkey(m, k).unwrap_or((-1.0, 0.0)) }
           if get(short, "nodes").0 != 1.0 || get(long, "nodes").0 != 1.0 {
             { let __mbt_aa_578 = "\{at}: the bar not its nodes"; panic("abort: fail at preview_tree_wbtest.mbt:2123: " + __mbt_aa_578) }
           }
@@ -2285,7 +2286,7 @@ test "viewer on the tree, a wide window, transparency reduced: the way to the pi
 
 ///|
 test "viewer on the tree, a wide window, its picture coming: the bar across the top's way back clicked, the viewer closing as it is let go, no frame drawn after it" {
-  let given : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+  let given : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
   let t = held_wide_preview(given)
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
   { let __mbt_aa_636 = v.coming() && v.in_tree; let __mbt_aa_637 : String = "coming, the tree's viewer"; if !(__mbt_aa_636) { panic("assertion failed at preview_tree_wbtest.mbt:2333: " + __mbt_aa_637) } }
@@ -2297,8 +2298,8 @@ test "viewer on the tree, a wide window, its picture coming: the bar across the 
 
 ///|
 test "viewer on the tree, a wide window, its picture coming as the core says it: not known, then known, then more, then whole; each as it is said (its bar read out), drawn so; whole, its bar gone and its tools there; closed while it comes, nothing read of the clock after" {
-  let given : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
-  let said : mbt_compat::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
+  let given : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+  let said : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
   let t = held_wide_preview(given, said=said)
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
   { let __mbt_aa_640 = v.coming() && sfbase::bar_as_nodes(v, 1280.0); let __mbt_aa_641 : String = "coming: the bar its nodes"; if !(__mbt_aa_640) { panic("assertion failed at preview_tree_wbtest.mbt:2346: " + __mbt_aa_641) } }
@@ -2327,7 +2328,7 @@ test "viewer on the tree, a wide window, its picture coming as the core says it:
   { let __mbt_aa_662 = t.find("正在读取") is Option::None; let __mbt_aa_663 : String = "whole: its words gone"; if !(__mbt_aa_662) { panic("assertion failed at preview_tree_wbtest.mbt:2369: " + __mbt_aa_663) } }
   { let __mbt_aa_664 = t.all(.Button, label=sf::t("common.copy")).length(); let __mbt_aa_665 = 1; let __mbt_aa_666 : String = "whole: its copy"; if !(__mbt_aa_664 == __mbt_aa_665) { panic("assert_eq failed at preview_tree_wbtest.mbt:2370" + ": " + __mbt_aa_666) } }
   // (another, closed while it comes)
-  let given2 : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+  let given2 : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
   let t2 = held_wide_preview(given2)
   let v2 = mbt_compat::opt_unwrap(sfbase::viewer.get())
   { let __mbt_aa_667 = v2.coming(); let __mbt_aa_668 : String = "coming again"; if !(__mbt_aa_667) { panic("assertion failed at preview_tree_wbtest.mbt:2375: " + __mbt_aa_668) } }

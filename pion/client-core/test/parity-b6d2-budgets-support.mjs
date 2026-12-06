@@ -144,20 +144,34 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
   const bin = path.join(dir, "startup");
   const compiler = pionc();
   if (!fs.existsSync(bin)) {
-    execFileSync(compiler, ["build", "--no-main", "--emit-staticlib", lib, "pion/client-core/packages/core_runtime"], { cwd: repoRoot });
+    // The station fixture can feed the running session, with no test entry point in the shipped ABI.
+    const packages = path.join(repoRoot, "pion/client-core/packages");
+    const fixtureRoot = path.join(dir, "fixture/pion");
+    const peers = path.join(fixtureRoot, "client-core/packages");
+    fs.mkdirSync(peers, { recursive: true });
+    for (const name of ["base", "rules"]) fs.symlinkSync(path.join(repoRoot, "pion", name), path.join(fixtureRoot, name), "dir");
+    for (const name of fs.readdirSync(packages)) {
+      if (name !== "core_runtime") fs.symlinkSync(path.join(packages, name), path.join(peers, name), "dir");
+    }
+    const runtime = path.join(peers, "core_runtime");
+    fs.cpSync(path.join(packages, "core_runtime"), runtime, { recursive: true });
+    fs.copyFileSync(path.join(packages, "../test/b6d1b1b_runtime_entries_test.pion"), path.join(runtime, "src/budget_station_event.pion"));
+    execFileSync(compiler, ["build", "--no-main", "--emit-staticlib", lib, runtime], { cwd: repoRoot });
     const rt = process.env.PION_RT_LIB || path.resolve(path.dirname(fs.realpathSync(compiler)), "../lib/libpionrt.a");
     execFileSync("cc", ["-O2", "-Wall", "-Wextra", "-Werror",
       "pion/client-core/test/parity-b6d2-budgets-host.c", "pion/client-core/packages/core_runtime/native/core_runtime_test_host.c",
       lib, rt, "-lpthread", "-lm", "-o", bin], { cwd: repoRoot });
   }
   const requests = Array.isArray(request) ? request : [request];
-  const proc = spawn(bin, [storageDir, JSON.stringify(accounts), ...requests.map(r => r === "wake" ? "--wake" : JSON.stringify(r))], { stdio: ["pipe", "pipe", "inherit"] });
+  const proc = spawn(bin, [storageDir, JSON.stringify(accounts), ...requests.map(r => r === "wake" ? "--wake" : r.stationEvent ? "--station-event=" + JSON.stringify(r.stationEvent) : JSON.stringify(r))], { stdio: ["pipe", "pipe", "inherit"] });
   const exited = once(proc, "exit");
   const handles = new Map();
   const opens = [], reads = [], writes = [], frames = [];
   let started = false;
   let startupReads = 0;
-  const requestsAt = [], writesAt = [];
+  const requestsAt = [], writesAt = [], messagesMade = [], rowsAt = [], wire = [];
+  let requestIndex = -1;
+  let entryRows = 0;
   try {
     for await (const line of createInterface({ input: proc.stdout })) {
       const msg = JSON.parse(line);
@@ -167,8 +181,19 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
         if (onStarted) await onStarted(opens);
         continue;
       }
-      if ("requestIndex" in msg) { requestsAt[msg.requestIndex] = reads.length; writesAt[msg.requestIndex] = writes.length; continue; }
-      if (!msg.op) { frames.push(msg); continue; }
+      if ("messagesMade" in msg) { messagesMade.push(msg.messagesMade); continue; }
+      if ("requestIndex" in msg) {
+        requestIndex = msg.requestIndex;
+        rowsAt[requestIndex] = entryRows;
+        requestsAt[requestIndex] = reads.length;
+        writesAt[requestIndex] = writes.length;
+        continue;
+      }
+      if (!msg.op) {
+        frames.push(msg);
+        wire.push({ frame: msg, index: requestIndex, size: Buffer.byteLength(line) });
+        continue;
+      }
       const { op, args } = msg;
       let value;
       if (op === "sql.open") {
@@ -184,6 +209,7 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
         if (op === "sql.all") {
           reads.push(args.sql);
           value = db.all(args.sql, args.params);
+          if (/^SELECT n, json FROM entry WHERE/i.test(args.sql)) entryRows += value.length;
         } else if (op === "sql.run" || op === "sql.exec") {
           if ((op === "sql.run" || /\b(BEGIN|COMMIT|CREATE|ALTER|DROP|INSERT|UPDATE|DELETE)\b/i.test(args.sql))) writes.push({ name: [...files].find(([, f]) => f === db)[0], sql: args.sql });
           value = op === "sql.run" ? db.run(args.sql, args.params) : (db.exec(args.sql), null);
@@ -195,7 +221,7 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
     }
     const [code] = await exited;
     if (code !== 0 || !started) throw new Error(`startup exited ${code}`);
-    return { opens, reads, requestsAt, writesAt, startupReads, writes, frames };
+    return { opens, reads, requestsAt, writesAt, rowsAt, messagesMade, wire, startupReads, writes, frames };
   } finally {
     proc.stdin.end();
     proc.kill();

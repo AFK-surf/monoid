@@ -8,7 +8,7 @@ fn listed_key(st : StationBrief, wr : store::ChatWindowRow, thread : Option[Int]
   let selves : Array[base_codec::Json] = []
   for s in marks.selves { selves.push(base_codec::json_str(s)) }
   let inputs : Array[(String,base_codec::Json)] = [
-    ("name",base_codec::json_str(st.name)), ("online",base_codec::json_bool(st.online)),
+    ("name",base_codec::json_str(st.name)), ("swipe",base_codec::json_bool(true)),
     ("multi",base_codec::json_bool(multi)), ("me",base_codec::json_str(marks.me)), ("selves",base_codec::json_arr(selves)),
     ("aged",base_codec::json_bool(now > 0L && last > 0L && now - last >= 86400000L)),
   ]

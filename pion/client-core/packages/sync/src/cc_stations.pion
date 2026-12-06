@@ -3,6 +3,7 @@
 import "base_codec"
 import "effect"
 import "protocol"
+import "views"
 
 fn ClientCore::resolve_station_workspace(
   self : ClientCore,
@@ -85,14 +86,15 @@ pub fn ClientCore::attach_station_transport(
   let _ = self.membership.persist_station_bindings(self.db)
   self.auth.ensure_workspace(target_ws)
   // (every request says this core's build, and a station older than it talks to is refused: `station_build.pion`)
-  let transport = transport.with_build(self.build_said)
+  self.forget_station_contact(station)
+  let transport = self.with_station_contact(station, transport.with_build(self.build_said))
   let event_stream = match event_stream {
     Some(es) => Some(es.with_build(self.build_said))
     None => None
   }
   self.local_outbox.register_station_transport(station, transport)
   match streams {
-    Some(x) => self.station_streams.set(station, x.with_build(self.build_said))
+    Some(x) => self.station_streams.set(station, x.with_build(self.build_said).with_decoded_streams(self.db.shell))
     None => self.station_streams.remove(station)
   }
   if station == self.station {
@@ -164,6 +166,7 @@ pub fn ClientCore::attach_station_transport(
     self.local_outbox.flush_station_offline(self.rt, station)
   }
   self.retry_failed_chat_peeks_for_station(station)
+  self.search_station_attached(station)
 }
 
 /// Attach a production `MeshStationTransport`, wiring its exact live serving-link identity
@@ -591,12 +594,24 @@ pub fn ClientCore::station_events(self : ClientCore, station : String) -> Option
 /// Detach a station-specific `StationTransport` from `local_outbox`, stop its SSE `/events` stream,
 /// and revert it to offline transport (removing extra stations from `extra_events`/`extra_sync`).
 pub fn ClientCore::detach_station_transport(self : ClientCore, station : String) -> Unit {
+  self.forget_station_contact(station)
+  self.profiles_overview.forget_workspace(self.resolve_station_workspace(station))
+  self.search_stamps.clear()
+  self.workspace_marks.changed(station, [])
+  self.chat_move_reads.remove(station)
+  self.profile_pace_reads.remove(station)
+  match self.software_batches.get(station) {
+    Some(batch) => self.software_batch_stale(batch)
+    None => ()
+  }
   self.local_outbox.unregister_station_transport(station)
   self.station_streams.remove(station)
   self.station_admitted_epochs.remove(station)
   self.clear_inflight_confirm_for_station(station)
   // (its link's memory and how it was reached go with it: `link.ts`)
+  self.station_searches.drop_station(station)
   self.station_host.drop_stations([station])
+  self.discard_observations(fn(rec : StationObservation) -> Bool { rec.station == station }, true)
   self.chat_page_reads.drop_stations([station])
   self.station_cards.drop_stations([station])
   self.station_cards.net_readers.remove(station)
@@ -656,6 +671,7 @@ pub fn ClientCore::unregister_station_transport(self : ClientCore, station : Str
 /// Start live SSE `/events` consumption on the default station and all attached extra stations (never polls).
 pub fn ClientCore::start(self : ClientCore) -> Unit {
   self.live = true
+  self.resume_station_contacts()
   self.arm_jobs_prune()
   self.arm_pending_made_hook()
   self.events.start(self.rt)
@@ -671,8 +687,29 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
+  let _ = self.drive_folders.clear()
+  self.software_batches_stop()
+  self.font_calls_let_go()
+  self.station_searches.clear()
+  self.discard_observations(fn(_ : StationObservation) -> Bool { true }, true)
+  self.station_observation_fences.clear()
+  self.station_observation_due.clear()
+  self.station_contact_due.clear()
+  self.station_resources.clear()
+  self.pause_station_contacts()
+  self.chat_move_reads.clear()
+  self.profile_pace_reads.clear()
+  self.profiles_overview.clear()
+  self.search_stamps.clear()
+  self.search_stamps.profiles.clear()
+  self.search_stamps.cancel_wake()
+  self.station_searches.clear()
+  self.link_cards.clear_shown()
+  self.workspace_marks.clear()
   self.cache_usage_requests.clear()
   self.chat_pages.clear()
+  self.transcripts.histories.clear()
+  self.rows_memo = views::RowsMemo::new()
   self.md_ahead_reset()
   // (what shows a station and who is told of it let go of: nothing of the session held by its core)
   self.runtime_topics = None

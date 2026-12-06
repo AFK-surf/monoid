@@ -225,7 +225,7 @@ fn spawn_rig_host_bridge(
         }
         Some(host_devices::RigHostOp::ForwardRigGrant(ws, rig_id, req_json, reply)) => {
           let req_j = match base_codec::json_parse(req_json) { Ok(v) => v; Err(_) => base_codec::json_null() }
-          let res = match plane.ask(Some(ws), rig_id, req_j, None, allow_rig=true) {
+          let res = match plane.ask_rig(Some(ws), rig_id, req_j) {
             Ok(ans) => Ok(ans.result)
             Err(e) => Err(e)
           }
@@ -299,7 +299,7 @@ fn serve_rig(
   let failed = AtomicInt::new(0)
   let mut dev_handle : Option[host_devices::DevicesService] = None
   scope(w, fn(owners : Scope) -> Unit {
-    let read_indexes_bg = host_sessions::ReadIndexBuilder::start(w, owners, data + "/stillfail.db", token)
+    let mut read_indexes_bg : Option[host_sessions::ReadIndexBuilder] = None
     spawn(owners, fn() -> Unit {
       match host_mesh::run_mesh_actor(w, cfg, mesh, mesh_ready) { Err(e) => io_eprintln(w, e); Ok(_) => () }
     })
@@ -325,6 +325,9 @@ fn serve_rig(
             }
           })
           if remoting_ready.recv() == Some(true) {
+            let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
+            bg.release_handover()
+            read_indexes_bg = Some(bg)
             let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
             let _ = plane.member_duplex(duplex_queue)
             let duplex_devices = devices.clone()
@@ -385,7 +388,7 @@ fn serve_rig(
       failed.store(1)
     }
     plane.input.close()
-    read_indexes_bg.stop()
+    match read_indexes_bg { Some(b) => b.stop(); None => () }
     host_runtime::cancel(shell_stop)
     host_sessions::wake()
     mesh.stop()

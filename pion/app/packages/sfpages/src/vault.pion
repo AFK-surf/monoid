@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -495,6 +496,8 @@ fn vault_request_asked(rv : Option[mbt_compat::MbtJson]) -> settings::Asked {
     cross_workspace: settings::text(settings::field(rv, "cross"), "workspace"),
     cross_workspace_name: settings::text(settings::field(rv, "cross"), "workspaceName"),
     cross_vault_name: settings::text(settings::field(rv, "cross"), "vaultName"),
+    hosts: settings::strings(rv, "hosts"),
+    save_plain: settings::text(rv, "vault") == "plain",
   }
 }
 
@@ -511,7 +514,7 @@ fn vault_request_node(card : view::View, core : settings::Core, ws : () -> Strin
       }, tone=.Ghost, loc="src/sfpages/vault.mbt:614:7-622:8@stillfail")
       |> ignore
     }, loc="src/sfpages/vault.mbt:613:5-624:7@stillfail")
-  })
+  }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() })
 }
 
 ///|
@@ -774,7 +777,7 @@ fn vault_no_key_node(b : view::View, core : settings::Core, ws : () -> String, r
             sf::t("web-pages.vault.ask")
           }
         }
-        let ask_btn : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let ask_btn : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         ask_btn.v = Some(sf::button_node(f, ask_label, fn() {
           let v = signals::untracked(rv)
           let w = signals::untracked(ws)
@@ -907,7 +910,7 @@ pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Opt
   let snapshot_id = signals::signal("")
   let all_answered = signals::signal(true)
   let preview_devices : signals::Signal[Array[mbt_compat::MbtJson]] = signals::signal([])
-  let selected : signals::Signal[mbt_compat::OrderedMap[String, Bool]] = signals::signal(mbt_compat::ordered_map_new())
+  let selected : signals::Signal[collections::OrderedMap[String, Bool]] = signals::signal(mbt_compat::ordered_map_new())
   let load_preview = fn() {
     loading.set(true)
     preview_error.set(false)
@@ -920,7 +923,7 @@ pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Opt
             let reason = settings::text(Some(j), "pendingReason")
             pending_reason.set(reason)
             let list = settings::items(Some(j), "devices")
-            let sel : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+            let sel : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
             for d in list {
               let dv = Some(d)
               if settings::text(dv, "status") == "ready" {
@@ -1161,7 +1164,7 @@ fn vaults_sample() -> mbt_compat::MbtJson {
 
 ///|
 /// A vault's items made up, for what is shown while they are read: their names, kinds and lines as long as theirs.
-fn vault_sample_items() -> Array[mbt_compat::OrderedMap[String, mbt_compat::MbtJson]] {
+fn vault_sample_items() -> Array[collections::OrderedMap[String, mbt_compat::MbtJson]] {
   mbt_compat::arr_mapi([(6, 14), (9, 11), (5, 16)], fn(i, n) {
     ({ let __mbt_pairs_1452_5 = [("id", mbt_compat::MbtJson::String("sample" + i.to_string())), ("name", mbt_compat::MbtJson::String(sf::sample_words(n.0))), ("kindText", mbt_compat::MbtJson::String(sf::sample_words(2))), ("lineText", mbt_compat::MbtJson::String(sf::sample_words(n.1))), ("agentText", mbt_compat::MbtJson::String(sf::sample_words(n.1)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1452_5) })
   })
@@ -1749,7 +1752,7 @@ fn vault_all_node(b : view::View, core : settings::Core, ws : () -> String, view
 /// whether a vault's secrets are still read.
 struct VaultAll {
   rows : signals::Computed[Array[(String, VaultRow)]]
-  at : signals::Computed[mbt_compat::OrderedMap[String, Int]]
+  at : signals::Computed[collections::OrderedMap[String, Int]]
   named : signals::Computed[Int]
   accounts : signals::Computed[Array[(String, String, String, String, String, settings::Route)]]
   kept_accounts : signals::Computed[Int]
@@ -1827,7 +1830,7 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[mb
     n
   }, loc="src/sfpages/vault.mbt:2282:23-2288:5@stillfail")
   let at = signals::computed(fn(_) {
-    let out : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+    let out : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
     for i, r in rows.get() {
       out.set(r.0, i)
     }

@@ -140,7 +140,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   // told left (chat_read_left reads it once more): read untracked, it held the chat; worked out anew as it is read
   // again, from what it last was)
   let read_rest = fn() { if !read.watched() { read.dispose() } }
-  let tag_visit : mbt_compat::Ref[Option[(Double, Int)]] = mbt_compat::ref_new(Option::None)
+  let tag_visit : signals::Ref[Option[(Double, Int)]] = mbt_compat::ref_new(Option::None)
   let leave_tag_visit = fn() {
     match tag_visit.v {
       Some((th, vis)) => {

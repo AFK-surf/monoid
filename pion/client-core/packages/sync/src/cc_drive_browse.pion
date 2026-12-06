@@ -35,7 +35,7 @@ fn ClientCore::browse_entries(self : ClientCore, st : String, root : String, pat
     return None
   }
   let folder = match self.drive_folders.held.get(key) {
-    Some(f) => if present::cj_is_obj(f) { f } else { return None }
+    Some(doc) => if present::cj_is_obj(doc.value) { doc.value } else { return None }
     None => return None
   }
   let num = fn(e : base_codec::Json, k : String) -> Double {

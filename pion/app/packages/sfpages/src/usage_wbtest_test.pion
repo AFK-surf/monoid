@@ -187,7 +187,7 @@ test "the year: a month whose weeks have not the room for its name says none, no
     // (its nodes drawn in still.fail's theme, as the app's are: app_tree's; told as the tree is made, set_view_app
     // having forgotten what was told before it)
     ui::set_tree_theme(sf::ui_theme_now)
-    let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = sf::TipLayer::new(fn() { tips_at.v })
     root.box(fn(b) {
       b.width(.Is(Some(720.0)), loc="src/sfpages/usage_wbtest.mbt:214:9-214:33@stillfail") |> ignore

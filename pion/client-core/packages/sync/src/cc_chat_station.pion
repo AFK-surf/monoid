@@ -310,6 +310,10 @@ fn link_shaped(link : base_codec::Json) -> base_codec::Json {
   if present::cj_true(link, "retrying") {
     fs.push(("retrying", base_codec::json_bool(true)))
   }
+  match cj_string(link, "old") {
+    Some(o) => fs.push(("old", base_codec::json_str(o)))
+    None => ()
+  }
   base_codec::json_obj(fs)
 }
 
@@ -574,14 +578,19 @@ fn ClientCore::with_chats_projects(self : ClientCore, v : base_codec::Json, ws :
 fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : String, briefs : Array[views::StationBrief], host : TopicHost) -> base_codec::Json {
   let mut out = self.with_chats_moves(self.with_chats_projects(v, ws, briefs), ws, briefs, host)
   let ins : Array[views::StationTroubleIn] = []
-  for b in briefs {
+  let states = present::cj_arr(out, "stations").copy()
+  for i in 0..<briefs.length() {
+    let b = briefs[i]
     // (its link as its stream said it, else as the host's link has it: up, or being opened)
     let link = match self.station_link_json(b.address) {
       Some(l) => l
       None => base_codec::json_obj([("state", base_codec::json_str(if b.online { "online" } else { "connecting" }))])
     }
-    ins.push(views::StationTroubleIn::{ address: b.address, name: b.name, online: b.online, link, read: self.chats_listed(b.address) })
+    let shown = views::StationTroubleIn::{ address: b.address, name: b.name, online: b.online, link, read: self.chats_listed(b.address) }
+    ins.push(shown)
+    if i < states.length() { states[i] = present::cj_with(states[i], "state", base_codec::json_str(shown.list_state())) }
   }
+  out = present::cj_with(out,"stations",base_codec::json_arr(states))
   match views::chats_trouble(ins, host.lang) {
     Some(t) => out = present::cj_with(out, "trouble", t)
     None => ()
@@ -648,4 +657,24 @@ fn rows_moved(parts : Array[base_codec::Json], moved : (base_codec::Json) -> bas
     out.push(present::cj_with(part, "items", base_codec::json_arr(items)))
   }
   out
+}
+
+/// Persist the change before retiring the FIFO entries. The view reads and settles in one synchronous turn.
+fn ClientCore::settle_chat_outbox(self : ClientCore, station : String, th : Int, settled : views::SettledOutbox) -> sql::SqlResult[Unit] {
+  let args = [base_codec::json_str(station), base_codec::json_int(th)]
+  let stmt = if settled.kept.length() == 0 { sql_outbox_delete() } else {
+    args.push(base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(settled.kept))))
+    sql_outbox_put()
+  }
+  match self.db.run(stmt, params=args) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  for ack in settled.arrived {
+    let (ck, n) = ack
+    let _ = self.local_outbox.remove_queued_message_in_thread(station, th, ck)
+    self.outbox.tell(CoreEvent::OutboxResolved(station, th, ck, n))
+  }
+  if self.local_outbox.online && settled.arrived.length() > 0 { self.local_outbox.pump_thread(self.rt, station, th) }
+  sql::SqlResult::Ok(())
 }

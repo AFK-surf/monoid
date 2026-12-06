@@ -432,13 +432,24 @@
       {
         "file": "pion/station-host/host_sessions/src/members_test.pion",
         "test": "a member reaches the chats of their own workspace alone, never another's on the same station"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-sessions-jobs.test.ts",
+        "test": "blackbox HTTP: sessions create validation, clientKey idempotency, archive/unarchive session & thread, DELETE session, viewer 403"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-sessions-jobs.test.ts",
+        "test": "blackbox HTTP: session actions (/stop, /evict, /warm, /compact, /clear, /settings, /cancel-retry, /transcript), /jobs, and POST /batch"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "46 HTTP route integration tests for /sessions/*, /threads/*, /jobs/*, /usage/*, and /overview on live HTTP server"
+    "bugs_fixed": [
+      "host_sessions/src/admin.pion: reject missing/unknown runtime on POST /sessions with 400 and implement deterministic clientKey idempotency matching lifecycle.ts",
+      "host_sessions/src/configure.pion: include ok and profile fields in POST /sessions/:key/settings JSON response"
     ],
-    "notes": "Member visibility/authorization primitives are unit-tested; full HTTP route integration requires black-box E2E harness."
+    "missing_assertions": [
+      "Remaining hub-routes.test.ts cases: live agent turn retry/warm/regenerate-title, quoted pending-card checks, live job stop/clear with running child process, usage/summary/sidebar delta & catch-up pagination, and session file peek/open"
+    ],
+    "notes": "Core /sessions, /threads, /jobs, and /batch HTTP routes (validation, clientKey idempotency, archive/unarchive, delete, settings, cancel-retry, transcript, viewer 403, workspace isolation) verified black-box against stillfail-station-pion; remaining live-turn/card/usage/peek cases remain partial."
   },
   {
     "ts_file": "station/test/hub-serverless-sleep.test.ts",
@@ -461,13 +472,18 @@
   },
   {
     "ts_file": "station/test/hub-sync-scale.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/hub_sync_scale_parity_test.pion",
+        "test": "parity(hub-sync-scale): 100 stations through one hub cost O(N) frames per change and 0 frames for local mirror reads"
+      }
+    ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "100-station HubMirror frame-count upper bound and zero-frame local reads"
+      "memory/lock 2*(N-1) state events, 100-station mark visibility, describe size == N / s63, and station-emitted stale expectedSeq CAS rejection"
     ],
-    "notes": "Multi-station 100-peer HubMirror scale frame-count benchmark and zero-frame local read assertions are not yet ported to Pion."
+    "notes": "100 real host_mesh Plane instances routed through an in-process Hub frame router verifying O(N) frames per scope/mark change (1 state.put + 99 state.event, 0 write-backs), injected cas_mismatch currentSeq sync, and 0-frame local mirror reads; memory/lock 2*(N-1) events, 100-station mark visibility, describe size=N/s63, and station-emitted stale expectedSeq CAS remain partial."
   },
   {
     "ts_file": "station/test/hub-sync.test.ts",

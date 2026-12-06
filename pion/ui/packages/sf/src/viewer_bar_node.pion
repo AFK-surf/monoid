@@ -436,7 +436,7 @@ fn viewer_bar_pill_solid_edge(k : ViewerInk) -> (Double, Int64) {
 /// button, by its words.
 
 fn back_node(parent : view::View, words : () -> String, ink : () -> ViewerInk, went : () -> Unit, tips : TipLayer, loc~ : String = "") -> view::View {
-  let hand : mbt_compat::Ref[Option[TipHand]] = mbt_compat::ref_new(Option::None)
+  let hand : signals::Ref[Option[TipHand]] = mbt_compat::ref_new(Option::None)
   headless::button(made_for=loc, parent, words, fn(_) { went() }, hold=headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { ui::pointing() is .Finger }, on_hold=fn() { if hand.v is Some(h) { (h.hold)() } }, on_lift=fn() { if hand.v is Some(h) { (h.lift)() } }, on_cancel=fn() { if hand.v is Some(h) { (h.cancel)() } }), fn(v, b) {
     match parent.lent(viewer_bar_back_watch_lent) {
       Some(watch) => watch(v)

@@ -1005,6 +1005,7 @@ pub fn project_safe_mode(
   station_waiting : Bool = false,
   station_left : Bool = false,
   station_needs_app : Bool = false,
+  now_secs : Double = 0.0,
 ) -> SafeModeView {
   let is_app = inp.device_kind == "app"
   let is_owner = inp.viewer_role == "owner"
@@ -1262,11 +1263,70 @@ pub fn project_safe_mode(
         pending_rows.push(pending_row_json(inp.pending.items[i], waiting_station_names, station_label, lang))
       }
 
-      // Build members list
+      // Build members list with grouped devices (`lockDevices` / `groups`)
       let members_json : Array[base_codec::Json] = []
       let ms = st.members.values()
+      let ds_all = st.devices.values()
       for i in 0..<ms.length() {
         let m = ms[i]
+        let apps : Array[base_codec::Json] = []
+        let webs : Array[base_codec::Json] = []
+        for j in 0..<ds_all.length() {
+          let d = ds_all[j]
+          if d.sub != m.sub {
+            continue
+          }
+          let mine = d.id == inp.device_id
+          let renew_soon = match d.exp {
+            Some(ex) => now_secs > 0.0 && ex - now_secs < 432000.0
+            None => false
+          }
+          let dev_fields : Array[(String, base_codec::Json)] = [
+            ("id", base_codec::json_str(d.id)),
+            ("sub", base_codec::json_str(d.sub)),
+            ("kind", base_codec::json_str(d.kind)),
+            ("label", base_codec::json_str(d.label)),
+            ("signs", base_codec::json_bool(d.sign_key.is_some())),
+            ("older", base_codec::json_bool(false)),
+            ("mine", base_codec::json_bool(mine)),
+            ("renewSoon", base_codec::json_bool(renew_soon)),
+            ("recent", base_codec::json_bool(false)),
+            ("removable", base_codec::json_bool(signs && !mine && d.sub == inp.viewer_sub)),
+            ("nameText", base_codec::json_str(d.label)),
+            ("fullText", base_codec::json_str(d.label)),
+            ("metaText", base_codec::json_str("")),
+            ("own", base_codec::json_bool(d.own)),
+          ]
+          match d.sign_key {
+            Some(sk) => dev_fields.push(("signKey", base_codec::json_str(sk)))
+            None => ()
+          }
+          match d.exp {
+            Some(ex) => dev_fields.push(("exp", base_codec::json_num(ex)))
+            None => ()
+          }
+          let dj = base_codec::json_obj(dev_fields)
+          if d.kind == "app" {
+            apps.push(dj)
+          } else {
+            webs.push(dj)
+          }
+        }
+        let groups : Array[base_codec::Json] = []
+        if apps.length() > 0 {
+          groups.push(base_codec::json_obj([
+            ("appText", base_codec::json_str("app")),
+            ("kind", base_codec::json_str("app")),
+            ("devices", base_codec::json_arr(apps)),
+          ]))
+        }
+        if webs.length() > 0 {
+          groups.push(base_codec::json_obj([
+            ("appText", base_codec::json_str("web")),
+            ("kind", base_codec::json_str("web")),
+            ("devices", base_codec::json_arr(webs)),
+          ]))
+        }
         members_json.push(base_codec::json_obj([
           ("sub", base_codec::json_str(m.sub)),
           ("email", base_codec::json_str(m.email)),
@@ -1275,7 +1335,7 @@ pub fn project_safe_mode(
           ("you", base_codec::json_bool(m.sub == inp.viewer_sub)),
           ("nameText", base_codec::json_str(m.email)),
           ("roleText", base_codec::json_str(m.role)),
-          ("groups", base_codec::json_arr([])),
+          ("groups", base_codec::json_arr(groups)),
         ]))
       }
 

@@ -131,6 +131,10 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.ways_let_go()
   self.gi_let_go()
   self.station_host.clear()
+  self.discard_observations(fn(_ : StationObservation) -> Bool { true }, true)
+  self.station_observation_fences.clear()
+  self.station_observation_due.clear()
+  self.station_contact_due.clear()
   self.chat_page_reads.clear()
   self.station_cards.clear()
   self.transcripts.clear()
@@ -138,12 +142,20 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.jobs_kept.clear()
   self.agy_texts.clear()
   self.memory_docs.clear()
+  self.software_batches_stop()
+  self.chat_move_reads.clear()
+  self.profile_pace.clear()
+  self.profiles_overview.clear()
+  self.search_stamps.clear()
+  self.search_stamps.profiles.clear()
+  self.workspace_marks.clear()
+  self.profile_pace_reads.clear()
   self.link_cards.clear()
   self.station_resources.clear()
   self.board_staged.clear()
   self.board_pictures.clear()
   self.projects_info.clear()
-  self.drive_folders.clear()
+  let drive_replies = self.drive_folders.clear()
   self.browse_held.clear()
   self.reader_books.clear()
   self.station_origins.clear()
@@ -157,6 +169,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   // (what is held open for the page is the account's: let go of under the account's new epoch, its `auth_stale`
   // said after what was waiting to go out was dropped)
   self.open_calls_let_go()
+  self.font_calls_let_go()
+  self.drive_replies_stale(drive_replies)
   self.rows_memo = views::RowsMemo::new()
   self.project_pages.clear()
   self.pending_dirty_rows.clear()
@@ -329,6 +343,7 @@ pub fn ClientCore::switch_account_db(
     None => ()
   }
   // Stop all active station streams and clear extra stations BEFORE swapping DB handles.
+  self.close_station_contacts()
   self.events.stop()
   self.events.reset_state()
   let off = core_offline_transport()
@@ -413,6 +428,7 @@ pub fn ClientCore::switch_account_db(
 /// `("st-local", "ws-default")`, discards all outbound frames and account-scoped registries,
 /// and leaves the runtime ready for a fresh same-process sign-in!
 pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : sql::Sql) -> Unit {
+  self.close_station_contacts()
   self.events.stop()
   self.events.reset_state()
   let off = core_offline_transport()
@@ -706,6 +722,43 @@ pub fn ClientCore::absorb_mesh_admission_lock(
     }
     None => ()
   }
+  // 1:1 `views/lock.ts` `heardOut`: a station refusing this device on a moved workspace may include
+  // `out: { logs, bodies }` proving the removal/rebind that took this device out of the workspace's
+  // effective state; absorb them so vault/lock views immediately reflect revocation (`vault_not_signer`).
+  let out_opt : Option[base_codec::Json] = match base_codec::json_get(adm.raw, "out") {
+    Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+    _ => match base_codec::json_get(adm.raw, "lock") {
+      Some(lk) => match base_codec::json_get(lk, "out") {
+        Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+        _ => None
+      }
+      None => None
+    }
+  }
+  match out_opt {
+    Some(out_obj) => if self.vault_moved_here(ws) {
+      let mut out_changed = false
+      match base_codec::json_get(out_obj, "logs") {
+        Some(base_codec::Json::Arr(xs)) => match self.keep_moved_logs(ws, xs) {
+          Ok(true) => out_changed = true
+          _ => ()
+        }
+        _ => ()
+      }
+      match base_codec::json_get(out_obj, "bodies") {
+        Some(base_codec::Json::Arr(xs)) => match self.keep_moved_bodies(ws, xs) {
+          Ok(true) => out_changed = true
+          _ => ()
+        }
+        _ => ()
+      }
+      if out_changed {
+        self.refresh_moved_effective(ws, from_refusal=true)
+        advanced = true
+      }
+    }
+    None => ()
+  }
   advanced
 }
 
@@ -715,6 +768,7 @@ pub fn ClientCore::wake_paused_stations_on_lock_change(self : ClientCore, ws : S
   // (a lock held, or the person's own lock moved: the chain handed over by itself where it is to be, a turn after,
   // `movedBySelf`; and the person's own lock for them, `ownLockFor`)
   self.moved_by_self_soon(ws)
+  self.bind_and_keep_person_soon(ws)
   self.own_lock_soon(ws)
   if ws.length() > 0 {
     self.pair_lock_moved(ws)

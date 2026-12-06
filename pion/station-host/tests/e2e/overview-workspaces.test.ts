@@ -308,10 +308,12 @@ test("old v13 store without session_count_meta backfills in background and waits
     mockApi.closeAllConnections();
     await new Promise<void>((r) => mockApi.close(() => r()));
     await new Promise((r) => setTimeout(r, 80));
-    // 2. While STILL locked, send GET /overview, PUT /auto-chats, POST /profiles, and POST /comma/connects (P1-1).
-    //    All 4 must park (not settle before COMMIT, not 503) while GET /jobs still answers 200 immediately.
+    // 2. While STILL locked, send member GET /overview, local GET /admin-api/overview, PUT /auto-chats, POST /profiles, and POST /comma/connects (P1-1).
+    //    All must park (not settle before COMMIT, not 503) while both member GET /jobs and local GET /admin-api/jobs still answer 200 immediately.
     let commaSettled = false;
+    let localOverviewSettled = false;
     const overviewPromise = adminCall(home.conn, "GET", "/overview");
+    const localOverviewPromise = http(station.door, "/admin-api/overview").then((r) => { localOverviewSettled = true; return r; });
     const autoChatsPromise = adminCall(home.conn, "PUT", "/auto-chats", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ enabled: true })));
     const createProfilePromise = adminCall(
       home.conn,
@@ -330,10 +332,15 @@ test("old v13 store without session_count_meta backfills in background and waits
     await new Promise((r) => setTimeout(r, 120));
     const jobs = await adminCall(home.conn, "GET", "/jobs");
     assert.equal(jobs.status, 200, jobs.body);
+    const localJobs = await http(station.door, "/admin-api/jobs");
+    assert.equal(localJobs.status, 200, localJobs.text);
+    assert.equal(localOverviewSettled, false, "local GET /admin-api/overview must stay parked while DB write lock is held (no premature 503)");
     assert.equal(commaSettled, false, "POST /comma/connects must stay parked while DB write lock is held (no premature 503)");
     // Release write lock so background run_session_counts_worker completes install + backfill and drains all parked asks.
     holder.exec("COMMIT");
-    const [ov, ac, prof, comma, reviewProf] = await Promise.all([overviewPromise, autoChatsPromise, createProfilePromise, createCommaPromise, reviewProfilePromise]);
+    const [ov, localOv, ac, prof, comma, reviewProf] = await Promise.all([overviewPromise, localOverviewPromise, autoChatsPromise, createProfilePromise, createCommaPromise, reviewProfilePromise]);
+    assert.equal(localOv.status, 200, localOv.text);
+    assert.equal(localOv.json?.counts?.sessions, 40, `local overview counts.sessions == 40, got ${localOv.text}`);
     assert.equal(ov.status, 200, ov.body);
     const parsed = JSON.parse(ov.body);
     assert.equal(parsed.counts.sessions, 40, `overview counts.sessions == 40, got ${ov.body}`);

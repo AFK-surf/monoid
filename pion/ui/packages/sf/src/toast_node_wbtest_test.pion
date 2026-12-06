@@ -35,7 +35,7 @@ test "toaster_node: 1.0x/1.3x keep 28pt action capsule; 2.0x scales action heigh
   t.set_font_scale(2.0)
   t.draw()
   let act_2 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Button && !s.hidden && s.label == "撤销" })
-  { let __mbt_aa_15 = act_2.length() == 1 && act_2[0].rect.3 > toast_action_h; let __mbt_aa_16 : String = "2.0x action grew: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = act_2; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15) { panic("assertion failed at toast_node_wbtest.mbt:27: " + __mbt_aa_16) } }
+  { let __mbt_aa_15 = act_2.length() == 1 && act_2[0].rect.3 > toast_action_h; let __mbt_aa_16 : String = "2.0x action grew: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = act_2; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_sem_node(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15) { panic("assertion failed at toast_node_wbtest.mbt:27: " + __mbt_aa_16) } }
   { let __mbt_aa_17 = t.fixed_outgrown(); let __mbt_aa_18 : String = "2.0x fixed_outgrown"; if !(__mbt_aa_17 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:28" + ": " + __mbt_aa_18) } }
   { let __mbt_aa_19 = t.squeeze_faults(); let __mbt_aa_20 : String = "2.0x squeeze_faults"; if !(__mbt_aa_19 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:29" + ": " + __mbt_aa_20) } }
 }

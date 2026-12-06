@@ -34,7 +34,7 @@ fn pick_choices(n : Int) -> Array[sf::Choice] {
 
 ///|
 /// 大屏, keyboard and mouse, chat A open; a pick of `n` (c2 chosen) presented at a point, come in; what was chosen.
-fn pick_at_point(n : Int, chosen : mbt_compat::Ref[String], search? : Bool) -> ui::Tester {
+fn pick_at_point(n : Int, chosen : signals::Ref[String], search? : Bool) -> ui::Tester {
   let search = match search { Some(__mbt_v) => __mbt_v, None => true }
 
   let t = menu_tester(1280.0, 800.0, 0)
@@ -249,7 +249,7 @@ test "pick, long, 大屏 keyboard and mouse: 9 found in a window just tall enoug
 
 ///|
 test "pick, long, 大屏 keyboard and mouse: its last row whole at its list's foot, pressed there: with 8 single-line choices fitting (rows 36: 9 take more than its list holds, 320), 12 scrolling" {
-  let open = fn(n : Int, chosen : mbt_compat::Ref[String]) {
+  let open = fn(n : Int, chosen : signals::Ref[String]) {
     let t = menu_tester(1280.0, 800.0, 0)
     sf::pick("选一个", mbt_compat::arr_makei(n, fn(i) { sf::choice("c\{i + 1}", "第\{i + 1}项") }), "c1", fn(k) { chosen.v = k }, from=sf::at_point(600.0, 300.0))
     t.run_for(ui::move_most_ms)
@@ -342,7 +342,7 @@ test "pick, long, 大屏 keyboard and mouse: words typed in its search, the lang
 ///|
 /// 大屏, keyboard and mouse, chat A open; a long pick of `n` (none chosen; c2 not to be chosen) presented at a point,
 /// come in; what was chosen.
-fn pick_with_off(n : Int, chosen : mbt_compat::Ref[String]) -> ui::Tester {
+fn pick_with_off(n : Int, chosen : signals::Ref[String]) -> ui::Tester {
   let t = menu_tester(1280.0, 800.0, 0)
   let choices = mbt_compat::arr_makei(n, fn(i) { sf::choice("c\{i + 1}", "第\{i + 1}项", disabled=i == 1) })
   sf::pick("选一个", choices, "", fn(k) { chosen.v = k }, from=sf::at_point(600.0, 300.0))

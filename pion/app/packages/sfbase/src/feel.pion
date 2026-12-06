@@ -9,6 +9,7 @@
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -30,7 +31,7 @@ pub fn felt_change_node(v : view::View, now : () -> Bool, kind : ui::Haptic) -> 
 /// as source `src` reads it. Till the view is read nothing is seen of it: what it first comes to is seen, not felt
 /// (a chat opened while it needs its viewer is no change; felt as it came on opening it till 2026-11-15).
 pub fn feel_needed_node(n : view::View, src : Source, r : ChatRef) -> Unit {
-  let seen : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(Option::None)
+  let seen : signals::Ref[Option[Bool]] = mbt_compat::ref_new(Option::None)
   n.reacts(fn() { mbt_compat::opt_map(chat_view_now(src, r), chat_needs) }, fn(now) {
     guard now is Some(needs) else { return }
     if needs && seen.v is Some(false) && app_in_front() {
