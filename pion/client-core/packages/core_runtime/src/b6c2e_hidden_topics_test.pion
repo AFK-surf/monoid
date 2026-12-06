@@ -58,7 +58,6 @@ test "runtime: release while hidden serves a fresh first value and authorization
   rcw_must(opt_str_param(emitted_view(65L), "appearance") == Some("light"), "first foreground frame still has current prefs")
 }
 
-
 // store.test.ts: hidden_watched_topic_released_before_inView_delivers_fresh_value_on_resubscribe.
 test "runtime: a hidden diagnostics subscriber leaves while its station link stays current" {
   let h = Harness::new()

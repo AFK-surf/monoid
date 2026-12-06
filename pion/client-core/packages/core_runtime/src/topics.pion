@@ -25,26 +25,9 @@ fn emit_page_topics_refresh(sess : RuntimeSession, only : (protocol::Topic) -> B
 fn emit_refresh_for(
   sess : RuntimeSession, cause : sync::RefreshCause, workspace : Option[String] = None,
 ) -> Unit {
-  let topics = sync::topics_for_refresh(cause)
-  for name in topics {
-    if name == "workspace" {
-      // The workspace page reads only its explicit workspace. Other topics can read across workspaces.
-      emit_topic_refresh(sess, name, only=fn(topic) {
-        match (workspace, topic.param("workspace")) {
-          (Some(changed), Some(base_codec::Json::Str(ws))) => ws == changed
-          _ => true
-        }
-      })
-    } else if name == "chats" && workspace.is_some() {
-      emit_topic_refresh(sess, name, only=fn(topic) {
-        match topic.param("scope") {
-          Some(base_codec::Json::Str(requested)) if requested != "" && requested != "all" => Some(requested) == workspace
-          _ => true
-        }
-      })
-    } else {
-      emit_topic_refresh(sess, name)
-    }
+  for told in sync::refresh_scoped(cause, workspace=workspace) {
+    let (name, only) = told
+    emit_topic_refresh(sess, name, only=only)
   }
 }
 
@@ -156,7 +139,7 @@ fn emit_topic_refresh(
           // (e.g. pending/waiting or session-only subscription before thread resolution).
           match sess.core.chat_sub_resolved_target(sub.id) {
             Some((res_st, Some(res_th))) => {
-              let tk = thread_touch_key(res_st, res_th)
+              let tk = sync::chat_thread_key(res_st, res_th)
               if tmap.get(tk).is_none() {
                 continue
               }

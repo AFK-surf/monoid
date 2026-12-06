@@ -298,7 +298,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
 /// Incrementally refresh active router subscriptions whose output reflects `st`'s link state (`Delta` when keyed/diffable).
 fn ClientCore::refresh_link_surface_subs(self : ClientCore, st : String) -> Unit {
   let st_ws = self.resolve_station_workspace(st)
-  for tname in ["chat", "chatRow", "newChat", "station"] {
+  for tname in ["chat", "chatRow", "station"] {
     let pairs = self.router.refresh_topic_with_topics(tname, include=fn(t : protocol::Topic) -> Bool {
       topic_text(t, "station") == st
     })
@@ -308,7 +308,11 @@ fn ClientCore::refresh_link_surface_subs(self : ClientCore, st : String) -> Unit
       self.emit_wire_out(j, bytes=b)
     }
   }
-  for tname in ["chats", "stations", "chatSearch"] {
+  // (and every page of its workspace that says what its stations' links are, as each reads `link` in `views.ts`)
+  for tname in [
+    "chats", "stations", "chatSearch", "newChat", "profiles", "profile", "profilesOverview", "modelCache", "connects", "usage",
+    "usageWorkload", "agentRates", "fleet", "stationUpdates", "longJobs", "archive", "search",
+  ] {
     let pairs = self.router.refresh_topic_with_topics(tname, include=fn(t : protocol::Topic) -> Bool {
       let sc = topic_text(t, "scope")
       sc == "" || sc == st_ws || sc == "all"
@@ -329,6 +333,27 @@ pub fn ClientCore::station_link_told(self : ClientCore, st : String) -> Option[S
   }
 }
 
+/// Whether a station's link is up as `views.ts` `stationOnline` takes it of its `link`: as its stream said it, where it
+/// said it (up while not `down`: one coming back, `reconnecting`, is up); else as the host's links say
+/// (`is_station_online`, standing in for `link.ts`'s own state before its stream says it), none known: up.
+pub fn ClientCore::link_online(self : ClientCore, st : String) -> Bool {
+  match self.station_link_told(st) {
+    Some(seen) => !views::link_down(seen.state, seen.last, seen.cause)
+    None => match self.choose.online {
+      Some(f) => f(st)
+      None => true
+    }
+  }
+}
+
+/// `link_online` as the host's predicate, where the host knows its links (`choose.online`); none where it does not.
+pub fn ClientCore::link_online_of(self : ClientCore) -> Option[(String) -> Bool] {
+  match self.choose.online {
+    Some(_) => Some(fn(st : String) -> Bool { self.link_online(st) })
+    None => None
+  }
+}
+
 /// Whether the station is taken for down now (`link.ts` `down`): found offline, being opened again after it was, or
 /// not up while it went down updating itself. One this core keeps no link of is not.
 pub fn ClientCore::station_down(self : ClientCore, st : String) -> Bool {
@@ -339,9 +364,10 @@ pub fn ClientCore::station_down(self : ClientCore, st : String) -> Bool {
 }
 
 /// `st`'s link as a page reads it (`views.ts` `linkValue`: `{state, message, last, retrying?, cause?}`), as its stream
-/// said it (`told`); none where it said nothing yet, the host's link then saying whether it is up.
-pub fn ClientCore::station_link_json(self : ClientCore, st : String) -> Option[base_codec::Json] {
-  let seen = match self.station_link_told(st) {
+/// said it (`told`); none where it said nothing yet, the host's link then saying whether it is up. `untold`: as the
+/// host's link says it too where the stream said nothing yet (`link.ts` keeps both in one).
+pub fn ClientCore::station_link_json(self : ClientCore, st : String, untold : Bool = false) -> Option[base_codec::Json] {
+  let seen = match if untold { self.station_links.get(st) } else { self.station_link_told(st) } {
     Some(s) => s
     None => return None
   }

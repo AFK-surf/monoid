@@ -517,7 +517,10 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
 pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   if archive_topic(topic.name) { self.archive_topics_moved(topic) }
   let key = protocol::topic_key(topic)
-  if !self.topic_held_now(key) { self.choose.records_by_topic.remove(key) }
+  if !self.topic_held_now(key) {
+    self.choose.records_by_topic.remove(key)
+    self.made.topic_gone(key)
+  }
   if topic.name == "profilesOverview" { self.profiles_overview_hidden(topic) }
   self.host_topics_moved(topic)
   self.transcripts_hidden(topic)

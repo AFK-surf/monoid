@@ -1,0 +1,134 @@
+// The minute clock, 1:1 with `client/core-ts/src/store.ts` `setClock` / `#tick` and `present.ts` `ticks` (`NO_TICK`):
+// while a core keeps time (`core.ts` `keepTime`, which every host calls as it starts the core), each topic shown that
+// says times in words is made again as the minute the views are made for moves on, and what changed of it goes out; a
+// minute in which nothing that says times is shown is let go, the clock started again as the next is shown. That minute
+// (`present.ts` `clockAt`'s `clock.minute`) moves as any topic's value is put together (`output.ts` `shape`) or at the
+// tick a second past each minute (`#tick`), whichever comes first: a value made a moment past the minute makes those
+// that said the minute before again then, and the tick after makes nothing more.
+
+/// The topics that say no times in words (`present.ts` `NO_TICK`): never made again for the minute alone.
+let NO_TICK : Array[String] = [
+  "chats", "live", "thread", "letters", "history", "host", "net", "way", "stationNet", "status", "notices", "notify",
+  "connection", "draft", "composer", "prefs", "doing", "slackTokens", "joinable", "memberships", "screenCard",
+  "terminalCard", "longJobs",
+]
+
+/// Topics that tick whose words of time are all made of `c.now` as the value is made, not by the minute's signal
+/// (`present.ts` `byMinute`, `stamp`): a job's notices and output (`jobs.ts` `shown`, `log`: `ago`), a screen's viewers
+/// (`views.ts`), a connect's candidates' sessions (`connect.ts`). Made again as what they show changes, never for the
+/// minute alone: the TypeScript core's minute leaves them as they were made.
+let NOT_BY_MINUTE : Array[String] = ["job", "jobLog", "screens", "connectCandidates"]
+
+/// Topics whose words of time the minute re-says of what was found, never by finding it again: their own clock does it
+/// (`refresh_search_times`, `search_stamps`), as `output.ts` re-shapes what went out without the search made again.
+let OWN_MINUTE : Array[String] = ["search"]
+
+/// Whether a topic says times in words, made again each minute while shown (`present.ts` `ticks`).
+pub fn topic_ticks(name : String) -> Bool {
+  !NO_TICK.contains(name) && !NOT_BY_MINUTE.contains(name) && !OWN_MINUTE.contains(name)
+}
+
+/// The clock's state: kept (`on`), a tick waiting (`armed`), the run it was armed in (a stop lets it go), the minute the
+/// views are made for (`clock.minute`; none yet: -1), and whether it is making them again for the minute now.
+pub struct MinuteClock {
+  mut on : Bool
+  mut armed : Bool
+  mut run : Int64
+  mut minute : Int64
+  /// Whether what is being made now is made for the minute alone (`minute_clock_remake`): the views are not made again
+  /// then, only what went out is said again of the minute (`output.ts`), so what a view makes of `host.nowMs()` stays.
+  mut remaking : Bool
+}
+
+/// `keepTime`: times in words go out fresh each minute while anything is shown.
+pub fn ClientCore::keep_time(self : ClientCore) -> Unit {
+  self.minute_clock.on = true
+  self.minute_clock_arm()
+}
+
+/// Whether a subscription that says times in words is held (`store.ts` `#tick`'s `ticks`).
+fn ClientCore::minute_clock_shows(self : ClientCore) -> Bool {
+  for pair in self.router.active_subs_snapshot() {
+    if topic_ticks(pair.1.name) {
+      return true
+    }
+  }
+  false
+}
+
+/// The next tick, a second past the next minute (`#tick`), where none waits.
+pub fn ClientCore::minute_clock_arm(self : ClientCore) -> Unit {
+  let clock = self.minute_clock
+  if !clock.on || clock.armed {
+    return
+  }
+  clock.armed = true
+  clock.run = self.run_epoch
+  let now = self.rt.now()
+  let next = (now / 60000L + 1L) * 60000L + 1000L
+  let wait = next - now
+  // timer: times in words go out fresh each minute while shown (`store.ts` `#tick`), as the TypeScript core's clock
+  self.rt.after_with(if wait < 0L { 0 } else { wait.to_int() }, fn() -> Unit { self.minute_clock_tick() }, true, "views:clock")
+}
+
+/// A value put together now (`output.ts` `shape`, which moves the clock's minute to its own: `present.ts` `clockAt`): a
+/// minute on from the one the views were made for, every topic shown that says times in words is made again then, as
+/// what read the minute's signal is (`output.ts`' watch, `store.ts` `#again`), not at the tick a second after.
+pub fn ClientCore::minute_clock_made(self : ClientCore) -> Unit {
+  let clock = self.minute_clock
+  let minute = self.rt.now() / 60000L
+  if clock.minute == minute {
+    return
+  }
+  let first = clock.minute < 0L
+  clock.minute = minute
+  if first || !clock.on || clock.run != self.run_epoch {
+    return
+  }
+  // (made after the value being made now, as `#again` schedules its emit)
+  self.rt.after_with(0, fn() -> Unit { if self.minute_clock_shows() { self.minute_clock_remake() } }, true, "views:minute")
+}
+
+/// The tick: the minute moved on (`present.ts` `clockAt`), every topic shown that says times in words made again,
+/// what changed of each going out, unless a value made since the minute began moved it already (`clock.minute` set to
+/// the same: nothing read it anew); the next minute armed (`#tick` lets the clock go while nothing that ticks is shown
+/// and starts it as one is: here it ticks on unseen, making nothing).
+fn ClientCore::minute_clock_tick(self : ClientCore) -> Unit {
+  let clock = self.minute_clock
+  clock.armed = false
+  if !clock.on {
+    return
+  }
+  // (a tick armed in a run since stopped makes nothing: the clock goes on in this one)
+  if clock.run != self.run_epoch || !self.minute_clock_shows() {
+    self.minute_clock_arm()
+    return
+  }
+  let minute = self.rt.now() / 60000L
+  if clock.minute == minute {
+    self.minute_clock_arm()
+    return
+  }
+  clock.minute = minute
+  self.minute_clock_remake()
+  self.minute_clock_arm()
+}
+
+/// Every topic shown that says times in words made again, what changed of each going out.
+fn ClientCore::minute_clock_remake(self : ClientCore) -> Unit {
+  self.minute_clock.remaking = true
+  for pair in self.router.active_subs_snapshot() {
+    let (id, topic) = pair
+    if !topic_ticks(topic.name) {
+      continue
+    }
+    match self.router.refresh_sub(id) {
+      Some(ev) => {
+        let (json, bytes) = self.encode_sub_event(topic, ev)
+        self.emit_wire_out(json, bytes=bytes)
+      }
+      None => ()
+    }
+  }
+  self.minute_clock.remaking = false
+}

@@ -123,6 +123,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.device_pages.focus_chats.clear()
   self.device_pages.cold_at = None
   self.device_pages.cold_turn += 1
+  self.device_pages.jobs_at = None
+  self.device_pages.jobs_turn += 1
   // (what the password manager unlocked wiped, its timer stopped, the stations' requests forgotten)
   self.passwords_let_go()
   self.lock_writes.reset_account()
@@ -161,6 +163,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.chat_move_reads.clear()
   self.profile_pace.clear()
   self.profiles_overview.clear()
+  self.attention_made.clear()
+  self.made.clear()
   self.search_stamps.clear()
   self.search_stamps.profiles.clear()
   self.workspace_marks.clear()

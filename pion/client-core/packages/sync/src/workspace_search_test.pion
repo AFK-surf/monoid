@@ -161,3 +161,19 @@ test "workspace search restores deferred message reads on reopen and keeps resul
   }
   core.stop()
 }
+
+test "a chat a search finds says whether the viewer silenced it and kept it, as its record says (ChatItem)" {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = ws_search_core(rt, station)
+  let _ = core.db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(OPS_WS + "/st1"), base_codec::json_str("quiet"), base_codec::json_int(0), base_codec::json_int(7),
+    base_codec::json_int(10), base_codec::json_null(), base_codec::json_null(), base_codec::json_int(10),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
+    base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str("{\"session\":\"quiet\",\"title\":\"deploy quiet\",\"muted\":true,\"kept\":false}"),
+  ])
+  let view = ws_search(core, 1, "deploy")
+  let items = present::cj_arr(view, "items")
+  ss_must(items.length() == 1 && present::cj_bool(items[0], "muted") == Some(true) && present::cj_bool(items[0], "kept") == Some(false), "silenced and kept as its record says: " + dp_s(view))
+  core.stop()
+}

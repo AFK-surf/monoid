@@ -347,6 +347,27 @@ test "memory kept: only the latest opened job logs stay in memory and restart re
   scd_must(rdc_asked(remote, "GET /jobs/j40/log?lines=300") == 1, "only once per run")
 }
 
+test "stationNet: what the mesh measured of the other ways and the station's LAN addresses kept as a reading says them" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  let reading = scd_json("{\"path\":\"direct\",\"relay\":null,\"rttMs\":23.4,\"rxBytes\":100,\"txBytes\":1,\"packets\":null,\"today\":[2000000000,90000000],\"measured\":{\"measuring\":false,\"relays\":[[\"direct\",23],[\"relay.example.com\",61],[\"relay-2.example.com\",null]],\"moved\":null},\"lan\":[\"192.168.1.20:52001\",\"10.8.0.3:52001\"]}")
+  core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { Some(reading) })
+  let _ = scd_sub(core, 1, "stationNet", "")
+  let kept = match core.station_cards.nets.get(station) { Some(v) => base_codec::json_stringify(v); None => "none" }
+  scd_must(kept.contains("\"measured\":{\"measuring\":false,\"relays\":[{\"relay\":\"direct\",\"rttMs\":23},{\"relay\":\"relay.example.com\",\"rttMs\":61},{\"relay\":\"relay-2.example.com\",\"rttMs\":null}],\"moved\":null}"), "measured as `#sampleNet` keeps it: " + kept)
+  scd_must(kept.contains("\"lan\":[\"192.168.1.20:52001\",\"10.8.0.3:52001\"]"), "its LAN addresses: " + kept)
+  let shown = scd_sub(core, 2, "stationNet", "")
+  scd_must(shown.contains("\"lan\":[\"192.168.1.20:52001\",\"10.8.0.3:52001\"]") && shown.contains("\"current\":true") && shown.contains("61 ms"), "shown: " + shown)
+  // a reading with neither: none measured, no addresses
+  let bare = scd_json("{\"path\":\"direct\",\"rttMs\":20.0,\"rxBytes\":200,\"txBytes\":2,\"packets\":null,\"today\":null}")
+  core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { Some(bare) })
+  rt.advance(2000)
+  let again = match core.station_cards.nets.get(station) { Some(v) => base_codec::json_stringify(v); None => "none" }
+  scd_must(again.contains("\"measured\":null") && again.contains("\"lan\":[]"), "neither: " + again)
+}
+
 fn scd_hub_sub(core : ClientCore, id : Int) -> String {
   match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"hub\",\"scope\":\"" + OPS_WS + "\"}}") {
     Some((txt, _)) => txt

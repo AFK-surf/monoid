@@ -443,11 +443,14 @@ fn ClientCore::wire_station_hooks(
           sql::SqlResult::Ok(Some(to)) => to.station == st
           _ => false
         }
-      } else if t.name == "profiles" || t.name == "profilesOverview" || t.name == "usage" {
+      } else if t.name == "profiles" || t.name == "profile" || t.name == "profilesOverview" || t.name == "usage" {
+        // (an account's page is of the workspace's accounts whole, `views.ts` `#profileOf`)
         let sc = topic_text(t, "scope")
         let eff = if sc.length() > 0 { sc } else { self.workspace }
         (ws.length() == 0 || eff == ws) && (changed.contains("profiles") || overview_changes_profiled(changed, delta=delta))
-      } else if t.name == "stationUpdates" || t.name == "fleet" {
+      } else if t.name == "stationUpdates" || t.name == "fleet" || t.name == "settings" {
+        // (the workspace's settings count the stations whose overviews say their automatic decisions and archiving,
+        // `views.ts` `settings`)
         let sc = topic_text(t, "scope")
         let eff = if sc.length() > 0 { sc } else { self.workspace }
         ws.length() == 0 || eff == ws
@@ -474,6 +477,7 @@ fn ClientCore::refresh_chat_rows_and_fleet_for_station(
   all_dirty : Bool,
   changed : Array[(String, String)],
 ) -> Unit {
+  self.chat_rows_moved.set(st, self.chat_rows_moved.get(st).unwrap_or(0L) + 1L)
   let deltas = self.refresh_chat_row_topics_for(all_dirty, changed)
   for i in 0..<deltas.length() {
     let (t, ev) = deltas[i]

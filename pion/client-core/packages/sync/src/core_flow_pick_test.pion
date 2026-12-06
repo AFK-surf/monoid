@@ -257,7 +257,7 @@ test "core-flows: model effort defaults and saved speed are independent of picke
   }
   sim.sessions.set(addr + ":s-1", #|{"key":"s-1","runtime":"codex","model":"gpt-6-astra","profile":"plan","fast":null}
   )
-  sim.threads.set(addr + ":7", #|{"id":7,"session":"s-1","sessions":["s-1"],"title":"Example","read":0,"last":0}
+  sim.threads.set(addr + ":7", #|{"id":7,"session":"s-1","sessions":[{"session":"s-1"}],"title":"Example","read":0,"last":0}
   )
   sc_put_chat(core, addr, "s-1", 1.0, "s-1", row("plan", "null"))
   let session = "session:s-1"
@@ -334,7 +334,7 @@ test "core-flows: remembering two context sizes preserves each usable configurat
   ch_overview(core, "st1", overview.slice(0, overview.length() - 1) + capped)
   let combos = present::cj_arr(ch_pick(core, 20, addr, "new"), "combos")
   ch_must(combos.length() == 2 && ch_s(combos[0], "context") == "300000" && ch_s(combos[0], "text").contains("300K") &&
-    cj_string(combos[1], "model") == Some("claude-opus-5-5") && ch_s(combos[1], "context") == "null",
+    cj_string(combos[1], "model") == Some("claude-opus-5-5") && ch_s(combos[1], "context") == "absent",
     "the frequent list drops an unavailable window and keeps default and 300K independently: " + base_codec::json_stringify(base_codec::json_arr(combos)))
   let _ = ch_ok(core, 21, "pick.save", flow_pick_params("new", fields + "300000"))
   let selected = present::cj_arr(ch_pick(core, 22, addr, "new"), "combos")
@@ -420,7 +420,7 @@ test "core-flows: Fast follows the saved session and account across all six comb
       let sess = #|{"key":"s-1","runtime":"codex","model":"gpt-6-astra","profile":"plan","fast":FAST}
       let saved = sess.replace("FAST", explicit)
       sim.sessions.set(addr + ":s-1", saved)
-      sim.threads.set(addr + ":7", #|{"id":7,"session":"s-1","sessions":["s-1"],"title":"Example","read":0,"last":0}
+      sim.threads.set(addr + ":7", #|{"id":7,"session":"s-1","sessions":[{"session":"s-1"}],"title":"Example","read":0,"last":0}
       )
       sc_put_chat(core, addr, "s-1", 1.0, "s-1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7,\"agents\":[" + saved + "]}")
       let pick_of = "session:s-1"
@@ -643,7 +643,7 @@ test "core-flows: the picker and composer recompute speed when the account or mo
   let addr = ch_st("st1")
   ch_overview(core, "st1", #|{"modelSpeeds":true,"accountSubsets":true,"profiles":[{"id":"plan","name":"Example","runtime":"codex","runtimes":["codex"],"models":["gpt-6.2-sol","gpt-6.2-astra"],"fast":true,"access":{"kind":"subscription"},"check":{"state":"ok","codexUltrafastModels":["gpt-6.2-sol"]}},{"id":"api","name":"Example API","runtime":"codex","runtimes":["codex"],"models":["gpt-6.2-sol"],"fast":null,"access":{"kind":"env"},"check":{"state":"ok"}}]}
   )
-  sim.threads.set(addr + ":7", #|{"id":7,"session":"s-1","sessions":["s-1"],"title":"Example","read":0,"last":0}
+  sim.threads.set(addr + ":7", #|{"id":7,"session":"s-1","sessions":[{"session":"s-1"}],"title":"Example","read":0,"last":0}
   )
   let chat = "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}"
   let cases = [

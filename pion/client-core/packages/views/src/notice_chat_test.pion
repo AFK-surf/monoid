@@ -16,7 +16,7 @@ fn nc_msg(n : Int, text : String, at : Int, extra : String = "") -> (Int, String
 }
 
 /// A chat of thread 42 with `entries`, shown with `agents` (its row's) and `overview`.
-fn nc_chat(entries : Array[(Int, String)], agents : String, overview : String, manages : Bool = false, outgoing : String = "") -> base_codec::Json {
+fn nc_chat(entries : Array[(Int, String)], agents : String, overview : String, manages : Bool = false, outgoing : String = "", row_card : String = "") -> base_codec::Json {
   let fake = ViewsFakeDb::new()
   let db = match sql::Sql::open(fake.shell, "acct") {
     sql::SqlResult::Ok(d) => d
@@ -37,9 +37,18 @@ fn nc_chat(entries : Array[(Int, String)], agents : String, overview : String, m
   })
   fake.entries.set(station + ":42", entries)
   if outgoing != "" { fake.outbox.set(station + ":42", outgoing) }
-  let meta = match base_codec::json_parse("{\"agents\":" + agents + "}") {
+  let meta = match base_codec::json_parse("{\"agents\":" + agents + (if row_card == "" { "" } else { ",\"card\":" + row_card }) + "}") {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  // (its thread names its row's agents as its members: a chat's agents are its thread's, `views.ts` `#agentsOf`)
+  let members : Array[base_codec::Json] = []
+  for a in j_arr(meta, "agents") {
+    members.push(base_codec::json_obj([("thread", base_codec::json_int(42)), ("session", base_codec::json_str(j_str(a, "key")))]))
+  }
+  match fake.threads.get(station + ":42") {
+    Some(row) => fake.threads.set(station + ":42", FakeThreadRow::{ ..row, json: base_codec::json_stringify(base_codec::json_obj([("title", base_codec::json_str("T")), ("sessions", base_codec::json_arr(members))])) })
+    None => ()
   }
   let ov = match base_codec::json_parse(overview) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -476,18 +485,20 @@ test "a chat shows its card's agent queued while the reply leaves the outbox" {
   let outgoing = "[{\"id\":\"a1\",\"clientKey\":\"a1\",\"text\":\"继续\",\"state\":\"sending\",\"createdAt\":200}]"
   let agent = nc_agent("{\"startedAt\":50,\"endedAt\":100,\"outcome\":\"completed\",\"declared\":\"all_done\"}")
   let status = fn(view : base_codec::Json) -> String { j_str(j_arr(view, "agents")[0], "status") }
-  let before = nc_chat([card], agent, "{}")
+  // (the card its row waits on, as its station says it: what the chat asks is its row's, `views.ts` `#chat`'s `asks`)
+  let waits = fn(seq : Int) -> String { "{\"seq\":" + seq.to_string() + ",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"继续\"}]},\"message\":{\"seq\":" + seq.to_string() + ",\"text\":\"继续吗？\"}}" }
+  let before = nc_chat([card], agent, "{}", row_card=waits(1))
   nc_must(j_arr(before, "asks").length() == 1, "the question initially awaits a reply")
-  let sending = nc_chat([card], agent, "{}", outgoing=outgoing)
+  let sending = nc_chat([card], agent, "{}", outgoing=outgoing, row_card=waits(1))
   nc_must(status(sending) == "queued" && j_arr(sending, "outbox").length() == 1, "the chat queues its agent while its answer is on the wire")
   nc_must(j_arr(sending, "asks").length() == 0 && j_bool(nc_get(nc_messages(sending)[0], "decision"), "resolved"), "a reply from here settles the decision while on its way")
-  let failed_send = nc_chat([card], agent, "{}", outgoing=outgoing.replace("\"sending\"", "\"failed\""))
+  let failed_send = nc_chat([card], agent, "{}", outgoing=outgoing.replace("\"sending\"", "\"failed\""), row_card=waits(1))
   nc_must(j_arr(failed_send, "asks").length() == 1, "a failed send makes the decision actionable again")
-  let delivered = nc_chat([card, answer], agent, "{}", outgoing=outgoing)
+  let delivered = nc_chat([card, answer], agent, "{}", outgoing=outgoing, row_card=waits(1))
   nc_must(j_arr(delivered, "outbox").length() == 0 && status(delivered) == "queued", "the chat is still queued after settling the answer")
   nc_must(j_arr(delivered, "asks").length() == 0 && j_bool(nc_get(nc_messages(delivered)[0], "decision"), "resolved"), "the arrived answer resolves the card after leaving the outbox")
   let next_card = (3, card.1.replace("t1", "t3"))
-  let next_asks = j_arr(nc_chat([card, answer, next_card], agent, "{}", outgoing=outgoing), "asks")
+  let next_asks = j_arr(nc_chat([card, answer, next_card], agent, "{}", outgoing=outgoing, row_card=waits(3)), "asks")
   nc_must(next_asks.length() == 1 && j_opt_int(next_asks[0], "seq") == Some(3), "an answer never resolves a card above its acknowledged sequence")
   let later = nc_agent("{\"startedAt\":250,\"endedAt\":300,\"outcome\":\"completed\",\"declared\":\"all_done\"}")
   nc_must(status(nc_chat([card, answer], later, "{}")) == status(before), "the new turn's station status takes over")

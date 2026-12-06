@@ -784,10 +784,9 @@ fn job_is_service_fuv(job : base_codec::Json) -> Bool {
   j_opt_int(job, "port").is_some() || j_bool(job, "service")
 }
 
-/// Collect the raw jobs of a single chat for the shared job presenter.
-/// When `authoritative_jobs == true` (populated from `GET /jobs?chats=0`, including empty `[]`),
-/// matches strictly against `open_jobs` by `session` (with `thread`/`chat` fallback) and NEVER
-/// falls back to stale `agents[].jobs` embedded in cached chat documents.
+/// Collect the raw jobs of a single chat for the shared job presenter: its agents' held details' `jobs` (`views.ts` an
+/// agent's `jobs`, `get(detail, "jobs") ?? []`, never a row's inline `agents[].jobs`), unless `authoritative_jobs`,
+/// and those of `open_jobs` matching it by `session` (with `thread`/`chat` fallback).
 pub fn collect_chat_jobs(
   db : sql::Sql,
   station : String,
@@ -803,8 +802,7 @@ pub fn collect_chat_jobs(
     None => ""
   }
 
-  // 1. Look up chat metadata to resolve `session` (and ONLY read cached `agents[].jobs` when
-  //    no authoritative station `/jobs?chats=0` snapshot has been loaded yet!).
+  // 1. Look up chat metadata to resolve `session`, and its agents' details' jobs.
   match store::get_chat_by_thread(db, station, thread) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(Some(rec)) => {
@@ -817,7 +815,8 @@ pub fn collect_chat_jobs(
         for a in j_arr(doc, "agents") {
           let key = j_str(a, "key")
           let jobs = if key.length() > 0 { store::session_jobs(db, station, key) } else { None }
-          for job in jobs.unwrap_or(j_arr(a, "jobs")) {
+          // (its detail's, none where no detail is held: `views.ts` an agent's `jobs`, `get(detail, "jobs") ?? []`)
+          for job in jobs.unwrap_or([]) {
             let job_id = j_str(job, "id")
             if job_id.length() > 0 && seen_ids.get(job_id).is_none() {
               seen_ids.set(job_id, true)

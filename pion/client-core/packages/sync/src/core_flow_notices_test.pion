@@ -14,7 +14,7 @@ fn flow_notice_action(rows : Int, waiting : Bool) -> Unit {
   let turn = "{\"id\":\"turn-1\",\"kind\":\"input\",\"outcome\":\"failed\",\"detail\":\"" + detail + "\",\"about\":{\"thread\":7,\"seq\":" + seq + ",\"ts\":\"" + seq + ".0\"},\"startedAt\":1,\"endedAt\":2" + queue + "}"
   let agent = "{\"key\":\"k1\",\"runtime\":\"claude\",\"profile\":\"p1\",\"lastTurn\":" + turn + "}"
   sim.sessions.set(addr + ":k1", agent)
-  sim.threads.set(addr + ":7", "{\"id\":7,\"session\":\"k1\",\"sessions\":[\"k1\"],\"title\":\"Example\",\"read\":0,\"last\":" + seq + "}")
+  sim.threads.set(addr + ":7", "{\"id\":7,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Example\",\"read\":0,\"last\":" + seq + "}")
   sc_put_chat(core, addr, "k1", 1.0, "k1", "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"agents\":[" + agent + "]}")
   for i in 1..<rows + 1 {
     let n = i.to_string()

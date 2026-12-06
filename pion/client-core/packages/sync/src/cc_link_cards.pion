@@ -159,7 +159,13 @@ fn LinkCards::put(
     FILE_PEEKS_KEPT
   }
   let at = st + "\n" + kept
-  self.held.set(at, CardSaid::{ said, gen, shown: None })
+  // (said again as it was, its card as made then: `output.ts` keeps what went out of an item that is as it was, its
+  // words of time made again only as the minute moves on)
+  let shown = match self.held.get(at) {
+    Some(was) if protocol::json_equal(was.said, said) => was.shown
+    _ => None
+  }
+  self.held.set(at, CardSaid::{ said, gen, shown })
   let was = self.order.get(st + "\n" + kind).unwrap_or([])
   let now : Array[String] = []
   for k in was {

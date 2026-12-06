@@ -207,10 +207,12 @@ fn ClientCore::evaluate_form_topic(self : ClientCore, id : Int64, topic : protoc
   }
   match self.forms_value(topic.name, station, form) {
     Ok(v) => {
+      // (through its declared shape as `views.ts` sends it: the wizard's times said first, `present.ts` `ticks`; a
+      // token form's not, `NO_TICK`)
       let shaped = if topic.name == "connectFlow" {
-        present::shape_fit(v, present::ShapeTy::Of("ConnectFlowView"))
+        present::as_shaped("ConnectFlowView", present::present_times(v, self.station_clock()), tolerant=true)
       } else if topic.name == "slackTokens" {
-        present::shape_fit(v, present::ShapeTy::Of("SlackTokensView"))
+        present::as_shaped("SlackTokensView", v, tolerant=true)
       } else {
         v
       }

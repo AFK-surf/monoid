@@ -660,18 +660,7 @@ pub fn project_profiles(
       Some(ov) => j_bool(ov, "sharing")
       None => false
     }
-    let items = match prepared.get(r.address) {
-      Some(held) => held
-      None => {
-        let made : Array[base_codec::Json] = []
-        for p in extract_overview_profiles_mpv(doc) {
-          let shown_p = match shown { Some(f) => f(r.address,p); None => p }
-          let raw = match decorate { Some(d) => d(shown_p); None => shown_p }
-          made.push(prepare_profile(r.address, raw, lang, served))
-        }
-        made
-      }
-    }
+    let items = prepared_items_of(prepared, r.address, doc, lang, served, decorate, shown)
     if st_online {
       match offered_logins {
         Some(project) => {

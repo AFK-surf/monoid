@@ -249,7 +249,8 @@ test "runtime vault verification checks a cloud lock as it arrives before openin
   let seed = seed_of_hex(OTHER_SEED)
   let g = lr_genesis(IT_WS1, seed, sync::ed25519_key_id(seed))
   sess.core.attach_station_transport(IT_WS1 + "/" + IT_ST1, offline_transport(), workspace=IT_WS1)
-  let endpoint = IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/lock"
+  // (none held: all of the chain, `views/lock.ts` `readOnce` asking `?after=-1`)
+  let endpoint = IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/lock?after=-1"
   send(h, sess, "{\"id\":61,\"call\":\"lock.state\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
   let _ = drain_and_emit(sess)
   guard h.take_fetch(endpoint) is Some(read) else { panic("the runtime did not ask the cloud for the workspace lock") }
