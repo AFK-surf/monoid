@@ -137,16 +137,20 @@ fn mode_of(fields : Array[String]) -> Int {
 
 // Files written since the snapshot copied into the restored tree (archive.ts `overlay`): the archive's directories come
 // back with their modes, a read-only one too, written into for the overlay only.
-fn overlay(w : World, t : host_runtime::CancelToken, source : String, dest : String, refused : Map[String,String]) -> Result[Unit,String] {
+fn overlay(_w : World, t : host_runtime::CancelToken, source : String, dest : String, refused : Map[String,String]) -> Result[Unit,String] {
+  overlay_dir(t,source,dest,refused)
+}
+
+fn overlay_dir(t : host_runtime::CancelToken, source : String, dest : String, refused : Map[String,String]) -> Result[Unit,String] {
   let mode = match lstat_fields(dest) { Some(f) => mode_of(f); None => return Err("restore path vanished: " + dest) }
   let opened = (mode & 448) != 448
   if opened && !station_sys::chmod(dest,mode | 448) { return Err("cannot open " + dest + " for the restore") }
-  let result = overlay_entries(w,t,source,dest,refused)
+  let result = overlay_entries(t,source,dest,refused)
   if opened { let _ = station_sys::chmod(dest,mode) }
   result
 }
 
-fn overlay_entries(w : World, t : host_runtime::CancelToken, source : String, dest : String, refused : Map[String,String]) -> Result[Unit,String] {
+fn overlay_entries(t : host_runtime::CancelToken, source : String, dest : String, refused : Map[String,String]) -> Result[Unit,String] {
   let names = match station_sys::read_dir(source) { Some(n) => n; None => return Err("cannot read " + source) }
   names.sort()
   for name in names {
@@ -162,7 +166,7 @@ fn overlay_entries(w : World, t : host_runtime::CancelToken, source : String, de
     if entry[0] == "dir" {
       match there { Some(f) if f[0] != "dir" => return Err("restore path conflict: " + into); _ => () }
       if there.is_none() && !station_sys::mkdir_p(into) { return Err("cannot create " + into) }
-      overlay(w,t,from,into,refused)?
+      overlay_dir(t,from,into,refused)?
     } else {
       match there {
         Some(f) if f[0] == "dir" => return Err("restore path conflict: " + into)

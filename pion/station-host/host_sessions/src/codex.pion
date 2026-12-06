@@ -3,6 +3,7 @@ import "parse_codex"
 import "sessions_actors"
 import "js_json"
 import "host_runtime"
+import "host_upkeep"
 import "pieces"
 import "proc"
 import "station_drivers"
@@ -140,8 +141,13 @@ fn codex_frame(w : World, child : proc::Child, state : CodexState, frame : base_
     }
     Open(turn) => {
       if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
-      let tid = field(prop(prop(frame,"result"),"thread"),"id")
+      let thread_obj = prop(prop(frame,"result"),"thread")
+      let tid = field(thread_obj,"id")
       if tid == "" { codex_finish(state,turn,Some("Codex could not open its thread")); return Ok(()) }
+      let rollout_path = field(thread_obj,"path")
+      if rollout_path != "" && turn.request.input.profile_home != "" {
+        let _ = host_upkeep::remember_codex_rollout(turn.request.input.profile_home, tid, rollout_path)
+      }
       turn.thread_id = tid
       let input = turn.request.input
       if turn.fresh { let _ = input.report(Request::Notice(input.key,input.turn,"Codex still refused the conversation (Bad Request), so the context started afresh")) }
