@@ -39,6 +39,9 @@ pub struct ChatReads {
   waiting : AtomicInt
   stop : host_runtime::CancelToken
   timeout_ms : Int64
+  // Count of failed readings (`TimedOut` and `Failed`), excluding external cancellations (`Cancelled`),
+  // aligned with Node `chat.ts` `CHAT_READ_TIMEOUT` vs plain abort accounting.
+  failed_reads : AtomicInt
   // The readings done, by copy and chat (`key`), as their JSON; their order, oldest first.
   done : Mutex[Map[String, String]]
   order : Mutex[Array[String]]
@@ -48,8 +51,10 @@ pub struct ChatReads {
 }
 
 pub fn ChatReads::new(timeout_ms~ : Int64 = CHAT_READ_MS) -> ChatReads {
-  ChatReads::{ jobs: Channel::new(CHAT_READS_WAITING + 1), waiting: AtomicInt::new(0), stop: host_runtime::CancelToken::new(), timeout_ms: timeout_ms, done: Mutex::new(Map::new()), order: Mutex::new([]), reading: Mutex::new(Map::new()) }
+  ChatReads::{ jobs: Channel::new(CHAT_READS_WAITING + 1), waiting: AtomicInt::new(0), stop: host_runtime::CancelToken::new(), timeout_ms: timeout_ms, failed_reads: AtomicInt::new(0), done: Mutex::new(Map::new()), order: Mutex::new([]), reading: Mutex::new(Map::new()) }
 }
+
+pub fn ChatReads::failed_count(self : ChatReads) -> Int { self.failed_reads.load() }
 
 fn answer_chat(req : host_mesh::PeerRequest, text : String) -> Unit {
   let bytes = text.to_bytes()
@@ -149,6 +154,7 @@ pub fn ChatReads::asked(self : ChatReads, root : String, ws : String, origin : S
   if !self.jobs.send(move job) { let _ = self.waiting.fetch_add(-1); let _ = self.sharing(key) }
 }
 
+// Terminal shutdown: permanently cancels `stop` and closes `jobs`; a closed `ChatReads` cannot be reused.
 pub fn ChatReads::close(self : ChatReads) -> Unit {
   host_runtime::cancel(self.stop)
   self.jobs.close()
@@ -169,14 +175,23 @@ pub fn ChatReads::serve(self : ChatReads, w : World, data : String) -> Unit {
         None => match read_chat_copy(w, data, job.dir, job.thread, self.stop, self.timeout_ms) {
           Ok(text) => {
             let chat = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
-            if jstr(chat, "origin") != job.origin || jstr(chat, "gen") != job.gen { Err("the reading was of another copy") } else {
+            if jstr(chat, "origin") != job.origin || jstr(chat, "gen") != job.gen {
+              let _ = self.failed_reads.fetch_add(1)
+              Err("the reading was of another copy")
+            } else {
               self.keep(job.key, text)
               Ok(text)
             }
           }
           Err(ChatReadError::Cancelled) => Err("called off")
-          Err(ChatReadError::TimedOut) => Err("the chat's reading took too long")
-          Err(ChatReadError::Failed(e)) => Err(e)
+          Err(ChatReadError::TimedOut) => {
+            let _ = self.failed_reads.fetch_add(1)
+            Err("the chat's reading took too long")
+          }
+          Err(ChatReadError::Failed(e)) => {
+            let _ = self.failed_reads.fetch_add(1)
+            Err(e)
+          }
         }
       }
     }

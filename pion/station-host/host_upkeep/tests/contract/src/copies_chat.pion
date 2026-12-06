@@ -123,6 +123,8 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
       let _ = cancel_err.send("replica chat cancel: expected 'called off', got " + msg)
     } else if elapsed >= 3000L {
       let _ = cancel_err.send("replica chat cancel: took too long (" + elapsed.to_string() + "ms)")
+    } else if reads_c.failed_count() != 0 {
+      let _ = cancel_err.send("replica chat cancel: external cancel must not count as failed reading, got " + reads_c.failed_count().to_string())
     } else {
       let _ = cancel_err.send("")
     }
@@ -155,6 +157,11 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
     if elapsed < 150L || elapsed >= 3000L {
       reads_t.close()
       let _ = to_err.send("replica chat timeout: unexpected elapsed " + elapsed.to_string() + "ms")
+      return
+    }
+    if reads_t.failed_count() != 1 {
+      reads_t.close()
+      let _ = to_err.send("replica chat timeout: timeout must count as 1 failed reading, got " + reads_t.failed_count().to_string())
       return
     }
     // Verify slot was released: swap back a fast reader and verify a subsequent read succeeds.

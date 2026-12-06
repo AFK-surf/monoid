@@ -610,6 +610,7 @@ pub struct S3Client {
   pub target : NormalizedS3Target
   now_ms : () -> Int64
   send : (String, String, Map[String, String], Bytes) -> Result[S3HttpResponse, String]
+  abort_send : Option[(String, String, Map[String, String], Bytes) -> Result[S3HttpResponse, String]]
   multipart_threshold : Int
   multipart_part_size : Int
   pace : Option[S3Pace]
@@ -622,11 +623,13 @@ pub fn S3Client::new(
   multipart_threshold~ : Int = multipart_threshold,
   multipart_part_size~ : Int = multipart_part_size,
   pace~ : Option[S3Pace] = None,
+  abort_send~ : Option[(String, String, Map[String, String], Bytes) -> Result[S3HttpResponse, String]] = None,
 ) -> S3Client {
   S3Client::{
     target: target,
     now_ms: now_ms,
     send: send,
+    abort_send: abort_send,
     multipart_threshold: multipart_threshold,
     multipart_part_size: multipart_part_size,
     pace: pace,
@@ -717,7 +720,14 @@ fn S3Client::request(
 fn S3Client::abort_multipart(self : S3Client, key : String, upload_id : String) -> Unit {
   let query : Map[String, String] = Map::new()
   query.set("uploadId", upload_id)
-  let _ = self.request("DELETE", key, query, Bytes::new(0), Map::new())
+  // Unconditional best-effort DELETE (aligned with Node `s3.ts:408-411`): uses `abort_send` when provided
+  // so an already-cancelled caller token never suppresses orphan part cleanup.
+  let signed = sign_s3_request(self.target, "DELETE", key, query, Bytes::new(0), Map::new(), (self.now_ms)())
+  let transport = match self.abort_send {
+    Some(f) => f
+    None => self.send
+  }
+  let _ = transport("DELETE", signed.url, signed.headers, Bytes::new(0))
 }
 
 fn S3Client::put_multipart(self : S3Client, key : String, body : Bytes) -> Result[Bytes, S3ErrorKind] {

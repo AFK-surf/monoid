@@ -1926,6 +1926,40 @@ test "s3 multipart upload succeeds above threshold and aborts on part or complet
     _ => panic("expected HttpError(500) on complete failure")
   }
   debug_assert(aborted.length() == 2 && aborted[1] == "up-3", "AbortMultipartUpload sent on complete failure")
+  fail_complete = false
+
+  // Caller transport cancelled mid-multipart (after part 1) -> `abort_send` still delivers AbortMultipartUpload!
+  let mut cancelled = false
+  let cancel_aborted : Array[String] = []
+  let cancel_client = S3Client::new(
+    target,
+    fn() -> Int64 { 1700000000000L },
+    fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if cancelled { return Err("S3 request cancelled") }
+      if m == "POST" && u.contains("uploads=") {
+        return Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: "<InitiateMultipartUploadResult><UploadId>up-cancel</UploadId></InitiateMultipartUploadResult>".to_bytes() })
+      }
+      if m == "PUT" && u.contains("partNumber=1") {
+        cancelled = true
+        let rh : Map[String, String] = Map::new()
+        rh.set("ETag", "\"etag-1\"")
+        return Ok(S3HttpResponse::{ status: 200, headers: rh, body: Bytes::new(0) })
+      }
+      Err("unexpected request after cancel")
+    },
+    multipart_threshold=1024,
+    multipart_part_size=512,
+    abort_send=Some(fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      debug_assert(m == "DELETE" && u.contains("uploadId=up-cancel"), "abort_send receives AbortMultipartUpload DELETE")
+      cancel_aborted.push("up-cancel")
+      Ok(S3HttpResponse::{ status: 204, headers: Map::new(), body: Bytes::new(0) })
+    }),
+  )
+  match cancel_client.object_request("PUT", "p/cancel.bin", Map::new(), big) {
+    Err(S3ErrorKind::Offline) => ()
+    _ => panic("expected Offline when transport cancelled mid-multipart")
+  }
+  debug_assert(cancel_aborted.length() == 1 && cancel_aborted[0] == "up-cancel", "cancelled multipart still issues AbortMultipartUpload via abort_send")
 }
 
 test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abort" {
@@ -1976,37 +2010,41 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
   debug_assert(sent_len == body_len && sent_cl == body_len.to_string() && !sent_te, "exact length and non-chunked")
   debug_assert(waits.length() == 3, "exact 3 slice waits past 250ms burst")
 
-  // 2. LEDBAT RTT queuing delay > 60ms backs off rate and yields longer waits.
-  let mut clock = 0.0
-  let mut cur_rtt = 20.0
-  let ledbat_waits : Array[Double] = []
-  let pace2 = Pace::new()
-  let c2 = S3Client::new(
-    target,
-    fn() -> Int64 { clock.to_int64() },
-    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
-      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
-    },
-    pace=Some(S3Pace::{
-      pace: pace2,
-      rate: fn() -> Double { 1000000.0 },
-      now_ms: fn() -> Double { clock },
-      rtts: fn() -> Array[RttSample] { [RttSample::{ key: "peer1", ms: cur_rtt }] },
-      sleep: fn(ms : Double) -> Bool {
-        ledbat_waits.push(ms)
-        clock = clock + ms
-        true
+  // 2. Differential LEDBAT RTT backoff check: compare identical uploads under low RTT (0ms delay)
+  //    vs high RTT (180ms queuing delay > 60ms target) at the same 1_000_000 B/s ceiling.
+  let run_with_rtt = fn(spike_rtt : Double) -> (Double, Double) {
+    let mut clock = 0.0
+    let mut total_wait = 0.0
+    let p = Pace::new()
+    // Seed 20ms base RTT at t=0, then sample `spike_rtt` at t=300ms (past 250ms adjust window).
+    let _ = p.delay(0.0, [RttSample::{ key: "peer1", ms: 20.0 }])
+    clock = 300.0
+    let c = S3Client::new(
+      target,
+      fn() -> Int64 { clock.to_int64() },
+      fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+        Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
       },
-    }),
-  )
-  // Establish 20ms base RTT, then spike to 200ms (180ms queuing delay > 60ms target).
-  let _ = pace2.delay(0.0, [RttSample::{ key: "peer1", ms: 20.0 }])
-  cur_rtt = 200.0
-  clock = 300.0
-  let r_before = pace2.rate(1000000.0, 300.0, [RttSample::{ key: "peer1", ms: 200.0 }])
-  debug_assert(r_before < 1000000.0, "LEDBAT reduced rate under 180ms queuing delay")
-  debug_assert(c2.object_request("PUT", "k2", Map::new(), payload).is_ok(), "LEDBAT paced PUT ok")
-  debug_assert(ledbat_waits.length() > 0, "LEDBAT pacing triggered waits")
+      pace=Some(S3Pace::{
+        pace: p,
+        rate: fn() -> Double { 1000000.0 },
+        now_ms: fn() -> Double { clock },
+        rtts: fn() -> Array[RttSample] { [RttSample::{ key: "peer1", ms: spike_rtt }] },
+        sleep: fn(ms : Double) -> Bool {
+          total_wait = total_wait + ms
+          clock = clock + ms
+          true
+        },
+      }),
+    )
+    debug_assert(c.object_request("PUT", "k-ledbat", Map::new(), payload).is_ok(), "LEDBAT differential PUT ok")
+    let final_rate = p.rate(1000000.0, clock, [RttSample::{ key: "peer1", ms: spike_rtt }])
+    (total_wait, final_rate)
+  }
+  let (low_wait, low_rate) = run_with_rtt(20.0)
+  let (high_wait, high_rate) = run_with_rtt(200.0)
+  debug_assert(high_rate < low_rate, "LEDBAT high RTT queuing delay reduces effective rate below low RTT")
+  debug_assert(high_wait > low_wait * 1.25, "LEDBAT high RTT queuing delay produces materially longer total wait")
 
   // 3. Cancellation during pacing aborts immediately with Offline and sends 0 HTTP requests.
   let mut http_calls = 0

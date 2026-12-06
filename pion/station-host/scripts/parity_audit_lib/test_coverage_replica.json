@@ -52,12 +52,12 @@
       }
     ],
     "bugs_fixed": [
-      "Wired host_runtime::CancelToken into read_chat_copy and ChatReads::close, distinguishing Cancelled ('called off') vs TimedOut ('the chat's reading took too long') with immediate child tree kill, scratch cleanup, and slot release"
+      "Wired host_runtime::CancelToken into read_chat_copy and ChatReads::close, distinguishing Cancelled ('called off', not counted as failed) vs TimedOut ('the chat's reading took too long', counted as failed) with immediate child tree kill, scratch cleanup, and slot release"
     ],
     "missing_assertions": [
-      "readerTelemetry per-call spawn/op/error counters on cancel vs timeout (replica-chat-builder.test.ts:373,432,434)"
+      "Node readerTelemetry per-call spawn/op/duration reporting on cancel vs timeout (replica-chat-builder.test.ts:373,432,434)"
     ],
-    "notes": "replica-chat builder protocol, UTF-16/U+2028/U+2029/byte-budget clamping, exact --builder replica-chat spawn args, and read_chat_copy cancel vs timeout distinction with child kill, scratch cleanup, and slot release are covered; Node readerTelemetry counters remain partial."
+    "notes": "replica-chat builder protocol, UTF-16/U+2028/U+2029/byte-budget clamping, exact --builder replica-chat spawn args, and read_chat_copy cancel vs timeout error and failed-reading count distinction with child kill, scratch cleanup, and slot release are covered; Node readerTelemetry spawn/op/duration reporting remains partial."
   },
   {
     "ts_file": "station/test/replica-export-bounded.test.ts",
@@ -244,7 +244,7 @@
   },
   {
     "ts_file": "station/test/replica-pace.test.ts",
-    "status": "ported_new",
+    "status": "partial",
     "pion_tests": [
       {
         "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
@@ -272,10 +272,14 @@
       }
     ],
     "bugs_fixed": [
-      "Wired station_replica::Pace into S3Client::request and host_upkeep S3Backup/copies_s3_http.pion per-64KiB slice pacing with LEDBAT RTT backoff and cancel support"
+      "Wired station_replica::Pace into S3Client::request and host_upkeep S3Backup/copies_s3_http.pion (replacing ad-hoc pace_upload)"
     ],
-    "missing_assertions": [],
-    "notes": "Pace burst waits, LEDBAT RTT backoff/recovery, backup.uploadMbps config validation, S3Client per-64KiB slice pacing with cancel abort, and real local HTTP S3 PUT pacing with exact Content-Length and non-chunked body are all covered."
+    "missing_assertions": [
+      "per-64KiB slice non-chunked fixed Content-Length wire streaming (current S3Client::pace_body waits per slice before sending the full body in one shot; replica-pace.test.ts:137-165)",
+      "production copies_s3.pion wiring real mesh peer RTTs into s3_pace (currently passes empty rtts closure so LEDBAT backoff is inactive in production)",
+      "shared Pace instance across S3 backup worker and keeper peer uploads"
+    ],
+    "notes": "Pace burst waits, differential LEDBAT RTT backoff/recovery in station_replica, backup.uploadMbps config validation, S3Client slice pacing with cancel abort, and real local HTTP S3 PUT pacing are covered; true wire-level slice streaming, live mesh RTT wiring in copies_s3.pion, and keeper-shared Pace remain partial."
   },
   {
     "ts_file": "station/test/replica-path-escape-security.test.ts",
@@ -385,7 +389,7 @@
       }
     ],
     "bugs_fixed": [
-      "S3Client multipart upload (CreateMultipartUpload/UploadPart/CompleteMultipartUpload + AbortMultipartUpload on failure) and hn_http_full response header parsing for ETag"
+      "S3Client multipart upload (CreateMultipartUpload/UploadPart/CompleteMultipartUpload + unconditional AbortMultipartUpload via abort_send on part/complete/cancel failure) and hn_http_full response header parsing for ETag"
     ],
     "missing_assertions": [],
     "notes": "SFB1 encryption/tamper, SigV4 signing, ListObjectsV2 pagination, 1000-key batch delete, secret redaction, S3 upload/resume, CopyHistory error/recovery/persistence, and S3 multipart upload + AbortMultipartUpload on part/complete failure (unit and real local HTTP) are all covered."

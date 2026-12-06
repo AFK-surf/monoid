@@ -50,7 +50,17 @@ pub fn s3_pace(
   }
 }
 
-pub fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+let S3_ABORT_TIMEOUT_MS : Int = 5000
+
+fn s3_send_with_timeout(
+  w : World,
+  stop : host_runtime::CancelToken,
+  timeout_ms : Int,
+  method : String,
+  url : String,
+  headers : Map[String, String],
+  body : Bytes,
+) -> Result[station_replica::S3HttpResponse, String] {
   if host_runtime::cancelled(stop) { return Err("S3 request cancelled") }
   let lines = StringBuilder()
   for key in headers.keys() {
@@ -65,7 +75,7 @@ pub fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url
   if wake < 0 { return Err("cannot watch S3 request cancellation") }
   let out = ptr_alloc(12L)
   let most = if method == "GET" && url.contains("list-type=2") { station_replica::S3_KNOWN_MAX_PAGE_BYTES } else { PLACE_MOST }
-  let raw = hn_http_full(method.as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(body), body.length(), wake, s3_request_timeout_ms(method, body.length()), most, out, ptr_offset(out, 4L), ptr_offset(out, 8L))
+  let raw = hn_http_full(method.as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(body), body.length(), wake, timeout_ms, most, out, ptr_offset(out, 4L), ptr_offset(out, 8L))
   let _ = body.length()
   host_runtime::unsubscribe(w, stop, wake)
   if ptr_is_null(raw) {
@@ -80,6 +90,15 @@ pub fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url
   ptr_free(out)
   ptr_free(raw)
   Ok(station_replica::S3HttpResponse::{ status: status, headers: parse_s3_headers(head_text), body: bytes })
+}
+
+pub fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+  s3_send_with_timeout(w, stop, s3_request_timeout_ms(method, body.length()), method, url, headers, body)
+}
+
+/// Uncancelled short-timeout transport for `AbortMultipartUpload` cleanup (aligned with Node `s3.ts:408-411`).
+pub fn s3_send_abort(w : World, method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+  s3_send_with_timeout(w, host_runtime::CancelToken::new(), S3_ABORT_TIMEOUT_MS, method, url, headers, body)
 }
 
 fn s3_request(client : station_replica::S3Client, method : String, key : String, query : Map[String, String], body : Bytes) -> Result[Bytes, S3Failure] {

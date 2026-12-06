@@ -725,12 +725,13 @@ test("S3 multipart upload, abort on part failure, and Pace streaming rate limit 
   await run(root, "s3-multipart-pace", endpoint);
 
   assert.equal(completedUploads.length, 1, "exactly 1 multipart upload completed");
-  assert.equal(abortedUploads.length, 1, "failed multipart upload triggered AbortMultipartUpload");
+  assert.equal(abortedUploads.length, 2, "both failed and cancelled multipart uploads triggered AbortMultipartUpload");
   assert.equal(uploads.size, 0, "no orphan in-flight multipart uploads left");
   const expectedBig = Buffer.alloc(2300);
   for (let i = 0; i < 2300; i++) expectedBig[i] = (i * 17 + 3) & 0xff;
   assert.deepEqual(objects.get("p/big.bin"), expectedBig, "reassembled multipart bytes match");
   assert.equal(objects.has("p/fail.bin"), false, "aborted multipart object was not committed");
+  assert.equal(objects.has("p/cancel.bin"), false, "cancelled multipart object was not committed");
   assert.ok(pacedReqMeta !== null, "paced PUT reached local HTTP server");
   assert.equal(pacedReqMeta.contentLength, String(65536 * 5 + 7), "paced PUT sent exact Content-Length");
   assert.equal(pacedReqMeta.transferEncoding, undefined, "paced PUT was not chunked");

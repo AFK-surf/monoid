@@ -20,6 +20,9 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
   let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     host_upkeep::s3_send(w, stop, method, url, headers, body)
   }
+  let abort_send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    host_upkeep::s3_send_abort(w, method, url, headers, body)
+  }
 
   // 1. Multipart upload above threshold over real HTTP (verifies CreateMultipartUpload, UploadPart + ETag header parsing, CompleteMultipartUpload).
   let mp_client = station_replica::S3Client::new(
@@ -28,6 +31,7 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
     send,
     multipart_threshold=1024,
     multipart_part_size=512,
+    abort_send=Some(abort_send),
   )
   let big = Bytes::new(2300)
   for i in 0..<2300 { big[i] = ((i * 17 + 3) & 0xFF).to_byte() }
@@ -40,6 +44,28 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
   match mp_client.object_request("PUT", "p/fail.bin", Map::new(), big) {
     Err(station_replica::S3ErrorKind::HttpError(500, _)) => ()
     _ => return Err("s3 multipart part failure did not return HttpError(500)")
+  }
+
+  // 3. Multipart upload cancelled after part 1 completes -> `s3_send` rejects part 2 via `cancel_stop`,
+  //    and `abort_send` (`s3_send_abort`) MUST still deliver AbortMultipartUpload DELETE over real HTTP.
+  let cancel_stop = host_runtime::CancelToken::new()
+  let cancel_client = station_replica::S3Client::new(
+    target,
+    fn() -> Int64 { clock_now_ms(w) },
+    fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let res = host_upkeep::s3_send(w, cancel_stop, method, url, headers, body)
+      if method == "PUT" && url.contains("partNumber=1") && res.is_ok() {
+        host_runtime::cancel(cancel_stop)
+      }
+      res
+    },
+    multipart_threshold=1024,
+    multipart_part_size=512,
+    abort_send=Some(abort_send),
+  )
+  match cancel_client.object_request("PUT", "p/cancel.bin", Map::new(), big) {
+    Err(station_replica::S3ErrorKind::Offline) => ()
+    _ => return Err("s3 multipart cancel after part 1 did not return Offline")
   }
 
   // 3. Paced PUT over real HTTP: 65536 * 5 + 7 bytes at 8.0 Mbps (1,000,000 B/s).

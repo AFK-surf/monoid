@@ -162,6 +162,9 @@ fn S3Backup::sync(
       s3_send(w, stop, method, url, headers, body)
     },
     pace=Some(s3_pace(w, stop, pace, mbps, fn() -> Array[station_replica::RttSample] { [] })),
+    abort_send=Some(fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      s3_send_abort(w, method, url, headers, body)
+    }),
   )
   let level = S3Level::{client:client,key:key,base:base,stop:stop}
   let result = fn() -> Result[Int,S3Failure] {
