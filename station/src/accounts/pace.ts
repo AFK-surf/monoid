@@ -237,10 +237,8 @@ function cacheOf(rows: readonly CacheBucket[], shown: (profile: string) => boole
 /// What an hour of one model's calls weighs: what they would cost at its list price, or for a model with none, what
 /// they would at a middling one (input $1, cache read 0.1×, a cache write 1.25×, output $5 a million).
 export function spendWeight(s: SpendHour): number {
-  const p = s.model === null ? null : price(s.model);
-  const dollars = p === null
-    ? (s.input + s.cacheRead * 0.1 + s.cacheWrite * 1.25 + s.cacheWriteLong * 2.0 + s.output * 5) / 1e6
-    : (s.input * p.input + s.cacheWrite * cacheWritePrice(p) + s.cacheWriteLong * p.input * 2.0 + s.cacheRead * p.cacheRead + s.output * p.output) / 1e6;
+  const p = (s.model === null ? null : price(s.model)) ?? { input: 1, output: 5, cacheRead: 0.1 };
+  const dollars = (s.input * p.input + s.cacheWrite * cacheWritePrice(p) + s.cacheWriteLong * p.input * 2.0 + s.cacheRead * p.cacheRead + s.output * p.output) / 1e6;
   return Math.max(0, dollars * (s.fast ? 2 : 1));
 }
 

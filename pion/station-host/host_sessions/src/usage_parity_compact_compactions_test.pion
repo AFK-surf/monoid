@@ -1,6 +1,7 @@
 import "base_codec"
 import "builders_core"
 import "builders_usage"
+import "readops_local"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -43,6 +44,7 @@ fn ucp_call(
   subagent : Bool = false,
   output : Double = 1.0,
   cache_write : Double = 0.0,
+  cache_write_long : Double = 0.0,
 ) -> builders_usage::Call {
   builders_usage::Call::{
     id: id,
@@ -53,7 +55,7 @@ fn ucp_call(
     input: 10.0,
     cache_read: 0.0,
     cache_write: cache_write,
-    cache_write_long: 0.0,
+    cache_write_long: cache_write_long,
     output: output,
     calls: 1.0,
     context: context,
@@ -77,12 +79,13 @@ fn ucp_record(
   offset : Double,
   model : String,
   calls : Array[(builders_usage::Call, builders_usage::For)],
+  runtime : String = "claude",
 ) -> Int {
   let schema = builders_usage::Schema::new()
   let w = builders_usage::Write::{
     path: "/" + session,
     file: builders_usage::File::{ session: Some(session), offset: offset, model: Some(model), speed: Some(",,,") },
-    runtime: "claude",
+    runtime: runtime,
     calls: calls,
     min_new_at: None,
     changed: builders_usage::DoubleCell::{ value: 1.0 / 0.0 },
@@ -465,4 +468,120 @@ test "usage-compactions-late: late calls and removals revise compaction, same-ti
   debug_assert(plan.contains("SEARCH m USING PRIMARY KEY (session=?)"), "LAST_CONTEXTS PK seek: " + plan)
   debug_assert(!plan.contains("TEMP B-TREE"), "no TEMP B-TREE: " + plan)
   db3.close()
+}
+
+test "transcript cache price and fast multiplier for explicit, free, default, long and AGY modes" {
+  for fast in [false, true] {
+    for mode in ["short", "long", "agy"] {
+      for short in [Some(3.0), Some(0.0), None] {
+        let db = ucp_open(":memory:")
+        uc_ins_session(db, "s", Some("A"))
+        let runtime = if mode == "agy" { "agy" } else { "claude" }
+        let _ = db.run("UPDATE sessions SET runtime_session_id='r',runtime=?1 WHERE key='s'", [base_codec::json_str(runtime)])
+        let cw = if mode == "short" { 100000.0 } else { 0.0 }
+        let cwl = if mode == "long" { 100000.0 } else { 0.0 }
+        let c = ucp_call("last", 1000.0, "m", Some(100000.0), fast=fast, output=0.0, cache_write=cw, cache_write_long=cwl)
+        let input = if mode == "agy" { 100000.0 } else { 0.0 }
+        let _ = ucp_record(db, "s", 1.0, "m", [(builders_usage::Call::{..c,input:input}, ucp_for())], runtime=runtime)
+        let price_of = fn(_m : String) -> Option[readops_local::Price] {
+          Some(readops_local::Price::{ input:4.0, output:20.0, cache_read:0.4, cache_write:short })
+        }
+        debug_assert(save_count_with_price(db,"s",price_of).is_ok(), "save usage")
+        let raw = uc_str(db,"SELECT usage AS s FROM session_usage WHERE session='s'")
+        let u = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => panic(raw) }
+        let price = if mode == "agy" { 4.0 } else if mode == "long" { 8.0 } else { short.unwrap_or(5.0) }
+        let expected = price * 100000.0 / 1000000.0 * (if fast { 2.0 } else { 1.0 })
+        debug_assert(json_num_opt(u,"cost") == Some(expected), "total cost " + raw)
+        debug_assert(json_num_opt(u,"rereadCost") == Some(expected), "reread cost " + raw)
+        debug_assert(json_num_opt(u,"cacheMs") == Some(if mode == "short" { 300000.0 } else { 3600000.0 }), "TTL " + raw)
+        db.close()
+      }
+    }
+  }
+}
+
+test "transcript cache TTL ends on a model, profile or runtime switch even at the same millisecond" {
+  for kind in ["model", "profile", "runtime"] {
+    let db = ucp_open(":memory:")
+    uc_ins_session(db,"s",Some("A"))
+    let _ = db.run("UPDATE sessions SET runtime_session_id='r' WHERE key='s'", [])
+    let old = ucp_call("a",1000.0,"m",Some(100000.0),cache_write_long=100000.0)
+    let model = if kind == "model" { "other" } else { "m" }
+    let profile = if kind == "profile" { "other" } else { "cc" }
+    let runtime = if kind == "runtime" { "codex" } else { "claude" }
+    let changed = ucp_call("b",1000.0,model,Some(100000.0))
+    let _ = ucp_record(db,"s",1.0,"m",[(old,ucp_for())])
+    let _ = ucp_record(db,"s",2.0,model,[(changed,ucp_for(profile=profile))],runtime=runtime)
+    let no_price = fn(_m : String) -> Option[readops_local::Price] { None }
+    let changed_context = match usage_context(db,"s",no_price) { Ok(v) => v; Err(e) => panic(e.message) }
+    debug_assert(changed_context.at == Some(1000.0) && changed_context.cache_ms.is_none(), kind)
+    let _ = ucp_record(db,"s",3.0,"m",[(ucp_call("c",1000.0,"m",Some(100000.0)),ucp_for())])
+    let back = match usage_context(db,"s",no_price) { Ok(v) => v; Err(e) => panic(e.message) }
+    debug_assert(back.at == Some(1000.0) && back.cache_ms.is_none(), "back after " + kind)
+    db.close()
+  }
+}
+
+test "cold delivery restores old AGY identity and rechecks the latest committed call under the write lock" {
+  let dir = uc_tmp_dir("cold-atomic")
+  let path = dir + "/station.db"
+  let db = ucp_open(path)
+  uc_ins_session(db,"s",Some("A"))
+  let _ = db.run("UPDATE sessions SET runtime='agy',runtime_session_id='old' WHERE key='s'",[])
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(5,'chat','CHAT','100.000001',0,'s')",[])
+  let counter = ucp_open(path)
+  let _ = ucp_record(counter,"s",1.0,"m",[(ucp_call("agy:old",1000.0,"m",Some(100000.0)),ucp_for())],runtime="agy")
+  let _ = counter.run("UPDATE usage_totals SET compact_context=json_remove(compact_context,'$.calls[0].runtime') WHERE session='s'",[])
+  let price = fn(_m : String) -> Option[readops_local::Price] { Some(readops_local::Price::{input:4.0,output:0.0,cache_read:0.0,cache_write:None}) }
+  let before = match usage_context(db,"s",price) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(before.cache_ms == Some(3600000.0) && before.reread_cost == Some(0.4), "old AGY call proves its runtime")
+  let now = 4000000L
+  let settings = base_codec::json_obj([("afreshWhenCold",base_codec::json_bool(true))])
+  debug_assert(expired_above(before,"agy",1.0,now.to_double()) == Some(0.0), "preflight is cold")
+  let _ = ucp_record(counter,"s",2.0,"m",[(ucp_call("agy:hot",now.to_double(),"m",Some(100000.0)),ucp_for())],runtime="agy")
+  let rechecked = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+    recheck_cold_context_in_tx(t,"s","old",now,settings,None,"cache expired")
+  })
+  debug_assert(rechecked is Ok(false), "the other connection's hot call prevents clearing")
+  debug_assert(uc_str(db,"SELECT runtime_session_id AS s FROM sessions WHERE key='s'") == "old", "old id retained")
+  debug_assert(uc_i64(db,"SELECT COUNT(*) AS n FROM entries WHERE json_extract(notice,'$.key')='station.notice.afreshCold'") == 0L, "no notice")
+
+  let before_explicit = match usage_context(db,"s",price) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(expired_above(before_explicit,"agy",1.0,8000000.0) == Some(0.0), "the implicit cache is now cold and has no minimum")
+  // A priced, expired short write arrives after preflight. The same station minimum now applies.
+  let _ = ucp_record(counter,"s",3.0,"m",[(ucp_call("agy:explicit",7000000.0,"m",Some(100000.0),cache_write=100000.0),ucp_for())],runtime="agy")
+  let no_price = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+    recheck_cold_context_in_tx(t,"s","old",8000000L,settings,None,"cache expired")
+  })
+  debug_assert(no_price is Ok(false), "an explicit write needs the prepared catalog")
+  let models = match base_codec::json_parse("{\"m\":{\"cost\":{\"input\":4,\"output\":0,\"cacheWrite\":20}}}") { Ok(v) => v; Err(_) => panic("fixture catalog") }
+  let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+    recheck_cold_context_in_tx(t,"s","old",8000000L,settings,Some(Some(models)),"cache expired")
+  })
+  debug_assert(cleared is Ok(true), "the prepared price makes the explicit cold write meet the minimum")
+  debug_assert(uc_i64(db,"SELECT COUNT(*) AS n FROM entries WHERE json_extract(notice,'$.key')='station.notice.afreshCold'") == 1L, "single notice")
+  db.close()
+  counter.close()
+  uc_rm_rf(dir)
+}
+
+test "legacy usage summary shows the same cache context as cold delivery when the main index is ready" {
+  let db = ucp_open(":memory:")
+  ucp_strip_compact(db)
+  uc_ins_session(db,"s",Some("A"))
+  let _ = db.run("UPDATE sessions SET runtime='agy',runtime_session_id='r' WHERE key='s'",[])
+  debug_assert(station_store::install_usage_compactions(db).is_ok(), "legacy index")
+  let _ = ucp_record(db,"s",1.0,"m",[(ucp_call("agy:old",1000.0,"m",Some(100000.0)),ucp_for())],runtime="agy")
+  let _ = station_store::backfill_usage_compactions(db,limit=100)
+  let price = fn(_m : String) -> Option[readops_local::Price] { Some(readops_local::Price::{input:4.0,output:0.0,cache_read:0.0,cache_write:None}) }
+  debug_assert(save_count_with_price(db,"s",price).is_ok(), "save legacy context")
+  let raw = uc_str(db,"SELECT usage AS s FROM session_usage WHERE session='s'")
+  let ctx = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => panic(raw) }
+  debug_assert(json_num_opt(ctx,"cacheMs") == Some(3600000.0) && json_num_opt(ctx,"rereadCost") == Some(0.4), raw)
+  let _ = db.exec("UPDATE usage_compaction_backfill SET done=0")
+  debug_assert(save_count_with_price(db,"s",price).is_ok(), "refresh totals while index is incomplete")
+  let kept = uc_str(db,"SELECT usage AS s FROM session_usage WHERE session='s'")
+  let kept_ctx = match base_codec::json_parse(kept) { Ok(v) => v; Err(_) => panic(kept) }
+  debug_assert(json_num_opt(kept_ctx,"cacheMs") == Some(3600000.0), "keep the last reliable legacy context")
+  db.close()
 }

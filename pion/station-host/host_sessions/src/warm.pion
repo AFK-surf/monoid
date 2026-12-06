@@ -437,7 +437,7 @@ fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_cod
   base_codec::json_stringify(base_codec::json_arr(fields))
 }
 
-fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_codec::Json], binary : String, spec : station_drivers::DriverLaunchSpec, first : WarmTurn) -> Result[Unit,String] {
+fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_codec::Json], binary : String, spec : station_drivers::DriverLaunchSpec, fresh : Bool, first : WarmTurn) -> Result[Unit,String] {
   let key = first.input.key
   let claude_artifacts = station_drivers::env_get(spec.env,"CLAUDE_CODE_DISABLE_ARTIFACT") != Some("1")
   let git = match station_drivers::env_get(spec.env,"STILLFAIL_GIT_MEMBER") {
@@ -452,7 +452,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   let previous = owner.warm.get(key)
   match previous {
     Some(old) => {
-      if old.signature == signature && !host_runtime::cancelled(old.stop) && old.box.send(first) { old.idle_at = -1L; return Ok(()) }
+      if !fresh && old.signature == signature && !host_runtime::cancelled(old.stop) && old.box.send(first) { old.idle_at = -1L; return Ok(()) }
       host_runtime::cancel(old.stop)
     }
     None => ()
@@ -469,7 +469,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     id,
     clock_monotonic_us()/1000L,
     previous.is_none(),
-    fn() -> Bool { runs_as(runners,id,spec,signature) && still_open(w,spec.runtime,first.input.profile_home,first.input.resume) },
+    fn() -> Bool { !fresh && runs_as(runners,id,spec,signature) && still_open(w,spec.runtime,first.input.profile_home,first.input.resume) },
     fn(socket : String, pid : Int) -> Result[RunnerSocket,String] { runner_link(w,socket,pid,slot.stop) },
   ) {
     Ok(v) => v

@@ -1,3 +1,4 @@
+import "readops_local"
 import "base_codec"
 import "builders_usage"
 import "crypto"
@@ -68,10 +69,9 @@ fn profile_allowed_in_pace(p : base_codec::Json, viewer : host_mesh::Viewer, hom
 // P2-1: Model-priced spend weight with `fast` × 2 (station/src/accounts/pace.ts `spendWeight`), a five-minute cache
 // write at the catalog's `cacheWrite` where it says one (`catalog_price4_for`).
 fn pace_spend_weight_for(price : Option[(Double, Double, Double, Double)], fast : Int64, inp : Int64, out : Int64, cr : Int64, cw : Int64, cwl : Int64) -> Double {
-  let dollars = match price {
-    Some((p_in, p_out, p_cr, p_cw)) => (inp.to_double() * p_in + cw.to_double() * p_cw + cwl.to_double() * p_in * 2.0 + cr.to_double() * p_cr + out.to_double() * p_out) / 1000000.0
-    None => (inp.to_double() + cr.to_double() * 0.1 + cw.to_double() * 1.25 + cwl.to_double() * 2.0 + out.to_double() * 5.0) / 1000000.0
-  }
+  let reference = readops_local::Price::{input:1.0, output:5.0, cache_read:0.1, cache_write:None}
+  let (p_in, p_out, p_cr, p_cw) = price.unwrap_or((reference.input, reference.output, reference.cache_read, readops_local::cache_write_price(reference)))
+  let dollars = (inp.to_double() * p_in + cw.to_double() * p_cw + cwl.to_double() * p_in * 2.0 + cr.to_double() * p_cr + out.to_double() * p_out) / 1000000.0
   let mult = if fast != 0L { 2.0 } else { 1.0 }
   let scaled = dollars * mult
   if scaled > 0.0 { scaled } else { 0.0 }
