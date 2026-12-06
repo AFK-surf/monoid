@@ -745,3 +745,27 @@ test "b6e3 R2 move pre-send fence, longJobs cold-open & authGen & 2-workspace ti
     "fleet SQL aggregation counts all 250 running chats and 250 archivedToday without 200-row truncation: " + fl_wire,
   )
 }
+
+test "longJobs uses terminal opener email when workspace members share a name" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = b6e3_am_member_core(rt, ChStation::new(), "lee@example.com")
+  let roster = "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"members\":[{\"sub\":\"u-alice\",\"email\":\"lee@example.com\",\"name\":\"Lee\"},{\"sub\":\"u-b\",\"email\":\"other@example.com\",\"name\":\"Lee\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\",\"online\":true}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(roster), base_codec::json_int64(rt.now())])
+  ch_overview(core, "st1", "{\"id\":\"st1\",\"name\":\"Maple\",\"online\":true}")
+  let station = ch_st("st1")
+  let at = (rt.now() - 86400000L).to_string()
+  let terminal = fn(id : String, extra : String) -> String {
+    "{\"id\":\"" + id + "\",\"by\":\"Lee\",\"cwd\":\"/work\",\"at\":" + at + ",\"looking\":[]" + extra + "}"
+  }
+  core.station_memory_told(station, "terminals", b6e3_am_parse(
+    "{\"open\":true,\"known\":true,\"outdated\":false,\"terminals\":[" +
+    terminal("mine", ",\"byEmail\":\"lee@example.com\"") + "," +
+    terminal("theirs", ",\"byEmail\":\"other@example.com\"") + "," +
+    terminal("old", "") + "]}",
+  ))
+  let view = ch_topic(core, 1, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  let ids = ["\"" + station + "/terminal:mine\""]
+  b6e3_am_must(base_codec::json_stringify(present::cj_at(view, "ids")) == "[" + ids[0] + "]", "only the viewer's terminal is a reminder: " + base_codec::json_stringify(view))
+  b6e3_am_must(b6e3_am_int(view, "otherCount") == 2, "another member's terminal and the ambiguous older terminal are counted separately")
+}

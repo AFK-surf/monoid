@@ -19,7 +19,7 @@ fn current_listing(db : sql_db::Db, ws : String, g : Lease) -> Result[Item, Gran
   Ok(item)
 }
 
-pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : String, id : String, mode : String, now : Int64) -> Result[RunGrant, GrantError] {
+pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : String, id : String, mode : String, now : Int64, browser_resume : Bool = false) -> Result[RunGrant, GrantError] {
   with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[RunGrant, GrantError] {
     let session = authenticate(db, caller, home)?
     let key = held_key(caller.workspace, id)
@@ -33,12 +33,16 @@ pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : Strin
       return Err(Refused(403, "this grant ran out: ask again"))
     }
     if record.mode != mode { return Err(Refused(403, "grant mode mismatch")) }
-    if record.once && uses != 0 { return Err(Refused(403, "once grant already used")) }
+    if browser_resume {
+      if mode != "browser" || uses == 0 { return Err(Refused(403, "the browser grant has no use to resume")) }
+    } else if record.once && uses != 0 { return Err(Refused(403, "once grant already used")) }
     let item = current_listing(db, caller.workspace, record)?
     let variable = field(item.listing,"env")
     if variable != "" && !station_vault::is_valid_env_name(variable) { return Err(Refused(400,"invalid item environment variable")) }
-    let next = if record.idle_sec > 0L { now + record.idle_sec } else { until }
-    entries.set(key, Held::Granted(record, next, uses+1))
+    let next = if !browser_resume && record.idle_sec > 0L { now + record.idle_sec } else { until }
+    if !browser_resume {
+      entries.set(key, Held::Granted(record, next, uses+1))
+    }
     let timeout_json = if record.idle_sec > 0L {
       base_codec::json_stringify(base_codec::json_obj([("kind",text("idle")),("seconds",base_codec::json_int64(record.idle_sec))]))
     } else { "" }

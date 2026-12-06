@@ -817,21 +817,28 @@ pub fn project_chat_jobs(
         target_session = if doc_sess.length() > 0 { doc_sess } else { rec.id }
       }
       if !authoritative_jobs {
-        let agents = j_arr(doc, "agents")
-        for i in 0..<agents.length() {
-          let jobs = j_arr(agents[i], "jobs")
-          for j in 0..<jobs.length() {
-            let job = jobs[j]
-            let jid = j_str(job, "id")
-            if jid.length() > 0 && seen_ids.get(jid).is_none() {
-              seen_ids.set(jid, true)
+        for a in j_arr(doc, "agents") {
+          let key = j_str(a, "key")
+          let jobs = if key.length() > 0 { store::session_jobs(db, station, key) } else { None }
+          for job in jobs.unwrap_or(j_arr(a, "jobs")) {
+            let job_id = j_str(job, "id")
+            if job_id.length() > 0 && seen_ids.get(job_id).is_none() {
+              seen_ids.set(job_id, true)
               collected.push(job)
             }
           }
         }
       }
     }
-    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Ok(None) => if !authoritative_jobs && target_session.length() > 0 {
+      for job in store::session_jobs(db, station, target_session).unwrap_or([]) {
+        let job_id = j_str(job, "id")
+        if job_id.length() > 0 && seen_ids.get(job_id).is_none() {
+          seen_ids.set(job_id, true)
+          collected.push(job)
+        }
+      }
+    }
   }
 
   // 2. Include matching live/authoritative station jobs (matching `session` first, matching real

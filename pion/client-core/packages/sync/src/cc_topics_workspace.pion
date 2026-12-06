@@ -108,6 +108,7 @@ pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : 
       self.can_read_station(st) && (st_ws.length() == 0 || self.can_read_confirmed_key(st_ws, "stations:" + st_ws))
     }),
     lang=host.lang,
+    origin=self.cloud_origin,
     online=host.is_online,
     is_mine=Some(fn(st_id : String) -> Option[Bool] {
       // 1:1 with `views.ts` `#mayChangeMode`: owners and admins may change mode of any station;
@@ -168,6 +169,31 @@ pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : 
               let (words, _) = present::station_state(false, false, "", Some(seen), false, 0.0, clock)
               shaped = j_set_field(shaped, "stateText", base_codec::json_str(words))
             }
+          }
+          None => ()
+        }
+        match self.station_link_told(st) {
+          Some(link) if self.station_down(st) => {
+            let seen = present::cj_num(shaped, "lastSeen")
+            let summary = present::station_down_summary(link.cause, seen, clock)
+            let updating = link.cause == Some("updating")
+            let (state, busy) = present::station_state(false, updating, summary, seen, false, 0.0, clock)
+            shaped = j_set_field(shaped, "online", base_codec::json_bool(false))
+            shaped = j_set_field(shaped, "reconnecting", base_codec::json_bool(false))
+            shaped = j_set_field(shaped, "summary", base_codec::json_str(summary))
+            shaped = j_set_field(shaped, "stateText", base_codec::json_str(state))
+            shaped = j_set_field(shaped, "stateBusy", base_codec::json_bool(busy))
+            shaped = j_set_field(shaped, "problems", present::station_problems(false, false, None, seen.is_some(), updating, false, link.cause, clock))
+          }
+          _ => ()
+        }
+        let machine = self.station_row_host(st)
+        if !present::cj_none(machine) {
+          shaped = j_set_field(shaped, "host", machine)
+        }
+        match self.station_way_shown(st) {
+          Some(way) => {
+            shaped = if present::cj_none(way) { present::cj_without(shaped, "way") } else { j_set_field(shaped, "way", way) }
           }
           None => ()
         }
@@ -293,6 +319,16 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
       present::kept_window_refills(window, clock)
     }),
     online_at=Some(fn(st : String) -> Option[Bool] { self.profile_station_link(st) }),
+    offered_logins=Some(fn(logins : Array[base_codec::Json], profiles : Array[base_codec::Json]) -> Array[base_codec::Json] {
+      let offered : Array[base_codec::Json] = []
+      for login in present::logins_offered(logins, profiles) {
+        if present::cj_true(login, "offered") {
+          let shaped = present::as_shaped("MachineLogin", present::present_times(login, clock))
+          if !present::cj_none(shaped) { offered.push(shaped) }
+        }
+      }
+      offered
+    }),
   )
   let key = protocol::topic_key(topic)
   if refills[0] {
@@ -313,7 +349,7 @@ fn ClientCore::profile_decorator(self : ClientCore) -> (base_codec::Json) -> bas
   fn(p : base_codec::Json) -> base_codec::Json { present::present_profile(p, lang) }
 }
 
-fn ClientCore::profile_station_link(self : ClientCore, st : String) -> Option[Bool] {
+pub fn ClientCore::profile_station_link(self : ClientCore, st : String) -> Option[Bool] {
   match self.station_links.get(st) {
     Some(link) => Some(link.state == "online")
     None => None

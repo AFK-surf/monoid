@@ -106,8 +106,24 @@ fn ClientCore::ml_next_seq(self : ClientCore, st : String) -> Int64 {
 
 fn ClientCore::push_machine_logins(self : ClientCore, st : String) -> Unit {
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    if t.name == "workspaceMarks" { return true }
     (t.name == "machineLogins" || t.name == "machineLogin" || t.name == "machineLoginScreen") && topic_text(t, "station") == st
   })
+}
+
+/// The program a waiting chat's login card names, and its expiry while still active.
+fn ClientCore::mark_login(self : ClientCore, st : String, id : String) -> (String, Option[Int64]) {
+  if !self.can_read_station_key(st, "chats:" + st) { return ("", None) }
+  for login in self.machine_logins_held(st).logins {
+    if present::cj_string(login, "id") != Some(id) { continue }
+    let name = present::cj_text(login, "name").unwrap_or("")
+    let ends = match present::cj_num(login, "expiresAt") {
+      Some(n) if n > 0.0 && n.floor() == n && present::cj_num(login, "endedAt").is_none() => Some(n.to_int64())
+      _ => None
+    }
+    return (name, if name.length() == 0 { None } else { ends })
+  }
+  ("", None)
 }
 
 /// What is held of a station's logins now: said in its workspace's current authorization, else nothing (never read).

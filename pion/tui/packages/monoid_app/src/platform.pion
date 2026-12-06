@@ -34,6 +34,8 @@ fn Host::restore_modes(self : Host) -> Unit {
   let ok = if self.app.options.inline { tty::activate_inline(self.kitty, self.grapheme) }
   else { tty::activate(self.kitty, self.grapheme) }
   if !ok { self.failed = true }
+  self.mouse_on = true
+  self.sync_mouse()
   self.invalidate = true
 }
 

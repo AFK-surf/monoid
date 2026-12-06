@@ -21,6 +21,7 @@ pub enum HostEffect {
   Passthrough(Bool)
   Write(Bytes)
   BeginAuth
+  PlainAuthPrompt(String)
   SubmitAuth(String)
   CancelAuth
   Suspend
@@ -75,6 +76,7 @@ fn App::work(self : App, actions : Array[workbench::Action]) -> Array[HostEffect
       workbench::Action::CopyOsc52(text) => out.push(HostEffect::Clipboard(text))
       workbench::Action::OpenExternalUrl(url) => out.push(HostEffect::OpenLink(url))
       workbench::Action::BeginAuth => out.push(HostEffect::BeginAuth)
+      workbench::Action::PlainAuthPrompt(url) => out.push(HostEffect::PlainAuthPrompt(url))
       workbench::Action::SubmitAuthCallback(url) => out.push(HostEffect::SubmitAuth(url))
       workbench::Action::CancelAuth => out.push(HostEffect::CancelAuth)
       workbench::Action::StartSafeModePair => out.push(HostEffect::Call(0, "lock.pair", "", obj([("workspace", str(self.workbench.workspace))]), None))

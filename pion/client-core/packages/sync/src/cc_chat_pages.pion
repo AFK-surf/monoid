@@ -196,26 +196,15 @@ fn page_span(db : sql::Sql, table : String, st : String, th : Int) -> (Int, Int)
   }
 }
 
-/// How far a chat goes (`#latest`): its summary's last entry, else the last held.
-fn ClientCore::page_latest(self : ClientCore, st : String, th : Int, last : Option[Int]) -> Int {
-  match last {
-    Some(l) => l
-    None => {
-      let (_, max) = page_span(self.db, "entry", st, th)
-      max
-    }
-  }
-}
-
 /// How much of a chat is here (`topics.ts` `held`): the entries held, how far it goes, and whether all of it is.
 pub fn ClientCore::chat_held(self : ClientCore, st : String, th : Int) -> (Int, Int, Bool) {
   let last = match self.page_summary(st, th) {
-    Some((_, l)) => l
-    None => None
+    Some((_, l)) => l.unwrap_or(0)
+    None => 0
   }
-  let of = self.page_latest(st, th, last)
-  let (count, _) = page_span(self.db, "entry", st, th)
-  (count, of, count >= of)
+  let (count, held_last) = page_span(self.db, "entry", st, th)
+  let latest = if last > held_last { last } else { held_last }
+  (count, latest, count >= latest)
 }
 
 fn page_items(db : sql::Sql, table : String, st : String, th : Int, to : Int) -> Array[(Int, base_codec::Json)] {
@@ -245,7 +234,12 @@ fn ClientCore::page_letters_held(self : ClientCore, st : String, th : Int) -> Op
     Some(s) => s
     None => return None
   }
-  let latest = self.page_latest(st, th, last)
+  let held_last = match store::log_max_n(self.db, "entry", st, th) {
+    sql::SqlResult::Ok(n) => n
+    _ => 0
+  }
+  let listed_last = last.unwrap_or(0)
+  let latest = if listed_last > held_last { listed_last } else { held_last }
   let entries = page_items(self.db, "entry", st, th, latest)
   let tk = st + "\u{1}" + th.to_string()
   if entries.length() < latest && (match self.chat_page_reads.wholes.get(tk) { Some(w) => w; None => 0 }) < latest {
@@ -420,16 +414,7 @@ fn ClientCore::page_people(self : ClientCore, st : String, agents : Array[base_c
       _ => ()
     }
   }
-  let bots : Array[(String, String)] = []
-  for a in agents {
-    match base_codec::json_get(a, "connect") {
-      Some(c) => match present::bot_of(c) {
-        Some(b) => bots.push(b)
-        None => ()
-      }
-      None => ()
-    }
-  }
+  let bots = chat_connect_bots(agents, overview)
   for b in self.slack_names_of(st) {
     bots.push(b)
   }

@@ -35,8 +35,8 @@ pub enum RefreshCause {
 /// where a station's things may move (`#connectOf`, `#profileOf`, `joinable`, `resources`, `#moveShown`).
 fn workspace_view_topics() -> Array[String] {
   [
-    "workspace", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag",
-    "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat", "rigs", "devices",
+    "workspace", "stations", "station", "stationPart", "chats", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag",
+    "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat", "chatWatch", "rigs", "devices",
     "machineLogins", "machineLogin", "chatFeedback", "screenCard", "terminalCard", "preset", "shareIn", "connects",
     "connect", "connectCandidates", "profile", "joinable", "resources", "stationMove", "agentRates",
   ]
@@ -49,7 +49,6 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
     CloudCommit => {
       let out = ["workspaces"]
       push_new(out, workspace_view_topics())
-      out.push("chats")
       out.push("screens")
       out.push("terminals")
       out.push("stationRates")

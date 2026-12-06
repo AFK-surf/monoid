@@ -58,7 +58,14 @@ fn kept_stations_for_profiles(
   let key = profile_rows_key(lang)
   // A source without projected profiles can get its profiles from the cloud roster or
   // a nested legacy overview. Preserve that merge on its normal path.
-  let stmt = "SELECT s.address,s.confirmed,CASE WHEN r.rows IS NULL AND coalesce(json_array_length(p.profiled,'$.profiles'),0)=0 THEN s.json ELSE json_object('id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online','sharing',s.json->'$.sharing') END,r.rows,CASE WHEN r.rows IS NULL THEN p.profiled END,p.profiled_rev FROM station AS s LEFT JOIN station_part_profiles p ON p.address=s.address LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 WHERE s.kind='overview' AND (?2='' OR substr(s.address,1,length(?2)+1)=?2||'/') ORDER BY s.address"
+  let bindings = "CASE WHEN json_array_length(p.profiled,'$.machineLogins') > 0 THEN " +
+  "(SELECT json_group_array(json_object('runtime',value->'$.runtime','email',value->'$.email','machine',value->'$.machine','access',json_object('kind',value->'$.access.kind'))) " +
+  "FROM json_each(p.profiled,'$.profiles') WHERE type='object') END"
+  let stmt = "SELECT s.address,s.confirmed,CASE WHEN r.rows IS NULL AND coalesce(json_array_length(p.profiled,'$.profiles'),0)=0 THEN s.json ELSE " +
+  "json_object('id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online','sharing',s.json->'$.sharing'," +
+  "'machineLogins',p.profiled->'$.machineLogins','machineProfileBindings',json(" + bindings + ")) END," +
+  "r.rows,CASE WHEN r.rows IS NULL THEN p.profiled END,p.profiled_rev FROM station AS s LEFT JOIN station_part_profiles p ON p.address=s.address " +
+  "LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 WHERE s.kind='overview' AND (?2='' OR substr(s.address,1,length(?2)+1)=?2||'/') ORDER BY s.address"
   let rows = match db.all(stmt, params=[base_codec::json_str(key),base_codec::json_str(ws)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
@@ -82,7 +89,7 @@ fn kept_stations_for_profiles(
 
 /// The list and its consumers use the same station row, with the internal window fields kept beside the list's.
 fn profile_rows_key(lang : String) -> String {
-  "pion/1/" + lang + "/accounts"
+  "pion/1/" + lang + "/accounts-v2"
 }
 
 fn keep_prepared_profiles(db : sql::Sql,address : String,profs : Array[base_codec::Json],lang : String,key : String,revision : base_codec::Json,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json) -> (Array[base_codec::Json], sql::SqlResult[Int]) {
