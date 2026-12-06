@@ -193,6 +193,50 @@ test "personal fork: an old chain-only record accepts the winning signed fork an
   pr_must(w.core.personal_standing() == "replaced" && w.core.person_lock_root() == lw_hash(genesis) && persisted.length() == 1, "the station-confirmed foreign root is a replacement notice and leaves the old chain on disk")
 }
 
+test "personal fork replay: a station read stays silent and the next grant restores the displaced device once" {
+  let seed = lw_seed(200)
+  let w = pr_world("personal-replay-after-read", seed, true)
+  let genesis = pl_genesis(seed, Some(ed25519_key_id(lw_keys().a1_sign)))
+  let common = pr_device(seed, "u-alice", 1, lw_hash(genesis), lw_seed(240), 204)
+  let lost_seed = lw_seed(201)
+  let lost = pr_device(seed, "u-alice", 2, lw_hash(common), lost_seed, 202)
+  let win = pr_device_entry(seed, 2, lw_hash(common), "device.remove", lw_seed(240))
+  let chain = [genesis, common, win]
+  pl_pin(w.core, [genesis, common, lost])
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock/person", (200, pr_chains([chain])))
+    station.routes.set("POST /lock/person", (200, "{}"))
+  }
+  w.core.personal_read_soon(None, join=false)
+  let _ = w.rt.run_ready()
+  pr_must(lock_same_hash_seq(w.core.personal_pinned(), chain, native_lock_crypto()), "the station's winning branch displaces the local addition")
+  pr_must(w.h.asked.length() == 0 && w.cloud.asked.length() == 0 && w.s1.count("POST /lock/person") == 0, "a read neither asks the person nor posts a signed change")
+  let addr = ad_station()
+  let signed_grant = fn(request : String, id : Int) -> Unit {
+    w.core.station_memory_told(addr, "adb-grant", ad_grant(request, addr + "/chat", "pending", 1, []))
+    let _ = lw_call(w.core, id, "adb.decide", "{\"station\":\"" + addr + "\",\"request\":\"" + request + "\",\"scope\":\"hour\"}")
+    let _ = w.rt.run_ready()
+  }
+  signed_grant("first", 761)
+  pr_must(w.h.asked.length() == 1 && w.cloud.asked.length() == 1 && w.s1.count("POST /adb") == 0, "the grant's one prompt replays the addition before sending the grant")
+  let posted = pl_last_post(w.cloud)
+  pr_must(posted.length() == 1 && lock_entry_prev(posted[0]) == Some(lw_hash(win)), "only the displaced entry is re-signed after the new head")
+  w.cloud.reply(200, base_codec::json_obj([]))
+  let current = w.core.personal_pinned()
+  let devices = match lock::fold_person(current, "u-alice", native_lock_crypto()) {
+    Ok(state) => state.devices
+    Err(e) => panic(lock::error_msg(e))
+  }
+  pr_must(current.length() == 4 && devices.contains(ed25519_key_id(lost_seed)), "the previously displaced device is back on the committed chain")
+  w.s1.answer("POST /adb", 200, "{}")
+  pr_must(lw_ok(lw_frame(lw_frames(w.core), 761)) && w.s1.count("POST /adb") == 1, "the first signed grant succeeds after replay")
+  let delivered = w.s1.count("POST /lock/person")
+  signed_grant("second", 762)
+  w.s1.answer("POST /adb", 200, "{}")
+  pr_must(lw_ok(lw_frame(lw_frames(w.core), 762)) && w.s1.count("POST /adb") == 2, "the second grant succeeds")
+  pr_must(w.h.asked.length() == 2 && w.cloud.asked.length() == 1 && w.s1.count("POST /lock/person") == delivered, "signing again sends no duplicate lock entry")
+}
+
 test "personal fork replay: signing for a rig restores a displaced entry with the same prompt" {
   let rt = effect::Runtime::new()
   let station = LwStation::new(rt)

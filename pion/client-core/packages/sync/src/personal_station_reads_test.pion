@@ -142,3 +142,36 @@ test "personal station read: a newer 304 also advances the conditional cache" {
   personal_station_read(world)
   pr_must(personal_station_requests(world)[3] == "GET /lock/person inm=current", "a late full response cannot undo the latest 304")
 }
+
+test "personal startup read: the saved key and records share one wait for both callers" {
+  let rt = effect::Runtime::new()
+  let seed = lw_seed(203)
+  let host = PlHost::new(seed)
+  host.id = Some(ed25519_key_id(seed))
+  let core = pl_core(rt, "personal-startup-one-read-wait", host, LwStation::new(rt), [])
+  let own = pl_genesis(seed, None)
+  pl_pin(core, [own])
+  let pending = personal_pending_key("u-alice")
+  host.kv.set(pending, pr4_failed_row(seed, own))
+  host.hold_reads.push(pending)
+  host.hold_reads.push(personal_aside_key("u-alice"))
+  host.hold_reads.push(personal_left_key("u-alice"))
+  host.id_held = true
+
+  let params = "{\"workspace\":\"" + LW_WS + "\"}"
+  pr_must(lw_call(core, 781, "lock.state", params).is_none(), "the cold caller waits")
+  pr_must(lw_call(core, 782, "lock.state", params).is_none(), "the second caller shares the same load")
+  rt.advance(150)
+  pr_must(lw_frames(core).length() == 0, "neither caller is answered during the wait")
+  pr_must(host.id_waiting.length() == 1 && host.held.length() == 3, "the stored key and all three delayed disk reads are in flight together")
+  rt.advance(50)
+  host.release()
+  pr_must(lw_frames(core).length() == 0, "completion still waits for the device key")
+  host.let_id_answer()
+  let replies = lw_frames(core)
+  for id in [781, 782] {
+    let reply = lw_frame(replies, id)
+    pr_must(lw_ok(reply) && base_codec::json_stringify(reply.unwrap_or(base_codec::json_null())).contains("own:f1"), "both callers see the same persisted row after one wait")
+  }
+  pr_must(core.personal_root() == Some(lw_hash(own)) && core.personal_standing() == "member", "the original pin and key are present")
+}

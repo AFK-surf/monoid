@@ -11,6 +11,11 @@ test "personal lock conflict: station evidence decides first, then verified Clou
     let station_lock = pp_genesis(station_seed, station_seed, station_seed)
     let cloud_lock = pp_genesis(remote_seed, remote_seed, remote_seed)
     let foreign = lw_person_genesis(lw_seed(113), "another@example.com")
+    let broken = codec_to_form(j_set_field(form_to_codec(cloud_lock), "sig", base_codec::json_obj([
+      ("key", base_codec::json_str(ed25519_key_id(remote_seed))),
+      ("alg", base_codec::json_str("Ed25519")),
+      ("sig", base_codec::json_str(base_codec::hex_encode(Bytes::new(64)))),
+    ])))
     let addr = LW_WS + "/" + LW_ST
     w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
     w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
@@ -26,7 +31,7 @@ test "personal lock conflict: station evidence decides first, then verified Clou
       pr_must(w.cloud.asked.length() == 1, "a verified station root avoids Cloud readback")
     } else {
       pr_must(w.cloud.asked.length() == 2 && w.cloud.asked[1].1 == "GET", "a station chain for a different account does not exclude Cloud fallback")
-      let entries = if fallback == "cloud" { [cloud_lock] } else if fallback == "broken" { [foreign] } else { [] }
+      let entries = if fallback == "cloud" { [cloud_lock] } else if fallback == "broken" { [broken] } else { [] }
       w.cloud.reply(200, base_codec::json_obj([("entries", lw_codec(entries))]))
     }
     let reply = lw_frame(lw_frames(w.core), 730)
@@ -41,6 +46,25 @@ test "personal lock conflict: station evidence decides first, then verified Clou
       pr_must(approvers.length() == 1 && proto_str(approvers[0], "id") == Some(lw_pub_hex(seed)), "only the verified source's device may be asked")
     } else {
       pr_must(approvers.length() == 0, "unknown roots offer nobody for approval")
+      let reads = w.cloud.asked.length()
+      let _ = lw_call(w.core, 735, "adb.personalRestart", "{\"sub\":\"u-alice\"}")
+      let _ = w.rt.run_ready()
+      pr_must(w.cloud.asked.length() == reads + 1 && w.cloud.asked[reads].1 == "POST", "an explicit restart can attempt a new genesis")
+      let first = w.cloud.asked[reads].3
+      pr_must(proto_str(ad_json(first), "replace").is_none(), "without a verified root no replacement is guessed")
+      let new_chain = lw_posted_entries(first)
+      w.cloud.reply(409, base_codec::json_obj([("error", base_codec::json_str("lock_exists"))]))
+      pr_must(w.cloud.asked.length() == reads + 2 && w.cloud.asked[reads + 1].1 == "GET", "the restart asks which Cloud root the CAS refused")
+      w.cloud.reply(200, base_codec::json_obj([("entries", lw_codec([broken]))]))
+      pr_must(w.cloud.asked.length() == reads + 3 && w.cloud.asked[reads + 2].1 == "POST", "the restart retries the CAS once")
+      let next = w.cloud.asked[reads + 2].3
+      pr_must(proto_str(ad_json(next), "replace") == Some(lw_hash(cloud_lock)) && lock_same_hash_seq(lw_posted_entries(next), new_chain, native_lock_crypto()), "the retry replaces exactly that root with the same signed genesis")
+      for station in [w.s1, w.s2] {
+        station.routes.set("POST /lock/person", (200, "{}"))
+      }
+      w.cloud.reply(200, base_codec::json_obj([]))
+      pr_must(lw_ok(lw_frame(lw_frames(w.core), 735)), "the explicit restart finishes")
+      pr_must(new_chain.length() == 1 && w.core.personal_root() == Some(lw_hash(new_chain[0])) && w.core.personal_standing() == "member", "only the new signed genesis is pinned")
     }
   }
 }
