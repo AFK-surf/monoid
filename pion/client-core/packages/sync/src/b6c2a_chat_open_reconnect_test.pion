@@ -136,22 +136,30 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
       trows.remove(p_str(p, 0) + ":" + p_int(p, 1).to_string())
       return inner.answer(op, args)
     }
-    if stmt == store::sql_chat_set_unread() {
+    if stmt == store::sql_chat_set_unread() || stmt == store::sql_chat_set_unread_legacy_json() {
+      let is_legacy = stmt == store::sql_chat_set_unread_legacy_json()
       let read_up_to = p_int(p, 0)
       let st = p_str(p, 1)
       let th = p_int(p, 2)
       for ck in inner.chats.keys() {
         match inner.chats.get(ck) {
           Some(c) if c.station == st && c.archived == 0 && c.thread == Some(th) && c.unread != 0 => {
-            let last_seq_opt = match base_codec::json_parse(c.json) {
-              base_codec::JsonParseResult::Ok(cj) => match base_codec::json_get(cj, "last") {
-                Some(lm) => match j_opt_u64(lm, "seq") {
-                  Some(v) => Some(v.to_int())
+            let (has_json_unread, last_seq_opt) = match base_codec::json_parse(c.json) {
+              base_codec::JsonParseResult::Ok(cj) => {
+                let has_u = base_codec::json_get(cj, "unread").is_some()
+                let lso = match base_codec::json_get(cj, "last") {
+                  Some(lm) => match j_opt_u64(lm, "seq") {
+                    Some(v) => Some(v.to_int())
+                    None => None
+                  }
                   None => None
                 }
-                None => None
+                (has_u, lso)
               }
-              base_codec::JsonParseResult::Err(_) => None
+              base_codec::JsonParseResult::Err(_) => (false, None)
+            }
+            if has_json_unread != is_legacy {
+              continue
             }
             let covered = match last_seq_opt {
               Some(ls) => read_up_to >= ls

@@ -577,12 +577,12 @@ fn ClientCore::pump_read_thread_k(
               self.read_recovery.confirmed_reads.set(mk, conf_now)
               self.read_recovery.attend_failed.remove(rk)
               match self.read_recovery.queued_target.get(rk) {
-                Some(q) if q > target => {
+                Some(q) if q > conf_now => {
                   self.read_recovery.held_reads.set(rk, q)
-                  let best = if q > conf_now { q } else { conf_now }
-                  self.viewer_marks.reads.set(mk, best)
+                  self.viewer_marks.reads.set(mk, q)
                 }
                 _ => {
+                  self.read_recovery.queued_target.remove(rk)
                   self.read_recovery.held_reads.remove(rk)
                   self.viewer_marks.reads.set(mk, conf_now)
                 }
@@ -591,7 +591,8 @@ fn ClientCore::pump_read_thread_k(
               self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, conf_now, eff_unread))
               self.push_read_affected_subs(st, ws, thread=thread)
               let settled_n = if conf_now > returned_n { conf_now } else { returned_n }
-              self.settle_read_waiters_up_to(rk, target, Ok(settled_n))
+              let settle_up_to = if conf_now > target { conf_now } else { target }
+              self.settle_read_waiters_up_to(rk, settle_up_to, Ok(settled_n))
             }
             sql::SqlResult::Err(sql_e) => {
               let sql_err = protocol::CoreError::{ code: "sql_error", message: sql_e.to_string() }

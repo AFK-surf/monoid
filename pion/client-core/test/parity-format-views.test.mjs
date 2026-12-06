@@ -443,6 +443,7 @@ fn handle(world : World, req : base_codec::Json) -> String {
     }
 
     let held_put8 : Array[(effect::Exit[sync::HttpReply]) -> Unit] = []
+    let put8_count : Array[Int] = [0]
     let held_put9 : Array[(effect::Exit[sync::HttpReply]) -> Unit] = []
     let chat7_raw = jstr(args, "chat7")
     let chat9_raw = jstr(args, "chat9")
@@ -460,7 +461,12 @@ fn handle(world : World, req : base_codec::Json) -> String {
           return
         }
         if method_name == "PUT" && path == "/threads/8/read" {
-          held_put8.push(k)
+          put8_count[0] = put8_count[0] + 1
+          if put8_count[0] == 1 {
+            held_put8.push(k)
+          } else {
+            k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: body }))
+          }
           return
         }
         if method_name == "PUT" && path == "/threads/9/read" {
@@ -520,6 +526,12 @@ fn handle(world : World, req : base_codec::Json) -> String {
     rt.advance(40)
     let _ = rt.run_ready()
 
+    // Seed legacy row c-legacy (with unread: true inside json and made = 3) and verify c-partial starts with made = 3 and no $.unread!
+    io_println(world, base_codec::json_stringify(base_codec::json_obj([
+      ("sql_rpc", base_codec::json_obj([("op", base_codec::json_str("seed_legacy_and_check_initial_7")), ("args", base_codec::json_null())])),
+    ])))
+    let _ = io_read_line(world)
+
     // 1. Subscribe to chats (unread: true) and chats (unread: true, tag: "ops").
     let sub_unread_0 = match core.handle_wire(jstr(args, "subUnreadCmd")) {
       Some((t, _)) => t
@@ -572,6 +584,18 @@ fn handle(world : World, req : base_codec::Json) -> String {
     let _ = rt.run_ready()
     rt.advance(20)
     let _ = rt.run_ready()
+    let conf8_after_late_put = core.effective_read_position(st, 8).unwrap_or(-1)
+    io_println(world, base_codec::json_stringify(base_codec::json_obj([
+      ("sql_rpc", base_codec::json_obj([("op", base_codec::json_str("checkpoint_after_late_put_8")), ("args", base_codec::json_null())])),
+    ])))
+    let _ = io_read_line(world)
+
+    // Explicit chat.read(seq=8) on thread 8 MUST NOT short-circuit because confirmed_reads stayed 5!
+    let _ = core.handle_wire(jstr(args, "read8_8"))
+    let _ = rt.run_ready()
+    rt.advance(20)
+    let _ = rt.run_ready()
+    let conf8_after_explicit_8 = core.effective_read_position(st, 8).unwrap_or(-1)
 
     // 3. Dispatch chat.read(seq=10) on thread 9, arm 1-shot SELECT fault in JS harness right before 200 reply, verify sql_error + retry clean!
     let _ = core.handle_wire(jstr(args, "read9_10_1"))
@@ -614,7 +638,9 @@ fn handle(world : World, req : base_codec::Json) -> String {
         ("subTagAfter5", base_codec::json_str(sub_tag_after_5)),
         ("subUnreadAfter10", base_codec::json_str(sub_unread_after_10)),
         ("subTagAfter10", base_codec::json_str(sub_tag_after_10)),
-        ("conf8AfterLatePut", base_codec::json_int(core.effective_read_position(st, 8).unwrap_or(-1))),
+        ("conf8AfterLatePut", base_codec::json_int(conf8_after_late_put)),
+        ("conf8AfterExplicit8", base_codec::json_int(conf8_after_explicit_8)),
+        ("put8Count", base_codec::json_int(put8_count[0])),
         ("conf9AfterFail", base_codec::json_int(conf9_after_fail)),
         ("conf9AfterRetry", base_codec::json_int(conf9_after_retry)),
         ("frames", base_codec::json_arr(frames_j)),
@@ -1576,7 +1602,9 @@ test("B6c-2a R5 real node:sqlite: partial read keeps boolean chat.unread=1 & unr
 
   let armOneShotSelectFail = false;
   let injectedSelectFailures = 0;
+  let snapInitial7 = null;
   let snapAfterPartial7 = null;
+  let snapAfterLatePut8 = null;
   let snapAfterSelectFail9 = null;
 
   const child = spawn(driverBin, [], { stdio: ["pipe", "pipe", "pipe"] });
@@ -1595,12 +1623,44 @@ test("B6c-2a R5 real node:sqlite: partial read keeps boolean chat.unread=1 & unr
         if (msg.sql_rpc) {
           const { op, args } = msg.sql_rpc;
           try {
-            if (op === "checkpoint_after_partial_7") {
+            if (op === "seed_legacy_and_check_initial_7") {
+              // Pin c-partial to TS-written `made = 3` (no `$.unread` in json) to test exact `made = 3` preservation!
+              db.prepare("UPDATE chat SET made = 3 WHERE station = ? AND id = 'c-partial'").run(stAddr);
+              const legacyJson = JSON.stringify({
+                id: "c-legacy",
+                session: "c-legacy",
+                thread: 7,
+                title: "Legacy JSON Unread Chat",
+                tags: ["ops"],
+                mine: true,
+                unread: true,
+                last: { seq: 10, ts: "10.0", text: "msg-10", author: "agent-1", authorKind: "agent" },
+                lastActiveAt: now - 1500,
+                agents: [{ key: "s-leg", runtime: "agy", model: "gemini-4-neon" }],
+                creator: { id: "u-alice", email: "alice@example.com" },
+              });
+              db.prepare(
+                "INSERT INTO chat (station, id, archived, ord, thread, session, last_active, unread, mine, running, tone, asks, desk, hidden, led, watched, json, made) VALUES (?, 'c-legacy', 0, 2.0, 7, 'c-legacy', ?, 1, 1, 0, 'done', 0, 0, 0, 0, 0, ?, 3)"
+              ).run(stAddr, now - 1500, legacyJson);
+              snapInitial7 = {
+                chat7: db.prepare(`SELECT unread, tone, made, json_type(json, '$.unread') AS jsonUnreadType FROM chat WHERE station = '${stAddr}' AND id = 'c-partial'`).get(),
+                legacy7: db.prepare(`SELECT unread, tone, made, json_type(json, '$.unread') AS jsonUnreadType FROM chat WHERE station = '${stAddr}' AND id = 'c-legacy'`).get(),
+              };
+              child.stdin.write(JSON.stringify({ ok: null }) + "\n");
+            } else if (op === "checkpoint_after_partial_7") {
               snapAfterPartial7 = {
                 th7: db.prepare(`SELECT last, read, unread FROM thread WHERE station = '${stAddr}' AND id = 7`).get(),
-                chat7: db.prepare(`SELECT unread, tone FROM chat WHERE station = '${stAddr}' AND id = 'c-partial'`).get(),
+                chat7: db.prepare(`SELECT unread, tone, made, json_type(json, '$.unread') AS jsonUnreadType FROM chat WHERE station = '${stAddr}' AND id = 'c-partial'`).get(),
+                legacy7: db.prepare(`SELECT unread, tone, made, json_type(json, '$.unread') AS jsonUnreadType FROM chat WHERE station = '${stAddr}' AND id = 'c-legacy'`).get(),
                 tag7: db.prepare(`SELECT unread FROM chat_tag WHERE station = '${stAddr}' AND id = 'c-partial' AND tag = 'ops'`).get(),
+                legacyTag7: db.prepare(`SELECT unread FROM chat_tag WHERE station = '${stAddr}' AND id = 'c-legacy' AND tag = 'ops'`).get(),
                 sm7: db.prepare(`SELECT v FROM shared_mark WHERE station = '${stAddr}' AND kind = 'read' AND k = '7'`).get(),
+              };
+              child.stdin.write(JSON.stringify({ ok: null }) + "\n");
+            } else if (op === "checkpoint_after_late_put_8") {
+              snapAfterLatePut8 = {
+                th8: db.prepare(`SELECT last, read, unread FROM thread WHERE station = '${stAddr}' AND id = 8`).get(),
+                sm8: db.prepare(`SELECT v FROM shared_mark WHERE station = '${stAddr}' AND kind = 'read' AND k = '8'`).get(),
               };
               child.stdin.write(JSON.stringify({ ok: null }) + "\n");
             } else if (op === "arm_1shot_thread_select_fail") {
@@ -1656,7 +1716,7 @@ test("B6c-2a R5 real node:sqlite: partial read keeps boolean chat.unread=1 & unr
           overviewJson: JSON.stringify({ id: "st-1", name: "st-1", online: true }),
           marksJson: JSON.stringify({ reads: { "7": 2, "8": 2, "9": 2 }, pins: {}, kept: [], hidden: [], muted: [], dismissed: [], selves: [] }),
           threadsJson: JSON.stringify([
-            { id: 7, last: 10, read: 2, unread: 8, sortAt: 10, createdAt: 1, surface: "chat" },
+            { id: 7, last: 10, read: 2, unread: 1, sortAt: 10, createdAt: 1, surface: "chat" },
             { id: 8, last: 10, read: 2, unread: 8, sortAt: 9, createdAt: 1, surface: "chat" },
             { id: 9, last: 10, read: 2, unread: 8, sortAt: 8, createdAt: 1, surface: "chat" },
           ]),
@@ -1666,6 +1726,7 @@ test("B6c-2a R5 real node:sqlite: partial read keeps boolean chat.unread=1 & unr
           read7_5: JSON.stringify({ id: 20, call: "chat.read", params: { station: stAddr, thread: 7, seq: 5 } }),
           read7_10: JSON.stringify({ id: 21, call: "chat.read", params: { station: stAddr, thread: 7, seq: 10 } }),
           read8_5: JSON.stringify({ id: 30, call: "chat.read", params: { station: stAddr, thread: 8, seq: 5 } }),
+          read8_8: JSON.stringify({ id: 31, call: "chat.read", params: { station: stAddr, thread: 8, seq: 8 } }),
           put8Reply: JSON.stringify({ n: 5 }),
           put9Reply: JSON.stringify({ n: 10 }),
           read9_10_1: JSON.stringify({ id: 40, call: "chat.read", params: { station: stAddr, thread: 9, seq: 10 } }),
@@ -1678,36 +1739,54 @@ test("B6c-2a R5 real node:sqlite: partial read keeps boolean chat.unread=1 & unr
   assert.ok(result.ok, `e2e_r5_read_reconcile failed: ${result.err}`);
   const out = result.ok;
 
-  // 1. R5 P1-1 on real SQLite (`chat_unread` + `chat_tag_unread` indexes + `chat_tag_set` trigger):
-  assert.ok(out.subUnread0.includes('"c-partial"'), "initial chats(unread:true) contains c-partial");
-  assert.ok(out.subTag0.includes('"c-partial"'), "initial chats(unread:true, tag:'ops') contains c-partial");
+  // 1. R5 P1-1 + R6 P2-1 + R6 P2-3 on real SQLite (`chat_unread` + `chat_tag_unread` indexes + `chat_tag_set` & `chat_made_set` triggers):
+  assert.equal(snapInitial7.chat7.made, 3, "TS-formatted row c-partial starts with made === 3");
+  assert.equal(snapInitial7.chat7.jsonUnreadType, null, "TS-formatted row c-partial starts with no $.unread in json");
+  assert.equal(snapInitial7.legacy7.made, 3, "legacy row c-legacy starts with made === 3");
+  assert.equal(snapInitial7.legacy7.jsonUnreadType, "true", "legacy row c-legacy starts with $.unread === true in json");
+  assert.ok(out.subUnread0.includes('"c-partial"') && out.subUnread0.includes('"c-legacy"'), "initial chats(unread:true) contains c-partial and c-legacy");
+  assert.ok(out.subTag0.includes('"c-partial"') && out.subTag0.includes('"c-legacy"'), "initial chats(unread:true, tag:'ops') contains c-partial and c-legacy");
   assert.equal(snapAfterPartial7.th7.read, 5, "partial read(5) updates thread.read to 5");
-  assert.equal(snapAfterPartial7.th7.unread, 5, "partial read(5) on last=10 updates thread.unread to 5");
-  assert.equal(snapAfterPartial7.chat7.unread, 1, "partial read(5) keeps boolean chat.unread === 1 (NEVER 5!)");
+  assert.equal(snapAfterPartial7.th7.unread, 1, "R6 P2-1: partial read(5) on last=10, unread=1 preserves thread.unread === 1 (never inflated to 5!)");
+  assert.equal(snapAfterPartial7.chat7.unread, 1, "partial read(5) keeps boolean chat.unread === 1");
   assert.equal(snapAfterPartial7.chat7.tone, "done", "partial read(5) keeps tone === 'done'");
+  assert.equal(snapAfterPartial7.chat7.made, 3, "partial read(5) keeps c-partial made === 3");
   assert.equal(snapAfterPartial7.tag7.unread, 1, "partial read(5) keeps chat_tag.unread === 1");
+  assert.equal(snapAfterPartial7.legacyTag7.unread, 1, "partial read(5) keeps legacy chat_tag.unread === 1");
   assert.equal(snapAfterPartial7.sm7?.v, "5", "partial read(5) writes shared_mark = '5'");
   assert.ok(out.subUnreadAfter5.includes('"c-partial"'), "chats(unread:true) STILL hits c-partial after partial read(5)");
   assert.ok(out.subTagAfter5.includes('"c-partial"'), "chats(unread:true, tag:'ops') STILL hits c-partial after partial read(5)");
 
   const th7Final = db.prepare(`SELECT read, unread FROM thread WHERE station = '${stAddr}' AND id = 7`).get();
-  const chat7Final = db.prepare(`SELECT unread, tone FROM chat WHERE station = '${stAddr}' AND id = 'c-partial'`).get();
+  const chat7Final = db.prepare(`SELECT unread, tone, made, json_type(json, '$.unread') AS jsonUnreadType FROM chat WHERE station = '${stAddr}' AND id = 'c-partial'`).get();
+  const legacy7Final = db.prepare(`SELECT unread, tone, made, json_type(json, '$.unread') AS jsonUnreadType FROM chat WHERE station = '${stAddr}' AND id = 'c-legacy'`).get();
   const tag7Final = db.prepare(`SELECT unread FROM chat_tag WHERE station = '${stAddr}' AND id = 'c-partial' AND tag = 'ops'`).get();
+  const legacyTag7Final = db.prepare(`SELECT unread FROM chat_tag WHERE station = '${stAddr}' AND id = 'c-legacy' AND tag = 'ops'`).get();
   assert.equal(th7Final.read, 10);
   assert.equal(th7Final.unread, 0);
   assert.equal(chat7Final.unread, 0, "full read(10) clears chat.unread to 0");
   assert.equal(chat7Final.tone, null, "full read(10) clears tone='done' to NULL");
+  assert.equal(chat7Final.jsonUnreadType, null, "c-partial json still has no $.unread");
+  assert.equal(chat7Final.made, 3, "R6 P2-3: full read(10) on normal TS row preserves made === 3 (NOT null!)");
   assert.equal(tag7Final.unread, 0, "chat_tag_set trigger clears chat_tag.unread to 0 on full read(10)");
-  assert.ok(!out.subUnreadAfter10.includes('"c-partial"'), "chats(unread:true) removes c-partial after full read(10)");
-  assert.ok(!out.subTagAfter10.includes('"c-partial"'), "chats(unread:true, tag:'ops') removes c-partial after full read(10)");
+  assert.equal(legacy7Final.unread, 0, "full read(10) clears legacy row unread to 0");
+  assert.equal(legacy7Final.tone, null, "full read(10) clears legacy row tone='done' to NULL");
+  assert.equal(legacy7Final.jsonUnreadType, null, "R6 P2-3: full read(10) strips $.unread from legacy row json");
+  assert.equal(legacy7Final.made, -3, "R6 P2-3: legacy row flips made 3 -> -3 (never null)");
+  assert.equal(legacyTag7Final.unread, 0, "chat_tag_set trigger clears legacy chat_tag.unread to 0");
+  assert.ok(!out.subUnreadAfter10.includes('"c-partial"') && !out.subUnreadAfter10.includes('"c-legacy"'), "chats(unread:true) removes both rows after full read(10)");
+  assert.ok(!out.subTagAfter10.includes('"c-partial"') && !out.subTagAfter10.includes('"c-legacy"'), "chats(unread:true, tag:'ops') removes both rows after full read(10)");
 
-  // 2. R5 P1-2 on real SQLite: newer summary (`thread.read = 8`) ahead of late `PUT(5)` NEVER regresses!
-  const th8Final = db.prepare(`SELECT read, unread FROM thread WHERE station = '${stAddr}' AND id = 8`).get();
+  // 2. R5 P1-2 + R6 P1-1 on real SQLite: newer summary (`thread.read = 8`) ahead of late `PUT(5)` NEVER regresses `thread`,
+  //    AND NEVER promotes unconfirmed disk `thread.read = 8` into `shared_mark` / `confirmed_reads` (`5`), so subsequent `chat.read(8)` sends `PUT(8)`!
+  assert.equal(snapAfterLatePut8.th8.read, 8, "late PUT(5) must NOT regress thread.read from 8");
+  assert.equal(snapAfterLatePut8.th8.unread, 2, "late PUT(5) must NOT regress thread.unread from 2");
+  assert.equal(snapAfterLatePut8.sm8?.v, "5", "R6 P1-1: unconfirmed disk thread.read=8 NOT promoted into shared_mark ('5')");
+  assert.equal(out.conf8AfterLatePut, 5, "R6 P1-1: effective_read_position after late PUT(5) is 5 (NOT 8)");
+  assert.equal(out.put8Count, 2, "R6 P1-1: subsequent explicit chat.read(8) was NOT short-circuited and dispatched PUT(8)");
   const sm8Final = db.prepare(`SELECT v FROM shared_mark WHERE station = '${stAddr}' AND kind = 'read' AND k = '8'`).get();
-  assert.equal(th8Final.read, 8, "late PUT(5) must NOT regress thread.read from 8");
-  assert.equal(th8Final.unread, 2, "late PUT(5) must NOT regress thread.unread from 2");
-  assert.equal(sm8Final?.v, "8", "late PUT(5) must persist monotonic shared_mark = '8' (never '5')");
-  assert.equal(out.conf8AfterLatePut, 8, "effective_read_position on thread 8 must be 8");
+  assert.equal(sm8Final?.v, "8", "explicit chat.read(8) persisted shared_mark = '8'");
+  assert.equal(out.conf8AfterExplicit8, 8, "explicit chat.read(8) advanced effective_read_position to 8");
 
   // 3. R5 P2-1 on real SQLite: 1-shot SELECT failure rolls back Burst tx cleanly without clearing unread or advancing confirmed_reads!
   assert.equal(injectedSelectFailures, 1, "exactly 1 SELECT fault injected");
