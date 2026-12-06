@@ -108,6 +108,8 @@ struct TurnOwner {
   told : Option[(Array[base_codec::Json]) -> Unit]
   // Cached connect bot identities (id -> (botName, botUserId)) refreshed on startup / overview updates (no per-turn disk reads).
   connect_bots : Map[String, (String, String)]
+  // Per-account model_unsupported negative cache, 402 credit strike debounce/cooldown, and subscription allowance_spent.
+  failover : FailoverState
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
@@ -127,7 +129,24 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
     Ok(None) => return Ok(())
     Err(err) => return Err(err.message)
   }
-  match error { Some(msg) => { let _ = turn_notice(w,db,key,turn,msg) }; None => () }
+  match error {
+    Some(msg) => {
+      if msg.starts_with("model_unsupported:") {
+        let why = msg.slice(18, msg.length()).trim()
+        let lang = if data != "" { host_upkeep::config_lang(w, data).lang } else { station_ops::Lang::Zh }
+        let (text, code) = failure_notice_coded("model_unsupported", why, lang)
+        let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+          let tid = match sql_db::row_val(row, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => return Ok(()) }
+          let m = station_store::NewMessage::{thread:tid,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:clock_now_ms(w)}
+          let _ = station_store::insert_message_in_tx(t, m, notice=Some(station_store::EntryNotice::coded(code)))?
+          Ok(())
+        })
+      } else {
+        let _ = turn_notice(w,db,key,turn,msg)
+      }
+    }
+    None => ()
+  }
   let detail = match error { Some(msg) => base_codec::json_str(msg); None => base_codec::json_null() }
   e.store("endTurn",[id,base_codec::json_str(if error.is_none() { "completed" } else { "failed" }),detail,sql_db::row_val(row,"declared"),sql_db::row_val(row,"wait_seconds")])?
   if keep_running { return Ok(()) }

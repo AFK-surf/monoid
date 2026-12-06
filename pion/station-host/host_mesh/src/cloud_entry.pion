@@ -115,15 +115,26 @@ pub fn config_path(w : World, data : String) -> String {
 /// unparsable file names none, as Node's config reader keeps the last good one and starts with none.
 pub struct CloudEntryWatch {
   path : String
+  provider : Option[() -> Result[Option[CloudEntry], String]]
   mut stat_sig : String
   mut last : Result[Option[CloudEntry], String]
 }
 
-pub fn CloudEntryWatch::new(path : String) -> CloudEntryWatch {
-  CloudEntryWatch::{ path: path, stat_sig: "", last: Ok(None) }
+pub fn CloudEntryWatch::new(
+  path : String,
+  provider : Option[() -> Result[Option[CloudEntry], String]] = None,
+) -> CloudEntryWatch {
+  CloudEntryWatch::{ path: path, provider: provider, stat_sig: "", last: Ok(None) }
 }
 
 pub fn CloudEntryWatch::read(self : CloudEntryWatch) -> Result[Option[CloudEntry], String] {
+  match self.provider {
+    Some(f) => {
+      self.last = f()
+      return self.last
+    }
+    None => ()
+  }
   let sig = match station_sys::stat_raw_err(self.path) {
     Ok(s) => s
     Err(_) => {

@@ -124,6 +124,46 @@ pub fn AcceptLoop::on_served(self : AcceptLoop, conn_id : Int64) -> Option[Close
   }
 }
 
+/// Complete serving `conn_id` after an error (`station/src/mesh/accept.ts`):
+/// invokes caller-provided `on_failed(err, conn_id)` when given, otherwise formats the default
+/// `INFO mesh: connection ended {"error":"..."}` log line, and closes `conn_id` unless handler already closed it.
+pub fn AcceptLoop::on_served_failed(
+  self : AcceptLoop,
+  conn_id : Int64,
+  error_text : String,
+  on_failed : Option[(String, Int64) -> Unit] = None,
+) -> (Option[String], Option[CloseDirective]) {
+  let default_log = match on_failed {
+    Some(cb) => {
+      cb(error_text, conn_id)
+      None
+    }
+    None => Some("INFO mesh: connection ended {\"error\":\"" + error_text + "\"}")
+  }
+  (default_log, self.on_served(conn_id))
+}
+
+/// Drain and close every active connection with code 0 + `closing_reason` (skipping handler-closed ones).
+/// Used on shutdown, accept failure, and own-scope EOF.
+pub fn AcceptLoop::drain_all(self : AcceptLoop) -> Array[CloseDirective] {
+  let dirs : Array[CloseDirective] = []
+  let ids = self.active.keys()
+  for id in ids {
+    match self.on_served(id) {
+      Some(d) => dirs.push(d)
+      None => ()
+    }
+  }
+  dirs
+}
+
+/// Endpoint reached EOF (`accept` returned None):
+/// - `caller_scoped == false` (own scope): drains and closes all active connections immediately.
+/// - `caller_scoped == true` (caller-supplied scope): leaves active connections open until `drain_all()` runs.
+pub fn AcceptLoop::on_eof(self : AcceptLoop, caller_scoped : Bool) -> Array[CloseDirective] {
+  if caller_scoped { [] } else { self.drain_all() }
+}
+
 // ── Zero-payload packet storm detector (mirrors `station/src/mesh/storms.ts`) ──
 
 pub struct TrafficSample {

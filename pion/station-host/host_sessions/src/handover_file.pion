@@ -291,7 +291,7 @@ fn take_up_notices(db : sql_db::Db, owner : TurnOwner, notices : Map[String, Arr
 // What the process before left its sessions, taken up: their waits armed again, and what it told them and they had not
 // taken told them again (hub.ts `takeUp`).
 fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64) -> Unit {
-  restore_waiting_timers(db, owner, handed.waiting, now, now_mono)
+  let _ = recover_startup_sessions(db, owner, handed.waiting, now, now_mono)
   take_up_notices(db, owner, handed.notices, now)
 }
 

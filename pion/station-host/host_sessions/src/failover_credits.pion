@@ -1,0 +1,355 @@
+import "base_codec"
+import "sql_db"
+import "station_common"
+import "station_drivers"
+import "station_ops"
+import "station_store"
+
+// Per-account failover state:
+// - `model_unsupported` negative cache (10m TTL, accountKey-shared, early clear once a newer check omits the model)
+// - API key 402/credit transient strike debounce (15s -> 30s -> failover) + 15m temporary cooldown
+// - Subscription allowance spent tracking (survives 100%+overage quota refreshes until explicit reset)
+// - Overage credits notice formatting & restart-persistent SQLite deduplication (`accounts.ts`, `hub.ts`)
+
+let MODEL_UNSUPPORTED_FOR_MS : Int64 = 600000L
+let CREDIT_STRIKE_WINDOW_MS : Int64 = 300000L
+let CREDIT_STRIKE_MIN_GAP_MS : Int64 = 10000L
+let CREDIT_COOLDOWN_MS : Int64 = 900000L
+let CREDIT_RETRY_DELAYS_S : Array[Int] = [15, 30]
+
+struct UnsupportedModelEntry {
+  model : Option[String]
+  at : Int64
+}
+
+struct CreditStrike {
+  count : Int
+  last_at : Int64
+}
+
+struct FailoverState {
+  unsupported_models : Map[String, Array[UnsupportedModelEntry]]
+  credit_strikes : Map[String, CreditStrike]
+  credit_spent : Map[String, Int64]
+  allowance_spent : Map[String, Int64]
+  mut on_refresh_models : Option[(String) -> Unit]
+}
+
+fn FailoverState::new() -> FailoverState {
+  FailoverState::{
+    unsupported_models: Map::new(),
+    credit_strikes: Map::new(),
+    credit_spent: Map::new(),
+    allowance_spent: Map::new(),
+    on_refresh_models: None,
+  }
+}
+
+enum SpendOutcome {
+  Retry(Int)
+  Switched(String, String)
+  Exhausted
+}
+
+fn failover_same_model(a : String, b : String) -> Bool {
+  station_common::ascii_lower(a.trim()) == station_common::ascii_lower(b.trim())
+}
+
+fn failover_account_key(db : sql_db::Db, id : String) -> String {
+  match db.first("SELECT check_json FROM profile_status WHERE profile=?1", [base_codec::json_str(id)]) {
+    Ok(Some(row)) => match base_codec::json_parse(text_column(row, "check_json")) {
+      Ok(j) => {
+        let acct = field(j, "account").trim()
+        if acct != "" { "account:" + acct } else { id }
+      }
+      _ => id
+    }
+    _ => id
+  }
+}
+
+fn FailoverState::note_turn_succeeded(self : FailoverState, db : sql_db::Db, profile_id : String) -> Unit {
+  if profile_id == "" { return }
+  let acct_key = failover_account_key(db, profile_id)
+  let _ = self.credit_strikes.remove(acct_key)
+}
+
+fn FailoverState::reset_allowance(self : FailoverState, db : sql_db::Db, profile_id : String) -> Unit {
+  if profile_id == "" { return }
+  let acct_key = failover_account_key(db, profile_id)
+  let _ = self.allowance_spent.remove(acct_key)
+  let _ = self.credit_spent.remove(acct_key)
+  let _ = self.credit_strikes.remove(acct_key)
+}
+
+fn FailoverState::is_spent(self : FailoverState, acct_key : String, now_ms : Int64) -> Bool {
+  if self.allowance_spent.contains(acct_key) { return true }
+  match self.credit_spent.get(acct_key) {
+    Some(at) => {
+      if now_ms - at <= CREDIT_COOLDOWN_MS {
+        true
+      } else {
+        let _ = self.credit_spent.remove(acct_key)
+        false
+      }
+    }
+    None => false
+  }
+}
+
+fn FailoverState::mark_model_unsupported(
+  self : FailoverState,
+  db : sql_db::Db,
+  profile_id : String,
+  ran_model : Option[String],
+  now_ms : Int64,
+) -> Unit {
+  if profile_id == "" { return }
+  let acct_key = failover_account_key(db, profile_id)
+  let kept : Array[UnsupportedModelEntry] = []
+  match self.unsupported_models.get(acct_key) {
+    Some(prev) => {
+      for e in prev {
+        if now_ms - e.at > MODEL_UNSUPPORTED_FOR_MS { continue }
+        let dup = match (ran_model, e.model) {
+          (None, None) => true
+          (Some(a), Some(b)) => failover_same_model(a, b)
+          _ => false
+        }
+        if !dup { kept.push(e) }
+      }
+    }
+    None => ()
+  }
+  kept.push(UnsupportedModelEntry::{ model: ran_model, at: now_ms })
+  self.unsupported_models.set(acct_key, kept)
+  match self.on_refresh_models {
+    Some(f) => f(profile_id)
+    None => ()
+  }
+}
+
+fn FailoverState::is_model_unsupported(
+  self : FailoverState,
+  db : sql_db::Db,
+  profile_id : String,
+  model : Option[String],
+  default_model : Option[String],
+  now_ms : Int64,
+) -> Bool {
+  let acct_key = failover_account_key(db, profile_id)
+  let list = match self.unsupported_models.get(acct_key) {
+    Some(xs) if xs.length() > 0 => xs
+    _ => return false
+  }
+  let health = candidate_health(db, profile_id)
+  let (checked_at, listed_models) = match health.check {
+    Some(c) => (c.checked_at, c.models)
+    None => (0L, [])
+  }
+  let kept : Array[UnsupportedModelEntry] = []
+  for e in list {
+    if now_ms - e.at > MODEL_UNSUPPORTED_FOR_MS { continue }
+    let converged = match e.model {
+      Some(em) if checked_at > e.at && listed_models.length() > 0 => {
+        let mut still_listed = false
+        for m in listed_models {
+          if failover_same_model(m, em) { still_listed = true; break }
+        }
+        !still_listed
+      }
+      _ => false
+    }
+    if !converged { kept.push(e) }
+  }
+  if kept.length() > 0 {
+    self.unsupported_models.set(acct_key, kept)
+  } else {
+    let _ = self.unsupported_models.remove(acct_key)
+    return false
+  }
+  let ran = match model { Some(m) if m != "" => Some(m); _ => default_model }
+  for e in kept {
+    let matched = match (ran, e.model) {
+      (None, None) => true
+      (Some(a), Some(b)) => failover_same_model(a, b)
+      _ => false
+    }
+    if matched { return true }
+  }
+  false
+}
+
+fn billed_per_use_entry(entry : base_codec::Json) -> Bool {
+  let kind = field(prop(entry, "access"), "kind")
+  kind == "api-provider" || kind == "anthropic-api" || kind == "openai-api" || kind == "api-key"
+}
+
+fn profile_display_name(cfg : base_codec::Json, id : String) -> String {
+  match prop(cfg, "profiles") {
+    Arr(items) => {
+      for entry in items {
+        if field(entry, "id") == id {
+          let n = field(entry, "name").trim()
+          return if n != "" { n } else { id }
+        }
+      }
+      id
+    }
+    _ => id
+  }
+}
+
+fn find_profile_entry(cfg : base_codec::Json, id : String) -> Option[base_codec::Json] {
+  match prop(cfg, "profiles") {
+    Arr(items) => {
+      for entry in items {
+        if field(entry, "id") == id { return Some(entry) }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn failure_first_line(said : String) -> String {
+  let trimmed = said.trim()
+  let nl = trimmed.index_of("\n")
+  let first = if nl >= 0 { trimmed.slice(0, nl).trim() } else { trimmed }
+  if first.length() > 200 { first.slice(0, 199).trim() + "…" } else { first }
+}
+
+// `actor.ts` `failureNoticeCoded` for `model_unsupported` (and general failure reasons):
+// produces `station.notice.modelWhy` with `failed: true` and the provider's first line, never auth expired.
+fn failure_notice_coded(reason : String, message : String, lang : station_ops::Lang) -> (String, base_codec::Json) {
+  let key_base = if reason == "rate_limit" {
+    "rateLimit"
+  } else if reason == "other" {
+    "failed"
+  } else if reason == "model_unsupported" {
+    "model"
+  } else {
+    reason
+  }
+  let why = if reason == "model" || reason == "model_unsupported" || reason == "other" {
+    failure_first_line(message)
+  } else {
+    ""
+  }
+  let code = if why == "" {
+    station_ops::notice_code("station.notice." + key_base, failed=true)
+  } else {
+    station_ops::notice_code("station.notice." + key_base + "Why", args=[("why", base_codec::json_str(why))], failed=true)
+  }
+  let head = station_ops::notice_words(lang, code)
+  let trimmed = message.trim()
+  let text = if trimmed == "" { "⚠️ " + head } else { "⚠️ " + head + "\n\n```\n" + trimmed + "\n```" }
+  (text, code)
+}
+
+// `accounts.ts:93-100` `formatCreditsDecimal`: comma-grouped integer part + up to 2 trimmed decimal digits.
+fn format_credits_decimal(text : String) -> String {
+  let s = text.trim()
+  if s == "" { return "" }
+  let neg = s.starts_with("-")
+  let body = if neg { s.slice(1, s.length()) } else { s }
+  let dot = body.index_of(".")
+  let raw_whole = if dot >= 0 { body.slice(0, dot) } else { body }
+  let raw_frac = if dot >= 0 { body.slice(dot + 1, body.length()) } else { "" }
+  if raw_whole.length() == 0 { return s }
+  for i in 0..<raw_whole.length() {
+    let c = raw_whole.code_unit_at(i)
+    if c < 48 || c > 57 { return s }
+  }
+  for i in 0..<raw_frac.length() {
+    let c = raw_frac.code_unit_at(i)
+    if c < 48 || c > 57 { return s }
+  }
+  let mut start = 0
+  while start + 1 < raw_whole.length() && raw_whole.code_unit_at(start) == 48 { start += 1 }
+  let whole_digits = raw_whole.slice(start, raw_whole.length())
+  let mut grouped = ""
+  let len = whole_digits.length()
+  for i in 0..<len {
+    if i > 0 && (len - i) % 3 == 0 { grouped = grouped + "," }
+    grouped = grouped + whole_digits.slice(i, i + 1)
+  }
+  let frac2 = if raw_frac.length() > 2 { raw_frac.slice(0, 2) } else { raw_frac }
+  let mut fend = frac2.length()
+  while fend > 0 && frac2.code_unit_at(fend - 1) == 48 { fend -= 1 }
+  let frac = frac2.slice(0, fend)
+  let sign = if neg && (grouped != "0" || frac != "") { "-" } else { "" }
+  if frac != "" { sign + grouped + "." + frac } else { sign + grouped }
+}
+
+// `accounts.ts:107-115` `overageCreditsCode`: structured NoticeCode for overage credits notice.
+fn overage_credits_code(profile_name : String, credits : station_drivers::QuotaCredits) -> base_codec::Json {
+  if credits.unlimited {
+    return station_ops::notice_code("station.notice.overageCreditsUnlimited", args=[("profile", base_codec::json_str(profile_name))])
+  }
+  if credits.overage {
+    return station_ops::notice_code("station.notice.overageBudget", args=[("profile", base_codec::json_str(profile_name))])
+  }
+  let raw = credits.balance.unwrap_or("0").trim()
+  let credits_arg = if station_common::ascii_lower(raw).ends_with("cu") {
+    let num_part = raw.slice(0, raw.length() - 2).trim()
+    base_codec::json_str(format_credits_decimal(num_part) + " CU")
+  } else {
+    station_ops::notice_code("station.notice.creditsBalance", args=[("balance", base_codec::json_str(format_credits_decimal(raw)))])
+  }
+  station_ops::notice_code(
+    "station.notice.overageCredits",
+    args=[("profile", base_codec::json_str(profile_name)), ("credits", credits_arg)],
+  )
+}
+
+// Posts an overage-credits notice once per active overage window (`hub.ts:3320-3350`),
+// deduplicating against SQLite `entries` so it survives station restarts and re-posts after a reset.
+fn maybe_post_overage_notice(
+  db : sql_db::Db,
+  key : String,
+  profile_name : String,
+  quota : Option[station_drivers::ProfileQuota],
+  now_ms : Int64,
+  lang : station_ops::Lang,
+) -> Result[Bool, sql_db::SqlError] {
+  let (_, since_ms, credits) = match station_drivers::overage_window_since_ms(quota, now_ms) {
+    Some(v) => v
+    None => return Ok(false)
+  }
+  let tid = match db.first(
+    "SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY (t.home = ?1) DESC, t.id DESC LIMIT 1",
+    [base_codec::json_str(key)],
+  )? {
+    Some(r) => int_column(r, "id")
+    None => return Ok(false)
+  }
+  let existing = db.first(
+    "SELECT 1 FROM entries WHERE thread = ?1 AND author_kind = 'station' AND at >= ?2 AND notice LIKE '%\"station.notice.overageCredits\"%' LIMIT 1",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(since_ms)],
+  )?
+  if existing.is_some() { return Ok(false) }
+  let code = overage_credits_code(profile_name, credits)
+  let text = station_ops::notice_words(lang, code)
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let msg = station_store::NewMessage::{
+      thread: tid,
+      ts: None,
+      author_kind: "station",
+      author: "station",
+      agent_identity: None,
+      text: Some(text),
+      attachments: None,
+      quotes: None,
+      declared: None,
+      client: None,
+      card: None,
+      options: None,
+      proposal: None,
+      at: now_ms,
+    }
+    let _ = station_store::insert_message_in_tx(t, msg, notice=Some(station_store::EntryNotice::coded(code)))?
+    Ok(())
+  })?
+  Ok(true)
+}

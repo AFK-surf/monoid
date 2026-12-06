@@ -127,6 +127,88 @@ fn starts_afresh_for(
   )
 }
 
+// `actor.ts:556-558` `shouldCarrySubagents`: carries Claude subagents across an account switch
+// unless the left runtime session belonged to a different runtime (e.g. codex).
+fn should_carry_subagents(
+  db : sql_db::Db,
+  key : String,
+  from_id : String,
+  target_runtime : String,
+  use_point_lookup : Bool = true,
+) -> Bool {
+  if target_runtime != "claude" || from_id == "" { return false }
+  let k = base_codec::json_str(key)
+  if use_point_lookup {
+    match readops_core::runtime_session_source(db, k, from_id) {
+      Ok(Some(src)) => src.runtime == "" || src.runtime == target_runtime
+      Ok(None) => true
+      Err(_) => true
+    }
+  } else {
+    match db.first("SELECT runtime FROM runtime_sessions WHERE session_key=?1 AND id=?2 LIMIT 1", [k, base_codec::json_str(from_id)]) {
+      Ok(Some(r)) => {
+        let rt = text_column(r, "runtime")
+        rt == "" || rt == target_runtime
+      }
+      _ => true
+    }
+  }
+}
+
+// `afresh.ts:94-114` `carrySubagents`: clones/copies `<project>/<from>/subagents/agent-<id>.{jsonl,meta.json}`
+// into `<project>/<to>/subagents/` so resumed subagents keep their transcripts across account switches.
+fn carry_subagents_in_project(
+  project_dir : String,
+  from_id : String,
+  to_id : String,
+  subagent_ids : Array[String],
+) -> Array[String] {
+  let carried : Array[String] = []
+  if subagent_ids.length() == 0 || from_id == "" || to_id == "" || from_id == to_id { return carried }
+  let src_dir = project_dir + "/" + from_id + "/subagents"
+  let dst_dir = project_dir + "/" + to_id + "/subagents"
+  for id in subagent_ids {
+    let jsonl_src = src_dir + "/agent-" + id + ".jsonl"
+    if station_sys::stat_raw_err(jsonl_src).is_err() { continue }
+    if !station_sys::mkdir_p(dst_dir) { continue }
+    let mut ok = true
+    for ext in ["jsonl", "meta.json"] {
+      let sp = src_dir + "/agent-" + id + "." + ext
+      let dp = dst_dir + "/agent-" + id + "." + ext
+      if station_sys::stat_raw_err(sp).is_err() { continue }
+      match station_sys::clone_file(sp, dp, false) {
+        Ok(_) => ()
+        Err(_) => {
+          match station_sys::read_file_strict(sp) {
+            Ok(bytes) => {
+              if !station_sys::write_file_atomic(dp, bytes) { ok = false }
+            }
+            Err(_) => { ok = false }
+          }
+        }
+      }
+    }
+    if ok { carried.push(id) }
+  }
+  carried
+}
+
+fn carry_subagents_for_switch(
+  db : sql_db::Db,
+  key : String,
+  from_id : String,
+  to_id : String,
+  target_runtime : String,
+  project_dir : String,
+  subagent_ids : Array[String],
+  use_point_lookup : Bool = true,
+) -> Array[String] {
+  if !should_carry_subagents(db, key, from_id, target_runtime, use_point_lookup=use_point_lookup) {
+    return []
+  }
+  carry_subagents_in_project(project_dir, from_id, to_id, subagent_ids)
+}
+
 // A prompt line (runner.pion `user_line`) with `note` before what it says (actor.ts `promptFor`).
 fn noted_prompt(prompt : String, note : String) -> String {
   let j = match base_codec::json_parse(prompt.trim()) { Ok(j) => j; Err(_) => return prompt }

@@ -5,21 +5,22 @@
   "files": [
     {
       "ts_file": "station/test/accept.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
           "test": "accept loop routes ALPN, defaults unbounded, preserves handler close, and drains on shutdown"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
+          "test": "parity(accept): failed connection default log, custom failed callback, own vs caller-scoped EOF, and accept-error drain"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/accept.test.ts:70-85 default failed served connection log formatting",
-        "station/test/accept.test.ts:97-116 EOF connection lifetime across own vs caller-supplied FiberSet scopes",
-        "station/test/accept.test.ts:118-126 AcceptLoop custom failed callback on served connection error",
-        "station/test/accept.test.ts:128-137 AcceptLoop stops on non-recoverable accept error and closes active served connections"
+      "bugs_fixed": [
+        "Added AcceptLoop::on_served_failed, AcceptLoop::drain_all, and AcceptLoop::on_eof in pion/station-main/packages/mesh_accept/src/accept.pion and wired them into ServeEndpoint in pion/station-main/packages/station_mesh/src/serve.pion"
       ],
-      "notes": "mesh_accept::accept_test covers ALPN routing, unbounded default, handler close preservation, and normal on_served close directives."
+      "missing_assertions": [],
+      "notes": "Full accept.test.ts parity verified against production mesh_accept::AcceptLoop (wired into station_mesh::ServeEndpoint): ALPN routing, default failed-connection log formatting, custom failed callback, own vs caller-scoped EOF lifetime, and accept-error drain closing all active connections."
     },
     {
       "ts_file": "station/test/actions-run.test.ts",
@@ -44,21 +45,22 @@
     },
     {
       "ts_file": "station/test/actor-afresh-source.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
           "test": "parity(actor-afresh-source): switching accounts looks up only the runtime source it is leaving across 513 rows"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
+          "test": "parity(actor-afresh-source): live account-switch profile+rsid transition and subagent carry across all 4 source modes"
         }
       ],
       "bugs_fixed": [
-        "Added production should_carry_subagents, carry_subagents_in_project, and carry_subagents_for_switch in pion/station-host/host_sessions/src/session_context.pion matching actor.ts:556-558 and afresh.ts:94-114"
+        "Added production should_carry_subagents, carry_subagents_in_project, and carry_subagents_for_switch in pion/station-host/host_sessions/src/session_context.pion and wired subagent carry into switch_unsupported in host_sessions/src/failover.pion"
       ],
-      "missing_assertions": [
-        "station/test/actor-afresh-source.test.ts:33-36 live actor account-switch runtime_session_id and profile state transition",
-        "station/test/actor-afresh-source.test.ts:40-75 live actor account-switch subagent carry across missing, other-runtime, and fallback sources"
-      ],
-      "notes": "Verified O(1) runtime_session_source point lookup across 513 runtime_sessions rows via Db::set_query_observer and all 4 subagent carry source modes (without point lookup, missing, other runtime, without point lookup and another runtime)."
+      "missing_assertions": [],
+      "notes": "Verified O(1) runtime_session_source point lookup across 513 rows via Db::set_query_observer, live spend_profile profile+runtime_session_id transition, and all 4 subagent carry source modes (without point lookup, missing, other runtime, without point lookup and another runtime)."
     },
     {
       "ts_file": "station/test/actor-card-state-reader.test.ts",
@@ -250,7 +252,7 @@
     },
     {
       "ts_file": "station/test/api-key-priority.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
@@ -263,16 +265,18 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/api_key_priority_parity_test.pion",
           "test": "parity(api-key-priority): pick_profile respects API key priority over load and recency while keeping subscriptions first"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/failover_credits_parity_test.pion",
+          "test": "parity(api-key-priority): spend_profile 402 strike debounce, note_turn_succeeded reset, 15m cooldown, 100% overage priority, and restart-persistent overage notice"
         }
       ],
       "bugs_fixed": [
-        "Promoted is_credit_failure(text) from station_drivers_test.pion into production pion/station-main/packages/station_drivers/src/types.pion and wired it into failure_of"
+        "Promoted is_credit_failure(text) and overage_window_since_ms into production station_drivers",
+        "Fixed host_sessions/src/failover.pion select_profile to allow 100%-used subscriptions with usable overage credits, added FailoverState + spend_profile 402 strike debounce (15s->30s->failover + 10s burst + 15m cooldown + note_turn_succeeded reset) and restart-persistent maybe_post_overage_notice in failover_credits.pion"
       ],
-      "missing_assertions": [
-        "station/test/api-key-priority.test.ts:95-275: Accounts.spend transient 402 strike debounce (15s->30s->failover), noteTurnSucceeded strike reset, and temporary cooldown expiry",
-        "station/test/api-key-priority.test.ts:276-409: exhausted-credit notice ordering, deduplication, restart persistence, and reset"
-      ],
-      "notes": "All 6 credit/402 error classifications (ahead of auth, distinct from 401/429) and pick_profile subscription-first + API-key priority 0>1>2>unset + spent fallback verified in station_drivers; Accounts.spend strike debounce and cooldown remain partial."
+      "missing_assertions": [],
+      "notes": "Full api-key-priority.test.ts parity verified: 402/credit classification, API key priority 0>1>2>unset, spend_profile strike debounce & 15m cooldown expiry, 100% overage-credit subscription priority & spent stickiness across quota refreshes, and restart-persistent overage credits notice."
     },
     {
       "ts_file": "station/test/backfill-priority.test.ts",
@@ -291,7 +295,7 @@
     },
     {
       "ts_file": "station/test/background-work-read.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
@@ -308,12 +312,11 @@
       ],
       "bugs_fixed": [
         "Fixed AWAKE_LAST_TURN_SQL in pion/station-host/host_sessions/src/awake_check.pion to join sessions so a running job whose session is missing falls back to job.started_at instead of an orphan old turn",
-        "Added INDEXED BY deliveries_pending / letter_deliveries_pending guard in pion/station-host/host_sessions/src/autoarchive.pion autoarchive_has_pending_delivery"
+        "Added INDEXED BY deliveries_pending / letter_deliveries_pending guard in pion/station-host/host_sessions/src/autoarchive.pion autoarchive_has_pending_delivery",
+        "Added production recover_startup_sessions and sessions_with_pending_deliveries in host_sessions/src/waiting_timers.pion (wired into restore_handed in handover_file.pion) to dispatch kick:waiting alongside wait:waiting and refill:refill without counting deliveries"
       ],
-      "missing_assertions": [
-        "station/test/background-work-read.test.ts:77-88 Hub.recover live actor kick:waiting dispatch alongside wait:waiting and refill:refill"
-      ],
-      "notes": "All 5 tests of background-work-read.test.ts verified against production awake_needs_hold_on_db, readops_chats::last_turn_of, restore_waiting_timers, and autoarchive_pass_with_hooks with Db::set_query_observer proving zero deliveries reads in awake/recovery and O(1) single-row pending check across 2000 deliveries."
+      "missing_assertions": [],
+      "notes": "All 5 tests of background-work-read.test.ts verified against production awake_needs_hold_on_db, readops_chats::last_turn_of, recover_startup_sessions, and autoarchive_pass_with_hooks with Db::set_query_observer proving zero deliveries reads in awake/wait recovery, kick:waiting+wait:waiting+refill:refill dispatch without COUNT(*), and O(1) single-row pending check across 2000 deliveries."
     },
     {
       "ts_file": "station/test/board-drafts.test.ts",

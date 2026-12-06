@@ -57,7 +57,7 @@
     },
     {
       "ts_file": "station/test/cloud-state.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion",
@@ -97,13 +97,11 @@
         }
       ],
       "bugs_fixed": [
-        "station_cloud/src/state.pion: hardened cloud_hub_field to validate non-empty url and non-empty trimmed workspaces, wired cloud_hub_field into serialize_cloud_state so invalid/empty hub is dropped on write, and updated read_state invalid-JSON error to include path and encryption hint without leaking file contents"
+        "station_cloud/src/state.pion: hardened cloud_hub_field to validate non-empty url and non-empty trimmed workspaces, wired cloud_hub_field into serialize_cloud_state so invalid/empty hub is dropped on write, and updated read_state invalid-JSON error to include path and encryption hint without leaking file contents",
+        "host_mesh/src/cloud_entry.pion: added optional supplied config provider callback to CloudEntryWatch::new so CloudEntryWatch::read follows the supplied config dynamically without opening config.json"
       ],
-      "missing_assertions": [
-        "station/test/cloud-state.test.ts:71-84 Node fs.watch EMFILE error handling (Node-only; Pion uses reload_state_if_changed without fs.watch)",
-        "station/test/cloud-state.test.ts:116-131 single Cloud.transport.eligible reading an injected station config callback with dynamic clearing and without opening config.json"
-      ],
-      "notes": "CloudStore hub read/write validation, encrypted/invalid JSON redaction, reload_state_if_changed dedup, membership(ws) vs memberships() consistency, workspace_emoji/icon persistence, peer refusal paths, and supplied CloudEntry config-document isolation verified; Node fs.watch EMFILE (lines 71-84) is Node-only as Pion reloads via reload_state_if_changed without fs.watch."
+      "missing_assertions": [],
+      "notes": "Full Pion-applicable cloud-state.test.ts parity verified: CloudStore hub read/write validation, encrypted/invalid JSON redaction, reload_state_if_changed dedup, membership(ws) vs memberships() consistency, workspace_emoji/icon persistence, peer refusal paths, and CloudEntryWatch supplied config callback with dynamic clearing isolated from corrupt config.json (Node fs.watch EMFILE at lines 71-84 is Node-only as Pion reloads via reload_state_if_changed without fs.watch)."
     },
     {
       "ts_file": "station/test/cloud-transport.test.ts",
@@ -130,7 +128,7 @@
     },
     {
       "ts_file": "station/test/cmft-host-isolation.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/cmft_r2_test.pion",
@@ -143,17 +141,21 @@
         {
           "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_cmft_test.pion",
           "test": "domain2(cmft-host-isolation): launch_instructions isolates mcp_only sessions from host memory/rules while keeping ordinary sessions intact"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_cmft_test.pion",
+          "test": "parity(cmft-host-isolation): host-isolated sessions skip .stillfail-instructions.md and <workspace-projects> while marking told_notes"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "stillfail-instructions.md, <workspace-projects>, and told_notes are not yet implemented in Pion production"
+      "bugs_fixed": [
+        "Added production is_host_isolated_session, latest_migration_note, and apply_notes_and_projects in host_sessions/src/launch.pion (wired into deliver_pending_with in pending_turns.pion) so mcp_only sessions mark told_notes without writing .stillfail-instructions.md or prepending <workspace-projects> while ordinary sessions receive both"
       ],
-      "notes": "Verified CMFT mcp_only tool isolation, byte-for-byte isolated_session_instructions parity, launch_instructions isolation from host MEMORY.md/machine/person memory/rules, workspace skills linking for isolated sessions (launch_workspace_skills), and shared agent_root fail-closed error handling; stillfail-instructions.md/<workspace-projects>/told_notes remain partial."
+      "missing_assertions": [],
+      "notes": "Full cmft-host-isolation.test.ts parity verified: CMFT mcp_only tool isolation, byte-for-byte isolated_session_instructions parity, launch_instructions isolation from host MEMORY.md/machine/person memory/rules, workspace skills linking, and apply_notes_and_projects skipping .stillfail-instructions.md and <workspace-projects> while marking told_notes."
     },
     {
       "ts_file": "station/test/codex-model-failover.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/parse_codex/src/codex_test.pion",
@@ -166,14 +168,17 @@
         {
           "file": "pion/station-main/packages/station_sessions/src/codex_failover_parity_test.pion",
           "test": "parity(codex-model-failover): pick_model_unsupported_fallback avoids loops, respects pinned, and enforces cap"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/failover_credits_parity_test.pion",
+          "test": "parity(codex-model-failover): live model_unsupported_switch, accountKey negative cache + convergence + TTL, unlisted custom model, anti-loop/cap/pinned, and failure_notice_coded"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/codex-model-failover.test.ts:131-183,206-219: live in-turn Accounts.modelUnsupported switch, accountKey negative cache + 10m TTL expiry, async model refresh trigger, and unlisted custom model fallback",
-        "station/test/codex-model-failover.test.ts:221-230: production failureNotice/failureNoticeCoded producing station.notice.modelWhy without auth expired"
+      "bugs_fixed": [
+        "Added production FailoverState negative cache (accountKey-shared, 10m TTL, convergence clearing on newer check omitting model), model_unsupported_switch with unlisted custom model fallback and async refresh trigger, and failure_notice_coded producing station.notice.modelWhy in host_sessions/src/failover.pion, failover_credits.pion, and turns.pion"
       ],
-      "notes": "Codex error classification, model_unsupported retryable classification, and non-looping fallback pick with pinned fail-fast and MODEL_UNSUPPORTED_TRIED_MOST cap verified; live in-turn Accounts.modelUnsupported switch, accountKey negative cache/TTL, and production failureNotice remain partial."
+      "missing_assertions": [],
+      "notes": "Full codex-model-failover.test.ts parity verified: Codex error classification, model_unsupported_switch in-turn failover, accountKey negative cache + stale-list retention + convergence clearing + 10m TTL expiry, unlisted custom model fallback, anti-loop/cap/pinned, and failure_notice_coded producing station.notice.modelWhy without auth expired."
     },
     {
       "ts_file": "station/test/codex-repair.test.ts",
@@ -509,7 +514,7 @@
     },
     {
       "ts_file": "station/test/credential-lease.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
@@ -522,15 +527,17 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/credential_lease_parity_test.pion",
           "test": "parity(credential-lease): DriverCapabilities matches all 11 runtime kinds and launch specs"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/credential_lease_structural_test.pion",
+          "test": "parity(credential-lease): driver_capabilities structurally matches all 11 live host_sessions runtimes and Agy lease transitions"
         }
       ],
       "bugs_fixed": [
         "Promoted driver_capabilities(RuntimeKind) -> DriverCapabilities from station_drivers_test.pion into production pion/station-main/packages/station_drivers/src/types.pion and wired driver_capabilities(spec.runtime).opening_meta into pion/station-host/host_sessions/src/acp_runtimes.pion"
       ],
-      "missing_assertions": [
-        "station/test/credential-lease.test.ts:138-209 structural capability verification against all 11 live driver implementations and optional missing-method fallback (false/null/undefined)"
-      ],
-      "notes": "hot_reloadable/process_bound/external lease kinds, eviction margin, borrowed agy lentExpired, and production driver_capabilities across all 11 runtimes verified; structural cross-check against all 11 live driver implementations and missing-method fallbacks remain partial."
+      "missing_assertions": [],
+      "notes": "Full credential-lease.test.ts parity verified: hot_reloadable/process_bound/external lease kinds, eviction margin, borrowed agy lentExpired, AgySession-equivalent lease transitions, and structural driver_capabilities verification against all 11 live host_sessions runtimes."
     },
     {
       "ts_file": "station/test/cross-os-move-paths.test.ts",

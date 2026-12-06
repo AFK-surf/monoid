@@ -1,0 +1,380 @@
+// Top-level production parity tests for:
+// - station/test/codex-model-failover.test.ts:131-232 (model_unsupported_switch, accountKey negative cache + convergence + 10m TTL, unlisted custom model fallback, anti-loop/cap/pinned, and failure_notice_coded)
+// - station/test/api-key-priority.test.ts:95-412 (spend_profile 402 strike debounce 15s->30s->failover + note_turn_succeeded reset + 15m cooldown, 100% overage-credit subscription priority & spent stickiness, and restart-persistent overage credits notice)
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_ops"
+import "station_sessions"
+import "station_store"
+import "station_sys"
+
+fn fc_temp_dir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/sf-fc-" + tag + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(d), "mkdir " + d)
+  d
+}
+
+fn fc_rm(dir : String) -> Unit {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn fc_open_db(path : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("open db: " + e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  db
+}
+
+fn fc_seed_session(
+  db : sql_db::Db,
+  key : String,
+  runtime : String,
+  profile : String,
+  model : String,
+  pinned : Int = 0,
+) -> Int64 {
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,runtime_session_id,running,created_at,last_active_at,ws) VALUES(?1,'cl',?1,?2,?3,?4,?5,'/w/' || ?1,?1,'th-1',0,1,1,'ws-main')",
+      [
+        base_codec::json_str(key),
+        base_codec::json_str(runtime),
+        base_codec::json_str(profile),
+        base_codec::json_int(pinned),
+        base_codec::json_str(model),
+      ],
+    ).is_ok(),
+    "seed session " + key,
+  )
+  let tid = match db.first(
+    "INSERT INTO threads(surface,channel,thread_ts,home,created_at) VALUES('ember','C1',?1,?1,1) RETURNING id",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => int_column(r, "id")
+    _ => panic("seed thread")
+  }
+  debug_assert(
+    db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'cl',1)", [sql_db::int64_to_json(tid), base_codec::json_str(key)]).is_ok(),
+    "seed thread_sessions",
+  )
+  tid
+}
+
+fn fc_session_profile(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "profile")
+    _ => panic("missing session " + key)
+  }
+}
+
+fn fc_set_status(db : sql_db::Db, id : String, check_json : String, checked_at : Int64, quota_json : String) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES(?1,?2,?3,?4,?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json,checked_at=excluded.checked_at,quota_json=excluded.quota_json,quota_at=excluded.quota_at",
+      [base_codec::json_str(id), base_codec::json_str(check_json), sql_db::int64_to_json(checked_at), base_codec::json_str(quota_json)],
+    ).is_ok(),
+    "set profile_status " + id,
+  )
+}
+
+fn fc_codex_profile(id : String, name : String, models : Array[String]) -> base_codec::Json {
+  let ms : Array[base_codec::Json] = []
+  for m in models { ms.push(base_codec::json_str(m)) }
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(name)),
+    ("runtime", base_codec::json_str("codex")),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("codex")])),
+    ("home", base_codec::json_str("homes/" + id)),
+    ("model", base_codec::json_str(models[0])),
+    ("models", base_codec::json_arr(ms)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+}
+
+test "parity(codex-model-failover): live model_unsupported_switch, accountKey negative cache + convergence + TTL, unlisted custom model, anti-loop/cap/pinned, and failure_notice_coded" {
+  let dir = fc_temp_dir("codex-failover")
+  let db = fc_open_db(dir + "/stillfail.db")
+  let owner = wt_test_owner(dir)
+  let refreshed : Array[String] = []
+  owner.failover.on_refresh_models = Some(fn(id : String) -> Unit { refreshed.push(id) })
+
+  let mut now = 1700000000000L
+  let q_ok = "{\"state\":\"ok\",\"windows\":[{\"label\":\"weekly\",\"usedPercent\":10,\"resetsAt\":1800000000000}]}"
+  let chk_ok = "{\"state\":\"ok\",\"checkedAt\":" + (now - 10000L).to_string() + "}"
+
+  // 1) Free Stale -> Pro Account (skipping Free Filtered), triggers refresh, negative cache stays on stale check and clears on convergence.
+  let cfg1 = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      fc_codex_profile("prof-free", "Free Stale", ["gpt-6.2-astra", "gpt-5.4"]),
+      fc_codex_profile("prof-free-2", "Free Filtered", ["gpt-5.4"]),
+      fc_codex_profile("prof-pro", "Pro Account", ["gpt-6.2-astra", "gpt-5.4"]),
+    ])),
+  ])
+  let _ = fc_seed_session(db, "s1", "codex", "prof-free", "gpt-6.2-astra")
+  fc_set_status(db, "prof-free", chk_ok, now - 10000L, q_ok)
+  fc_set_status(db, "prof-free-2", chk_ok, now - 10000L, q_ok)
+  fc_set_status(db, "prof-pro", chk_ok, now - 10000L, q_ok)
+
+  let moved1 = model_unsupported_switch(db, cfg1, owner, "s1", Some("prof-free"), [], now)
+  debug_assert(moved1 == Some(("Free Stale", "Pro Account")), "switches directly to Pro Account")
+  debug_assert(fc_session_profile(db, "s1") == "prof-pro", "DB profile updated to prof-pro")
+  debug_assert(refreshed.length() == 1 && refreshed[0] == "prof-free", "async refresh triggered for prof-free")
+  debug_assert(owner.failover.is_model_unsupported(db, "prof-free", Some("gpt-6.2-astra"), Some("gpt-6.2-astra"), now), "prof-free excluded for gpt-6.2-astra")
+  debug_assert(!owner.failover.is_model_unsupported(db, "prof-free", Some("gpt-5.4"), Some("gpt-6.2-astra"), now), "prof-free still usable for gpt-5.4")
+
+  // Stale upstream check 2s later still listing gpt-6.2-astra keeps negative cache active.
+  now += 2000L
+  fc_set_status(db, "prof-free", "{\"state\":\"ok\",\"checkedAt\":" + now.to_string() + ",\"models\":[\"gpt-6.2-astra\",\"gpt-5.4\"]}", now, q_ok)
+  debug_assert(owner.failover.is_model_unsupported(db, "prof-free", Some("gpt-6.2-astra"), Some("gpt-6.2-astra"), now), "stale check must not clear negative cache")
+
+  // Newer check 5s later omitting gpt-6.2-astra converges and clears negative cache.
+  now += 5000L
+  fc_set_status(db, "prof-free", "{\"state\":\"ok\",\"checkedAt\":" + now.to_string() + ",\"models\":[\"gpt-5.4\"]}", now, q_ok)
+  debug_assert(!owner.failover.is_model_unsupported(db, "prof-free", Some("gpt-6.2-astra"), Some("gpt-6.2-astra"), now), "converged check clears negative cache")
+
+  // 2) accountKey sharing across p-a1 & p-a2 skips p-a2 and fails over directly to p-b1.
+  let cfg2 = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      fc_codex_profile("p-a1", "Account A (1)", ["gpt-6.2-astra"]),
+      fc_codex_profile("p-a2", "Account A (2)", ["gpt-6.2-astra"]),
+      fc_codex_profile("p-b1", "Account B", ["gpt-6.2-astra"]),
+    ])),
+  ])
+  let _ = fc_seed_session(db, "s2", "codex", "p-a1", "gpt-6.2-astra")
+  fc_set_status(db, "p-a1", "{\"state\":\"ok\",\"account\":\"acct-shared-a\",\"checkedAt\":" + (now - 1000L).to_string() + "}", now - 1000L, q_ok)
+  fc_set_status(db, "p-a2", "{\"state\":\"ok\",\"account\":\"acct-shared-a\",\"checkedAt\":" + (now - 1000L).to_string() + "}", now - 1000L, q_ok)
+  fc_set_status(db, "p-b1", "{\"state\":\"ok\",\"account\":\"acct-b\",\"checkedAt\":" + (now - 1000L).to_string() + "}", now - 1000L, q_ok)
+
+  let moved2 = model_unsupported_switch(db, cfg2, owner, "s2", Some("p-a1"), [], now)
+  debug_assert(moved2 == Some(("Account A (1)", "Account B")), "skips p-a2 sharing acct-shared-a")
+  debug_assert(owner.failover.is_model_unsupported(db, "p-a2", Some("gpt-6.2-astra"), Some("gpt-6.2-astra"), now), "p-a2 inherits negative cache via accountKey")
+
+  // Unlisted custom model still fails over (strict = false when no profile lists it).
+  let cfg_custom = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      fc_codex_profile("c1", "Custom 1", ["gpt-5.4"]),
+      fc_codex_profile("c2", "Custom 2", ["gpt-5.4"]),
+    ])),
+  ])
+  let _ = fc_seed_session(db, "s-custom", "codex", "c1", "gpt-custom-preview")
+  fc_set_status(db, "c1", chk_ok, now - 1000L, q_ok)
+  fc_set_status(db, "c2", chk_ok, now - 1000L, q_ok)
+  debug_assert(model_unsupported_switch(db, cfg_custom, owner, "s-custom", Some("c1"), [], now) == Some(("Custom 1", "Custom 2")), "unlisted custom model fails over")
+
+  // 3) Anti-loop & hard cap (MODEL_UNSUPPORTED_TRIED_MOST).
+  let cfg3 = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      fc_codex_profile("p1", "Acc 1", ["gpt-6.2-astra"]),
+      fc_codex_profile("p2", "Acc 2", ["gpt-6.2-astra"]),
+      fc_codex_profile("p3", "Acc 3", ["gpt-6.2-astra"]),
+    ])),
+  ])
+  let _ = fc_seed_session(db, "s3", "codex", "p1", "gpt-6.2-astra")
+  fc_set_status(db, "p1", chk_ok, now - 1000L, q_ok)
+  fc_set_status(db, "p2", chk_ok, now - 1000L, q_ok)
+  fc_set_status(db, "p3", chk_ok, now - 1000L, q_ok)
+  let cfg_pair = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      fc_codex_profile("p1", "Acc 1", ["gpt-6.2-astra"]),
+      fc_codex_profile("p2", "Acc 2", ["gpt-6.2-astra"]),
+    ])),
+  ])
+  debug_assert(model_unsupported_switch(db, cfg_pair, owner, "s3", Some("p1"), [], now) == Some(("Acc 1", "Acc 2")), "hop 1 p1 -> p2")
+  debug_assert(model_unsupported_switch(db, cfg_pair, owner, "s3", Some("p2"), ["p1"], now).is_none(), "hop 2 does not loop back to p1")
+  let many_tried : Array[String] = []
+  for i in 0..<station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { many_tried.push("old-" + i.to_string()) }
+  let _ = fc_seed_session(db, "s3b", "codex", "p1", "gpt-6.2-astra")
+  debug_assert(model_unsupported_switch(db, cfg3, owner, "s3b", Some("p1"), many_tried, now).is_none(), "hard cap fails fast")
+
+  // 4) Pinned profile fails fast, still refreshes, and expires fail-open after MODEL_UNSUPPORTED_FOR_MS.
+  let _ = fc_seed_session(db, "s4", "codex", "pin1", "gpt-6.2-astra", pinned=1)
+  let cfg4 = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      fc_codex_profile("pin1", "Pinned Free", ["gpt-6.2-astra"]),
+      fc_codex_profile("pin2", "Pro Backup", ["gpt-6.2-astra"]),
+    ])),
+  ])
+  fc_set_status(db, "pin1", chk_ok, now - 1000L, q_ok)
+  fc_set_status(db, "pin2", chk_ok, now - 1000L, q_ok)
+  let ref_before = refreshed.length()
+  debug_assert(model_unsupported_switch(db, cfg4, owner, "s4", Some("pin1"), [], now).is_none(), "pinned stays on profile")
+  debug_assert(fc_session_profile(db, "s4") == "pin1", "pinned DB profile unchanged")
+  debug_assert(refreshed.length() == ref_before + 1 && refreshed[ref_before] == "pin1", "pinned still triggers refresh")
+  debug_assert(owner.failover.is_model_unsupported(db, "pin1", Some("gpt-6.2-astra"), Some("gpt-6.2-astra"), now), "pinned cached unsupported")
+  now += MODEL_UNSUPPORTED_FOR_MS + 1L
+  debug_assert(!owner.failover.is_model_unsupported(db, "pin1", Some("gpt-6.2-astra"), Some("gpt-6.2-astra"), now), "TTL expires fail-open")
+
+  // 5) failure_notice_coded formats model_unsupported with station.notice.modelWhy without auth expired.
+  let msg = "The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."
+  let (notice_text, notice_code) = failure_notice_coded("model_unsupported", msg, station_ops::Lang::Zh)
+  debug_assert(notice_text.contains(msg), "notice text contains provider message")
+  debug_assert(!notice_text.contains("登录") && !notice_text.contains("sign in") && !notice_text.contains("expired"), "must not report auth expired: " + notice_text)
+  debug_assert(station_ops::valid_code(notice_code), "modelWhy noticeCode is valid")
+  debug_assert(station_ops::notice_key(notice_code) == Some("station.notice.modelWhy"), "notice key is station.notice.modelWhy")
+  debug_assert(prop(notice_code, "failed") is Bool(true), "noticeCode marked failed=true")
+  debug_assert(field(prop(notice_code, "args"), "why") == msg, "noticeCode args.why carries provider message")
+
+  db.close()
+  fc_rm(dir)
+}
+
+test "parity(api-key-priority): spend_profile 402 strike debounce, note_turn_succeeded reset, 15m cooldown, 100% overage priority, and restart-persistent overage notice" {
+  let dir = fc_temp_dir("api-key-priority")
+  let db = fc_open_db(dir + "/stillfail.db")
+  let owner = wt_test_owner(dir)
+  let mut now = 1700000000000L
+
+  // 1) Billed-per-use API key 402 strike debounce (15s -> burst 15s -> 30s -> note_turn_succeeded reset -> 15s -> 30s -> failover -> 15m cooldown expiry).
+  let cfg_keys = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("or")),
+        ("name", base_codec::json_str("OpenRouter")),
+        ("runtime", base_codec::json_str("claude")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("openrouter")), ("key", base_codec::json_str("sk-or"))])),
+        ("home", base_codec::json_str("homes/or")),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4")])),
+        ("priority", base_codec::json_int(0)),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("ant")),
+        ("name", base_codec::json_str("Anthropic API")),
+        ("runtime", base_codec::json_str("claude")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("sk-ant"))])),
+        ("home", base_codec::json_str("homes/ant")),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4")])),
+        ("priority", base_codec::json_int(1)),
+      ]),
+    ])),
+  ])
+  let _ = fc_seed_session(db, "s-key", "claude", "or", "claude-sonnet-4")
+  let q_unsup = "{\"state\":\"unsupported\",\"windows\":[],\"checkedAt\":0}"
+  let chk_ok = "{\"state\":\"ok\"}"
+  fc_set_status(db, "or", chk_ok, now, q_unsup)
+  fc_set_status(db, "ant", chk_ok, now, q_unsup)
+
+  let err402 = "HTTP 402: This request requires more credits, or fewer max_tokens"
+  debug_assert(spend_profile(db, cfg_keys, owner, "s-key", Some("or"), err402, now) is SpendOutcome::Retry(15), "strike 1 -> 15s")
+  debug_assert(fc_session_profile(db, "s-key") == "or" && !owner.failover.is_spent("or", now), "stays on or, not spent")
+
+  // Burst within 10s debounce stays strike 1 (15s).
+  now += 3000L
+  debug_assert(spend_profile(db, cfg_keys, owner, "s-key", Some("or"), err402, now) is SpendOutcome::Retry(15), "burst stays 15s")
+
+  // Strike 2 (>= 10s later) -> 30s.
+  now += 15000L
+  debug_assert(spend_profile(db, cfg_keys, owner, "s-key", Some("or"), err402, now) is SpendOutcome::Retry(30), "strike 2 -> 30s")
+  debug_assert(fc_session_profile(db, "s-key") == "or" && !owner.failover.is_spent("or", now), "still on or")
+
+  // Successful turn resets credit strikes.
+  owner.failover.note_turn_succeeded(db, "or")
+  now += 15000L
+  debug_assert(spend_profile(db, cfg_keys, owner, "s-key", Some("or"), err402, now) is SpendOutcome::Retry(15), "post-recovery resets to strike 1 (15s)")
+
+  // Strike 2 -> Strike 3 -> failover to priority 1 ("ant") + 15m cooldown on "or".
+  now += 15000L
+  debug_assert(spend_profile(db, cfg_keys, owner, "s-key", Some("or"), err402, now) is SpendOutcome::Retry(30), "strike 2 again")
+  now += 30000L
+  match spend_profile(db, cfg_keys, owner, "s-key", Some("or"), err402, now) {
+    SpendOutcome::Switched(from_n, to_n) => debug_assert(from_n == "OpenRouter" && to_n == "Anthropic API", "switched OpenRouter -> Anthropic API")
+    _ => panic("expected Switched on 3rd strike")
+  }
+  debug_assert(fc_session_profile(db, "s-key") == "ant", "DB switched to ant")
+  debug_assert(owner.failover.is_spent("or", now), "or enters 15m cooldown")
+
+  // After 15m + 1s cooldown expires, priority 0 key is preferred again.
+  now += 15L * 60000L + 1000L
+  debug_assert(!owner.failover.is_spent("or", now), "cooldown expired automatically")
+  match select_profile_with_config(db, cfg_keys, owner, "claude", Some("claude-sonnet-4"), Some("ws-main"), Some("ws-main"), [], [], false, now) {
+    Ok(p) => debug_assert(p.id == "or", "recovered priority 0 key preferred again, got " + p.id)
+    Err(e) => panic("select_profile after cooldown: " + e)
+  }
+
+  // 2) Subscription with 100% used window + usable overage credits beats API keys, stays spent after rate_limit until reset_allowance.
+  let cfg_over = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      fc_codex_profile("cx-overage", "jiachen@example.com", ["gpt-6.2-astra"]),
+      fc_codex_profile("cx-included", "haowen@example.com", ["gpt-6.2-astra"]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("or-codex")),
+        ("name", base_codec::json_str("OpenRouter")),
+        ("runtime", base_codec::json_str("codex")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("openrouter")), ("key", base_codec::json_str("sk-or"))])),
+        ("home", base_codec::json_str("homes/or-codex")),
+        ("models", base_codec::json_arr([base_codec::json_str("gpt-6.2-astra")])),
+        ("priority", base_codec::json_int(0)),
+      ]),
+    ])),
+  ])
+  let over_resets = now + 5L * 86400000L
+  let q_over = "{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"usedPercent\":100,\"resetsAt\":" + over_resets.to_string() + ",\"minutes\":10080}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"60822.8163200000\"},\"checkedAt\":" + now.to_string() + "}"
+  let q_inc20 = "{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"usedPercent\":20,\"resetsAt\":" + over_resets.to_string() + ",\"minutes\":10080}],\"checkedAt\":" + now.to_string() + "}"
+  let q_inc100 = "{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"usedPercent\":100,\"resetsAt\":" + over_resets.to_string() + ",\"minutes\":10080}],\"checkedAt\":" + now.to_string() + "}"
+  fc_set_status(db, "cx-overage", chk_ok, now, q_over)
+  fc_set_status(db, "cx-included", chk_ok, now, q_inc20)
+  fc_set_status(db, "or-codex", chk_ok, now, q_unsup)
+
+  match select_profile_with_config(db, cfg_over, owner, "codex", Some("gpt-6.2-astra"), Some("ws-main"), Some("ws-main"), [], [], true, now) {
+    Ok(p) => debug_assert(p.id == "cx-included", "included subscription beats overage subscription")
+    Err(e) => panic("pick included: " + e)
+  }
+  fc_set_status(db, "cx-included", chk_ok, now, q_inc100)
+  match select_profile_with_config(db, cfg_over, owner, "codex", Some("gpt-6.2-astra"), Some("ws-main"), Some("ws-main"), [], [], true, now) {
+    Ok(p) => debug_assert(p.id == "cx-overage", "overage subscription stays usable and beats API key, got " + p.id)
+    Err(e) => panic("pick overage: " + e)
+  }
+
+  let tid = fc_seed_session(db, "s-over", "codex", "cx-overage", "gpt-6.2-astra")
+  now += 5000L
+  let _ = spend_profile(db, cfg_over, owner, "s-over", Some("cx-overage"), "usage limit reached", now)
+  // Quota refresh still reporting 100% + credits must NOT prematurely clear spent.
+  fc_set_status(db, "cx-overage", chk_ok, now + 1000L, q_over)
+  debug_assert(owner.failover.is_spent("cx-overage", now + 1000L), "spent sticks across 100%+credits refresh")
+  match select_profile_with_config(db, cfg_over, owner, "codex", Some("gpt-6.2-astra"), Some("ws-main"), Some("ws-main"), [], [], true, now + 1000L) {
+    Ok(p) => debug_assert(p.id == "or-codex", "falls back to or-codex while cx-overage spent")
+    Err(e) => panic("pick fallback: " + e)
+  }
+  owner.failover.reset_allowance(db, "cx-overage")
+  debug_assert(!owner.failover.is_spent("cx-overage", now + 1000L), "explicit reset_allowance clears spent")
+  match select_profile_with_config(db, cfg_over, owner, "codex", Some("gpt-6.2-astra"), Some("ws-main"), Some("ws-main"), [], [], true, now + 1000L) {
+    Ok(p) => debug_assert(p.id == "cx-overage", "cx-overage preferred again after reset_allowance")
+    Err(e) => panic("pick after reset: " + e)
+  }
+
+  // 3) Overage credits notice: posts once per window, persists dedup across restart, re-posts after reset + new window.
+  let parsed_q1 = station_drivers::parse_stored_profile_quota(q_over)
+  debug_assert(maybe_post_overage_notice(db, "s-over", "jiachen@example.com", parsed_q1, now, station_ops::Lang::Zh) is Ok(true), "posts first overage notice")
+  // Same window with lower balance -> deduplicated (even across a fresh owner / simulated restart).
+  let q_over_lower = "{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"usedPercent\":100,\"resetsAt\":" + over_resets.to_string() + ",\"minutes\":10080}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"60750.00\"},\"checkedAt\":" + (now + 5000L).to_string() + "}"
+  debug_assert(maybe_post_overage_notice(db, "s-over", "jiachen@example.com", station_drivers::parse_stored_profile_quota(q_over_lower), now + 5000L, station_ops::Lang::Zh) is Ok(false), "dedups same window across restart")
+
+  // Verify structured noticeCode & localized Chinese text.
+  let rows1 = match db.all("SELECT text, notice FROM entries WHERE thread=?1 AND author_kind='station' ORDER BY n ASC", [sql_db::int64_to_json(tid)]) {
+    Ok(rs) => rs
+    Err(e) => panic("select notices: " + e.message)
+  }
+  debug_assert(rows1.length() == 1, "exactly 1 overage notice so far")
+  debug_assert(text_column(rows1[0], "text").contains("账号「jiachen@example.com」已开始使用积分，当前剩余 60,822.81 积分"), "zh overage text: " + text_column(rows1[0], "text"))
+  let nc1 = match base_codec::json_parse(text_column(rows1[0], "notice")) { Ok(j) => j; Err(_) => panic("parse notice json") }
+  debug_assert(station_ops::valid_code(nc1), "overage noticeCode valid")
+  debug_assert(station_ops::notice_key(nc1) == Some("station.notice.overageCredits"), "notice key overageCredits")
+
+  // Redeem reset coupon -> new weekly window starts at now + 10000L, then hits 100% with 59,100.5 credits -> posts fresh notice!
+  let reset_at = now + 10000L
+  let new_resets = reset_at + 10080L * 60000L
+  let q_after_reset = "{\"state\":\"ok\",\"windows\":[{\"label\":\"每周\",\"usedPercent\":100,\"resetsAt\":" + new_resets.to_string() + ",\"minutes\":10080}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"59100.5000\"},\"checkedAt\":" + (reset_at + 1000L).to_string() + "}"
+  debug_assert(maybe_post_overage_notice(db, "s-over", "jiachen@example.com", station_drivers::parse_stored_profile_quota(q_after_reset), reset_at + 1000L, station_ops::Lang::Zh) is Ok(true), "re-posts after reset")
+  let rows2 = match db.all("SELECT text FROM entries WHERE thread=?1 AND author_kind='station' ORDER BY n ASC", [sql_db::int64_to_json(tid)]) {
+    Ok(rs) => rs
+    Err(e) => panic("select notices 2: " + e.message)
+  }
+  debug_assert(rows2.length() == 2, "exactly 2 overage notices after reset")
+  debug_assert(text_column(rows2[1], "text").contains("59,100.5 积分"), "2nd notice carries updated balance: " + text_column(rows2[1], "text"))
+
+  db.close()
+  fc_rm(dir)
+}

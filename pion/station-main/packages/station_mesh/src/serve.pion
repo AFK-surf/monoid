@@ -154,6 +154,51 @@ pub fn ServeEndpoint::eof_member_control(
   acts
 }
 
+/// Complete serving a connection that failed, cleaning up endpoint state and returning its close directive.
+pub fn ServeEndpoint::on_connection_failed(
+  self : ServeEndpoint,
+  conn_id : Int64,
+  error_text : String,
+  on_failed : Option[(String, Int64) -> Unit] = None,
+) -> (Option[String], Option[mesh_accept::CloseDirective]) {
+  self.storms.forget(conn_id)
+  match self.remotes.get(conn_id) {
+    Some(r) => self.superseded.forget(r, conn_id)
+    None => ()
+  }
+  self.doors.remove(conn_id)
+  self.members.remove(conn_id)
+  self.remotes.remove(conn_id)
+  self.accept.on_served_failed(conn_id, error_text, on_failed=on_failed)
+}
+
+/// Handle endpoint EOF (own-scope drains active connections; caller-scoped keeps them open until `drain_all`).
+pub fn ServeEndpoint::on_endpoint_eof(
+  self : ServeEndpoint,
+  caller_scoped : Bool,
+) -> Array[mesh_accept::CloseDirective] {
+  let dirs = self.accept.on_eof(caller_scoped)
+  for d in dirs {
+    self.storms.forget(d.conn_id)
+    self.doors.remove(d.conn_id)
+    self.members.remove(d.conn_id)
+    self.remotes.remove(d.conn_id)
+  }
+  dirs
+}
+
+/// Drain and close all remaining active connections (on shutdown or non-recoverable accept error).
+pub fn ServeEndpoint::drain_all(self : ServeEndpoint) -> Array[mesh_accept::CloseDirective] {
+  let dirs = self.accept.drain_all()
+  for d in dirs {
+    self.storms.forget(d.conn_id)
+    self.doors.remove(d.conn_id)
+    self.members.remove(d.conn_id)
+    self.remotes.remove(d.conn_id)
+  }
+  dirs
+}
+
 /// Process control-stream bytes for a member connection using caller-provided admit/renew callbacks.
 /// Renew failures returning `MemberRenewResult::SoftError` reply `{error}` without closing the connection.
 pub fn ServeEndpoint::feed_member_control(

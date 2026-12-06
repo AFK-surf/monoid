@@ -349,3 +349,59 @@ test "domain2(comma-relay): posted_file slot serving, target restart persistence
   RELAYED_POSTING.unlock()
   lrm_rm_dir(root)
 }
+
+test "parity(cmft-host-isolation): host-isolated sessions skip .stillfail-instructions.md and <workspace-projects> while marking told_notes" {
+  let root = lrm_tmp_dir("cmft-notes-projects")
+  let iso_ws = root + "/iso-ws"
+  let normal_ws = root + "/normal-ws"
+  debug_assert(station_sys::mkdir_p(iso_ws) && station_sys::mkdir_p(normal_ws), "mkdir workspaces")
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  d2_cmft_install_schema(db)
+
+  let iso_key = "channel:c:comma-1:cmft:worker:p1:a1"
+  let normal_key = "ember:CHAT:1.0"
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,told_notes) VALUES(?1,'comma-1',?1,'claude','p',?2,'t1',0,1,1,1),(?3,'ember',?3,'claude','p',?4,'t2',0,1,1,1)",
+      [base_codec::json_str(iso_key), base_codec::json_str(iso_ws), base_codec::json_str(normal_key), base_codec::json_str(normal_ws)],
+    ).is_ok(),
+    "seed sessions",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:p1:a1','mcp_only',1,'','{}','{}','connect','comma-1',1)",
+      [base_codec::json_str(iso_key)],
+    ).is_ok(),
+    "seed mcp_only channel",
+  )
+
+  let mut projects_marked = 0
+  let hdr = Some("<workspace-projects>Projects: \"A\"</workspace-projects>")
+  let iso_prompt = match apply_notes_and_projects(db, iso_key, iso_ws, "hello", "HOST_INSTR", true, hdr, fn() -> Unit { projects_marked += 1 }) {
+    Ok(s) => s
+    Err(e) => panic("iso apply: " + e)
+  }
+  debug_assert(!iso_prompt.contains("instructions file"), "isolated session gets no instructions file note")
+  debug_assert(!iso_prompt.contains("workspace-projects"), "isolated session gets no workspace-projects header")
+  debug_assert(iso_prompt == "hello", "isolated session prompt unchanged")
+  debug_assert(projects_marked == 0, "isolated session does not mark projects told")
+  debug_assert(station_sys::stat_raw_err(iso_ws + "/.stillfail-instructions.md").is_err(), "no .stillfail-instructions.md written for isolated session")
+  let iso_told = match db.first("SELECT told_notes FROM sessions WHERE key=?1", [base_codec::json_str(iso_key)]) {
+    Ok(Some(r)) => int_column(r, "told_notes")
+    _ => panic("read iso told_notes")
+  }
+  debug_assert(iso_told == latest_migration_note(true), "isolated session told_notes marked latest")
+
+  let normal_prompt = match apply_notes_and_projects(db, normal_key, normal_ws, "hello", "HOST_INSTR", true, hdr, fn() -> Unit { projects_marked += 1 }) {
+    Ok(s) => s
+    Err(e) => panic("normal apply: " + e)
+  }
+  debug_assert(station_sys::stat_raw_err(normal_ws + "/.stillfail-instructions.md").is_ok(), "ordinary session gets .stillfail-instructions.md")
+  debug_assert(normal_prompt.contains(normal_ws + "/.stillfail-instructions.md"), "ordinary session prompt names instructions file")
+  debug_assert(normal_prompt.starts_with("<workspace-projects>"), "ordinary session prompt starts with <workspace-projects>")
+  debug_assert(projects_marked == 1, "ordinary session marks projects told once")
+
+  db.close()
+  lrm_rm_dir(root)
+}

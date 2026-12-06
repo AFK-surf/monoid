@@ -458,6 +458,62 @@ pub fn profile_usable(h : ProfileHealth, now_ms : Int64) -> Bool {
   !h.spent && signs_in(h) && (quota_within_windows(h.quota, now_ms) || quota_overage_credits(h.quota))
 }
 
+/// Returns `Some((epoch_key, since_ms, credits))` when `quota` has full allowance window(s) covered by usable overage credits.
+pub fn overage_window_since_ms(quota : Option[ProfileQuota], now_ms : Int64) -> Option[(String, Int64, QuotaCredits)] {
+  if quota_within_windows(quota, now_ms) || !quota_overage_credits(quota) {
+    return None
+  }
+  let q = match quota {
+    Some(v) => v
+    None => return None
+  }
+  let c = match q.credits {
+    Some(v) => v
+    None => return None
+  }
+  let epoch_parts : Array[String] = []
+  let mut max_since = -1L
+  for i in 0..<q.windows.length() {
+    let w = q.windows[i]
+    let refilled = match w.resets_at {
+      Some(r) => r <= now_ms
+      None => false
+    }
+    if w.used_percent >= 100 && !refilled {
+      let key_part = match w.resets_at {
+        Some(r) => r.to_string()
+        None => w.label + ":none"
+      }
+      epoch_parts.push(key_part)
+      let start_ms = match (w.resets_at, w.minutes) {
+        (Some(r), Some(mins)) if mins > 0 => {
+          let s = r - mins.to_int64() * 60000L
+          let nonneg = if s > 0L { s } else { 0L }
+          if nonneg > now_ms { now_ms } else { nonneg }
+        }
+        _ => {
+          let s = now_ms - DAY_MS
+          if s > 0L { s } else { 0L }
+        }
+      }
+      if start_ms > max_since {
+        max_since = start_ms
+      }
+    }
+  }
+  if epoch_parts.length() == 0 {
+    return None
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<epoch_parts.length() {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string(epoch_parts[i])
+  }
+  Some((sb.to_string(), if max_since >= 0L { max_since } else { 0L }, c))
+}
+
 /// Parses a persisted `profile_status.quota_json` string into `ProfileQuota`.
 pub fn parse_stored_profile_quota(raw : String) -> Option[ProfileQuota] {
   let obj = match base_codec::json_parse(raw) {

@@ -457,6 +457,61 @@ fn launch_workspace_skills(data : String, row : Map[String, base_codec::Json], h
   Ok(match station_sessions::workspace_skills_dir(root, optional(text_column(row, "ws")), home) { Ok(d) => Some(d); Err(_) => None })
 }
 
+fn is_host_isolated_session(db : sql_db::Db, key : String) -> Bool {
+  if !key.starts_with("channel:") { return false }
+  match db.first("SELECT outbound_mode FROM cloud_channel_sessions WHERE chat_key=?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "outbound_mode") == "mcp_only"
+    _ => false
+  }
+}
+
+fn latest_migration_note(projects_on : Bool) -> Int64 {
+  let base = station_drivers::REWRITTEN
+  let raw = if projects_on { base | station_drivers::GATED_PROJECTS_BIT } else { base }
+  raw.to_int64()
+}
+
+// `actor.ts` `promptFor` + `handedWithChoices` host-isolation parity:
+// - Host-isolated (`mcp_only`) sessions mark `told_notes = latest_migration_note(...)` without writing
+//   `.stillfail-instructions.md` and without prepending still.fail notes or `<workspace-projects>`.
+// - Ordinary sessions receive `.stillfail-instructions.md` + note when `told_notes` lags, and `<workspace-projects>`.
+fn apply_notes_and_projects(
+  db : sql_db::Db,
+  key : String,
+  workspace : String,
+  body : String,
+  instructions_text : String,
+  projects_on : Bool,
+  projects_header : Option[String],
+  mark_projects_told : () -> Unit,
+) -> Result[String, String] {
+  let latest = latest_migration_note(projects_on)
+  let k = base_codec::json_str(key)
+  if is_host_isolated_session(db, key) {
+    let _ = db.run("UPDATE sessions SET told_notes=?1 WHERE key=?2", [sql_db::int64_to_json(latest), k])
+    return Ok(body)
+  }
+  let told = match db.first("SELECT COALESCE(told_notes, 0) AS tn FROM sessions WHERE key=?1", [k]) {
+    Ok(Some(r)) => int_column(r, "tn")
+    _ => 0L
+  }
+  let mut out = body
+  if workspace != "" && told < latest && station_sys::stat_raw_err(workspace).is_ok() {
+    let instr_path = workspace + "/.stillfail-instructions.md"
+    let _ = station_sys::write_file_atomic(instr_path, instructions_text.to_bytes())
+    let _ = db.run("UPDATE sessions SET told_notes=?1 WHERE key=?2", [sql_db::int64_to_json(latest), k])
+    out = "Updated instructions file: " + instr_path + "\n\n" + out
+  }
+  match projects_header {
+    Some(hdr) if hdr != "" => {
+      out = hdr + "\n\n" + out
+      mark_projects_told()
+    }
+    _ => ()
+  }
+  Ok(out)
+}
+
 // A session continued from a terminal keeps its original prompt until its context is cleared (actor.ts).
 fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String], site : String) -> Result[String, String] {
   let key = text_column(row, "key")

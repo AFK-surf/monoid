@@ -15,17 +15,28 @@ test "parity(cloud-state): supplied CloudEntry governs eligibility isolated from
   let watch = CloudEntryWatch::new(cfg_path)
   debug_assert(watch.read() is Ok(None), "corrupt config.json does not crash watch")
 
+  // Supplied config callback governs CloudEntryWatch::read dynamically without opening corrupt config.json.
   let url = "https://app.still.fail/v1/stations/connect"
-  let entry = CloudEntry::{ origin: "https://app.still.fail", host: "entry.test", port: 24443 }
-  debug_assert(entry.serves(url), "supplied entry serves matching canonical origin")
-  match connect_to_for(Ok(Some(entry)), url) {
+  let mut supplied : Option[CloudEntry] = Some(CloudEntry::{ origin: "https://app.still.fail", host: "entry.test", port: 24443 })
+  let mut calls = 0
+  let supplied_watch = CloudEntryWatch::new(
+    cfg_path,
+    provider=Some(fn() -> Result[Option[CloudEntry], String] {
+      calls += 1
+      Ok(supplied)
+    }),
+  )
+  match connect_to_for(supplied_watch.read(), url) {
     Ok(ct) => debug_assert(ct == "app.still.fail:443:entry.test:24443", "supplied entry connect_to: " + ct)
     Err(e) => panic("expected Ok connect_to, got: " + e)
   }
-  match connect_to_for(Ok(None), url) {
-    Ok(ct) => debug_assert(ct == "", "clearing supplied entry falls back to direct route")
+  debug_assert(calls == 1, "provider invoked once")
+  supplied = None
+  match connect_to_for(supplied_watch.read(), url) {
+    Ok(ct) => debug_assert(ct == "", "clearing supplied entry dynamically falls back to direct route")
     Err(e) => panic("expected direct route on None, got: " + e)
   }
+  debug_assert(calls == 2, "provider invoked on second read")
 
   let _ = station_sys::unlink(cfg_path)
   let _ = station_sys::rmdir(dir)

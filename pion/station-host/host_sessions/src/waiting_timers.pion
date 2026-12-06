@@ -217,6 +217,53 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
   }
 }
 
+// Sessions with at least one undelivered message or letter (`store.ts` `sessionsWithPending`, `hub.ts:2321`):
+// uses the partial pending indexes without scanning or counting the queue.
+fn sessions_with_pending_deliveries(db : sql_db::Db) -> Array[String] {
+  let out : Array[String] = []
+  let rows = match db.all(
+    "SELECT DISTINCT session FROM deliveries INDEXED BY deliveries_pending WHERE delivered_at IS NULL UNION SELECT DISTINCT session FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE delivered_at IS NULL",
+    [],
+  ) {
+    Ok(xs) => xs
+    Err(_) => return out
+  }
+  for r in rows {
+    let k = text_column(r, "session")
+    if k != "" { out.push(k) }
+  }
+  out
+}
+
+// Startup recovery (`hub.ts:2294-2350` `Hub.recover`):
+// 1. Restores waiting and rate_limit refill timers without reading `deliveries` or `letter_deliveries`.
+// 2. Collects sessions with pending deliveries to kick without counting the queue.
+// Returns `(kicked_keys, waiting_keys, refill_keys)`.
+fn recover_startup_sessions(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  handed_waiting : Map[String, (Int64, Int64)],
+  now_wall_ms : Int64,
+  now_mono_ms : Int64,
+) -> (Array[String], Array[String], Array[String]) {
+  restore_waiting_timers(db, owner, handed_waiting, now_wall_ms, now_mono_ms)
+  let waiting_keys : Array[String] = []
+  let refill_keys : Array[String] = []
+  for key in owner.waiting.keys() {
+    let last = match db.first("SELECT outcome, detail, declared FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => continue
+    }
+    if is_rate_limit_refill(last) {
+      refill_keys.push(key)
+    } else if text_column(last, "declared") == "waiting" {
+      waiting_keys.push(key)
+    }
+  }
+  let kicked_keys = sessions_with_pending_deliveries(db)
+  (kicked_keys, waiting_keys, refill_keys)
+}
+
 // Delay in ms until the next unheld waiting timer fires, or -1 if none is armed/unheld.
 // Held sessions are skipped here so workspace maintenance does not busy-spin at 0 ms; `Release(key)` fires them at once.
 fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {

@@ -672,7 +672,17 @@ fn deliver_pending_with(
       }
       Err(_) => ()
     }
-    let prompt = user_line(prefix + batch.messages.join("\n") + widget_suffix)
+    let raw_body = prefix + batch.messages.join("\n") + widget_suffix
+    let body = if running.is_none() {
+      let ws_dir = text_column(row, "workspace")
+      match apply_notes_and_projects(db, key, ws_dir, raw_body, "", true, None, fn() -> Unit {}) {
+        Ok(b) => b
+        Err(_) => raw_body
+      }
+    } else {
+      raw_body
+    }
+    let prompt = user_line(body)
     let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, newest: newest }
     match running {
       Some(r) => {
