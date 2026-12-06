@@ -392,7 +392,7 @@ test("FootprintProgram rejects and kills persistent workers on malformed non-JSO
   const oversized = makeHangingBadHelper("bad-oversized.sh", `printf '{"size":1,"rebuild":[["%0300d",1]],"complete":true}\\n' 0`);
 
   const withDeadline = <T>(promise: Promise<T>, label: string): Promise<T> => new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`timed out waiting for ${label} rejection`)), 5_000);
+    const timer = setTimeout(() => reject(new Error(`deadline exceeded (${label})`)), 5_000);
     promise.then(
       (v) => { clearTimeout(timer); resolve(v); },
       (e) => { clearTimeout(timer); reject(e); },
@@ -407,10 +407,13 @@ test("FootprintProgram rejects and kills persistent workers on malformed non-JSO
   ] as const) {
     const program = new FootprintProgram({ binary: script, ...opts });
     try {
-      await assert.rejects(
-        withDeadline(program.measure(dir, { finding: false, strict: false }, MEASURE_ROOM), label),
-        /non-JSON|empty line|malformed|exceeding/,
-        `expected immediate rejection for ${label}`,
+      await withDeadline(
+        assert.rejects(
+          program.measure(dir, { finding: false, strict: false }, MEASURE_ROOM),
+          /non-JSON|empty line|malformed|exceeding/,
+          `expected immediate rejection for ${label}`,
+        ),
+        label,
       );
       assert.equal(program.hasIdle, false, `${label} worker must not be parked idle`);
     } finally {
@@ -423,10 +426,10 @@ test("FootprintProgram rejects and kills persistent workers on malformed non-JSO
     );
   }
 
-  // Without an explicit cap, valid large JSON responses (e.g. long rebuild path lists) are never rejected.
+  // Without an explicit cap, valid JSON responses exceeding a small cap (e.g. long rebuild path lists) still succeed.
   const largeOk = new FootprintProgram({ binary: oversized });
   try {
-    const res = await withDeadline(largeOk.measure(dir, { finding: true, strict: false }, MEASURE_ROOM), "large valid JSON");
+    const res = await withDeadline(largeOk.measure(dir, { finding: true, strict: false }, MEASURE_ROOM), "uncapped valid JSON");
     assert.equal(res.bytes, 1);
     assert.equal(res.complete, true);
     assert.equal(res.rebuild?.length, 1);
