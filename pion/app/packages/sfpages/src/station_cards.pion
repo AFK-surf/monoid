@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -13,7 +13,7 @@ import "view"
 ///|
 /// A meter as its dial: what is left large, filled as far as is used, its name and its total under (each its short
 /// words too). The CPU's (`short` CPU) turns: `busy`, how much of it is used large instead, as its cells are filled.
-fn meter_dial(m : mbt_compat::MbtJson, busy : Bool) -> sf::Dial {
+fn meter_dial(m : codec::Json, busy : Bool) -> sf::Dial {
   let mv = Some(m)
   let cpu = settings::text(mv, "short") == "CPU"
   if cpu && busy {
@@ -54,13 +54,13 @@ fn cpu_busy(src : sfbase::Source) -> Bool {
 ///|
 /// The CPU's dial pressed: the other way kept on this device.
 fn cpu_dial_turn(src : sfbase::Source) -> Unit {
-  let to = if cpu_busy(src) { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String("busy") }
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cpuDial", to)])), sfbase::answer_unread)
+  let to = if cpu_busy(src) { codec::Json::Null } else { codec::Json::String("busy") }
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("cpuDial", to)])), sfbase::answer_unread)
 }
 
 ///|
 /// The machine's meters and its GPUs as one row of dials, and what is said under each (a GPU's model; "" none).
-fn station_dials_of(meters : Array[mbt_compat::MbtJson], gpus : Array[mbt_compat::MbtJson]) -> (Array[mbt_compat::MbtJson], Array[String]) {
+fn station_dials_of(meters : Array[codec::Json], gpus : Array[codec::Json]) -> (Array[codec::Json], Array[String]) {
   let all = meters.copy()
   all.extend(gpus)
 
@@ -72,7 +72,7 @@ fn station_dials_of(meters : Array[mbt_compat::MbtJson], gpus : Array[mbt_compat
 
 ///|
 /// The machine's dials, as `host` says them now, the CPU's turned by a press (cpu_dial_turn).
-fn station_dials_node(p : view::View, src : sfbase::Source, host : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn station_dials_node(p : view::View, src : sfbase::Source, host : () -> Option[codec::Json]) -> Unit {
   let busy = signals::computed(fn(_) { cpu_busy(src) }, loc="src/sfpages/station_cards.mbt:66:14-66:56@stillfail")
   let press = fn(_i : Int) { cpu_dial_turn(src) }
   p.pick(fn() { settings::items(host(), "gpus").length() > 0 }, fn(d, gpus) {
@@ -88,7 +88,7 @@ fn station_dials_node(p : view::View, src : sfbase::Source, host : () -> Option[
 ///|
 /// An allowance's windows on its profile's page as dials (QuotaBars, not compact; dials_node's): what is left of each,
 /// large over its cells, as far as is left, its name and when it refills.
-fn quota_dials_of(windows : Array[mbt_compat::MbtJson]) -> Array[sf::Dial] {
+fn quota_dials_of(windows : Array[codec::Json]) -> Array[sf::Dial] {
   collections::arr_map(windows, fn(w) {
     let wv = Some(w)
     let left = sfbase::count(wv, "left")
@@ -110,7 +110,7 @@ fn station_cards_reset() -> Unit {
 
 ///|
 /// A software call (`software.update`, `.check`, `.channel`, `.auto`), what went wrong said under the list.
-fn software_call(core : settings::Core, station : String, name : String, params : Array[(String, mbt_compat::MbtJson)], after? : () -> Unit) -> Unit {
+fn software_call(core : settings::Core, station : String, name : String, params : Array[(String, codec::Json)], after? : () -> Unit) -> Unit {
   let after = match after { Some(__mbt_v) => __mbt_v, None => fn() { } }
 
   software_failed.remove(station, loc="src/sfpages/station_cards.mbt:104:3-104:34@stillfail")

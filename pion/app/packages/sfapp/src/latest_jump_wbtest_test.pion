@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "signals"
@@ -14,11 +14,11 @@ import "utf16"
 test "a chat short of its end: its way to the end says how many new messages wait (3 条新消息); pressed, the core is asked for its latest page" {
   let calls : Array[Made] = []
   let t = fake_core(calls, over=fn(name, tp) {
-    guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
+    guard name == "chat" && tp.value is Some(codec::Json::Object(m)) else { return tp }
     let o = m.copy()
-    o.set("newer", mbt_compat::MbtJson::True)
-    o.set("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
-    { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_1.error, version: __mbt_su_b_1.version } }
+    o.set("newer", codec::Json::True)
+    o.set("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
+    { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_1.error, version: __mbt_su_b_1.version } }
   })
   t.run_for(ui::move_most_ms)
   match t.find("3 条新消息") {
@@ -40,10 +40,10 @@ test "a chat short of its end: its way to the end says how many new messages wai
 test "a chat at its end with nothing newer: no count of new messages on the way to its end" {
   let calls : Array[Made] = []
   let t = fake_core(calls, over=fn(name, tp) {
-    guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
+    guard name == "chat" && tp.value is Some(codec::Json::Object(m)) else { return tp }
     let o = m.copy()
-    o.set("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
-    { let __mbt_su_b_11 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_11.error, version: __mbt_su_b_11.version } }
+    o.set("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
+    { let __mbt_su_b_11 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_11.error, version: __mbt_su_b_11.version } }
   })
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_12 = t.find("3 条新消息") is Option::None; if !(__mbt_aa_12) { panic("assertion failed at latest_jump_wbtest.mbt:36: expected true") } }
@@ -53,10 +53,10 @@ test "a chat at its end with nothing newer: no count of new messages on the way 
 test "at the end of a window short of the chat's end, the page after is asked for (chat.newer) once, not again each frame" {
   let calls : Array[Made] = []
   let t = fake_core(calls, over=fn(name, tp) {
-    guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
+    guard name == "chat" && tp.value is Some(codec::Json::Object(m)) else { return tp }
     let o = m.copy()
-    o.set("newer", mbt_compat::MbtJson::True)
-    { let __mbt_su_b_13 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_13.error, version: __mbt_su_b_13.version } }
+    o.set("newer", codec::Json::True)
+    { let __mbt_su_b_13 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_13.error, version: __mbt_su_b_13.version } }
   })
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
@@ -64,7 +64,7 @@ test "at the end of a window short of the chat's end, the page after is asked fo
   { let __mbt_aa_14 = made.length(); let __mbt_aa_15 = 1; if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at latest_jump_wbtest.mbt:51") } }
   { let __mbt_aa_16 = settings::number(Some(made[0].params), "thread"); let __mbt_aa_17 = 7.0; if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at latest_jump_wbtest.mbt:52") } }
   // its answer failed: asked again
-  (made[0].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("连不上"))]))))
+  (made[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连不上"))]))))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_18 = named(calls, "chat.newer").length(); let __mbt_aa_19 = 2; if !(__mbt_aa_18 == __mbt_aa_19) { panic("assert_eq failed at latest_jump_wbtest.mbt:56") } }
 }
@@ -82,7 +82,7 @@ test "the page before asked for as the reader nears the chat's top (chat.older),
   let asked = named(calls, "chat.older")
   { let __mbt_aa_20 = asked.length(); let __mbt_aa_21 = 1; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at latest_jump_wbtest.mbt:70") } }
   { let __mbt_aa_22 = settings::number(Some(asked[0].params), "thread"); let __mbt_aa_23 = 7.0; if !(__mbt_aa_22 == __mbt_aa_23) { panic("assert_eq failed at latest_jump_wbtest.mbt:71") } }
-  (asked[0].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("连不上"))]))))
+  (asked[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连不上"))]))))
   t.wheel(195.0, 400.0, 300.0)
   t.run_for(ui::move_most_ms)
   t.wheel(195.0, 400.0, -900.0)
@@ -98,16 +98,16 @@ fn latest_nodes_open(calls : Array[Made], coming : signals::Ref[Bool]) -> ui::Te
     match name {
       "chat" =>
       match tp.value {
-        Some(mbt_compat::MbtJson::Object(m)) => {
+        Some(codec::Json::Object(m)) => {
           let o = m.copy()
-          o.set("newer", mbt_compat::MbtJson::True)
-          o.set("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
-          { let __mbt_su_b_26 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_26.error, version: __mbt_su_b_26.version } }
+          o.set("newer", codec::Json::True)
+          o.set("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
+          { let __mbt_su_b_26 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_26.error, version: __mbt_su_b_26.version } }
         }
         _ => tp
       }
       "doing" if coming.v =>
-      { let __mbt_su_b_27 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String("chat.latest")), ("stage", mbt_compat::MbtJson::String("sent")), ("params", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("thread", mbt_compat::MbtJson::String("7"))])))]))]))]))), error: __mbt_su_b_27.error, version: __mbt_su_b_27.version } }
+      { let __mbt_su_b_27 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("chat.latest")), ("stage", codec::Json::String("sent")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::String("7"))])))]))]))]))), error: __mbt_su_b_27.error, version: __mbt_su_b_27.version } }
       _ => tp
     }
   })
@@ -153,7 +153,7 @@ test "a chat short of its end on its page made as nodes: its way to the end pres
       { let __mbt_aa_37 = made.length(); let __mbt_aa_38 = 1; if !(__mbt_aa_37 == __mbt_aa_38) { panic("assert_eq failed at latest_jump_wbtest.mbt:133") } }
       { let __mbt_aa_40 = match t.query(.Button, label="跳到最新") { Option::Some(__mbt_sp_39) => if (__mbt_sp_39.disabled == true) { true } else { false }, _ => false }; let __mbt_aa_41 : String = "not turning while it comes"; if !(__mbt_aa_40) { panic("assertion failed at latest_jump_wbtest.mbt:134: " + __mbt_aa_41) } }
       // (its ask failed: pressed again, asked again)
-      (made[0].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("连不上"))]))))
+      (made[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连不上"))]))))
       t.run_for(ui::move_most_ms)
       { let __mbt_aa_43 = match t.query(.Button, label="跳到最新") { Option::Some(__mbt_sp_42) => if (__mbt_sp_42.disabled == false) { true } else { false }, _ => false }; let __mbt_aa_44 : String = "still turning once it failed"; if !(__mbt_aa_43) { panic("assertion failed at latest_jump_wbtest.mbt:138: " + __mbt_aa_44) } }
       t.tap(x, y)

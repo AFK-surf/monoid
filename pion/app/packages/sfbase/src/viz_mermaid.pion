@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "ui"
 import "utf16"
@@ -150,37 +150,37 @@ fn mermaid_hex(rgba : Int64, ground : Int64) -> String {
 ///|
 /// What the core is asked for chart `code` `width` wide: its colours as the theme shown has them (the web's chart
 /// page's: the page, a card, the strong line, the ink, the muted ink for lines, the quiet grounds, the brand).
-fn mermaid_ask(code : String, width : Int) -> mbt_compat::MbtJson {
+fn mermaid_ask(code : String, width : Int) -> codec::Json {
   let t = sf::theme()
   let p = t.p
   let ground = p.canvas
-  let colours : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("background", mbt_compat::mbt_to_json(mermaid_hex(ground, ground))), ("card", mbt_compat::mbt_to_json(mermaid_hex(p.card, ground))), ("border", mbt_compat::mbt_to_json(mermaid_hex(p.line_strong, ground))), ("text", mbt_compat::mbt_to_json(mermaid_hex(p.text, ground))), ("line", mbt_compat::mbt_to_json(mermaid_hex(p.muted, ground))), ("accent", mbt_compat::mbt_to_json(mermaid_hex(p.neutral_bg, ground))), ("muted", mbt_compat::mbt_to_json(mermaid_hex(p.hover, ground))), ("brand", mbt_compat::mbt_to_json(mermaid_hex(p.accent, ground)))])
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::mbt_to_json(code)), ("dark", mbt_compat::mbt_to_json(t.dark)), ("colours", mbt_compat::MbtJson::Object(colours)), ("width", mbt_compat::mbt_to_json(width))]))
+  let colours : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("background", codec::to_json(mermaid_hex(ground, ground))), ("card", codec::to_json(mermaid_hex(p.card, ground))), ("border", codec::to_json(mermaid_hex(p.line_strong, ground))), ("text", codec::to_json(mermaid_hex(p.text, ground))), ("line", codec::to_json(mermaid_hex(p.muted, ground))), ("accent", codec::to_json(mermaid_hex(p.neutral_bg, ground))), ("muted", codec::to_json(mermaid_hex(p.hover, ground))), ("brand", codec::to_json(mermaid_hex(p.accent, ground)))])
+  codec::Json::Object(collections::ordered_map_from_array([("code", codec::to_json(code)), ("dark", codec::to_json(t.dark)), ("colours", codec::Json::Object(colours)), ("width", codec::to_json(width))]))
 }
 
 ///|
 /// Chart `ask` asked of the core (given mermaid first where it has none yet), its answer kept by `key`.
-fn mermaid_asked(src : Source, key : String, ask : mbt_compat::MbtJson) -> Unit {
+fn mermaid_asked(src : Source, key : String, ask : codec::Json) -> Unit {
   if !mermaid_given.v {
     match viz_mermaid_script() {
       Some(script) => {
         mermaid_given.v = true
-        (src.call_bytes)("mermaid.load", mbt_compat::MbtJson::Object(collections::ordered_map_new()), script, fn(r) { if r is Err(_) { mermaid_given.v = false } })
+        (src.call_bytes)("mermaid.load", codec::Json::Object(collections::ordered_map_new()), script, fn(r) { if r is Err(_) { mermaid_given.v = false } })
       }
       Option::None => ()
     }
   }
   (src.call)("mermaid.chart", ask, fn(r) {
     match r {
-      Ok(mbt_compat::MbtJson::Object(obj)) =>
+      Ok(codec::Json::Object(obj)) =>
       match (collections::ordered_map_get_mapkey(obj, "svg"), collections::ordered_map_get_mapkey(obj, "width"), collections::ordered_map_get_mapkey(obj, "height")) {
-        (Some(String(svg)), Some(mbt_compat::MbtJson::Number(w, _)), Some(mbt_compat::MbtJson::Number(h, _))) if w > 0.0 && h > 0.0 =>
+        (Some(String(svg)), Some(codec::Json::Number(w, _)), Some(codec::Json::Number(h, _))) if w > 0.0 && h > 0.0 =>
         mermaid_chart_made(key, utf16::encode_utf8(svg), w, h)
         _ => mermaid_charts.set(key, MermaidChart::ChartRefused)
       }
       // a core that has not mermaid (started anew since it was given it): given it again, asked again
       // a core that has not mermaid (started anew since it was given it): given it again, asked again
-      Err(mbt_compat::MbtJson::Object(obj)) if mermaid_given.v && collections::ordered_map_get_mapkey(obj, "code") == Some(mbt_compat::MbtJson::String("mermaid_absent")) => {
+      Err(codec::Json::Object(obj)) if mermaid_given.v && collections::ordered_map_get_mapkey(obj, "code") == Some(codec::Json::String("mermaid_absent")) => {
         mermaid_given.v = false
         mermaid_charts.remove(key)
       }

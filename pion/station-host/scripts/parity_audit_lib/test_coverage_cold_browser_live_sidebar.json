@@ -343,13 +343,17 @@
         {
           "file": "pion/station-host/host_connects/src/browser_security_video_ledger_parity_test.pion",
           "test": "parity(browser-signin-revocation): BrowserGrantLedger durable save/reload, fail-closed on corrupt file, engine-switch preservation, and chrome_context lifecycle"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_farview_parity_test.pion",
+          "test": "parity(browser-signin-revocation): browser_grant_row_sites fails closed on malformed sites and browser_grant_key isolates session/request/engine"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live Chrome/Farview crash-restart reconciliation, concurrent signIn vs revokeSignIn race, and proactive revocation matrix (browser-signin-revocation.test.ts:372-1367)"
+        "Live Chrome/Farview crash-restart reconciliation, concurrent signIn vs revokeSignIn barrier race, and proactive revocation matrix (browser-signin-revocation.test.ts:372-1367)"
       ],
-      "notes": "Real browser fixtures cover grant install, expiry, revocation and renewed cookies in Chrome and Farview. Cross-engine formats and secure-mode renewal are exercised separately."
+      "notes": "BrowserGrantLedger persistence/fail-closed reload, browser_grant_row_sites fail-closed validation, browser_grant_key isolation, and live Chrome/Farview grant install/expiry/revocation fixtures are verified; crash-restart and concurrent revocation race remain partial."
     },
     {
       "ts_file": "station/test/browser-video-encode.test.ts",
@@ -382,13 +386,17 @@
         {
           "file": "pion/station-host/host_connects/src/browser_ffmpeg_test.pion",
           "test": "parity(browser-video-encode): Matroska V_MJPEG packetizer wraps header and JPEG frames with EBML/SimpleBlock framing"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_farview_parity_test.pion",
+          "test": "parity(browser-video-encode): read_helper_picture enforces avcC before video, skips stale timestamps, accepts fresh H.264 sample, and propagates errors"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live HelperVideoEncoder/FfmpegVideoEncoder subprocess matrix, H264ScreenViewWrapper, and H264FrameQueue (browser-video-encode.test.ts:110-552)"
+        "Live HelperVideoEncoder/FfmpegVideoEncoder subprocess matrix, chunked socket framing, H264ScreenViewWrapper, and H264FrameQueue (browser-video-encode.test.ts:110-552)"
       ],
-      "notes": "Both browser engines share the AVCC packaging code. Linux FFmpeg and the macOS Helper produce real browser H.264 frames, decoded by FFmpeg. A keyframe request works on static Chromium and Farview pages."
+      "notes": "AVCC packaging, Matroska MJPEG packetizer, read_helper_picture avcC/timestamp/error framing, and live FFmpeg/Helper keyframe requests are verified; subprocess matrix and H264FrameQueue remain partial."
     },
     {
       "ts_file": "station/test/browser-view.test.ts",

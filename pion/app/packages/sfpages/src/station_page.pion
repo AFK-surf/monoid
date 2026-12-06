@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -32,7 +32,7 @@ fn station_page_reset() -> Unit {
 // moved to 00_init_order.pion: station_part_names
 
 ///|
-fn station_head_facts(s : Option[mbt_compat::MbtJson]) -> String {
+fn station_head_facts(s : Option[codec::Json]) -> String {
   let host = settings::field(s, "host")
   let uptime = settings::text(host, "uptimeText")
   let facts = [settings::text(host, "identity")]
@@ -46,7 +46,7 @@ fn station_head_facts(s : Option[mbt_compat::MbtJson]) -> String {
 }
 
 ///|
-fn station_env_summary(env : Array[mbt_compat::MbtJson]) -> String {
+fn station_env_summary(env : Array[codec::Json]) -> String {
   if env.length() == 0 {
     return "未设置"
   }
@@ -63,17 +63,17 @@ fn role_of(core : settings::Core, here : settings::Here) -> String {
 ///|
 /// A station made up, for what its page shows while the stations are read (station_view_node in its bones): its head, the
 /// machine's figures, a few profiles.
-fn station_sample() -> mbt_compat::MbtJson {
-  let w = fn(n : Int) { mbt_compat::MbtJson::String(sf::sample_words(n)) }
-  let meter = fn(left : Int) -> mbt_compat::MbtJson { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("big", w(2)), ("unit", mbt_compat::MbtJson::String("%")), ("left", mbt_compat::MbtJson::Number(left.to_double(), Option::None)), ("level", mbt_compat::MbtJson::String("ok")), ("title", w(4)), ("total", w(5))])) }
-  let profile = fn(i : Int, n : Int) -> mbt_compat::MbtJson { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("sample" + i.to_string())), ("name", w(n)), ("modelsText", w(12))])) }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("sample")), ("name", w(5)), ("online", mbt_compat::MbtJson::True), ("version", w(4)), ("host", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("identity", w(10)), ("meters", mbt_compat::MbtJson::Array([meter(70), meter(40), meter(60)]))]))), ("overview", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("profiles", mbt_compat::MbtJson::Array([profile(0, 7), profile(1, 9), profile(2, 6)]))]))), ("profileGroups", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("group", mbt_compat::MbtJson::String("claude")), ("title", w(6)), ("profiles", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("sample0"), mbt_compat::MbtJson::String("sample1"), mbt_compat::MbtJson::String("sample2")])), ("attention", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))]))]))
+fn station_sample() -> codec::Json {
+  let w = fn(n : Int) { codec::Json::String(sf::sample_words(n)) }
+  let meter = fn(left : Int) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("big", w(2)), ("unit", codec::Json::String("%")), ("left", codec::Json::Number(left.to_double(), Option::None)), ("level", codec::Json::String("ok")), ("title", w(4)), ("total", w(5))])) }
+  let profile = fn(i : Int, n : Int) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample" + i.to_string())), ("name", w(n)), ("modelsText", w(12))])) }
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("name", w(5)), ("online", codec::Json::True), ("version", w(4)), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", w(10)), ("meters", codec::Json::Array([meter(70), meter(40), meter(60)]))]))), ("overview", codec::Json::Object(collections::ordered_map_from_array([("profiles", codec::Json::Array([profile(0, 7), profile(1, 9), profile(2, 6)]))]))), ("profileGroups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("group", codec::Json::String("claude")), ("title", w(6)), ("profiles", codec::Json::Array([codec::Json::String("sample0"), codec::Json::String("sample1"), codec::Json::String("sample2")])), ("attention", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))]))]))
 }
 
 ///|
 /// Where a station another workspace lent is from: its home workspace's name, else that
 /// it is another's; "" for one whose home is here.
-fn joined_text(s : Option[mbt_compat::MbtJson]) -> String {
+fn joined_text(s : Option[codec::Json]) -> String {
   if !settings::flag(s, "joined") {
     return ""
   }
@@ -85,7 +85,7 @@ fn joined_text(s : Option[mbt_compat::MbtJson]) -> String {
 
 ///|
 /// Its name asked anew (RenameStationDialog), kept when it changed (`workspace.renameStation`).
-fn station_rename(core : settings::Core, here : settings::Here, s : Option[mbt_compat::MbtJson]) -> Unit {
+fn station_rename(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Unit {
   let name = settings::text(s, "name")
   if settings::flag(s, "online") {
 
@@ -101,7 +101,7 @@ fn station_rename(core : settings::Core, here : settings::Here, s : Option[mbt_c
 ///|
 /// What its ⋯ holds (station_menu's): renaming it, restarting it while it is online, its things moved to another station
 /// (station_move_item's), its chats moved away and it taken out (station_retire_item's), removing it (asked first).
-fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[mbt_compat::MbtJson]) -> Array[Option[sf::MenuItem]] {
+fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Array[Option[sf::MenuItem]] {
   let address = settings::text(s, "station")
   let remove = fn() { station_remove_ask(core, here, s) }
   // (what is done with it, those it offers now; a line; then what takes it away)
@@ -162,10 +162,10 @@ fn station_profiles_panel(core : settings::Core, here : settings::Here, address 
 /// gone; while the station is not said yet, or never said the kind, it stays.
 fn station_kind_node(v : view::View, core : settings::Core, here : settings::Here, address : String, kind : String, many : Bool, close : () -> Unit) -> Unit {
   let query = ui::Field::new()
-  let group_in = fn(s : Option[mbt_compat::MbtJson]) { collections::arr_iter(settings::items(s, "profileGroups")).find_first(fn(g) { settings::text(Some(g), "group") == kind }) }
+  let group_in = fn(s : Option[codec::Json]) { collections::arr_iter(settings::items(s, "profileGroups")).find_first(fn(g) { settings::text(Some(g), "group") == kind }) }
   let said = fn() { settings::station_of(core, here, address) }
   // (the kind gone: the panel closes, what it showed last kept as it goes, not emptied under it)
-  let last : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Option::None)
+  let last : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
   let now = fn() {
     let s = said()
     match s {
@@ -200,7 +200,7 @@ fn station_kind_node(v : view::View, core : settings::Core, here : settings::Her
   let found = fn() {
     let words = if searched() { utf16::to_lower(query.text().trim()) } else { "" }
     // (its accounts by id once, the first of an id as the station lists them, not looked for again for each)
-    let profiles : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+    let profiles : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
     for p in settings::items(settings::field(now(), "overview"), "profiles") {
       let id = settings::text(Some(p), "id")
       if !collections::ordered_map_contains_mapkey(profiles, id) {
@@ -225,7 +225,7 @@ fn station_kind_node(v : view::View, core : settings::Core, here : settings::Her
   let profiles_by = v.keyed_by(fn() { settings::items(settings::field(now(), "overview"), "profiles") }, fn(p) { settings::text(Some(p), "id") })
   let states_by = v.keyed_by(fn() {
     match settings::field(now(), "profileStates") {
-      Some(mbt_compat::MbtJson::Object(m)) => m.to_array()
+      Some(codec::Json::Object(m)) => m.to_array()
       _ => []
     }
   }, fn(e) { e.0 })
@@ -259,7 +259,7 @@ fn station_kind_node(v : view::View, core : settings::Core, here : settings::Her
 /// and how many use it, its maker's mark before them; its allowance's chips under them while the core can say it; a
 /// pill at its end where its check (or the station's word on it) is not well. Pressed, the panel closes (`close`) for
 /// its page.
-fn station_profile_row_node(b : view::View, core : settings::Core, address : String, id : String, p : () -> Option[mbt_compat::MbtJson], state : () -> Option[mbt_compat::MbtJson], close : () -> Unit) -> Unit {
+fn station_profile_row_node(b : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], state : () -> Option[codec::Json], close : () -> Unit) -> Unit {
   let facts = fn() {
     let used = settings::items(p(), "usedBy").length()
     let facts = [settings::text(p(), "modelsText")]
@@ -389,8 +389,8 @@ fn station_env_edit(core : settings::Core, address : String, form : String, type
 ///|
 /// The threshold can be any non-negative, finite amount, including zero.
 fn station_cold_amount(words : String) -> Option[Double] {
-  match (match mbt_compat::mbt_json_parse(utf16::trim(words, chars=" \t\n")) { Ok(__mbt_ok_171) => Some(__mbt_ok_171), Err(_) => None }) {
-    Some(mbt_compat::MbtJson::Number(v, _)) if v >= 0.0 && !v.is_inf() && !v.is_nan() => Some(v)
+  match (match codec::parse_json(utf16::trim(words, chars=" \t\n")) { Ok(__mbt_ok_171) => Some(__mbt_ok_171), Err(_) => None }) {
+    Some(codec::Json::Number(v, _)) if v >= 0.0 && !v.is_inf() && !v.is_nan() => Some(v)
     _ => Option::None
   }
 }
@@ -410,7 +410,7 @@ fn station_cold_custom(core : settings::Core, address : String, cost : Double) -
     sf::button_node(v, fn() { sf::t("common.save") }, fn() {
       match amount() {
         Some(a) => {
-          settings::act(core, sf::t("web-pages.stations.context.what"), "context.setAfresh", settings::obj([("station", settings::str(address)), ("afreshAbove", mbt_compat::MbtJson::Number(a, Option::None))]))
+          settings::act(core, sf::t("web-pages.stations.context.what"), "context.setAfresh", settings::obj([("station", settings::str(address)), ("afreshAbove", codec::Json::Number(a, Option::None))]))
           shut()
         }
         Option::None => ()
@@ -602,7 +602,7 @@ fn station_cold_custom(core : settings::Core, address : String, cost : Double) -
 ///|
 /// Taking a station out of the workspace, asked first (its ⋯'s 移出, and 移出 workspace once its chats were moved
 /// away, station_retire_node.mbt): back to the list at once (the page of a station going has nothing to show), its answer said there.
-fn station_remove_ask(core : settings::Core, here : settings::Here, s : Option[mbt_compat::MbtJson]) -> Unit {
+fn station_remove_ask(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Unit {
   let address = settings::text(s, "station")
   settings::confirm(sf::t("web-pages.settings.stations.removeConfirm"), sf::t("web-pages.settings.stations.removeConfirmBody", args=[("name", sf::product())]), sf::t("web-pages.settings.stations.removeAction"), danger=true, facts=[(sf::t("common.confirmFact.station"), settings::text(s, "name"))], // closed where its page (or its move page) was pushed on the stack; in the stations' place it stays on the place,
     // which moves on to the first left once the list drops it (places.mbt place_route)

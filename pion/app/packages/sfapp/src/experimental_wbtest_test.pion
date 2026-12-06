@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sfdesk"
@@ -31,11 +31,11 @@ fn exp_at(mode : String, w : Double, h : Double, platform? : Int) -> (ui::Tester
 ///|
 /// The switches of 实验性功能 turned on (`on`) or off as the core is asked, at rest.
 fn exp_set(t : ui::Tester, src : sfbase::Source, ids : Array[String], on : Bool) -> Unit {
-  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   for id in ids {
-    m.set(id, if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::Null })
+    m.set(id, if on { codec::Json::True } else { codec::Json::Null })
   }
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("experimental", mbt_compat::MbtJson::Object(m))])), fn(_) { })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("experimental", codec::Json::Object(m))])), fn(_) { })
   t.run_for(ui::move_most_ms)
 }
 
@@ -94,7 +94,7 @@ test "实验性功能's page: its switches, each off by default and on and off a
     let (w, h, platform) = win
     let (t, src) = exp_at("settings-experimental", w, h, platform=platform)
     let at = "\{dmath::format_double_shortest(w)}"
-    let kept = fn(id : String) { settings::field(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "experimental"), id) is Some(mbt_compat::MbtJson::True) }
+    let kept = fn(id : String) { settings::field(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "experimental"), id) is Some(codec::Json::True) }
     for label in ["对话列表看板视图", "戳一下", "按住 ⌘/Ctrl 点击引用文本"] {
       { let __mbt_aa_12 = t.query(.Switch, label=label) is Some(_); let __mbt_aa_13 : String = "\{at}: \{label}"; if !(__mbt_aa_12) { panic("assertion failed at experimental_wbtest.mbt:80: " + __mbt_aa_13) } }
     }
@@ -288,8 +288,8 @@ test "设置: no 实验性功能 row where the core says the channel shows none 
       match (name, got.value) {
         ("prefs", Some(.Object(m))) => {
           let m = m.copy()
-          m.set("experimentalItems", mbt_compat::MbtJson::Array([]))
-          { let __mbt_su_b_106 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_106.error, version: __mbt_su_b_106.version } }
+          m.set("experimentalItems", codec::Json::Array([]))
+          { let __mbt_su_b_106 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: __mbt_su_b_106.error, version: __mbt_su_b_106.version } }
         }
         _ => got
       }
@@ -402,18 +402,18 @@ test "实验性功能 agyFileInput: outer link row opens workspace picker dialog
 test "实验性功能 agyFileInput: non-manager workspace row is read-only disabled and sends no call" {
   new_run()
   let base = sffixture::fixture("settings-experimental")
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let src : sfbase::Source = { let __mbt_su_b_163 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let snap = base.topic(name, params).get().snapshot()
     if name == "workspace" {
       match snap.value {
-        Some(mbt_compat::MbtJson::Object(m)) => {
-          let next : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+        Some(codec::Json::Object(m)) => {
+          let next : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
           { let __mbt_mit_399 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_399.next)() { Some((k, v)) => {
             next.set(k, v)
           }, None => break } } }
-          next.set("role", mbt_compat::MbtJson::String("member"))
-          { let __mbt_su_b_164 : sfbase::Topic = snap; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(next)), error: __mbt_su_b_164.error, version: __mbt_su_b_164.version } }
+          next.set("role", codec::Json::String("member"))
+          { let __mbt_su_b_164 : sfbase::Topic = snap; sfbase::Topic::{ value: Some(codec::Json::Object(next)), error: __mbt_su_b_164.error, version: __mbt_su_b_164.version } }
         }
         _ => snap
       }

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -20,7 +20,7 @@ import "utf16"
 
 ///|
 /// The figures the looks say (sr_args), and the week's chats archived as a number alone (57).
-fn gc_args(fleet : Option[mbt_compat::MbtJson]) -> Array[(String, String)] {
+fn gc_args(fleet : Option[codec::Json]) -> Array[(String, String)] {
   let args = sr_args(fleet)
   args.push(("archivedN", sr_num(sr_arg(args, "archived"))))
   args
@@ -427,7 +427,7 @@ fn gc_heart(x : Double, y : Double, w : Double, h : Double, half : Bool) -> Arra
 /// 标题画面: the game's title screen, the six under the sakura (c1-title-kv) the whole card. In its open sky the logo
 /// 千恋✿万Token (pink, its letters edged white) still.fail's edition, who stars and what she burned; on the dusk at its
 /// foot the menu, 继续游戏 lit (the chats at work), 回想模式 the week's archived; Click to Start, a copyright of the week.
-fn sr_title(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_title(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   sr_box(c, flat, tt_ground, fn(c) {
     sr_art(c, "c1-title-kv", sf::share_w_most, tt_h, at=0.0) |> ignore
@@ -715,7 +715,7 @@ fn tt_flower() -> Array[paint::Shape] {
 /// its chats archived (a day with none locked, ？？？), today's NEW; the eighth the week's 回收率. Under them the best
 /// CG of the week (the day with the most), large, who starred in it (the top model) and the week's three figures; the
 /// theme song playing, and when.
-fn sr_cg(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_cg(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   let days = fn() { sr_days(fleet()) }
   let got = fn() { collections::arr_filter(days(), fn(d) { d.2 != "0" }).length() }
@@ -1262,7 +1262,7 @@ fn cg_sum(c : Pen, got : () -> Int, all : () -> Int) -> Unit {
 /// (丛雨线 the most): each its heroine's face, her route and the model, its hearts (five, by its tokens on a log scale:
 /// the most MAX) and its tokens and cost. Over them the route now played; under them the endings reached (the week's
 /// archived) and the routes being played (the chats at work).
-fn sr_affection(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_affection(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   let ranked = fn() { gc_ranked(fleet()) }
   let most = fn() { if ranked().length() > 0 { gc_log10(ranked()[0].3) } else { 0.0 } }
@@ -1345,7 +1345,7 @@ fn sr_affection(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool)
 
 ///|
 /// Every model, the most tokens first: its name, tokens and cost as said, and its tokens.
-fn gc_ranked(fleet : Option[mbt_compat::MbtJson]) -> Array[(String, String, String, Double)] {
+fn gc_ranked(fleet : Option[codec::Json]) -> Array[(String, String, String, Double)] {
   let out : Array[(String, String, String, Double)] = []
   for q in settings::items(fleet, "spent") {
     for m in settings::items(Some(q), "models") {
@@ -1709,7 +1709,7 @@ fn af_stat(c : Pen, what : () -> String, value : () -> String, unit : () -> Stri
 /// figure in her voice (丛雨 the top model's tokens, 芳乃 its cost, 茉子 the tasks across devices, 蕾娜 the devices, 小春
 /// the chats at work), 因幡巡 joins with her Ciallo, 茉子 asks if she is in the wrong game, 芳乃 sends her dog-ear
 /// sticker, 芦花 the week's archived; each a minute or so before the card's time. The field to write in, still.fail.
-fn sr_chat(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_chat(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   let now = fn() { ch_minutes(sr_arg(args(), "at")) }
   sr_box(c, flat, ch_ground, fn(c) {
@@ -2166,7 +2166,7 @@ fn ch_mic() -> Array[paint::Shape] {
 /// town darkened under them, the two on the steps left in the clear and THE END under them. Starring the top model (its
 /// tokens and cost), co-starring the others (the most tokens first), funded by each kind of account, the devices on
 /// location, the tasks across devices its stunts, the theme song, the week's archived its episodes; still.fail and when.
-fn sr_staff(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_staff(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   let co = fn() {
     let co : Array[String] = []
@@ -2392,7 +2392,7 @@ fn sfr_rows(c : Pen, names : () -> Array[String], per : Int) -> Unit {
 /// shares of their chats archived, each a red dot with its count and date under it. Its fields: 丛雨丸 of 建实神社, its
 /// length the top model's tokens, its price their cost, 锋利无比 (no blunt blade), once snapped by 有地将臣. Signed by
 /// still.fail with its seal, when; 丛雨 pouting in a taped photo, 「吾辈才不是钝刀！」.
-fn sr_sword(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_sword(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   let days = fn() { sr_days(fleet()) }
   let small = fn(runs : Array[text::Run]) {
@@ -3043,7 +3043,7 @@ fn swd_tail() -> Array[paint::Shape] {
 /// lantern a day, each its chats archived, as bright as its share of the most (today's pink). Under her: 七夜点亮 the
 /// week's archived 盏灯笼, the tokens offered and what the incense cost, the chats still dancing and on how many devices,
 /// and that the shrine princess dances it only at the spring festival.
-fn sr_kagura(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_kagura(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { gc_args(fleet()) }
   let days = fn() { placed(sr_days(fleet())) }
   sr_box(c, flat, kg_ground, fn(c) {

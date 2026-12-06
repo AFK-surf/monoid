@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "mbt_compat"
 import "pixels"
 import "sf"
 import "signals"
@@ -189,7 +188,7 @@ pub fn mark_offline(core : Core, name : String) -> Unit {
 /// The mark picker (openMarkPick) for `name`, whose mark is `emoji` and `icon` now: `save(emoji, icon)` sets one,
 /// `what` naming it should it fail ("" and "" take it away). What it holds is nodes of the window's tree, made once as it
 /// opens (@sf.panel_nodes).
-pub fn open_mark_pick(core : Core, name : String, emoji : String, icon : String, what : String, save : (String, String, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit) -> Unit {
+pub fn open_mark_pick(core : Core, name : String, emoji : String, icon : String, what : String, save : (String, String, (Result[codec::Json, codec::Json]) -> Unit) -> Unit) -> Unit {
   let set = fn(e : String, i : String) {
     if e != emoji || i != icon {
       save(e, i, fn(r) {

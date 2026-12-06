@@ -3651,14 +3651,18 @@ export class Views implements Owner {
         : data.chatFound(CHAT_READS.windowUnread, { ...p, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
       : filter.tag !== undefined
         ? data.chatFound(CHAT_READS.windowTag, { ...p, tag: filter.tag, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
-        : projectMode === 1
-          ? [
-              ...data.chatFound(CHAT_READS.windowUnclassified, p, () => false),
-              ...data.chatFound(CHAT_READS.windowProject, { ...p, project: "" }, () => false),
-            ]
-          : projectMode === 2
-            ? data.chatFound(CHAT_READS.windowProject, { ...p, project: filter.project! }, () => false)
-            : data.chatFound(CHAT_READS.window, p, () => false);
+        : watching === true
+          ? data.chatFound(CHAT_READS.windowWatched, { ...p, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
+          : visibility === "hidden"
+            ? data.chatFound(CHAT_READS.windowHidden, { ...p, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
+            : projectMode === 1
+              ? [
+                  ...data.chatFound(CHAT_READS.windowUnclassified, p, () => false),
+                  ...data.chatFound(CHAT_READS.windowProject, { ...p, project: "" }, () => false),
+                ]
+              : projectMode === 2
+                ? data.chatFound(CHAT_READS.windowProject, { ...p, project: filter.project! }, () => false)
+                : data.chatFound(CHAT_READS.window, p, () => false);
     const place = new Map(addresses.map((a, i) => [a, i]));
     const shown = [...found].sort((a, b) => {
       const pa = typeof a.cols[0] === "number";
@@ -3705,9 +3709,13 @@ export class Views implements Owner {
           : data.chatCounted(CHAT_READS.countsUnread, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
         : filter.tag !== undefined
           ? data.chatCounted(CHAT_READS.countsTag, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
-          : projectMode !== 0
-            ? data.chatCounted(CHAT_READS.countsProject, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
-            : data.chatCounted(CHAT_READS.counts, { station, mine, hidden: p.hidden, watching, threads, sessions })[0];
+          : watching === true
+            ? data.chatCounted(CHAT_READS.countsWatched, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
+            : visibility === "hidden"
+              ? data.chatCounted(CHAT_READS.countsHidden, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
+              : projectMode !== 0
+                ? data.chatCounted(CHAT_READS.countsProject, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
+                : data.chatCounted(CHAT_READS.counts, { station, mine, hidden: p.hidden, watching, threads, sessions })[0];
       if (r !== undefined) counts.set(station, { n: Number(r[0] ?? 0), runs: r[1] === 1, running: Number(r[2] ?? 0) });
       if (filter.groupBy === "project") {
         const gRows = filter.unread === true

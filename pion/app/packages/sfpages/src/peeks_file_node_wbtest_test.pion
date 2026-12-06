@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -73,12 +73,12 @@ fn pf_core(ink : PfInk) -> Unit {
 /// The source the card reads, the file as `read` says it (the `filePeek` topic's value and error); the pictures it
 /// names counted as they are asked (pf_pictures), kept in `held` till the test answers them where it is given; the
 /// rest the fixture's.
-fn pf_src(read : () -> (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]), held? : Array[(String, mbt_compat::MbtJson, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]) -> sfbase::Source {
+fn pf_src(read : () -> (Option[codec::Json], Option[codec::Json]), held? : Array[(String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]) -> sfbase::Source {
   sfbase::reset()
   sf::set_words(sfbase::fill)
   pf_pictures.v = 0
   let made = sffixture::fixture("rich-chat")
-  { let __mbt_su_b_1 = made; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  { let __mbt_su_b_1 = made; let __mbt_su_f_2 : (String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     if name == "file.peek.picture" {
       pf_pictures.v += 1
     }
@@ -86,7 +86,7 @@ fn pf_src(read : () -> (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]
       Some(h) => h.push((name, params, done))
       Option::None => (made.read_bytes)(name, params, done)
     }
-  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     if name == "filePeek" {
       let (value, error) = read()
       sfbase::Topic::{ value: value, error: error, version: if value is Option::None && error is Option::None { 0 } else { 1 } }
@@ -103,13 +103,13 @@ fn pf_src(read : () -> (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]
 
 ///|
 /// The params the card is read by.
-fn pf_params(path : String, line : Option[Int]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
+fn pf_params(path : String, line : Option[Int]) -> collections::OrderedMap[String, codec::Json] {
   file_peek_params(pf_station, pf_session, path, line)
 }
 
 ///|
 /// The nodes' card (file_card_node) of `path` at `line`, read as `read` says, colours as `ink` says.
-fn pf_new(path : String, line : Option[Int], read : () -> (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]), ink : PfInk, scale? : Double, held? : Array[(String, mbt_compat::MbtJson, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit)]) -> ui::Tester {
+fn pf_new(path : String, line : Option[Int], read : () -> (Option[codec::Json], Option[codec::Json]), ink : PfInk, scale? : Double, held? : Array[(String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]) -> ui::Tester {
   let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
 
   let src = pf_src(read, held?=held)
@@ -139,13 +139,13 @@ fn pf_new(path : String, line : Option[Int], read : () -> (Option[mbt_compat::Mb
 
 ///|
 /// The fixture's files the core reads, by what they are.
-fn pf_dir() -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("dir")), ("path", mbt_compat::MbtJson::String("/Users/lin/shop/src/list/")), ("name", mbt_compat::MbtJson::String("list")), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("place.mbt"), mbt_compat::MbtJson::String("rows.mbt"), mbt_compat::MbtJson::String("moon.pkg"), mbt_compat::MbtJson::String("tests/"), mbt_compat::MbtJson::String("README.md")])), ("time", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("mtime", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", mbt_compat::MbtJson::String("5 分钟前")), ("full", mbt_compat::MbtJson::String("10/26 11:00")), ("until", mbt_compat::MbtJson::String("")), ("past", mbt_compat::MbtJson::True)])))])))]))
+fn pf_dir() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("dir")), ("path", codec::Json::String("/Users/lin/shop/src/list/")), ("name", codec::Json::String("list")), ("count", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("entries", codec::Json::Array([codec::Json::String("place.mbt"), codec::Json::String("rows.mbt"), codec::Json::String("moon.pkg"), codec::Json::String("tests/"), codec::Json::String("README.md")])), ("time", codec::Json::Object(collections::ordered_map_from_array([("mtime", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", codec::Json::String("5 分钟前")), ("full", codec::Json::String("10/26 11:00")), ("until", codec::Json::String("")), ("past", codec::Json::True)])))])))]))
 }
 
 ///|
-fn pf_binary() -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("binary")), ("path", mbt_compat::MbtJson::String("/Users/lin/shop/build/app.wasm")), ("name", mbt_compat::MbtJson::String("app.wasm")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4132D68700000000UL.reinterpret_as_int64()), Option::None)), ("time", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("mtime", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", mbt_compat::MbtJson::String("1 小时前")), ("full", mbt_compat::MbtJson::String("10/26 10:00")), ("until", mbt_compat::MbtJson::String("")), ("past", mbt_compat::MbtJson::True)])))])))]))
+fn pf_binary() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("binary")), ("path", codec::Json::String("/Users/lin/shop/build/app.wasm")), ("name", codec::Json::String("app.wasm")), ("size", codec::Json::Number(Double::from_bits(0x4132D68700000000UL.reinterpret_as_int64()), Option::None)), ("time", codec::Json::Object(collections::ordered_map_from_array([("mtime", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", codec::Json::String("1 小时前")), ("full", codec::Json::String("10/26 10:00")), ("until", codec::Json::String("")), ("past", codec::Json::True)])))])))]))
 }
 
 ///|
@@ -172,9 +172,9 @@ fn pf_audit(t : ui::Tester) -> Array[String] {
 
 ///|
 /// Each state, by name: the path, the line, what the core reads, how it says the colours.
-fn pf_cases() -> Array[(String, String, Option[Int], (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]), PfInk)] {
+fn pf_cases() -> Array[(String, String, Option[Int], (Option[codec::Json], Option[codec::Json]), PfInk)] {
   let text = Some(sffixture::fixture_file_peek("src/list/place.mbt"))
-  [("lines, no core to colour them", "src/list/place.mbt", Some(12), (text, Option::None), .NoCore), ("lines, colours asked", "src/list/place.mbt", Some(12), (text, Option::None), PfInk::Asked), ("lines, colours said", "src/list/place.mbt", Some(12), (text, Option::None), PfInk::Said), ("a picture", "shots/list.png", Option::None, (Some(sffixture::fixture_file_peek("shots/list.png")), Option::None), PfInk::Said), ("a directory", "src/list/", Option::None, (Some(pf_dir()), Option::None), PfInk::Said), ("no text", "build/app.wasm", Option::None, (Some(pf_binary()), Option::None), PfInk::Said), ("refused", "src/gone.mbt", Option::None, (Option::None, Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("没有这个文件"))])))), PfInk::Said), ("read", "src/list/place.mbt", Some(12), (Option::None, Option::None), PfInk::Said)]
+  [("lines, no core to colour them", "src/list/place.mbt", Some(12), (text, Option::None), .NoCore), ("lines, colours asked", "src/list/place.mbt", Some(12), (text, Option::None), PfInk::Asked), ("lines, colours said", "src/list/place.mbt", Some(12), (text, Option::None), PfInk::Said), ("a picture", "shots/list.png", Option::None, (Some(sffixture::fixture_file_peek("shots/list.png")), Option::None), PfInk::Said), ("a directory", "src/list/", Option::None, (Some(pf_dir()), Option::None), PfInk::Said), ("no text", "build/app.wasm", Option::None, (Some(pf_binary()), Option::None), PfInk::Said), ("refused", "src/gone.mbt", Option::None, (Option::None, Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("没有这个文件"))])))), PfInk::Said), ("read", "src/list/place.mbt", Some(12), (Option::None, Option::None), PfInk::Said)]
 }
 
 ///|
@@ -214,8 +214,8 @@ test "a file's card at the system's words set to 1.3: its lines, a directory" {
 
 ///|
 test "a file's card read while it shows: its bones, then the file in their place, coloured" {
-  let text : (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]) = (Some(sffixture::fixture_file_peek("src/list/place.mbt")), Option::None)
-  let read : signals::Signal[(Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson])] = signals::signal((None, None))
+  let text : (Option[codec::Json], Option[codec::Json]) = (Some(sffixture::fixture_file_peek("src/list/place.mbt")), Option::None)
+  let read : signals::Signal[(Option[codec::Json], Option[codec::Json])] = signals::signal((None, None))
   let t = pf_new("src/list/place.mbt", Some(12), fn() { read.get() }, PfInk::Said)
   { let __mbt_aa_19 = t.find("place.mbt:12") is Option::None; if !(__mbt_aa_19) { panic("assertion failed at peeks_file_node_wbtest.mbt:247: expected true") } }
   { let __mbt_aa_20 = pf_asked.v; let __mbt_aa_21 = 0; let __mbt_aa_22 : String = "nothing asked of its bones"; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:248" + ": " + __mbt_aa_22) } }
@@ -228,7 +228,7 @@ test "a file's card read while it shows: its bones, then the file in their place
 
 ///|
 test "a file's card's picture told as it comes: its bones till then, asked once as the file is read, then the picture" {
-  let read : (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]) = (Some(sffixture::fixture_file_peek("shots/list.png")), Option::None)
+  let read : (Option[codec::Json], Option[codec::Json]) = (Some(sffixture::fixture_file_peek("shots/list.png")), Option::None)
   let held = []
   let t = pf_new("shots/list.png", Option::None, fn() { read }, PfInk::Said, held=held)
   { let __mbt_aa_27 = collections::arr_map(held, fn(a) { a.0 }); let __mbt_aa_28 = ["file.peek.picture"]; let __mbt_aa_29 : String = "asked once as it is read"; if !(__mbt_aa_27 == __mbt_aa_28) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:261" + ": " + __mbt_aa_29) } }
@@ -248,14 +248,14 @@ test "a file's card's picture told as it comes: its bones till then, asked once 
 
 ///|
 test "a file's card handles Windows drive paths, relative backslash paths, and trailing backslash directories" {
-  let win_refused : (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]) = (Option::None, Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("message", mbt_compat::MbtJson::String("没有这个文件"))]))))
+  let win_refused : (Option[codec::Json], Option[codec::Json]) = (Option::None, Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("没有这个文件"))]))))
   let t1 = pf_new("D:\\work\\proj\\", Option::None, fn() { win_refused }, .NoCore)
   { let __mbt_aa_37 = t1.find("proj") is Some(_); let __mbt_aa_38 : String = "Windows directory basename in refused card"; if !(__mbt_aa_37) { panic("assertion failed at peeks_file_node_wbtest.mbt:280: " + __mbt_aa_38) } }
   { let __mbt_aa_39 = pf_audit(t1); if !(__mbt_aa_39 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:281") } }
   let t2 = pf_new(".\\scripts\\deploy.ps1", Option::None, fn() { win_refused }, .NoCore)
   { let __mbt_aa_40 = t2.find("deploy.ps1") is Some(_); let __mbt_aa_41 : String = "Windows relative path basename in refused card"; if !(__mbt_aa_40) { panic("assertion failed at peeks_file_node_wbtest.mbt:283: " + __mbt_aa_41) } }
   { let __mbt_aa_42 = pf_audit(t2); if !(__mbt_aa_42 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:284") } }
-  let win_text : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("text")), ("name", mbt_compat::MbtJson::String("report.md")), ("path", mbt_compat::MbtJson::String("D:\\work\\proj\\report.md")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("lines", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("start", mbt_compat::MbtJson::Number(Double::from_bits(0x4044800000000000UL.reinterpret_as_int64()), Option::None)), ("at", mbt_compat::MbtJson::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("text", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("line 41"), mbt_compat::MbtJson::String("line 42"), mbt_compat::MbtJson::String("line 43")]))]))), ("time", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("mtime", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", mbt_compat::MbtJson::String("2 分钟前")), ("full", mbt_compat::MbtJson::String("11/21 23:00")), ("until", mbt_compat::MbtJson::String("")), ("past", mbt_compat::MbtJson::True)])))])))]))
+  let win_text : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text")), ("name", codec::Json::String("report.md")), ("path", codec::Json::String("D:\\work\\proj\\report.md")), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("lines", codec::Json::Object(collections::ordered_map_from_array([("start", codec::Json::Number(Double::from_bits(0x4044800000000000UL.reinterpret_as_int64()), Option::None)), ("at", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::Array([codec::Json::String("line 41"), codec::Json::String("line 42"), codec::Json::String("line 43")]))]))), ("time", codec::Json::Object(collections::ordered_map_from_array([("mtime", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", codec::Json::String("2 分钟前")), ("full", codec::Json::String("11/21 23:00")), ("until", codec::Json::String("")), ("past", codec::Json::True)])))])))]))
   let t3 = pf_new("D:\\work\\proj\\report.md", Some(42), fn() { (Some(win_text), Option::None) }, .NoCore)
   { let __mbt_aa_43 = t3.find("report.md:42") is Some(_); if !(__mbt_aa_43) { panic("assertion failed at peeks_file_node_wbtest.mbt:294: expected true") } }
   { let __mbt_aa_44 = t3.find("D:\\work\\proj\\report.md") is Some(_); if !(__mbt_aa_44) { panic("assertion failed at peeks_file_node_wbtest.mbt:295: expected true") } }

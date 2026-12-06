@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -27,7 +27,7 @@ struct TermSess {
   kept : signals::Ref[Option[hostapi::Terminal]]
   cur_size : signals::Ref[(Int, Int)]
   call_ref : signals::Ref[Option[Int]]
-  state : signals::Signal[Option[mbt_compat::MbtJson]]
+  state : signals::Signal[Option[codec::Json]]
   drawn : signals::Signal[Int]
   modes_sig : signals::Signal[Int]
   out_queued : signals::Ref[Bool]
@@ -324,8 +324,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
   let set_zoom = fn(next_raw : Int) {
     let clamped = if next_raw < 60 { 60 } else if next_raw > 200 { 200 } else { next_raw }
     local_zoom.set(Some(clamped))
-    let zval : mbt_compat::MbtJson = if clamped == 100 { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(clamped.to_string()) }
-    (src.call)("prefs.set", mbt_compat::MbtJson::Object(({ let __mbt_pairs_347_42 : Array[(String, mbt_compat::MbtJson)] = [("terminalZoom", zval)]; collections::ordered_map_from_array(__mbt_pairs_347_42) })), sfbase::answer_unread)
+    let zval : codec::Json = if clamped == 100 { codec::Json::Null } else { codec::Json::String(clamped.to_string()) }
+    (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_347_42 : Array[(String, codec::Json)] = [("terminalZoom", zval)]; collections::ordered_map_from_array(__mbt_pairs_347_42) })), sfbase::answer_unread)
   }
   let step_zoom = fn(delta : Int) {
     set_zoom(signals::untracked(zoom_pct) + delta)
@@ -378,8 +378,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       _ => false
     }
   }
-  let listed = src.topic("terminals", ({ let __mbt_pairs_400_39 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(at.station))]; collections::ordered_map_from_array(__mbt_pairs_400_39) }))
-  let screens_topic = src.topic("screens", ({ let __mbt_pairs_401_44 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(at.station))]; collections::ordered_map_from_array(__mbt_pairs_401_44) }))
+  let listed = src.topic("terminals", ({ let __mbt_pairs_400_39 : Array[(String, codec::Json)] = [("station", settings::str(at.station))]; collections::ordered_map_from_array(__mbt_pairs_400_39) }))
+  let screens_topic = src.topic("screens", ({ let __mbt_pairs_401_44 : Array[(String, codec::Json)] = [("station", settings::str(at.station))]; collections::ordered_map_from_array(__mbt_pairs_401_44) }))
   // Display/layout capability (avoids strip-height jump while retained); write actions must use `may_act`.
   let may = fn() { settings::flag(listed.get().value, "open") }
   let may_act = fn() {
@@ -520,10 +520,10 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     bump_drawn()
     let actual_term = if sfbase::terminal_is_new(term_id) { "new" } else { term_id }
     let open_chat = sfbase::terminal_open_chat(term_id)
-    let params : Array[(String, mbt_compat::MbtJson)] = ({ let __mbt_sp_1 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_1.push(("station", settings::str(at.station))); __mbt_sp_1.push(("terminal", settings::str(actual_term))); __mbt_sp_1.push(("view", settings::str(sess.view))); __mbt_sp_1.push(("cols", mbt_compat::MbtJson::Number(c0.to_double(), Option::None))); __mbt_sp_1.push(("rows", mbt_compat::MbtJson::Number(r0.to_double(), Option::None))); __mbt_sp_1.push(("control", (if (!watch_mode) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))); let __mbt_sps_3 : Array[(String, mbt_compat::MbtJson)] = if init_cwd != "" && actual_term == "new" { [("cwd", settings::str(init_cwd))] } else { [] }; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; let __mbt_sps_5 : Array[(String, mbt_compat::MbtJson)] = if open_chat != "" { [("chat", settings::str(open_chat))] } else { [] }; for __mbt_spe_4 in __mbt_sps_5 { __mbt_sp_1.push(__mbt_spe_4) }; __mbt_sp_1 })
+    let params : Array[(String, codec::Json)] = ({ let __mbt_sp_1 : Array[(String, codec::Json)] = []; __mbt_sp_1.push(("station", settings::str(at.station))); __mbt_sp_1.push(("terminal", settings::str(actual_term))); __mbt_sp_1.push(("view", settings::str(sess.view))); __mbt_sp_1.push(("cols", codec::Json::Number(c0.to_double(), Option::None))); __mbt_sp_1.push(("rows", codec::Json::Number(r0.to_double(), Option::None))); __mbt_sp_1.push(("control", (if (!watch_mode) { codec::Json::True } else { codec::Json::False }))); let __mbt_sps_3 : Array[(String, codec::Json)] = if init_cwd != "" && actual_term == "new" { [("cwd", settings::str(init_cwd))] } else { [] }; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; let __mbt_sps_5 : Array[(String, codec::Json)] = if open_chat != "" { [("chat", settings::str(open_chat))] } else { [] }; for __mbt_spe_4 in __mbt_sps_5 { __mbt_sp_1.push(__mbt_spe_4) }; __mbt_sp_1 })
     call_ref.v = Some((src.stream)("terminal.view", settings::obj(params), Option::None, fn(value, bytes) {
       match value {
-        mbt_compat::MbtJson::Object(o) if collections::ordered_map_contains_mapkey(o, "state") => {
+        codec::Json::Object(o) if collections::ordered_map_contains_mapkey(o, "state") => {
           let st = collections::ordered_map_get_mapkey(o, "state")
           state.set(st)
           let real_id = settings::text(st, "id")
@@ -547,7 +547,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             }
           }
         }
-        mbt_compat::MbtJson::Object(o) if collections::ordered_map_contains_mapkey(o, "screen") => {
+        codec::Json::Object(o) if collections::ordered_map_contains_mapkey(o, "screen") => {
           let st = signals::untracked(fn() { state.get() })
           let (dc, dr, cw, ch) = signals::untracked(dims_now)
           let sc = if settings::flag(st, "types") { dc } else {
@@ -571,7 +571,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           }
           bump_drawn()
         }
-        mbt_compat::MbtJson::Object(o) if collections::ordered_map_contains_mapkey(o, "out") =>
+        codec::Json::Object(o) if collections::ordered_map_contains_mapkey(o, "out") =>
         match (kept.v, bytes) {
           (Some(t), Some(b)) => {
             t.write(b)
@@ -655,7 +655,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
   let copy_terminal_link = fn() {
     let tid = signals::untracked(cur_terminal_id)
     guard tid != "" && !tid.starts_with("new") else { return }
-    let card = src.topic("terminalCard", ({ let __mbt_pairs_688_42 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(at.station)), ("terminal", settings::str(tid))]; collections::ordered_map_from_array(__mbt_pairs_688_42) })).get().value
+    let card = src.topic("terminalCard", ({ let __mbt_pairs_688_42 : Array[(String, codec::Json)] = [("station", settings::str(at.station)), ("terminal", settings::str(tid))]; collections::ordered_map_from_array(__mbt_pairs_688_42) })).get().value
     let rel = settings::text(card, "link")
     let path = if rel != "" {
       rel
@@ -699,7 +699,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       return
     }
     cur_watch.v = !control
-    (src.call)("terminal.take", settings::obj([("view", settings::str(sess.view)), ("control", (if control { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]), sfbase::answer_unread)
+    (src.call)("terminal.take", settings::obj([("view", settings::str(sess.view)), ("control", (if control { codec::Json::True } else { codec::Json::False }))]), sfbase::answer_unread)
   }
   let take = fn() {
     if sfbase::is_window_switching_away(v, station_ws) || !signals::untracked(may_act) {
@@ -1060,7 +1060,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     }
     // (once what it reads as it is first made is answered, the screen as it was meanwhile: its station's screens come
     // with it, never pushing its rows down after it came)
-    let w = sfbase::present_answered(src, [("screens", ({ let __mbt_pairs_1186_20 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(at.station))]; collections::ordered_map_from_array(__mbt_pairs_1186_20) })), ("terminals", ({ let __mbt_pairs_1186_67 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(at.station))]; collections::ordered_map_from_array(__mbt_pairs_1186_67) })), ("prefs", collections::ordered_map_new())], fn() { open_center_now(from) })
+    let w = sfbase::present_answered(src, [("screens", ({ let __mbt_pairs_1186_20 : Array[(String, codec::Json)] = [("station", settings::str(at.station))]; collections::ordered_map_from_array(__mbt_pairs_1186_20) })), ("terminals", ({ let __mbt_pairs_1186_67 : Array[(String, codec::Json)] = [("station", settings::str(at.station))]; collections::ordered_map_from_array(__mbt_pairs_1186_67) })), ("prefs", collections::ordered_map_new())], fn() { open_center_now(from) })
     if w.waiting() {
       center_wait.v = Some(w)
     }
@@ -1220,7 +1220,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     let send_resize = fn() {
       (src.call)(
         "terminal.resize",
-        settings::obj([("view", settings::str(sess.view)), ("cols", mbt_compat::MbtJson::Number(c.to_double(), Option::None)), ("rows", mbt_compat::MbtJson::Number(r.to_double(), Option::None))]),
+        settings::obj([("view", settings::str(sess.view)), ("cols", codec::Json::Number(c.to_double(), Option::None)), ("rows", codec::Json::Number(r.to_double(), Option::None))]),
         sfbase::answer_unread,
       )
     }

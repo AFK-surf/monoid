@@ -1,5 +1,5 @@
 import "base_codec"
-import "mbt_compat"
+import "codec"
 import "surfaces"
 import "workbench"
 
@@ -35,14 +35,14 @@ pub fn json(text : String) -> base_codec::Json {
   }
 }
 
-pub fn to_wire(value : base_codec::Json) -> mbt_compat::MbtJson {
-  match mbt_compat::mbt_json_parse(base_codec::json_stringify(value)) {
+pub fn to_wire(value : base_codec::Json) -> codec::Json {
+  match codec::parse_json(base_codec::json_stringify(value)) {
     Ok(value) => value
-    Err(_) => mbt_compat::MbtJson::Null
+    Err(_) => codec::Json::Null
   }
 }
 
-pub fn from_wire(value : mbt_compat::MbtJson) -> base_codec::Json { json(value.stringify()) }
+pub fn from_wire(value : codec::Json) -> base_codec::Json { json(value.stringify()) }
 
 fn field(value : base_codec::Json, key : String) -> base_codec::Json {
   base_codec::json_get(value, key).unwrap_or(base_codec::Json::Null)

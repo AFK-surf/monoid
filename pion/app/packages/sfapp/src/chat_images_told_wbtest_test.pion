@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "signals"
@@ -14,7 +14,7 @@ test "a chat's picture in its things' tile (a node) shows once it is here, nothi
   for platform in [0, 2] {
     let images = sfbase::ChatImages::new()
     // (each ask: the picture's name, and its answer)
-    let answers : Array[(String, (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit)] = []
+    let answers : Array[(String, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)] = []
     let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
     // (made as the window's tree is first made, as the screens' sweep makes it: squeeze_wbtest.mbt's screen_in)
     let made = fn() {
@@ -46,7 +46,7 @@ test "a chat's picture in its things' tile (a node) shows once it is here, nothi
     }
     // (each comes, nothing else changed)
     for a in answers {
-      (a.1)(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), Some(png_head()))))
+      (a.1)(Ok((codec::Json::Object(collections::ordered_map_new()), Some(png_head()))))
     }
     t.run_for(ui::move_most_ms)
     // each tile on the screen (as a screen reader has it, 查看 …) drawn with its picture, nothing else drawn

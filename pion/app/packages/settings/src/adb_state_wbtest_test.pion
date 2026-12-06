@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 
 // 共享调试's next step while it is lent (station_parts.mbt adb_next).
 
@@ -7,11 +7,11 @@ import "mbt_compat"
 test "共享调试 held off Wi-Fi on adbd's plain port: Wi-Fi and Wireless debugging are not asked for" {
   // (its own run of the settings first: what the words are read in is this test's, not the one's before it)
   reset()
-  let phone : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("developer", mbt_compat::MbtJson::True), ("wifi", mbt_compat::MbtJson::False), ("wireless", mbt_compat::MbtJson::False)]))
-  let held : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("phase", mbt_compat::MbtJson::String("offered")), ("adb", mbt_compat::MbtJson::String("connected"))]))
+  let phone : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("developer", codec::Json::True), ("wifi", codec::Json::False), ("wireless", codec::Json::False)]))
+  let held : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("phase", codec::Json::String("offered")), ("adb", codec::Json::String("connected"))]))
   { let __mbt_aa_1 = adb_next(Some(held), Some(phone), true) is Option::None; if !(__mbt_aa_1) { panic("assertion failed at adb_state_wbtest.mbt:9: expected true") } }
   // not held: Wi-Fi is the next step, as before
-  let connecting : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("phase", mbt_compat::MbtJson::String("offered")), ("adb", mbt_compat::MbtJson::String("connecting"))]))
+  let connecting : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("phase", codec::Json::String("offered")), ("adb", codec::Json::String("connecting"))]))
   match adb_next(Some(connecting), Some(phone), true) {
     Some(step) => { let __mbt_aa_2 = step.title; let __mbt_aa_3 = tr("android-misc.adb.step.wifi"); if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at adb_state_wbtest.mbt:13") } }
     Option::None => { let __mbt_aa_4 = "Wi-Fi not asked for"; panic("abort: fail at adb_state_wbtest.mbt:14: " + __mbt_aa_4) }

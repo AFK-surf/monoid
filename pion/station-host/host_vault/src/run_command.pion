@@ -260,6 +260,140 @@ pub fn execute_env(w : World, grant : RunGrant, command : String, cwd : String, 
   run_command(w,grant,command,cwd,vars,clock_monotonic_us()+seconds*1000000L,stop,active=active)
 }
 
+// Output of a command run to capture a secret to keep (`secret-run/run.ts` `Captured` / `vault.capture`).
+pub struct Captured {
+  pub code : Option[Int]
+  pub signal : String
+  pub out : String
+  pub raw : String
+  pub err : String
+  pub timed_out : Bool
+  pub too_long : Bool
+}
+
+pub fn Captured::to_json(self : Captured) -> base_codec::Json {
+  base_codec::json_obj([
+    ("code", match self.code { Some(c) => base_codec::json_int(c); None => base_codec::json_null() }),
+    ("signal", if self.signal == "" { base_codec::json_null() } else { base_codec::json_str(self.signal) }),
+    ("out", base_codec::json_str(self.out)),
+    ("raw", base_codec::json_str(self.raw)),
+    ("err", base_codec::json_str(self.err)),
+    ("timedOut", base_codec::json_bool(self.timed_out)),
+    ("tooLong", base_codec::json_bool(self.too_long)),
+  ])
+}
+
+fn strip_trailing_eol(s : String) -> String {
+  let n = s.length()
+  if n >= 2 && s.code_unit_at(n - 2) == 13 && s.code_unit_at(n - 1) == 10 {
+    s.slice(0, n - 2)
+  } else if n >= 1 && s.code_unit_at(n - 1) == 10 {
+    s.slice(0, n - 1)
+  } else {
+    s
+  }
+}
+
+// Run a shell command with clean base env (`clear_env: true`) to capture its stdout as a secret value,
+// scrubbing any occurrence of the captured value from stderr (`secret-run/run.ts` `capture`, 120s max).
+// When stdout exceeds 64 KiB (`too_long`), both stdout and stderr are discarded fail-closed with a fixed diagnostic.
+pub fn capture_command(
+  w : World,
+  command : String,
+  cwd : String,
+  base : Array[(String, String)],
+  timeout_ms : Int64,
+  stop : host_runtime::CancelToken,
+  active : () -> Bool = fn() -> Bool { true },
+) -> Captured {
+  if host_runtime::cancelled(stop) || !active() {
+    return Captured::{ code: None, signal: "", out: "", raw: "", err: "not run: its capture was taken back", timed_out: false, too_long: false }
+  }
+  let vars : Map[String, String] = Map::new()
+  for pair in station_vault::filter_base_env(base) { let (k, v) = pair; vars.set(k, v) }
+  match nul_boundary_error(command, vars) {
+    Some(err) => return Captured::{ code: None, signal: "", out: "", raw: "", err: err, timed_out: false, too_long: false }
+    None => ()
+  }
+  let sh = match host_runtime::posix_shell(w, vars, station_sys::os_name() == "win32") {
+    Ok(v) => v
+    Err(why) => return Captured::{ code: None, signal: "", out: "", raw: "", err: why, timed_out: false, too_long: false }
+  }
+  let options = proc::SpawnOptions::{ ..proc::spawn_options(), env_set: vars, clear_env: true, cwd: cwd }
+  let out_bytes : Array[Byte] = []
+  let mut out_size = 0
+  let mut too_long = false
+  let err_cap = Capture::{ text: StringBuilder::new(), count: 0, cut: false }
+  let mut code : Option[Int] = None
+  let mut signal = ""
+  let mut timed_out = false
+  let clamped_ms = if timeout_ms < 1L { 1L } else if timeout_ms > 120000L { 120000L } else { timeout_ms }
+  let deadline = clock_monotonic_us() + clamped_ms * 1000L
+  if host_runtime::cancelled(stop) || !active() {
+    return Captured::{ code: None, signal: "", out: "", raw: "", err: "not run: its capture was taken back", timed_out: false, too_long: false }
+  }
+  let ran = host_runtime::with_child(w, [sh, "-c", command], options, fn(child : proc::Child) -> Result[Unit, String] {
+    proc::child_close_stdin(w, child)
+    let mut out_eof = false
+    let mut err_eof = false
+    while !host_runtime::cancelled(stop) && active() && clock_monotonic_us() < deadline {
+      if !out_eof {
+        match proc::child_read_stdout_timeout(w, child, 16384, if err_eof { 50 } else { 20 })? {
+          Data(b) => {
+            out_size = out_size + b.length()
+            if out_size > 65536 {
+              too_long = true
+            } else {
+              for i in 0..<b.length() { out_bytes.push(b[i]) }
+            }
+          }
+          Eof => out_eof = true
+          _ => ()
+        }
+      }
+      if !err_eof {
+        match proc::child_read_stderr_timeout(w, child, 16384, if out_eof { 50 } else { 0 })? {
+          Data(b) => err_cap.push(b)
+          Eof => err_eof = true
+          _ => ()
+        }
+      }
+      if out_eof && err_eof {
+        match proc::child_try_wait(w, child)? {
+          Some(Exited(c)) => { code = Some(c); break }
+          Some(Signaled(sig)) => { signal = signal_name(sig); break }
+          None => sleep_ms(w, 10)
+        }
+      }
+    }
+    timed_out = code.is_none() && signal == "" && !host_runtime::cancelled(stop) && active() && clock_monotonic_us() >= deadline
+    Ok(())
+  })
+  if ran is Err(e) {
+    return Captured::{ code: None, signal: "", out: "", raw: "", err: "could not run it: " + e, timed_out: false, too_long: false }
+  }
+  if host_runtime::cancelled(stop) || !active() {
+    return Captured::{ code: None, signal: "", out: "", raw: "", err: "not run: its capture was taken back", timed_out: false, too_long: false }
+  }
+  if too_long {
+    // Fail closed on >64 KiB overflow: discard both stdout and stderr so no tail secret can leak via stderr.
+    return Captured::{ code: code, signal: signal, out: "", raw: "", err: "command output exceeded 65536 bytes", timed_out: timed_out, too_long: true }
+  }
+  let joined = Bytes::new(out_bytes.length())
+  for i in 0..<out_bytes.length() { joined[i] = out_bytes[i] }
+  let captured_str = joined.to_string()
+  let out_val = strip_trailing_eol(captured_str)
+  let err_raw = err_cap.text.to_string()
+  let err_clean = if out_val == "" {
+    err_raw
+  } else {
+    let sc = station_vault::Scrubber::new([out_val])
+    sc.push(err_raw.to_bytes()).to_string() + sc.end().to_string()
+  }
+  let raw_b64 = base_codec::base64_encode(joined)
+  Captured::{ code: code, signal: signal, out: out_val, raw: raw_b64, err: err_clean, timed_out: timed_out, too_long: false }
+}
+
 fn read_mode(actor : VaultActor,db : sql_db::Db,caller : Caller,home : String,id : String,plain : Bool) -> Result[String,GrantError] {
   if plain {
     let session = authenticate(db,caller,home)?

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 
 // A new profile's draft on a station, as the core's add flow has it (`profileFlow`; its page sfpages new_profile.mbt):
@@ -25,7 +25,7 @@ pub struct NewProfile {
 ///|
 /// The draft of a new profile's page on `station`, opened (`profile.flow.open`) as it is first made, `start` told it at
 /// once (where the page begins: a provider and how, come from elsewhere); the one open there till it is left after.
-pub fn new_profile_opened(core : Core, station : String, start : Option[Array[(String, mbt_compat::MbtJson)]]) -> NewProfile {
+pub fn new_profile_opened(core : Core, station : String, start : Option[Array[(String, codec::Json)]]) -> NewProfile {
   // (what is let go of as the page is left: this core's draft)
   left_core.v = Some(core)
   match collections::ordered_map_get_mapkey(new_profiles, station) {
@@ -83,9 +83,9 @@ pub fn drop_login(core : Core, station : String, n : NewProfile) -> Unit {
 
 ///|
 /// A sign-in under way on a station, by its id (its overview's `logins`, that part alone).
-pub fn pending_login(core : Core, station : String, id : String) -> Option[mbt_compat::MbtJson] {
+pub fn pending_login(core : Core, station : String, id : String) -> Option[codec::Json] {
   match station_part_in(core, workspace_of(station), station, "logins") {
-    Some(mbt_compat::MbtJson::Array(a)) => {
+    Some(codec::Json::Array(a)) => {
       for l in a {
         if text(Some(l), "id") == id {
           return Some(l)

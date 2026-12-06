@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 
 // What is put into a draft from outside its composer (the system's picker answering, files shared into the app, a
 // message's file quoted from its menu, a visualization's words to send, what was marked on a page or an image, a 文件
@@ -17,7 +17,7 @@ import "mbt_compat"
 pub enum Given {
   Picked(Array[hostapi::Picked])
   Shared(Array[hostapi::Picked])
-  Quoted(String, String, String, mbt_compat::MbtJson)
+  Quoted(String, String, String, codec::Json)
   Followed(String)
   Marked(String, Bytes, Array[(String, String, String)], String)
   Dropped(Dragged)

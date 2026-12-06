@@ -62,11 +62,13 @@ pub struct MemberAsk {
   inbox : PlaneInbox
   // A keyed write's slot in the part's book, settled as it is answered (`OnceBook::take`).
   once : Option[(String, OnceBook)]
+  // Cancelled when the member's connection/stream closes or times out before the answer is sent.
+  pub cancel : host_runtime::CancelToken
 }
 
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
 pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers : String, body : String, token : Int64, inbox : PlaneInbox) -> MemberAsk {
-  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, once: None }
+  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, once: None, cancel: host_runtime::CancelToken::new() }
 }
 
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
@@ -283,6 +285,7 @@ struct MemberAsked {
   key : String
   // Whether the client asked for zstd compression (`accept-encoding: zstd`) and the path permits it.
   zstd : Bool
+  cancel : host_runtime::CancelToken
 }
 
 // Who a member is to what is told them: their person, workspace and role (a renewal or a check that changes any of
@@ -336,6 +339,11 @@ struct Members {
 }
 
 fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:None,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new()} }
+
+fn Plane::conn_via(self : Plane, conn : Int64) -> String {
+  let raw = self.conn_value(conn,"via")
+  if raw == "" { "direct" } else { raw }
+}
 
 fn hello_trace_id(line : base_codec::Json) -> String {
   match station_common::json_str_field(line,"traceparent") {
@@ -535,8 +543,9 @@ fn Plane::member_line(self : Plane, door : Door, line : base_codec::Json, first 
       let fields = [("ok",base_codec::json_bool(true)),("expires_at",base_codec::json_int64(exp))]
       if first {
         let trace = hello_trace_id(asked)
+        let via = self.conn_via(door.conn)
         self.members.door_meta.set(door.conn,(trace,clock_now_ms_host()))
-        self.said.push("client connected device=" + short_device_id(door.device) + (if trace != "" { " trace=" + trace } else { "" }))
+        self.said.push("client connected device=" + short_device_id(door.device) + (if trace != "" { " trace=" + trace } else { "" }) + " via=" + via)
         if self.leaf_available() {
           fields.push(("meshLeaf",base_codec::json_bool(true)))
         }
@@ -616,6 +625,7 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
   }
   for token in self.members.asked.keys() {
     if self.members.asked[token].conn == door.conn {
+      host_runtime::cancel(self.members.asked[token].cancel)
       let _ = self.members.asked.remove(token)
       self.stream_gone(token)
     }
@@ -966,12 +976,14 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   if queue.full() { self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is busy; try again shortly\"}"); return }
   self.serial -= 1L
   let token = self.serial
-  self.members.asked.set(token,MemberAsked::{conn:door.conn,stream:sid,deadline:now+ASKED_MS,key:viewer_key(viewer),zstd:want_zstd})
-  let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:headers,body:frame.body().to_string(),token:token,inbox:self.inbox,once:None}
+  let cancel = host_runtime::CancelToken::new()
+  self.members.asked.set(token,MemberAsked::{conn:door.conn,stream:sid,deadline:now+ASKED_MS,key:viewer_key(viewer),zstd:want_zstd,cancel:cancel})
+  let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:headers,body:frame.body().to_string(),token:token,inbox:self.inbox,once:None,cancel:cancel}
   let note = MemberNote::Asked(ask)
   if queue.put(note) {
     if wake != 0L { sth_push_sys(wake,ptr_null(),0L) }
   } else {
+    host_runtime::cancel(cancel)
     let _ = self.members.asked.remove(token)
     self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is stopping\"}")
   }

@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -155,19 +155,19 @@ pub fn dv_up_part(src : Source, u : DvUpload, have : Int, planned : Int) -> Unit
   let size = u.bytes.length()
   let len = if size - have < planned { size - have } else { planned }
   let part = collections::bytes_makei(len, fn(i) { u.bytes[have + i] })
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(u.station)), ("root", mbt_compat::MbtJson::String(u.root)), ("path", mbt_compat::MbtJson::String(dv_join(u.dir, u.name.get()))), ("id", mbt_compat::MbtJson::String(u.id)), ("offset", mbt_compat::MbtJson::Number(have.to_double(), Option::None)), ("total", mbt_compat::MbtJson::Number(size.to_double(), Option::None))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(u.station)), ("root", codec::Json::String(u.root)), ("path", codec::Json::String(dv_join(u.dir, u.name.get()))), ("id", codec::Json::String(u.id)), ("offset", codec::Json::Number(have.to_double(), Option::None)), ("total", codec::Json::Number(size.to_double(), Option::None))])
   if u.replace {
-    params.set("replace", mbt_compat::MbtJson::True)
+    params.set("replace", codec::Json::True)
   }
-  (src.call_bytes)("drive.upload.part", mbt_compat::MbtJson::Object(params), part, fn(r) {
+  (src.call_bytes)("drive.upload.part", codec::Json::Object(params), part, fn(r) {
     match r {
       Ok(answer) => {
         let entry = match settings::field(Some(answer), "entry") {
-          Some(mbt_compat::MbtJson::Null) | Option::None => false
+          Some(codec::Json::Null) | Option::None => false
           _ => true
         }
         let next = match settings::field(Some(answer), "have") {
-          Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+          Some(codec::Json::Number(n, _)) => n.to_int()
           _ => have + len
         }
         if entry || next >= size {
@@ -256,7 +256,7 @@ pub fn held_seed(station : String, f : hostapi::Picked) -> String {
 // moved to 00_init_order.pion: read_only_words
 
 ///|
-pub fn dv_error(e : mbt_compat::MbtJson) -> String {
+pub fn dv_error(e : codec::Json) -> String {
   match settings::text(Some(e), "message") {
     "" => sf::t("android-misc.failed")
     m => m

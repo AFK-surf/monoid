@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "settings"
@@ -2150,7 +2150,7 @@ fn composer_warm(src : sfbase::Source, r : sfbase::ChatRef, at : Double) -> Unit
     return
   }
   composing_node.warmed.set(r.session, (n + 1, at))
-  (src.call)("session.warm", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("key", mbt_compat::MbtJson::String(r.session))])), sfbase::answer_unread)
+  (src.call)("session.warm", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(r.session))])), sfbase::answer_unread)
 }
 
 ///|
@@ -2268,7 +2268,7 @@ fn cc_chooser_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRe
       Some(sf::menu_item_of(o.place, chosen=o.on, fn() {
         (src.call)(
           "chat.cc",
-          mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("thread", mbt_compat::MbtJson::Number(th, Option::None)), ("to", mbt_compat::MbtJson::Number(o.thread, Option::None)), ("on", (if (!o.on) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])),
+          codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None)), ("to", codec::Json::Number(o.thread, Option::None)), ("on", (if (!o.on) { codec::Json::True } else { codec::Json::False }))])),
           sfbase::answer_unread,
         )
       }),)
@@ -2694,7 +2694,7 @@ fn waiting_tile_of(parent : view::View, key : () -> String, video : () -> Bool, 
 /// A quote's own picture as the composer shows it now (quote_picture's, a node's): its key and whether it is a video's
 /// still; the device's own while it holds it (a mark's screenshot), else the station's image of a message quoted. Read
 /// by a node: told as any of them comes.
-fn quote_picture_now(src : sfbase::Source, w : sfbase::Writing, station : String, q : Option[mbt_compat::MbtJson]) -> Option[(String, Bool)] {
+fn quote_picture_now(src : sfbase::Source, w : sfbase::Writing, station : String, q : Option[codec::Json]) -> Option[(String, Bool)] {
   let own = settings::field(q, "own")
   let kind = file_kind(settings::text(own, "name"))
   guard own is Some(_) && (kind == "image" || kind == "video") else { return Option::None }
@@ -2729,7 +2729,7 @@ fn quote_picture_now(src : sfbase::Source, w : sfbase::Writing, station : String
 /// `owner`), for its tile in node `b` (video_still_node: as a message's file shows it), "" while it is not made or
 /// where it is none such. Followed as the quote comes to be one (its own video gone up while it is quoted): made again
 /// for the message it names.
-fn quote_still_node(b : view::View, src : sfbase::Source, station : String, q : () -> Option[mbt_compat::MbtJson]) -> () -> String {
+fn quote_still_node(b : view::View, src : sfbase::Source, station : String, q : () -> Option[codec::Json]) -> () -> String {
   let still : signals::Signal[String] = signals::signal("")
   let named = fn() -> Option[(String, String)] {
     let own = settings::field(q(), "own")
@@ -2757,7 +2757,7 @@ fn quote_still_node(b : view::View, src : sfbase::Source, station : String, q : 
 
 ///|
 /// One file waiting in `item` (composer_file's, a node's): its picture's tile, or its card; its ✕ hung on its corner.
-fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, tips : sf::TipLayer, v : () -> Option[mbt_compat::MbtJson], inner : () -> Double, stand : Stand) -> Unit {
+fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, tips : sf::TipLayer, v : () -> Option[codec::Json], inner : () -> Double, stand : Stand) -> Unit {
   let id = settings::text(signals::untracked(v), "id")
   let name = fn() { settings::text(v(), "name") }
   let remove = fn() { sfbase::writing_remove(src, w, id) }
@@ -2821,7 +2821,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
         card.v = Some(sfbase::file_waiting_node(at, tips, fn() {
           if as_() is WaitingAs::Link {
             settings::text(settings::field(v(), "link"), "url")
-          } else if as_() is .AnyFile && settings::field(ref_(), "dir") is Some(mbt_compat::MbtJson::True) {
+          } else if as_() is .AnyFile && settings::field(ref_(), "dir") is Some(codec::Json::True) {
             name() + ".zip"
           } else {
             name()
@@ -2869,7 +2869,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
             WaitingAs::Pasted => waiting_meta(v())
             .AnyFile => name()
           }
-        }, dir=fn() { settings::field(ref_(), "dir") is Some(mbt_compat::MbtJson::True) }, named=fn() { as_() is .ByPath }, fails=fn() { error() != "" }, spins=fn() { going_now(v()) && settings::field(v(), "sent") is Option::None && (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false }) }, retry=fn() { error() != "" && (as_() is .AnyFile || as_() is WaitingAs::Pasted) }, restore=fn() { as_() is WaitingAs::Pasted && restorable(w, v()) }, opens=fn() { (match as_() { .ByPath | WaitingAs::Link => true, _ => false }) || (as_() is .AnyFile && ref_() is Some(mbt_compat::MbtJson::Object(_))) }, loc="src/sfpages/composer_node.mbt:3251:13-3318:14@stillfail"),)
+        }, dir=fn() { settings::field(ref_(), "dir") is Some(codec::Json::True) }, named=fn() { as_() is .ByPath }, fails=fn() { error() != "" }, spins=fn() { going_now(v()) && settings::field(v(), "sent") is Option::None && (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false }) }, retry=fn() { error() != "" && (as_() is .AnyFile || as_() is WaitingAs::Pasted) }, restore=fn() { as_() is WaitingAs::Pasted && restorable(w, v()) }, opens=fn() { (match as_() { .ByPath | WaitingAs::Link => true, _ => false }) || (as_() is .AnyFile && ref_() is Some(codec::Json::Object(_))) }, loc="src/sfpages/composer_node.mbt:3251:13-3318:14@stillfail"),)
         match card.v {
           Some(c) => composer_sent_parts_kept(w.key + "\u{1}" + id, c)
           Option::None => ()
@@ -2884,7 +2884,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
 /// What a file waiting's card says under its name (file_card's `meta` as waiting_card asks it): why it failed; going up,
 /// how far; a station's file named by its path, its station and that it goes so; a link, its site; pasted words, how
 /// many characters; else its size.
-fn waiting_meta(v : Option[mbt_compat::MbtJson]) -> String {
+fn waiting_meta(v : Option[codec::Json]) -> String {
   let error = settings::text(v, "error")
   if error != "" {
     return error
@@ -2911,11 +2911,11 @@ fn waiting_meta(v : Option[mbt_compat::MbtJson]) -> String {
 ///|
 /// How far a file waiting has gone up (file_card's `pending`): every byte gone, its station not yet saying it has them,
 /// not 100%.
-fn waiting_going(v : Option[mbt_compat::MbtJson]) -> String {
+fn waiting_going(v : Option[codec::Json]) -> String {
   let size = settings::number(v, "size")
   match settings::field(v, "sent") {
-    Some(mbt_compat::MbtJson::Number(s, _)) if size > 0.0 && s >= size => sf::t("common.uploadConfirming")
-    Some(mbt_compat::MbtJson::Number(s, _)) if size > 0.0 =>
+    Some(codec::Json::Number(s, _)) if size > 0.0 && s >= size => sf::t("common.uploadConfirming")
+    Some(codec::Json::Number(s, _)) if size > 0.0 =>
     sf::t("web-main.file.uploadingPart", args=[("percent", (s / size * 100.0).floor().to_int().to_string()), ("size", sf::file_size(size))])
     _ => sf::t("common.uploading")
   }
@@ -2926,7 +2926,7 @@ fn waiting_going(v : Option[mbt_compat::MbtJson]) -> String {
 /// (none: it is in the draft) and the file, with the bytes picked or kept where it has them (`draft:<id>`), else a
 /// quoted message's file on the station (`done` with its session `owner`), else the picture its tile shows; none where
 /// it has nothing to show.
-fn waiting_preview(station : String, id : String, name : String, picture : String, v : Option[mbt_compat::MbtJson]) -> Option[(String, String, sfbase::Attachment, Option[Bytes])] {
+fn waiting_preview(station : String, id : String, name : String, picture : String, v : Option[codec::Json]) -> Option[(String, String, sfbase::Attachment, Option[Bytes])] {
   let done = settings::field(v, "done")
   let width = if settings::number(done, "width") > 0.0 { settings::number(done, "width") } else { settings::number(v, "width") }
   let height = if settings::number(done, "height") > 0.0 { settings::number(done, "height") } else { settings::number(v, "height") }
@@ -2975,7 +2975,7 @@ fn waiting_seen(preview : Option[(String, String, sfbase::Attachment, Option[Byt
 ///|
 /// A picture waiting tapped (preview_composer_picture's): it opens in the viewer (waiting_preview's), growing out of
 /// its tile, the bytes it has kept for the viewer to read by its id.
-fn preview_waiting(station : String, id : String, name : String, picture : String, v : Option[mbt_compat::MbtJson]) -> Unit {
+fn preview_waiting(station : String, id : String, name : String, picture : String, v : Option[codec::Json]) -> Unit {
   let preview = waiting_preview(station, id, name, picture, v)
   match preview {
     Some((s, owner, a, bytes)) => {
@@ -2999,12 +2999,12 @@ fn preview_waiting(station : String, id : String, name : String, picture : Strin
 fn notice_restore(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit {
   composing.restoring.put(key, true)
   composing.restore_errors.remove(key, loc="src/sfpages/composer_node.mbt:3456:3-3456:39@stillfail")
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("session", mbt_compat::MbtJson::String(r.session)), ("archived", mbt_compat::MbtJson::False)])
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session)), ("archived", codec::Json::False)])
   match collections::opt_bind(sfbase::chat_view_now(src, r), fn(h) { h.thread }) {
-    Some(th) => p.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
+    Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
     None => ()
   }
-  (src.call)("chat.archive", mbt_compat::MbtJson::Object(p), fn(res) {
+  (src.call)("chat.archive", codec::Json::Object(p), fn(res) {
     composing.restoring.remove(key, loc="src/sfpages/composer_node.mbt:3467:5-3467:36@stillfail")
     match res {
       Err(e) => {
@@ -3258,7 +3258,7 @@ fn sent_from_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
 /// The pictures a composer made as nodes shows going with its message (remember_sent_pictures'), each by its upload
 /// and, once up, by the station's path, so its row draws the same picture.
 fn remember_sent_pictures_now(src : sfbase::Source, w : sfbase::Writing, station : String) -> Unit {
-  let remember = fn(v : Option[mbt_compat::MbtJson], picture : String) {
+  let remember = fn(v : Option[codec::Json], picture : String) {
     if picture == "" || picture == "!" {
       return
     }
@@ -3305,16 +3305,16 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
       Some((start, query))
     }
   }
-  let found = fn() -> Option[(Int, String, sfbase::Topic, Array[mbt_compat::MbtJson])] {
+  let found = fn() -> Option[(Int, String, sfbase::Topic, Array[codec::Json])] {
     guard at() is Some((start, query)) else { return Option::None }
-    let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(into)), ("query", mbt_compat::MbtJson::String(query)), ("station", mbt_compat::MbtJson::String(r.station)), ("limit", mbt_compat::MbtJson::Number(ref_shown.to_double(), Option::None)), ("elsewhere", mbt_compat::MbtJson::True), ("exclude", mbt_compat::MbtJson::String(r.session))])
+    let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(into)), ("query", codec::Json::String(query)), ("station", codec::Json::String(r.station)), ("limit", codec::Json::Number(ref_shown.to_double(), Option::None)), ("elsewhere", codec::Json::True), ("exclude", codec::Json::String(r.session))])
     let topic = sfbase::refs_search(src, w.key, params)
     Some((start, query, topic, settings::items(topic.value, "items")))
   }
   // (what it shows: what is found now, or, its `@` gone (picked, let go), what it showed then, kept as it leaves: so its
   // words, rows and height go with it as they were, never turned to what it says when it has none on its way out;
   // what opens it, what it waits for and what a pick takes read what is found now alone)
-  let kept_found : signals::Ref[Option[(String, sfbase::Topic, Array[mbt_compat::MbtJson])]] = signals::ref_new(Option::None)
+  let kept_found : signals::Ref[Option[(String, sfbase::Topic, Array[codec::Json])]] = signals::ref_new(Option::None)
   let shown_found = fn() {
     match found() {
       Some((_, q, topic, list)) => {
@@ -3326,9 +3326,9 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
     }
   }
   let chats = fn() { collections::opt_map(shown_found(), fn(f) { f.2 }).unwrap_or([]) }
-  let key_of = fn(x : mbt_compat::MbtJson) { settings::text(Some(x), "station") + "\t" + settings::text(Some(x), "id") }
+  let key_of = fn(x : codec::Json) { settings::text(Some(x), "station") + "\t" + settings::text(Some(x), "id") }
   // (the chats found by their key, once for every row: a row reads its own by its key)
-  let by_key : signals::Computed[collections::OrderedMap[String, mbt_compat::MbtJson]] = signals::computed(fn(_) {
+  let by_key : signals::Computed[collections::OrderedMap[String, codec::Json]] = signals::computed(fn(_) {
     collections::ordered_map_from_array(collections::arr_map(chats(), fn(x) { (key_of(x), x) }))
   }, loc="src/sfpages/composer_node.mbt:3808:55-3810:5@stillfail")
   let current = signals::signal(0, same=fn(a, b) { a == b })
@@ -3639,13 +3639,13 @@ fn sent_words(w : sfbase::Writing) -> String {
   let files = signals::untracked(fn() { sfbase::writing_files(w) })
   for f in files {
     match settings::field(Some(f), "link") {
-      l if (match l { Some(mbt_compat::MbtJson::Object(_)) => (settings::text(l, "url") != ""), _ => false }) => parts.push(if settings::text(l, "title") != "" { settings::text(l, "title") + "\n" + settings::text(l, "url") } else { settings::text(l, "url") })
+      l if (match l { Some(codec::Json::Object(_)) => (settings::text(l, "url") != ""), _ => false }) => parts.push(if settings::text(l, "title") != "" { settings::text(l, "title") + "\n" + settings::text(l, "url") } else { settings::text(l, "url") })
       _ => ()
     }
   }
   for f in files {
     match settings::field(Some(f), "ref") {
-      r if (match r { Some(mbt_compat::MbtJson::Object(_)) => (settings::text(r, "mode") == "path"), _ => false }) => parts.push(sf::t(if settings::flag(r, "dir") { "common.folderOn" } else { "common.pathOn" }, args=[("station", settings::text(r, "stationName")), ("path", settings::text(r, "path"))]))
+      r if (match r { Some(codec::Json::Object(_)) => (settings::text(r, "mode") == "path"), _ => false }) => parts.push(sf::t(if settings::flag(r, "dir") { "common.folderOn" } else { "common.pathOn" }, args=[("station", settings::text(r, "stationName")), ("path", settings::text(r, "path"))]))
       _ => ()
     }
   }
@@ -3711,12 +3711,12 @@ fn sent_link_is_external(url : String) -> Bool {
 /// field's runs (`refs_sent_runs`), followed by each shared link's title and bare URL (marked with `link` when an
 /// external http(s) URL so its trailing ↗ is present from frame 0 and the right-aligned bubble does not jump in width
 /// when the core's row arrives), then each path ref.
-fn sent_runs(w : sfbase::Writing, words : String) -> Option[mbt_compat::MbtJson] {
+fn sent_runs(w : sfbase::Writing, words : String) -> Option[codec::Json] {
   let files = signals::untracked(fn() { sfbase::writing_files(w) })
   let mut has_link = false
   for f in files {
     match settings::field(Some(f), "link") {
-      l if (match l { Some(mbt_compat::MbtJson::Object(_)) => (settings::text(l, "url") != ""), _ => false }) => {
+      l if (match l { Some(codec::Json::Object(_)) => (settings::text(l, "url") != ""), _ => false }) => {
         has_link = true
         break
       }
@@ -3726,32 +3726,32 @@ fn sent_runs(w : sfbase::Writing, words : String) -> Option[mbt_compat::MbtJson]
   if !has_link {
     return sfbase::refs_sent_runs(w.key, words)
   }
-  let out : Array[mbt_compat::MbtJson] = []
+  let out : Array[codec::Json] = []
   let written = utf16::trim(recall_written(w), chars=" \n\t")
   let mut has_prev = false
   if written != "" {
     match sfbase::refs_sent_runs(w.key, written) {
-      Some(mbt_compat::MbtJson::Array(a)) =>
+      Some(codec::Json::Array(a)) =>
       { for r in a {
         out.push(r)
       } }
-      _ => out.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(written))])))
+      _ => out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(written))])))
     }
     has_prev = true
   }
   for f in files {
     match settings::field(Some(f), "link") {
-      l if (match l { Some(mbt_compat::MbtJson::Object(_)) => (settings::text(l, "url") != ""), _ => false }) => {
+      l if (match l { Some(codec::Json::Object(_)) => (settings::text(l, "url") != ""), _ => false }) => {
         let url = settings::text(l, "url")
         let title = settings::text(l, "title")
         let prefix = (if has_prev { "\n" } else { "" }) + (if title != "" { title + "\n" } else { "" })
         if prefix != "" {
-          out.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(prefix))])))
+          out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(prefix))])))
         }
         if sent_link_is_external(url) {
-          out.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(url)), ("link", mbt_compat::MbtJson::String(url))])))
+          out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(url)), ("link", codec::Json::String(url))])))
         } else {
-          out.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(url))])))
+          out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(url))])))
         }
         has_prev = true
       }
@@ -3760,16 +3760,16 @@ fn sent_runs(w : sfbase::Writing, words : String) -> Option[mbt_compat::MbtJson]
   }
   for f in files {
     match settings::field(Some(f), "ref") {
-      r if (match r { Some(mbt_compat::MbtJson::Object(_)) => (settings::text(r, "mode") == "path"), _ => false }) => {
+      r if (match r { Some(codec::Json::Object(_)) => (settings::text(r, "mode") == "path"), _ => false }) => {
         let p = (if has_prev { "\n" } else { "" }) +
         sf::t(if settings::flag(r, "dir") { "common.folderOn" } else { "common.pathOn" }, args=[("station", settings::text(r, "stationName")), ("path", settings::text(r, "path"))])
-        out.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(p))])))
+        out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(p))])))
         has_prev = true
       }
       _ => ()
     }
   }
-  Some(mbt_compat::MbtJson::Array(out))
+  Some(codec::Json::Array(out))
 }
 
 ///|

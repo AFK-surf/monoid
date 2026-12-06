@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -43,12 +43,12 @@ fn asked_and_gone(sent : Array[String], topic : String) -> (Array[Int], Array[In
   let asked : Array[Int] = []
   let gone : Array[Int] = []
   for m in sent {
-    let j = match mbt_compat::mbt_json_parse(utf16::slice(m, 4, utf16::len(m))) { Ok(__mbt_ok_200) => __mbt_ok_200, Err(_) => continue }
+    let j = match codec::parse_json(utf16::slice(m, 4, utf16::len(m))) { Ok(__mbt_ok_200) => __mbt_ok_200, Err(_) => continue }
     match j {
-      mbt_compat::MbtJson::Object(o) =>
+      codec::Json::Object(o) =>
       match (collections::ordered_map_get_mapkey(o, "id"), collections::ordered_map_get_mapkey(o, "subscribe"), collections::ordered_map_get_mapkey(o, "unsubscribe")) {
-        (Some(mbt_compat::MbtJson::Number(n, _)), Some(.Object(t)), _) if collections::ordered_map_get_mapkey(t, "topic") == Some(mbt_compat::MbtJson::String(topic)) => asked.push(n.to_int())
-        (Some(mbt_compat::MbtJson::Number(n, _)), _, Some(.True)) => gone.push(n.to_int())
+        (Some(codec::Json::Number(n, _)), Some(.Object(t)), _) if collections::ordered_map_get_mapkey(t, "topic") == Some(codec::Json::String(topic)) => asked.push(n.to_int())
+        (Some(codec::Json::Number(n, _)), _, Some(.True)) => gone.push(n.to_int())
         _ => ()
       }
       _ => ()

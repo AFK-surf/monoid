@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -61,7 +61,7 @@ test "主题色 蓝色 chosen, laid out narrow and wide, with touch and with a m
     t.frame()
     t.frame()
     let set = named(calls, "prefs.set")
-    { let __mbt_aa_42 = settings::field(Some(set[set.length() - 1].params), "accent") is Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_42) { panic("assertion failed at accent_wbtest.mbt:54: expected true") } }
+    { let __mbt_aa_42 = settings::field(Some(set[set.length() - 1].params), "accent") is Some(codec::Json::Null); if !(__mbt_aa_42) { panic("assertion failed at accent_wbtest.mbt:54: expected true") } }
     { let __mbt_aa_43 = sf::accent_key(); let __mbt_aa_44 = ""; if !(__mbt_aa_43 == __mbt_aa_44) { panic("assert_eq failed at accent_wbtest.mbt:55") } }
     { let __mbt_aa_45 = sf::theme().p.accent; let __mbt_aa_46 = orange.light; if !(__mbt_aa_45 == __mbt_aa_46) { panic("assert_eq failed at accent_wbtest.mbt:56") } }
     { let __mbt_aa_47 = sf::theme().p.bg; let __mbt_aa_48 = bg_orange; let __mbt_aa_49 : String = "the warm paper back"; if !(__mbt_aa_47 == __mbt_aa_48) { panic("assert_eq failed at accent_wbtest.mbt:57" + ": " + __mbt_aa_49) } }
@@ -158,14 +158,14 @@ test "主题色 五彩色: chosen saves rainbow and applies its picked hue in li
     new_run()
     settings::reset()
     let base = sffixture::fixture("settings")
-    let src : sfbase::Source = { let __mbt_su_b_103 = base; let __mbt_su_f_104 : () -> Double = fn() { ms }; let __mbt_su_f_105 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    let src : sfbase::Source = { let __mbt_su_b_103 = base; let __mbt_su_f_104 : () -> Double = fn() { ms }; let __mbt_su_f_105 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
       let got = (base.topic_read)(name, params)
       if name == "prefs" {
         match got.value {
-          Some(mbt_compat::MbtJson::Object(m)) => {
+          Some(codec::Json::Object(m)) => {
             let next = m.copy()
-            next.set("accent", mbt_compat::MbtJson::String("rainbow"))
-            { let __mbt_su_b_106 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(next)), error: __mbt_su_b_106.error, version: __mbt_su_b_106.version } }
+            next.set("accent", codec::Json::String("rainbow"))
+            { let __mbt_su_b_106 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(next)), error: __mbt_su_b_106.error, version: __mbt_su_b_106.version } }
           }
           _ => got
         }
@@ -226,7 +226,7 @@ test "背景着色 in 外观 turned off: the prefs' groundTint off, the grounds 
     t.frame()
     t.frame()
     let set = named(calls, "prefs.set")
-    { let __mbt_aa_139 = settings::field(Some(set[set.length() - 1].params), "groundTint") is Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_139) { panic("assertion failed at accent_wbtest.mbt:223: expected true") } }
+    { let __mbt_aa_139 = settings::field(Some(set[set.length() - 1].params), "groundTint") is Some(codec::Json::Null); if !(__mbt_aa_139) { panic("assertion failed at accent_wbtest.mbt:223: expected true") } }
     { let __mbt_aa_140 = sf::ground_tint(); if !(__mbt_aa_140) { panic("assertion failed at accent_wbtest.mbt:224: expected true") } }
     { let __mbt_aa_141 = sf::theme().p.sidebar; let __mbt_aa_142 = collections::opt_unwrap(blue.light_grounds).sidebar; if !(__mbt_aa_141 == __mbt_aa_142) { panic("assert_eq failed at accent_wbtest.mbt:225") } }
     t.click(.Radio, label="橙色")

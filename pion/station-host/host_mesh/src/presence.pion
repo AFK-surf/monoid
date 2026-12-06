@@ -831,6 +831,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
                 token: token,
                 inbox: p.inbox,
                 once: None,
+                cancel: host_runtime::CancelToken::new(),
               }
               if queue.put(MemberNote::Asked(ask)) {
                 if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }

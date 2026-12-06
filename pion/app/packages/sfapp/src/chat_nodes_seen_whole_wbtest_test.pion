@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -64,7 +64,7 @@ fn sw_run(screen : (String, Double, Double, Int), said : Bool) -> (Array[SwTold]
         Some(chat) =>
         told.push(SwTold::{
           at: (now.v)(),
-          end: settings::field(Some(chat), "end") is Some(mbt_compat::MbtJson::True),
+          end: settings::field(Some(chat), "end") is Some(codec::Json::True),
           end_seq: settings::number(Some(chat), "endSeq"),
           seen: settings::number(Some(chat), "seen"),
         })
@@ -82,10 +82,10 @@ fn sw_run(screen : (String, Double, Double, Int), said : Bool) -> (Array[SwTold]
   let frames : Array[SwDrawn] = []
   t.each_frame(Some(fn() { frames.push(SwDrawn::{ at: t.time(), words: sw_drawn_now(sw_words) }) }))
   sffixture::fix_later(fix_said_ms, fn() {
-    let extra : collections::OrderedMap[String, mbt_compat::MbtJson] = if said {
-      ({ let __mbt_pairs_80_7 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("ana171")), ("said", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_80_7) })
+    let extra : collections::OrderedMap[String, codec::Json] = if said {
+      ({ let __mbt_pairs_80_7 : Array[(String, codec::Json)] = [("ts", codec::Json::String("ana171")), ("said", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_80_7) })
     } else {
-      ({ let __mbt_pairs_82_7 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("ana171"))]; collections::ordered_map_from_array(__mbt_pairs_82_7) })
+      ({ let __mbt_pairs_82_7 : Array[(String, codec::Json)] = [("ts", codec::Json::String("ana171"))]; collections::ordered_map_from_array(__mbt_pairs_82_7) })
     }
     sffixture::fix_chat("s-c1").sent.push(sffixture::msg(171, "person", sffixture::by_person("安娜"), sw_words, "刚刚", extra))
   })
@@ -165,12 +165,12 @@ test "chat as nodes, a message caught up on at its foot at its end: simply there
 test "a long message drawn a block a piece, a chat's page made as nodes opened where the core says it was left, 小屏 and 大屏: its pieces seen whole but not its last, the message before it is the last seen whole" {
   for s in [("小屏", 390.0, 844.0, 2), ("大屏", 1280.0, 800.0, 0)] {
     let (name, w, h, platform) = s
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let paras = collections::arr_makei(40, fn(i) { "第\{i + 1}段：这一段讲清单里的一项，写得长一些，好让一屏放不下整条消息的所有段落。" })
     let (_, _) = chat_nodes_calling(w, h, platform, calls, long=signals::signal([(3.0, paras)]), at=2.0)
     let seen = collections::arr_filter_map(collections::arr_filter(calls, fn(c) { c.0 == "client.focus" }), fn(c) { chat_nodes_focus_told(c.1).1 })
 
     { let __mbt_aa_33 = seen.length() > 0; let __mbt_aa_34 : String = "\{name}: nothing told"; if !(__mbt_aa_33) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:161: " + __mbt_aa_34) } }
-    { let __mbt_aa_35 = seen[seen.length() - 1]; let __mbt_aa_36 = mbt_compat::MbtJson::Number(2.0, Option::None); let __mbt_aa_37 : String = "\{name}: \{repr_array(collections::arr_map(seen, fn(__mbt_dbg_x_0) { mbt_compat::mbt_json_debug(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at chat_nodes_seen_whole_wbtest.mbt:162" + ": " + __mbt_aa_37) } }
+    { let __mbt_aa_35 = seen[seen.length() - 1]; let __mbt_aa_36 = codec::Json::Number(2.0, Option::None); let __mbt_aa_37 : String = "\{name}: \{repr_array(collections::arr_map(seen, fn(__mbt_dbg_x_0) { __mbt_dbg_x_0.stringify() }))}"; if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at chat_nodes_seen_whole_wbtest.mbt:162" + ": " + __mbt_aa_37) } }
   }
 }

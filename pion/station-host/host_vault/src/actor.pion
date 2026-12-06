@@ -44,6 +44,38 @@ fn VaultActor::prepare_pending(self : VaultActor, ws : String, locked : Bool) ->
   })
 }
 
+// Wait for shared background preparation of `vault_pending_*` indexes for `ws`.
+// Cancelling `token` stops this caller waiting without cancelling the shared
+// preparation for other callers (`vault-requests.ts:preparedBeforeCancel`).
+fn VaultActor::prepare_pending_wait(self : VaultActor, ws : String, locked : Bool, token : host_runtime::CancelToken) -> Result[Unit, String] {
+  if ws == "" { return Ok(()) }
+  if host_runtime::cancelled(self.stop) || host_runtime::cancelled(token) { return Err("cancelled") }
+  let key = (if locked { "pending:1:" } else { "pending:0:" }) + ws
+  let ch : Channel[VaultReply] = Channel::new(1)
+  if !self.reads.send(Read::{
+    query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 },
+    cancel: token,
+    result: ReplyTo::Direct(ch),
+  }) {
+    return Err("cancelled")
+  }
+  while true {
+    match ch.recv_timeout(10L) {
+      Ok(Some(rep)) => {
+        if host_runtime::cancelled(self.stop) || host_runtime::cancelled(token) { return Err("cancelled") }
+        if rep.status == 200 { return Ok(()) }
+        if rep.status == 499 || rep.status == 503 { return Err("cancelled") }
+        return Err(rep.body)
+      }
+      Ok(None) => return Err("cancelled")
+      Err(_) => {
+        if host_runtime::cancelled(self.stop) || host_runtime::cancelled(token) { return Err("cancelled") }
+      }
+    }
+  }
+  Err("cancelled")
+}
+
 fn parse_pending_prep_key(raw : String) -> Option[(String, Bool)] {
   if raw.starts_with("pending:1:") {
     Some((raw.slice(10, raw.length()), true))
@@ -146,17 +178,30 @@ fn VaultReader::fail_ws(self : VaultReader, ws : String) -> Unit {
 
 fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : host_runtime::CancelToken) -> Option[String] {
   if job.query.vault == "__pending_prep__" {
-    if host_runtime::cancelled(stop) { return None }
+    if host_runtime::cancelled(stop) || host_runtime::cancelled(job.cancel) {
+      deliver(job, reply(503, "read cancelled"))
+      return None
+    }
     let key = job.query.workspace
     match parse_pending_prep_key(key) {
       Some((ws, locked)) => {
-        if pending_prep_ready_in_db(db, ws, locked) { return None }
+        if pending_prep_ready_in_db(db, ws, locked) {
+          deliver(job, reply(200, "ok"))
+          return None
+        }
+        match self.waiting.get(key) {
+          Some(jobs) => jobs.push(job)
+          None => self.waiting.set(key, [job])
+        }
         if key != self.active_ws && !self.pending_ws.contains(key) {
           self.pending_ws.push(key)
         }
         return self.next_to_prepare()
       }
-      None => return None
+      None => {
+        deliver(job, reply(500, "invalid pending prep key"))
+        return None
+      }
     }
   }
   match try_read_page_now(db, job, stop) {
@@ -193,7 +238,42 @@ fn VaultReader::on_prepare_done(self : VaultReader, db : sql_db::Db, done : Prep
   if done.ws == self.active_ws { self.active_ws = "" }
   match parse_pending_prep_key(done.ws) {
     Some((ws, locked)) => {
-      if done.retryable && !host_runtime::cancelled(stop) && !pending_prep_ready_in_db(db, ws, locked) {
+      let ready = pending_prep_ready_in_db(db, ws, locked)
+      if ready || !done.retryable || host_runtime::cancelled(stop) {
+        match self.waiting.get(done.ws) {
+          Some(jobs) => {
+            self.waiting.remove(done.ws)
+            for j in jobs {
+              if host_runtime::cancelled(stop) || host_runtime::cancelled(j.cancel) {
+                deliver(j, reply(503, "read cancelled"))
+              } else if ready {
+                deliver(j, reply(200, "ok"))
+              } else {
+                deliver(j, reply(500, "cannot prepare vault requests"))
+              }
+            }
+          }
+          None => ()
+        }
+      } else {
+        match self.waiting.get(done.ws) {
+          Some(jobs) => {
+            let live : Array[Read] = []
+            for j in jobs {
+              if host_runtime::cancelled(j.cancel) {
+                deliver(j, reply(503, "read cancelled"))
+              } else {
+                live.push(j)
+              }
+            }
+            if live.length() == 0 {
+              self.waiting.remove(done.ws)
+            } else {
+              self.waiting.set(done.ws, live)
+            }
+          }
+          None => ()
+        }
         if !self.pending_ws.contains(done.ws) {
           self.pending_ws.push(done.ws)
         }

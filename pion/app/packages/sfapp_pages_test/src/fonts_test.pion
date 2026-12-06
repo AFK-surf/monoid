@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfapp"
@@ -108,11 +108,11 @@ fn kept_here(base : sfbase::Source) -> sfbase::Source {
     let t = base.topic(name, params).get().snapshot()
     if name == "prefs" {
       match settings::field(t.value, "faces") {
-        Some(mbt_compat::MbtJson::Object(faces)) =>
+        Some(codec::Json::Object(faces)) =>
         { for place in ["ui", "text", "code"] {
           for f in settings::items(collections::ordered_map_get_mapkey(faces, place), "files") {
             match f {
-              mbt_compat::MbtJson::Object(m) => m.set("path", mbt_compat::mbt_to_json("/data/" + settings::number(Some(f), "weight").to_int().to_string()))
+              codec::Json::Object(m) => m.set("path", codec::to_json("/data/" + settings::number(Some(f), "weight").to_int().to_string()))
               _ => ()
             }
           }
@@ -128,7 +128,7 @@ fn kept_here(base : sfbase::Source) -> sfbase::Source {
 test "a face kept here: given by where its files are the frame the prefs come, the first page set in it, nothing asked of the core" {
   sfapp::new_run()
   let base = sffixture::fixture("home")
-  (base.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ui", mbt_compat::MbtJson::String("noto-sans-sc"))])))])), fn(_) { })
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("ui", codec::Json::String("noto-sans-sc"))])))])), fn(_) { })
   let asked = signals::ref_new(0)
   let src : sfbase::Source = { let __mbt_su_b_32 : sfbase::Source = kept_here(base); sfbase::Source::{ topic_read: __mbt_su_b_32.topic_read, topic_key: __mbt_su_b_32.topic_key, topic_keyed: __mbt_su_b_32.topic_keyed, topic_scope: __mbt_su_b_32.topic_scope, topic_alive: __mbt_su_b_32.topic_alive, topic_lease_own: __mbt_su_b_32.topic_lease_own, waits: __mbt_su_b_32.waits, generation: __mbt_su_b_32.generation, call: __mbt_su_b_32.call, call_bytes: __mbt_su_b_32.call_bytes, read_bytes: fn(name, params, done) {
     if name == "fonts.file" {
@@ -149,7 +149,7 @@ test "a face's file the host cannot read where it is: had through the core inste
   sfapp::new_run()
   let base = sffixture::fixture("home")
   // fetched, kept as fetched (gzipped): what the host cannot read as a face
-  (base.call)("fonts.fetch", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("lxgw-wenkai"))])), fn(_) { })
+  (base.call)("fonts.fetch", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("lxgw-wenkai"))])), fn(_) { })
   let asked = signals::ref_new(0)
   let src : sfbase::Source = { let __mbt_su_b_38 : sfbase::Source = kept_here(base); sfbase::Source::{ topic_read: __mbt_su_b_38.topic_read, topic_key: __mbt_su_b_38.topic_key, topic_keyed: __mbt_su_b_38.topic_keyed, topic_scope: __mbt_su_b_38.topic_scope, topic_alive: __mbt_su_b_38.topic_alive, topic_lease_own: __mbt_su_b_38.topic_lease_own, waits: __mbt_su_b_38.waits, generation: __mbt_su_b_38.generation, call: __mbt_su_b_38.call, call_bytes: __mbt_su_b_38.call_bytes, read_bytes: fn(name, params, done) {
     if name == "fonts.file" {
@@ -161,7 +161,7 @@ test "a face's file the host cannot read where it is: had through the core inste
   // (the face chosen once the host is set so: the app's tree gives the places' faces as its window is first given,
   // before anything of it is laid out, and as they are chosen)
   t.set_unreadable_font("/data/500")
-  (base.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String("lxgw-wenkai"))])))])), fn(_) { })
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("lxgw-wenkai"))])))])), fn(_) { })
   t.draw()
   t.draw()
   { let __mbt_aa_39 = asked.v; let __mbt_aa_40 = 2; if !(__mbt_aa_39 == __mbt_aa_40) { panic("assert_eq failed at fonts_test.mbt:161") } }
@@ -467,7 +467,7 @@ test "curated presets: hover triggers 0 fetches; click overwrites all 6 slots, r
   // Pre-set custom reading typography + custom CJK optics + custom codeCjk
   (base.call)(
     "prefs.set",
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ui", mbt_compat::MbtJson::String("lxgw-wenkai")), ("codeCjk", mbt_compat::MbtJson::String("maple-mono"))]))), ("typography", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("textSize", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("lineHeight", mbt_compat::MbtJson::String("relaxed")), ("uiCjkScale", mbt_compat::MbtJson::Number(Double::from_bits(0x405CC00000000000UL.reinterpret_as_int64()), Option::None)), ("uiCjkWeight", mbt_compat::MbtJson::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("cjkAutoSpace", mbt_compat::MbtJson::False)])))])),
+    codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("ui", codec::Json::String("lxgw-wenkai")), ("codeCjk", codec::Json::String("maple-mono"))]))), ("typography", codec::Json::Object(collections::ordered_map_from_array([("textSize", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("lineHeight", codec::Json::String("relaxed")), ("uiCjkScale", codec::Json::Number(Double::from_bits(0x405CC00000000000UL.reinterpret_as_int64()), Option::None)), ("uiCjkWeight", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("cjkAutoSpace", codec::Json::False)])))])),
     fn(_) { },
   )
   let fetched = signals::ref_new(0)
@@ -714,7 +714,7 @@ test "chat typography scaling: enlarging textSize preserves at-foot state, exact
   // (a) Verify unique foot message "第 2999 条" is visible at foot before scaling
   let (_, fy_before) = collections::opt_unwrap(t.find("第 2999 条"))
   // Scale prose to 130% + relaxed line height via prefs.set
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("typography", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("textSize", mbt_compat::MbtJson::Number(Double::from_bits(0x4060400000000000UL.reinterpret_as_int64()), Option::None)), ("lineHeight", mbt_compat::MbtJson::String("relaxed"))])))])), fn(_) { })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("typography", codec::Json::Object(collections::ordered_map_from_array([("textSize", codec::Json::Number(Double::from_bits(0x4060400000000000UL.reinterpret_as_int64()), Option::None)), ("lineHeight", codec::Json::String("relaxed"))])))])), fn(_) { })
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_173 = sfbase::prose_text_scale() > 1.29; if !(__mbt_aa_173) { panic("assertion failed at fonts_test.mbt:707: expected true") } }
   { let __mbt_aa_174 = sfbase::prose_line_scale() > 1.13; if !(__mbt_aa_174) { panic("assertion failed at fonts_test.mbt:708: expected true") } }
@@ -752,7 +752,7 @@ test "chat typography scaling: enlarging textSize preserves at-foot state, exact
     }
   }
   { let __mbt_aa_182 = full_anchor != ""; if !(__mbt_aa_182) { panic("assertion failed at fonts_test.mbt:745: expected true") } }
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("typography", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("textSize", mbt_compat::MbtJson::Number(Double::from_bits(0x405CC00000000000UL.reinterpret_as_int64()), Option::None)), ("lineHeight", mbt_compat::MbtJson::String("normal"))])))])), fn(_) { })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("typography", codec::Json::Object(collections::ordered_map_from_array([("textSize", codec::Json::Number(Double::from_bits(0x405CC00000000000UL.reinterpret_as_int64()), Option::None)), ("lineHeight", codec::Json::String("normal"))])))])), fn(_) { })
   t.run_for(ui::move_most_ms)
   let anchor_after = t.find(full_anchor)
   let after_y_str = match anchor_after {
@@ -945,10 +945,10 @@ test "undo_reset emits core-ts typographyPut-safe payload (no *Own keys, preserv
   // Set uiCjk + uiCjkScale=115 without setting textCjkScaleOwn -> textCjkScale inherits from uiCjkScale
   (base.call)(
     "prefs.set",
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ui", mbt_compat::MbtJson::String("inter")), ("uiCjk", mbt_compat::MbtJson::String("noto-sans-sc"))]))), ("typography", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("textSize", mbt_compat::MbtJson::Number(Double::from_bits(0x405CC00000000000UL.reinterpret_as_int64()), Option::None)), ("uiCjkScale", mbt_compat::MbtJson::Number(Double::from_bits(0x405CC00000000000UL.reinterpret_as_int64()), Option::None))])))])),
+    codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("ui", codec::Json::String("inter")), ("uiCjk", codec::Json::String("noto-sans-sc"))]))), ("typography", codec::Json::Object(collections::ordered_map_from_array([("textSize", codec::Json::Number(Double::from_bits(0x405CC00000000000UL.reinterpret_as_int64()), Option::None)), ("uiCjkScale", codec::Json::Number(Double::from_bits(0x405CC00000000000UL.reinterpret_as_int64()), Option::None))])))])),
     fn(_) { },
   )
-  let undo_payload : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Option::None)
+  let undo_payload : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
   let recording = signals::ref_new(false)
   let src : sfbase::Source = { let __mbt_su_b_230 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_230.topic_read, topic_key: __mbt_su_b_230.topic_key, topic_keyed: __mbt_su_b_230.topic_keyed, topic_scope: __mbt_su_b_230.topic_scope, topic_alive: __mbt_su_b_230.topic_alive, topic_lease_own: __mbt_su_b_230.topic_lease_own, waits: __mbt_su_b_230.waits, generation: __mbt_su_b_230.generation, call: fn(name, params, done) {
     if recording.v && name == "prefs.set" {
@@ -965,11 +965,11 @@ test "undo_reset emits core-ts typographyPut-safe payload (no *Own keys, preserv
   t.click(.Button, label="撤销")
   t.run_for(ui::move_most_ms)
   let typo = settings::field(undo_payload.v, "typography")
-  { let __mbt_aa_231 = typo is Some(mbt_compat::MbtJson::Object(_)); if !(__mbt_aa_231) { panic("assertion failed at fonts_test.mbt:963: expected true") } }
+  { let __mbt_aa_231 = typo is Some(codec::Json::Object(_)); if !(__mbt_aa_231) { panic("assertion failed at fonts_test.mbt:963: expected true") } }
   { let __mbt_aa_232 = settings::field(typo, "textCjkScaleOwn") is Option::None; if !(__mbt_aa_232) { panic("assertion failed at fonts_test.mbt:964: expected true") } }
   { let __mbt_aa_233 = settings::field(typo, "textCjkWeightOwn") is Option::None; if !(__mbt_aa_233) { panic("assertion failed at fonts_test.mbt:965: expected true") } }
-  { let __mbt_aa_234 = settings::field(typo, "textCjkScale"); let __mbt_aa_235 = Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_234 == __mbt_aa_235) { panic("assert_eq failed at fonts_test.mbt:966") } }
-  { let __mbt_aa_236 = settings::field(typo, "textCjkWeight"); let __mbt_aa_237 = Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_236 == __mbt_aa_237) { panic("assert_eq failed at fonts_test.mbt:967") } }
+  { let __mbt_aa_234 = settings::field(typo, "textCjkScale"); let __mbt_aa_235 = Some(codec::Json::Null); if !(__mbt_aa_234 == __mbt_aa_235) { panic("assert_eq failed at fonts_test.mbt:966") } }
+  { let __mbt_aa_236 = settings::field(typo, "textCjkWeight"); let __mbt_aa_237 = Some(codec::Json::Null); if !(__mbt_aa_236 == __mbt_aa_237) { panic("assert_eq failed at fonts_test.mbt:967") } }
   { let __mbt_aa_238 = dmath::round_half_up(settings::number(typo, "textSize")).to_int(); let __mbt_aa_239 = 115; if !(__mbt_aa_238 == __mbt_aa_239) { panic("assert_eq failed at fonts_test.mbt:968") } }
   { let __mbt_aa_240 = dmath::round_half_up(settings::number(typo, "uiCjkScale")).to_int(); let __mbt_aa_241 = 115; if !(__mbt_aa_240 == __mbt_aa_241) { panic("assert_eq failed at fonts_test.mbt:969") } }
 }
@@ -984,7 +984,7 @@ test "preview markdown_node and code block scale synchronously when textSize cha
   let prose_before = preview_width(t, "按钮的点击在表单提交之前被")
   let inline_before = preview_width(t, "preventDefault")
   let block_before = preview_width(t, "form.onsubmit")
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("typography", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("textSize", mbt_compat::MbtJson::Number(Double::from_bits(0x405F400000000000UL.reinterpret_as_int64()), Option::None))])))])), fn(_) { })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("typography", codec::Json::Object(collections::ordered_map_from_array([("textSize", codec::Json::Number(Double::from_bits(0x405F400000000000UL.reinterpret_as_int64()), Option::None))])))])), fn(_) { })
   t.run_for(ui::move_most_ms)
   let prose_after = preview_width(t, "按钮的点击在表单提交之前被")
   let inline_after = preview_width(t, "preventDefault")
@@ -1061,7 +1061,7 @@ test "390pt narrow role row with long local font names keeps role title visible 
   let src = sffixture::fixture("settings")
   (src.call)(
     "prefs.set",
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ui", mbt_compat::MbtJson::String("local:Hiragino Maru Gothic ProN")), ("uiCjk", mbt_compat::MbtJson::String("local:Hiragino Kaku Gothic StdN"))]))), ("typography", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("textSize", mbt_compat::MbtJson::Number(Double::from_bits(0x4060400000000000UL.reinterpret_as_int64()), Option::None))])))])),
+    codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("ui", codec::Json::String("local:Hiragino Maru Gothic ProN")), ("uiCjk", codec::Json::String("local:Hiragino Kaku Gothic StdN"))]))), ("typography", codec::Json::Object(collections::ordered_map_from_array([("textSize", codec::Json::Number(Double::from_bits(0x4060400000000000UL.reinterpret_as_int64()), Option::None))])))])),
     fn(_) { },
   )
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/fonts_test.mbt:1050:11-1050:100@stillfail")
@@ -1096,11 +1096,11 @@ test "V8 responsive audit: 390x844, 320x560, 1.3x font scale, and EN locale have
         let got = base.topic(name, params).get().snapshot()
         if name != "prefs" { return got }
         let o = match got.value {
-          Some(mbt_compat::MbtJson::Object(m)) => m.copy()
+          Some(codec::Json::Object(m)) => m.copy()
           _ => collections::ordered_map_new()
         }
-        o.set("lang", mbt_compat::MbtJson::String("en"))
-        { let __mbt_su_b_264 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_264.error, version: __mbt_su_b_264.version } }
+        o.set("lang", codec::Json::String("en"))
+        { let __mbt_su_b_264 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_264.error, version: __mbt_su_b_264.version } }
       }, topic_key: __mbt_su_b_263.topic_key, topic_keyed: __mbt_su_b_263.topic_keyed, topic_scope: __mbt_su_b_263.topic_scope, topic_alive: __mbt_su_b_263.topic_alive, topic_lease_own: __mbt_su_b_263.topic_lease_own, waits: __mbt_su_b_263.waits, generation: __mbt_su_b_263.generation, call: __mbt_su_b_263.call, call_bytes: __mbt_su_b_263.call_bytes, read_bytes: __mbt_su_b_263.read_bytes, read_going: __mbt_su_b_263.read_going, stream: __mbt_su_b_263.stream, cancel: __mbt_su_b_263.cancel, sign_in: __mbt_su_b_263.sign_in, signing_in: __mbt_su_b_263.signing_in, sign_in_step: __mbt_su_b_263.sign_in_step, picture: __mbt_su_b_263.picture, picture_waits: __mbt_su_b_263.picture_waits, fatal: __mbt_su_b_263.fatal, file: __mbt_su_b_263.file, poster: __mbt_su_b_263.poster, draft_picture: __mbt_su_b_263.draft_picture, images: __mbt_su_b_263.images, now: __mbt_su_b_263.now, leave: __mbt_su_b_263.leave, release: __mbt_su_b_263.release, refresh: __mbt_su_b_263.refresh, read_only: __mbt_su_b_263.read_only, reads_ahead: __mbt_su_b_263.reads_ahead, asks_devices: __mbt_su_b_263.asks_devices, asks_outline: __mbt_su_b_263.asks_outline, switches_ahead: __mbt_su_b_263.switches_ahead, asks_station_updates: __mbt_su_b_263.asks_station_updates, asks_station_move: __mbt_su_b_263.asks_station_move, asks_station_workspaces: __mbt_su_b_263.asks_station_workspaces, asks_terminals: __mbt_su_b_263.asks_terminals, asks_agent_rates: __mbt_su_b_263.asks_agent_rates, swr_views: __mbt_su_b_263.swr_views, gates_opens: __mbt_su_b_263.gates_opens } }
     } else {
       base
@@ -1174,7 +1174,7 @@ test "failed fonts.fetch (NotHad) retries on re-picking the same font and succee
     if name == "fonts.fetch" {
       fetch_calls.v += 1
       if fail_fetch.v {
-        done(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_1165_33 : Array[(String, mbt_compat::MbtJson)] = [("code", mbt_compat::MbtJson::String("offline")), ("message", mbt_compat::MbtJson::String("offline"))]; collections::ordered_map_from_array(__mbt_pairs_1165_33) }))))
+        done(Err(codec::Json::Object(({ let __mbt_pairs_1165_33 : Array[(String, codec::Json)] = [("code", codec::Json::String("offline")), ("message", codec::Json::String("offline"))]; collections::ordered_map_from_array(__mbt_pairs_1165_33) }))))
         return
       }
     }
@@ -1224,7 +1224,7 @@ test "host rejecting face_add_family keeps face_here false and re-clicking local
       orig_add_family(face, family)
     }
   }
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ui", mbt_compat::MbtJson::String("local:MissingFont")), ("uiCjk", mbt_compat::MbtJson::String("local:MissingFont"))])))])), fn(_) { })
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("ui", codec::Json::String("local:MissingFont")), ("uiCjk", codec::Json::String("local:MissingFont"))])))])), fn(_) { })
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_278 = sfbase::face_here("local:MissingFont"); if __mbt_aa_278 { panic("assertion failed at fonts_test.mbt:1218: expected false") } }
   { let __mbt_aa_279 = ui::face_given(hostapi::face_ui_cjk); if __mbt_aa_279 { panic("assertion failed at fonts_test.mbt:1219: expected false") } }
@@ -1392,18 +1392,18 @@ test "resetting code font to default clears host slot 3 even when built-in defau
 test "fonts.file verified=true with zipped=false loads chosen face and vector_cjk_had without UI sha256" {
   sfapp::new_run()
   let base = sffixture::fixture("home")
-  (base.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ui", mbt_compat::MbtJson::String("lxgw-wenkai"))])))])), fn(_) { })
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("ui", codec::Json::String("lxgw-wenkai"))])))])), fn(_) { })
   let file_reads = signals::ref_new(0)
   let keeps = signals::ref_new(0)
-  let src : sfbase::Source = { let __mbt_su_b_314 = base; let __mbt_su_f_315 : (String, mbt_compat::MbtJson, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_314 = base; let __mbt_su_f_315 : (String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     if name == "fonts.file" {
       file_reads.v += 1
       // Non-matching bytes prove UI-thread @zip.sha256 is skipped when core sets zipped=false, verified=true.
-      done(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("zipped", mbt_compat::MbtJson::False), ("verified", mbt_compat::MbtJson::True)])), "verified-off-ui-ttf".to_bytes())))
+      done(Ok((codec::Json::Object(collections::ordered_map_from_array([("zipped", codec::Json::False), ("verified", codec::Json::True)])), "verified-off-ui-ttf".to_bytes())))
     } else {
       (base.read_bytes)(name, params, done)
     }
-  }; let __mbt_su_f_316 : (String, mbt_compat::MbtJson, Bytes, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, bytes, done) {
+  }; let __mbt_su_f_316 : (String, codec::Json, Bytes, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, bytes, done) {
     if name == "fonts.keep" {
       keeps.v += 1
     }
@@ -1428,12 +1428,12 @@ test "fonts.file verified=true with zipped=false loads chosen face and vector_cj
 ///|
 test "fonts.file zipped=false without verified (or missing zipped) still validates sha256 and rejects bad bytes" {
   for reply in [
-    ({ let __mbt_asc_331 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("zipped", mbt_compat::MbtJson::False)])); __mbt_asc_331 }),
-    ({ let __mbt_asc_332 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("verified", mbt_compat::MbtJson::True)])); __mbt_asc_332 }),
+    ({ let __mbt_asc_331 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("zipped", codec::Json::False)])); __mbt_asc_331 }),
+    ({ let __mbt_asc_332 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("verified", codec::Json::True)])); __mbt_asc_332 }),
   ] {
     sfapp::new_run()
     let base = sffixture::fixture("home")
-    (base.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ui", mbt_compat::MbtJson::String("noto-sans-sc"))])))])), fn(_) { })
+    (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("ui", codec::Json::String("noto-sans-sc"))])))])), fn(_) { })
     let src : sfbase::Source = { let __mbt_su_b_333 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_333.topic_read, topic_key: __mbt_su_b_333.topic_key, topic_keyed: __mbt_su_b_333.topic_keyed, topic_scope: __mbt_su_b_333.topic_scope, topic_alive: __mbt_su_b_333.topic_alive, topic_lease_own: __mbt_su_b_333.topic_lease_own, waits: __mbt_su_b_333.waits, generation: __mbt_su_b_333.generation, call: __mbt_su_b_333.call, call_bytes: __mbt_su_b_333.call_bytes, read_bytes: fn(name, params, done) {
       if name == "fonts.file" {
         done(Ok((reply, "corrupted-ttf-bytes".to_bytes())))
@@ -1452,7 +1452,7 @@ test "fonts.file zipped=false without verified (or missing zipped) still validat
 test "fonts.file returning not_found after core clears a damaged file triggers fonts.fetch and recovers" {
   sfapp::new_run()
   let base = sffixture::fixture("home")
-  (base.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ui", mbt_compat::MbtJson::String("noto-sans-sc"))])))])), fn(_) { })
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("ui", codec::Json::String("noto-sans-sc"))])))])), fn(_) { })
   let fetched = signals::ref_new(0)
   let reads = signals::ref_new(0)
   let src : sfbase::Source = { let __mbt_su_b_336 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_336.topic_read, topic_key: __mbt_su_b_336.topic_key, topic_keyed: __mbt_su_b_336.topic_keyed, topic_scope: __mbt_su_b_336.topic_scope, topic_alive: __mbt_su_b_336.topic_alive, topic_lease_own: __mbt_su_b_336.topic_lease_own, waits: __mbt_su_b_336.waits, generation: __mbt_su_b_336.generation, call: fn(name, params, done) {
@@ -1464,7 +1464,7 @@ test "fonts.file returning not_found after core clears a damaged file triggers f
     if name == "fonts.file" {
       reads.v += 1
       if reads.v == 1 {
-        done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("not_found")), ("message", mbt_compat::MbtJson::String("damaged and cleared"))]))))
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("not_found")), ("message", codec::Json::String("damaged and cleared"))]))))
       } else {
         (base.read_bytes)(name, params, done)
       }
@@ -1484,7 +1484,7 @@ test "fonts.file returning not_found after core clears a damaged file triggers f
 test "multi-file face recovers in one selection when both weights return not_found after damage cleanup" {
   sfapp::new_run()
   let base = sffixture::fixture("home")
-  (base.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ui", mbt_compat::MbtJson::String("lxgw-wenkai"))])))])), fn(_) { })
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("ui", codec::Json::String("lxgw-wenkai"))])))])), fn(_) { })
   let fetched = signals::ref_new(0)
   let reads = signals::ref_new(0)
   let src : sfbase::Source = { let __mbt_su_b_343 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_343.topic_read, topic_key: __mbt_su_b_343.topic_key, topic_keyed: __mbt_su_b_343.topic_keyed, topic_scope: __mbt_su_b_343.topic_scope, topic_alive: __mbt_su_b_343.topic_alive, topic_lease_own: __mbt_su_b_343.topic_lease_own, waits: __mbt_su_b_343.waits, generation: __mbt_su_b_343.generation, call: fn(name, params, done) {
@@ -1498,7 +1498,7 @@ test "multi-file face recovers in one selection when both weights return not_fou
       // Read 1 (weight 400) and read 3 (weight 500) each fail with not_found (simulating both files damaged);
       // reads 2 and 4 succeed after their respective fonts.fetch, without re-reading weight 400 on the second fetch.
       if reads.v == 1 || reads.v == 3 {
-        done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("not_found")), ("message", mbt_compat::MbtJson::String("damaged and cleared"))]))))
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("not_found")), ("message", codec::Json::String("damaged and cleared"))]))))
       } else {
         (base.read_bytes)(name, params, done)
       }

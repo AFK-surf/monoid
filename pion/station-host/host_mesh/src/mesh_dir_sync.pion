@@ -74,9 +74,11 @@ fn MeshDir::configured(self : MeshDir, sid : String, word : String, result : Res
   match result {
     Ok(a) => {
       self.on_mesh = true
-      self.applied.set(sid, word)
-      self.publish(sid, a.json())
-      self.push_leaf_scope(sid)
+      if self.scopes.contains(sid) {
+        self.applied.set(sid, word)
+        self.publish(sid, a.json())
+        self.push_leaf_scope(sid)
+      }
       self.reconcile()
     }
     // (tried again with the roster, after a pause: never at once, which would ask the endpoint in a loop)
@@ -88,7 +90,8 @@ fn MeshDir::configured(self : MeshDir, sid : String, word : String, result : Res
 /// changed, which the peers are brought level with.
 fn MeshDir::publish(self : MeshDir, sid : String, descriptor : base_codec::Json) -> Unit {
   if !self.scopes.contains(sid) { return }
-  match announcement_publish(self.db, sid, self.id, descriptor, self.seed) {
+  let bounded = bounded_descriptor(descriptor)
+  match announcement_publish_cached(self.cache, self.db, sid, self.id, bounded, self.seed) {
     Ok((_, true)) => self.changed(sid)
     Ok(_) => ()
     Err(e) => self.said.push("this station's announcement was not kept: " + e)
@@ -163,7 +166,7 @@ fn MeshDir::take_announcements(self : MeshDir, sid : String, records : Array[Sig
     if v.generation < s.generations.get(v.node).unwrap_or(0L) { return Err("stale mesh binding generation") }
   }
   let mut changed = false
-  for r in records { if announcement_take(self.db, r, sid, s.nodes, 0L)? { changed = true } }
+  for r in records { if announcement_take_cached(self.cache, self.db, r, sid, s.nodes, 0L)? { changed = true } }
   if changed { self.changed(sid); self.reconcile() }
   Ok(())
 }

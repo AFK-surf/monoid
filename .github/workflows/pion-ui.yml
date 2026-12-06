@@ -1133,7 +1133,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/5", "2/5", "3/5", "4/5", "5/5"]
+        shard: ["1/4", "2/4", "3/4", "4/4"]
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -1273,10 +1273,6 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ["1/2", "2/2"]
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -1372,14 +1368,14 @@ jobs:
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfapp_pages_test graduated motion judge gates (60/120fps, shard ${{ matrix.shard }})
+      - name: Run sfapp_pages_test graduated motion judge gates (60/120fps, 1/1)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
-            --shard "${{ matrix.shard }}" \
+            --shard "1/1" \
             --fps 60,120 \
             --include-file about_test.pion \
             --include-file-substr agent_tile_test \
@@ -1398,7 +1394,7 @@ jobs:
             --include-file-substr viewer_fade_words_test \
             --include-file-substr viewer_outer_test \
             --chunk-size 4 --jobs 4
-          echo "Phase sfapp_pages_test motion (60+120fps, ${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
+          echo "Phase sfapp_pages_test motion (60+120fps, 1/1): $(( $(date +%s) - T0 ))s"
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1406,7 +1402,7 @@ jobs:
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::pion-app-pages-motion (${{ matrix.shard }}) took ${ELAPSED}s (> 60s budget)"
+            echo "::warning title=CI duration > 60s::pion-app-pages-motion took ${ELAPSED}s (> 60s budget)"
           fi
 
   pion-app-replay-motion:
@@ -1722,10 +1718,6 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ["1/2", "2/2"]
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -1826,7 +1818,7 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run full sfreplay_flows suite (shard ${{ matrix.shard }})
+      - name: Run full sfreplay_flows suite (1/1)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
@@ -1835,14 +1827,14 @@ jobs:
           # All 93/93 sfreplay_flows tests run on every push (92/93 must pass; 87-device-pages is pinned
           # to its exact panic signature for #10247 while settings-device-pages.trace is re-recorded for #10240).
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard "${{ matrix.shard }}" \
+            --shard "1/1" \
             --known-fail-file pion/app/scripts/sfreplay_flows_known_upstream_red.json \
             --chunk-size 4 --jobs 4
-          echo "Phase sfreplay_flows (${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
+          echo "Phase sfreplay_flows (1/1): $(( $(date +%s) - T0 ))s"
 
       - name: Check CAS save budget
         id: save-budget
-        if: matrix.shard == '1/2' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
           echo "Remaining budget before CAS save: ${rem}s"
@@ -1855,7 +1847,7 @@ jobs:
           fi
 
       - name: Save replay-flows CAS (main / workflow_dispatch)
-        if: matrix.shard == '1/2' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
@@ -1869,7 +1861,7 @@ jobs:
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::pion-app-replay-flows (${{ matrix.shard }}) took ${ELAPSED}s (> 60s budget)"
+            echo "::warning title=CI duration > 60s::pion-app-replay-flows took ${ELAPSED}s (> 60s budget)"
           fi
 
   pion-app-host-build:

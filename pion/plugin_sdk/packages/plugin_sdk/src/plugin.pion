@@ -1,0 +1,361 @@
+// Typed plugin builders: a plugin is a `Plugin` value holding one handler set per surface it
+// contributes (`SchedPlugin`, `UiPlugin`, `ToolPlugin`, `ConnectPlugin`, `HookPlugin`,
+// `CredPlugin`). `Plugin::handle` decodes the request, routes it, and encodes the answer, so a
+// handler sees typed values and returns an `InvokeResult`, never bytes or pointers.
+//
+// Continuations: a handler that returns `Pending(effects, state)` gets `state` back in its
+// surface's `resume` with the effects' results. The SDK prefixes the state with the surface
+// (`tool:<state>`) so `OP_ASYNC_COMPLETE` reaches the right `resume`; handlers never see the
+// prefix. Everything here is deterministic: the clock is the request's `nowMs`.
+
+import "plugin_proto" as proto
+
+/// What every handler is given: the host's clock and the plugin's public configuration.
+pub struct Ctx {
+  pub now_ms : Int64
+  pub config : proto::Json
+  /// The whole request object, for fields a handler wants beyond the typed ones.
+  pub request : proto::Json
+}
+
+pub fn Ctx::of(req : proto::Json, config : proto::Json) -> Ctx {
+  Ctx::{ now_ms: proto::jint_or(req, "nowMs", 0L), config, request: req }
+}
+
+/// Open WebSocket connections the host holds for this plugin (connect requests carry them).
+pub fn Ctx::ws_conns(self : Ctx) -> Array[Int64] {
+  let out : Array[Int64] = []
+  for x in proto::jarr(self.request, "wsConns") {
+    match x {
+      proto::Json::Int(n) => out.push(n)
+      _ => ()
+    }
+  }
+  out
+}
+
+/// One schedule candidate (a station/account pair) as the host describes it.
+pub struct Candidate {
+  pub raw : proto::Json
+}
+
+pub fn Candidate::field(self : Candidate, key : String) -> String {
+  proto::jstr_or(self.raw, key, "")
+}
+
+pub fn Candidate::label(self : Candidate, key : String) -> String {
+  match proto::jget(self.raw, "labels") {
+    Some(l) => proto::jstr_or(l, key, "")
+    None => ""
+  }
+}
+
+pub fn Candidate::num(self : Candidate, key : String) -> Int64 {
+  proto::jint_or(self.raw, key, 0L)
+}
+
+pub struct SchedRequest {
+  /// The request being placed (`connect`, `kind`, `labels`, ...).
+  pub request : proto::Json
+  pub candidates : Array[Candidate]
+}
+
+pub fn SchedRequest::want(self : SchedRequest, key : String) -> String {
+  proto::jstr_or(self.request, key, "")
+}
+
+pub fn SchedRequest::want_label(self : SchedRequest, key : String) -> String {
+  match proto::jget(self.request, "labels") {
+    Some(l) => proto::jstr_or(l, key, "")
+    None => ""
+  }
+}
+
+pub struct ScoreDelta {
+  pub delta : Int64
+  pub reason : String
+}
+
+pub fn ScoreDelta::add(delta : Int64, reason : String) -> ScoreDelta {
+  ScoreDelta::{ delta, reason }
+}
+
+pub fn ScoreDelta::zero() -> ScoreDelta {
+  ScoreDelta::{ delta: 0L, reason: "" }
+}
+
+/// Pure schedule hooks: no effects, no clock, no randomness.
+pub struct SchedPlugin {
+  pub filter : Option[(SchedRequest) -> Array[Bool]]
+  pub score : Option[(SchedRequest) -> Array[ScoreDelta]]
+}
+
+pub struct UiPlugin {
+  pub init : (Ctx) -> proto::InvokeResult
+  pub event : (Ctx, proto::Json) -> proto::InvokeResult
+  pub rpc_reply : (Ctx, proto::Json) -> proto::InvokeResult
+  pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
+}
+
+pub struct ToolPlugin {
+  /// `(ctx, tool name, arguments)`.
+  pub call : (Ctx, String, proto::Json) -> proto::InvokeResult
+  pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
+}
+
+pub struct ConnectPlugin {
+  pub start : (Ctx) -> proto::InvokeResult
+  pub stop : (Ctx) -> proto::InvokeResult
+  /// A member's message to send out: `{"thread":..., "text":...}`.
+  pub post : (Ctx, proto::Json) -> proto::InvokeResult
+  /// A card answered in the chat: `{"thread":..., "card":..., "choice":...}`.
+  pub card : (Ctx, proto::Json) -> proto::InvokeResult
+  /// `(ctx, connection, frame text)`.
+  pub ws_frame : (Ctx, Int64, String) -> proto::InvokeResult
+  /// `(ctx, timer id)`.
+  pub timer : (Ctx, Int64) -> proto::InvokeResult
+  pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
+}
+
+pub struct HookPlugin {
+  /// `(ctx, event name, event body)`.
+  pub event : (Ctx, String, proto::Json) -> proto::InvokeResult
+  pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
+}
+
+pub struct CredPlugin {
+  pub request : (Ctx, proto::Json) -> proto::InvokeResult
+  pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
+}
+
+pub struct Plugin {
+  pub sched : Option[SchedPlugin]
+  pub ui : Option[UiPlugin]
+  pub tool : Option[ToolPlugin]
+  pub connect : Option[ConnectPlugin]
+  pub hook : Option[HookPlugin]
+  pub cred : Option[CredPlugin]
+  /// Runs on `monoid_plugin_init` with the public configuration; its `Done` data is answered.
+  pub init : Option[(proto::Json) -> proto::InvokeResult]
+}
+
+pub fn Plugin::new() -> Plugin {
+  Plugin::{ sched: None, ui: None, tool: None, connect: None, hook: None, cred: None, init: None }
+}
+
+pub fn Plugin::with_sched(self : Plugin, h : SchedPlugin) -> Plugin {
+  Plugin::{ ..self, sched: Some(h) }
+}
+
+pub fn Plugin::with_ui(self : Plugin, h : UiPlugin) -> Plugin {
+  Plugin::{ ..self, ui: Some(h) }
+}
+
+pub fn Plugin::with_tool(self : Plugin, h : ToolPlugin) -> Plugin {
+  Plugin::{ ..self, tool: Some(h) }
+}
+
+pub fn Plugin::with_connect(self : Plugin, h : ConnectPlugin) -> Plugin {
+  Plugin::{ ..self, connect: Some(h) }
+}
+
+pub fn Plugin::with_hook(self : Plugin, h : HookPlugin) -> Plugin {
+  Plugin::{ ..self, hook: Some(h) }
+}
+
+pub fn Plugin::with_cred(self : Plugin, h : CredPlugin) -> Plugin {
+  Plugin::{ ..self, cred: Some(h) }
+}
+
+pub fn Plugin::with_init(self : Plugin, f : (proto::Json) -> proto::InvokeResult) -> Plugin {
+  Plugin::{ ..self, init: Some(f) }
+}
+
+fn err(code : String, msg : String) -> proto::InvokeResult {
+  proto::InvokeResult::Err(code, msg)
+}
+
+fn tag_state(tag : String, r : proto::InvokeResult) -> proto::InvokeResult {
+  match r {
+    proto::InvokeResult::Pending(effects, state) =>
+    if state.length() > 0 {
+      proto::InvokeResult::Pending(effects, tag + ":" + state)
+    } else {
+      proto::InvokeResult::Pending(effects, "")
+    }
+    other => other
+  }
+}
+
+fn unsupported(op : Int) -> proto::InvokeResult {
+  err("unsupported_op", "this plugin does not serve op 0x" + op.to_string(radix=16))
+}
+
+fn run_sched(h : SchedPlugin, op : Int, req : proto::Json) -> proto::InvokeResult {
+  let cands : Array[Candidate] = []
+  for c in proto::jarr(req, "candidates") {
+    cands.push(Candidate::{ raw: c })
+  }
+  let sr = SchedRequest::{ request: proto::jget(req, "request").unwrap_or(proto::Json::Null), candidates: cands }
+  if op == proto::OP_SCHED_FILTER {
+    match h.filter {
+      Some(f) => {
+        let keep = f(sr)
+        if keep.length() != cands.length() {
+          return err("bad_answer", "filter answered " + keep.length().to_string() + " verdicts for " + cands.length().to_string() + " candidates")
+        }
+        let out : Array[proto::Json] = []
+        for k in keep {
+          out.push(proto::Json::Bool(k))
+        }
+        proto::InvokeResult::Done(proto::obj([("keep", proto::Json::Arr(out))]))
+      }
+      None => unsupported(op)
+    }
+  } else {
+    match h.score {
+      Some(f) => {
+        let scores = f(sr)
+        if scores.length() != cands.length() {
+          return err("bad_answer", "score answered " + scores.length().to_string() + " deltas for " + cands.length().to_string() + " candidates")
+        }
+        let out : Array[proto::Json] = []
+        for s in scores {
+          out.push(proto::obj([("delta", proto::Json::Int(s.delta)), ("reason", proto::js(s.reason))]))
+        }
+        proto::InvokeResult::Done(proto::obj([("scores", proto::Json::Arr(out))]))
+      }
+      None => unsupported(op)
+    }
+  }
+}
+
+fn resume(p : Plugin, ctx : Ctx, req : proto::Json) -> proto::InvokeResult {
+  let state = proto::jstr_or(req, "state", "")
+  let colon = state.index_of(":")
+  if colon <= 0 {
+    return err("bad_state", "continuation state carries no surface")
+  }
+  let tag = state.slice(0, colon)
+  let inner = state.slice(colon + 1, state.length())
+  let results = match proto::async_results_of(req) {
+    Ok(r) => r
+    Err(e) => return err("bad_request", e)
+  }
+  if tag == "tool" {
+    match p.tool {
+      Some(h) => tag_state("tool", (h.resume)(ctx, inner, results))
+      None => err("bad_state", "no tool surface")
+    }
+  } else if tag == "connect" {
+    match p.connect {
+      Some(h) => tag_state("connect", (h.resume)(ctx, inner, results))
+      None => err("bad_state", "no connect surface")
+    }
+  } else if tag == "ui" {
+    match p.ui {
+      Some(h) => tag_state("ui", (h.resume)(ctx, inner, results))
+      None => err("bad_state", "no ui surface")
+    }
+  } else if tag == "hook" {
+    match p.hook {
+      Some(h) => tag_state("hook", (h.resume)(ctx, inner, results))
+      None => err("bad_state", "no hook surface")
+    }
+  } else if tag == "cred" {
+    match p.cred {
+      Some(h) => tag_state("cred", (h.resume)(ctx, inner, results))
+      None => err("bad_state", "no cred surface")
+    }
+  } else {
+    err("bad_state", "unknown surface `" + tag + "`")
+  }
+}
+
+/// Routes one parsed request.
+pub fn Plugin::dispatch(self : Plugin, op : Int, req : proto::Json) -> proto::InvokeResult {
+  let ctx = Ctx::of(req, proto::jget(req, "config").unwrap_or(proto::Json::Null))
+  match proto::op_class(op) {
+    proto::OpClass::Async => resume(self, ctx, req)
+    proto::OpClass::Sched =>
+    match self.sched {
+      Some(h) => run_sched(h, op, req)
+      None => unsupported(op)
+    }
+    proto::OpClass::Ui =>
+    match self.ui {
+      Some(h) =>
+      tag_state(
+        "ui",
+        if op == proto::OP_UI_INIT {
+          (h.init)(ctx)
+        } else if op == proto::OP_UI_EVENT {
+          (h.event)(ctx, proto::jget(req, "event").unwrap_or(proto::Json::Null))
+        } else {
+          (h.rpc_reply)(ctx, proto::jget(req, "reply").unwrap_or(proto::Json::Null))
+        },
+      )
+      None => unsupported(op)
+    }
+    proto::OpClass::Tool =>
+    match self.tool {
+      Some(h) =>
+      tag_state("tool", (h.call)(ctx, proto::jstr_or(req, "tool", ""), proto::jget(req, "args").unwrap_or(proto::Json::Null)))
+      None => unsupported(op)
+    }
+    proto::OpClass::Connect =>
+    match self.connect {
+      Some(h) =>
+      tag_state(
+        "connect",
+        if op == proto::OP_CONNECT_START {
+          (h.start)(ctx)
+        } else if op == proto::OP_CONNECT_STOP {
+          (h.stop)(ctx)
+        } else if op == proto::OP_CONNECT_POST {
+          (h.post)(ctx, proto::jget(req, "message").unwrap_or(proto::Json::Null))
+        } else if op == proto::OP_CONNECT_CARD {
+          (h.card)(ctx, proto::jget(req, "card").unwrap_or(proto::Json::Null))
+        } else if op == proto::OP_CONNECT_WS_FRAME {
+          (h.ws_frame)(ctx, proto::jint_or(req, "conn", 0L), proto::jstr_or(req, "frame", ""))
+        } else {
+          (h.timer)(ctx, proto::jint_or(req, "timer", 0L))
+        },
+      )
+      None => unsupported(op)
+    }
+    proto::OpClass::Hook =>
+    match self.hook {
+      Some(h) =>
+      tag_state("hook", (h.event)(ctx, proto::jstr_or(req, "event", ""), proto::jget(req, "body").unwrap_or(proto::Json::Null)))
+      None => unsupported(op)
+    }
+    proto::OpClass::Cred =>
+    match self.cred {
+      Some(h) => tag_state("cred", (h.request)(ctx, req))
+      None => unsupported(op)
+    }
+    proto::OpClass::Unknown => unsupported(op)
+  }
+}
+
+/// Decodes, routes and encodes one invocation.
+pub fn Plugin::handle(self : Plugin, op : Int, req_text : String) -> String {
+  let req = match proto::parse_json(if req_text.length() == 0 { "{}" } else { req_text }) {
+    Ok(j) => j
+    Err(e) => return proto::result_text(err("bad_request", e))
+  }
+  proto::result_text(self.dispatch(op, req))
+}
+
+/// Serves `monoid_plugin_init`.
+pub fn Plugin::init_text(self : Plugin, cfg_text : String) -> String {
+  let cfg = match proto::parse_json(if cfg_text.length() == 0 { "{}" } else { cfg_text }) {
+    Ok(j) => j
+    Err(e) => return proto::result_text(err("bad_config", e))
+  }
+  match self.init {
+    Some(f) => proto::result_text(f(cfg))
+    None => proto::result_text(proto::InvokeResult::Done(proto::Json::Null))
+  }
+}

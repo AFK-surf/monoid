@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -170,8 +170,8 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
               let now = signals::untracked(m)
               let (session, label, call) = signals::untracked(after)
               if !src.read_only && !(here.view)().offline {
-                sfbase::act(src, label, "", call, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(here.station)), ("key", mbt_compat::MbtJson::String(session)), ("thread", mbt_compat::MbtJson::Number(now.thread, Option::None)), (// (of a notice folding several, the last: what its turn is bound to)
-                  "seq", mbt_compat::MbtJson::Number(now.notice_last_seq, Option::None))])))
+                sfbase::act(src, label, "", call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(session)), ("thread", codec::Json::Number(now.thread, Option::None)), (// (of a notice folding several, the last: what its turn is bound to)
+                  "seq", codec::Json::Number(now.notice_last_seq, Option::None))])))
               }
             })
           }
@@ -352,10 +352,10 @@ fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
     let now = signals::untracked(m)
     let said = signals::untracked(action)
     sf::confirm(sf::t("common.report.title"), sf::t("common.report.lead") + "\n\n" + sf::t("common.report.sends"), said, fn() {
-      sfbase::act(src, said, "", "chat.report", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(here.station)), ("thread", mbt_compat::MbtJson::Number(now.thread, Option::None)), ("seq", mbt_compat::MbtJson::Number(now.notice_last_seq, Option::None))])), ok=fn(v) {
+      sfbase::act(src, said, "", "chat.report", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(now.thread, Option::None)), ("seq", codec::Json::Number(now.notice_last_seq, Option::None))])), ok=fn(v) {
         ui::haptic(.Confirm)
         let number = match settings::field(Some(v), "number") {
-          Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int().to_string()
+          Some(codec::Json::Number(n, _)) => n.to_int().to_string()
           _ => "?"
         }
         sfbase::toast_later(sf::t(if settings::flag(Some(v), "duplicate") { "common.report.again" } else { "common.report.done" }, args=[("number", number)]))

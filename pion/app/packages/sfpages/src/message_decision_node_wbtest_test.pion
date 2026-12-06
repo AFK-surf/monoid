@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -24,28 +24,28 @@ import "view"
 
 ///|
 /// The options the fixture's post gives.
-fn dec_options() -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("先不换")), ("detail", mbt_compat::MbtJson::String("这次只改列表，截图下次再说"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("一起换")), ("detail", mbt_compat::MbtJson::String("把首页和聊天页的截图都更新")), ("recommended", mbt_compat::MbtJson::True)]))])
+fn dec_options() -> codec::Json {
+  codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("先不换")), ("detail", codec::Json::String("这次只改列表，截图下次再说"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("一起换")), ("detail", codec::Json::String("把首页和聊天页的截图都更新")), ("recommended", codec::Json::True)]))])
 }
 
 ///|
 /// The fixture's agent's post (seq 8 of thread 7): its options asked of 林 (`state`: asked), answered with 一起换, let
 /// go, or (alone) an agent's need with no card, asked.
 fn dec_msg(state : String) -> sfbase::Message {
-  let card : mbt_compat::MbtJson = if state == "alone" {
-    mbt_compat::MbtJson::Null
+  let card : codec::Json = if state == "alone" {
+    codec::Json::Null
   } else if state.starts_with("text") || state == "replied" {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("text")), ("assigneeText", mbt_compat::MbtJson::String("等 林 决定")), ("placeholder", mbt_compat::MbtJson::String("比如：对话页更顺滑了"))]))
+    codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("text")), ("assigneeText", codec::Json::String("等 林 决定")), ("placeholder", codec::Json::String("比如：对话页更顺滑了"))]))
   } else {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("options")), ("assigneeText", mbt_compat::MbtJson::String("等 林 决定")), ("options", dec_options())]))
+    codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assigneeText", codec::Json::String("等 林 决定")), ("options", dec_options())]))
   }
-  let decision : mbt_compat::MbtJson = match state {
-    "answered" => mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("resolved", mbt_compat::MbtJson::True), ("chosen", mbt_compat::MbtJson::String("一起换")), ("text", mbt_compat::MbtJson::String("你 选择了「一起换」"))]))
-    "replied" => mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("resolved", mbt_compat::MbtJson::True), ("text", mbt_compat::MbtJson::String("你 已回复"))]))
-    "dismissed" => mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("resolved", mbt_compat::MbtJson::False), ("dismissed", mbt_compat::MbtJson::True), ("text", mbt_compat::MbtJson::String("已忽略"))]))
-    _ => mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("resolved", mbt_compat::MbtJson::False)]))
+  let decision : codec::Json = match state {
+    "answered" => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::True), ("chosen", codec::Json::String("一起换")), ("text", codec::Json::String("你 选择了「一起换」"))]))
+    "replied" => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::True), ("text", codec::Json::String("你 已回复"))]))
+    "dismissed" => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False), ("dismissed", codec::Json::True), ("text", codec::Json::String("已忽略"))]))
+    _ => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))
   }
-  sfbase::message_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", mbt_compat::MbtJson::String("ts8")), ("authorKind", mbt_compat::MbtJson::String("agent")), ("author", mbt_compat::MbtJson::String("s-c1")), ("text", mbt_compat::MbtJson::String("高度先按 90 估，量过一次就记住。要不要把旧的截图也一起换掉？")), ("attachments", mbt_compat::MbtJson::Array([])), ("quotes", mbt_compat::MbtJson::Array([])), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("mine", mbt_compat::MbtJson::False), ("system", mbt_compat::MbtJson::False), ("by", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Claude")), ("agent", mbt_compat::MbtJson::String("s-c1")), ("maker", mbt_compat::MbtJson::String("anthropic")), ("runtime", mbt_compat::MbtJson::String("claude"))]))), ("card", card), ("decision", decision), ("asked", (if (state == "asked" || state == "alone" || state == "text") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("time", sffixture::ago("30 分钟前", "2026-11-11 20:40"))])))
+  sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("thread", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("ts8")), ("authorKind", codec::Json::String("agent")), ("author", codec::Json::String("s-c1")), ("text", codec::Json::String("高度先按 90 估，量过一次就记住。要不要把旧的截图也一起换掉？")), ("attachments", codec::Json::Array([])), ("quotes", codec::Json::Array([])), ("createdAt", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("mine", codec::Json::False), ("system", codec::Json::False), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Claude")), ("agent", codec::Json::String("s-c1")), ("maker", codec::Json::String("anthropic")), ("runtime", codec::Json::String("claude"))]))), ("card", card), ("decision", decision), ("asked", (if (state == "asked" || state == "alone" || state == "text") { codec::Json::True } else { codec::Json::False })), ("time", sffixture::ago("30 分钟前", "2026-11-11 20:40"))])))
 }
 
 ///|
@@ -55,32 +55,32 @@ fn dec_view(state? : Option[(String, String, String)], ask? : Option[Double]) ->
   let state = match state { Some(__mbt_v) => __mbt_v, None => Option::None }
   let ask = match ask { Some(__mbt_v) => __mbt_v, None => Option::None }
 
-  let v : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("title", mbt_compat::MbtJson::String("发布")), ("messages", mbt_compat::MbtJson::Array([])), ("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))]))), ("agents", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1"))])))]))]))])
+  let v : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("title", codec::Json::String("发布")), ("messages", codec::Json::Array([])), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))]))), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1"))])))]))]))])
   match state {
     Some((words, lead, rest)) => {
-      v.set("stateText", mbt_compat::MbtJson::String(words))
-      v.set("stateLead", mbt_compat::MbtJson::String(lead))
-      v.set("stateRest", mbt_compat::MbtJson::String(rest))
+      v.set("stateText", codec::Json::String(words))
+      v.set("stateLead", codec::Json::String(lead))
+      v.set("stateRest", codec::Json::String(rest))
     }
     Option::None => ()
   }
   match ask {
-    Some(seq) => v.set("stateAsk", mbt_compat::MbtJson::Number(seq, Option::None))
+    Some(seq) => v.set("stateAsk", codec::Json::Number(seq, Option::None))
     Option::None => ()
   }
-  sfbase::chat_view_made(mbt_compat::MbtJson::Object(v))
+  sfbase::chat_view_made(codec::Json::Object(v))
 }
 
 ///|
 /// The core's doing with the post's answer `option` on its way.
-fn dec_doing(option : String) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("call", mbt_compat::MbtJson::String("decision.answer")), ("stage", mbt_compat::MbtJson::String("sent")), ("params", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("thread", mbt_compat::MbtJson::String("7")), ("seq", mbt_compat::MbtJson::String("8")), ("option", mbt_compat::MbtJson::String(option))])))]))]))]))
+fn dec_doing(option : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("decision.answer")), ("stage", codec::Json::String("sent")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::String("7")), ("seq", codec::Json::String("8")), ("option", codec::Json::String(option))])))]))]))]))
 }
 
 ///|
 /// The fixture's source, its `doing` as `doing` says as it changes, its calls kept in `calls` and answered (failed
 /// where `fails`).
-fn dec_src(doing : signals::Signal[Option[mbt_compat::MbtJson]], calls : Array[(String, mbt_compat::MbtJson)], fails? : signals::Signal[Bool]) -> sfbase::Source {
+fn dec_src(doing : signals::Signal[Option[codec::Json]], calls : Array[(String, codec::Json)], fails? : signals::Signal[Bool]) -> sfbase::Source {
   let fails = match fails { Some(__mbt_v) => __mbt_v, None => signals::signal(false) }
 
   let base = sffixture::fixture("history")
@@ -88,7 +88,7 @@ fn dec_src(doing : signals::Signal[Option[mbt_compat::MbtJson]], calls : Array[(
     if name == "doing" {
       match doing.get() {
         Some(v) => sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 }
-        Option::None => sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([]))]))), error: Option::None, version: 1 }
+        Option::None => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       }
     } else {
       (base.topic_read)(name, params)
@@ -96,9 +96,9 @@ fn dec_src(doing : signals::Signal[Option[mbt_compat::MbtJson]], calls : Array[(
   }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
     calls.push((name, params))
     if fails.untracked() {
-      done(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("unavailable")), ("message", mbt_compat::MbtJson::String("Willow 没有回应"))]))))
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unavailable")), ("message", codec::Json::String("Willow 没有回应"))]))))
     } else {
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
   }, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
 }
@@ -160,7 +160,7 @@ fn dec_new_row(w : Double, src : sfbase::Source, m : () -> sfbase::Message, plat
 
 ///|
 /// The fixture's posts by name, each with what the core's doing says.
-fn dec_cases() -> Array[(String, sfbase::Message, Option[mbt_compat::MbtJson])] {
+fn dec_cases() -> Array[(String, sfbase::Message, Option[codec::Json])] {
   [("asked", dec_msg("asked"), Option::None), ("sending", dec_msg("asked"), Some(dec_doing("一起换"))), ("answered", dec_msg("answered"), Option::None), ("dismissed", dec_msg("dismissed"), Option::None), ("alone", dec_msg("alone"), Option::None)]
 }
 
@@ -257,8 +257,8 @@ test "the library's card of options as nodes: across where it is, one picked che
 test "an option pressed answers with it (decision.answer), felt; on its way it turns at its row's end and none is pressed; answered, the options go and how it went comes in their place, pressed for the card read again" {
   sf::presenters_reset()
   rows_reset()
-  let doing : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let calls : Array[(String, codec::Json)] = []
   let m = signals::signal(dec_msg("asked"))
   let t = dec_new_row(760.0, dec_src(doing, calls), fn() { m.get() })
   t.run_for(ui::move_most_ms)
@@ -312,7 +312,7 @@ test "忽略 under the options lets the ask go (decision.dismiss), felt: gone wi
   for fail_it in [false, true] {
     let at = "failing \{fail_it}"
     rows_reset()
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let fails = signals::signal(fail_it)
     let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), calls, fails=fails), fn() { dec_msg("asked") })
     t.run_for(ui::move_most_ms)
@@ -340,7 +340,7 @@ test "忽略 under the options lets the ask go (decision.dismiss), felt: gone wi
 ///|
 test "the chat's need let go from its card: decision.dismiss for the post it asks, 忽略 faded and taking no press till the core says so; let go, the line saying so in the card's place" {
   rows_reset()
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let s = dec_states()
   let view = signals::signal(dec_view(state=Some(s[0].1), ask=s[0].2))
   let t = dec_new_state(760.0, dec_src(signals::signal(Option::None), calls), fn() { view.get() })
@@ -406,8 +406,8 @@ test "under a mouse: an option's row lit, 忽略 underlined in the text's ink, t
 test "a text card: who decides, a field with the agent's hint and 回复 in the card's foot corner, 忽略 under it; 回复 with nothing written does nothing; written, it sends it (decision.reply), felt; replied, how it went in its place" {
   sf::presenters_reset()
   rows_reset()
-  let doing : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let calls : Array[(String, codec::Json)] = []
   let m = signals::signal(dec_msg("text"))
   let t = dec_new_row(390.0, dec_src(doing, calls), fn() { m.get() }, platform=2)
   t.run_for(ui::move_most_ms)
@@ -473,8 +473,8 @@ test "a text card at 320 wide and at 390 with the words at 1.3, and at 760: its 
 test "a text card commits an Android underlined composing word when 回复 is tapped" {
   sf::presenters_reset()
   rows_reset()
-  let doing : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let calls : Array[(String, codec::Json)] = []
   let m = signals::signal(dec_msg("text"))
   let t = dec_new_row(390.0, dec_src(doing, calls), fn() { m.get() }, platform=2)
   t.run_for(ui::move_most_ms)

@@ -1,8 +1,8 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sfpages"
@@ -37,13 +37,13 @@ struct TapeWord {
 
 ///|
 struct Tape {
-  launched : Array[mbt_compat::MbtJson]
+  launched : Array[codec::Json]
   w : Double
   h : Double
   bars : (Double, Double)
   wall : Double
-  topics : Array[(mbt_compat::MbtJson, mbt_compat::MbtJson)]
-  events : Array[mbt_compat::MbtJson]
+  topics : Array[(codec::Json, codec::Json)]
+  events : Array[codec::Json]
   frames : Array[(Double, Array[TapeWord])]
 }
 
@@ -53,8 +53,8 @@ struct Tape {
 
 ///|
 fn tape_read(json : String) -> Tape {
-  let v = match mbt_compat::mbt_json_parse(json) { Ok(__mbt_ok_456) => __mbt_ok_456, Err(_) => halt::saying("the tape's JSON does not parse", loc="src/sfapp/tape.mbt:46:96-46:142@stillfail") }
-  let topics : Array[(mbt_compat::MbtJson, mbt_compat::MbtJson)] = []
+  let v = match codec::parse_json(json) { Ok(__mbt_ok_456) => __mbt_ok_456, Err(_) => halt::saying("the tape's JSON does not parse", loc="src/sfapp/tape.mbt:46:96-46:142@stillfail") }
+  let topics : Array[(codec::Json, codec::Json)] = []
   for x in settings::items(Some(v), "topics") {
     match (settings::field(Some(x), "topic"), settings::field(Some(x), "value")) {
       (Some(k), Some(val_)) => topics.push((k, val_))
@@ -88,8 +88,8 @@ fn tape_read(json : String) -> Tape {
 ///|
 /// A topic as this app asks it, as the tape names it: Android's chat by its thread asked by the session this app opened
 /// it with ("thread:N", tape_open).
-fn tape_topic_key(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-  let key : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(name))])
+fn tape_topic_key(name : String, params : collections::OrderedMap[String, codec::Json]) -> codec::Json {
+  let key : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("topic", codec::Json::String(name))])
   { let __mbt_mit_81 = collections::ordered_map_iter_lazy(params); while true { match (__mbt_mit_81.next)() { Some((k, v)) => {
     match (k, v) {
       ("session", String(s)) if s.starts_with("thread:") => {
@@ -97,12 +97,12 @@ fn tape_topic_key(name : String, params : collections::OrderedMap[String, mbt_co
         { let __mbt_s_85 = utf16::exact_view(s, start=7); let __mbt_sn_85 = __mbt_s_85.length(); let mut __mbt_sp_85 = 0; while __mbt_sp_85 < __mbt_sn_85 { let (__mbt_ch_85, __mbt_spn_85) = utf16::cursor_step(__mbt_s_85, __mbt_sp_85); __mbt_sp_85 = __mbt_spn_85; let ch = __mbt_ch_85;
           n = n * 10.0 + (ch.to_int() - 48).to_double()
         } }
-        key.set("thread", mbt_compat::MbtJson::Number(n, Option::None))
+        key.set("thread", codec::Json::Number(n, Option::None))
       }
       _ => key.set(k, v)
     }
   }, None => break } } }
-  mbt_compat::MbtJson::Object(key)
+  codec::Json::Object(key)
 }
 
 ///|
@@ -111,9 +111,9 @@ fn tape_topic_key(name : String, params : collections::OrderedMap[String, mbt_co
 /// `base` (a made-up core's, the caller's: the app's own code links none). `at` read where it is followed (a signal's):
 /// what reads a topic of it follows the moment as it moves on.
 fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase::Source {
-  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Double = fn() { tape.wall + at() }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Double = fn() { tape.wall + at() }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let want = tape_topic_key(name, params)
-    let mut value : Option[mbt_compat::MbtJson] = Option::None
+    let mut value : Option[codec::Json] = Option::None
     let mut version = 0
     let now = at()
     // (a topic first answered while it recorded, as late as Android's app heard it: a chat opened from the list,
@@ -138,11 +138,11 @@ fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase:
     }
     // (the device's prefs, which Android's tapes kept none of: a new device's, as the core has them from the start)
     if name == "prefs" && value is Option::None {
-      return sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_new())), error: Option::None, version: 1 }
+      return sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_new())), error: Option::None, version: 1 }
     }
     // (its values as the tape set them by now: followed by its moment as it moves on, `at`)
     sfbase::Topic::{ value: value, error: Option::None, version: version }
-  }; let __mbt_su_f_4 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_4 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     // answered as the core's answer comes: an event from outside, here at once
     let rt = ui::runtime()
     let ticket = rt.outside_start("core: " + name)
@@ -160,9 +160,9 @@ fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase:
       Some(c) =>
       match settings::field(Some(c), "error") {
         Some(err) => done(Err(err))
-        Option::None => done(Ok(settings::field(Some(c), "ok").unwrap_or(mbt_compat::MbtJson::Null)))
+        Option::None => done(Ok(settings::field(Some(c), "ok").unwrap_or(codec::Json::Null)))
       }
-      Option::None => done(Ok(mbt_compat::MbtJson::Null))
+      Option::None => done(Ok(codec::Json::Null))
     }
     __mbt_defer_fn_5()
     __mbt_defer_res_6
@@ -179,12 +179,12 @@ fn tape_open(tape : Tape) -> Unit {
 
 ///|
 /// A page of a tape opened over what shows (tape_open).
-fn tape_open_one(p : mbt_compat::MbtJson) -> Unit {
+fn tape_open_one(p : codec::Json) -> Unit {
   let pv = Some(p)
   let station = settings::text(pv, "chat")
   if station != "" {
     let session = match settings::field(pv, "thread") {
-      Some(mbt_compat::MbtJson::Number(n, _)) => "thread:" + n.to_int64().to_string()
+      Some(codec::Json::Number(n, _)) => "thread:" + n.to_int64().to_string()
       _ => settings::text(pv, "session")
     }
     sfbase::open_chat(sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "" })

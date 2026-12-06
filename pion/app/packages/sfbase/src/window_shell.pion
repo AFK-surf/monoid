@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "signals"
 import "ui"
@@ -357,7 +357,7 @@ pub fn shell_answers(src : Source) -> Source {
     read_bytes: fn(name, params, done) { (src.read_bytes)(name, params, shell_answer(done)) },
     read_going: fn(name, params, on_value, done) { (src.read_going)(name, params, shell_answer(on_value), shell_answer(done)) },
     stream: fn(name, params, bytes, on_value, done) {
-      let told = shell_answer(fn(a : (mbt_compat::MbtJson, Option[Bytes])) { on_value(a.0, a.1) })
+      let told = shell_answer(fn(a : (codec::Json, Option[Bytes])) { on_value(a.0, a.1) })
       (src.stream)(name, params, bytes, fn(v, b) { told((v, b)) }, shell_answer(done))
     },
   }
@@ -436,20 +436,20 @@ pub fn window_workspace_to(ws : String, write : (String) -> Unit) -> Bool {
 ///|
 /// The prefs' `workspace` set to `ws` (where the app opens next), as window_workspace_to's `write` is for a source.
 pub fn workspace_pref_set(src : Source, ws : String) -> Unit {
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(ws))])), answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws))])), answer_unread)
 }
 
 ///|
 /// What a workspace's own window is opened for (ui::window_open_spec's `what`, read back by window_shell_workspace).
 pub fn window_shell_what(ws : String) -> String {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaceWindow", mbt_compat::MbtJson::String(ws))])).stringify()
+  codec::Json::Object(collections::ordered_map_from_array([("workspaceWindow", codec::Json::String(ws))])).stringify()
 }
 
 ///|
 /// The workspace a window was opened as the app whole for (window_shell_what), None for any other window.
 pub fn window_shell_workspace(what : String) -> Option[String] {
   guard what.starts_with("{\"workspaceWindow\"") else { return Option::None }
-  match mbt_compat::mbt_json_parse(what) {
+  match codec::parse_json(what) {
     Ok(v) =>
     match settings::text(Some(v), "workspaceWindow") {
       "" => Option::None
@@ -514,7 +514,7 @@ pub fn tab_workspace_begin() -> Unit {
 /// not among them gone, not one a failed read left out for now.
 pub fn workspaces_read_whole(src : Source) -> Bool {
   match src.topic("workspaces", collections::ordered_map_new()).get().value {
-    Some(mbt_compat::MbtJson::Array(accounts)) if !accounts.is_empty() =>
+    Some(codec::Json::Array(accounts)) if !accounts.is_empty() =>
     collections::arr_iter(accounts).all(fn(a) { settings::flag(Some(a), "loaded") && settings::field(Some(a), "error") is Option::None })
     _ => false
   }

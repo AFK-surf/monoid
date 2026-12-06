@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "text"
@@ -159,7 +159,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       utf16::trim(field_of("/secret").text(), chars=" \n\t") == ""
     })
   }
-  let act = fn(yes : Bool, call : String, what : String, params : mbt_compat::MbtJson) {
+  let act = fn(yes : Bool, call : String, what : String, params : codec::Json) {
     if core.read_only != "" {
       (core.say)(core.read_only)
       return
@@ -267,24 +267,24 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       let m = minutes()
       let what = tr(if b { "android-settings.vault.act.allowBrowseWhat" } else if remove() { "android-settings.vault.act.removeWhat" } else if describe() { "android-settings.vault.act.changeWhat" } else if s { "android-settings.vault.act.saveWhat" } else { "android-settings.vault.act.allowWhat" })
       let chosen = if b { "once" } else if !t || sc == "once" { if s { "once" } else { sc } } else if m <= 60 { "hour" } else { "chat" }
-      let params : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(ws())), ("request", str(request())), ("scope", str(chosen))]
+      let params : Array[(String, codec::Json)] = [("workspace", str(ws())), ("request", str(request())), ("scope", str(chosen))]
       if b {
         match vault_browse_picked.get(request()) {
           Option::Some(p) =>
-          params.push(("items", mbt_compat::MbtJson::Array(collections::arr_map(p.items, fn(it) {
+          params.push(("items", codec::Json::Array(collections::arr_map(p.items, fn(it) {
             obj([("workspace", str(it.workspace)), ("vault", str(it.vault)), ("item", str(it.item))])
           }))))
           Option::None => ()
         }
       }
       if t && sc != "once" {
-        params.push(("timeout", obj([("kind", str(sc)), ("seconds", mbt_compat::MbtJson::Number((m * 60).to_double(), Option::None))])))
+        params.push(("timeout", obj([("kind", str(sc)), ("seconds", codec::Json::Number((m * 60).to_double(), Option::None))])))
       }
       if typed() is Some(_) {
-        let given : Array[(String, mbt_compat::MbtJson)] = match (picks_file(), file()) {
+        let given : Array[(String, codec::Json)] = match (picks_file(), file()) {
           (true, Some((content, name))) => [("secret", str(content)), ("filename", str(name))]
           _ => {
-            let given : Array[(String, mbt_compat::MbtJson)] = [("secret", str(field_of("/secret").text()))]
+            let given : Array[(String, codec::Json)] = [("secret", str(field_of("/secret").text()))]
             let user = if asks_user() { field_of("/username").text() } else { "" }
             if utf16::trim(user, chars=" ") != "" {
               given.push(("username", str(user)))
@@ -316,7 +316,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         return
       }
       let r = request()
-      let pairs : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(ws())), ("request", str(r))]
+      let pairs : Array[(String, codec::Json)] = [("workspace", str(ws())), ("request", str(r))]
       match bitwarden_save() {
         Some((_, name, _, _)) => pairs.push(("name", str(name)))
         Option::None => ()
@@ -324,7 +324,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       let mut given = ""
       if typed() is Some(_) && !picks_file() {
         let secret = field_of("/secret").text()
-        let tp : Array[(String, mbt_compat::MbtJson)] = [("secret", str(secret))]
+        let tp : Array[(String, codec::Json)] = [("secret", str(secret))]
         let user = if asks_user() { utf16::trim(field_of("/username").text(), chars=" ") } else { "" }
         if user != "" {
           tp.push(("username", str(user)))
@@ -608,7 +608,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
 pub fn vault_actions_node(v : view::View, core : Core, ws : () -> String, request : () -> String, mine : () -> Bool, who? : () -> Option[String]) -> Unit {
   let who = match who { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
 
-  let row = fn() -> Option[mbt_compat::MbtJson] {
+  let row = fn() -> Option[codec::Json] {
     let req = request()
     for r in items(vaults_of(core, ws()), "requests") {
       if text(Some(r), "id") == req {

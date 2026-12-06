@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -128,7 +128,7 @@ pub fn archiving_node(v : view::View, core : settings::Core, here : () -> settin
     }
   }
   let read = fn() { settings::stations_of(core, here()).value }
-  let said = fn() { (core.topic)("settings", ({ let __mbt_pairs_172_46 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_172_46) })).get().value }
+  let said = fn() { (core.topic)("settings", ({ let __mbt_pairs_172_46 : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_172_46) })).get().value }
   sf::page_node(v, fn() { sf::t("web-pages.archiving.title") }, on_back=on_back, frame=frame, said?=told, width?=width, fn() { ["hint", "auto"] }, fn(b, key) {
     match key {
       "hint" =>
@@ -155,14 +155,14 @@ pub fn archiving_node(v : view::View, core : settings::Core, here : () -> settin
             sf::waiting_node(p, fn(s) {
               archiving_rows_node(s, core.quiet(), stint, fn() {
                 collections::arr_mapi([5, 3], fn(i, n) {
-                  mbt_compat::MbtJson::Object(({ let __mbt_pairs_213_38 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("sample/" + i.to_string())), ("name", mbt_compat::MbtJson::String(sf::sample_words(n))), ("online", mbt_compat::MbtJson::True), ("overview", mbt_compat::MbtJson::Object(collections::ordered_map_new()))]; collections::ordered_map_from_array(__mbt_pairs_213_38) }))
+                  codec::Json::Object(({ let __mbt_pairs_213_38 : Array[(String, codec::Json)] = [("station", codec::Json::String("sample/" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("online", codec::Json::True), ("overview", codec::Json::Object(collections::ordered_map_new()))]; collections::ordered_map_from_array(__mbt_pairs_213_38) }))
                 })
-              }, fn(_) { Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_221_47 : Array[(String, mbt_compat::MbtJson)] = [("lineText", mbt_compat::MbtJson::String(sf::sample_words(12)))]; collections::ordered_map_from_array(__mbt_pairs_221_47) }))) })
+              }, fn(_) { Some(codec::Json::Object(({ let __mbt_pairs_221_47 : Array[(String, codec::Json)] = [("lineText", codec::Json::String(sf::sample_words(12)))]; collections::ordered_map_from_array(__mbt_pairs_221_47) }))) })
             }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.readingStations"), failing: [] } }, loc="src/sfpages/permissions.mbt:204:15-225:16@stillfail")
           } else {
             archiving_rows_node(p, core, stint, fn() {
               match read() {
-                Some(mbt_compat::MbtJson::Array(a)) => a
+                Some(codec::Json::Array(a)) => a
                 _ => []
               }
             }, fn(station) { settings::station_part(core, here(), station, "archiving") })
@@ -176,7 +176,7 @@ pub fn archiving_node(v : view::View, core : settings::Core, here : () -> settin
 ///|
 /// `stations`' rows on a card as they are now, by their addresses, each with how it archives (`archiving`: that part
 /// of its overview, asked by each row of its own station).
-fn archiving_rows_node(v : view::View, core : settings::Core, stint : () -> Int, stations : () -> Array[mbt_compat::MbtJson], archiving : (String) -> Option[mbt_compat::MbtJson]) -> Unit {
+fn archiving_rows_node(v : view::View, core : settings::Core, stint : () -> Int, stations : () -> Array[codec::Json], archiving : (String) -> Option[codec::Json]) -> Unit {
   sf::group_node(v, fn(g) {
     g.each(stations, fn(s) { settings::text(Some(s), "station") }, fn(row, s) {
       let address = settings::text(Some(s.untracked()), "station")
@@ -189,15 +189,15 @@ fn archiving_rows_node(v : view::View, core : settings::Core, stint : () -> Int,
 /// A station's row (StationRow) as a node: online or not where the page is wide, its mark where it has one, before its
 /// name; how it archives on its own in a line (`archiving`, its overview's part: red where it is set to and cannot; or
 /// why that is not known); it opens the station's page once it can say.
-fn archiving_row_node(v : view::View, core : settings::Core, stint : () -> Int, s : () -> Option[mbt_compat::MbtJson], archiving : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn archiving_row_node(v : view::View, core : settings::Core, stint : () -> Int, s : () -> Option[codec::Json], archiving : () -> Option[codec::Json]) -> Unit {
   let view = fn() { if settings::flag(s(), "online") { archiving() } else { None } }
   let line = fn() {
     match view() {
-      v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => settings::text(v, "lineText")
+      v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => settings::text(v, "lineText")
       _ =>
       if !settings::flag(s(), "online") {
         sf::t("web-pages.automaticDecisions.offline")
-      } else if !(settings::field(s(), "overview") is Some(mbt_compat::MbtJson::Object(_))) || view() is Option::None {
+      } else if !(settings::field(s(), "overview") is Some(codec::Json::Object(_))) || view() is Option::None {
         sf::t("common.connecting")
       } else {
         sf::t("web-pages.archiving.upgrade")
@@ -205,7 +205,7 @@ fn archiving_row_node(v : view::View, core : settings::Core, stint : () -> Int, 
     }
   }
   let bad = fn() { settings::flag(view(), "stalled") }
-  let opens = fn() { view() is Some(mbt_compat::MbtJson::Object(_)) }
+  let opens = fn() { view() is Some(codec::Json::Object(_)) }
   v.pick(opens, fn(r, goes) {
     // (what is before its name: online or not where the page is wide, its mark where it has one)
     let lead = sf::station_lead(fn() { settings::flag(s(), "online") }, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, stint)
@@ -234,8 +234,8 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
       m => m
     }
   }
-  let days_offered = fn() { collections::arr_map(settings::items(view(), "daysOffered"), fn(n) { (if n is mbt_compat::MbtJson::Number(n, _) { Some(n) } else { None }).unwrap_or(0.0) }) }
-  let slack_offered = fn() { collections::arr_map(settings::items(view(), "slackDaysOffered"), fn(n) { (if n is mbt_compat::MbtJson::Number(n, _) { Some(n) } else { None }).unwrap_or(0.0) }) }
+  let days_offered = fn() { collections::arr_map(settings::items(view(), "daysOffered"), fn(n) { (if n is codec::Json::Number(n, _) { Some(n) } else { None }).unwrap_or(0.0) }) }
+  let slack_offered = fn() { collections::arr_map(settings::items(view(), "slackDaysOffered"), fn(n) { (if n is codec::Json::Number(n, _) { Some(n) } else { None }).unwrap_or(0.0) }) }
   let station_ver = fn() { settings::station_read(core, here(), station).version }
   let in_flight : signals::Signal[Option[(String, Double, Double, Bool)]] = signals::signal(Option::None)
   // Bridges the brief window between an acknowledged PUT and the station overview topic catching up.
@@ -268,12 +268,12 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
     let ok_rev = acked.3 == before.3 || srv.3 == acked.3
     ok_mode && ok_days && ok_slack && ok_rev
   }
-  let parse_receipt = fn(v : mbt_compat::MbtJson) -> Option[(String, Double, Double, Bool)] {
+  let parse_receipt = fn(v : codec::Json) -> Option[(String, Double, Double, Bool)] {
     let ar = match settings::field(Some(v), "archiving") {
-      a if (match a { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => a
+      a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => a
       _ =>
       match settings::field(settings::field(Some(v), "overview"), "archiving") {
-        a if (match a { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => a
+        a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => a
         _ => return Option::None
       }
     }
@@ -308,7 +308,7 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
     let submit_ver = signals::untracked(station_ver)
     let want = (target_mode, days, slack, reviewed)
     in_flight.set(Some(want))
-    settings::act(core, sf::t("web-pages.archiving.saveWhat"), "archiving.save", settings::obj([("station", settings::str(station)), ("days", mbt_compat::MbtJson::Number(days, Option::None)), ("slackDays", mbt_compat::MbtJson::Number(slack, Option::None)), ("reviewed", (if reviewed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]), done=sf::t("web-pages.archiving.saved"), then=fn(ans) {
+    settings::act(core, sf::t("web-pages.archiving.saveWhat"), "archiving.save", settings::obj([("station", settings::str(station)), ("days", codec::Json::Number(days, Option::None)), ("slackDays", codec::Json::Number(slack, Option::None)), ("reviewed", (if reviewed { codec::Json::True } else { codec::Json::False }))]), done=sf::t("web-pages.archiving.saved"), then=fn(ans) {
       if save_seq.v == seq {
         let acked = parse_receipt(ans).unwrap_or(want)
         let cur_ver = signals::untracked(station_ver)
@@ -335,7 +335,7 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
   // number)
   let blocks = fn() {
     match view() {
-      v if (match v { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => {
+      v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => {
         let out = []
         if !settings::flag(v, "canEdit") {
           out.push("admin")
@@ -431,7 +431,7 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
       sf::page_note_node(b, fn() {
         if !settings::flag(s(), "online") {
           sf::t("web-pages.automaticDecisions.offline")
-        } else if !(settings::field(s(), "overview") is Some(mbt_compat::MbtJson::Object(_))) {
+        } else if !(settings::field(s(), "overview") is Some(codec::Json::Object(_))) {
           sf::t("common.connecting")
         } else {
           sf::t("web-pages.archiving.upgrade")

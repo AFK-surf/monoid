@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "ui"
@@ -24,17 +24,17 @@ test "a table in an agent's reply sent elsewhere, slid sideways on a wide list: 
       match collections::ordered_map_get_mapkey(m, "elsewhere") {
         Some(.Array(es)) => {
           let v = m.copy()
-          v.set("elsewhere", mbt_compat::MbtJson::Array(collections::arr_map(es, fn(e) {
+          v.set("elsewhere", codec::Json::Array(collections::arr_map(es, fn(e) {
             match e {
-              mbt_compat::MbtJson::Object(o) if collections::ordered_map_get_mapkey(o, "key") == Some(mbt_compat::MbtJson::String("out-1")) => {
+              codec::Json::Object(o) if collections::ordered_map_get_mapkey(o, "key") == Some(codec::Json::String("out-1")) => {
                 let o2 = o.copy()
-                o2.set("text", mbt_compat::MbtJson::String(elsewhere_table))
-                mbt_compat::MbtJson::Object(o2)
+                o2.set("text", codec::Json::String(elsewhere_table))
+                codec::Json::Object(o2)
               }
               _ => e
             }
           })))
-          { let __mbt_su_b_2 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
+          { let __mbt_su_b_2 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(v)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
         }
         _ => tp
       }

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -583,7 +583,7 @@ fn bar_archivable(view : () -> Option[sfbase::ChatView]) -> Bool {
 
 ///|
 /// Whether a chat has current web services (its bar's key to them), its jobs' summary `jobs` as the core says it.
-fn bar_has_jobs(jobs : () -> Option[mbt_compat::MbtJson]) -> Bool {
+fn bar_has_jobs(jobs : () -> Option[codec::Json]) -> Bool {
   sfbase::chat_jobs_has_services(jobs())
 }
 

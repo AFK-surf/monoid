@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -62,34 +62,34 @@ test "deleting a profile or removing a station in its place stays in the place i
   // 1. 大屏 Place("profiles") come to from a chat: history holds the chat behind it, deleting a profile stays in Place("profiles")
   new_run()
   let deleted : signals::Signal[Array[String]] = signals::signal([])
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let base = sffixture::fixture("settings")
-  let drop_profiles = fn(v : mbt_compat::MbtJson, gone : Array[String]) -> mbt_compat::MbtJson {
+  let drop_profiles = fn(v : codec::Json, gone : Array[String]) -> codec::Json {
     if gone.is_empty() {
       return v
     }
     match v {
-      mbt_compat::MbtJson::Object(o) => {
+      codec::Json::Object(o) => {
         let copy = o.copy()
-        if collections::ordered_map_get_mapkey(copy, "items") is Some(mbt_compat::MbtJson::Array(items_arr)) {
-          copy.set("items", mbt_compat::MbtJson::Array(collections::arr_filter(items_arr, fn(e) { !gone.contains(settings::text(settings::field(Some(e), "profile"), "id")) })))
+        if collections::ordered_map_get_mapkey(copy, "items") is Some(codec::Json::Array(items_arr)) {
+          copy.set("items", codec::Json::Array(collections::arr_filter(items_arr, fn(e) { !gone.contains(settings::text(settings::field(Some(e), "profile"), "id")) })))
         }
-        if collections::ordered_map_get_mapkey(copy, "profiles") is Some(mbt_compat::MbtJson::Array(ps)) {
-          copy.set("profiles", mbt_compat::MbtJson::Array(collections::arr_filter(ps, fn(p) { !gone.contains(settings::text(Some(p), "id")) })))
+        if collections::ordered_map_get_mapkey(copy, "profiles") is Some(codec::Json::Array(ps)) {
+          copy.set("profiles", codec::Json::Array(collections::arr_filter(ps, fn(p) { !gone.contains(settings::text(Some(p), "id")) })))
         }
         if collections::ordered_map_get_mapkey(copy, "overview") is Some(ov) {
           match ov {
-            mbt_compat::MbtJson::Object(oo) => {
+            codec::Json::Object(oo) => {
               let ocopy = oo.copy()
-              if collections::ordered_map_get_mapkey(ocopy, "profiles") is Some(mbt_compat::MbtJson::Array(ps)) {
-                ocopy.set("profiles", mbt_compat::MbtJson::Array(collections::arr_filter(ps, fn(p) { !gone.contains(settings::text(Some(p), "id")) })))
+              if collections::ordered_map_get_mapkey(ocopy, "profiles") is Some(codec::Json::Array(ps)) {
+                ocopy.set("profiles", codec::Json::Array(collections::arr_filter(ps, fn(p) { !gone.contains(settings::text(Some(p), "id")) })))
               }
-              copy.set("overview", mbt_compat::MbtJson::Object(ocopy))
+              copy.set("overview", codec::Json::Object(ocopy))
             }
             _ => ()
           }
         }
-        mbt_compat::MbtJson::Object(copy)
+        codec::Json::Object(copy)
       }
       _ => v
     }
@@ -107,9 +107,9 @@ test "deleting a profile or removing a station in its place stays in the place i
     if name == "profile.delete" {
       let id = settings::text(Some(params), "id")
       deleted.set(({ let __mbt_sp_27 : Array[String] = []; let __mbt_sps_29 : Array[String] = deleted.untracked(); for __mbt_spe_28 in __mbt_sps_29 { __mbt_sp_27.push(__mbt_spe_28) }; __mbt_sp_27.push(id); __mbt_sp_27 }))
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     } else if name == "workspace.removeStation" {
-      done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
     } else {
       (base.call)(name, params, done)
     }
@@ -358,7 +358,7 @@ test "wide: Google Vertex AI way shows and pasting multi-line service account JS
   { let __mbt_aa_103 = sent.length() > 0; let __mbt_aa_104 : String = "pasting multi-line JSON sent profile.flow.edit"; if !(__mbt_aa_103) { panic("assertion failed at desk_profile_wbtest.mbt:368: " + __mbt_aa_104) } }
   let got = settings::text(settings::field(Some(sent[sent.length() - 1].params), "input"), "key")
   { let __mbt_aa_105 = got; let __mbt_aa_106 = sa; let __mbt_aa_107 : String = "multi-line JSON reached profile.flow.edit verbatim"; if !(__mbt_aa_105 == __mbt_aa_106) { panic("assert_eq failed at desk_profile_wbtest.mbt:370" + ": " + __mbt_aa_107) } }
-  let parsed = match mbt_compat::mbt_json_parse(got) { Ok(__mbt_ok_75) => __mbt_ok_75, Err(_) => halt::saying("pasted key did not parse as JSON", loc="src/sfapp/desk_profile_wbtest.mbt:371:98-371:146@stillfail") }
+  let parsed = match codec::parse_json(got) { Ok(__mbt_ok_75) => __mbt_ok_75, Err(_) => halt::saying("pasted key did not parse as JSON", loc="src/sfapp/desk_profile_wbtest.mbt:371:98-371:146@stillfail") }
   { let __mbt_aa_108 = settings::text(Some(parsed), "type"); let __mbt_aa_109 = "service_account"; if !(__mbt_aa_108 == __mbt_aa_109) { panic("assert_eq failed at desk_profile_wbtest.mbt:372") } }
   { let __mbt_aa_110 = settings::text(Some(parsed), "project_id"); let __mbt_aa_111 = "demo-proj"; if !(__mbt_aa_110 == __mbt_aa_111) { panic("assert_eq failed at desk_profile_wbtest.mbt:373") } }
 }
@@ -453,7 +453,7 @@ fn station_press_rest_ms(ms : Double) -> Double {
 /// each call and every subscription as late as `pace` says when it is asked (the page opened at once, the test's own
 /// setup), as a device's host draws it (check_looks off), at rest: what it was asked told to `heard`, the calls made to
 /// `calls`.
-fn station_press_tester(s : Screen, pace : signals::Ref[Double], heard : Array[String], calls : Array[(String, mbt_compat::MbtJson)]) -> ui::Tester {
+fn station_press_tester(s : Screen, pace : signals::Ref[Double], heard : Array[String], calls : Array[(String, codec::Json)]) -> ui::Tester {
   new_run()
   let base = fixture_app("settings-new-profile-stations")
   let counted : sfbase::Source = { let __mbt_su_b_134 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_134.topic_read, topic_key: __mbt_su_b_134.topic_key, topic_keyed: __mbt_su_b_134.topic_keyed, topic_scope: __mbt_su_b_134.topic_scope, topic_alive: __mbt_su_b_134.topic_alive, topic_lease_own: __mbt_su_b_134.topic_lease_own, waits: __mbt_su_b_134.waits, generation: __mbt_su_b_134.generation, call: fn(name, params, done) {
@@ -497,7 +497,7 @@ fn station_press_words(t : ui::Tester) -> Array[String] {
 /// every frame nothing sets out after the press's own moment, the hint is drawn, no bones more than at the press, `to`
 /// shown chosen. At rest the page is `to`'s, its draft opened once and what it reads as it is first made asked once
 /// from the press and held (new_profile.mbt's new_profile_asks: its flow, its station).
-fn station_pressed(t : ui::Tester, at : String, heard : Array[String], calls : Array[(String, mbt_compat::MbtJson)], from : String, to : (String, String), ms : Double) -> Unit {
+fn station_pressed(t : ui::Tester, at : String, heard : Array[String], calls : Array[(String, codec::Json)], from : String, to : (String, String), ms : Double) -> Unit {
   let at = "\{at}, to \{to.0}"
   let (name, address) = to
   let bones_before = t.bones_drawn()
@@ -565,8 +565,8 @@ fn station_pressed(t : ui::Tester, at : String, heard : Array[String], calls : A
   { let __mbt_aa_142 = opened.length(); let __mbt_aa_143 = 1; let __mbt_aa_144 : String = "\{at}: its draft opened: \{repr_array(collections::arr_map(collections::arr_map(opened, fn(c) { c.1.stringify() }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_142 == __mbt_aa_143) { panic("assert_eq failed at desk_profile_wbtest.mbt:586" + ": " + __mbt_aa_144) } }
   let form = settings::text(Some(opened[0].1), "form")
   let since = ({ let __mbt_sl_145 = heard; collections::array_slice_clamp(__mbt_sl_145, heard_from, __mbt_sl_145.length()) })
-  { let __mbt_aa_146 = asked_held(since, "profileFlow", ({ let __mbt_pairs_590_38 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(address)), ("form", mbt_compat::MbtJson::String(form))]; collections::ordered_map_from_array(__mbt_pairs_590_38) })); let __mbt_aa_147 = (1, 0); let __mbt_aa_148 : String = "\{at}: its flow asked and let go"; if !(__mbt_aa_146 == __mbt_aa_147) { panic("assert_eq failed at desk_profile_wbtest.mbt:589" + ": " + __mbt_aa_148) } }
-  { let __mbt_aa_149 = asked_held(since, "station", ({ let __mbt_pairs_595_34 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String(address))]; collections::ordered_map_from_array(__mbt_pairs_595_34) })); let __mbt_aa_150 = (1, 0); let __mbt_aa_151 : String = "\{at}: its station asked and let go"; if !(__mbt_aa_149 == __mbt_aa_150) { panic("assert_eq failed at desk_profile_wbtest.mbt:594" + ": " + __mbt_aa_151) } }
+  { let __mbt_aa_146 = asked_held(since, "profileFlow", ({ let __mbt_pairs_590_38 : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("form", codec::Json::String(form))]; collections::ordered_map_from_array(__mbt_pairs_590_38) })); let __mbt_aa_147 = (1, 0); let __mbt_aa_148 : String = "\{at}: its flow asked and let go"; if !(__mbt_aa_146 == __mbt_aa_147) { panic("assert_eq failed at desk_profile_wbtest.mbt:589" + ": " + __mbt_aa_148) } }
+  { let __mbt_aa_149 = asked_held(since, "station", ({ let __mbt_pairs_595_34 : Array[(String, codec::Json)] = [("scope", codec::Json::String("ws1")), ("station", codec::Json::String(address))]; collections::ordered_map_from_array(__mbt_pairs_595_34) })); let __mbt_aa_150 = (1, 0); let __mbt_aa_151 : String = "\{at}: its station asked and let go"; if !(__mbt_aa_149 == __mbt_aa_150) { panic("assert_eq failed at desk_profile_wbtest.mbt:594" + ": " + __mbt_aa_151) } }
 }
 
 ///|
@@ -579,7 +579,7 @@ test "the add page's station choice opens the other station's page whole, the pa
     for ms in station_press_lates {
       let at = "\{s.name}, \{dmath::format_double_shortest(ms)} ms"
       let heard : Array[String] = []
-      let calls : Array[(String, mbt_compat::MbtJson)] = []
+      let calls : Array[(String, codec::Json)] = []
       let pace = signals::ref_new(0.0)
       let t = station_press_tester(s, pace, heard, calls)
       pace.v = ms
@@ -792,15 +792,15 @@ test "wide & phone: API key sorting toggles sort mode, moves keys via arrows, pe
 test "wide: profile sidebar shows station name beyond 120pt when the meta line has room" {
   new_run()
   let base = sffixture::fixture("settings")
-  let rename_willow = fn(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+  let rename_willow = fn(v : codec::Json) -> codec::Json {
     match v {
-      mbt_compat::MbtJson::Array(arr) =>
-      mbt_compat::MbtJson::Array(collections::arr_map(arr, fn(x) {
+      codec::Json::Array(arr) =>
+      codec::Json::Array(collections::arr_map(arr, fn(x) {
         match x {
-          mbt_compat::MbtJson::Object(m) if settings::text(Some(x), "name") == "Willow" => {
+          codec::Json::Object(m) if settings::text(Some(x), "name") == "Willow" => {
             let copy = m.copy()
-            copy.set("name", mbt_compat::MbtJson::String("mac-studio-east-01"))
-            mbt_compat::MbtJson::Object(copy)
+            copy.set("name", codec::Json::String("mac-studio-east-01"))
+            codec::Json::Object(copy)
           }
           _ => x
         }

@@ -182,10 +182,14 @@ fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view :
   let result = screen_frames_loop(w,link,views,view,pipe,input,version,driving,first.config,options,pace,stats,ms,words,curtain,resolution)
   if let Some(c) = curtain { c.down() }
   pipe.desktop_control(false)
-  if pipe.screen == "desktop" && (pipe.desktop is None || (pipe.desktop is Some(backend) && backend.wire is Helper)) {
+  screen_exit_release(pipe, input)
+  result
+}
+
+fn screen_exit_release(pipe : ScreenCapture, input : ScreenInput) -> Unit {
+  if pipe.screen == "desktop" && (pipe.desktop is None || (pipe.desktop is Some(backend) && (backend.wire is Helper || backend.wire is WinNative(_)))) {
     input.release_helper(pipe)
   } else { input.release(pipe) }
-  result
 }
 
 fn screen_frames_loop(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, input : ScreenInput, first_version : Int, first_driving : Bool, first_config : String, options : DesktopVideoOptions, pace : ScreenPacer, stats : ScreenLinkStats, ms : Int, words : host_upkeep::Words, curtain : Option[ScreenCurtain], resolution : Option[ScreenResolution]) -> Result[Unit,String] {

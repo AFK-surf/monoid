@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sfdesk"
@@ -15,7 +15,7 @@ import "view"
 // way in of each tier.
 
 ///|
-fn ws_sheet_core(calls : Array[(String, mbt_compat::MbtJson)], invited? : Bool) -> ui::Tester {
+fn ws_sheet_core(calls : Array[(String, codec::Json)], invited? : Bool) -> ui::Tester {
   let invited = match invited { Some(__mbt_v) => __mbt_v, None => false }
 
   new_run()
@@ -24,8 +24,8 @@ fn ws_sheet_core(calls : Array[(String, mbt_compat::MbtJson)], invited? : Bool) 
     let t = base.topic(name, params).get().snapshot()
     match (name, t.value) {
       ("workspaces", Some(Array(a))) if invited =>
-      { let __mbt_su_b_2 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array(collections::arr_map(a, fn(e) {
-        with_fields(e, [("invitations", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("inv2")), ("name", mbt_compat::MbtJson::String("开源")), ("inviter", mbt_compat::MbtJson::String("安娜")), ("role", mbt_compat::MbtJson::String("member"))]))]))])
+      { let __mbt_su_b_2 : sfbase::Topic = t; sfbase::Topic::{ value: Some(codec::Json::Array(collections::arr_map(a, fn(e) {
+        with_fields(e, [("invitations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("inv2")), ("name", codec::Json::String("开源")), ("inviter", codec::Json::String("安娜")), ("role", codec::Json::String("member"))]))]))])
       })),), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
       _ => t
     }
@@ -33,7 +33,7 @@ fn ws_sheet_core(calls : Array[(String, mbt_compat::MbtJson)], invited? : Bool) 
     match name {
       "workspace.create" | "invitation.accept" | "invitation.decline" => {
         calls.push((name, params))
-        done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws9"))]))))
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws9"))]))))
       }
       _ => (base.call)(name, params, done)
     }
@@ -47,7 +47,7 @@ fn ws_sheet_core(calls : Array[(String, mbt_compat::MbtJson)], invited? : Bool) 
 
 ///|
 test "the workspaces' sheet: 新建 workspace, named, made by the account (workspace.create), then it is in view" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = ws_sheet_core(calls)
   presented_rested(t)
   t.tap_text("新建 workspace")
@@ -67,7 +67,7 @@ test "the workspaces' sheet: 新建 workspace, named, made by the account (works
 
 ///|
 test "the workspaces' sheet: an invitation waiting, 加入 joins it, 忽略 ignores it" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = ws_sheet_core(calls, invited=true)
   presented_rested(t)
   { let __mbt_aa_12 = t.find("安娜邀请你加入「开源」") is Some(_); if !(__mbt_aa_12) { panic("assertion failed at new_workspace_wbtest.mbt:70: expected true") } }
@@ -268,7 +268,7 @@ test "新建 workspace made: what showed it closed, the workspace made the one i
     // (being made: still up)
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_68 = new_ws_dialog(t) is Some(_); let __mbt_aa_69 : String = at; if !(__mbt_aa_68) { panic("assertion failed at new_workspace_wbtest.mbt:266: " + __mbt_aa_69) } }
-    (calls[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws9"))]))))
+    (calls[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws9"))]))))
     t.frame()
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_70 = new_ws_dialog(t) is Option::None; let __mbt_aa_71 : String = at; if !(__mbt_aa_70) { panic("assertion failed at new_workspace_wbtest.mbt:270: " + __mbt_aa_71) } }
@@ -289,7 +289,7 @@ test "新建 workspace not made: it stays up, why said under what it holds, 新�
     t.type_text("产品团队")
     t.frame()
     press_create(t)
-    (calls[0].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("too_many_workspaces")), ("message", mbt_compat::MbtJson::String("too many"))]))))
+    (calls[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("too_many_workspaces")), ("message", codec::Json::String("too many"))]))))
     t.frame()
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_77 = new_ws_dialog(t) is Some(_); let __mbt_aa_78 : String = at; if !(__mbt_aa_77) { panic("assertion failed at new_workspace_wbtest.mbt:291: " + __mbt_aa_78) } }
@@ -323,7 +323,7 @@ test "新建 workspace asked for an invite code: its field under the name, its h
     t.type_text("产品团队")
     t.frame()
     press_create(t)
-    (calls[0].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("invite_code_required")), ("message", mbt_compat::MbtJson::String("code"))]))))
+    (calls[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invite_code_required")), ("message", codec::Json::String("code"))]))))
     t.frame()
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_89 = t.find("邀请码") is Some(_); let __mbt_aa_90 : String = at; if !(__mbt_aa_89) { panic("assertion failed at new_workspace_wbtest.mbt:320: " + __mbt_aa_90) } }
@@ -422,7 +422,7 @@ test "新建 workspace closed while it is being made: made, the workspace in vie
   t.frame()
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_140 = new_ws_dialog(t) is Option::None; if !(__mbt_aa_140) { panic("assertion failed at new_workspace_wbtest.mbt:415: expected true") } }
-  (calls[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws9"))]))))
+  (calls[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws9"))]))))
   t.frame()
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_141 = sfbase::app.picked.get(); let __mbt_aa_142 = "ws9"; if !(__mbt_aa_141 == __mbt_aa_142) { panic("assert_eq failed at new_workspace_wbtest.mbt:419") } }
@@ -476,7 +476,7 @@ test "新建 workspace's sheet closed by 取消 two frames into its invite code'
   t.type_text("产品团队")
   t.frame()
   press_create(t)
-  (calls[0].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("invite_code_required")), ("message", mbt_compat::MbtJson::String("code"))]))))
+  (calls[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invite_code_required")), ("message", codec::Json::String("code"))]))))
   t.frame()
   // (two frames of the field opening, the sheet's top going up with it)
   t.frame()
@@ -503,7 +503,7 @@ test "新建 workspace's sheet closed by 取消 three frames into its invite cod
   t.type_text("产品团队")
   t.frame()
   press_create(t)
-  (calls[0].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("invite_code_required")), ("message", mbt_compat::MbtJson::String("code"))]))))
+  (calls[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invite_code_required")), ("message", codec::Json::String("code"))]))))
   t.frame()
   // (three frames of 60 a second of the field opening, 取消 then letting go of the error: the field called back as it
   // opens, its room turned back as the sheet sinks)

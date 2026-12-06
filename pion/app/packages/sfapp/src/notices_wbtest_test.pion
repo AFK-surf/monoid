@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -77,8 +77,8 @@ fn use_system(s : FakeSystem) -> Unit {
 ///|
 /// Home over the fixture, the core's `notify` as `notify` (the device's) and its notices to show as `show`, every
 /// call kept (and answered as the core would, where it says).
-fn notify_core(calls : Array[Made], sys : FakeSystem, notify? : signals::Signal[mbt_compat::MbtJson], show? : Array[mbt_compat::MbtJson], env? : Array[(String, String)], answered? : signals::Signal[Bool]) -> ui::Tester {
-  let notify = match notify { Some(__mbt_v) => __mbt_v, None => signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))]))) }
+fn notify_core(calls : Array[Made], sys : FakeSystem, notify? : signals::Signal[codec::Json], show? : Array[codec::Json], env? : Array[(String, String)], answered? : signals::Signal[Bool]) -> ui::Tester {
+  let notify = match notify { Some(__mbt_v) => __mbt_v, None => signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))]))) }
   let show = match show { Some(__mbt_v) => __mbt_v, None => [] }
   let env = match env { Some(__mbt_v) => __mbt_v, None => [] }
   let answered = match answered { Some(__mbt_v) => __mbt_v, None => signals::signal(true) }
@@ -90,7 +90,7 @@ fn notify_core(calls : Array[Made], sys : FakeSystem, notify? : signals::Signal[
     match name {
       "notify" =>
       if collections::ordered_map_contains_mapkey(params, "workspace") {
-        sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("show", mbt_compat::MbtJson::Array(show))]))), error: Option::None, version: show.length() }
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("show", codec::Json::Array(show))]))), error: Option::None, version: show.length() }
       } else if answered.get() {
         sfbase::Topic::{ value: Some(notify.get()), error: Option::None, version: 1 }
       } else {
@@ -101,8 +101,8 @@ fn notify_core(calls : Array[Made], sys : FakeSystem, notify? : signals::Signal[
   }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     match name {
-      "notice.claim" => done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("show", mbt_compat::MbtJson::True)]))))
-      "link.parse" => done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("item")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1")), ("session", mbt_compat::MbtJson::String("s-c2"))]))))
+      "notice.claim" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("show", codec::Json::True)]))))
+      "link.parse" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("opens", codec::Json::String("item")), ("workspace", codec::Json::String("ws1")), ("station", codec::Json::String("st1")), ("session", codec::Json::String("s-c2"))]))))
       // left for the test to answer
       // left for the test to answer
       "notify.set" | "notify.permission" | "push.register" | "push.unregister" | "notice.bring" => ()
@@ -236,7 +236,7 @@ test "tapped while a file is open over the window, the file is put down and the 
 test "put away where the app goes on (a desktop's tray, minimized), its notices still come; behind for good, left" {
   let calls : Array[Made] = []
   let sys = fake_system()
-  let show : Array[mbt_compat::MbtJson] = []
+  let show : Array[codec::Json] = []
   let t = notify_core(calls, sys, show=show)
   { let __mbt_aa_51 = sfbase::notice_state.following; let __mbt_aa_52 = "ws1"; if !(__mbt_aa_51 == __mbt_aa_52) { panic("assert_eq failed at notices_wbtest.mbt:251") } }
   // put away, the host still running it (Windows' notification area): followed, a notice come meanwhile shown
@@ -361,7 +361,7 @@ test "the system told what it allows; asked once when it never was, with notific
   let calls : Array[Made] = []
   let sys = fake_system()
   sys.permission = "ask"
-  let t = notify_core(calls, sys, notify=signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::False), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))]))))
+  let t = notify_core(calls, sys, notify=signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::False), ("push", codec::Json::True), ("show", codec::Json::Array([]))]))))
   let told = named(calls, "notify.permission")
   { let __mbt_aa_84 = told.length(); let __mbt_aa_85 = 1; if !(__mbt_aa_84 == __mbt_aa_85) { panic("assert_eq failed at notices_wbtest.mbt:376") } }
   { let __mbt_aa_86 = told[0].params.stringify().contains("\"default\""); if !(__mbt_aa_86) { panic("assertion failed at notices_wbtest.mbt:377: expected true") } }
@@ -389,10 +389,10 @@ test "a browser's word, never answered (\"default\"): told as it is though asked
   let calls : Array[Made] = []
   let sys = fake_system()
   sys.permission = "default"
-  let t = notify_core(calls, sys, notify=signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))]))))
+  let t = notify_core(calls, sys, notify=signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))]))))
   let told = named(calls, "notify.permission")
   { let __mbt_aa_99 = told.length(); let __mbt_aa_100 = 1; if !(__mbt_aa_99 == __mbt_aa_100) { panic("assert_eq failed at notices_wbtest.mbt:404") } }
-  { let __mbt_aa_101 = told[0].params; let __mbt_aa_102 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("default"))])); if !(__mbt_aa_101 == __mbt_aa_102) { panic("assert_eq failed at notices_wbtest.mbt:405") } }
+  { let __mbt_aa_101 = told[0].params; let __mbt_aa_102 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("default"))])); if !(__mbt_aa_101 == __mbt_aa_102) { panic("assert_eq failed at notices_wbtest.mbt:405") } }
   // (asked already: not asked again as the app starts)
   { let __mbt_aa_103 = sys.asks; let __mbt_aa_104 = 0; if !(__mbt_aa_103 == __mbt_aa_104) { panic("assert_eq failed at notices_wbtest.mbt:407") } }
   // asked from settings' switch, the prompt put away: it can be asked again, no toast of the system's settings
@@ -402,7 +402,7 @@ test "a browser's word, never answered (\"default\"): told as it is though asked
   t.frame()
   let told = named(calls, "notify.permission")
   { let __mbt_aa_105 = told.length(); let __mbt_aa_106 = 2; if !(__mbt_aa_105 == __mbt_aa_106) { panic("assert_eq failed at notices_wbtest.mbt:414") } }
-  { let __mbt_aa_107 = told[1].params; let __mbt_aa_108 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("default"))])); if !(__mbt_aa_107 == __mbt_aa_108) { panic("assert_eq failed at notices_wbtest.mbt:415") } }
+  { let __mbt_aa_107 = told[1].params; let __mbt_aa_108 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("default"))])); if !(__mbt_aa_107 == __mbt_aa_108) { panic("assert_eq failed at notices_wbtest.mbt:415") } }
   { let __mbt_aa_109 = sfbase::app.toast.get().words; let __mbt_aa_110 = toast; if !(__mbt_aa_109 == __mbt_aa_110) { panic("assert_eq failed at notices_wbtest.mbt:416") } }
   // Android's: "ask" right after a refusal is refused, and a toast says where to allow them
   sys.permission = "ask"
@@ -411,7 +411,7 @@ test "a browser's word, never answered (\"default\"): told as it is though asked
   t.frame()
   let told = named(calls, "notify.permission")
   { let __mbt_aa_111 = told.length(); let __mbt_aa_112 = 3; if !(__mbt_aa_111 == __mbt_aa_112) { panic("assert_eq failed at notices_wbtest.mbt:423") } }
-  { let __mbt_aa_113 = told[2].params; let __mbt_aa_114 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("denied"))])); if !(__mbt_aa_113 == __mbt_aa_114) { panic("assert_eq failed at notices_wbtest.mbt:424") } }
+  { let __mbt_aa_113 = told[2].params; let __mbt_aa_114 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("denied"))])); if !(__mbt_aa_113 == __mbt_aa_114) { panic("assert_eq failed at notices_wbtest.mbt:424") } }
   { let __mbt_aa_115 = sfbase::app.toast.get().words; let __mbt_aa_116 = "在系统设置里允许 still.fail 发通知"; if !(__mbt_aa_115 == __mbt_aa_116) { panic("assert_eq failed at notices_wbtest.mbt:425") } }
 }
 
@@ -419,7 +419,7 @@ test "a browser's word, never answered (\"default\"): told as it is though asked
 test "a browser's word through the host (@ui's): \"default\" told as it is; asked and the prompt put away, still \"default\"; refused on Android, denied" {
   let calls : Array[Made] = []
   let sys = fake_system()
-  let t = notify_core(calls, sys, notify=signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))]))))
+  let t = notify_core(calls, sys, notify=signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))]))))
   // (the Tester's own host from here: what the system it plays says, as a device's would)
   sfbase::notice_host.v = sfbase::host_notices()
   t.set_notice_permission("default")
@@ -427,7 +427,7 @@ test "a browser's word through the host (@ui's): \"default\" told as it is; aske
   t.app_state(false, false)
   t.app_state(true, true)
   let told = named(calls, "notify.permission")
-  { let __mbt_aa_117 = told[told.length() - 1].params; let __mbt_aa_118 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("default"))])); if !(__mbt_aa_117 == __mbt_aa_118) { panic("assert_eq failed at notices_wbtest.mbt:440") } }
+  { let __mbt_aa_117 = told[told.length() - 1].params; let __mbt_aa_118 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("default"))])); if !(__mbt_aa_117 == __mbt_aa_118) { panic("assert_eq failed at notices_wbtest.mbt:440") } }
   let toast = sfbase::app.toast.get().words
   let n = told.length()
   sfbase::notice_state.from_switch = (sfbase::notice_host.v.ask)()
@@ -436,7 +436,7 @@ test "a browser's word through the host (@ui's): \"default\" told as it is; aske
   t.frame()
   let told = named(calls, "notify.permission")
   { let __mbt_aa_120 = told.length(); let __mbt_aa_121 = n + 1; if !(__mbt_aa_120 == __mbt_aa_121) { panic("assert_eq failed at notices_wbtest.mbt:448") } }
-  { let __mbt_aa_122 = told[n].params; let __mbt_aa_123 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("default"))])); if !(__mbt_aa_122 == __mbt_aa_123) { panic("assert_eq failed at notices_wbtest.mbt:449") } }
+  { let __mbt_aa_122 = told[n].params; let __mbt_aa_123 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("default"))])); if !(__mbt_aa_122 == __mbt_aa_123) { panic("assert_eq failed at notices_wbtest.mbt:449") } }
   { let __mbt_aa_124 = sfbase::app.toast.get().words; let __mbt_aa_125 = toast; if !(__mbt_aa_124 == __mbt_aa_125) { panic("assert_eq failed at notices_wbtest.mbt:450") } }
   { let __mbt_aa_126 = ui::notice_permission(); let __mbt_aa_127 = "default"; if !(__mbt_aa_126 == __mbt_aa_127) { panic("assert_eq failed at notices_wbtest.mbt:451") } }
   // Android's never asked, refused: denied, the toast saying where
@@ -446,7 +446,7 @@ test "a browser's word through the host (@ui's): \"default\" told as it is; aske
   t.frame()
   let told = named(calls, "notify.permission")
   { let __mbt_aa_128 = told.length(); let __mbt_aa_129 = n + 2; if !(__mbt_aa_128 == __mbt_aa_129) { panic("assert_eq failed at notices_wbtest.mbt:458") } }
-  { let __mbt_aa_130 = told[n + 1].params; let __mbt_aa_131 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("denied"))])); if !(__mbt_aa_130 == __mbt_aa_131) { panic("assert_eq failed at notices_wbtest.mbt:459") } }
+  { let __mbt_aa_130 = told[n + 1].params; let __mbt_aa_131 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("denied"))])); if !(__mbt_aa_130 == __mbt_aa_131) { panic("assert_eq failed at notices_wbtest.mbt:459") } }
   { let __mbt_aa_132 = sfbase::app.toast.get().words; let __mbt_aa_133 = "在系统设置里允许 still.fail 发通知"; if !(__mbt_aa_132 == __mbt_aa_133) { panic("assert_eq failed at notices_wbtest.mbt:460") } }
 }
 
@@ -483,17 +483,17 @@ test "what the system allows told at the moment the core's notify is answered, a
 test "pushes: none registered without a token, taken off while off; a token registered" {
   let calls : Array[Made] = []
   let sys = fake_system()
-  notify_core(calls, sys, notify=signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))) |> ignore
+  notify_core(calls, sys, notify=signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))) |> ignore
   { let __mbt_aa_145 = named(calls, "push.register").length(); let __mbt_aa_146 = 0; if !(__mbt_aa_145 == __mbt_aa_146) { panic("assert_eq failed at notices_wbtest.mbt:497") } }
   { let __mbt_aa_147 = named(calls, "push.unregister").length(); let __mbt_aa_148 = 0; if !(__mbt_aa_147 == __mbt_aa_148) { panic("assert_eq failed at notices_wbtest.mbt:498") } }
   let calls2 : Array[Made] = []
   let sys2 = fake_system()
-  notify_core(calls2, sys2, notify=signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::False), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::False), ("show", mbt_compat::MbtJson::Array([]))])))) |> ignore
+  notify_core(calls2, sys2, notify=signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::False), ("asked", codec::Json::True), ("push", codec::Json::False), ("show", codec::Json::Array([]))])))) |> ignore
   { let __mbt_aa_149 = named(calls2, "push.unregister").length(); let __mbt_aa_150 = 1; if !(__mbt_aa_149 == __mbt_aa_150) { panic("assert_eq failed at notices_wbtest.mbt:502") } }
   let calls3 : Array[Made] = []
   let sys3 = fake_system()
   sys3.token = "tok-1"
-  notify_core(calls3, sys3, notify=signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))) |> ignore
+  notify_core(calls3, sys3, notify=signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))) |> ignore
   let reg = named(calls3, "push.register")
   { let __mbt_aa_151 = reg.length(); let __mbt_aa_152 = 1; if !(__mbt_aa_151 == __mbt_aa_152) { panic("assert_eq failed at notices_wbtest.mbt:508") } }
   { let __mbt_aa_153 = reg[0].params.stringify().contains("\"token\":\"tok-1\""); if !(__mbt_aa_153) { panic("assertion failed at notices_wbtest.mbt:509: expected true") } }
@@ -503,26 +503,26 @@ test "pushes: none registered without a token, taken off while off; a token regi
   let sys4 = fake_system()
   sys4.token = "ab12"
   sys4.service = "apns-sandbox"
-  notify_core(calls4, sys4, notify=signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))) |> ignore
+  notify_core(calls4, sys4, notify=signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))) |> ignore
   let reg = named(calls4, "push.register")
   { let __mbt_aa_155 = reg.length(); let __mbt_aa_156 = 1; if !(__mbt_aa_155 == __mbt_aa_156) { panic("assert_eq failed at notices_wbtest.mbt:518") } }
-  { let __mbt_aa_157 = reg[0].params; let __mbt_aa_158 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("apns")), ("token", mbt_compat::MbtJson::String("ab12")), ("sandbox", mbt_compat::MbtJson::True)])); if !(__mbt_aa_157 == __mbt_aa_158) { panic("assert_eq failed at notices_wbtest.mbt:519") } }
+  { let __mbt_aa_157 = reg[0].params; let __mbt_aa_158 = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("apns")), ("token", codec::Json::String("ab12")), ("sandbox", codec::Json::True)])); if !(__mbt_aa_157 == __mbt_aa_158) { panic("assert_eq failed at notices_wbtest.mbt:519") } }
   // a browser's: its push subscription, registered as the web's pages registered it
   let calls5 : Array[Made] = []
   let sys5 = fake_system()
   sys5.token = "{\"endpoint\":\"https://push.example/e1\",\"expirationTime\":null,\"keys\":{\"p256dh\":\"pk\",\"auth\":\"au\"}}"
   sys5.service = "web"
-  notify_core(calls5, sys5, notify=signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))) |> ignore
+  notify_core(calls5, sys5, notify=signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))) |> ignore
   let reg = named(calls5, "push.register")
   { let __mbt_aa_159 = reg.length(); let __mbt_aa_160 = 1; if !(__mbt_aa_159 == __mbt_aa_160) { panic("assert_eq failed at notices_wbtest.mbt:527") } }
-  { let __mbt_aa_161 = reg[0].params; let __mbt_aa_162 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("web")), ("endpoint", mbt_compat::MbtJson::String("https://push.example/e1")), ("keys", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("p256dh", mbt_compat::MbtJson::String("pk")), ("auth", mbt_compat::MbtJson::String("au"))])))])); if !(__mbt_aa_161 == __mbt_aa_162) { panic("assert_eq failed at notices_wbtest.mbt:528") } }
+  { let __mbt_aa_161 = reg[0].params; let __mbt_aa_162 = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("web")), ("endpoint", codec::Json::String("https://push.example/e1")), ("keys", codec::Json::Object(collections::ordered_map_from_array([("p256dh", codec::Json::String("pk")), ("auth", codec::Json::String("au"))])))])); if !(__mbt_aa_161 == __mbt_aa_162) { panic("assert_eq failed at notices_wbtest.mbt:528") } }
 }
 
 ///|
 test "settings: notifications switched off on 通知's page, the core keeps it; on again, the system asked" {
   let calls : Array[Made] = []
   let sys = fake_system()
-  let notify : signals::Signal[mbt_compat::MbtJson] = signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))
+  let notify : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))
   let t = notify_core(calls, sys, notify=notify)
   sfbase::open_setting("home")
   t.draw()
@@ -542,7 +542,7 @@ test "settings: notifications switched off on 通知's page, the core keeps it; 
   // switched at once, a spinner while the core has not answered: not switched again meanwhile
   t.tap_text("横幅")
   { let __mbt_aa_167 = named(calls, "notify.set").length(); let __mbt_aa_168 = 1; if !(__mbt_aa_167 == __mbt_aa_168) { panic("assert_eq failed at notices_wbtest.mbt:558") } }
-  notify.set(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::False), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::False), ("show", mbt_compat::MbtJson::Array([]))])))
+  notify.set(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::False), ("asked", codec::Json::True), ("push", codec::Json::False), ("show", codec::Json::Array([]))])))
   (set[0].done)(Ok(notify.get()))
   t.draw()
   { let __mbt_aa_169 = named(calls, "push.unregister").length(); let __mbt_aa_170 = 1; if !(__mbt_aa_169 == __mbt_aa_170) { panic("assert_eq failed at notices_wbtest.mbt:562") } }
@@ -552,7 +552,7 @@ test "settings: notifications switched off on 通知's page, the core keeps it; 
   let on = named(calls, "notify.set")
   { let __mbt_aa_173 = on[on.length() - 1].params.stringify().contains("\"on\":true"); if !(__mbt_aa_173) { panic("assertion failed at notices_wbtest.mbt:567: expected true") } }
   // refused by the system: a toast says where to allow them
-  (on[on.length() - 1].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("x")), ("message", mbt_compat::MbtJson::String("坏了"))]))))
+  (on[on.length() - 1].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("x")), ("message", codec::Json::String("坏了"))]))))
   { let __mbt_aa_174 = sfbase::app.toast.get().words; let __mbt_aa_175 = "无法开启通知：坏了"; if !(__mbt_aa_174 == __mbt_aa_175) { panic("assert_eq failed at notices_wbtest.mbt:570") } }
   sys.permission = "ask"
   sys.answer.set(Some(false))
@@ -567,7 +567,7 @@ test "settings: notifications switched off on 通知's page, the core keeps it; 
 test "settings: usage statistics and error reports switched off on this device, on again; no row where none are sent" {
   let calls : Array[Made] = []
   let sys = fake_system()
-  let notify : signals::Signal[mbt_compat::MbtJson] = signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))
+  let notify : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))
   let t = notify_core(calls, sys, notify=notify)
   // (a host that sends none: a build without PostHog's key, macOS, the web)
   sfbase::open_setting("about")
@@ -599,7 +599,7 @@ test "settings: usage statistics and error reports switched off on this device, 
 ///|
 /// The home fixture with its core's prefs saying what `said` adds (`counted`, `traced`: what the real core says of
 /// itself, prefs.ts `shown`), its `reports` as `prefs.set` last put it; every call kept in `calls`.
-fn reports_core(calls : Array[Made], said : collections::OrderedMap[String, mbt_compat::MbtJson]) -> ui::Tester {
+fn reports_core(calls : Array[Made], said : collections::OrderedMap[String, codec::Json]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("home")
   let reports : signals::Signal[String] = signals::signal("")
@@ -612,9 +612,9 @@ fn reports_core(calls : Array[Made], said : collections::OrderedMap[String, mbt_
           m.set(k, v)
         }, None => break } } }
         if reports.get() != "" {
-          m.set("reports", mbt_compat::MbtJson::String(reports.get()))
+          m.set("reports", codec::Json::String(reports.get()))
         }
-        { let __mbt_su_b_187 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_187.error, version: got.version + utf16::len(reports.get()) } }
+        { let __mbt_su_b_187 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: __mbt_su_b_187.error, version: got.version + utf16::len(reports.get()) } }
       }
       _ => got
     }
@@ -623,7 +623,7 @@ fn reports_core(calls : Array[Made], said : collections::OrderedMap[String, mbt_
     match (name, params) {
       ("prefs.set", .Object(p)) if collections::ordered_map_get_mapkey(p, "reports") is Some(.String(r)) => {
         reports.set(r)
-        done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
       }
       _ => (base.call)(name, params, done)
     }
@@ -638,8 +638,8 @@ test "settings: a core that sends traces is told the switch and shows its row on
     match collections::arr_last(named(calls, "client.reports")) {
       Some(m) =>
       match m.params {
-        mbt_compat::MbtJson::Object(p) if collections::ordered_map_get_mapkey(p, "on") is Some(mbt_compat::MbtJson::True) => Some(true)
-        mbt_compat::MbtJson::Object(p) if collections::ordered_map_get_mapkey(p, "on") is Some(mbt_compat::MbtJson::False) => Some(false)
+        codec::Json::Object(p) if collections::ordered_map_get_mapkey(p, "on") is Some(codec::Json::True) => Some(true)
+        codec::Json::Object(p) if collections::ordered_map_get_mapkey(p, "on") is Some(codec::Json::False) => Some(false)
         _ => Option::None
       }
       Option::None => Option::None
@@ -657,7 +657,7 @@ test "settings: a core that sends traces is told the switch and shows its row on
   // monoid's cloud (app.monoid.build: its core sends traces, never counts): told on, no page's kind; its row shown,
   // and turned off there, the core told off
   let calls : Array[Made] = []
-  let t = reports_core(calls, ({ let __mbt_pairs_678_31 : Array[(String, mbt_compat::MbtJson)] = [("traced", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_678_31) }))
+  let t = reports_core(calls, ({ let __mbt_pairs_678_31 : Array[(String, codec::Json)] = [("traced", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_678_31) }))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_188 = last_on(calls); if !(__mbt_aa_188 == Some(true)) { panic("assert_eq failed at notices_wbtest.mbt:680") } }
   { let __mbt_aa_189 = named(calls, "client.shown").length(); let __mbt_aa_190 = 0; let __mbt_aa_191 : String = "no counts on monoid's cloud"; if !(__mbt_aa_189 == __mbt_aa_190) { panic("assert_eq failed at notices_wbtest.mbt:681" + ": " + __mbt_aa_191) } }
@@ -668,7 +668,7 @@ test "settings: a core that sends traces is told the switch and shows its row on
   { let __mbt_aa_196 = last_on(calls); let __mbt_aa_197 : String = "the core told off: its traces stop"; if !(__mbt_aa_196 == Some(false)) { panic("assert_eq failed at notices_wbtest.mbt:689" + ": " + __mbt_aa_197) } }
   // still.fail's own cloud (counts and traces): told on, and what it shows by its kind
   let calls : Array[Made] = []
-  let t = reports_core(calls, ({ let __mbt_pairs_692_31 : Array[(String, mbt_compat::MbtJson)] = [("counted", mbt_compat::MbtJson::True), ("traced", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_692_31) }))
+  let t = reports_core(calls, ({ let __mbt_pairs_692_31 : Array[(String, codec::Json)] = [("counted", codec::Json::True), ("traced", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_692_31) }))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_198 = last_on(calls); if !(__mbt_aa_198 == Some(true)) { panic("assert_eq failed at notices_wbtest.mbt:694") } }
   { let __mbt_aa_199 = named(calls, "client.shown").length() > 0; let __mbt_aa_200 : String = "its pages' kinds counted"; if !(__mbt_aa_199) { panic("assertion failed at notices_wbtest.mbt:695: " + __mbt_aa_200) } }
@@ -708,9 +708,9 @@ test "pushes: a token come after the start registered then, a new one again; the
 /// Home over the fixture wired to the real `@ui` host (`host_notices()`) on an async-permission platform (default
 /// macOS `platform=0`), so `Tester::set_notice_permission` / `set_notice_reply` exercise `@ui.notice_permission_state`
 /// and `perm_tick`.
-fn notify_host_core(calls : Array[Made], platform? : Int, notify? : signals::Signal[mbt_compat::MbtJson], answered? : signals::Signal[Bool]) -> ui::Tester {
+fn notify_host_core(calls : Array[Made], platform? : Int, notify? : signals::Signal[codec::Json], answered? : signals::Signal[Bool]) -> ui::Tester {
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 0 }
-  let notify = match notify { Some(__mbt_v) => __mbt_v, None => signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))]))) }
+  let notify = match notify { Some(__mbt_v) => __mbt_v, None => signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))]))) }
   let answered = match answered { Some(__mbt_v) => __mbt_v, None => signals::signal(false) }
 
   new_run()
@@ -720,7 +720,7 @@ fn notify_host_core(calls : Array[Made], platform? : Int, notify? : signals::Sig
     match name {
       "notify" =>
       if collections::ordered_map_contains_mapkey(params, "workspace") {
-        sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("show", mbt_compat::MbtJson::Array([]))]))), error: Option::None, version: 0 }
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("show", codec::Json::Array([]))]))), error: Option::None, version: 0 }
       } else if answered.get() {
         sfbase::Topic::{ value: Some(notify.get()), error: Option::None, version: 1 }
       } else {
@@ -754,7 +754,7 @@ test "async host permission: pending defers notify.permission until granted arri
   t.frame()
   let told = named(calls, "notify.permission")
   { let __mbt_aa_222 = told.length(); let __mbt_aa_223 = 1; if !(__mbt_aa_222 == __mbt_aa_223) { panic("assert_eq failed at notices_wbtest.mbt:782") } }
-  { let __mbt_aa_224 = told[0].params; let __mbt_aa_225 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("granted"))])); if !(__mbt_aa_224 == __mbt_aa_225) { panic("assert_eq failed at notices_wbtest.mbt:783") } }
+  { let __mbt_aa_224 = told[0].params; let __mbt_aa_225 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("granted"))])); if !(__mbt_aa_224 == __mbt_aa_225) { panic("assert_eq failed at notices_wbtest.mbt:783") } }
   t.frame()
   { let __mbt_aa_226 = named(calls, "notify.permission").length(); let __mbt_aa_227 = 1; if !(__mbt_aa_226 == __mbt_aa_227) { panic("assert_eq failed at notices_wbtest.mbt:785") } }
 }
@@ -763,7 +763,7 @@ test "async host permission: pending defers notify.permission until granted arri
 test "async host permission: pending defers ask and notify.set(asked) until ask arrives, then asks once" {
   let calls : Array[Made] = []
   let answered = signals::signal(false)
-  let notify : signals::Signal[mbt_compat::MbtJson] = signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::False), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))
+  let notify : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::False), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))
   let t = notify_host_core(calls, platform=0, notify=notify, answered=answered)
   t.set_notice_permission("pending")
   t.set_notice_reply(Option::None)
@@ -777,10 +777,10 @@ test "async host permission: pending defers ask and notify.set(asked) until ask 
   t.frame()
   let told = named(calls, "notify.permission")
   { let __mbt_aa_234 = told.length(); let __mbt_aa_235 = 1; if !(__mbt_aa_234 == __mbt_aa_235) { panic("assert_eq failed at notices_wbtest.mbt:805") } }
-  { let __mbt_aa_236 = told[0].params; let __mbt_aa_237 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("default"))])); if !(__mbt_aa_236 == __mbt_aa_237) { panic("assert_eq failed at notices_wbtest.mbt:806") } }
+  { let __mbt_aa_236 = told[0].params; let __mbt_aa_237 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("default"))])); if !(__mbt_aa_236 == __mbt_aa_237) { panic("assert_eq failed at notices_wbtest.mbt:806") } }
   let sets = named(calls, "notify.set")
   { let __mbt_aa_238 = sets.length(); let __mbt_aa_239 = 1; if !(__mbt_aa_238 == __mbt_aa_239) { panic("assert_eq failed at notices_wbtest.mbt:808") } }
-  { let __mbt_aa_240 = sets[0].params; let __mbt_aa_241 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("asked", mbt_compat::MbtJson::True)])); if !(__mbt_aa_240 == __mbt_aa_241) { panic("assert_eq failed at notices_wbtest.mbt:809") } }
+  { let __mbt_aa_240 = sets[0].params; let __mbt_aa_241 = codec::Json::Object(collections::ordered_map_from_array([("asked", codec::Json::True)])); if !(__mbt_aa_240 == __mbt_aa_241) { panic("assert_eq failed at notices_wbtest.mbt:809") } }
   { let __mbt_aa_242 = t.notice_asks(); let __mbt_aa_243 = 1; if !(__mbt_aa_242 == __mbt_aa_243) { panic("assert_eq failed at notices_wbtest.mbt:810") } }
   t.frame()
   { let __mbt_aa_244 = named(calls, "notify.permission").length(); let __mbt_aa_245 = 1; if !(__mbt_aa_244 == __mbt_aa_245) { panic("assert_eq failed at notices_wbtest.mbt:812") } }
@@ -798,20 +798,20 @@ test "async host permission: granted -> denied -> granted while visible re-repor
   answered.set(true)
   let told = named(calls, "notify.permission")
   { let __mbt_aa_250 = told.length(); let __mbt_aa_251 = 1; if !(__mbt_aa_250 == __mbt_aa_251) { panic("assert_eq failed at notices_wbtest.mbt:826") } }
-  { let __mbt_aa_252 = told[0].params; let __mbt_aa_253 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("granted"))])); if !(__mbt_aa_252 == __mbt_aa_253) { panic("assert_eq failed at notices_wbtest.mbt:827") } }
+  { let __mbt_aa_252 = told[0].params; let __mbt_aa_253 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("granted"))])); if !(__mbt_aa_252 == __mbt_aa_253) { panic("assert_eq failed at notices_wbtest.mbt:827") } }
   // Changed in system settings without hiding the app: denied, then granted again.
   t.set_notice_permission("denied")
   t.frame()
   let told = named(calls, "notify.permission")
   { let __mbt_aa_254 = told.length(); let __mbt_aa_255 = 2; if !(__mbt_aa_254 == __mbt_aa_255) { panic("assert_eq failed at notices_wbtest.mbt:832") } }
-  { let __mbt_aa_256 = told[1].params; let __mbt_aa_257 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("denied"))])); if !(__mbt_aa_256 == __mbt_aa_257) { panic("assert_eq failed at notices_wbtest.mbt:833") } }
+  { let __mbt_aa_256 = told[1].params; let __mbt_aa_257 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("denied"))])); if !(__mbt_aa_256 == __mbt_aa_257) { panic("assert_eq failed at notices_wbtest.mbt:833") } }
   t.frame()
   { let __mbt_aa_258 = named(calls, "notify.permission").length(); let __mbt_aa_259 = 2; if !(__mbt_aa_258 == __mbt_aa_259) { panic("assert_eq failed at notices_wbtest.mbt:835") } }
   t.set_notice_permission("granted")
   t.frame()
   let told = named(calls, "notify.permission")
   { let __mbt_aa_260 = told.length(); let __mbt_aa_261 = 3; if !(__mbt_aa_260 == __mbt_aa_261) { panic("assert_eq failed at notices_wbtest.mbt:839") } }
-  { let __mbt_aa_262 = told[2].params; let __mbt_aa_263 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("granted"))])); if !(__mbt_aa_262 == __mbt_aa_263) { panic("assert_eq failed at notices_wbtest.mbt:840") } }
+  { let __mbt_aa_262 = told[2].params; let __mbt_aa_263 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("granted"))])); if !(__mbt_aa_262 == __mbt_aa_263) { panic("assert_eq failed at notices_wbtest.mbt:840") } }
   t.frame()
   { let __mbt_aa_264 = named(calls, "notify.permission").length(); let __mbt_aa_265 = 3; if !(__mbt_aa_264 == __mbt_aa_265) { panic("assert_eq failed at notices_wbtest.mbt:842") } }
 }
@@ -826,7 +826,7 @@ test "async host permission: permanent unknown reports once immediately and does
   answered.set(true)
   let told = named(calls, "notify.permission")
   { let __mbt_aa_266 = told.length(); let __mbt_aa_267 = 1; if !(__mbt_aa_266 == __mbt_aa_267) { panic("assert_eq failed at notices_wbtest.mbt:854") } }
-  { let __mbt_aa_268 = told[0].params; let __mbt_aa_269 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("unknown"))])); if !(__mbt_aa_268 == __mbt_aa_269) { panic("assert_eq failed at notices_wbtest.mbt:855") } }
+  { let __mbt_aa_268 = told[0].params; let __mbt_aa_269 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("unknown"))])); if !(__mbt_aa_268 == __mbt_aa_269) { panic("assert_eq failed at notices_wbtest.mbt:855") } }
   t.frame()
   { let __mbt_aa_270 = named(calls, "notify.permission").length(); let __mbt_aa_271 = 1; if !(__mbt_aa_270 == __mbt_aa_271) { panic("assert_eq failed at notices_wbtest.mbt:857") } }
 }
@@ -835,7 +835,7 @@ test "async host permission: permanent unknown reports once immediately and does
 test "async host permission: ask answer and permission change in the same frame report granted once" {
   let calls : Array[Made] = []
   let answered = signals::signal(false)
-  let notify : signals::Signal[mbt_compat::MbtJson] = signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::False), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))
+  let notify : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::False), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))
   let t = notify_host_core(calls, platform=0, notify=notify, answered=answered)
   t.set_notice_permission("ask")
   t.set_notice_reply(Some(true))
@@ -844,12 +844,12 @@ test "async host permission: ask answer and permission change in the same frame 
   { let __mbt_aa_272 = t.notice_asks(); let __mbt_aa_273 = 1; if !(__mbt_aa_272 == __mbt_aa_273) { panic("assert_eq failed at notices_wbtest.mbt:870") } }
   let told = named(calls, "notify.permission")
   { let __mbt_aa_274 = told.length(); let __mbt_aa_275 = 1; if !(__mbt_aa_274 == __mbt_aa_275) { panic("assert_eq failed at notices_wbtest.mbt:872") } }
-  { let __mbt_aa_276 = told[0].params; let __mbt_aa_277 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("default"))])); if !(__mbt_aa_276 == __mbt_aa_277) { panic("assert_eq failed at notices_wbtest.mbt:873") } }
+  { let __mbt_aa_276 = told[0].params; let __mbt_aa_277 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("default"))])); if !(__mbt_aa_276 == __mbt_aa_277) { panic("assert_eq failed at notices_wbtest.mbt:873") } }
   // Next frame delivers both answer=Some(true) and permission="granted" in notices_arrive(): must emit "granted" once.
   t.frame()
   let told = named(calls, "notify.permission")
   { let __mbt_aa_278 = told.length(); let __mbt_aa_279 = 2; if !(__mbt_aa_278 == __mbt_aa_279) { panic("assert_eq failed at notices_wbtest.mbt:877") } }
-  { let __mbt_aa_280 = told[1].params; let __mbt_aa_281 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("granted"))])); if !(__mbt_aa_280 == __mbt_aa_281) { panic("assert_eq failed at notices_wbtest.mbt:878") } }
+  { let __mbt_aa_280 = told[1].params; let __mbt_aa_281 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("granted"))])); if !(__mbt_aa_280 == __mbt_aa_281) { panic("assert_eq failed at notices_wbtest.mbt:878") } }
   t.frame()
   { let __mbt_aa_282 = named(calls, "notify.permission").length(); let __mbt_aa_283 = 2; if !(__mbt_aa_282 == __mbt_aa_283) { panic("assert_eq failed at notices_wbtest.mbt:880") } }
 }
@@ -866,13 +866,13 @@ test "async host permission: between-frame live read and ABA flip back still not
   answered.set(true)
   let told = named(calls, "notify.permission")
   { let __mbt_aa_284 = told.length(); let __mbt_aa_285 = 1; if !(__mbt_aa_284 == __mbt_aa_285) { panic("assert_eq failed at notices_wbtest.mbt:894") } }
-  { let __mbt_aa_286 = told[0].params; let __mbt_aa_287 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("denied"))])); if !(__mbt_aa_286 == __mbt_aa_287) { panic("assert_eq failed at notices_wbtest.mbt:895") } }
+  { let __mbt_aa_286 = told[0].params; let __mbt_aa_287 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("denied"))])); if !(__mbt_aa_286 == __mbt_aa_287) { panic("assert_eq failed at notices_wbtest.mbt:895") } }
   // Host flips back to "granted" (same as last_arrived) before the next frame: saw_other ensures notices_arrive() still wakes and reports "granted".
   t.set_notice_permission("granted")
   t.frame()
   let told = named(calls, "notify.permission")
   { let __mbt_aa_288 = told.length(); let __mbt_aa_289 = 2; if !(__mbt_aa_288 == __mbt_aa_289) { panic("assert_eq failed at notices_wbtest.mbt:900") } }
-  { let __mbt_aa_290 = told[1].params; let __mbt_aa_291 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("granted"))])); if !(__mbt_aa_290 == __mbt_aa_291) { panic("assert_eq failed at notices_wbtest.mbt:901") } }
+  { let __mbt_aa_290 = told[1].params; let __mbt_aa_291 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("granted"))])); if !(__mbt_aa_290 == __mbt_aa_291) { panic("assert_eq failed at notices_wbtest.mbt:901") } }
 }
 
 ///|
@@ -891,14 +891,14 @@ test "Android (platform=2) async host permission: pending -> granted and pending
   t.frame()
   let told = named(calls, "notify.permission")
   { let __mbt_aa_296 = told.length(); let __mbt_aa_297 = 1; if !(__mbt_aa_296 == __mbt_aa_297) { panic("assert_eq failed at notices_wbtest.mbt:919") } }
-  { let __mbt_aa_298 = told[0].params; let __mbt_aa_299 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("granted"))])); if !(__mbt_aa_298 == __mbt_aa_299) { panic("assert_eq failed at notices_wbtest.mbt:920") } }
+  { let __mbt_aa_298 = told[0].params; let __mbt_aa_299 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("granted"))])); if !(__mbt_aa_298 == __mbt_aa_299) { panic("assert_eq failed at notices_wbtest.mbt:920") } }
   t.frame()
   { let __mbt_aa_300 = named(calls, "notify.permission").length(); let __mbt_aa_301 = 1; if !(__mbt_aa_300 == __mbt_aa_301) { panic("assert_eq failed at notices_wbtest.mbt:922") } }
 
   // (b) pending -> ask with asked=false defers asked_once and notify.set until leaving pending.
   let calls2 : Array[Made] = []
   let answered2 = signals::signal(false)
-  let notify2 : signals::Signal[mbt_compat::MbtJson] = signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::False), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))
+  let notify2 : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::False), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))
   let t2 = notify_host_core(calls2, platform=2, notify=notify2, answered=answered2)
   t2.set_notice_permission("pending")
   t2.set_notice_reply(Option::None)
@@ -911,10 +911,10 @@ test "Android (platform=2) async host permission: pending -> granted and pending
   t2.frame()
   let told2 = named(calls2, "notify.permission")
   { let __mbt_aa_308 = told2.length(); let __mbt_aa_309 = 1; if !(__mbt_aa_308 == __mbt_aa_309) { panic("assert_eq failed at notices_wbtest.mbt:939") } }
-  { let __mbt_aa_310 = told2[0].params; let __mbt_aa_311 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("default"))])); if !(__mbt_aa_310 == __mbt_aa_311) { panic("assert_eq failed at notices_wbtest.mbt:940") } }
+  { let __mbt_aa_310 = told2[0].params; let __mbt_aa_311 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("default"))])); if !(__mbt_aa_310 == __mbt_aa_311) { panic("assert_eq failed at notices_wbtest.mbt:940") } }
   let sets2 = named(calls2, "notify.set")
   { let __mbt_aa_312 = sets2.length(); let __mbt_aa_313 = 1; if !(__mbt_aa_312 == __mbt_aa_313) { panic("assert_eq failed at notices_wbtest.mbt:942") } }
-  { let __mbt_aa_314 = sets2[0].params; let __mbt_aa_315 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("asked", mbt_compat::MbtJson::True)])); if !(__mbt_aa_314 == __mbt_aa_315) { panic("assert_eq failed at notices_wbtest.mbt:943") } }
+  { let __mbt_aa_314 = sets2[0].params; let __mbt_aa_315 = codec::Json::Object(collections::ordered_map_from_array([("asked", codec::Json::True)])); if !(__mbt_aa_314 == __mbt_aa_315) { panic("assert_eq failed at notices_wbtest.mbt:943") } }
   { let __mbt_aa_316 = t2.notice_asks(); let __mbt_aa_317 = 1; if !(__mbt_aa_316 == __mbt_aa_317) { panic("assert_eq failed at notices_wbtest.mbt:944") } }
   t2.frame()
   { let __mbt_aa_318 = named(calls2, "notify.permission").length(); let __mbt_aa_319 = 1; if !(__mbt_aa_318 == __mbt_aa_319) { panic("assert_eq failed at notices_wbtest.mbt:946") } }
@@ -928,7 +928,7 @@ test "Android 13+ (platform=2) same-frame raw=3 (ask) + answer=false with asked=
   // nt_state(2)==0 (Some(false)) arrive in the exact same notices_arrive() call.
   let calls : Array[Made] = []
   let answered = signals::signal(false)
-  let notify : signals::Signal[mbt_compat::MbtJson] = signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))
+  let notify : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))
   let t = notify_host_core(calls, platform=2, notify=notify, answered=answered)
   let base_host = hostapi::host()
   let raw_perm = signals::ref_new(5) // pending
@@ -956,24 +956,24 @@ test "Android 13+ (platform=2) same-frame raw=3 (ask) + answer=false with asked=
   hostapi::set_host(base_host)
   let told = named(calls, "notify.permission")
   { let __mbt_aa_327 = told.length(); let __mbt_aa_328 = 1; if !(__mbt_aa_327 == __mbt_aa_328) { panic("assert_eq failed at notices_wbtest.mbt:987") } }
-  { let __mbt_aa_329 = told[0].params; let __mbt_aa_330 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("denied"))])); if !(__mbt_aa_329 == __mbt_aa_330) { panic("assert_eq failed at notices_wbtest.mbt:988") } }
+  { let __mbt_aa_329 = told[0].params; let __mbt_aa_330 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("denied"))])); if !(__mbt_aa_329 == __mbt_aa_330) { panic("assert_eq failed at notices_wbtest.mbt:988") } }
 
   // Browser (platform=4): consecutive "default" reports on dismissed prompt are preserved.
   let calls_web : Array[Made] = []
   let answered_web = signals::signal(false)
-  let notify_web : signals::Signal[mbt_compat::MbtJson] = signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))
+  let notify_web : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))
   let tw = notify_host_core(calls_web, platform=4, notify=notify_web, answered=answered_web)
   tw.set_notice_permission("default")
   tw.set_notice_reply(Some(false))
   tw.frame()
   answered_web.set(true)
   { let __mbt_aa_331 = named(calls_web, "notify.permission").length(); let __mbt_aa_332 = 1; if !(__mbt_aa_331 == __mbt_aa_332) { panic("assert_eq failed at notices_wbtest.mbt:999") } }
-  { let __mbt_aa_333 = named(calls_web, "notify.permission")[0].params; let __mbt_aa_334 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("default"))])); if !(__mbt_aa_333 == __mbt_aa_334) { panic("assert_eq failed at notices_wbtest.mbt:1000") } }
+  { let __mbt_aa_333 = named(calls_web, "notify.permission")[0].params; let __mbt_aa_334 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("default"))])); if !(__mbt_aa_333 == __mbt_aa_334) { panic("assert_eq failed at notices_wbtest.mbt:1000") } }
   { let __mbt_aa_335 = (sfbase::notice_host.v.ask)(); if !(__mbt_aa_335) { panic("assertion failed at notices_wbtest.mbt:1001: expected true") } }
   tw.frame()
   let told_web = named(calls_web, "notify.permission")
   { let __mbt_aa_336 = told_web.length(); let __mbt_aa_337 = 2; if !(__mbt_aa_336 == __mbt_aa_337) { panic("assert_eq failed at notices_wbtest.mbt:1004") } }
-  { let __mbt_aa_338 = told_web[1].params; let __mbt_aa_339 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("default"))])); if !(__mbt_aa_338 == __mbt_aa_339) { panic("assert_eq failed at notices_wbtest.mbt:1005") } }
+  { let __mbt_aa_338 = told_web[1].params; let __mbt_aa_339 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("default"))])); if !(__mbt_aa_338 == __mbt_aa_339) { panic("assert_eq failed at notices_wbtest.mbt:1005") } }
 }
 
 ///|
@@ -982,7 +982,7 @@ test "Android (platform=2) OEM split-toggle calibrated answer and cancelled dial
   //     Core must receive "denied" (not "granted") and show the settings toast when from_switch=true.
   let calls : Array[Made] = []
   let answered = signals::signal(false)
-  let notify : signals::Signal[mbt_compat::MbtJson] = signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))
+  let notify : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))
   let t = notify_host_core(calls, platform=2, notify=notify, answered=answered)
   let base_host = hostapi::host()
   let raw_perm = signals::ref_new(5)
@@ -1007,14 +1007,14 @@ test "Android (platform=2) OEM split-toggle calibrated answer and cancelled dial
   hostapi::set_host(base_host)
   let told = named(calls, "notify.permission")
   { let __mbt_aa_341 = told.length(); let __mbt_aa_342 = 1; if !(__mbt_aa_341 == __mbt_aa_342) { panic("assert_eq failed at notices_wbtest.mbt:1041") } }
-  { let __mbt_aa_343 = told[0].params; let __mbt_aa_344 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("denied"))])); if !(__mbt_aa_343 == __mbt_aa_344) { panic("assert_eq failed at notices_wbtest.mbt:1042") } }
+  { let __mbt_aa_343 = told[0].params; let __mbt_aa_344 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("denied"))])); if !(__mbt_aa_343 == __mbt_aa_344) { panic("assert_eq failed at notices_wbtest.mbt:1042") } }
   { let __mbt_aa_345 = sfbase::app.toast.get().words; let __mbt_aa_346 = "在系统设置里允许 still.fail 发通知"; if !(__mbt_aa_345 == __mbt_aa_346) { panic("assert_eq failed at notices_wbtest.mbt:1043") } }
 
   // (b) Cancelled permission dialog (no answer emitted, ground truth settles to "granted"):
   //     core receives "granted" and from_switch does NOT emit the refusal toast.
   let calls2 : Array[Made] = []
   let answered2 = signals::signal(false)
-  let notify2 : signals::Signal[mbt_compat::MbtJson] = signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))
+  let notify2 : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))
   let t2 = notify_host_core(calls2, platform=2, notify=notify2, answered=answered2)
   let base_host2 = hostapi::host()
   let raw_perm2 = signals::ref_new(5)
@@ -1034,7 +1034,7 @@ test "Android (platform=2) OEM split-toggle calibrated answer and cancelled dial
   hostapi::set_host(base_host2)
   let told2 = named(calls2, "notify.permission")
   { let __mbt_aa_348 = told2.length(); let __mbt_aa_349 = 1; if !(__mbt_aa_348 == __mbt_aa_349) { panic("assert_eq failed at notices_wbtest.mbt:1071") } }
-  { let __mbt_aa_350 = told2[0].params; let __mbt_aa_351 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("granted"))])); if !(__mbt_aa_350 == __mbt_aa_351) { panic("assert_eq failed at notices_wbtest.mbt:1072") } }
+  { let __mbt_aa_350 = told2[0].params; let __mbt_aa_351 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("granted"))])); if !(__mbt_aa_350 == __mbt_aa_351) { panic("assert_eq failed at notices_wbtest.mbt:1072") } }
   { let __mbt_aa_352 = sfbase::app.toast.get().words; let __mbt_aa_353 = toast_before; if !(__mbt_aa_352 == __mbt_aa_353) { panic("assert_eq failed at notices_wbtest.mbt:1073") } }
 }
 
@@ -1045,7 +1045,7 @@ test "Android (platform=2) cross-boundary stale answer=true after worker refresh
   // before nt_state(0) is read. Core must NEVER receive "granted" on this frame or the following frame.
   let calls : Array[Made] = []
   let answered = signals::signal(false)
-  let notify : signals::Signal[mbt_compat::MbtJson] = signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("on", mbt_compat::MbtJson::True), ("asked", mbt_compat::MbtJson::True), ("push", mbt_compat::MbtJson::True), ("show", mbt_compat::MbtJson::Array([]))])))
+  let notify : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))])))
   let t = notify_host_core(calls, platform=2, notify=notify, answered=answered)
   let base_host = hostapi::host()
   let raw_perm = signals::ref_new(3) // ask -> resolves to "denied" when asked=true
@@ -1075,5 +1075,5 @@ test "Android (platform=2) cross-boundary stale answer=true after worker refresh
   hostapi::set_host(base_host)
   let told = named(calls, "notify.permission")
   { let __mbt_aa_355 = told.length(); let __mbt_aa_356 = 1; if !(__mbt_aa_355 == __mbt_aa_356) { panic("assert_eq failed at notices_wbtest.mbt:1115") } }
-  { let __mbt_aa_357 = told[0].params; let __mbt_aa_358 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::String("denied"))])); if !(__mbt_aa_357 == __mbt_aa_358) { panic("assert_eq failed at notices_wbtest.mbt:1116") } }
+  { let __mbt_aa_357 = told[0].params; let __mbt_aa_358 = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("denied"))])); if !(__mbt_aa_357 == __mbt_aa_358) { panic("assert_eq failed at notices_wbtest.mbt:1116") } }
 }

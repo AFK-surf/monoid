@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -23,8 +23,8 @@ fn run_to_outside_rest(t : ui::Tester) -> Unit {
 
 ///|
 /// Another workspace's chat as the core's `chat.outsideRefs` names it.
-fn outside_chat(id : String, title : String, may : Bool) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws2/st9")), ("id", mbt_compat::MbtJson::String(id)), ("title", mbt_compat::MbtJson::String(title)), ("workspace", mbt_compat::MbtJson::String("ws2")), ("workspaceName", mbt_compat::MbtJson::String("个人")), ("may", (if may { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+fn outside_chat(id : String, title : String, may : Bool) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws2/st9")), ("id", codec::Json::String(id)), ("title", codec::Json::String(title)), ("workspace", codec::Json::String("ws2")), ("workspaceName", codec::Json::String("个人")), ("may", (if may { codec::Json::True } else { codec::Json::False }))]))
 }
 
 ///|
@@ -56,7 +56,7 @@ test "a reference to another workspace's chat: asked first, the sheet says whose
   { let __mbt_aa_7 = settings::text(Some(asked[0].params), "text"); let __mbt_aa_8 = "先看 @[季度路线图] 再定"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at outside_wbtest.mbt:50") } }
   { let __mbt_aa_9 = settings::text(Some(asked[0].params), "station"); let __mbt_aa_10 = "ws1/st1"; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at outside_wbtest.mbt:51") } }
   { let __mbt_aa_11 = named(calls, "chat.send").length(); let __mbt_aa_12 = 0; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at outside_wbtest.mbt:52") } }
-  (asked[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("chats", mbt_compat::MbtJson::Array([outside_chat("s-p1", "季度路线图", true)]))]))))
+  (asked[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("chats", codec::Json::Array([outside_chat("s-p1", "季度路线图", true)]))]))))
   t.draw()
   run_to_outside_rest(t)
   { let __mbt_aa_13 = t.find("分享对话") is Some(_); if !(__mbt_aa_13) { panic("assertion failed at outside_wbtest.mbt:56: expected true") } }
@@ -73,7 +73,7 @@ test "a reference to another workspace's chat: asked first, the sheet says whose
   { let __mbt_aa_21 = settings::text(p, "text"); let __mbt_aa_22 = "先看 @[季度路线图] 再定"; if !(__mbt_aa_21 == __mbt_aa_22) { panic("assert_eq failed at outside_wbtest.mbt:67") } }
   // not sent until it is shared
   { let __mbt_aa_23 = named(calls, "chat.send").length(); let __mbt_aa_24 = 0; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at outside_wbtest.mbt:69") } }
-  (shared[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+  (shared[0].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
   t.draw()
   let sent = named(calls, "chat.send")
   { let __mbt_aa_25 = sent.length(); let __mbt_aa_26 = 1; if !(__mbt_aa_25 == __mbt_aa_26) { panic("assert_eq failed at outside_wbtest.mbt:73") } }
@@ -96,11 +96,11 @@ test "a share that fails is said in the sheet: nothing goes, the words stay; 取
   outside_tap_field(t, "发消息")
   t.type_text("对照 @[季度路线图]")
   tap_send(t)
-  (named(calls, "chat.outsideRefs")[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("chats", mbt_compat::MbtJson::Array([outside_chat("s-p1", "季度路线图", true)]))]))))
+  (named(calls, "chat.outsideRefs")[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("chats", codec::Json::Array([outside_chat("s-p1", "季度路线图", true)]))]))))
   t.draw()
   run_to_outside_rest(t)
   t.tap_text("分享并发送")
-  (named(calls, "chat.outsideShare")[0].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("forbidden")), ("message", mbt_compat::MbtJson::String("对方工作区不接受"))]))))
+  (named(calls, "chat.outsideShare")[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("forbidden")), ("message", codec::Json::String("对方工作区不接受"))]))))
   t.draw()
   { let __mbt_aa_32 = t.find("分享失败：对方工作区不接受") is Some(_); if !(__mbt_aa_32) { panic("assertion failed at outside_wbtest.mbt:99: expected true") } }
   { let __mbt_aa_33 = named(calls, "chat.send").length(); let __mbt_aa_34 = 0; if !(__mbt_aa_33 == __mbt_aa_34) { panic("assert_eq failed at outside_wbtest.mbt:100") } }
@@ -125,7 +125,7 @@ test "none of them the viewer may share: each says so, and 仍然发送 sends it
   outside_tap_field(t, "发消息")
   t.type_text("参考 @[预算草稿]")
   tap_send(t)
-  (named(calls, "chat.outsideRefs")[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("chats", mbt_compat::MbtJson::Array([outside_chat("s-p2", "预算草稿", false)]))]))))
+  (named(calls, "chat.outsideRefs")[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("chats", codec::Json::Array([outside_chat("s-p2", "预算草稿", false)]))]))))
   t.draw()
   run_to_outside_rest(t)
   { let __mbt_aa_42 = t.find("你没有分享权限，需由发起人或管理员分享") is Some(_); if !(__mbt_aa_42) { panic("assertion failed at outside_wbtest.mbt:125: expected true") } }
@@ -147,7 +147,7 @@ test "a core that cannot say what the words refer to: they go as they are" {
   outside_tap_field(t, "发消息")
   t.type_text("看 @[季度路线图]")
   tap_send(t)
-  (named(calls, "chat.outsideRefs")[0].done)(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("unknown_call")), ("message", mbt_compat::MbtJson::String("chat.outsideRefs"))]))))
+  (named(calls, "chat.outsideRefs")[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unknown_call")), ("message", codec::Json::String("chat.outsideRefs"))]))))
   t.draw()
   { let __mbt_aa_48 = named(calls, "chat.send").length(); let __mbt_aa_49 = 1; if !(__mbt_aa_48 == __mbt_aa_49) { panic("assert_eq failed at outside_wbtest.mbt:146") } }
   { let __mbt_aa_50 = t.find("分享对话") is Option::None; if !(__mbt_aa_50) { panic("assertion failed at outside_wbtest.mbt:147: expected true") } }
@@ -186,7 +186,7 @@ test "references the core says nothing of: the words go with no sheet" {
   outside_tap_field(t, "发消息")
   t.type_text("同一个工作区的 @[发布清单]")
   tap_send(t)
-  (named(calls, "chat.outsideRefs")[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("chats", mbt_compat::MbtJson::Array([]))]))))
+  (named(calls, "chat.outsideRefs")[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("chats", codec::Json::Array([]))]))))
   t.draw()
   { let __mbt_aa_57 = named(calls, "chat.send").length(); let __mbt_aa_58 = 1; if !(__mbt_aa_57 == __mbt_aa_58) { panic("assert_eq failed at outside_wbtest.mbt:185") } }
   { let __mbt_aa_59 = t.find("分享对话") is Option::None; if !(__mbt_aa_59) { panic("assertion failed at outside_wbtest.mbt:186: expected true") } }
@@ -202,14 +202,14 @@ test "references the core says nothing of: the words go with no sheet" {
 ///|
 /// A chat of another workspace as the core's `chat.outsideRefs` says it: `title`, its workspace `name` (its mark
 /// `emoji`, "" its letter), whether the viewer may share it.
-fn outside_chat_of(title : String, name : String, emoji : String, may : Bool) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws2/st9")), ("id", mbt_compat::MbtJson::String("s-" + title)), ("title", mbt_compat::MbtJson::String(title)), ("workspace", mbt_compat::MbtJson::String("ws2")), ("workspaceName", mbt_compat::MbtJson::String(name)), ("workspaceEmoji", mbt_compat::MbtJson::String(emoji)), ("workspaceIcon", mbt_compat::MbtJson::String("")), ("may", (if may { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+fn outside_chat_of(title : String, name : String, emoji : String, may : Bool) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws2/st9")), ("id", codec::Json::String("s-" + title)), ("title", codec::Json::String(title)), ("workspace", codec::Json::String("ws2")), ("workspaceName", codec::Json::String(name)), ("workspaceEmoji", codec::Json::String(emoji)), ("workspaceIcon", codec::Json::String("")), ("may", (if may { codec::Json::True } else { codec::Json::False }))]))
 }
 
 ///|
 /// Words with a mark written in the fixture's chat and sent, the core answering that they refer to `chats` of other
 /// workspaces: the asking up, come to rest.
-fn outside_asked(calls : Array[Made], chats : Array[mbt_compat::MbtJson], platform? : Int, wide? : Bool, rest? : Bool) -> ui::Tester {
+fn outside_asked(calls : Array[Made], chats : Array[codec::Json], platform? : Int, wide? : Bool, rest? : Bool) -> ui::Tester {
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 2 }
   let wide = match wide { Some(__mbt_v) => __mbt_v, None => false }
   let rest = match rest { Some(__mbt_v) => __mbt_v, None => true }
@@ -227,7 +227,7 @@ fn outside_asked(calls : Array[Made], chats : Array[mbt_compat::MbtJson], platfo
   let asked = named(calls, "chat.outsideRefs")
   if asked.length() == 1 {
 
-    (asked[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("chats", mbt_compat::MbtJson::Array(chats))]))))
+    (asked[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("chats", codec::Json::Array(chats))]))))
     t.draw()
     t.frame()
     if rest {
@@ -240,7 +240,7 @@ fn outside_asked(calls : Array[Made], chats : Array[mbt_compat::MbtJson], platfo
 ///|
 /// The two chats most of these ask about: one the viewer may share, of a workspace with no mark; one they may not, of
 /// one with an emoji.
-fn outside_two() -> Array[mbt_compat::MbtJson] {
+fn outside_two() -> Array[codec::Json] {
   [outside_chat_of("季度路线图", "个人", "", true), outside_chat_of("发布检查", "开源", "🌲", false)]
 }
 
@@ -266,7 +266,7 @@ test "分享对话: which chats and whose, the one that cannot be shared saying 
   t.tap_text("分享并发送")
   t.draw()
   { let __mbt_aa_75 = named(calls, "chat.outsideShare").length(); let __mbt_aa_76 = 1; if !(__mbt_aa_75 == __mbt_aa_76) { panic("assert_eq failed at outside_wbtest.mbt:271") } }
-  (shared[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+  (shared[0].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
   t.draw()
   t.draw()
   { let __mbt_aa_77 = named(calls, "chat.send").length(); let __mbt_aa_78 = 1; if !(__mbt_aa_77 == __mbt_aa_78) { panic("assert_eq failed at outside_wbtest.mbt:275") } }
@@ -288,7 +288,7 @@ test "分享对话 with keyboard and mouse on a small window: Enter says yes, on
   t.enter()
   t.draw()
   { let __mbt_aa_87 = named(calls, "chat.outsideShare").length(); let __mbt_aa_88 = 1; if !(__mbt_aa_87 == __mbt_aa_88) { panic("assert_eq failed at outside_wbtest.mbt:293") } }
-  (named(calls, "chat.outsideShare")[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+  (named(calls, "chat.outsideShare")[0].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
   t.draw()
   t.draw()
   { let __mbt_aa_89 = named(calls, "chat.send").length(); let __mbt_aa_90 = 1; if !(__mbt_aa_89 == __mbt_aa_90) { panic("assert_eq failed at outside_wbtest.mbt:297") } }
@@ -324,7 +324,7 @@ test "分享对话 on a wide window: a dialog in the middle; Enter says yes, onc
   t.enter()
   t.draw()
   { let __mbt_aa_105 = named(calls, "chat.outsideShare").length(); let __mbt_aa_106 = 1; if !(__mbt_aa_105 == __mbt_aa_106) { panic("assert_eq failed at outside_wbtest.mbt:329") } }
-  (named(calls, "chat.outsideShare")[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+  (named(calls, "chat.outsideShare")[0].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
   t.draw()
   t.draw()
   { let __mbt_aa_107 = named(calls, "chat.send").length(); let __mbt_aa_108 = 1; if !(__mbt_aa_107 == __mbt_aa_108) { panic("assert_eq failed at outside_wbtest.mbt:333") } }
@@ -483,8 +483,8 @@ fn outside_called(heard : Array[String], name : String) -> Int {
   let mut n = 0
   for h in heard {
     guard h.starts_with("out ") else { continue }
-    let j = match mbt_compat::mbt_json_parse(utf16::exact_view(h, start=4)) { Ok(__mbt_ok_123) => __mbt_ok_123, Err(_) => continue }
-    if j is mbt_compat::MbtJson::Object(m) && collections::ordered_map_get_mapkey(m, "call") is Some(mbt_compat::MbtJson::String(c)) && c == name {
+    let j = match codec::parse_json(utf16::exact_view(h, start=4)) { Ok(__mbt_ok_123) => __mbt_ok_123, Err(_) => continue }
+    if j is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, "call") is Some(codec::Json::String(c)) && c == name {
       n += 1
     }
   }

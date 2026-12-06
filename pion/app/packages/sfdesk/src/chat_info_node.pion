@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -66,7 +66,7 @@ struct InfoFacts {
   known : Bool
   place : String
   through : Option[sfpages::ChatThrough]
-  thread : Option[mbt_compat::MbtJson]
+  thread : Option[codec::Json]
   opener : Option[sfbase::Opener]
   people : Array[sfbase::Person]
   native : Bool
@@ -74,7 +74,7 @@ struct InfoFacts {
 
 ///|
 /// The info's facts (info_facts_node's) as the chat's head `chat` and its view `view` say them.
-fn info_facts_said(chat : Option[mbt_compat::MbtJson], view : Option[sfbase::ChatView]) -> InfoFacts {
+fn info_facts_said(chat : Option[codec::Json], view : Option[sfbase::ChatView]) -> InfoFacts {
   let thread = settings::field(chat, "thread")
   let (opener, people) = match view {
     Some(cv) => (cv.opener, cv.people)
@@ -221,7 +221,7 @@ fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts
     })
     fact(in_thread, labels[3], fn(row) { info_time_node(row, tips, fn() { settings::field(settings::field(thread(), "time"), "createdAt") }) })
     let last = fn() { settings::field(settings::field(settings::field(thread(), "lastMessage"), "time"), "createdAt") }
-    fact(fn() { in_thread() && last() is Some(mbt_compat::MbtJson::Object(_)) }, labels[4], fn(row) { info_time_node(row, tips, last) })
+    fact(fn() { in_thread() && last() is Some(codec::Json::Object(_)) }, labels[4], fn(row) { info_time_node(row, tips, last) })
   }, loc="src/sfdesk/chat_info_node.mbt:112:3-225:5@stillfail")
   |> ignore
 }
@@ -229,7 +229,7 @@ fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts
 ///|
 /// A time as the core says it now (`stamp`: info_time's, ui.tsx Time) in `row`: how long ago, the date in its tip as
 /// the pointer rests on it.
-fn info_time_node(row : view::View, tips : sf::TipLayer, stamp : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn info_time_node(row : view::View, tips : sf::TipLayer, stamp : () -> Option[codec::Json]) -> Unit {
   row.box(fn(b) {
     sf::words_node(b, fn() { settings::text(stamp(), "ago") }, fn() { info_words }, loc="src/sfdesk/chat_info_node.mbt:234:5-234:74@stillfail") |> ignore
     sf::tip_node(tips, b, fn() { settings::text(stamp(), "full") }, within=true) |> ignore
@@ -240,7 +240,7 @@ fn info_time_node(row : view::View, tips : sf::TipLayer, stamp : () -> Option[mb
 ///|
 /// Who works in it (info_agents's) in `a`, under who and when (the user, 2026-10-30: 信息和排布不是很合理), as `agents`
 /// says them now: each agent's mark (its badge on the panel's ground) and label over its line, a row by its session.
-fn info_agents_node(a : view::View, agents : () -> Array[mbt_compat::MbtJson]) -> Unit {
+fn info_agents_node(a : view::View, agents : () -> Array[codec::Json]) -> Unit {
   a.box(fn(list) {
     sf::style_node(list, fn() { info_agents }, loc="src/sfdesk/chat_info_node.mbt:245:5-245:47@stillfail")
     list.each(agents, fn(one) { settings::text(settings::field(Some(one), "session"), "key") }, fn(ag, one) {
@@ -260,7 +260,7 @@ fn info_agents_node(a : view::View, agents : () -> Array[mbt_compat::MbtJson]) -
         sf::words_node(line, fn() {
           let parts = []
           let connect = settings::field(av(), "connect")
-          if connect is Some(mbt_compat::MbtJson::Object(_)) {
+          if connect is Some(codec::Json::Object(_)) {
             parts.push(settings::text(connect, "name"))
           }
           parts.push(settings::text(s(), "processText"))
@@ -387,7 +387,7 @@ fn info_row_node(parent : view::View, icon : String, label : () -> String, end :
 /// link to it, at the info's left: under it, it would cover the info's rows after it; the user, 2026-10-29: 显示到左边);
 /// held or right clicked, its menu (在对话中查看, its link copied); `press` as it is pressed, `done` closing the info
 /// for its menu's choice.
-fn info_pull_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, pull : () -> Option[mbt_compat::MbtJson], press : () -> Unit, done : () -> Unit) -> Unit {
+fn info_pull_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, pull : () -> Option[codec::Json], press : () -> Unit, done : () -> Unit) -> Unit {
   let title = fn() { sfpages::pull_title(pull()) }
   let url = fn() { settings::text(pull(), "url") }
   sf::style_node(b, fn() { info_tool().then(info_row_round_in(b)) }, loc="src/sfdesk/chat_info_node.mbt:407:3-407:69@stillfail")

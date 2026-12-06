@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "signals"
 import "text"
@@ -18,7 +18,7 @@ import "view"
 // moved to 00_init_order.pion: prompts_closed
 
 ///|
-fn ask_of(r : mbt_compat::MbtJson) -> String {
+fn ask_of(r : codec::Json) -> String {
   let ask = Some(r)
   text(ask, "device") + " " + text(ask, "code") + " " + dmath::format_double_shortest(number(ask, "until"))
 }
@@ -45,7 +45,7 @@ pub fn lock_prompts(core : Core, free : Bool) -> Unit {
     })
 
   }
-  let mut waiting : Option[mbt_compat::MbtJson] = Option::None
+  let mut waiting : Option[codec::Json] = Option::None
   for r in pairing {
     if !prompts_closed.contains(ask_of(r)) {
       waiting = Some(r)
@@ -60,7 +60,7 @@ pub fn lock_prompts(core : Core, free : Bool) -> Unit {
 
 ///|
 /// Show the device and what it asks for before revealing the code. Close when this request ends.
-fn pair_sheet(core : Core, r : mbt_compat::MbtJson) -> Unit {
+fn pair_sheet(core : Core, r : codec::Json) -> Unit {
   let rv = Some(r)
   let device = text(rv, "device")
   let ask = ask_of(r)
@@ -101,7 +101,7 @@ fn pair_sheet(core : Core, r : mbt_compat::MbtJson) -> Unit {
     // done or turned away on another device: gone here too, as the core says so; asked in one more workspace
     // meanwhile, named too (what it shows bound to the ask as the core holds it now, as it was put up till then)
     prompt_goes(v, now, close)
-    let shown = fn() -> Option[mbt_compat::MbtJson] {
+    let shown = fn() -> Option[codec::Json] {
       match now() {
         Some(Some(x)) => Some(x)
         _ => rv

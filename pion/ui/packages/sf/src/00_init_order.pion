@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "glass"
 import "headless"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "pixels"
@@ -1579,10 +1579,10 @@ let loupe_grow : Double = 1.0
 let paragraph_after : Double = 8.0
 
 // origin: markdown.mbt:36:5:69:108
-pub let markdown_read : signals::Ref[Option[(String, (Option[mbt_compat::MbtJson]) -> Unit) -> Unit]] = signals::ref_new(Option::None)
+pub let markdown_read : signals::Ref[Option[(String, (Option[codec::Json]) -> Unit) -> Unit]] = signals::ref_new(Option::None)
 
 // origin: markdown.mbt:42:5:87:170
-pub let kept_call : signals::Ref[Option[(String, mbt_compat::MbtJson, Option[Bytes]) -> Option[Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]]]] = signals::ref_new(Option::None)
+pub let kept_call : signals::Ref[Option[(String, codec::Json, Option[Bytes]) -> Option[Result[(codec::Json, Option[Bytes]), codec::Json]]]] = signals::ref_new(Option::None)
 
 // origin: markdown.mbt:113:1:42:61
 let markdown_asked : collections::OrderedMap[String, Bool] = collections::ordered_map_new()

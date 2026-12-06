@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "glass"
-import "mbt_compat"
 import "motion"
 import "sf"
 import "sfbase"
@@ -292,7 +292,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             let ef = fn() -> sfbase::Attachment {
               match embed_file() {
                 Some(a) => a
-                Option::None => sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("")), ("path", mbt_compat::MbtJson::String(""))])))
+                Option::None => sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("")), ("path", codec::Json::String(""))])))
               }
             }
             let fcard = message_file_card_node(b, src, here.tips, place, ef, file_by, file_at, embedded=true)
@@ -354,7 +354,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           let ef = fn() -> sfbase::Attachment {
             match embed_file() {
               Some(a) => a
-              Option::None => sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("")), ("path", mbt_compat::MbtJson::String(""))])))
+              Option::None => sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("")), ("path", codec::Json::String(""))])))
             }
           }
           let fcard = message_file_card_node(fslot, src, here.tips, place, ef, file_by, file_at, embedded=true)

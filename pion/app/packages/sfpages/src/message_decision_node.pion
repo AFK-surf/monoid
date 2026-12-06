@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -370,7 +370,7 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
     guard decision_thread(here) is Some(thread) && collections::arr_get(signals::untracked(list), i) is Some(o) else { return }
     // picked, felt as something done (a no as something refused: act)
     ui::haptic(.Confirm)
-    sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", o.label)]), "", "decision.answer", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(here.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None)), ("seq", mbt_compat::MbtJson::Number(now.seq, Option::None)), ("option", mbt_compat::MbtJson::String(o.label))])))
+    sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", o.label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("option", codec::Json::String(o.label))])))
     // (its answer said in the chat, sent from here: the list goes to its end, as for words sent; one that closes the
     // card says nothing there)
     if !o.closes {
@@ -432,7 +432,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
     guard words != "" && !busy() && decision_thread(here) is Some(thread) else { return }
     // sent, felt as something done (a no as something refused: act)
     ui::haptic(.Confirm)
-    sfbase::act(src, sf::t("web-main.decisions.reply"), doing, "decision.reply", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(here.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None)), ("seq", mbt_compat::MbtJson::Number(now.seq, Option::None)), ("text", mbt_compat::MbtJson::String(words))])))
+    sfbase::act(src, sf::t("web-main.decisions.reply"), doing, "decision.reply", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("text", codec::Json::String(words))])))
     // (its answer said in the chat, sent from here: the list goes to its end, as for words sent)
     sfbase::sent_here_told(here.station + "\u{1}" + here.session, flies=false)
   }
@@ -523,7 +523,7 @@ fn let_go(src : sfbase::Source, here : MessageNodeHere, seq : Double) -> Unit {
   let k = sfbase::seq_key(here.station, thread, seq)
   dismissed.add(k)
   ui::haptic(.Confirm)
-  sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(here.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None)), ("seq", mbt_compat::MbtJson::Number(seq, Option::None))])), failed=fn() { dismissed.remove(k) })
+  sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])), failed=fn() { dismissed.remove(k) })
 }
 
 ///|
@@ -696,7 +696,7 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
           let next = value == "afresh"
           if next != afresh {
             let words = if next { "web-main.chat.afresh" } else { "web-main.chat.goOn" }
-            let params : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(here.station)), ("key", mbt_compat::MbtJson::String(session)), ("afresh", (if next { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))
+            let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(session)), ("afresh", (if next { codec::Json::True } else { codec::Json::False }))]))
             sfbase::act(src, sf::t(words), doing(), "session.settings", params)
           }
         }, side=view::Side::Top, disabled=held, on_open=fn(on) {
@@ -820,7 +820,7 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
           guard signals::untracked(failed) is Some((_, _, _, at)) else { return }
           (src.call)(
             "chat.dismissMoveFailed",
-            mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(here.station)), ("session", mbt_compat::MbtJson::String(here.session)), ("at", mbt_compat::MbtJson::Number(at, Option::None))])),
+            codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("session", codec::Json::String(here.session)), ("at", codec::Json::Number(at, Option::None))])),
             sfbase::answer_unread,
           )
         }, tips=here.tips, size=28.0, icon_size=16.0, loc="src/sfpages/message_decision_node.mbt:951:9-966:10@stillfail")
@@ -911,7 +911,7 @@ fn chat_archived_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
 ///|
 /// The still.fail team's reply on a bug report sent from this chat, as an inline card at the foot of its list
 /// (in a message_row_frame_node, matching chat_cache_cold_node): heading + latest reply, 查看 and × dismiss.
-fn chat_feedback_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, to : Option[sfbase::ChatRef], report : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn chat_feedback_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, to : Option[sfbase::ChatRef], report : () -> Option[codec::Json]) -> Unit {
   let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
   let head = fn(b : view::View) { sf::dmax(meta_line(b), 28.0) }
   let said = fn() {
@@ -984,7 +984,7 @@ fn chat_feedback_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
           feedback_dismissed.put(id, latest_id)
           (src.call)(
             "feedback.dismiss",
-            mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(settings::text(Some(f), "workspace"))), ("id", mbt_compat::MbtJson::String(id)), ("reply", mbt_compat::MbtJson::String(latest_id))])),
+            codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(settings::text(Some(f), "workspace"))), ("id", codec::Json::String(id)), ("reply", codec::Json::String(latest_id))])),
             sfbase::answer_unread,
           )
         }, tips=here.tips, size=28.0, icon_size=16.0, loc="src/sfpages/message_decision_node.mbt:1141:9-1160:10@stillfail")

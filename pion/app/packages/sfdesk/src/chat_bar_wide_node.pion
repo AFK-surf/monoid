@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "paint"
 import "settings"
@@ -463,7 +463,7 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
 fn wide_bar_title(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], across : () -> Double, tips : sf::TipLayer) -> Unit {
   // (a rename of this chat: by the session the page names it by, or by its thread, as its "…" names it by its row's:
   // a chat a new chat's page became is named by the key it was sent under all along, its row by its station's session)
-  let ours = fn(d : Option[mbt_compat::MbtJson]) {
+  let ours = fn(d : Option[codec::Json]) {
     let p = settings::field(d, "params")
     settings::text(d, "call") == "chat.rename" &&
     settings::text(p, "station") == r.station &&

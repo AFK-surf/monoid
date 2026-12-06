@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "utf16"
 
 // What the core sent the app for its subscriptions in a run (a trace, e2e/traces/NAME.trace), counted from the trace
@@ -56,21 +56,21 @@ pub fn tape_topics(trace : String) -> TapeTopics {
       None => if line.starts_with("{") { 0 } else { continue }
     }
     let text = utf16::exact_view(line, start=start)
-    let j = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => continue }
-    guard j is mbt_compat::MbtJson::Object(m) else { continue }
+    let j = match codec::parse_json(text) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => continue }
+    guard j is codec::Json::Object(m) else { continue }
     match (collections::ordered_map_get_mapkey(m, "out"), collections::ordered_map_get_mapkey(m, "in")) {
       (Some(.Object(o)), _) =>
       match (collections::ordered_map_get_mapkey(o, "id"), collections::ordered_map_get_mapkey(o, "subscribe"), collections::ordered_map_get_mapkey(o, "unsubscribe")) {
-        (Some(mbt_compat::MbtJson::Number(id, _)), Some(.Object(s)), _) => {
+        (Some(codec::Json::Number(id, _)), Some(.Object(s)), _) => {
           let topic = match collections::ordered_map_get_mapkey(s, "topic") {
             Some(.String(t)) => t
             _ => "?"
           }
-          subs.set(id.to_int(), (topic, mbt_compat::MbtJson::Object(s).stringify()))
+          subs.set(id.to_int(), (topic, codec::Json::Object(s).stringify()))
           gone.remove(id.to_int())
           keeping.remove(id.to_int())
         }
-        (Some(mbt_compat::MbtJson::Number(id, _)), _, Some(.True)) =>
+        (Some(codec::Json::Number(id, _)), _, Some(.True)) =>
         if collections::ordered_map_get_mapkey(o, "keep") is Some(.True) {
           keeping.set(id.to_int(), true)
         } else {
@@ -79,7 +79,7 @@ pub fn tape_topics(trace : String) -> TapeTopics {
         _ => ()
       }
       (_, Some(.Object(i))) => {
-        guard collections::ordered_map_get_mapkey(i, "id") is Some(mbt_compat::MbtJson::Number(id, _)) else { continue }
+        guard collections::ordered_map_get_mapkey(i, "id") is Some(codec::Json::Number(id, _)) else { continue }
         guard collections::ordered_map_get_mapkey(subs, id.to_int()) is Some((topic, key)) else { continue }
         if collections::ordered_map_contains_mapkey(gone, id.to_int()) {
           unheld += 1

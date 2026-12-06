@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -169,7 +169,7 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
       match collections::arr_search_by(screen_bitrate_choices, fn(m) { "\{m}" == k }) {
         Some(i) => {
           let m = screen_bitrate_choices[i]
-          prefs_set(s, "screenBitrate", "\{m}", if m == 0 { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::Number(m.to_double(), Option::None) })
+          prefs_set(s, "screenBitrate", "\{m}", if m == 0 { codec::Json::Null } else { codec::Json::Number(m.to_double(), Option::None) })
         }
         None => ()
       }
@@ -180,7 +180,7 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
       match collections::arr_search_by(screen_fps_choices, fn(f) { "\{f}" == k }) {
         Some(i) => {
           let f = screen_fps_choices[i]
-          prefs_set(s, "screenFps", "\{f}", if f == 0 { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::Number(f.to_double(), Option::None) })
+          prefs_set(s, "screenFps", "\{f}", if f == 0 { codec::Json::Null } else { codec::Json::Number(f.to_double(), Option::None) })
         }
         None => ()
       }
@@ -193,7 +193,7 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
       let low = utf16::to_lower(screen_os(src, s.station))
       low == "" || low.starts_with("mac") || low.starts_with("darwin")
     }, fn(c) {
-      sf::panel_switch_row_node(c, fn() { sf::t("web-pages.screen.chroma444") }, fn() { screen_chroma444(src) }, fn(on) { prefs_set(s, "screenChroma444", if on { "true" } else { "" }, if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::Null }) }, note=fn() { sf::t("web-pages.screen.chroma444Note") }, loc="src/sfpages/screen_center_node.mbt:224:9-230:10@stillfail")
+      sf::panel_switch_row_node(c, fn() { sf::t("web-pages.screen.chroma444") }, fn() { screen_chroma444(src) }, fn(on) { prefs_set(s, "screenChroma444", if on { "true" } else { "" }, if on { codec::Json::True } else { codec::Json::Null }) }, note=fn() { sf::t("web-pages.screen.chroma444Note") }, loc="src/sfpages/screen_center_node.mbt:224:9-230:10@stillfail")
     }, loc="src/sfpages/screen_center_node.mbt:215:5-232:6@stillfail")
     // 受控端显示: remote system display resolution & scale grouped in a sub-panel so stream resolution isn't confused with changing host display
     let has_host_display = fn() {
@@ -272,8 +272,8 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
           return
         }
         for o in signals::untracked(others) {
-          let params = ({ let __mbt_pairs_345_24 = [("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen)), ("view", mbt_compat::MbtJson::String(settings::text(Some(o), "id")))]; collections::ordered_map_from_array(__mbt_pairs_345_24) })
-          (src.call)("screen.endView", mbt_compat::MbtJson::Object(params), sfbase::answer_unread)
+          let params = ({ let __mbt_pairs_345_24 = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("view", codec::Json::String(settings::text(Some(o), "id")))]; collections::ordered_map_from_array(__mbt_pairs_345_24) })
+          (src.call)("screen.endView", codec::Json::Object(params), sfbase::answer_unread)
         }
         done()
       }, icon=fn() { "eye-off" }, loc="src/sfpages/screen_center_node.mbt:339:7-349:34@stillfail")
@@ -345,7 +345,7 @@ fn host_display_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
           match collections::arr_search_by(modes, fn(m) { "\{m.0}x\{m.1}" == k }) {
             Some(i) => {
               let (w, h) = modes[i]
-              s.input(src, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("t", mbt_compat::MbtJson::String("resolution")), ("width", mbt_compat::MbtJson::Number(w.to_double(), Option::None)), ("height", mbt_compat::MbtJson::Number(h.to_double(), Option::None))])))
+              s.input(src, codec::Json::Object(collections::ordered_map_from_array([("t", codec::Json::String("resolution")), ("width", codec::Json::Number(w.to_double(), Option::None)), ("height", codec::Json::Number(h.to_double(), Option::None))])))
             }
             None => ()
           }
@@ -377,7 +377,7 @@ fn host_display_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
         match signals::untracked(scale) {
           Some((_, _, steps)) =>
           match collections::arr_search_by(steps, fn(p) { "\{p}" == k }) {
-            Some(i) => s.input(src, mbt_compat::MbtJson::Object(({ let __mbt_pairs_460_54 : Array[(String, mbt_compat::MbtJson)] = [("t", mbt_compat::MbtJson::String("scale")), ("percent", mbt_compat::MbtJson::Number(steps[i].to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_460_54) })))
+            Some(i) => s.input(src, codec::Json::Object(({ let __mbt_pairs_460_54 : Array[(String, codec::Json)] = [("t", codec::Json::String("scale")), ("percent", codec::Json::Number(steps[i].to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_460_54) })))
             None => ()
           }
           Option::None => ()
@@ -409,8 +409,8 @@ fn gamepad_node(v : view::View, s : ScreenSess) -> Unit {
       gamepad_mouse_now(s, src)
     }, fn(on) {
       s.gamepad_mouse_set.set(Some(on))
-      prefs_set(s, "screenGamepadMouse", if on { "true" } else { "" }, if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::Null })
-      s.input(src, mbt_compat::MbtJson::Object(({ let __mbt_pairs_498_35 : Array[(String, mbt_compat::MbtJson)] = [("t", mbt_compat::MbtJson::String("gamepadMode")), ("mouse", (if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]; collections::ordered_map_from_array(__mbt_pairs_498_35) })))
+      prefs_set(s, "screenGamepadMouse", if on { "true" } else { "" }, if on { codec::Json::True } else { codec::Json::Null })
+      s.input(src, codec::Json::Object(({ let __mbt_pairs_498_35 : Array[(String, codec::Json)] = [("t", codec::Json::String("gamepadMode")), ("mouse", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_498_35) })))
     }, note=fn() { sf::t("web-pages.screen.gamepadMouseNote") }, loc="src/sfpages/screen_center_node.mbt:488:5-501:6@stillfail")
   }, loc="src/sfpages/screen_center_node.mbt:479:3-502:5@stillfail")
 }

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
@@ -102,7 +102,7 @@ fn quote_picture_node(b : view::View, src : sfbase::Source, here : MessageNodeHe
   let a = fn() {
     match own() {
       Some(a) => sfbase::sent_attachment_with_size((place.station)(), a)
-      Option::None => sfbase::attachment_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("")), ("path", mbt_compat::MbtJson::String(""))])))
+      Option::None => sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("")), ("path", codec::Json::String(""))])))
     }
   }
   let by = fn() -> Option[(String, String, String)] { Option::None }

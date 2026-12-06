@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
@@ -21,8 +21,8 @@ test "an archived row draws its station mark only when it is available and align
     ()
   }
 
-  let item = fn() -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws/st")), ("session", mbt_compat::MbtJson::String("session")), ("title", mbt_compat::MbtJson::String("Archived row")), ("last", mbt_compat::MbtJson::String("Last message")), ("place", mbt_compat::MbtJson::String("Example station")), ("stationIcon", mbt_compat::MbtJson::String("https://example.test/station.png")), ("stationEmoji", mbt_compat::MbtJson::String(emoji.get()))]))
+  let item = fn() -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/st")), ("session", codec::Json::String("session")), ("title", codec::Json::String("Archived row")), ("last", codec::Json::String("Last message")), ("place", codec::Json::String("Example station")), ("stationIcon", codec::Json::String("https://example.test/station.png")), ("stationEmoji", codec::Json::String(emoji.get()))]))
   }
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=200.0, platform=0, pointing=.Mouse, images=[("picture-a", 64, 64), ("picture-b", 64, 64)], finish=false, loc="src/sfdesk/archive_alignment_wbtest.mbt:18:11-18:175@stillfail")
   ui::set_view_app(fn(root) {

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -105,7 +105,7 @@ test "a source that ends before its entry leaves keeps its last live chat projec
   let tree = view::Tree::new(fn(v) { owned.v = Some(page_entry_source(base, v, 404)) })
   let source = collections::opt_unwrap(owned.v)
   page_entry_read(404, source, .Chat(r))
-  page_chat_view_read(source, r, Some(chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("thread", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x4059400000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", mbt_compat::MbtJson::Array([]))])))))
+  page_chat_view_read(source, r, Some(chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4059400000000000UL.reinterpret_as_int64()), Option::None))]))), ("messages", codec::Json::Array([]))])))))
   tree.dispose()
   page_chat_view_read(source, r, Option::None)
   page_entry_left(404, .Chat(r))

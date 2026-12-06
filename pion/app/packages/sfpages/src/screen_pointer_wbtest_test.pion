@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "pixels"
 import "settings"
 import "sf"
@@ -28,8 +28,8 @@ fn drawn_pointer(r : ScreenRig) -> Option[(String, Double, Double, Double)] {
     return Option::None
   }
   let num = fn(s : String) -> Double {
-    match (match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_154) => Some(__mbt_ok_154), Err(_) => None }) {
-      Some(mbt_compat::MbtJson::Number(d, _)) => d
+    match (match codec::parse_json(s) { Ok(__mbt_ok_154) => Some(__mbt_ok_154), Err(_) => None }) {
+      Some(codec::Json::Number(d, _)) => d
       _ => -1.0
     }
   }
@@ -46,7 +46,7 @@ fn drawn_pointer(r : ScreenRig) -> Option[(String, Double, Double, Double)] {
 ///|
 /// The station's pointer at (x, y) of the screen, in `shape`.
 fn ScreenRig::cursor_at(self : ScreenRig, x : Double, y : Double, shape : String) -> Unit {
-  self.state("live", others=[], more=({ let __mbt_pairs_40_38 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop")), ("cursor", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(x, Option::None)), ("y", mbt_compat::MbtJson::Number(y, Option::None)), ("shape", mbt_compat::MbtJson::String(shape))])))]; collections::ordered_map_from_array(__mbt_pairs_40_38) }))
+  self.state("live", others=[], more=({ let __mbt_pairs_40_38 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("cursor", codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(x, Option::None)), ("y", codec::Json::Number(y, Option::None)), ("shape", codec::Json::String(shape))])))]; collections::ordered_map_from_array(__mbt_pairs_40_38) }))
   self.t.draw()
 }
 
@@ -54,7 +54,7 @@ fn ScreenRig::cursor_at(self : ScreenRig, x : Double, y : Double, shape : String
 test "the screen's pointer is drawn in the station's shape, the point it points with where the station's pointer is" {
   let r = screen_rig()
   // a desktop's screen on a phone: a trackpad, the station's pointer drawn over it
-  r.state("live", others=[], more=({ let __mbt_pairs_51_35 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_51_35) }))
+  r.state("live", others=[], more=({ let __mbt_pairs_51_35 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_51_35) }))
   r.config()
   r.frame(1000.0)
   { let __mbt_aa_1 = r.sess().pad(r.sess().src); if !(__mbt_aa_1) { panic("assertion failed at screen_pointer_wbtest.mbt:54: expected true") } }
@@ -85,11 +85,11 @@ test "the screen's pointer is drawn in the station's shape, the point it points 
 ///|
 test "only looking, the station's pointer hidden there (none) is drawn nowhere; shown again, where it is" {
   let r = screen_rig()
-  r.state("live", control=false, others=[], more=({ let __mbt_pairs_82_50 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_82_50) }))
+  r.state("live", control=false, others=[], more=({ let __mbt_pairs_82_50 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_82_50) }))
   r.config()
   r.frame(1000.0)
   let hide = fn(shape : String) {
-    r.state("live", control=false, others=[], more=({ let __mbt_pairs_86_52 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop")), ("cursor", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(0.25, Option::None)), ("y", mbt_compat::MbtJson::Number(0.75, Option::None)), ("shape", mbt_compat::MbtJson::String(shape))])))]; collections::ordered_map_from_array(__mbt_pairs_86_52) }))
+    r.state("live", control=false, others=[], more=({ let __mbt_pairs_86_52 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("cursor", codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(0.25, Option::None)), ("y", codec::Json::Number(0.75, Option::None)), ("shape", codec::Json::String(shape))])))]; collections::ordered_map_from_array(__mbt_pairs_86_52) }))
     r.t.draw()
   }
   hide("none")
@@ -108,10 +108,10 @@ fn ScreenRig::layered(self : ScreenRig, control? : Bool) -> ui::Stream {
   let control = match control { Some(__mbt_v) => __mbt_v, None => false }
 
   self.t.set_stream_layers(true)
-  self.state("live", control=control, others=[], more=({ let __mbt_pairs_106_48 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop")), ("cursor", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(0.5, Option::None)), ("y", mbt_compat::MbtJson::Number(0.5, Option::None)), ("shape", mbt_compat::MbtJson::String("default"))])))]; collections::ordered_map_from_array(__mbt_pairs_106_48) }))
-  self.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("h264")), ("width", mbt_compat::MbtJson::Number(rig_w, Option::None)), ("height", mbt_compat::MbtJson::Number(rig_h, Option::None))])))])), bytes="avcc".to_bytes())
+  self.state("live", control=control, others=[], more=({ let __mbt_pairs_106_48 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("cursor", codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(0.5, Option::None)), ("y", codec::Json::Number(0.5, Option::None)), ("shape", codec::Json::String("default"))])))]; collections::ordered_map_from_array(__mbt_pairs_106_48) }))
+  self.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h264")), ("width", codec::Json::Number(rig_w, Option::None)), ("height", codec::Json::Number(rig_h, Option::None))])))])), bytes="avcc".to_bytes())
   let st = collections::opt_unwrap(self.sess().stream)
-  self.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\x00\x00\x00\x01\x65".to_bytes())
+  self.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\x00\x00\x00\x01\x65".to_bytes())
   self.t.stream_shows(st.id(), 1000.0, rig_w.to_int(), rig_h.to_int())
   self.t.draw()
   st
@@ -119,15 +119,15 @@ fn ScreenRig::layered(self : ScreenRig, control? : Bool) -> ui::Stream {
 
 ///|
 /// The state the view has now, its pointer at (x, y) in `shape` (the rest as it was): a value of the view.
-fn ScreenRig::cursor_moved(self : ScreenRig, x : Double, y : Double, shape? : String) -> mbt_compat::MbtJson {
+fn ScreenRig::cursor_moved(self : ScreenRig, x : Double, y : Double, shape? : String) -> codec::Json {
   let shape = match shape { Some(__mbt_v) => __mbt_v, None => "default" }
 
   match self.sess().state {
-    Some(mbt_compat::MbtJson::Object(m)) => {
+    Some(codec::Json::Object(m)) => {
 
       let m = m.copy()
-      m.set("cursor", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(x, Option::None)), ("y", mbt_compat::MbtJson::Number(y, Option::None)), ("shape", mbt_compat::MbtJson::String(shape))])))
-      mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(m))]))
+      m.set("cursor", codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(x, Option::None)), ("y", codec::Json::Number(y, Option::None)), ("shape", codec::Json::String(shape))])))
+      codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(m))]))
     }
     _ => { halt::saying("no state", loc="src/sfpages/screen_pointer_wbtest.mbt:121:53-121:77@stillfail") }
   }
@@ -171,9 +171,9 @@ test "on a host whose pictures show on their own layer, the station's pointer is
     Some(.Object(m)) => {
 
       let m = m.copy()
-      m.set("title", mbt_compat::MbtJson::String("another"))
-      m.set("cursor", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(0.3, Option::None)), ("y", mbt_compat::MbtJson::Number(0.3, Option::None)), ("shape", mbt_compat::MbtJson::String("text"))])))
-      { let __mbt_aa_28 = screen_value_quiet(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(m))]))); if __mbt_aa_28 { panic("assertion failed at screen_pointer_wbtest.mbt:165: expected false") } }
+      m.set("title", codec::Json::String("another"))
+      m.set("cursor", codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(0.3, Option::None)), ("y", codec::Json::Number(0.3, Option::None)), ("shape", codec::Json::String("text"))])))
+      { let __mbt_aa_28 = screen_value_quiet(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(m))]))); if __mbt_aa_28 { panic("assertion failed at screen_pointer_wbtest.mbt:165: expected false") } }
       // hidden on the station: none on the layer
       r.say(r.cursor_moved(0.3, 0.3, shape="none"))
       { let __mbt_aa_29 = collections::arr_last(pointer_told(r, st)); if !(__mbt_aa_29 == Some("pointer none")) { panic("assert_eq failed at screen_pointer_wbtest.mbt:168") } }
@@ -212,7 +212,7 @@ test "driving it as a trackpad on a layered host, the finger's pointer is on the
 ///|
 test "where pictures are drawn by the app, the station's pointer is drawn over the frame and each move of it is built" {
   let r = screen_rig()
-  r.state("live", control=false, others=[], more=({ let __mbt_pairs_201_50 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop")), ("cursor", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(0.5, Option::None)), ("y", mbt_compat::MbtJson::Number(0.5, Option::None)), ("shape", mbt_compat::MbtJson::String("default"))])))]; collections::ordered_map_from_array(__mbt_pairs_201_50) }))
+  r.state("live", control=false, others=[], more=({ let __mbt_pairs_201_50 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("cursor", codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(0.5, Option::None)), ("y", codec::Json::Number(0.5, Option::None)), ("shape", codec::Json::String("default"))])))]; collections::ordered_map_from_array(__mbt_pairs_201_50) }))
   r.config()
   r.frame(1000.0)
   { let __mbt_aa_41 = drawn_pointer(r) is Some(_); if !(__mbt_aa_41) { panic("assertion failed at screen_pointer_wbtest.mbt:207: expected true") } }
@@ -224,7 +224,7 @@ test "where pictures are drawn by the app, the station's pointer is drawn over t
 ///|
 test "a trackpad starts where the station's pointer is: at its first press and as it is chosen, never again as the station's lags behind it" {
   let r = screen_rig()
-  r.state("live", others=[], more=({ let __mbt_pairs_216_35 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop")), ("cursor", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(0.25, Option::None)), ("y", mbt_compat::MbtJson::Number(0.75, Option::None)), ("shape", mbt_compat::MbtJson::String("default"))])))]; collections::ordered_map_from_array(__mbt_pairs_216_35) }))
+  r.state("live", others=[], more=({ let __mbt_pairs_216_35 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("cursor", codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(0.25, Option::None)), ("y", codec::Json::Number(0.75, Option::None)), ("shape", codec::Json::String("default"))])))]; collections::ordered_map_from_array(__mbt_pairs_216_35) }))
   r.config()
   r.frame(1000.0)
   { let __mbt_aa_44 = r.sess().pad(r.sess().src); if !(__mbt_aa_44) { panic("assertion failed at screen_pointer_wbtest.mbt:222: expected true") } }
@@ -266,14 +266,14 @@ test "a trackpad starts where the station's pointer is: at its first press and a
 ///|
 fn ScreenRig::custom_cursor_said(self : ScreenRig) -> Unit {
   let png = pixels::png(28, 24, FixedArray::make(28 * 24 * 4, 255.to_byte()))
-  self.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cursorImage", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("shape", mbt_compat::MbtJson::String(custom_shape)), ("w", mbt_compat::MbtJson::Number(Double::from_bits(0x403C000000000000UL.reinterpret_as_int64()), Option::None)), ("h", mbt_compat::MbtJson::Number(Double::from_bits(0x4038000000000000UL.reinterpret_as_int64()), Option::None)), ("hx", mbt_compat::MbtJson::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)), ("hy", mbt_compat::MbtJson::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=png)
+  self.say(codec::Json::Object(collections::ordered_map_from_array([("cursorImage", codec::Json::Object(collections::ordered_map_from_array([("shape", codec::Json::String(custom_shape)), ("w", codec::Json::Number(Double::from_bits(0x403C000000000000UL.reinterpret_as_int64()), Option::None)), ("h", codec::Json::Number(Double::from_bits(0x4038000000000000UL.reinterpret_as_int64()), Option::None)), ("hx", codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)), ("hy", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=png)
 }
 
 ///|
 test "a pointer the station drew itself is drawn in its own picture, its size, its hot spot where the station's pointer is; said before its picture or after" {
   for picture_first in [true, false] {
     let r = screen_rig()
-    r.state("live", others=[], more=({ let __mbt_pairs_271_37 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_271_37) }))
+    r.state("live", others=[], more=({ let __mbt_pairs_271_37 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_271_37) }))
     r.config()
     r.frame(1000.0)
     if picture_first {
@@ -298,12 +298,12 @@ test "a pointer the station drew itself is drawn in its own picture, its size, i
 ///|
 test "a picture of a pointer not sound is not taken: past 128 points, its hot spot outside, no PNG" {
   let r = screen_rig()
-  r.state("live", others=[], more=({ let __mbt_pairs_296_35 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_296_35) }))
+  r.state("live", others=[], more=({ let __mbt_pairs_296_35 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(__mbt_pairs_296_35) }))
   let png = pixels::png(28, 24, FixedArray::make(28 * 24 * 4, 255.to_byte()))
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cursorImage", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("shape", mbt_compat::MbtJson::String(custom_shape)), ("w", mbt_compat::MbtJson::Number(Double::from_bits(0x4069000000000000UL.reinterpret_as_int64()), Option::None)), ("h", mbt_compat::MbtJson::Number(Double::from_bits(0x4038000000000000UL.reinterpret_as_int64()), Option::None)), ("hx", mbt_compat::MbtJson::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)), ("hy", mbt_compat::MbtJson::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=png)
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cursorImage", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("shape", mbt_compat::MbtJson::String(custom_shape)), ("w", mbt_compat::MbtJson::Number(Double::from_bits(0x403C000000000000UL.reinterpret_as_int64()), Option::None)), ("h", mbt_compat::MbtJson::Number(Double::from_bits(0x4038000000000000UL.reinterpret_as_int64()), Option::None)), ("hx", mbt_compat::MbtJson::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("hy", mbt_compat::MbtJson::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=png)
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cursorImage", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("shape", mbt_compat::MbtJson::String(custom_shape)), ("w", mbt_compat::MbtJson::Number(Double::from_bits(0x403C000000000000UL.reinterpret_as_int64()), Option::None)), ("h", mbt_compat::MbtJson::Number(Double::from_bits(0x4038000000000000UL.reinterpret_as_int64()), Option::None)), ("hx", mbt_compat::MbtJson::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)), ("hy", mbt_compat::MbtJson::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="not a png".to_bytes())
-  r.say(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cursorImage", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("shape", mbt_compat::MbtJson::String("default")), ("w", mbt_compat::MbtJson::Number(Double::from_bits(0x403C000000000000UL.reinterpret_as_int64()), Option::None)), ("h", mbt_compat::MbtJson::Number(Double::from_bits(0x4038000000000000UL.reinterpret_as_int64()), Option::None)), ("hx", mbt_compat::MbtJson::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)), ("hy", mbt_compat::MbtJson::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=png)
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("cursorImage", codec::Json::Object(collections::ordered_map_from_array([("shape", codec::Json::String(custom_shape)), ("w", codec::Json::Number(Double::from_bits(0x4069000000000000UL.reinterpret_as_int64()), Option::None)), ("h", codec::Json::Number(Double::from_bits(0x4038000000000000UL.reinterpret_as_int64()), Option::None)), ("hx", codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)), ("hy", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=png)
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("cursorImage", codec::Json::Object(collections::ordered_map_from_array([("shape", codec::Json::String(custom_shape)), ("w", codec::Json::Number(Double::from_bits(0x403C000000000000UL.reinterpret_as_int64()), Option::None)), ("h", codec::Json::Number(Double::from_bits(0x4038000000000000UL.reinterpret_as_int64()), Option::None)), ("hx", codec::Json::Number(Double::from_bits(0x403E000000000000UL.reinterpret_as_int64()), Option::None)), ("hy", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=png)
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("cursorImage", codec::Json::Object(collections::ordered_map_from_array([("shape", codec::Json::String(custom_shape)), ("w", codec::Json::Number(Double::from_bits(0x403C000000000000UL.reinterpret_as_int64()), Option::None)), ("h", codec::Json::Number(Double::from_bits(0x4038000000000000UL.reinterpret_as_int64()), Option::None)), ("hx", codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)), ("hy", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="not a png".to_bytes())
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("cursorImage", codec::Json::Object(collections::ordered_map_from_array([("shape", codec::Json::String("default")), ("w", codec::Json::Number(Double::from_bits(0x403C000000000000UL.reinterpret_as_int64()), Option::None)), ("h", codec::Json::Number(Double::from_bits(0x4038000000000000UL.reinterpret_as_int64()), Option::None)), ("hx", codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)), ("hy", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=png)
   { let __mbt_aa_67 = r.sess().custom_cursors.length(); let __mbt_aa_68 = 0; if !(__mbt_aa_67 == __mbt_aa_68) { panic("assert_eq failed at screen_pointer_wbtest.mbt:302") } }
   screen_done(r.t)
 }
@@ -327,8 +327,8 @@ test "on a layered host, a pointer the station drew itself is told the host in i
   r.t.frame_at(r.t.next_frame_time())
   { let __mbt_aa_74 = r.t.built_why(); let __mbt_aa_75 = ""; if !(__mbt_aa_74 == __mbt_aa_75) { panic("assert_eq failed at screen_pointer_wbtest.mbt:323") } }
   // a pointer word alone, its shape the same: quiet too
-  { let __mbt_aa_76 = screen_value_quiet(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cursor", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None)), ("y", mbt_compat::MbtJson::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None)), ("shape", mbt_compat::MbtJson::String(custom_shape))])))]))); if !(__mbt_aa_76) { panic("assertion failed at screen_pointer_wbtest.mbt:325: expected true") } }
+  { let __mbt_aa_76 = screen_value_quiet(codec::Json::Object(collections::ordered_map_from_array([("cursor", codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None)), ("y", codec::Json::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None)), ("shape", codec::Json::String(custom_shape))])))]))); if !(__mbt_aa_76) { panic("assertion failed at screen_pointer_wbtest.mbt:325: expected true") } }
   // its picture said again (the same shape): not quiet, taken
-  { let __mbt_aa_77 = screen_value_quiet(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cursorImage", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("shape", mbt_compat::MbtJson::String(custom_shape))])))]))); if __mbt_aa_77 { panic("assertion failed at screen_pointer_wbtest.mbt:327: expected false") } }
+  { let __mbt_aa_77 = screen_value_quiet(codec::Json::Object(collections::ordered_map_from_array([("cursorImage", codec::Json::Object(collections::ordered_map_from_array([("shape", codec::Json::String(custom_shape))])))]))); if __mbt_aa_77 { panic("assertion failed at screen_pointer_wbtest.mbt:327: expected false") } }
   screen_done(r.t)
 }

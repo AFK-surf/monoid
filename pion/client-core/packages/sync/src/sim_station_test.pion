@@ -738,6 +738,21 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       _ => ()
     }
+  } else if stmt == "SELECT c.session FROM json_each(?1) k CROSS JOIN chat c WHERE c.station=?2 AND c.archived IN (0,1) AND c.id=k.value" {
+    let want_ids = sim_json_strs(p_str(p, 0))
+    let st = p_str(p, 1)
+    for i in 0..<self.chat_order.length() {
+      match self.chats.get(self.chat_order[i]) {
+        Some(c) if c.station == st && (c.archived == 0 || c.archived == 1) && want_ids.contains(c.id) => {
+          let sess_j = match c.session {
+            Some(s) => base_codec::json_str(s)
+            None => base_codec::json_null()
+          }
+          rows.push(base_codec::json_arr([sess_j]))
+        }
+        _ => ()
+      }
+    }
   } else if stmt == store::sql_chat_records_many() {
     match base_codec::json_parse(p_str(p, 0)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(keys)) => {
@@ -1571,6 +1586,49 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         rows.push(base_codec::json_arr([base_codec::json_str(mst), base_codec::json_str(msk)]))
         _ => ()
       }
+    }
+  } else if stmt.starts_with("WITH RECURSIVE opened_path(") {
+    match base_codec::json_parse(p_str(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(pairs)) => {
+        let emitted : Map[String, Bool] = Map::new()
+        for pair in pairs {
+          match pair {
+            base_codec::Json::Arr(el) if el.length() >= 2 => {
+              let origin = match el[0] { base_codec::Json::Str(s) => s; _ => "" }
+              let sess = match el[1] { base_codec::Json::Str(s) => s; _ => "" }
+              let ek = origin + "\u{1}" + sess
+              if emitted.contains(ek) { continue }
+              emitted.set(ek, true)
+              let mut at = origin
+              let seen : Map[String, Bool] = Map::new()
+              seen.set(at, true)
+              let mut cycle = false
+              while true {
+                match self.moved_rows.get(at + ":" + sess) {
+                  Some((_, _, dest, _, _, _, _)) => {
+                    if seen.contains(dest) {
+                      cycle = true
+                      break
+                    }
+                    seen.set(dest, true)
+                    at = dest
+                  }
+                  None => break
+                }
+              }
+              if !cycle && at != origin {
+                rows.push(base_codec::json_arr([
+                  base_codec::json_str(origin),
+                  base_codec::json_str(sess),
+                  base_codec::json_str(at),
+                ]))
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
     }
   } else if stmt == "SELECT archived, id, thread, session FROM chat WHERE station = ?" {
     let st = p_str(p, 0)
@@ -5486,9 +5544,11 @@ fn b64url_char(v : Int) -> Byte {
 
 fn sim_filter_stmt(stmt : String) -> Bool {
   stmt.starts_with("SELECT * FROM (SELECT count(*)") || stmt == store::sql_chat_counts() || stmt == store::sql_chat_counts_project() || stmt == store::sql_chat_counts_tag() ||
+  stmt == store::sql_chat_counts_watched() || stmt == store::sql_chat_counts_hidden() ||
   stmt == store::sql_chat_counts_unread() || stmt == store::sql_chat_counts_tag_unread() ||
   stmt == store::sql_chat_window_project() || stmt == store::sql_chat_window_unclassified() ||
-  stmt == store::sql_chat_window_tag() || stmt == store::sql_chat_window_unread_project() || stmt == store::sql_chat_window_tag_unread() ||
+  stmt == store::sql_chat_window_tag() || stmt == store::sql_chat_window_watched() || stmt == store::sql_chat_window_hidden() ||
+  stmt == store::sql_chat_window_unread_project() || stmt == store::sql_chat_window_tag_unread() ||
   stmt == store::sql_chat_group_summary(false) || stmt == store::sql_chat_group_summary(true) ||
   stmt == store::sql_chat_group_summary_tag(false) || stmt == store::sql_chat_group_summary_tag(true) ||
   stmt == store::sql_chat_overlaid()
@@ -5579,6 +5639,18 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
     let j = match base_codec::json_parse(c.json) {
       base_codec::JsonParseResult::Ok(v) => v
       base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+    }
+    if stmt.contains("INDEXED BY chat_watched") {
+      let agents = match base_codec::json_get(j, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+      if !store::has_active_watch(agents) {
+        continue
+      }
+    }
+    if stmt.contains("INDEXED BY chat_hidden") {
+      let is_hidden = match base_codec::json_get(j, "hidden") { Some(base_codec::Json::Bool(b)) => b; _ => false }
+      if !is_hidden {
+        continue
+      }
     }
     let proj = match base_codec::json_get(j, "project") {
       Some(base_codec::Json::Str(x)) => Some(x)

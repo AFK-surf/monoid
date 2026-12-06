@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "hostapi"
-import "mbt_compat"
 import "ui"
 import "utf16"
 
@@ -57,26 +57,26 @@ test "blocks: cut at paragraph ends within the budget, found again by offset" {
 ///|
 /// The core's book of `text` (`reader.book`), as the real core answered it (src/sfkept).
 fn kept_book(text : String, markdown : Bool) -> ReadBook {
-  let params : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("markdown", (if markdown { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("tree", (if markdown { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("text", mbt_compat::MbtJson::String(text))]))
+  let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("markdown", (if markdown { codec::Json::True } else { codec::Json::False })), ("tree", (if markdown { codec::Json::True } else { codec::Json::False })), ("text", codec::Json::String(text))]))
   let book = match (collections::opt_unwrap(kept_call.v))("reader.book", params, Option::None) {
     Some(Ok((book, _))) => book
     _ => { panic("abort: fail at reader_text_wbtest.mbt:59: the core's book of the text is not kept") }
   }
-  let field = fn(k : String) -> Option[mbt_compat::MbtJson] {
+  let field = fn(k : String) -> Option[codec::Json] {
     match book {
       .Object(o) => collections::ordered_map_get_mapkey(o, k)
       _ => Option::None
     }
   }
-  let int = fn(v : Option[mbt_compat::MbtJson]) -> Int {
+  let int = fn(v : Option[codec::Json]) -> Int {
     match v {
-      Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+      Some(codec::Json::Number(n, _)) => n.to_int()
       _ => 0
     }
   }
-  let list = fn(k : String) -> Array[mbt_compat::MbtJson] {
+  let list = fn(k : String) -> Array[codec::Json] {
     match field(k) {
-      Some(mbt_compat::MbtJson::Array(a)) => a
+      Some(codec::Json::Array(a)) => a
       _ => []
     }
   }

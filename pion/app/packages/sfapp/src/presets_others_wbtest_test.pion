@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -275,8 +275,8 @@ test "pressing the already-active preset row toggles it off" {
 test "其他成员的预设 waits for fresh otherPresets (version >= 0) instead of snapping to retained showKept (-2)" {
   new_run()
   let others_ver : signals::Signal[Int] = signals::signal(-2)
-  let stale_val : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reading", mbt_compat::MbtJson::False), ("presets", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p-old")), ("name", mbt_compat::MbtJson::String("旧快照预设")), ("whose", mbt_compat::MbtJson::String("旧成员")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("summary", mbt_compat::MbtJson::String(""))]))]))]))
-  let fresh_val : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reading", mbt_compat::MbtJson::False), ("presets", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p-new")), ("name", mbt_compat::MbtJson::String("最新成员预设")), ("whose", mbt_compat::MbtJson::String("新成员")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("summary", mbt_compat::MbtJson::String(""))]))]))]))
+  let stale_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p-old")), ("name", codec::Json::String("旧快照预设")), ("whose", codec::Json::String("旧成员")), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("summary", codec::Json::String(""))]))]))]))
+  let fresh_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p-new")), ("name", codec::Json::String("最新成员预设")), ("whose", codec::Json::String("新成员")), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("summary", codec::Json::String(""))]))]))]))
   let base = preset_calls("newchat-preset", [])
   let src : sfbase::Source = { let __mbt_su_b_91 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "otherPresets" {

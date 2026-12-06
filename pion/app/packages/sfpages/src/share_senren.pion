@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -83,7 +83,7 @@ fn senren_art_key(file : String) -> String {
 /// their own corners, grounds and inks, a drawing of something else, not the theme's (the corners', gaps' and
 /// contrast's rules leave it to itself, as they leave 终端's palette). Its tile in the looks' strip is its picture alone
 /// (senren_tile), small: not thirty cards made for tiles 72 wide.
-fn senren(key : String, art : String, draw : (Pen, () -> Option[mbt_compat::MbtJson], Bool) -> Pen) -> ShareLook {
+fn senren(key : String, art : String, draw : (Pen, () -> Option[codec::Json], Bool) -> Pen) -> ShareLook {
   ShareLook::{
     key: key,
     group: "senren",
@@ -117,7 +117,7 @@ fn senren_tile(c : Pen, art : String) -> Pen {
 
 ///|
 /// A 穗织画报 cover's look (sr_gahou, one drawing over each heroine's table) as a line of share_looks draws it.
-fn sr_gahou_of(look : String) -> (Pen, () -> Option[mbt_compat::MbtJson], Bool) -> Pen {
+fn sr_gahou_of(look : String) -> (Pen, () -> Option[codec::Json], Bool) -> Pen {
   fn(c, fleet, flat) { sr_gahou(c, look, fleet, flat) }
 }
 
@@ -263,7 +263,7 @@ fn sr_brand(c : Pen, style : ui::TextStyle) -> Unit {
 ///|
 /// The figures a look says, by name, from the `fleet` view: what `sr_said`'s `{names}` are put in from. `top` the first
 /// kind's first model (its name, tokens, cost), `lead` its accounts (用 6 个 Claude 订阅账号), the week's and today's.
-fn sr_args(fleet : Option[mbt_compat::MbtJson]) -> Array[(String, String)] {
+fn sr_args(fleet : Option[codec::Json]) -> Array[(String, String)] {
   let spent = settings::items(fleet, "spent")
   let first = collections::arr_get(spent, 0)
   let top = collections::arr_get(settings::items(first, "models"), 0)
@@ -305,7 +305,7 @@ fn sr_num(words : String) -> String {
 ///|
 /// Every kind's models one after another, the most tokens first in each kind (the kinds in the view's order): each its
 /// name, tokensText, costText, lineText, and its kind's name.
-fn sr_models(fleet : Option[mbt_compat::MbtJson]) -> Array[(String, String, String, String, String)] {
+fn sr_models(fleet : Option[codec::Json]) -> Array[(String, String, String, String, String)] {
   let out = []
   for q in settings::items(fleet, "spent") {
     let q = Some(q)
@@ -320,7 +320,7 @@ fn sr_models(fleet : Option[mbt_compat::MbtJson]) -> Array[(String, String, Stri
 ///|
 /// The week's days, each its date (10/27), its chats archived (as said: 5 个; and the number alone: 5), its share of the
 /// most on a day (0 to 1) and whether it is today.
-fn sr_days(fleet : Option[mbt_compat::MbtJson]) -> Array[(String, String, String, Double, Bool)] {
+fn sr_days(fleet : Option[codec::Json]) -> Array[(String, String, String, Double, Bool)] {
   collections::arr_map(settings::items(settings::field(fleet, "week"), "days"), fn(d) {
     let d = Some(d)
     (settings::text(d, "label"), settings::text(d, "value"), sr_num(settings::text(d, "value")), settings::number(d, "share"), settings::flag(d, "today"))

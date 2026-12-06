@@ -91,7 +91,10 @@ fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.members.builds.tick(self.client.store, now, secs)
   for token in self.members.asked.keys() {
     let a = self.members.asked[token]
-    if a.deadline <= now { self.member_told(token, 504, "application/json", "{\"error\":\"the station did not answer in time; try again\"}") }
+    if a.deadline <= now {
+      host_runtime::cancel(a.cancel)
+      self.member_told(token, 504, "application/json", "{\"error\":\"the station did not answer in time; try again\"}")
+    }
   }
 }
 

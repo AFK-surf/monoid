@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 
@@ -13,7 +13,7 @@ import "sffixture"
 /// Someone says `words` in the fixture's chat a moment from now (said while it shows: new to the list).
 fn said_by_ana(seq : Int, words : String) -> Unit {
   sffixture::fix_later(fix_said_ms, fn() {
-    sffixture::fix_chat("s-c1").sent.push(sffixture::msg(seq, "person", sffixture::by_person("安娜"), words, "刚刚", ({ let __mbt_pairs_11_64 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("ana\{seq}")), ("said", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_11_64) })))
+    sffixture::fix_chat("s-c1").sent.push(sffixture::msg(seq, "person", sffixture::by_person("安娜"), words, "刚刚", ({ let __mbt_pairs_11_64 : Array[(String, codec::Json)] = [("ts", codec::Json::String("ana\{seq}")), ("said", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_11_64) })))
   })
 }
 

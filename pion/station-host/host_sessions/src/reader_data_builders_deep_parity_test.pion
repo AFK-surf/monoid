@@ -453,3 +453,70 @@ test "builders-requested & reader-serve deep: multi-batch cc/names independence,
 
   db.close()
 }
+
+test "w7 builders-requested: independent multi-batch cc/names cancel cursor & pending dispatch isolation and usage-check startup failure" {
+  // 1. Symmetric observable turn-cursor rotation & cancel isolation for BOTH `cc` and `names` (builders-requested.test.ts:753-848)
+  for lane in ["cc", "names"] {
+    let step_req = if lane == "names" { "{\"session\":\"long\",\"name\":true}" } else { "{\"session\":\"long\"}" }
+    let other_cancels = if lane == "names" {
+      ["{\"session\":\"long\",\"cancel\":true}", "{\"session\":\"long\",\"latest\":true,\"cancel\":true}"]
+    } else {
+      ["{\"session\":\"long\",\"name\":true,\"cancel\":true}", "{\"session\":\"long\",\"latest\":true,\"cancel\":true}"]
+    }
+    let self_cancel = if lane == "names" { "{\"session\":\"long\",\"name\":true,\"cancel\":true}" } else { "{\"session\":\"long\",\"cancel\":true}" }
+
+    for scenario in ["other-lanes-isolated", "self-cancel-resets-turn"] {
+      let db = mb_views_db()
+      rd_tx(db, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        match t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('long','ember','long','claude','cc','/w','tok',1,100,'W1')", []) { Ok(_) => (); Err(e) => return Err(e) }
+        for i in 1..<150 {
+          match t.run("INSERT INTO threads(id,surface,channel,thread_ts,title,home,created_at) VALUES(?1,'chat','CHAT',?2,'T','long',100)", [base_codec::json_int(i), base_codec::json_str("tl-" + i.to_string())]) { Ok(_) => (); Err(e) => return Err(e) }
+          match t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'long','ember',100)", [base_codec::json_int(i)]) { Ok(_) => (); Err(e) => return Err(e) }
+        }
+        Ok(())
+      })
+
+      let cc = builders_requested::Cc::new()
+      let names = builders_requested::Cc::new()
+      // Step 1: lane 0 (scan_step) runs -> advances active instance's turn cursor to 1 and returns {"done":false}.
+      let r1 = builders_requested::cc_index_handle_line(db, cc, names, step_req).unwrap_or("")
+      debug_assert(r1 == "{\"done\":false}", lane + "/" + scenario + " step 1 must return done:false, got " + r1)
+
+      let scan_before = bc_i64(db, "SELECT scan_after AS n FROM cc_sessions WHERE session='long'")
+      let first_th = bc_i64(db, "SELECT thread AS n FROM cc_session_rows WHERE session='long' ORDER BY thread LIMIT 1")
+      debug_assert(scan_before > 0L && first_th > 0L, lane + "/" + scenario + " seeded scan_after & cc_session_rows")
+      debug_assert(
+        db.run("INSERT OR REPLACE INTO cc_order_dispatch(thread,after_session,through_session) VALUES(?1,NULL,'long')", [base_codec::json_int64(first_th)]).is_ok(),
+        "seed pending cc_order_dispatch",
+      )
+
+      if scenario == "other-lanes-isolated" {
+        for c in other_cancels {
+          debug_assert(builders_requested::cc_index_handle_line(db, cc, names, c).is_none(), "other cancel silent")
+        }
+      } else {
+        debug_assert(builders_requested::cc_index_handle_line(db, cc, names, self_cancel).is_none(), "self cancel silent")
+      }
+
+      // Step 2: observe which lane ran via SQLite state!
+      let r2 = builders_requested::cc_index_handle_line(db, cc, names, step_req).unwrap_or("")
+      debug_assert(r2 == "{\"done\":false}", lane + "/" + scenario + " step 2 must return done:false, got " + r2)
+      let scan_after = bc_i64(db, "SELECT scan_after AS n FROM cc_sessions WHERE session='long'")
+      let dispatch_left = bc_i64(db, "SELECT COUNT(*) AS n FROM cc_order_dispatch")
+      if scenario == "other-lanes-isolated" {
+        debug_assert(scan_after == scan_before, lane + "/other-lanes-isolated: scan_after must stay unchanged")
+        debug_assert(dispatch_left == 0L, lane + "/other-lanes-isolated: turn=1 must consume cc_order_dispatch")
+      } else {
+        debug_assert(scan_after > scan_before, lane + "/self-cancel-resets-turn: scan_after must advance")
+        debug_assert(dispatch_left == 1L, lane + "/self-cancel-resets-turn: turn=0 must leave cc_order_dispatch untouched")
+      }
+      db.close()
+    }
+  }
+
+  // 2. usage-check startup complete() failure on corrupt remote_run_progress (missing `done` column; builders-requested.test.ts:854-860)
+  let bad_db = mb_views_db()
+  debug_assert(bad_db.exec("DROP TABLE IF EXISTS remote_run_progress; CREATE TABLE remote_run_progress(id INTEGER PRIMARY KEY);").is_ok(), "corrupt remote_run_progress")
+  debug_assert(builders_requested::usage_complete(bad_db).is_err(), "usage_complete must fail on corrupt remote_run_progress")
+  bad_db.close()
+}

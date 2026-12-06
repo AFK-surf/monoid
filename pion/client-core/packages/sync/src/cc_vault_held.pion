@@ -200,16 +200,24 @@ fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) 
   if ws.length() == 0 || !self.can_read_workspace(ws) {
     return false
   }
-  let h = match self.vault_held(ws) {
+  let raw = match store::get_workspace_pref(self.db, ws, "vault") {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(_) => return false
+  }
+  let h = match vault_core::held_of(ws, raw) {
     Ok(h) => h
     Err(_) => return false
   }
+  let before_text = h.text()
   let e = VaultHeldEdit::of(h)
   f(e)
   if !e.dirty {
     return true
   }
   let text = e.held.text()
+  if raw.is_some() && text == before_text {
+    return true
+  }
   // (what is written is read back as it will be: a record that would not read is never written)
   match vault_core::held_of(ws, Some(text)) {
     Ok(_) => ()

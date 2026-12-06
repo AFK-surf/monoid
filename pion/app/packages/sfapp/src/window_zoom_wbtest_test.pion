@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -22,7 +22,7 @@ test "window zoom: command minus, plus and zero change and restore the whole win
   t.key(ui::key_of_char('-'), mods=ui::mod_cmd)
   t.frame()
   { let __mbt_aa_1 = t.ctx().window_size().0 > width; if !(__mbt_aa_1) { panic("assertion failed at window_zoom_wbtest.mbt:10: expected true") } }
-  { let __mbt_aa_2 = settings::field(Some(collections::opt_unwrap(collections::arr_last(named(calls, "prefs.set"))).params), "windowZoom"); let __mbt_aa_3 = Some(mbt_compat::MbtJson::String("90")); if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at window_zoom_wbtest.mbt:11") } }
+  { let __mbt_aa_2 = settings::field(Some(collections::opt_unwrap(collections::arr_last(named(calls, "prefs.set"))).params), "windowZoom"); let __mbt_aa_3 = Some(codec::Json::String("90")); if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at window_zoom_wbtest.mbt:11") } }
   t.key(ui::key_of_char('='), mods=ui::mod_cmd)
   t.frame()
   { let __mbt_aa_4 = (t.ctx().window_size().0 - width).abs() < 0.01; if !(__mbt_aa_4) { panic("assertion failed at window_zoom_wbtest.mbt:14: expected true") } }
@@ -45,7 +45,7 @@ test "window zoom: the chat remains usable at both limits" {
     }
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_7 = ui::window_zoom(); let __mbt_aa_8 = zoom; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at window_zoom_wbtest.mbt:33") } }
-    { let __mbt_aa_9 = settings::field(Some(collections::opt_unwrap(collections::arr_last(named(calls, "prefs.set"))).params), "windowZoom"); let __mbt_aa_10 = Some(mbt_compat::MbtJson::String(kept)); if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at window_zoom_wbtest.mbt:34") } }
+    { let __mbt_aa_9 = settings::field(Some(collections::opt_unwrap(collections::arr_last(named(calls, "prefs.set"))).params), "windowZoom"); let __mbt_aa_10 = Some(codec::Json::String(kept)); if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at window_zoom_wbtest.mbt:34") } }
     let saved = named(calls, "prefs.set").length()
     t.key(ui::key_of_char(key), mods=ui::mod_cmd)
     { let __mbt_aa_11 = ui::window_zoom(); let __mbt_aa_12 = zoom; let __mbt_aa_13 : String = "the shortcut stops at \{dmath::format_double_shortest(zoom)}"; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at window_zoom_wbtest.mbt:37" + ": " + __mbt_aa_13) } }

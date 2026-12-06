@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -46,7 +46,7 @@ fn media_tree(w? : Double, platform? : Int, pressed? : Array[Int], sent? : (Doub
       v.grow(.Is(1.0), loc="src/sfapp/viewer_media_wbtest.mbt:32:9-32:24@stillfail") |> ignore
       v.box(fn(col) {
         col.over(.Is(true), loc="src/sfapp/viewer_media_wbtest.mbt:34:11-34:29@stillfail").width(.Is(Some(300.0)), loc="src/sfapp/viewer_media_wbtest.mbt:34:11-34:52@stillfail") |> ignore
-        sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_new())), fn() { [a] }, false)
+        sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())), fn() { [a] }, false)
       }, loc="src/sfapp/viewer_media_wbtest.mbt:33:9-36:11@stillfail")
       |> ignore
       v.box(fn(f) {

@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "signals"
@@ -43,7 +43,7 @@ test "the global memory's page, at each width and with either hand: when it is r
 
 ///|
 /// A memory page's tester whose calls to the core are kept in `calls` as they go on to the fixture.
-fn memory_edit_tester(route : settings::Route, w : Double, platform : Int, calls : Array[(String, mbt_compat::MbtJson)], mode? : String) -> ui::Tester {
+fn memory_edit_tester(route : settings::Route, w : Double, platform : Int, calls : Array[(String, codec::Json)], mode? : String) -> ui::Tester {
   let mode = match mode { Some(__mbt_v) => __mbt_v, None => "settings" }
 
   setting_tester(route, w, platform=platform, mode=mode, over=fn(base) {
@@ -55,7 +55,7 @@ fn memory_edit_tester(route : settings::Route, w : Double, platform : Int, calls
 }
 
 ///|
-fn memory_puts(calls : Array[(String, mbt_compat::MbtJson)]) -> Array[mbt_compat::MbtJson] {
+fn memory_puts(calls : Array[(String, codec::Json)]) -> Array[codec::Json] {
   collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == "memory.put" }), fn(c) { c.1 })
 }
 
@@ -65,7 +65,7 @@ test "the global memory edited, at each width and with either hand: its whole Ma
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let t = memory_edit_tester(.MemoryDoc("ws1/st1", "", 1), w, platform, calls)
     t.click(.Button, label="编辑")
     t.run_for(ui::move_most_ms)
@@ -93,7 +93,7 @@ test "the global memory edited, at each width and with either hand: its whole Ma
 
 ///|
 test "a skill's SKILL.md and a page beside it edited as they are, front matter and all" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = memory_edit_tester(.MemoryDoc("ws1/st1", "发布流程", 0), 390.0, 2, calls)
   t.click(.Button, label="编辑")
   t.run_for(ui::move_most_ms)
@@ -129,7 +129,7 @@ test "no 编辑 where the file is not the person's to write: a station's built-i
 
 ///|
 test "an edit changed since it was read: refused, said, read again or written over at the person's word" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = memory_edit_tester(.MemoryDoc("ws1/st1", "", 0), 390.0, 2, calls, mode="settings-memory-conflict")
   t.click(.Button, label="编辑")
   t.run_for(ui::move_most_ms)
@@ -161,7 +161,7 @@ test "an edit changed since it was read: refused, said, read again or written ov
 
 ///|
 test "覆盖保存 sends no hash" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = memory_edit_tester(.MemoryDoc("ws1/st1", "", 0), 390.0, 2, calls, mode="settings-memory-conflict")
   t.click(.Button, label="编辑")
   t.run_for(ui::move_most_ms)
@@ -180,7 +180,7 @@ test "覆盖保存 sends no hash" {
 
 ///|
 test "leaving an edit with changes asks first; without, it goes at once" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = memory_edit_tester(.MemoryDoc("ws1/st1", "", 0), 390.0, 2, calls)
   t.click(.Button, label="编辑")
   t.run_for(ui::move_most_ms)
@@ -203,8 +203,8 @@ test "no 编辑 for a read-only member" {
       match (name, read.value) {
         ("workspace", Some(.Object(m))) => {
           let v = m.copy()
-          v.set("role", mbt_compat::MbtJson::String("viewer"))
-          { let __mbt_su_b_79 : sfbase::Topic = read; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_79.error, version: __mbt_su_b_79.version } }
+          v.set("role", codec::Json::String("viewer"))
+          { let __mbt_su_b_79 : sfbase::Topic = read; sfbase::Topic::{ value: Some(codec::Json::Object(v)), error: __mbt_su_b_79.error, version: __mbt_su_b_79.version } }
         }
         _ => read
       }
@@ -223,7 +223,7 @@ test "no 编辑 while the viewer's role is not known yet; an old station's refus
         ("workspace", Some(.Object(m))) => {
           let v = m.copy()
           v.remove("role")
-          { let __mbt_su_b_83 : sfbase::Topic = read; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_83.error, version: __mbt_su_b_83.version } }
+          { let __mbt_su_b_83 : sfbase::Topic = read; sfbase::Topic::{ value: Some(codec::Json::Object(v)), error: __mbt_su_b_83.error, version: __mbt_su_b_83.version } }
         }
         _ => read
       }
@@ -234,7 +234,7 @@ test "no 编辑 while the viewer's role is not known yet; an old station's refus
   let old = setting_tester(.MemoryDoc("ws1/st1", "", 0), 390.0, platform=2, over=fn(base) {
     { let __mbt_su_b_87 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_87.topic_read, topic_key: __mbt_su_b_87.topic_key, topic_keyed: __mbt_su_b_87.topic_keyed, topic_scope: __mbt_su_b_87.topic_scope, topic_alive: __mbt_su_b_87.topic_alive, topic_lease_own: __mbt_su_b_87.topic_lease_own, waits: __mbt_su_b_87.waits, generation: __mbt_su_b_87.generation, call: fn(name, params, done) {
       if name == "memory.put" {
-        done(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_241_33 : Array[(String, mbt_compat::MbtJson)] = [("code", mbt_compat::MbtJson::String("http_404")), ("status", mbt_compat::MbtJson::Number(404.0, Option::None)), ("message", mbt_compat::MbtJson::String("no route"))]; collections::ordered_map_from_array(__mbt_pairs_241_33) }))))
+        done(Err(codec::Json::Object(({ let __mbt_pairs_241_33 : Array[(String, codec::Json)] = [("code", codec::Json::String("http_404")), ("status", codec::Json::Number(404.0, Option::None)), ("message", codec::Json::String("no route"))]; collections::ordered_map_from_array(__mbt_pairs_241_33) }))))
       } else {
         (base.call)(name, params, done)
       }
@@ -259,20 +259,20 @@ test "a page of a skill being edited, another page put before it meanwhile: no c
       // (a.md put before checklist.md: the pages one more, checklist's place moved on)
       let skills = collections::arr_map(settings::items(read.value, "skills"), fn(k) {
         guard settings::text(Some(k), "name") == "发布流程" else { return k }
-        guard k is mbt_compat::MbtJson::Object(m) else { return k }
+        guard k is codec::Json::Object(m) else { return k }
         let m = m.copy()
-        let page_a = mbt_compat::MbtJson::Object(({ let __mbt_pairs_271_37 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String("a.md")), ("label", mbt_compat::MbtJson::String("a")), ("text", mbt_compat::MbtJson::String("- 另一页"))]; collections::ordered_map_from_array(__mbt_pairs_271_37) }))
-        let file_a = mbt_compat::MbtJson::Object(({ let __mbt_pairs_272_37 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("a.md")), ("label", mbt_compat::MbtJson::String("a")), ("text", mbt_compat::MbtJson::String("- 另一页"))]; collections::ordered_map_from_array(__mbt_pairs_272_37) }))
+        let page_a = codec::Json::Object(({ let __mbt_pairs_271_37 : Array[(String, codec::Json)] = [("key", codec::Json::String("a.md")), ("label", codec::Json::String("a")), ("text", codec::Json::String("- 另一页"))]; collections::ordered_map_from_array(__mbt_pairs_271_37) }))
+        let file_a = codec::Json::Object(({ let __mbt_pairs_272_37 : Array[(String, codec::Json)] = [("name", codec::Json::String("a.md")), ("label", codec::Json::String("a")), ("text", codec::Json::String("- 另一页"))]; collections::ordered_map_from_array(__mbt_pairs_272_37) }))
         let pages = settings::items(Some(k), "pages")
-        m.set("pages", mbt_compat::MbtJson::Array(({ let __mbt_sp_91 : Array[mbt_compat::MbtJson] = []; __mbt_sp_91.push(pages[0]); __mbt_sp_91.push(page_a); for __mbt_spe_92 in collections::array_slice_clamp(pages, 1, pages.length()) { __mbt_sp_91.push(__mbt_spe_92) }; __mbt_sp_91 })))
-        m.set("files", mbt_compat::MbtJson::Array(({ let __mbt_sp_93 : Array[mbt_compat::MbtJson] = []; __mbt_sp_93.push(file_a); let __mbt_sps_95 : Array[mbt_compat::MbtJson] = settings::items(Some(k), "files"); for __mbt_spe_94 in __mbt_sps_95 { __mbt_sp_93.push(__mbt_spe_94) }; __mbt_sp_93 })))
-        mbt_compat::MbtJson::Object(m)
+        m.set("pages", codec::Json::Array(({ let __mbt_sp_91 : Array[codec::Json] = []; __mbt_sp_91.push(pages[0]); __mbt_sp_91.push(page_a); for __mbt_spe_92 in collections::array_slice_clamp(pages, 1, pages.length()) { __mbt_sp_91.push(__mbt_spe_92) }; __mbt_sp_91 })))
+        m.set("files", codec::Json::Array(({ let __mbt_sp_93 : Array[codec::Json] = []; __mbt_sp_93.push(file_a); let __mbt_sps_95 : Array[codec::Json] = settings::items(Some(k), "files"); for __mbt_spe_94 in __mbt_sps_95 { __mbt_sp_93.push(__mbt_spe_94) }; __mbt_sp_93 })))
+        codec::Json::Object(m)
       })
       match read.value {
-        Some(mbt_compat::MbtJson::Object(v)) => {
+        Some(codec::Json::Object(v)) => {
           let v = v.copy()
-          v.set("skills", mbt_compat::MbtJson::Array(skills))
-          { let __mbt_su_b_96 : sfbase::Topic = read; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_96.error, version: __mbt_su_b_96.version } }
+          v.set("skills", codec::Json::Array(skills))
+          { let __mbt_su_b_96 : sfbase::Topic = read; sfbase::Topic::{ value: Some(codec::Json::Object(v)), error: __mbt_su_b_96.error, version: __mbt_su_b_96.version } }
         }
         _ => read
       }
@@ -293,7 +293,7 @@ test "a skill gone meanwhile (the station's 404 says so) is told as gone, not as
   let t = setting_tester(.MemoryDoc("ws1/st1", "发布流程", 0), 390.0, platform=2, over=fn(base) {
     { let __mbt_su_b_100 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_100.topic_read, topic_key: __mbt_su_b_100.topic_key, topic_keyed: __mbt_su_b_100.topic_keyed, topic_scope: __mbt_su_b_100.topic_scope, topic_alive: __mbt_su_b_100.topic_alive, topic_lease_own: __mbt_su_b_100.topic_lease_own, waits: __mbt_su_b_100.waits, generation: __mbt_su_b_100.generation, call: fn(name, params, done) {
       if name == "memory.put" {
-        done(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_306_33 : Array[(String, mbt_compat::MbtJson)] = [("code", mbt_compat::MbtJson::String("http_404")), ("status", mbt_compat::MbtJson::Number(404.0, Option::None)), ("message", mbt_compat::MbtJson::String("no such skill"))]; collections::ordered_map_from_array(__mbt_pairs_306_33) }))))
+        done(Err(codec::Json::Object(({ let __mbt_pairs_306_33 : Array[(String, codec::Json)] = [("code", codec::Json::String("http_404")), ("status", codec::Json::Number(404.0, Option::None)), ("message", codec::Json::String("no such skill"))]; collections::ordered_map_from_array(__mbt_pairs_306_33) }))))
       } else {
         (base.call)(name, params, done)
       }

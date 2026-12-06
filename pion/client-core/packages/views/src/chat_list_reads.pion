@@ -93,9 +93,36 @@ pub fn RowsMemo::row_told(self : RowsMemo, station : String, id : String, before
   }
 }
 
+fn row_has_tag(doc : base_codec::Json, want : String) -> Bool {
+  for item in j_arr(doc, "tags") {
+    match item {
+      base_codec::Json::Str(t) => if t == want { return true }
+      _ => ()
+    }
+  }
+  false
+}
+
+fn row_may_enter_list(doc : base_codec::Json, q : store::ChatWindowQuery, f : store::ChatListFilter) -> Bool {
+  if is_led_subchat(doc) { return false }
+  if q.watching && !store::has_active_watch(j_arr(doc, "agents")) { return false }
+  match f.tag {
+    Some(want) => if !row_has_tag(doc, want) { return false }
+    None => ()
+  }
+  true
+}
+
 fn ListReads::row_told(list : ListReads, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Unit {
   let q = match list.query { Some(v) => v; None => return }
   if !q.stations.contains(station) { return }
+  let f = list.filter
+  match (before, after) {
+    (Some(a), Some(b)) => if !row_may_enter_list(a, q, f) && !row_may_enter_list(b, q, f) { return }
+    (Some(a), None) => if !row_may_enter_list(a, q, f) { return }
+    (None, Some(b)) => if !row_may_enter_list(b, q, f) { return }
+    (None, None) => ()
+  }
   list.body = None
   // A snapshot may contain every record. Hold only a window's worth until its next read.
   if list.told.length() < q.limit { list.told.set(memo_key(station,id),after) }
@@ -104,7 +131,6 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
       let differs = fn(key : String) -> Bool {
         !base_codec::json_eq(base_codec::json_get(a,key).unwrap_or(base_codec::Json::Null),base_codec::json_get(b,key).unwrap_or(base_codec::Json::Null))
       }
-      let f = list.filter
       let shown = differs("mine") || differs("hidden") || is_led_subchat(a) != is_led_subchat(b) ||
       store::has_active_watch(j_arr(a,"agents")) != store::has_active_watch(j_arr(b,"agents")) ||
       differs("thread") || differs("session") || (f.unread && differs("unread")) ||

@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "signals"
 import "text"
 import "ui"
@@ -13,12 +13,12 @@ import "view"
 
 ///|
 /// The core's reading of mn_text (its tree as markdown.ts writes it: blocks, their words in strings).
-fn mn_tree() -> mbt_compat::MbtJson {
-  let p = fn(xs : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array(xs)]) }
-  let s = fn(x : String) { mbt_compat::MbtJson::String(x) }
-  let el = fn(name : String, kids : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(name), mbt_compat::MbtJson::Array(kids)]) }
-  let li = fn(kids : Array[mbt_compat::MbtJson], a : mbt_compat::MbtJson) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("li"), mbt_compat::MbtJson::Array(kids), a]) }
-  mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([s("h"), mbt_compat::MbtJson::Array([s("今天的进度")]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("depth", mbt_compat::MbtJson::Number(2.0, Option::None))]; collections::ordered_map_from_array(pairs) }))]), p([s("改好了 "), el("b", [s("布局")]), s(" 和 "), el("i", [s("动画")]), s("，见 "), mbt_compat::MbtJson::Array([s("a"), mbt_compat::MbtJson::Array([s("说明")]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("href", s("https://example.com/notes"))]; collections::ordered_map_from_array(pairs) }))]), s("。")]), mbt_compat::MbtJson::Array([s("list"), mbt_compat::MbtJson::Array([li([s("第一项，"), mbt_compat::MbtJson::Array([s("code"), mbt_compat::MbtJson::Array([]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("content", s("inline code"))]; collections::ordered_map_from_array(pairs) }))])], mbt_compat::MbtJson::Object(collections::ordered_map_new())), li([s("第二项"), mbt_compat::MbtJson::Array([s("list"), mbt_compat::MbtJson::Array([li([s("nested one")], mbt_compat::MbtJson::Object(collections::ordered_map_new()))]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("ordered", mbt_compat::MbtJson::True), ("start", mbt_compat::MbtJson::Number(1.0, Option::None))]; collections::ordered_map_from_array(pairs) }))])], mbt_compat::MbtJson::Object(collections::ordered_map_new())), li([s("做完的事")], mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("checked", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(pairs) })))]), mbt_compat::MbtJson::Object(collections::ordered_map_new())]), el("quote", [p([s("引用里的一句话")])]), mbt_compat::MbtJson::Array([s("pre"), mbt_compat::MbtJson::Array([]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("code", s("moon test --target native src/sf/markdown_node_wbtest.mbt")), ("lang", s("sh")), ("ink", s(""))]; collections::ordered_map_from_array(pairs) }))]), el("hr", []), p([s("最后一段。")])])
+fn mn_tree() -> codec::Json {
+  let p = fn(xs : Array[codec::Json]) { codec::Json::Array([codec::Json::String("p"), codec::Json::Array(xs)]) }
+  let s = fn(x : String) { codec::Json::String(x) }
+  let el = fn(name : String, kids : Array[codec::Json]) { codec::Json::Array([codec::Json::String(name), codec::Json::Array(kids)]) }
+  let li = fn(kids : Array[codec::Json], a : codec::Json) { codec::Json::Array([codec::Json::String("li"), codec::Json::Array(kids), a]) }
+  codec::Json::Array([codec::Json::Array([s("h"), codec::Json::Array([s("今天的进度")]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("depth", codec::Json::Number(2.0, Option::None))]; collections::ordered_map_from_array(pairs) }))]), p([s("改好了 "), el("b", [s("布局")]), s(" 和 "), el("i", [s("动画")]), s("，见 "), codec::Json::Array([s("a"), codec::Json::Array([s("说明")]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("href", s("https://example.com/notes"))]; collections::ordered_map_from_array(pairs) }))]), s("。")]), codec::Json::Array([s("list"), codec::Json::Array([li([s("第一项，"), codec::Json::Array([s("code"), codec::Json::Array([]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("content", s("inline code"))]; collections::ordered_map_from_array(pairs) }))])], codec::Json::Object(collections::ordered_map_new())), li([s("第二项"), codec::Json::Array([s("list"), codec::Json::Array([li([s("nested one")], codec::Json::Object(collections::ordered_map_new()))]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("ordered", codec::Json::True), ("start", codec::Json::Number(1.0, Option::None))]; collections::ordered_map_from_array(pairs) }))])], codec::Json::Object(collections::ordered_map_new())), li([s("做完的事")], codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("checked", codec::Json::True)]; collections::ordered_map_from_array(pairs) })))]), codec::Json::Object(collections::ordered_map_new())]), el("quote", [p([s("引用里的一句话")])]), codec::Json::Array([s("pre"), codec::Json::Array([]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("code", s("moon test --target native src/sf/markdown_node_wbtest.mbt")), ("lang", s("sh")), ("ink", s(""))]; collections::ordered_map_from_array(pairs) }))]), el("hr", []), p([s("最后一段。")])])
 }
 
 ///|
@@ -98,7 +98,7 @@ test "Markdown as nodes: its blocks' words drawn in order, with a finger and wit
 /// A Markdown node of `text` read as `tree` says (as it changes) at `size`, its code blocks of language `a` and `b` and
 /// the files it names drawn as words saying which, a .jpg an image `ratio` wide over its height saying the width it is
 /// given; in a window 390 wide. What the tree draws, its words.
-fn mn_live(text : () -> String, tree : () -> Option[mbt_compat::MbtJson], size : () -> Double, ratio? : () -> Double) -> ui::Tester {
+fn mn_live(text : () -> String, tree : () -> Option[codec::Json], size : () -> Double, ratio? : () -> Double) -> ui::Tester {
   let ratio = match ratio { Some(x) => x, None => fn() { 1.0 } }
 
   let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=390.0, h=900.0, platform=2, loc="src/controls/markdown_node_wbtest.mbt:108:11-108:86@ui")
@@ -139,7 +139,7 @@ test "Markdown as nodes: a code block's language changed draws it as the new one
   let lang = signals::signal("a")
   let code = signals::signal("x")
   let tree = fn() {
-    Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("pre"), mbt_compat::MbtJson::Array([]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("code", mbt_compat::MbtJson::String(code.get())), ("lang", mbt_compat::MbtJson::String(lang.get()))]; collections::ordered_map_from_array(pairs) }))])]))
+    Some(codec::Json::Array([codec::Json::Array([codec::Json::String("pre"), codec::Json::Array([]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("code", codec::Json::String(code.get())), ("lang", codec::Json::String(lang.get()))]; collections::ordered_map_from_array(pairs) }))])]))
   }
   // (its text as it is read: what a reading is kept by, as a message's words are)
   let t = mn_live(fn() { "```" + lang.get() + "\n" + code.get() + "\n```" }, tree, fn() { 15.0 })
@@ -158,7 +158,7 @@ test "Markdown as nodes: a paragraph of only a link to a file the message places
   let href = signals::signal("x.png")
   let tree = fn() {
     Some(
-      mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("a"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("图")]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("href", mbt_compat::MbtJson::String(href.get()))]; collections::ordered_map_from_array(pairs) }))])])])]),
+      codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::String("图")]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("href", codec::Json::String(href.get()))]; collections::ordered_map_from_array(pairs) }))])])])]),
     )
   }
   let t = mn_live(fn() { "[图](" + href.get() + ")" }, tree, fn() { 15.0 })
@@ -174,7 +174,7 @@ test "Markdown as nodes: its words' size changed, its paragraphs and headings se
   let size = signals::signal(15.0)
   let tree = fn() {
     Some(
-      mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("h"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("标题")]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("depth", mbt_compat::MbtJson::Number(1.0, Option::None))]; collections::ordered_map_from_array(pairs) }))]), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("一段话")])])]),
+      codec::Json::Array([codec::Json::Array([codec::Json::String("h"), codec::Json::Array([codec::Json::String("标题")]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("depth", codec::Json::Number(1.0, Option::None))]; collections::ordered_map_from_array(pairs) }))]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("一段话")])])]),
     )
   }
   let t = mn_live(fn() { "size" }, tree, fn() { size.get() })
@@ -193,8 +193,8 @@ test "Markdown as nodes: its words' size changed, its paragraphs and headings se
 ///|
 test "Markdown as nodes: a row of images, one of them twice, each drawn at the width it has as the window and their widths change" {
   let ratio = signals::signal(1.0)
-  let img = fn(src : String) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("img"), mbt_compat::MbtJson::Array([]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("src", mbt_compat::MbtJson::String(src)), ("alt", mbt_compat::MbtJson::String(""))]; collections::ordered_map_from_array(pairs) }))]) }
-  let tree = fn() { Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([img("a.jpg"), img("a.jpg"), img("b.jpg")])])])) }
+  let img = fn(src : String) { codec::Json::Array([codec::Json::String("img"), codec::Json::Array([]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("src", codec::Json::String(src)), ("alt", codec::Json::String(""))]; collections::ordered_map_from_array(pairs) }))]) }
+  let tree = fn() { Some(codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([img("a.jpg"), img("a.jpg"), img("b.jpg")])])])) }
   let t = mn_live(fn() { "images" }, tree, fn() { 15.0 }, ratio=fn() { ratio.get() })
   // (each image's words and the width it says, with the width it is drawn at)
   let images = fn() {
@@ -387,19 +387,19 @@ test "Markdown as nodes: a long table cut in three pieces keeping its columns to
 
 ///|
 test "Markdown emphasis (*…*): upright muted text updating across live theme switches, preserving HTML emph flag, while inline code, links, file refs and chat mentions keep their own upright ink" {
-  let s = fn(x : String) { mbt_compat::MbtJson::String(x) }
-  let el = fn(name : String, kids : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s(name), mbt_compat::MbtJson::Array(kids)]) }
-  let code = fn(c : String) { mbt_compat::MbtJson::Array([s("code"), mbt_compat::MbtJson::Array([]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("content", s(c))]; collections::ordered_map_from_array(pairs) }))]) }
+  let s = fn(x : String) { codec::Json::String(x) }
+  let el = fn(name : String, kids : Array[codec::Json]) { codec::Json::Array([s(name), codec::Json::Array(kids)]) }
+  let code = fn(c : String) { codec::Json::Array([s("code"), codec::Json::Array([]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("content", s(c))]; collections::ordered_map_from_array(pairs) }))]) }
   let file_ref = fn(c : String, path : String) {
-    mbt_compat::MbtJson::Array([s("code"), mbt_compat::MbtJson::Array([]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("content", s(c)), ("path", s(path)), ("shown", s(c))]; collections::ordered_map_from_array(pairs) }))])
+    codec::Json::Array([s("code"), codec::Json::Array([]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("content", s(c)), ("path", s(path)), ("shown", s(c))]; collections::ordered_map_from_array(pairs) }))])
   }
-  let a = fn(href : String, kids : Array[mbt_compat::MbtJson]) {
-    mbt_compat::MbtJson::Array([s("a"), mbt_compat::MbtJson::Array(kids), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("href", s(href))]; collections::ordered_map_from_array(pairs) }))])
+  let a = fn(href : String, kids : Array[codec::Json]) {
+    codec::Json::Array([s("a"), codec::Json::Array(kids), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("href", s(href))]; collections::ordered_map_from_array(pairs) }))])
   }
-  let chat_a = fn(href : String, kids : Array[mbt_compat::MbtJson]) {
-    mbt_compat::MbtJson::Array([s("a"), mbt_compat::MbtJson::Array(kids), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("href", s(href)), ("to", mbt_compat::MbtJson::Object(({ let entries : Array[(String, mbt_compat::MbtJson)] = [("chat", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) }))])
+  let chat_a = fn(href : String, kids : Array[codec::Json]) {
+    codec::Json::Array([s("a"), codec::Json::Array(kids), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("href", s(href)), ("to", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("chat", codec::Json::True)]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) }))])
   }
-  let tree = mbt_compat::MbtJson::Array([el("p", [s("正文 "), el("i", [s("附注 "), code("packages/opentype"), s(" 与 "), file_ref("run.mbt", "src/text/run.mbt"), s(" 与 "), el("b", [s("粗体附注")]), s(" 与 "), el("s", [s("删去附注")]), s(" 见 "), a("https://example.com/a", [s("外链")]), s(" 与 "), chat_a("https://example.com/chats/demo", [s("讨论")])]), s(" 和 "), a("https://example.com/b", [el("i", [s("链内强调")])])])])
+  let tree = codec::Json::Array([el("p", [s("正文 "), el("i", [s("附注 "), code("packages/opentype"), s(" 与 "), file_ref("run.mbt", "src/text/run.mbt"), s(" 与 "), el("b", [s("粗体附注")]), s(" 与 "), el("s", [s("删去附注")]), s(" 见 "), a("https://example.com/a", [s("外链")]), s(" 与 "), chat_a("https://example.com/chats/demo", [s("讨论")])]), s(" 和 "), a("https://example.com/b", [el("i", [s("链内强调")])])])])
   // Reuse one node across a live light -> dark switch to confirm reactive theme ink updates.
   let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=600.0, h=400.0, platform=0, loc="src/controls/markdown_node_wbtest.mbt:475:12-475:87@ui")
   ui::set_view_app(fn(root) {
@@ -456,11 +456,11 @@ test "Markdown emphasis (*…*): upright muted text updating across live theme s
 
 ///|
 test "Markdown emphasis (*…*) adapts to enclosing block ink: primary text inside muted quotes/steps, inherited inside red notices" {
-  let s = fn(x : String) { mbt_compat::MbtJson::String(x) }
-  let el = fn(name : String, kids : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s(name), mbt_compat::MbtJson::Array(kids)]) }
-  let quote_tree = mbt_compat::MbtJson::Array([el("quote", [el("p", [s("引用 "), el("i", [s("引用强调")])])])])
-  let step_tree = mbt_compat::MbtJson::Array([el("p", [s("历史 "), el("i", [s("步骤强调")])])])
-  let err_tree = mbt_compat::MbtJson::Array([el("p", [s("失败 "), el("i", [s("红字强调")])])])
+  let s = fn(x : String) { codec::Json::String(x) }
+  let el = fn(name : String, kids : Array[codec::Json]) { codec::Json::Array([s(name), codec::Json::Array(kids)]) }
+  let quote_tree = codec::Json::Array([el("quote", [el("p", [s("引用 "), el("i", [s("引用强调")])])])])
+  let step_tree = codec::Json::Array([el("p", [s("历史 "), el("i", [s("步骤强调")])])])
+  let err_tree = codec::Json::Array([el("p", [s("失败 "), el("i", [s("红字强调")])])])
   let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=600.0, h=400.0, platform=0, loc="src/controls/markdown_node_wbtest.mbt:535:12-535:87@ui")
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
@@ -499,9 +499,9 @@ test "Markdown emphasis (*…*) adapts to enclosing block ink: primary text insi
 
 ///|
 test "md_task_node: 1x/1.3x baseline alignment, radius md_task_side/3, light/dark stroke tick, read-only and zero Tab stops" {
-  let s = fn(x : String) { mbt_compat::MbtJson::String(x) }
-  let li = fn(kids : Array[mbt_compat::MbtJson], a : mbt_compat::MbtJson) { mbt_compat::MbtJson::Array([s("li"), mbt_compat::MbtJson::Array(kids), a]) }
-  let task_tree = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([s("list"), mbt_compat::MbtJson::Array([li([s("已完成任务")], mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("checked", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(pairs) }))), li([s("未完成任务")], mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("checked", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(pairs) })))]), mbt_compat::MbtJson::Object(collections::ordered_map_new())])])
+  let s = fn(x : String) { codec::Json::String(x) }
+  let li = fn(kids : Array[codec::Json], a : codec::Json) { codec::Json::Array([s("li"), codec::Json::Array(kids), a]) }
+  let task_tree = codec::Json::Array([codec::Json::Array([s("list"), codec::Json::Array([li([s("已完成任务")], codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("checked", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))), li([s("未完成任务")], codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("checked", codec::Json::False)]; collections::ordered_map_from_array(pairs) })))]), codec::Json::Object(collections::ordered_map_new())])])
   let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=420.0, h=300.0, platform=0, loc="src/controls/markdown_node_wbtest.mbt:584:11-584:86@ui")
   t.check_looks(false)
   ui::set_view_app(fn(root) {
@@ -575,10 +575,10 @@ test "md_task_node: 1x/1.3x baseline alignment, radius md_task_side/3, light/dar
 
 ///|
 test "markdown_node MdTypography prose_scale scales heading, paragraph, code block, and table uniformly" {
-  let s = fn(x : String) { mbt_compat::MbtJson::String(x) }
-  let el = fn(name : String, kids : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s(name), mbt_compat::MbtJson::Array(kids)]) }
+  let s = fn(x : String) { codec::Json::String(x) }
+  let el = fn(name : String, kids : Array[codec::Json]) { codec::Json::Array([s(name), codec::Json::Array(kids)]) }
   let row = fn(words : Array[String]) { el("tr", collections::arr_map(words, fn(w) { el("td", [s(w)]) })) }
-  let doc = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([s("h"), mbt_compat::MbtJson::Array([s("HeadingScale")]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("depth", mbt_compat::MbtJson::Number(2.0, Option::None))]; collections::ordered_map_from_array(pairs) }))]), el("p", [s("ParagraphScale")]), mbt_compat::MbtJson::Array([s("pre"), mbt_compat::MbtJson::Array([]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("code", s("CodeScaleSample")), ("lang", s("sh")), ("ink", s(""))]; collections::ordered_map_from_array(pairs) }))]), el("table", [row(["TableHead"]), row(["TableCell"])])])
+  let doc = codec::Json::Array([codec::Json::Array([s("h"), codec::Json::Array([s("HeadingScale")]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("depth", codec::Json::Number(2.0, Option::None))]; collections::ordered_map_from_array(pairs) }))]), el("p", [s("ParagraphScale")]), codec::Json::Array([s("pre"), codec::Json::Array([]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("code", s("CodeScaleSample")), ("lang", s("sh")), ("ink", s(""))]; collections::ordered_map_from_array(pairs) }))]), el("table", [row(["TableHead"]), row(["TableCell"])])])
   let typo = signals::signal(MdTypography::default())
   let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=480.0, h=600.0, platform=0, loc="src/controls/markdown_node_wbtest.mbt:670:11-670:86@ui")
   t.check_looks(false)
@@ -607,21 +607,21 @@ test "markdown_node MdTypography prose_scale scales heading, paragraph, code blo
 
 ///|
 test "inline markdown links distinguish chat (@), 4B web service capsule (live/stopped), and external link arrow" {
-  let s = fn(x : String) { mbt_compat::MbtJson::String(x) }
-  let el = fn(name : String, kids : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s(name), mbt_compat::MbtJson::Array(kids)]) }
+  let s = fn(x : String) { codec::Json::String(x) }
+  let el = fn(name : String, kids : Array[codec::Json]) { codec::Json::Array([s(name), codec::Json::Array(kids)]) }
   let chat_url = "https://app.example.com/o/ws1/st1/c-1"
   let live_url = "https://app.example.com/o/ws1/st1/c-1?service=job_live"
   let stop_url = "https://app.example.com/o/ws1/st1/c-1?service=job_stop"
   let ext_url = "https://example.com/docs"
-  let link = fn(href : String, label : String, to : Option[mbt_compat::MbtJson]) {
-    let attrs : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("href", s(href))])
+  let link = fn(href : String, label : String, to : Option[codec::Json]) {
+    let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("href", s(href))])
     match to {
       Some(t) => attrs.set("to", t)
       Option::None => ()
     }
-    mbt_compat::MbtJson::Array([s("a"), mbt_compat::MbtJson::Array([s(label)]), mbt_compat::MbtJson::Object(attrs)])
+    codec::Json::Array([s("a"), codec::Json::Array([s(label)]), codec::Json::Object(attrs)])
   }
-  let doc = mbt_compat::MbtJson::Array([el("p", [s("参考 "), link(chat_url, "巡检会话", Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("chat", mbt_compat::MbtJson::True)])))), s("，打开 "), link(live_url, "集群监控", Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("card", mbt_compat::MbtJson::String("service")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("job", mbt_compat::MbtJson::String("job_live"))])))), s(" 或 "), link(stop_url, "旧版页面", Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("card", mbt_compat::MbtJson::String("service")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("job", mbt_compat::MbtJson::String("job_stop"))])))), s("，详见 "), link(ext_url, "官方文档", Option::None)])])
+  let doc = codec::Json::Array([el("p", [s("参考 "), link(chat_url, "巡检会话", Some(codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)])))), s("，打开 "), link(live_url, "集群监控", Some(codec::Json::Object(collections::ordered_map_from_array([("card", codec::Json::String("service")), ("station", codec::Json::String("ws1/st1")), ("job", codec::Json::String("job_live"))])))), s(" 或 "), link(stop_url, "旧版页面", Some(codec::Json::Object(collections::ordered_map_from_array([("card", codec::Json::String("service")), ("station", codec::Json::String("ws1/st1")), ("job", codec::Json::String("job_stop"))])))), s("，详见 "), link(ext_url, "官方文档", Option::None)])])
   let screens : ScreensNode = ScreensNode::{
     card: fn(_, _, _, _) { },
     title: fn(_, _) { "" },
@@ -677,12 +677,12 @@ test "inline markdown links distinguish chat (@), 4B web service capsule (live/s
 
 ///|
 test "web service links inside a markdown table cell render as live capsules with status" {
-  let s = fn(x : String) { mbt_compat::MbtJson::String(x) }
+  let s = fn(x : String) { codec::Json::String(x) }
   let live_url = "https://app.example.com/o/ws1/st1/c-1?service=job_tbl"
-  let link = mbt_compat::MbtJson::Array([s("a"), mbt_compat::MbtJson::Array([s("集群监控")]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("href", s(live_url)), ("to", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("card", mbt_compat::MbtJson::String("service")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("job", mbt_compat::MbtJson::String("job_tbl"))])))]; collections::ordered_map_from_array(pairs) }))])
-  let cell = fn(kids : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s("td"), mbt_compat::MbtJson::Array(kids)]) }
-  let tr = fn(cells : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s("tr"), mbt_compat::MbtJson::Array(cells)]) }
-  let doc = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([s("table"), mbt_compat::MbtJson::Array([tr([cell([s("服务")]), cell([s("备注")])]), tr([cell([link]), cell([s("运行中")])])]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("md", s("| 服务 | 备注 |\n| --- | --- |\n| 集群监控 | 运行中 |")), ("csv", s("服务,备注\n集群监控,运行中"))]; collections::ordered_map_from_array(pairs) }))])])
+  let link = codec::Json::Array([s("a"), codec::Json::Array([s("集群监控")]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("href", s(live_url)), ("to", codec::Json::Object(collections::ordered_map_from_array([("card", codec::Json::String("service")), ("station", codec::Json::String("ws1/st1")), ("job", codec::Json::String("job_tbl"))])))]; collections::ordered_map_from_array(pairs) }))])
+  let cell = fn(kids : Array[codec::Json]) { codec::Json::Array([s("td"), codec::Json::Array(kids)]) }
+  let tr = fn(cells : Array[codec::Json]) { codec::Json::Array([s("tr"), codec::Json::Array(cells)]) }
+  let doc = codec::Json::Array([codec::Json::Array([s("table"), codec::Json::Array([tr([cell([s("服务")]), cell([s("备注")])]), tr([cell([link]), cell([s("运行中")])])]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("md", s("| 服务 | 备注 |\n| --- | --- |\n| 集群监控 | 运行中 |")), ("csv", s("服务,备注\n集群监控,运行中"))]; collections::ordered_map_from_array(pairs) }))])])
   let screens : ScreensNode = ScreensNode::{
     card: fn(_, _, _, _) { },
     title: fn(_, _) { "" },
@@ -753,12 +753,12 @@ test "an @ in plain words, or one ending another link, still breaks before the w
 
 ///|
 test "reader_copied: a Markdown book picked whole copies what a drag over all of it copies, words and HTML, every kind of block" {
-  let s = fn(x : String) { mbt_compat::MbtJson::String(x) }
-  let cell = fn(name : String, x : String) { mbt_compat::MbtJson::Array([s(name), mbt_compat::MbtJson::Array([s(x)])]) }
-  let tr = fn(cells : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s("tr"), mbt_compat::MbtJson::Array(cells)]) }
-  let table = mbt_compat::MbtJson::Array([s("table"), mbt_compat::MbtJson::Array([tr([cell("th", "名"), cell("th", "值")]), tr([cell("td", "甲"), cell("td", "一")])]), mbt_compat::MbtJson::Object(({ let pairs : Array[(String, mbt_compat::MbtJson)] = [("align", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Null, mbt_compat::MbtJson::Null])), ("md", s("")), ("csv", s(""))]; collections::ordered_map_from_array(pairs) }))])
+  let s = fn(x : String) { codec::Json::String(x) }
+  let cell = fn(name : String, x : String) { codec::Json::Array([s(name), codec::Json::Array([s(x)])]) }
+  let tr = fn(cells : Array[codec::Json]) { codec::Json::Array([s("tr"), codec::Json::Array(cells)]) }
+  let table = codec::Json::Array([s("table"), codec::Json::Array([tr([cell("th", "名"), cell("th", "值")]), tr([cell("td", "甲"), cell("td", "一")])]), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("align", codec::Json::Array([codec::Json::Null, codec::Json::Null])), ("md", s("")), ("csv", s(""))]; collections::ordered_map_from_array(pairs) }))])
   let nodes = match mn_tree() {
-    mbt_compat::MbtJson::Array(a) => a.copy()
+    codec::Json::Array(a) => a.copy()
     _ => []
   }
   // (a table before its last paragraph: every kind of block the reader draws)

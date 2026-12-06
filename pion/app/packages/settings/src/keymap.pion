@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "ui"
 import "utf16"
@@ -29,13 +29,13 @@ fn keymap_reset() -> Unit {
 
 ///|
 /// The core's keymap's actions (KeyAction), in the order they are listed.
-pub fn key_actions(prefs : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+pub fn key_actions(prefs : Option[codec::Json]) -> Array[codec::Json] {
   items(field(prefs, "keymap"), "actions")
 }
 
 ///|
 /// An action as the keymap has it.
-fn key_action(prefs : Option[mbt_compat::MbtJson], action : String) -> Option[mbt_compat::MbtJson] {
+fn key_action(prefs : Option[codec::Json], action : String) -> Option[codec::Json] {
   for a in key_actions(prefs) {
     if text(Some(a), "action") == action {
       return Some(a)
@@ -46,13 +46,13 @@ fn key_action(prefs : Option[mbt_compat::MbtJson], action : String) -> Option[mb
 
 ///|
 /// The keys that do `action` here (`prefs` the core's prefs): bindings, Shift+Mod+H.
-pub fn keys_of(prefs : Option[mbt_compat::MbtJson], action : String) -> Array[String] {
+pub fn keys_of(prefs : Option[codec::Json], action : String) -> Array[String] {
   strings(key_action(prefs, action), "keys")
 }
 
 ///|
 /// An action's first keys as a key cap shows them ("" none): ⌘⇧H on a Mac, Ctrl+Shift+H elsewhere.
-pub fn key_label(prefs : Option[mbt_compat::MbtJson], action : String) -> String {
+pub fn key_label(prefs : Option[codec::Json], action : String) -> String {
   match strings(key_action(prefs, action), "labels") {
     __mbt_ap_1 if __mbt_ap_1.length() >= 1 && (match __mbt_ap_1[0] { first => true, _ => false }) => match __mbt_ap_1[0] { first => first, _ => panic("unreachable") }
     __mbt_ap_2 if __mbt_ap_2.length() == 0 => ""
@@ -64,7 +64,7 @@ pub fn key_label(prefs : Option[mbt_compat::MbtJson], action : String) -> String
 /// The first reachable key label of `action` as a key cap shows it ("" when shortcut recording is active, no key is
 /// bound/mappable, or no bound key can currently reach `target`). Uses the core's `labels` at the matching index when
 /// present, falling back to `binding_label`.
-pub fn reachable_key_label(prefs : Option[mbt_compat::MbtJson], action : String, target : view::View, window_id? : Int) -> String {
+pub fn reachable_key_label(prefs : Option[codec::Json], action : String, target : view::View, window_id? : Int) -> String {
   let wid = match window_id {
     Some(id) => id
     Option::None => ui::current_window_id()
@@ -91,7 +91,7 @@ pub fn reachable_key_label(prefs : Option[mbt_compat::MbtJson], action : String,
 
 ///|
 /// An action's keys in words, as the list of shortcuts says them ("未设置" none).
-pub fn keys_text(prefs : Option[mbt_compat::MbtJson], action : String) -> String {
+pub fn keys_text(prefs : Option[codec::Json], action : String) -> String {
   text(key_action(prefs, action), "text")
 }
 
@@ -249,7 +249,7 @@ pub fn binding_label(binding : String) -> String {
 /// (Escape the frame's `frame.escape`, a mouse's forward button `nav.forward`, ⌃1 … ⌃9 on a Mac and Alt elsewhere
 /// `workspace.1` … `workspace.9`, a player's, a reader's and the files' keys where they are up: @sf.player_bindings,
 /// reader_bindings, files_bindings). None while the 快捷键 page records new keys: the next key is its.
-pub fn keymap_of(prefs : Option[mbt_compat::MbtJson], window_id? : Int) -> view::Keymap {
+pub fn keymap_of(prefs : Option[codec::Json], window_id? : Int) -> view::Keymap {
   let wid = match window_id {
     Some(id) => id
     Option::None => ui::current_window_id()
@@ -352,7 +352,7 @@ pub fn ask_action(action : String) -> Unit {
 ///|
 /// The keymap's groups (where the actions work, as the list of shortcuts heads them), each with its listed actions'
 /// names and keys in words: the shortcuts at a glance (⌘/).
-pub fn key_groups(prefs : Option[mbt_compat::MbtJson]) -> Array[(String, Array[(String, String)])] {
+pub fn key_groups(prefs : Option[codec::Json]) -> Array[(String, Array[(String, String)])] {
   collections::arr_map(items(field(prefs, "keymap"), "groups"), fn(g) {
     let group = text(Some(g), "group")
 
@@ -364,32 +364,32 @@ pub fn key_groups(prefs : Option[mbt_compat::MbtJson]) -> Array[(String, Array[(
 
 ///|
 /// The keys that switch to the workspaces at the first and the last place of its menu, as shown (⌃1, ⌃9).
-pub fn workspace_keys(prefs : Option[mbt_compat::MbtJson]) -> (String, String) {
+pub fn workspace_keys(prefs : Option[codec::Json]) -> (String, String) {
   let all = strings(field(prefs, "keymap"), "workspace")
   (collections::arr_get(all, 0).unwrap_or(""), collections::arr_last(all).unwrap_or(""))
 }
 
 ///|
 /// Whether keys can be changed here (the desktop app's).
-pub fn keys_changeable(prefs : Option[mbt_compat::MbtJson]) -> Bool {
+pub fn keys_changeable(prefs : Option[codec::Json]) -> Bool {
   flag(field(prefs, "keymap"), "changeable")
 }
 
 ///|
 /// The composer's keys as the core says them (the keymap's `send`): none from a core before it.
-fn send_keys(prefs : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+fn send_keys(prefs : Option[codec::Json]) -> Option[codec::Json] {
   field(field(prefs, "keymap"), "send")
 }
 
 ///|
 /// Whether ⌘Enter (Ctrl+Enter elsewhere) sends from the composer, Enter a new line (快捷键's choice, `sendKey`).
-pub fn sends_by_command(prefs : Option[mbt_compat::MbtJson]) -> Bool {
+pub fn sends_by_command(prefs : Option[codec::Json]) -> Bool {
   text(send_keys(prefs), "by") == "mod"
 }
 
 ///|
 /// The keys that send and make a new line from the composer, as shown (↩ and ⇧↩ from a core before the choice).
-pub fn send_lines(prefs : Option[mbt_compat::MbtJson]) -> (String, String) {
+pub fn send_lines(prefs : Option[codec::Json]) -> (String, String) {
   let s = send_keys(prefs)
   if s is Option::None {
     ("↩", "⇧↩")

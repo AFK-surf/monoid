@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -21,13 +21,13 @@ import "utf16"
 ///|
 /// The app over the fixture's `mode` at width `w` on `platform`'s screen, its calls of the landing's kept and answered
 /// by `answer`, the sign-in's counted in `signed`.
-fn gate_tester(mode : String, w : Double, platform : Int, regular : Bool, calls : Array[(String, mbt_compat::MbtJson)], signed : signals::Ref[Int], answer? : (String, mbt_compat::MbtJson) -> Result[mbt_compat::MbtJson, mbt_compat::MbtJson], step? : signals::Signal[sfbase::SignInStep]) -> ui::Tester {
-  let answer = match answer { Some(__mbt_v) => __mbt_v, None => fn(_, _) { Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())) } }
+fn gate_tester(mode : String, w : Double, platform : Int, regular : Bool, calls : Array[(String, codec::Json)], signed : signals::Ref[Int], answer? : (String, codec::Json) -> Result[codec::Json, codec::Json], step? : signals::Signal[sfbase::SignInStep]) -> ui::Tester {
+  let answer = match answer { Some(__mbt_v) => __mbt_v, None => fn(_, _) { Ok(codec::Json::Object(collections::ordered_map_new())) } }
   let step = match step { Some(__mbt_v) => __mbt_v, None => signals::signal(.Idle, same=fn(a, b) { a == b }) }
 
   new_run()
   let base = sffixture::fixture(mode)
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Unit = fn() { signed.v += 1 }; let __mbt_su_f_3 : () -> sfbase::SignInStep = fn() { step.get() }; let __mbt_su_f_4 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Unit = fn() { signed.v += 1 }; let __mbt_su_f_3 : () -> sfbase::SignInStep = fn() { step.get() }; let __mbt_su_f_4 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     match name {
       "workspace.create" | "invitation.accept" | "auth.signOut" => {
         calls.push((name, params))
@@ -119,7 +119,7 @@ test "no workspace yet, at each width on either screen: 创建 workspace makes o
   for case in gate_cases {
     let (w, platform, regular) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let t = gate_tester("landing", w, platform, regular, calls, signals::ref_new(0))
     { let __mbt_aa_46 = t.find("尚未加入任何 workspace") is Some(_); let __mbt_aa_47 : String = "\{at}: \{collections::arr_map(t.words(), fn(x) { x.0 }).join("|")}"; if !(__mbt_aa_46) { panic("assertion failed at gate_wbtest.mbt:131: " + __mbt_aa_47) } }
     t.tap_text("创建 workspace")
@@ -142,7 +142,7 @@ test "no workspace yet, an invitation waiting, at each width on either screen: �
   for case in gate_cases {
     let (w, platform, regular) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let t = gate_tester("landing-invited", w, platform, regular, calls, signals::ref_new(0))
     { let __mbt_aa_61 = t.find("你收到一个邀请") is Some(_); let __mbt_aa_62 : String = at; if !(__mbt_aa_61) { panic("assertion failed at gate_wbtest.mbt:154: " + __mbt_aa_62) } }
     // (the button's own words: the line above says 加入 too)
@@ -159,7 +159,7 @@ test "an account not let in, at each width on either screen: why, its email; 退
   for case in gate_cases {
     let (w, platform, regular) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let signed = signals::ref_new(0)
     let t = gate_tester("blocked", w, platform, regular, calls, signed)
     { let __mbt_aa_72 = t.find("此账号暂未开放测试版") is Some(_); let __mbt_aa_73 : String = at; if !(__mbt_aa_72) { panic("assertion failed at gate_wbtest.mbt:172: " + __mbt_aa_73) } }
@@ -203,15 +203,15 @@ fn gate_cold(lang? : String, locale? : String) -> (ui::Tester, signals::Signal[s
   sf::set_words(fn(key, _) { key })
   let base = sffixture::fixture("signin")
   let step : signals::Signal[sfbase::SignInStep] = signals::signal(.Idle, same=fn(a, b) { a == b })
-  let src : sfbase::Source = { let __mbt_su_b_87 = base; let __mbt_su_f_88 : () -> sfbase::SignInStep = fn() { step.get() }; let __mbt_su_f_89 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_87 = base; let __mbt_su_f_88 : () -> sfbase::SignInStep = fn() { step.get() }; let __mbt_su_f_89 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     if name == "prefs" && lang != "" {
       let prefs = match got.value {
-        Some(mbt_compat::MbtJson::Object(m)) => m.copy()
+        Some(codec::Json::Object(m)) => m.copy()
         _ => collections::ordered_map_new()
       }
-      prefs.set("lang", mbt_compat::MbtJson::String(lang))
-      { let __mbt_su_b_90 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(prefs)), error: __mbt_su_b_90.error, version: __mbt_su_b_90.version } }
+      prefs.set("lang", codec::Json::String(lang))
+      { let __mbt_su_b_90 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(prefs)), error: __mbt_su_b_90.error, version: __mbt_su_b_90.version } }
     } else {
       got
     }

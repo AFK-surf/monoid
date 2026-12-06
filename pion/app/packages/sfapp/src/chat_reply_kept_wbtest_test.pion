@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "core"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -44,57 +44,57 @@ import "view"
 // moved to 00_init_order_test.pion: rk_ref
 
 ///|
-fn rk_is_chat(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
-  name == "chat" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "session") == rk_ref.session
+fn rk_is_chat(name : String, params : collections::OrderedMap[String, codec::Json]) -> Bool {
+  name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == rk_ref.session
 }
 
 ///|
-fn rk_agent_json(status : String, last_turn_id : String) -> mbt_compat::MbtJson {
-  let last_turn : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+fn rk_agent_json(status : String, last_turn_id : String) -> codec::Json {
+  let last_turn : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   if last_turn_id != "" {
-    last_turn.set("id", mbt_compat::MbtJson::String(last_turn_id))
+    last_turn.set("id", codec::Json::String(last_turn_id))
   }
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1")), ("name", mbt_compat::MbtJson::String("Claude")), ("provider", mbt_compat::MbtJson::String("anthropic")), ("model", mbt_compat::MbtJson::String("claude")), ("status", mbt_compat::MbtJson::String(status)), ("session", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1")), ("status", mbt_compat::MbtJson::String(status)), ("lastTurn", mbt_compat::MbtJson::Object(last_turn))])))]))
+  codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1")), ("name", codec::Json::String("Claude")), ("provider", codec::Json::String("anthropic")), ("model", codec::Json::String("claude")), ("status", codec::Json::String(status)), ("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1")), ("status", codec::Json::String(status)), ("lastTurn", codec::Json::Object(last_turn))])))]))
 }
 
 ///|
-fn rk_m337_json(resolved : Bool) -> mbt_compat::MbtJson {
-  let paras : Array[mbt_compat::MbtJson] = collections::arr_makei(14, fn(i) {
-    mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("p"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("第 \{i + 1} 段分析内容：检查圆角、间距与视觉层级。")])])
+fn rk_m337_json(resolved : Bool) -> codec::Json {
+  let paras : Array[codec::Json] = collections::arr_makei(14, fn(i) {
+    codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第 \{i + 1} 段分析内容：检查圆角、间距与视觉层级。")])])
   })
   let text_body = collections::arr_makei(14, fn(i) { "第 \{i + 1} 段分析内容：检查圆角、间距与视觉层级。" }).join("\n\n")
-  let files : Array[mbt_compat::MbtJson] = collections::arr_makei(10, fn(i) {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("shot\{i}.png")), ("path", mbt_compat::MbtJson::String("/w/uploads/shot\{i}.png")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))]))
+  let files : Array[codec::Json] = collections::arr_makei(10, fn(i) {
+    codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("shot\{i}.png")), ("path", codec::Json::String("/w/uploads/shot\{i}.png")), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))]))
   })
-  let options : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("改成大圆角")), ("detail", mbt_compat::MbtJson::String("统一调整为 18pt 圆角"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("label", mbt_compat::MbtJson::String("保持现状")), ("detail", mbt_compat::MbtJson::String("维持当前 10pt 圆角")), ("recommended", mbt_compat::MbtJson::True)]))])
-  let decision : mbt_compat::MbtJson = if resolved {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("resolved", mbt_compat::MbtJson::True), ("text", mbt_compat::MbtJson::String(rk_replied))]))
+  let options : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("改成大圆角")), ("detail", codec::Json::String("统一调整为 18pt 圆角"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("保持现状")), ("detail", codec::Json::String("维持当前 10pt 圆角")), ("recommended", codec::Json::True)]))])
+  let decision : codec::Json = if resolved {
+    codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::True), ("text", codec::Json::String(rk_replied))]))
   } else {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("resolved", mbt_compat::MbtJson::False)]))
+    codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))
   }
-  sffixture::msg(337, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), text_body, "刚刚", ({ let __mbt_pairs_93_5 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("1795426440.000000")), ("md", mbt_compat::MbtJson::Array(paras)), ("attachments", mbt_compat::MbtJson::Array(files)), ("ending", mbt_compat::MbtJson::String("need_help")), ("said", mbt_compat::MbtJson::True), ("asked", (if (!resolved) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("card", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("type", mbt_compat::MbtJson::String("options")), ("assignee", mbt_compat::MbtJson::String("zuozijian@cue.surf")), ("assigneeText", mbt_compat::MbtJson::String("等 左子健 决定")), ("options", options)]))), ("decision", decision)]; collections::ordered_map_from_array(__mbt_pairs_93_5) }))
+  sffixture::msg(337, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), text_body, "刚刚", ({ let __mbt_pairs_93_5 : Array[(String, codec::Json)] = [("ts", codec::Json::String("1795426440.000000")), ("md", codec::Json::Array(paras)), ("attachments", codec::Json::Array(files)), ("ending", codec::Json::String("need_help")), ("said", codec::Json::True), ("asked", (if (!resolved) { codec::Json::True } else { codec::Json::False })), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assignee", codec::Json::String("zuozijian@cue.surf")), ("assigneeText", codec::Json::String("等 左子健 决定")), ("options", options)]))), ("decision", decision)]; collections::ordered_map_from_array(__mbt_pairs_93_5) }))
 }
 
 ///|
-fn rk_m338_json() -> mbt_compat::MbtJson {
-  sffixture::msg(338, "person", sffixture::by_person("左子健"), rk_reply, "刚刚", ({ let __mbt_pairs_119_5 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("1795426459.008000")), ("mine", mbt_compat::MbtJson::True), ("said", mbt_compat::MbtJson::True), ("outgoing", mbt_compat::MbtJson::String("out-1"))]; collections::ordered_map_from_array(__mbt_pairs_119_5) }))
+fn rk_m338_json() -> codec::Json {
+  sffixture::msg(338, "person", sffixture::by_person("左子健"), rk_reply, "刚刚", ({ let __mbt_pairs_119_5 : Array[(String, codec::Json)] = [("ts", codec::Json::String("1795426459.008000")), ("mine", codec::Json::True), ("said", codec::Json::True), ("outgoing", codec::Json::String("out-1"))]; collections::ordered_map_from_array(__mbt_pairs_119_5) }))
 }
 
 ///|
-fn rk_out1_json(seq : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("out-1")), ("seq", seq), ("text", mbt_compat::MbtJson::String(rk_reply)), ("state", mbt_compat::MbtJson::String("sending")), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x427A207C19D78000UL.reinterpret_as_int64()), Option::None)), ("joined", mbt_compat::MbtJson::False), ("followed", mbt_compat::MbtJson::False), ("time", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ago", mbt_compat::MbtJson::String("刚刚")), ("full", mbt_compat::MbtJson::String(""))])))]))
+fn rk_out1_json(seq : codec::Json) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("out-1")), ("seq", seq), ("text", codec::Json::String(rk_reply)), ("state", codec::Json::String("sending")), ("createdAt", codec::Json::Number(Double::from_bits(0x427A207C19D78000UL.reinterpret_as_int64()), Option::None)), ("joined", codec::Json::False), ("followed", codec::Json::False), ("time", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String("刚刚")), ("full", codec::Json::String(""))])))]))
 }
 
 ///|
 struct RkHeld {
-  mut value : Option[mbt_compat::MbtJson]
+  mut value : Option[codec::Json]
   mut version : Int
   changes : signals::Signal[Int]
-  mut ops : Option[Array[mbt_compat::MbtJson]]
+  mut ops : Option[Array[codec::Json]]
 }
 
 ///|
-fn rk_change(h : RkHeld, ops : Array[mbt_compat::MbtJson]) -> Unit {
+fn rk_change(h : RkHeld, ops : Array[codec::Json]) -> Unit {
   guard h.value is Some(v) else { return }
   h.value = Some(core::apply_delta(v, ops))
   h.ops = Some(ops)
@@ -104,8 +104,8 @@ fn rk_change(h : RkHeld, ops : Array[mbt_compat::MbtJson]) -> Unit {
 
 ///|
 /// The chat opened (rk_ref) with its agent's last turn `last_turn_id`, `chat.send` answered `sent` (taken by default).
-fn rk_open(last_turn_id : String, sent? : Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> (ui::Tester, RkHeld) {
-  let sent = match sent { Some(__mbt_v) => __mbt_v, None => Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x4075200000000000UL.reinterpret_as_int64()), Option::None))]))) }
+fn rk_open(last_turn_id : String, sent? : Result[codec::Json, codec::Json]) -> (ui::Tester, RkHeld) {
+  let sent = match sent { Some(__mbt_v) => __mbt_v, None => Ok(codec::Json::Object(collections::ordered_map_from_array([("n", codec::Json::Number(Double::from_bits(0x4075200000000000UL.reinterpret_as_int64()), Option::None))]))) }
 
   new_run()
   sf::presenters_reset()
@@ -117,11 +117,11 @@ fn rk_open(last_turn_id : String, sent? : Result[mbt_compat::MbtJson, mbt_compat
     held.changes.get() |> ignore
     if held.value is Option::None {
       match t.value {
-        Some(mbt_compat::MbtJson::Object(o)) => {
+        Some(codec::Json::Object(o)) => {
           let copy = o.copy()
-          copy.set("agents", mbt_compat::MbtJson::Array([rk_agent_json("running", last_turn_id)]))
-          copy.set("outbox", mbt_compat::MbtJson::Array([]))
-          held.value = Some(mbt_compat::MbtJson::Object(copy))
+          copy.set("agents", codec::Json::Array([rk_agent_json("running", last_turn_id)]))
+          copy.set("outbox", codec::Json::Array([]))
+          held.value = Some(codec::Json::Object(copy))
         }
         _ => held.value = t.value
       }
@@ -133,7 +133,7 @@ fn rk_open(last_turn_id : String, sent? : Result[mbt_compat::MbtJson, mbt_compat
   }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
     match name {
       "chat.send" => done(sent)
-      "session.warm" | "client.focus" | "chat.place" => done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+      "session.warm" | "client.focus" | "chat.place" => done(Ok(codec::Json::Object(collections::ordered_map_new())))
       _ => (base.call)(name, params, done)
     }
   }, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
@@ -151,7 +151,7 @@ fn rk_open(last_turn_id : String, sent? : Result[mbt_compat::MbtJson, mbt_compat
   nav_rested(t)
   files_page_over(t, 1280.0, 800.0)
   t.run_for(ui::move_most_ms)
-  rk_change(held, [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("put", rk_m337_json(false))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("agents")])), ("set", mbt_compat::MbtJson::Array([rk_agent_json("idle", last_turn_id)]))]))])
+  rk_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("put", rk_m337_json(false))])), codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("agents")])), ("set", codec::Json::Array([rk_agent_json("idle", last_turn_id)]))]))])
   t.run_for(ui::move_most_ms + rk_settle_extra_ms)
   for _ in 0..<25 {
     t.wheel(700.0, 400.0, 600.0)
@@ -191,18 +191,18 @@ test "reply stays drawn once after outbox/messages overlap and scroll remount" {
       t.type_text(rk_reply)
       t.key(ui::key_code_enter)
       t.run_for(rk_core_echo_ms)
-      rk_change(held, [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("outbox")])), ("set", mbt_compat::MbtJson::Array([rk_out1_json(mbt_compat::MbtJson::Null)]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("agents")])), ("set", mbt_compat::MbtJson::Array([rk_agent_json("queued", "")]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("patch", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4075100000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Null])), ("ops", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("asked")])), ("set", mbt_compat::MbtJson::False)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("decision")])), ("set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("resolved", mbt_compat::MbtJson::True), ("text", mbt_compat::MbtJson::String(rk_replied))])))]))]))]))])
+      rk_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("outbox")])), ("set", codec::Json::Array([rk_out1_json(codec::Json::Null)]))])), codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("agents")])), ("set", codec::Json::Array([rk_agent_json("queued", "")]))])), codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("patch", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4075100000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Null])), ("ops", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("asked")])), ("set", codec::Json::False)])), codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("decision")])), ("set", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::True), ("text", codec::Json::String(rk_replied))])))]))]))]))])
       t.draw()
       t.run_for(rk_post_ack_ms)
-      rk_change(held, [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("outbox")])), ("set", mbt_compat::MbtJson::Array([rk_out1_json(mbt_compat::MbtJson::Number(338.0, Option::None))]))]))])
+      rk_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("outbox")])), ("set", codec::Json::Array([rk_out1_json(codec::Json::Number(338.0, Option::None))]))]))])
       t.draw()
       t.run_for(rk_core_echo_ms)
       // Same-frame overlap: m338 enters messages while out-1 is still in outbox
-      rk_change(held, [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("put", rk_m338_json())]))])
+      rk_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("put", rk_m338_json())]))])
       t.draw()
       t.run_for(rk_overlap_gap_ms)
       // Next frame: outbox clears
-      rk_change(held, [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("outbox")])), ("set", mbt_compat::MbtJson::Array([]))]))])
+      rk_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("outbox")])), ("set", codec::Json::Array([]))]))])
       t.draw()
       t.run_for(ui::move_most_ms + rk_settle_extra_ms)
       // Scroll far up and back to bottom to force slot unmount + remount
@@ -239,7 +239,7 @@ test "agent working row stays visible when replying after an ending turn (with o
         { let __mbt_aa_9 = c0; let __mbt_aa_10 = before_count + 2; let __mbt_aa_11 : String = "turn=\{turn_id} t=0ms: expected reply + working row"; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at chat_reply_kept_wbtest.mbt:311" + ": " + __mbt_aa_11) } }
         t.run_for(rk_core_echo_ms)
         // t=1ms: core sends outbox + agent queued with unchanged lastTurn
-        rk_change(held, [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("outbox")])), ("set", mbt_compat::MbtJson::Array([rk_out1_json(mbt_compat::MbtJson::Null)]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("agents")])), ("set", mbt_compat::MbtJson::Array([rk_agent_json("queued", turn_id)]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("patch", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4075100000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Null])), ("ops", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("asked")])), ("set", mbt_compat::MbtJson::False)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("decision")])), ("set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("resolved", mbt_compat::MbtJson::True), ("text", mbt_compat::MbtJson::String(rk_replied))])))]))]))]))])
+        rk_change(held, [codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("outbox")])), ("set", codec::Json::Array([rk_out1_json(codec::Json::Null)]))])), codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("agents")])), ("set", codec::Json::Array([rk_agent_json("queued", turn_id)]))])), codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("patch", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4075100000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Null])), ("ops", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("asked")])), ("set", codec::Json::False)])), codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("decision")])), ("set", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::True), ("text", codec::Json::String(rk_replied))])))]))]))]))])
         t.draw()
         let c1 = collections::opt_unwrap(rk_chat_list()).count
         { let __mbt_aa_12 = c1; let __mbt_aa_13 = before_count + 2; let __mbt_aa_14 : String = "turn=\{turn_id} t=1ms: working row vanished when status became queued"; if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at chat_reply_kept_wbtest.mbt:329" + ": " + __mbt_aa_14) } }

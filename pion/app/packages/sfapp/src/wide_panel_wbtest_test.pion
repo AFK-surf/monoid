@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -58,17 +58,17 @@ test "wide: an agent's history's head as the web's: its control, 只看收发 le
       ("history", v) if (match v { Some(.Object(h)) => true, _ => false }) => match v { Some(.Object(h)) => {
         let marked = collections::arr_map(settings::items(v, "items"), fn(it) {
           match it {
-            mbt_compat::MbtJson::Object(o) if settings::text(settings::field(Some(it), "body"), "kind") == "group" => {
+            codec::Json::Object(o) if settings::text(settings::field(Some(it), "body"), "kind") == "group" => {
               let o = o.copy()
-              o.set("work", mbt_compat::MbtJson::True)
-              mbt_compat::MbtJson::Object(o)
+              o.set("work", codec::Json::True)
+              codec::Json::Object(o)
             }
             other => other
           }
         })
         let h = h.copy()
-        h.set("items", mbt_compat::MbtJson::Array(marked))
-        { let __mbt_su_b_16 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(h)), error: __mbt_su_b_16.error, version: __mbt_su_b_16.version } }
+        h.set("items", codec::Json::Array(marked))
+        { let __mbt_su_b_16 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(h)), error: __mbt_su_b_16.error, version: __mbt_su_b_16.version } }
       }, _ => panic("unreachable") }
       _ => got
     }
@@ -110,24 +110,24 @@ test "wide: a quota running out beside an agent's history's control is whole how
   new_run()
   let base = sffixture::fixture("chat")
   // (its agent's account's weekly window running out, as the core says it beside the control)
-  let note : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("quota")), ("text", mbt_compat::MbtJson::String("每周额度剩 23%")), ("quota", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("left", mbt_compat::MbtJson::Number(Double::from_bits(0x4037000000000000UL.reinterpret_as_int64()), Option::None)), ("mark", mbt_compat::MbtJson::String("W")), ("level", mbt_compat::MbtJson::String("amber"))])))]))
+  let note : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("quota")), ("text", codec::Json::String("每周额度剩 23%")), ("quota", codec::Json::Object(collections::ordered_map_from_array([("left", codec::Json::Number(Double::from_bits(0x4037000000000000UL.reinterpret_as_int64()), Option::None)), ("mark", codec::Json::String("W")), ("level", codec::Json::String("amber"))])))]))
   let src : sfbase::Source = { let __mbt_su_b_25 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     match (name, got.value) {
       ("chat", v) if (match v { Some(.Object(chat)) => true, _ => false }) => match v { Some(.Object(chat)) => {
         let agents = collections::arr_map(settings::items(v, "agents"), fn(a) {
           match a {
-            mbt_compat::MbtJson::Object(o) => {
+            codec::Json::Object(o) => {
               let o = o.copy()
-              o.set("attention", mbt_compat::MbtJson::Array([note]))
-              mbt_compat::MbtJson::Object(o)
+              o.set("attention", codec::Json::Array([note]))
+              codec::Json::Object(o)
             }
             other => other
           }
         })
         let chat = chat.copy()
-        chat.set("agents", mbt_compat::MbtJson::Array(agents))
-        { let __mbt_su_b_26 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(chat)), error: __mbt_su_b_26.error, version: __mbt_su_b_26.version } }
+        chat.set("agents", codec::Json::Array(agents))
+        { let __mbt_su_b_26 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(chat)), error: __mbt_su_b_26.error, version: __mbt_su_b_26.version } }
       }, _ => panic("unreachable") }
       _ => got
     }
@@ -351,14 +351,14 @@ test "wide: an agent's history asked as a page (a link's ?history=…&entry=…)
 fn slack_only(base : sfbase::Source) -> sfbase::Source {
   { let __mbt_su_b_94 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
-    guard name == "chat" && got.value is Some(mbt_compat::MbtJson::Object(v)) else { return got }
+    guard name == "chat" && got.value is Some(codec::Json::Object(v)) else { return got }
     let v = v.copy()
-    v.set("thread", mbt_compat::MbtJson::Null)
-    v.set("place", mbt_compat::MbtJson::String("#ops"))
-    v.set("slackUrl", mbt_compat::MbtJson::String("https://afk.slack.com/archives/C1/p12"))
+    v.set("thread", codec::Json::Null)
+    v.set("place", codec::Json::String("#ops"))
+    v.set("slackUrl", codec::Json::String("https://afk.slack.com/archives/C1/p12"))
     v.remove("xshare")
     v.remove("publish")
-    { let __mbt_su_b_95 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_95.error, version: __mbt_su_b_95.version } }
+    { let __mbt_su_b_95 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(v)), error: __mbt_su_b_95.error, version: __mbt_su_b_95.version } }
   }, topic_key: __mbt_su_b_94.topic_key, topic_keyed: __mbt_su_b_94.topic_keyed, topic_scope: __mbt_su_b_94.topic_scope, topic_alive: __mbt_su_b_94.topic_alive, topic_lease_own: __mbt_su_b_94.topic_lease_own, waits: __mbt_su_b_94.waits, generation: __mbt_su_b_94.generation, call: __mbt_su_b_94.call, call_bytes: __mbt_su_b_94.call_bytes, read_bytes: __mbt_su_b_94.read_bytes, read_going: __mbt_su_b_94.read_going, stream: __mbt_su_b_94.stream, cancel: __mbt_su_b_94.cancel, sign_in: __mbt_su_b_94.sign_in, signing_in: __mbt_su_b_94.signing_in, sign_in_step: __mbt_su_b_94.sign_in_step, picture: __mbt_su_b_94.picture, picture_waits: __mbt_su_b_94.picture_waits, fatal: __mbt_su_b_94.fatal, file: __mbt_su_b_94.file, poster: __mbt_su_b_94.poster, draft_picture: __mbt_su_b_94.draft_picture, images: __mbt_su_b_94.images, now: __mbt_su_b_94.now, leave: __mbt_su_b_94.leave, release: __mbt_su_b_94.release, refresh: __mbt_su_b_94.refresh, read_only: __mbt_su_b_94.read_only, reads_ahead: __mbt_su_b_94.reads_ahead, asks_devices: __mbt_su_b_94.asks_devices, asks_outline: __mbt_su_b_94.asks_outline, switches_ahead: __mbt_su_b_94.switches_ahead, asks_station_updates: __mbt_su_b_94.asks_station_updates, asks_station_move: __mbt_su_b_94.asks_station_move, asks_station_workspaces: __mbt_su_b_94.asks_station_workspaces, asks_terminals: __mbt_su_b_94.asks_terminals, asks_agent_rates: __mbt_su_b_94.asks_agent_rates, swr_views: __mbt_su_b_94.swr_views, gates_opens: __mbt_su_b_94.gates_opens } }
 }
 
@@ -508,7 +508,7 @@ test "wide: inactive tab × is unmounted until hover when wide, stays unmounted 
   { let __mbt_aa_131 = after_rect.3; let __mbt_aa_132 = before_rect.3; let __mbt_aa_133 : String = "zero height jump on hover"; if !(__mbt_aa_131 == __mbt_aa_132) { panic("assert_eq failed at wide_panel_wbtest.mbt:513" + ": " + __mbt_aa_133) } }
   { let __mbt_aa_134 = collections::arr_filter(t.audit(), fn(f) { f.contains("panel_bar_node") }); if !(__mbt_aa_134 == []) { panic("assert_eq failed at wide_panel_wbtest.mbt:514") } }
   // Narrow inactive tabs (5 tabs -> slot width < 116pt): hover never mounts ×
-  let md_tab = "view:" + mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("chat"), mbt_compat::MbtJson::String("ws1/st1"), mbt_compat::MbtJson::String("s-c1"), mbt_compat::MbtJson::String("notes.md"), mbt_compat::MbtJson::String("notes.md"), mbt_compat::MbtJson::Number(100.0, Option::None)]).stringify()
+  let md_tab = "view:" + codec::Json::Array([codec::Json::String("chat"), codec::Json::String("ws1/st1"), codec::Json::String("s-c1"), codec::Json::String("notes.md"), codec::Json::String("notes.md"), codec::Json::Number(100.0, Option::None)]).stringify()
   side_change(r, "open", Some("files"))
   t.frame()
   side_change(r, "open", Some("letters"))
@@ -537,9 +537,9 @@ test "wide: overflow tabs show dropdown button that lists all tabs and switches 
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:543:11-543:101@stillfail")
   t.run_for(ui::move_most_ms)
-  let extra1 = "view:" + mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("chat"), mbt_compat::MbtJson::String("ws1/st1"), mbt_compat::MbtJson::String("s-c1"), mbt_compat::MbtJson::String("a.md"), mbt_compat::MbtJson::String("a.md"), mbt_compat::MbtJson::Number(100.0, Option::None)]).stringify()
-  let extra2 = "view:" + mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("chat"), mbt_compat::MbtJson::String("ws1/st1"), mbt_compat::MbtJson::String("s-c1"), mbt_compat::MbtJson::String("b.md"), mbt_compat::MbtJson::String("b.md"), mbt_compat::MbtJson::Number(100.0, Option::None)]).stringify()
-  let extra3 = "view:" + mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("chat"), mbt_compat::MbtJson::String("ws1/st1"), mbt_compat::MbtJson::String("s-c1"), mbt_compat::MbtJson::String("c.md"), mbt_compat::MbtJson::String("c.md"), mbt_compat::MbtJson::Number(100.0, Option::None)]).stringify()
+  let extra1 = "view:" + codec::Json::Array([codec::Json::String("chat"), codec::Json::String("ws1/st1"), codec::Json::String("s-c1"), codec::Json::String("a.md"), codec::Json::String("a.md"), codec::Json::Number(100.0, Option::None)]).stringify()
+  let extra2 = "view:" + codec::Json::Array([codec::Json::String("chat"), codec::Json::String("ws1/st1"), codec::Json::String("s-c1"), codec::Json::String("b.md"), codec::Json::String("b.md"), codec::Json::Number(100.0, Option::None)]).stringify()
+  let extra3 = "view:" + codec::Json::Array([codec::Json::String("chat"), codec::Json::String("ws1/st1"), codec::Json::String("s-c1"), codec::Json::String("c.md"), codec::Json::String("c.md"), codec::Json::Number(100.0, Option::None)]).stringify()
   for tab in ["s-c1", "jobs", "files", "letters", extra1, extra2, extra3] {
     side_change(r, "open", Some(tab))
     t.frame()

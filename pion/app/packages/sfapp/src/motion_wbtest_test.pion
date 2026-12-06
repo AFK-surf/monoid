@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -92,29 +92,29 @@ test "Home: a new chat its station makes keeps its row (its clientKey): it neith
     let tv = base.topic(name, params).get().snapshot()
     match (name, tv.value) {
       ("chats", Some(.Object(v))) => {
-        let row : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(if made.get() { "c20" } else { "k-20" })), ("clientKey", mbt_compat::MbtJson::String("k-20")), ("session", mbt_compat::MbtJson::String(if made.get() { "s-c20" } else { "k-20" })), ("title", mbt_compat::MbtJson::String("新会话的第一句")), ("agents", mbt_compat::MbtJson::Array([])), ("unread", mbt_compat::MbtJson::False), ("mine", mbt_compat::MbtJson::True), ("lastActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow"))])
+        let row : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(if made.get() { "c20" } else { "k-20" })), ("clientKey", codec::Json::String("k-20")), ("session", codec::Json::String(if made.get() { "s-c20" } else { "k-20" })), ("title", codec::Json::String("新会话的第一句")), ("agents", codec::Json::Array([])), ("unread", codec::Json::False), ("mine", codec::Json::True), ("lastActiveAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow"))])
         if !made.get() {
-          row.set("pending", mbt_compat::MbtJson::True)
+          row.set("pending", codec::Json::True)
         }
         let days = match collections::ordered_map_get_mapkey(v, "days") {
           Some(.Array(d)) => d.copy()
           _ => []
         }
         let first = match days[0] {
-          mbt_compat::MbtJson::Object(d) => d
+          codec::Json::Object(d) => d
           _ => halt::saying("no day", loc="src/sfapp/motion_wbtest.mbt:103:18-103:40@stillfail")
         }
         let rows = match collections::ordered_map_get_mapkey(first, "items") {
-          Some(mbt_compat::MbtJson::Array(r)) => r.copy()
+          Some(codec::Json::Array(r)) => r.copy()
           _ => []
         }
-        collections::arr_insert(rows, 0, mbt_compat::MbtJson::Object(row))
+        collections::arr_insert(rows, 0, codec::Json::Object(row))
         let day = first.copy()
-        day.set("items", mbt_compat::MbtJson::Array(rows))
-        days[0] = mbt_compat::MbtJson::Object(day)
+        day.set("items", codec::Json::Array(rows))
+        days[0] = codec::Json::Object(day)
         let out = v.copy()
-        out.set("days", mbt_compat::MbtJson::Array(days))
-        sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(out)), error: tv.error, version: tv.version * 2 + (if made.get() { 1 } else { 0 }) }
+        out.set("days", codec::Json::Array(days))
+        sfbase::Topic::{ value: Some(codec::Json::Object(out)), error: tv.error, version: tv.version * 2 + (if made.get() { 1 } else { 0 }) }
       }
       _ => tv
     }
@@ -217,7 +217,7 @@ test "a quote's line for a comment, tapped while the capsule grows round it, tak
   let sent = named(calls, "chat.send")
   { let __mbt_aa_37 = sent.length(); let __mbt_aa_38 = 1; if !(__mbt_aa_37 == __mbt_aa_38) { panic("assert_eq failed at motion_wbtest.mbt:220") } }
   match settings::field(Some(sent[0].params), "quotes") {
-    __mbt_mc_43 => match __mbt_mc_43 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_40)) => if __mbt_ap_40.length() == 1 { let __mbt_el_44 = __mbt_ap_40[0]; match __mbt_el_44 { __mbt_pb_q_39 => { let q = __mbt_pb_q_39; { let __mbt_aa_41 = settings::text(Some(q), "comment"); let __mbt_aa_42 = "长出来的时候点的"; if !(__mbt_aa_41 == __mbt_aa_42) { panic("assert_eq failed at motion_wbtest.mbt:222") } } }, _ => match __mbt_mc_43 { _ => { let __mbt_aa_45 = "no quote went"; panic("abort: fail at motion_wbtest.mbt:223: " + __mbt_aa_45) } } } } else { match __mbt_mc_43 { _ => { let __mbt_aa_45 = "no quote went"; panic("abort: fail at motion_wbtest.mbt:223: " + __mbt_aa_45) } } }, _ => match __mbt_mc_43 { _ => { let __mbt_aa_45 = "no quote went"; panic("abort: fail at motion_wbtest.mbt:223: " + __mbt_aa_45) } } }
+    __mbt_mc_43 => match __mbt_mc_43 { Option::Some(codec::Json::Array(__mbt_ap_40)) => if __mbt_ap_40.length() == 1 { let __mbt_el_44 = __mbt_ap_40[0]; match __mbt_el_44 { __mbt_pb_q_39 => { let q = __mbt_pb_q_39; { let __mbt_aa_41 = settings::text(Some(q), "comment"); let __mbt_aa_42 = "长出来的时候点的"; if !(__mbt_aa_41 == __mbt_aa_42) { panic("assert_eq failed at motion_wbtest.mbt:222") } } }, _ => match __mbt_mc_43 { _ => { let __mbt_aa_45 = "no quote went"; panic("abort: fail at motion_wbtest.mbt:223: " + __mbt_aa_45) } } } } else { match __mbt_mc_43 { _ => { let __mbt_aa_45 = "no quote went"; panic("abort: fail at motion_wbtest.mbt:223: " + __mbt_aa_45) } } }, _ => match __mbt_mc_43 { _ => { let __mbt_aa_45 = "no quote went"; panic("abort: fail at motion_wbtest.mbt:223: " + __mbt_aa_45) } } }
   }
   // the words sent wait for their row, which this core never gives; the composer's room let go after
   t.run_for(sfbase::flight_wait_ms + ui::move_most_ms)

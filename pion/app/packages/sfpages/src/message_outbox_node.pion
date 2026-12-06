@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "signals"
@@ -37,7 +37,7 @@ fn outbox_mine_under(o : sfbase::Outgoing, late : Bool) -> MineUnder {
 /// What the viewer sent, not yet the chat's (`o`), as a message of theirs: its words, no time and no place in the chat
 /// yet (what its bubble draws, what a quote of it says: the viewer's, of no message).
 fn outgoing_said(o : sfbase::Outgoing) -> sfbase::Message {
-  sfbase::Message::{ ..sfbase::message_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("mine", mbt_compat::MbtJson::True)]))), text: o.text, words: o.words }
+  sfbase::Message::{ ..sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("mine", codec::Json::True)]))), text: o.text, words: o.words }
 }
 
 ///|
@@ -210,10 +210,10 @@ fn outbox_node_call(v : view::View, src : sfbase::Source, here : MessageNodeHere
   if call == "chat.discard" {
     sent_outbox_discarded(here.station + "\u{1}" + here.session, id)
   }
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(here.station)), ("id", mbt_compat::MbtJson::String(id))])
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("id", codec::Json::String(id))])
   match (here.view)().thread {
-    Some(th) => p.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
-    None => p.set("session", mbt_compat::MbtJson::String(here.session))
+    Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
+    None => p.set("session", codec::Json::String(here.session))
   }
   // (the verb alone: act says it as 无法{what}：{error})
   let what = if call == "chat.retry" {
@@ -222,7 +222,7 @@ fn outbox_node_call(v : view::View, src : sfbase::Source, here : MessageNodeHere
     sf::t("android-chat.chat.delete.verb")
   }
   ui::haptic(.Confirm)
-  view::transition(within=v.transitions_root(), fn() { sfbase::act(src, what, "", call, mbt_compat::MbtJson::Object(p)) })
+  view::transition(within=v.transitions_root(), fn() { sfbase::act(src, what, "", call, codec::Json::Object(p)) })
 }
 
 ///|

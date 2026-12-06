@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
@@ -59,7 +59,7 @@ let served_count : signals::Ref[Int] = signals::ref_new(0)
 let serving : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: core.mbt:351:1:42:76
-let parsed_left : signals::Ref[Option[(String, mbt_compat::MbtJson)]] = signals::ref_new(Option::None)
+let parsed_left : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new(Option::None)
 
 // origin: core.mbt:384:1:28:40
 let probe_env : signals::Ref[Int] = signals::ref_new(-1)

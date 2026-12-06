@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfapp"
 import "sfbase"
@@ -80,7 +80,7 @@ test "a wide picture fills its taller chat preview without stretching, its start
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
-    sfpages::message_files_of_node(root, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_new())), fn() { [a] }, false)
+    sfpages::message_files_of_node(root, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())), fn() { [a] }, false)
   }, w=390.0, h=600.0, images=[("wide", 2000, 400)], loc="src/sfapp_pages_test/media_box_test.mbt:70:11-80:4@stillfail")
   t.draw()
   t.run_for(sfpages::reveal_ms)
@@ -102,7 +102,7 @@ test "a tall picture fills its wider chat preview without stretching" {
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
-    sfpages::message_files_of_node(root, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_new())), fn() { [a] }, false)
+    sfpages::message_files_of_node(root, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())), fn() { [a] }, false)
   }, w=390.0, h=600.0, images=[("tall", 400, 2000)], loc="src/sfapp_pages_test/media_box_test.mbt:98:11-108:4@stillfail")
   t.draw()
   t.run_for(sfpages::reveal_ms)
@@ -124,14 +124,14 @@ test "a letterboxed strip waiting to load: what it waits on is its share of its 
   sfapp::new_run()
   // (a picture the station never answers: waited on the whole run)
   let src : sfbase::Source = { let __mbt_su_b_43 : sfbase::Source = sffixture::fixture("chat"); sfbase::Source::{ topic_read: __mbt_su_b_43.topic_read, topic_key: __mbt_su_b_43.topic_key, topic_keyed: __mbt_su_b_43.topic_keyed, topic_scope: __mbt_su_b_43.topic_scope, topic_alive: __mbt_su_b_43.topic_alive, topic_lease_own: __mbt_su_b_43.topic_lease_own, waits: __mbt_su_b_43.waits, generation: __mbt_su_b_43.generation, call: __mbt_su_b_43.call, call_bytes: __mbt_su_b_43.call_bytes, read_bytes: __mbt_su_b_43.read_bytes, read_going: __mbt_su_b_43.read_going, stream: __mbt_su_b_43.stream, cancel: __mbt_su_b_43.cancel, sign_in: __mbt_su_b_43.sign_in, signing_in: __mbt_su_b_43.signing_in, sign_in_step: __mbt_su_b_43.sign_in_step, picture: __mbt_su_b_43.picture, picture_waits: __mbt_su_b_43.picture_waits, fatal: __mbt_su_b_43.fatal, file: fn(_, _, _) { "never/line.png" }, poster: __mbt_su_b_43.poster, draft_picture: __mbt_su_b_43.draft_picture, images: __mbt_su_b_43.images, now: __mbt_su_b_43.now, leave: __mbt_su_b_43.leave, release: __mbt_su_b_43.release, refresh: __mbt_su_b_43.refresh, read_only: __mbt_su_b_43.read_only, reads_ahead: __mbt_su_b_43.reads_ahead, asks_devices: __mbt_su_b_43.asks_devices, asks_outline: __mbt_su_b_43.asks_outline, switches_ahead: __mbt_su_b_43.switches_ahead, asks_station_updates: __mbt_su_b_43.asks_station_updates, asks_station_move: __mbt_su_b_43.asks_station_move, asks_station_workspaces: __mbt_su_b_43.asks_station_workspaces, asks_terminals: __mbt_su_b_43.asks_terminals, asks_agent_rates: __mbt_su_b_43.asks_agent_rates, swr_views: __mbt_su_b_43.swr_views, gates_opens: __mbt_su_b_43.gates_opens } }
-  let m = sfbase::message_of(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", mbt_compat::MbtJson::String("3")), ("authorKind", mbt_compat::MbtJson::String("person")), ("author", mbt_compat::MbtJson::String("Mia")), ("text", mbt_compat::MbtJson::String("")), ("attachments", mbt_compat::MbtJson::Array([sfbase::attachment_json(sfbase::Attachment::{ ..strip("line.png"), width: 200.0, height: 4.0 }, "s-c1")]))])))
+  let m = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("3")), ("authorKind", codec::Json::String("person")), ("author", codec::Json::String("Mia")), ("text", codec::Json::String("")), ("attachments", codec::Json::Array([sfbase::attachment_json(sfbase::Attachment::{ ..strip("line.png"), width: 200.0, height: 4.0 }, "s-c1")]))])))
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
     let here : sfpages::MessageNodeHere = sfpages::MessageNodeHere::{
       station: "ws1/st1",
       session: "s-c1",
-      view: fn() { sfbase::chat_view_made(mbt_compat::MbtJson::Object(collections::ordered_map_new())) },
+      view: fn() { sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())) },
       width: fn() { 760.0 },
       tips: tips,
       stint: fn() { 0 },

@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -270,9 +270,9 @@ test "station tabs show their page beside the chat, preserve folders and release
   let calls : Array[sfapptest::Made] = []
   let cancelled : Array[Int] = []
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_87 = base; let __mbt_su_f_88 : (String, mbt_compat::MbtJson, Option[Bytes], (mbt_compat::MbtJson, Option[Bytes]) -> Unit, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Int = fn(name, params, bytes, value, done) {
+  let src : sfbase::Source = { let __mbt_su_b_87 = base; let __mbt_su_f_88 : (String, codec::Json, Option[Bytes], (codec::Json, Option[Bytes]) -> Unit, (Result[codec::Json, codec::Json]) -> Unit) -> Int = fn(name, params, bytes, value, done) {
     if name == "screen.view" { 7001 } else { (base.stream)(name, params, bytes, value, done) }
-  }; let __mbt_su_f_89 : (Int) -> Unit = fn(id) { cancelled.push(id); (base.cancel)(id) }; let __mbt_su_f_90 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_89 : (Int) -> Unit = fn(id) { cancelled.push(id); (base.cancel)(id) }; let __mbt_su_f_90 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
   }; sfbase::Source::{ ..__mbt_su_b_87, stream: __mbt_su_f_88, cancel: __mbt_su_f_89, call: __mbt_su_f_90 } }
@@ -367,7 +367,7 @@ test "on the Mac a screen beside a chat goes to a window of this run: its first 
 ///|
 test "on the Mac's video layer a screen beside a chat goes to a window of this run: the layer there in its first frame, the panel closing here never takes it back nor hides it" {
   sfapp::new_run()
-  let said : signals::Ref[Option[(mbt_compat::MbtJson, Option[Bytes]) -> Unit]] = signals::ref_new(Option::None)
+  let said : signals::Ref[Option[(codec::Json, Option[Bytes]) -> Unit]] = signals::ref_new(Option::None)
   let base = sffixture::fixture("chat-screen-tab")
   sfpages::open_screen_fixture("chat-screen-tab")
   let src : sfbase::Source = { let __mbt_su_b_132 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_132.topic_read, topic_key: __mbt_su_b_132.topic_key, topic_keyed: __mbt_su_b_132.topic_keyed, topic_scope: __mbt_su_b_132.topic_scope, topic_alive: __mbt_su_b_132.topic_alive, topic_lease_own: __mbt_su_b_132.topic_lease_own, waits: __mbt_su_b_132.waits, generation: __mbt_su_b_132.generation, call: __mbt_su_b_132.call, call_bytes: __mbt_su_b_132.call_bytes, read_bytes: __mbt_su_b_132.read_bytes, read_going: __mbt_su_b_132.read_going, stream: fn(name, params, bytes, value, done) {
@@ -387,8 +387,8 @@ test "on the Mac's video layer a screen beside a chat goes to a window of this r
   t.run_for(ui::move_most_ms)
   // (its frames H.264, shown on the system's video layer)
   let tell = collections::opt_unwrap(said.v)
-  tell(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("h264")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None))])))])), Some("avcc".to_bytes()))
-  tell(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x409F400000000000UL.reinterpret_as_int64()), Option::None))])))])), Some("\x00\x00\x00\x01\x65".to_bytes()))
+  tell(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h264")), ("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4086800000000000UL.reinterpret_as_int64()), Option::None))])))])), Some("avcc".to_bytes()))
+  tell(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(Double::from_bits(0x409F400000000000UL.reinterpret_as_int64()), Option::None))])))])), Some("\x00\x00\x00\x01\x65".to_bytes()))
   t.frame()
   for id in t.stream_ids() {
     t.stream_shows(id, 2000.0, 1280, 720)
@@ -509,7 +509,7 @@ test "共享调试 opened from a wide chat: beside it in a tab, the chats' sideb
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/station_peek_test.mbt:509:11-509:101@stillfail")
-  t.native_answers("adb.phone", fn(_) { mbt_compat::json_to_codec(adb_phone_of(wireless=true)) })
+  t.native_answers("adb.phone", fn(_) { adb_phone_of(wireless=true) })
   t.run_for(ui::move_most_ms)
   sfbase::open_page(.Setting(settings::Route::AdbShare("ws1/st1")))
   t.run_for(ui::move_most_ms)
@@ -529,7 +529,7 @@ test "共享调试 opened from a wide chat: beside it in a tab, the chats' sideb
 test "a login screen opened beside a chat closes its tab when the login browser is gone" {
   sfapp::new_run()
   let base = sffixture::fixture("chat")
-  let receive : signals::Ref[Option[(mbt_compat::MbtJson, Option[Bytes]) -> Unit]] = signals::ref_new(Option::None)
+  let receive : signals::Ref[Option[(codec::Json, Option[Bytes]) -> Unit]] = signals::ref_new(Option::None)
   let src : sfbase::Source = { let __mbt_su_b_190 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_190.topic_read, topic_key: __mbt_su_b_190.topic_key, topic_keyed: __mbt_su_b_190.topic_keyed, topic_scope: __mbt_su_b_190.topic_scope, topic_alive: __mbt_su_b_190.topic_alive, topic_lease_own: __mbt_su_b_190.topic_lease_own, waits: __mbt_su_b_190.waits, generation: __mbt_su_b_190.generation, call: __mbt_su_b_190.call, call_bytes: __mbt_su_b_190.call_bytes, read_bytes: __mbt_su_b_190.read_bytes, read_going: __mbt_su_b_190.read_going, stream: fn(name, params, bytes, value, done) {
     if name == "screen.view" {
       receive.v = Some(value)
@@ -546,7 +546,7 @@ test "a login screen opened beside a chat closes its tab when the login browser 
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_191 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_191) { panic("assertion failed at station_peek_test.mbt:548: expected true") } }
   { let __mbt_aa_192 = sfapptest::side_now(r).1; let __mbt_aa_193 = "screen:[\"ws1/st1\",\"desktop\"]"; if !(__mbt_aa_192 == __mbt_aa_193) { panic("assert_eq failed at station_peek_test.mbt:549") } }
-  (collections::opt_unwrap(receive.v))(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("state", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("phase", mbt_compat::MbtJson::String("gone"))])))])), Option::None)
+  (collections::opt_unwrap(receive.v))(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(collections::ordered_map_from_array([("phase", codec::Json::String("gone"))])))])), Option::None)
   t.frame()
   t.frame()
   t.run_for(ui::move_most_ms)
@@ -694,7 +694,7 @@ test "a station's card put up while the settings' core is not said yet: nothing 
     if name == "stations" {
       signals::computed(fn(_) {
         settings::Read::{
-          value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_714_30 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("name", mbt_compat::MbtJson::String("Birch")), ("summary", mbt_compat::MbtJson::String("另一处说的它")), ("online", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(__mbt_pairs_714_30) }))]),),
+          value: Some(codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_714_30 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Birch")), ("summary", codec::Json::String("另一处说的它")), ("online", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_714_30) }))]),),
           error: Option::None,
           version: 1,
         }
@@ -791,13 +791,13 @@ test "a station's card on a phone and wide popover while stations has not answer
   let (t, src) = peek_core_later_tester(here)
   let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
   let base = sfbase::settings_core(src, w)
-  let delayed : settings::Core = { let __mbt_su_b_250 = base; let __mbt_su_f_251 : (settings::Route) -> Unit = fn(r) { pushed.push(r) }; let __mbt_su_f_252 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> signals::Computed[settings::Read] = fn(name, params) {
+  let delayed : settings::Core = { let __mbt_su_b_250 = base; let __mbt_su_f_251 : (settings::Route) -> Unit = fn(r) { pushed.push(r) }; let __mbt_su_f_252 : (String, collections::OrderedMap[String, codec::Json]) -> signals::Computed[settings::Read] = fn(name, params) {
     if name == "stations" {
       let underlying = (base.topic)(name, params)
       signals::computed(fn(_) {
         match phase.get() {
           1 => underlying.get()
-          2 => settings::Read::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_807_58 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("无法连接 station"))]; collections::ordered_map_from_array(__mbt_pairs_807_58) }))), version: 1 }
+          2 => settings::Read::{ value: Option::None, error: Some(codec::Json::Object(({ let __mbt_pairs_807_58 : Array[(String, codec::Json)] = [("message", codec::Json::String("无法连接 station"))]; collections::ordered_map_from_array(__mbt_pairs_807_58) }))), version: 1 }
           _ => settings::Read::{ value: Option::None, error: Option::None, version: 0 }
         }
       }, loc="src/sfapp_pages_test/station_peek_test.mbt:804:9-810:11@stillfail")

@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "headless"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -220,7 +220,7 @@ test "the keyboard types into it once it is pressed; ⌘V pastes this device's c
   let asked = r.told("screen.clipboard")
   { let __mbt_aa_125 = asked.length(); let __mbt_aa_126 = 1; if !(__mbt_aa_125 == __mbt_aa_126) { panic("assert_eq failed at screen_mouse_wbtest.mbt:210") } }
   { let __mbt_aa_127 = settings::text(Some(asked[0]), "text"); let __mbt_aa_128 = "from the Mac"; if !(__mbt_aa_127 == __mbt_aa_128) { panic("assert_eq failed at screen_mouse_wbtest.mbt:211") } }
-  { let __mbt_aa_129 = settings::field(Some(asked[0]), "paste"); let __mbt_aa_130 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_129 == __mbt_aa_130) { panic("assert_eq failed at screen_mouse_wbtest.mbt:212") } }
+  { let __mbt_aa_129 = settings::field(Some(asked[0]), "paste"); let __mbt_aa_130 = Some(codec::Json::True); if !(__mbt_aa_129 == __mbt_aa_130) { panic("assert_eq failed at screen_mouse_wbtest.mbt:212") } }
   { let __mbt_aa_131 = r.inputs().length(); let __mbt_aa_132 = from; if !(__mbt_aa_131 == __mbt_aa_132) { panic("assert_eq failed at screen_mouse_wbtest.mbt:213") } }
   r.t.key(ui::key_of_char('c'), mods=ui::mod_cmd)
   let copy = ({ let __mbt_sl_133 = r.inputs(); collections::array_slice_clamp(__mbt_sl_133, from, __mbt_sl_133.length()) })
@@ -492,7 +492,7 @@ test "same-OS, Android emulator on Mac, iOS Simulator on Windows, and touch comb
   // Windows -> iOS Simulator: Simulator uses ⌘, so Ctrl+A maps to ⌘A, and held touch modifiers stay untouched
   let win_sim = screen_rig(w=1280.0, h=800.0, platform=3, screen="sim:iphone", os="macOS 26")
   win_sim.t.run_for(sf::later_ms)
-  win_sim.state("live", others=[], more=({ let __mbt_pairs_510_41 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("simulator"))]; collections::ordered_map_from_array(__mbt_pairs_510_41) }))
+  win_sim.state("live", others=[], more=({ let __mbt_pairs_510_41 : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator"))]; collections::ordered_map_from_array(__mbt_pairs_510_41) }))
   win_sim.config()
   win_sim.frame(1000.0)
   win_sim.tap_at(0.5, 0.5)
@@ -511,7 +511,7 @@ test "same-OS, Android emulator on Mac, iOS Simulator on Windows, and touch comb
 test "over the picture driving it the mouse is the screen's pointer, in its shape; the station's is drawn again once it leaves" {
   let r = mouse_rig()
   r.live(others=[])
-  r.state("live", others=[], more=({ let __mbt_pairs_529_35 : Array[(String, mbt_compat::MbtJson)] = [("cursor", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None)), ("y", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None)), ("shape", mbt_compat::MbtJson::String("text"))])))]; collections::ordered_map_from_array(__mbt_pairs_529_35) }))
+  r.state("live", others=[], more=({ let __mbt_pairs_529_35 : Array[(String, codec::Json)] = [("cursor", codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None)), ("y", codec::Json::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None)), ("shape", codec::Json::String("text"))])))]; collections::ordered_map_from_array(__mbt_pairs_529_35) }))
   { let __mbt_aa_209 = pointer_now(r.sess(), r.ui()) is Some(_); if !(__mbt_aa_209) { panic("assertion failed at screen_mouse_wbtest.mbt:530: expected true") } }
   let (mx, my) = r.at(0.3, 0.3)
   r.t.move_to(mx, my)
@@ -570,7 +570,7 @@ test "an agent driving it: who drives said by the bar's line, 接管 among its t
   r.t.tap_text("接管")
   let asked = r.told("screen.control")
   { let __mbt_aa_223 = asked.length(); let __mbt_aa_224 = 1; if !(__mbt_aa_223 == __mbt_aa_224) { panic("assert_eq failed at screen_mouse_wbtest.mbt:594") } }
-  { let __mbt_aa_225 = settings::field(Some(asked[0]), "control"); let __mbt_aa_226 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_225 == __mbt_aa_226) { panic("assert_eq failed at screen_mouse_wbtest.mbt:595") } }
+  { let __mbt_aa_225 = settings::field(Some(asked[0]), "control"); let __mbt_aa_226 = Some(codec::Json::True); if !(__mbt_aa_225 == __mbt_aa_226) { panic("assert_eq failed at screen_mouse_wbtest.mbt:595") } }
   mouse_done(r)
 }
 
@@ -686,7 +686,7 @@ test "in a chat's side panel with keyboard and mouse: one compact toolbar row (n
   // browser tab in side panel (373 wide, as in a 1280x800 chat window)
   let b = screen_rig(w=373.0, h=756.0, platform=0, in_tab=true)
   b.t.run_for(sf::later_ms)
-  b.state("live", more=({ let __mbt_pairs_716_24 : Array[(String, mbt_compat::MbtJson)] = [("openUrl", mbt_compat::MbtJson::True), ("address", mbt_compat::MbtJson::String("https://console.anthropic.com/login"))]; collections::ordered_map_from_array(__mbt_pairs_716_24) }))
+  b.state("live", more=({ let __mbt_pairs_716_24 : Array[(String, codec::Json)] = [("openUrl", codec::Json::True), ("address", codec::Json::String("https://console.anthropic.com/login"))]; collections::ordered_map_from_array(__mbt_pairs_716_24) }))
   b.t.draw()
   { let __mbt_aa_255 = b.labelled(tr("common.back")) is Option::None; if !(__mbt_aa_255) { panic("assertion failed at screen_mouse_wbtest.mbt:718: expected true") } }
   { let __mbt_aa_256 = b.t.find("still.fail — Chrome") is Option::None; if !(__mbt_aa_256) { panic("assertion failed at screen_mouse_wbtest.mbt:719: expected true") } }
@@ -700,7 +700,7 @@ test "in a chat's side panel with keyboard and mouse: one compact toolbar row (n
   // desktop screen in side panel: status line + 组合键 + 控制中心 in one 48px row
   let d = screen_rig(w=373.0, h=756.0, platform=0, screen="desktop", in_tab=true)
   d.t.run_for(sf::later_ms)
-  d.state("live", more=({ let __mbt_pairs_730_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop")), ("title", mbt_compat::MbtJson::String("桌面"))]; collections::ordered_map_from_array(__mbt_pairs_730_24) }))
+  d.state("live", more=({ let __mbt_pairs_730_24 : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop")), ("title", codec::Json::String("桌面"))]; collections::ordered_map_from_array(__mbt_pairs_730_24) }))
   d.t.draw()
   { let __mbt_aa_263 = d.labelled(tr("common.back")) is Option::None; if !(__mbt_aa_263) { panic("assertion failed at screen_mouse_wbtest.mbt:732: expected true") } }
   { let __mbt_aa_264 = d.t.find("桌面") is Option::None; if !(__mbt_aa_264) { panic("assertion failed at screen_mouse_wbtest.mbt:733: expected true") } }
@@ -748,7 +748,7 @@ test "a window of its own driven: the keyboard the screen's at once, no press on
   let asked = r.told("screen.clipboard")
   { let __mbt_aa_283 = asked.length(); let __mbt_aa_284 = 1; if !(__mbt_aa_283 == __mbt_aa_284) { panic("assert_eq failed at screen_mouse_wbtest.mbt:776") } }
   { let __mbt_aa_285 = settings::text(Some(asked[0]), "text"); let __mbt_aa_286 = "lock-pass"; if !(__mbt_aa_285 == __mbt_aa_286) { panic("assert_eq failed at screen_mouse_wbtest.mbt:777") } }
-  { let __mbt_aa_287 = settings::field(Some(asked[0]), "paste"); let __mbt_aa_288 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_287 == __mbt_aa_288) { panic("assert_eq failed at screen_mouse_wbtest.mbt:778") } }
+  { let __mbt_aa_287 = settings::field(Some(asked[0]), "paste"); let __mbt_aa_288 = Some(codec::Json::True); if !(__mbt_aa_287 == __mbt_aa_288) { panic("assert_eq failed at screen_mouse_wbtest.mbt:778") } }
   mouse_done(r)
 }
 
@@ -844,7 +844,7 @@ test "the station's diagonal resize pointers are this device's own over the pict
   let (mx, my) = r.at(0.3, 0.3)
   for pair in [("nwse-resize", view::Cursor::ResizeNWSE), ("se-resize", view::Cursor::ResizeNWSE), ("nesw-resize", view::Cursor::ResizeNESW), ("sw-resize", view::Cursor::ResizeNESW)] {
     let (shape, cursor) = pair
-    r.state("live", others=[], more=({ let __mbt_pairs_874_37 : Array[(String, mbt_compat::MbtJson)] = [("cursor", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None)), ("y", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None)), ("shape", mbt_compat::MbtJson::String(shape))])))]; collections::ordered_map_from_array(__mbt_pairs_874_37) }))
+    r.state("live", others=[], more=({ let __mbt_pairs_874_37 : Array[(String, codec::Json)] = [("cursor", codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None)), ("y", codec::Json::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None)), ("shape", codec::Json::String(shape))])))]; collections::ordered_map_from_array(__mbt_pairs_874_37) }))
     r.t.move_to(mx, my)
     r.t.draw()
     { let __mbt_aa_325 = r.t.cursor(); let __mbt_aa_326 = cursor; let __mbt_aa_327 : String = shape; if !(__mbt_aa_325 == __mbt_aa_326) { panic("assert_eq failed at screen_mouse_wbtest.mbt:877" + ": " + __mbt_aa_327) } }

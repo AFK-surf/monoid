@@ -13,8 +13,8 @@ Standalone Pion station workspace (`pion.toml`) with pinned `AFK-surf/pion` tool
 
 ## Packages and Scripts
 
-- `TOOLCHAIN`: pinned `AFK-surf/pion` commit SHA bootstrapped by `scripts/ensure-pionc.sh`.
-- `scripts/ensure-pionc.sh`: pinned upstream SHA bootstrap + local cache SHA-256 integrity verification across `pionc`, `qbe`, `libpionrt.a`, and runtime sources/headers (serialized with a lock directory).
+- `TOOLCHAIN`: pinned `AFK-surf/pion` commit (`scripts/ensure-pionc.sh`); a bump re-stamps `pion/plugin_sdk/scripts/examples.sh --stamp`.
+- `scripts/ensure-pionc.sh`: bootstraps the pin and checks the cache's SHA-256 over `pionc`, `qbe`, `libpionrt.a` and runtime sources (under a lock directory).
 - `scripts/ci_plan_pion_station.py` (tested by `scripts/test_ci_plan_pion_station.py`): path-based branch planner for `.github/workflows/pion-station.yml` (parses gate test lists from the workflow so branch pushes skip unrelated `pion-unit`/`build-linux`/`gate-*` Ubuntu VMs and fetch prebuilt `pion-reader`, while `main` and `workflow_dispatch` keep full coverage).
 - `scripts/build.sh`: builds `packages/smoke` (`stillfail-pion`) for `darwin-arm64`, `linux-x64` (glibc 2.28), `linux-arm64` (glibc 2.28), `win32-x64` or `win32-arm64` (MinGW GNU; arm64_win's static library indexed with `zig ranlib`, which pionc leaves unindexed) linked against real `libstillfail_shell.a`.
 - `packages/host_shim`: C11 POSIX + `_WIN32` host bridge (strict <= 16 MiB stdin backpressure, shell completion queue and a side lane for one id range (`sth_set_side_range`, `sth_wait_side`: taken on a thread of its own, the main queue's byte limits untouched), stdout framing, args/pid/exit/RSS/fd-count, direct file slices `sth_read_file_slice`, native SHA-256 `sth_sha256_hex` with CommonCrypto on Apple) + Pion wrapper + C concurrency test (`packages/host_shim/native/host_shim_test.c`).

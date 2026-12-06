@@ -3,7 +3,9 @@ name = "richtext"
 version = "0.1.0"
 
 [dependencies]
-mbt_compat = { path = "../../../ui/packages/mbt_compat" }
+codec = { workspace = true }
+collections = { workspace = true }
+utf16 = { workspace = true }
 cellbuf = { path = "../cellbuf" }
 widgets = { path = "../widgets" }
 diff = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "diff-v0.2.0", subdir = "packages/diff" }

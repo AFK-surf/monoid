@@ -1,0 +1,77 @@
+// Parity tests for the agents' computer tool (`station/test/computer.test.ts`):
+// pixel-to-unit coordinate mapping & bounds checking, pointer/button/keyboard parsing,
+// screen listing/links, and human-takeover ScreenViews control gating.
+
+import "base_codec"
+import "host_connects"
+import "station_sys"
+
+test "parity(computer): point_in, point_unit scaling/bounds, desktop_button, desktop_key_name, and key_modifier" {
+  let frame = host_connects::DesktopPicture::{ width: 640, height: 360, jpeg: Bytes::new(0) }
+
+  // 1. point_in parses {x,y} and [x,y] and rejects missing/non-numeric coords.
+  let p_obj = match point_in(base_codec::json_obj([("x", base_codec::json_num(320.0)), ("y", base_codec::json_num(180.0))]), "click", "the point") {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  debug_assert(p_obj.x == 320.0 && p_obj.y == 180.0, "object point parsed")
+  let p_arr = match point_in(base_codec::json_arr([base_codec::json_num(64.0), base_codec::json_num(36.0)]), "click", "the point") {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  debug_assert(p_arr.x == 64.0 && p_arr.y == 36.0, "array point parsed")
+  debug_assert(point_in(base_codec::json_obj([]), "click", "the point").is_err(), "missing point rejected")
+
+  // 2. point_unit maps screenshot pixels to 0..1 and rejects out-of-bounds coordinates.
+  let u = match point_unit(p_obj, frame, "click") { Ok(u) => u; Err(e) => panic(e) }
+  debug_assert(u.x == 0.5 && u.y == 0.5, "center maps to (0.5, 0.5)")
+  debug_assert(point_unit(ScreenPoint::{ x: -1.0, y: 10.0 }, frame, "click").is_err(), "negative x rejected")
+  debug_assert(point_unit(ScreenPoint::{ x: 641.0, y: 10.0 }, frame, "click").is_err(), "x > width rejected")
+  debug_assert(point_unit(ScreenPoint::{ x: 10.0, y: 361.0 }, frame, "click").is_err(), "y > height rejected")
+
+  // 3. desktop_button maps left/middle/right and rejects unknown buttons.
+  debug_assert(desktop_button(base_codec::json_obj([]), "click") == Ok((0, 1, "left")), "default left")
+  debug_assert(desktop_button(base_codec::json_obj([("button", base_codec::json_str("right"))]), "click") == Ok((2, 2, "right")), "right button")
+  debug_assert(desktop_button(base_codec::json_obj([("button", base_codec::json_str("middle"))]), "click") == Ok((1, 4, "middle")), "middle button")
+  debug_assert(desktop_button(base_codec::json_obj([("button", base_codec::json_str("side"))]), "click").is_err(), "unknown button rejected")
+
+  // 4. desktop_key_name and key_modifier map common keys, letters, F-keys, and modifiers.
+  debug_assert(desktop_key_name("Return") == "Enter" && desktop_key_name("esc") == "Escape", "named keys")
+  debug_assert(desktop_key_name("a") == "KeyA" && desktop_key_name("Z") == "KeyZ", "alpha keys")
+  debug_assert(desktop_key_name("F12") == "F12" && desktop_key_name("f21") == "", "F1..F20 bounds")
+  debug_assert(key_modifier("cmd") == Some(("MetaLeft", 1048576)), "cmd -> MetaLeft")
+  debug_assert(key_modifier("ctrl") == Some(("ControlLeft", 262144)), "ctrl -> ControlLeft")
+  debug_assert(key_modifier("option") == Some(("AltLeft", 524288)), "option -> AltLeft")
+  debug_assert(key_modifier("shift") == Some(("ShiftLeft", 131072)), "shift -> ShiftLeft")
+  debug_assert(key_modifier("enter") is None, "non-modifier returns None")
+}
+
+test "parity(computer): screen_tool_list shapes screen views/links and ScreenViews enforces human takeover vs watch_only" {
+  let views = host_connects::ScreenViews::new()
+  // Open a human controlling view on desktop.
+  let reader = host_connects::ScreenReader::{ name: "Alice", device: "d1", client: "desktop", app: "still.fail", self_id: "" }
+  let human = views.join("desktop", reader, true, false, 1000L)
+  let snap1 = views.screen("desktop", "desktop", "mac-studio")
+  let shaped = screen_tool_view(snap1, base_codec::json_str("https://app.example/w/ws1/s/st1/screen/desktop"))
+  let on_arr = values(prop(shaped, "on"))
+  debug_assert(on_arr.length() == 1 && field(on_arr[0], "who") == "Alice" && (prop(on_arr[0], "controlling") is Bool(true)), "human controller listed")
+
+  // Agent take_control demotes human view to watch-only (op="watch").
+  let demoted = views.change_view("desktop", "", "watch", "agent: chat-1")
+  debug_assert(demoted == Ok(1), "take_control demoted 1 human controller")
+  let snap2 = views.screen("desktop", "desktop", "mac-studio")
+  let shaped2 = screen_tool_view(snap2, base_codec::json_null())
+  let on_arr2 = values(prop(shaped2, "on"))
+  debug_assert(on_arr2.length() == 1 && (prop(on_arr2[0], "controlling") is Bool(false)), "human demoted to watch-only")
+
+  // screen_tool_list reports unknown screen id with available list.
+  let dir = station_sys::tmpdir() + "/sf-comp-tool-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(dir)
+  let missing = screen_tool_list([snap2], ["desktop"], dir, "missing-id")
+  debug_assert(prop(missing, "isError") is Bool(true), "unknown screen id returns error")
+  let listed = screen_tool_list([snap2], ["desktop"], dir, "desktop")
+  debug_assert(!(prop(listed, "isError") is Bool(true)), "known screen id succeeds")
+
+  views.leave(human.id)
+  let _ = station_sys::rmdir(dir)
+}

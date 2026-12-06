@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "sfpages"
@@ -24,16 +24,16 @@ struct VaultChat {
 ///|
 /// The chat at ws1/st1 (s-v1): the viewer asking, then an agent's post asking to keep a login (r1), its card as the
 /// core says it, answered here (`answer`) and, decided, how it went.
-fn vault_chat_view(status : String, use_secret : Bool) -> mbt_compat::MbtJson {
-  let ask : collections::OrderedMap[String, mbt_compat::MbtJson] = if use_secret {
-    ({ let __mbt_pairs_21_5 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("Axiom 查询 token")), ("reason", mbt_compat::MbtJson::String("查询中继连接日志，定位拨号失败的原因")), ("mode", mbt_compat::MbtJson::String("env")), ("howText", mbt_compat::MbtJson::String("环境变量")), ("command", mbt_compat::MbtJson::String("query --since=1d --filter=service.name=stillfail --output=the-final-argument")), ("station", mbt_compat::MbtJson::String("Willow")), ("scope", mbt_compat::MbtJson::String("chat")), ("answer", mbt_compat::MbtJson::String("approve"))]; collections::ordered_map_from_array(__mbt_pairs_21_5) })
+fn vault_chat_view(status : String, use_secret : Bool) -> codec::Json {
+  let ask : collections::OrderedMap[String, codec::Json] = if use_secret {
+    ({ let __mbt_pairs_21_5 : Array[(String, codec::Json)] = [("name", codec::Json::String("Axiom 查询 token")), ("reason", codec::Json::String("查询中继连接日志，定位拨号失败的原因")), ("mode", codec::Json::String("env")), ("howText", codec::Json::String("环境变量")), ("command", codec::Json::String("query --since=1d --filter=service.name=stillfail --output=the-final-argument")), ("station", codec::Json::String("Willow")), ("scope", codec::Json::String("chat")), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(__mbt_pairs_21_5) })
   } else {
-    ({ let __mbt_pairs_32_5 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("测试服务登录")), ("reason", mbt_compat::MbtJson::String("把测试服务密码安全保存，方便以后登录")), ("mode", mbt_compat::MbtJson::String("env")), ("save", mbt_compat::MbtJson::Object(({ let __mbt_pairs_36_28 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("login")), ("username", mbt_compat::MbtJson::String("demo-user"))]; collections::ordered_map_from_array(__mbt_pairs_36_28) }))), ("answer", mbt_compat::MbtJson::String("approve"))]; collections::ordered_map_from_array(__mbt_pairs_32_5) })
+    ({ let __mbt_pairs_32_5 : Array[(String, codec::Json)] = [("name", codec::Json::String("测试服务登录")), ("reason", codec::Json::String("把测试服务密码安全保存，方便以后登录")), ("mode", codec::Json::String("env")), ("save", codec::Json::Object(({ let __mbt_pairs_36_28 : Array[(String, codec::Json)] = [("kind", codec::Json::String("login")), ("username", codec::Json::String("demo-user"))]; collections::ordered_map_from_array(__mbt_pairs_36_28) }))), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(__mbt_pairs_32_5) })
   }
   if status != "" {
-    ask.set("status", mbt_compat::MbtJson::String(status))
+    ask.set("status", codec::Json::String(status))
   }
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_43_16 : Array[(String, mbt_compat::MbtJson)] = [("title", mbt_compat::MbtJson::String("存密码")), ("me", mbt_compat::MbtJson::Object(({ let __mbt_pairs_45_24 : Array[(String, mbt_compat::MbtJson)] = [("email", mbt_compat::MbtJson::String("me@x.com"))]; collections::ordered_map_from_array(__mbt_pairs_45_24) }))), ("thread", mbt_compat::MbtJson::Object(({ let __mbt_pairs_46_28 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::Number(7.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_46_28) }))), ("agents", mbt_compat::MbtJson::Array([])), ("people", mbt_compat::MbtJson::Array([])), ("messages", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_50_20 : Array[(String, mbt_compat::MbtJson)] = [("seq", mbt_compat::MbtJson::Number(1.0, Option::None)), ("ts", mbt_compat::MbtJson::String("v1")), ("authorKind", mbt_compat::MbtJson::String("person")), ("author", mbt_compat::MbtJson::String("me@x.com")), ("text", mbt_compat::MbtJson::String("把测试服务的密码存起来")), ("mine", mbt_compat::MbtJson::True), ("by", mbt_compat::MbtJson::Object(({ let __mbt_pairs_57_28 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("我"))]; collections::ordered_map_from_array(__mbt_pairs_57_28) })))]; collections::ordered_map_from_array(__mbt_pairs_50_20) })), mbt_compat::MbtJson::Object(({ let __mbt_pairs_59_20 : Array[(String, mbt_compat::MbtJson)] = [("seq", mbt_compat::MbtJson::Number(2.0, Option::None)), ("ts", mbt_compat::MbtJson::String("v2")), ("authorKind", mbt_compat::MbtJson::String("agent")), ("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String("要存入 测试服务登录 的密码")), ("by", mbt_compat::MbtJson::Object(({ let __mbt_pairs_65_28 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("Claude"))]; collections::ordered_map_from_array(__mbt_pairs_65_28) }))), ("card", mbt_compat::MbtJson::Object(({ let __mbt_pairs_66_30 : Array[(String, mbt_compat::MbtJson)] = [("type", mbt_compat::MbtJson::String("options")), ("vault", mbt_compat::MbtJson::String("r1")), ("vaultAsk", mbt_compat::MbtJson::Object(ask))]; collections::ordered_map_from_array(__mbt_pairs_66_30) })))]; collections::ordered_map_from_array(__mbt_pairs_59_20) }))]))]; collections::ordered_map_from_array(__mbt_pairs_43_16) }))
+  codec::Json::Object(({ let __mbt_pairs_43_16 : Array[(String, codec::Json)] = [("title", codec::Json::String("存密码")), ("me", codec::Json::Object(({ let __mbt_pairs_45_24 : Array[(String, codec::Json)] = [("email", codec::Json::String("me@x.com"))]; collections::ordered_map_from_array(__mbt_pairs_45_24) }))), ("thread", codec::Json::Object(({ let __mbt_pairs_46_28 : Array[(String, codec::Json)] = [("id", codec::Json::Number(7.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_46_28) }))), ("agents", codec::Json::Array([])), ("people", codec::Json::Array([])), ("messages", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_50_20 : Array[(String, codec::Json)] = [("seq", codec::Json::Number(1.0, Option::None)), ("ts", codec::Json::String("v1")), ("authorKind", codec::Json::String("person")), ("author", codec::Json::String("me@x.com")), ("text", codec::Json::String("把测试服务的密码存起来")), ("mine", codec::Json::True), ("by", codec::Json::Object(({ let __mbt_pairs_57_28 : Array[(String, codec::Json)] = [("name", codec::Json::String("我"))]; collections::ordered_map_from_array(__mbt_pairs_57_28) })))]; collections::ordered_map_from_array(__mbt_pairs_50_20) })), codec::Json::Object(({ let __mbt_pairs_59_20 : Array[(String, codec::Json)] = [("seq", codec::Json::Number(2.0, Option::None)), ("ts", codec::Json::String("v2")), ("authorKind", codec::Json::String("agent")), ("author", codec::Json::String("Claude")), ("text", codec::Json::String("要存入 测试服务登录 的密码")), ("by", codec::Json::Object(({ let __mbt_pairs_65_28 : Array[(String, codec::Json)] = [("name", codec::Json::String("Claude"))]; collections::ordered_map_from_array(__mbt_pairs_65_28) }))), ("card", codec::Json::Object(({ let __mbt_pairs_66_30 : Array[(String, codec::Json)] = [("type", codec::Json::String("options")), ("vault", codec::Json::String("r1")), ("vaultAsk", codec::Json::Object(ask))]; collections::ordered_map_from_array(__mbt_pairs_66_30) })))]; collections::ordered_map_from_array(__mbt_pairs_59_20) }))]))]; collections::ordered_map_from_array(__mbt_pairs_43_16) }))
 }
 
 ///|
@@ -44,17 +44,17 @@ fn vault_chat_src(vc : VaultChat, calls : Array[String]) -> sfbase::Source {
     match name {
       "accounts" =>
       sfbase::Topic::{
-        value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_86_51 : Array[(String, mbt_compat::MbtJson)] = [("sub", mbt_compat::MbtJson::String("u1")), ("email", mbt_compat::MbtJson::String("me@x.com"))]; collections::ordered_map_from_array(__mbt_pairs_86_51) }))])),
+        value: Some(codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_86_51 : Array[(String, codec::Json)] = [("sub", codec::Json::String("u1")), ("email", codec::Json::String("me@x.com"))]; collections::ordered_map_from_array(__mbt_pairs_86_51) }))])),
         error: Option::None,
         version: 1,
       }
       "workspaces" =>
       sfbase::Topic::{
-        value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_94_30 : Array[(String, mbt_compat::MbtJson)] = [("loaded", mbt_compat::MbtJson::True), ("account", mbt_compat::MbtJson::Object(({ let __mbt_pairs_96_43 : Array[(String, mbt_compat::MbtJson)] = [("email", mbt_compat::MbtJson::String("me@x.com"))]; collections::ordered_map_from_array(__mbt_pairs_96_43) }))), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_97_59 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String("家"))]; collections::ordered_map_from_array(__mbt_pairs_97_59) }))]))]; collections::ordered_map_from_array(__mbt_pairs_94_30) }))]),),
+        value: Some(codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_94_30 : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(({ let __mbt_pairs_96_43 : Array[(String, codec::Json)] = [("email", codec::Json::String("me@x.com"))]; collections::ordered_map_from_array(__mbt_pairs_96_43) }))), ("workspaces", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_97_59 : Array[(String, codec::Json)] = [("id", codec::Json::String("ws1")), ("name", codec::Json::String("家"))]; collections::ordered_map_from_array(__mbt_pairs_97_59) }))]))]; collections::ordered_map_from_array(__mbt_pairs_94_30) }))]),),
         error: Option::None,
         version: 1,
       }
-      "prefs" => sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_104_47 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String("ws1"))]; collections::ordered_map_from_array(__mbt_pairs_104_47) }))), error: Option::None, version: 1 }
+      "prefs" => sfbase::Topic::{ value: Some(codec::Json::Object(({ let __mbt_pairs_104_47 : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws1"))]; collections::ordered_map_from_array(__mbt_pairs_104_47) }))), error: Option::None, version: 1 }
       "chat" => sfbase::Topic::{ value: Some(vault_chat_view(vc.status, vc.use_secret)), error: Option::None, version: vc.version.get() }
       "vaults" => {
         vc.vaults_asked = true
@@ -68,7 +68,7 @@ fn vault_chat_src(vc : VaultChat, calls : Array[String]) -> sfbase::Source {
       vc.status = "denied"
       vc.version.set(vc.version.get() + 1)
     }
-    done(Ok(mbt_compat::MbtJson::Null))
+    done(Ok(codec::Json::Null))
   }, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
 }
 

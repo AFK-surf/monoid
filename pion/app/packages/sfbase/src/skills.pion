@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "signals"
@@ -149,11 +149,11 @@ pub fn skills_edited(src : Source, key : String, input : ui::Field, e : ui::Fiel
     f.at_of.set(asked)
     return
   }
-  (src.call)("skill.at", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(now)), ("caret", mbt_compat::MbtJson::Number(caret.to_double(), Option::None))])), fn(r) {
+  (src.call)("skill.at", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(now)), ("caret", codec::Json::Number(caret.to_double(), Option::None))])), fn(r) {
     match r {
       Ok(v) => {
         let at = match settings::field(Some(v), "at") {
-          o if (match o { Some(mbt_compat::MbtJson::Object(_)) => true, _ => false }) => Some((settings::number(o, "start").to_int(), settings::text(o, "query")))
+          o if (match o { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::number(o, "start").to_int(), settings::text(o, "query")))
           _ => Option::None
         }
         if at is Option::None {
@@ -237,18 +237,18 @@ pub fn skills_fetch(src : Source, station : String, session : String, runtime : 
     return
   }
   c.asking = true
-  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station))])
   if session != "" {
-    params.set("session", mbt_compat::MbtJson::String(session))
+    params.set("session", codec::Json::String(session))
   } else {
     if runtime != "" {
-      params.set("runtime", mbt_compat::MbtJson::String(runtime))
+      params.set("runtime", codec::Json::String(runtime))
     }
     if preset != "" {
-      params.set("preset", mbt_compat::MbtJson::String(preset))
+      params.set("preset", codec::Json::String(preset))
     }
   }
-  (src.call)("chat.skills", mbt_compat::MbtJson::Object(params), fn(res) {
+  (src.call)("chat.skills", codec::Json::Object(params), fn(res) {
     c.asking = false
     match res {
       Ok(v) => {

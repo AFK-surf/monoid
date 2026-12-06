@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sfdesk"
@@ -445,7 +445,7 @@ test "大屏 W2: Place(profiles) 切回 chats 通过外层事务原子落到 Cha
   let base : sfbase::Source = { let __mbt_su_b_89 : sfbase::Source = base0; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "workspaceMarks" {
       sfbase::Topic::{
-        value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("workspaces", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("ws1", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("chat", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("key", mbt_compat::MbtJson::String("s-c1"))])))])))])))]))),
+        value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([("ws1", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String("s-c1"))])))])))])))]))),
         error: Option::None,
         version: 1,
       }

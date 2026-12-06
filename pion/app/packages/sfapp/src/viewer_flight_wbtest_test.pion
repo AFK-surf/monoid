@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -148,9 +148,9 @@ test "a chat's picture whose own has not come, opened and read whole in the view
     let base = sffixture::fixture("chat")
     let src : sfbase::Source = { let __mbt_su_b_20 = base; let __mbt_su_f_21 : (String, String, String) -> String = fn(station, key, name) {
       images.get(station, sfbase::file_image_id(station, key, name), "mem:test/" + name, fn(_, _) { asked.push(name) })
-    }; let __mbt_su_f_22 : (String, mbt_compat::MbtJson, (mbt_compat::MbtJson) -> Unit, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit = fn(call, params, heard, done) {
+    }; let __mbt_su_f_22 : (String, codec::Json, (codec::Json) -> Unit, (Result[(codec::Json, Bytes), codec::Json]) -> Unit) -> Unit = fn(call, params, heard, done) {
       if call == "station.file" {
-        done(Ok((mbt_compat::MbtJson::Object(collections::ordered_map_new()), sffixture::fixture_file_png(settings::text(Some(params), "name")))))
+        done(Ok((codec::Json::Object(collections::ordered_map_new()), sffixture::fixture_file_png(settings::text(Some(params), "name")))))
       } else {
         (base.read_going)(call, params, heard, done)
       }

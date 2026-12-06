@@ -52,11 +52,28 @@ test "parity(mesh-lines): admitted member connection logs connect and end with d
   }
   let mut saw_connected = false
   for line in p.said {
-    if line.contains("client connected") && line.contains("device=" + dev.slice(0, 12)) && line.contains("trace=" + trace) {
+    if line.contains("client connected") && line.contains("device=" + dev.slice(0, 12)) && line.contains("trace=" + trace) && line.contains("via=direct") {
       saw_connected = true
     }
   }
-  debug_assert(saw_connected, "expected client connected line with device and lowercased trace")
+  debug_assert(saw_connected, "expected client connected line with device, lowercased trace, and via=direct")
+
+  // Relay attribution via production FrontLink::front_line accept response (`front_link.pion:568`).
+  let f = FrontLink::new("/tmp/front-via.sock", 1234)
+  f.asks.set(1L, Asked::{ serial: 99L, op: "accept", conn: 0L })
+  let p_relay = Plane::{ ..p, front: Some(f), said: [] }
+  p_relay.front_line("{\"id\":1,\"ok\":{\"conn\":78,\"remote\":\"" + dev + "\",\"alpn\":\"stillfail/member/1\",\"via\":\"relay\"}}")
+  let relay_door = Door::{ conn: 78L, device: dev, state: mesh_door::DoorConn::new(78L), control: 2L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  p_relay.members.doors.set(78L, relay_door)
+  match p_relay.member_line(relay_door, hello, true, now) {
+    Ok(_) => ()
+    Err(r) => panic("expected relay admit, got " + r.error)
+  }
+  let mut saw_relay = false
+  for line in p_relay.said {
+    if line.contains("client connected") && line.contains("via=relay") { saw_relay = true }
+  }
+  debug_assert(saw_relay, "expected client connected with via=relay from front_line accept")
 
   // Invalid traceparents (all-zero trace, all-zero span, version ff) must be rejected by traces::parse_parent.
   debug_assert(hello_trace_id(base_codec::json_obj([("traceparent", base_codec::json_str("00-00000000000000000000000000000000-00f067aa0ba902b7-01"))])) == "", "all-zero trace rejected")

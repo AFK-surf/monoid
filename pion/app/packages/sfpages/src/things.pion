@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "gallery"
-import "mbt_compat"
 import "paint"
 import "settings"
 import "sf"
@@ -70,12 +70,12 @@ fn thing_kind_name(kind : String) -> String {
 ///|
 /// The params of a chat's things (the core's `chatThings` view): on `station`, its thread `thread`, those that have
 /// the words `q` (all of them with none).
-pub fn things_params(station : String, thread : Double, q? : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn things_params(station : String, thread : Double, q? : String) -> collections::OrderedMap[String, codec::Json] {
   let q = match q { Some(__mbt_v) => __mbt_v, None => "" }
 
-  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))])
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None))])
   if utf16::trim(q, chars=" ") != "" {
-    p.set("q", mbt_compat::MbtJson::String(q))
+    p.set("q", codec::Json::String(q))
   }
   p
 }
@@ -83,7 +83,7 @@ pub fn things_params(station : String, thread : Double, q? : String) -> collecti
 ///|
 /// How many things a chat has of every kind but its pull requests (what the info's row to the page counts), and its
 /// pull requests, the latest first, as the core has them now (none until it has read them).
-pub fn things_now(src : sfbase::Source, station : String, thread : Double) -> (Int, Array[mbt_compat::MbtJson]) {
+pub fn things_now(src : sfbase::Source, station : String, thread : Double) -> (Int, Array[codec::Json]) {
   let v = src.topic("chatThings", things_params(station, thread)).get().value
   let counts = settings::field(v, "counts")
   let n = sfbase::count(counts, "media") + sfbase::count(counts, "files") + sfbase::count(counts, "links")
@@ -92,7 +92,7 @@ pub fn things_now(src : sfbase::Source, station : String, thread : Double) -> (I
 
 ///|
 /// What a pull request is called: its title once its card is read, else its repository and number.
-pub fn pull_title(pull : Option[mbt_compat::MbtJson]) -> String {
+pub fn pull_title(pull : Option[codec::Json]) -> String {
   match settings::text(pull, "title") {
     "" => settings::text(pull, "repository") + " #" + sfbase::count(pull, "number").to_string()
     t => t
@@ -102,7 +102,7 @@ pub fn pull_title(pull : Option[mbt_compat::MbtJson]) -> String {
 ///|
 /// What a pull request's line under its title says: how it stands (once it is not open), its repository and number, when it last changed
 /// (else when it was last said).
-fn pull_meta(pull : Option[mbt_compat::MbtJson]) -> String {
+fn pull_meta(pull : Option[codec::Json]) -> String {
   // (how it stands where it is no longer open: open is what one is, said by nothing)
   let parts = []
   match settings::text(pull, "state") {
@@ -162,9 +162,9 @@ enum ThingsState {
 }
 
 ///|
-fn things_state(v : Option[mbt_compat::MbtJson]) -> ThingsState {
+fn things_state(v : Option[codec::Json]) -> ThingsState {
   let has = things_has(v)
-  if !(v is Some(mbt_compat::MbtJson::Object(_))) || (has.length() == 0 && !settings::flag(v, "whole")) {
+  if !(v is Some(codec::Json::Object(_))) || (has.length() == 0 && !settings::flag(v, "whole")) {
     .ThingsWaiting
   } else if has.length() == 0 {
     .ThingsNone
@@ -175,14 +175,14 @@ fn things_state(v : Option[mbt_compat::MbtJson]) -> ThingsState {
 
 ///|
 /// The kinds a chat's things (`v`) has, in the order the page offers them.
-fn things_has(v : Option[mbt_compat::MbtJson]) -> Array[String] {
+fn things_has(v : Option[codec::Json]) -> Array[String] {
   let counts = settings::field(v, "counts")
   collections::arr_filter(thing_kinds, fn(k) { sfbase::count(counts, k) > 0 })
 }
 
 ///|
 /// What the kinds' choice says of each of `has`, how many of it `v` has after its name.
-fn things_labels(v : Option[mbt_compat::MbtJson], has : Array[String]) -> Array[String] {
+fn things_labels(v : Option[codec::Json], has : Array[String]) -> Array[String] {
   let counts = settings::field(v, "counts")
   collections::arr_map(has, fn(k) { thing_kind_name(k) + " " + sfbase::count(counts, k).to_string() })
 }
@@ -199,7 +199,7 @@ fn things_kind_of(chosen : String, has : Array[String]) -> String {
 
 ///|
 /// A file's, a link's or a pull request's row's name and the line under it (thing_row_node's).
-fn thing_words(kind : String, t : Option[mbt_compat::MbtJson]) -> (String, String) {
+fn thing_words(kind : String, t : Option[codec::Json]) -> (String, String) {
   let ago = settings::text(settings::field(settings::field(t, "time"), "createdAt"), "ago")
   let with_ago = fn(parts : Array[String]) {
     parts.push(ago)
@@ -225,9 +225,9 @@ fn thing_words(kind : String, t : Option[mbt_compat::MbtJson]) -> (String, Strin
 ///|
 /// What pressing a file's, a link's or a pull request's row does (thing_row_node's): a file in the preview, a link and a pull
 /// request in the browser.
-fn thing_open(r : sfbase::ChatRef, kind : String, t : Option[mbt_compat::MbtJson]) -> Unit {
+fn thing_open(r : sfbase::ChatRef, kind : String, t : Option[codec::Json]) -> Unit {
   if kind == "files" {
-    let a = sfbase::attachment_of(settings::field(t, "file").unwrap_or(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+    let a = sfbase::attachment_of(settings::field(t, "file").unwrap_or(codec::Json::Object(collections::ordered_map_new())))
     sfbase::open_preview(r.station, if a.owner != "" { a.owner } else { r.session }, a)
   } else {
     sfbase::open_link(settings::text(t, "url"))
@@ -237,9 +237,9 @@ fn thing_open(r : sfbase::ChatRef, kind : String, t : Option[mbt_compat::MbtJson
 ///|
 /// A thing's 在侧边打开 (thing_menu_at's `beside`): a file's, or a picture's of the chat (`kind` "files", "media"), where
 /// it is offered (beside_offered), opened in a tab beside the chat; None for anything else.
-fn thing_beside(r : sfbase::ChatRef, kind : String, t : Option[mbt_compat::MbtJson]) -> Option[() -> Unit] {
+fn thing_beside(r : sfbase::ChatRef, kind : String, t : Option[codec::Json]) -> Option[() -> Unit] {
   guard kind == "files" || kind == "media" else { return Option::None }
-  let a = sfbase::attachment_of(settings::field(t, "file").unwrap_or(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+  let a = sfbase::attachment_of(settings::field(t, "file").unwrap_or(codec::Json::Object(collections::ordered_map_new())))
   guard sfbase::beside_offered(a.path, a.name) else { return Option::None }
   let owner = if a.owner != "" { a.owner } else { r.session }
   Some(fn() { sfbase::open_preview(r.station, owner, a, beside=true) })
@@ -249,7 +249,7 @@ fn thing_beside(r : sfbase::ChatRef, kind : String, t : Option[mbt_compat::MbtJs
 /// A picture's or a video's width over its height as its tile shows it: its file's, else its ThumbHash's (own_size's,
 /// as the chat's; a square where neither says), kept between things_tallest and things_widest (more and its tile shows
 /// a part: a phone's long screenshot its top).
-fn media_aspect(t : mbt_compat::MbtJson) -> Double {
+fn media_aspect(t : codec::Json) -> Double {
   let f = settings::field(Some(t), "file")
   let (w, h) = (settings::number(f, "width"), settings::number(f, "height"))
   let a = if w > 0.0 && h > 0.0 {
@@ -423,9 +423,9 @@ enum ThingsRow {
   RowHead
   RowNoneFound
   RowDay(String)
-  RowSaid(mbt_compat::MbtJson)
-  RowTiles(Array[mbt_compat::MbtJson], Double)
-  RowThing(String, mbt_compat::MbtJson)
+  RowSaid(codec::Json)
+  RowTiles(Array[codec::Json], Double)
+  RowThing(String, codec::Json)
   RowMore
   RowFoot
 }
@@ -433,7 +433,7 @@ enum ThingsRow {
 ///|
 /// Whether row `b` says what `a` did (a value of the core's the same one, else what it says).
 fn things_row_same(a : ThingsRow, b : ThingsRow) -> Bool {
-  let json_same = fn(x : mbt_compat::MbtJson, y : mbt_compat::MbtJson) { physical_equal(x, y) || x == y }
+  let json_same = fn(x : codec::Json, y : codec::Json) { physical_equal(x, y) || x == y }
   match (a, b) {
     (RowHead, RowHead) | (RowNoneFound, RowNoneFound) | (RowMore, RowMore) | (RowFoot, RowFoot) => true
     (ThingsRow::RowDay(x), ThingsRow::RowDay(y)) => x == y
@@ -529,7 +529,7 @@ fn things_kind_read(was : signals::Ref[collections::OrderedSet[String]], other :
 /// What things_node shows of a chat's things once it has some (`value` as the core has them now, the kinds it `has`,
 /// the `kind` shown, `chosen` told as one is chosen), in `p`: its rows in a list, made as they come into sight,
 /// `side`'s sides (`sides` points each); at its top again as another kind is chosen.
-fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, at : ThingsAt, value : () -> Option[mbt_compat::MbtJson], has : () -> Array[String], kind : () -> String, chosen : signals::Signal[String], side : () -> ui::Style, sides : Double, away : (Double) -> Unit) -> Unit {
+fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, at : ThingsAt, value : () -> Option[codec::Json], has : () -> Array[String], kind : () -> String, chosen : signals::Signal[String], side : () -> ui::Style, sides : Double, away : (Double) -> Unit) -> Unit {
   // (its rows by the room it is given, filling the room the panel gives it)
   p.by_room(fn(p, given) {
     p.grow(.Is(1.0), loc="src/sfpages/things.mbt:537:5-537:20@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/things.mbt:537:5-537:46@stillfail") |> ignore
@@ -693,7 +693,7 @@ fn things_day_node(row : view::View, side : () -> ui::Style, day : () -> String)
 ///|
 /// The kinds a chat has to choose from, each with how many, and the field finding among the chosen kind's (the list's
 /// first row) in `row`: their choice across the row as the field under it is (a single kind its name alone).
-fn things_head_node(row : view::View, at : ThingsAt, value : () -> Option[mbt_compat::MbtJson], has : () -> Array[String], kind : () -> String, chosen : signals::Signal[String], side : () -> ui::Style, room : () -> Double) -> Unit {
+fn things_head_node(row : view::View, at : ThingsAt, value : () -> Option[codec::Json], has : () -> Array[String], kind : () -> String, chosen : signals::Signal[String], side : () -> ui::Style, room : () -> Double) -> Unit {
   sf::style_node(row, fn() { things_head.then(side()) }, loc="src/sfpages/things.mbt:724:3-724:57@stillfail")
   // (made again only as how many kinds it has changes, or how wide each is to be: their words as they are now; the
   // web's Segmented (drawn by its list, outside the sheet's narrow arrangement), each
@@ -726,7 +726,7 @@ fn things_head_node(row : view::View, at : ThingsAt, value : () -> Option[mbt_co
 ///|
 /// What a message sent its pictures and videos with says in `row`: when and who, then its
 /// first words, cut to the line.
-fn media_said_node(row : view::View, group : Option[mbt_compat::MbtJson]) -> Unit {
+fn media_said_node(row : view::View, group : Option[codec::Json]) -> Unit {
   let when = collections::arr_filter([settings::text(group, "clock"), settings::text(group, "by")], fn(s) { s != "" })
   row.box(fn(b) {
     sf::style_node(b, fn() { things_said }, loc="src/sfpages/things.mbt:765:5-765:44@stillfail")
@@ -745,9 +745,9 @@ fn media_said_node(row : view::View, group : Option[mbt_compat::MbtJson]) -> Uni
 /// (its top where it is longer than its tile), its likeness till it is here, round as a message's file is; a video's
 /// still (the station's, else its first frame drawn here: video_still_node) and its length in its foot corner.
 /// Pressed, the preview, a picture stepping through the chat's; held or right clicked, its menu.
-fn media_tile_node(line : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t : mbt_compat::MbtJson, w : Double, h : Double, away : (Double) -> Unit) -> Unit {
+fn media_tile_node(line : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t : codec::Json, w : Double, h : Double, away : (Double) -> Unit) -> Unit {
   let tv = Some(t)
-  let a = sfbase::attachment_of(settings::field(tv, "file").unwrap_or(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+  let a = sfbase::attachment_of(settings::field(tv, "file").unwrap_or(codec::Json::Object(collections::ordered_map_new())))
   let owner = if a.owner != "" { a.owner } else { r.session }
   let video = file_kind(a.name) == "video"
   let thumb = r.station + "/" + owner + "/" + a.path
@@ -835,7 +835,7 @@ fn media_tile_node(line : view::View, src : sfbase::Source, r : sfbase::ChatRef,
 /// A file, a link or a pull request of the chat's in `row`: its mark, what it is called and the
 /// line under it, 在对话中查看 at its end; the pointer's ground on it. Pressed, a file opens in the preview, a link and
 /// a pull request in the browser; held or right clicked, its menu.
-fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, kind : String, t : () -> Option[mbt_compat::MbtJson], away : (Double) -> Unit) -> Unit {
+fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, kind : String, t : () -> Option[codec::Json], away : (Double) -> Unit) -> Unit {
   let words = fn() { thing_words(kind, t()) }
   let pressed = fn() { thing_open(r, kind, signals::untracked(t)) }
   sf::action_box_node(row, fn() { words().0 }, fn(_) { pressed() }, fn(b) {

@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "signals"
 
@@ -10,7 +10,7 @@ test "chat_move_watch toasts localized reason on newer moveFailed and releases s
   sf::set_words(fill)
   sf::set_language(Some("en"))
   app.toast.set(ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
-  let row : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::String("k1"))]))))
+  let row : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("k1"))]))))
   let released : Array[String] = []
   let made = made_source(topic=fn(name, _) {
     if name == "chatRow" {
@@ -30,11 +30,11 @@ test "chat_move_watch toasts localized reason on newer moveFailed and releases s
   chat_move_watch(src, "s1", "k1", 100.0)
   // Next frame: stale failure (at <= prev_at) must not toast or release.
   held_build()
-  row.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::String("k1")), ("moveFailed", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("to", mbt_compat::MbtJson::String("s2")), ("toName", mbt_compat::MbtJson::String("Cedar")), ("error", mbt_compat::MbtJson::String("old error")), ("at", mbt_compat::MbtJson::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))])))]))))
+  row.set(Some(codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("old error")), ("at", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))])))]))))
   { let __mbt_aa_2 = toast_words(); let __mbt_aa_3 = ""; if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at chat_move_watch_wbtest.mbt:40") } }
   { let __mbt_aa_4 = released; if !(__mbt_aa_4 == []) { panic("assert_eq failed at chat_move_watch_wbtest.mbt:41") } }
   // Newer failure (at > prev_at) must toast with localized template + full reason and release subscription.
-  row.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::String("k1")), ("moveFailed", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("to", mbt_compat::MbtJson::String("s2")), ("toName", mbt_compat::MbtJson::String("Cedar")), ("error", mbt_compat::MbtJson::String("disk full on Cedar")), ("at", mbt_compat::MbtJson::Number(Double::from_bits(0x4069000000000000UL.reinterpret_as_int64()), Option::None))])))]))))
+  row.set(Some(codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("disk full on Cedar")), ("at", codec::Json::Number(Double::from_bits(0x4069000000000000UL.reinterpret_as_int64()), Option::None))])))]))))
   { let __mbt_aa_5 = toast_words(); let __mbt_aa_6 = "Failed to move to “Cedar”: disk full on Cedar"; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at chat_move_watch_wbtest.mbt:49") } }
   { let __mbt_aa_7 = released; let __mbt_aa_8 = ["chatRow"]; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at chat_move_watch_wbtest.mbt:50") } }
   sf::set_language(Option::None)
@@ -49,7 +49,7 @@ test "chat_move_watch releases subscription without toasting when chatRow become
   sf::set_words(fill)
   sf::set_language(Some("en"))
   app.toast.set(ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
-  let row : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("session", mbt_compat::MbtJson::String("k2"))]))))
+  let row : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("k2"))]))))
   let released : Array[String] = []
   let made = made_source(topic=fn(name, _) {
     if name == "chatRow" {
@@ -69,7 +69,7 @@ test "chat_move_watch releases subscription without toasting when chatRow become
   chat_move_watch(src, "s1", "k2", 0.0)
   // Next frame: chat moved away -> chatRow becomes Null: stop watching with no toast.
   held_build()
-  row.set(Some(mbt_compat::MbtJson::Null))
+  row.set(Some(codec::Json::Null))
   { let __mbt_aa_10 = toast_words(); let __mbt_aa_11 = ""; if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at chat_move_watch_wbtest.mbt:90") } }
   { let __mbt_aa_12 = released; let __mbt_aa_13 = ["chatRow"]; if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at chat_move_watch_wbtest.mbt:91") } }
   sf::set_language(Option::None)

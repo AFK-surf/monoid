@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sfbase"
@@ -16,7 +16,7 @@ import "utf16"
 ///|
 /// The fixture's chat (s-c1: what 林, the viewer, said there is 2, 6, 7 and on), opened wide, `w` wide; the calls made
 /// kept in `calls`, the history's (`chat.said.mine`) answered as `said` says where it says (None: the fixture's).
-fn recall_tester(calls : Array[Made], w? : Double, said? : (mbt_compat::MbtJson) -> Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]]) -> (ui::Tester, sfbase::Source) {
+fn recall_tester(calls : Array[Made], w? : Double, said? : (codec::Json) -> Option[Result[codec::Json, codec::Json]]) -> (ui::Tester, sfbase::Source) {
   let w = match w { Some(__mbt_v) => __mbt_v, None => 1280.0 }
   let said = match said { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
 
@@ -136,7 +136,7 @@ test "composer history: the earliest stays and says so; with nothing said before
   { let __mbt_aa_48 = t.find("最早一条") is Some(_); if !(__mbt_aa_48) { panic("assertion failed at composer_recall_wbtest.mbt:130: expected true") } }
   // an empty draft: no Esc said, its way back by ↓
   { let __mbt_aa_49 = t.find("Esc 回草稿") is Option::None; if !(__mbt_aa_49) { panic("assertion failed at composer_recall_wbtest.mbt:132: expected true") } }
-  let (t2, src2) = recall_tester([], said=fn(_) { Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([])), ("first", mbt_compat::MbtJson::True), ("ceiling", mbt_compat::MbtJson::Number(Double::from_bits(0x4026000000000000UL.reinterpret_as_int64()), Option::None))])))) })
+  let (t2, src2) = recall_tester([], said=fn(_) { Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([])), ("first", codec::Json::True), ("ceiling", codec::Json::Number(Double::from_bits(0x4026000000000000UL.reinterpret_as_int64()), Option::None))])))) })
   recall_up(t2)
   { let __mbt_aa_50 = recall_field(src2).text(); let __mbt_aa_51 = ""; if !(__mbt_aa_50 == __mbt_aa_51) { panic("assert_eq failed at composer_recall_wbtest.mbt:135") } }
   { let __mbt_aa_52 = t2.find("历史 · ") is Option::None && t2.find("最早一条") is Option::None; if !(__mbt_aa_52) { panic("assertion failed at composer_recall_wbtest.mbt:136: expected true") } }
@@ -176,8 +176,8 @@ test "composer history: the input method, the @ menu, a selection, a modifier an
 ///|
 test "composer history: the @ menu open keeps ↑ for its choices, a / or @ in a message shown opens no menu" {
   let calls : Array[Made] = []
-  let said = fn(_p : mbt_compat::MbtJson) -> Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]] {
-    Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s:3")), ("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("text", mbt_compat::MbtJson::String("/release-check 跑一下")), ("when", mbt_compat::MbtJson::String("14:05"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s:5")), ("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("text", mbt_compat::MbtJson::String("看 @发布 那条")), ("when", mbt_compat::MbtJson::String("14:06"))]))])), ("first", mbt_compat::MbtJson::True), ("ceiling", mbt_compat::MbtJson::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None))]))),)
+  let said = fn(_p : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
+    Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s:3")), ("seq", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("/release-check 跑一下")), ("when", codec::Json::String("14:05"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s:5")), ("seq", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("看 @发布 那条")), ("when", codec::Json::String("14:06"))]))])), ("first", codec::Json::True), ("ceiling", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None))]))),)
   }
   let (t, src) = recall_tester(calls, said=said)
   let f = recall_field(src)
@@ -203,8 +203,8 @@ test "composer history: the @ menu open keeps ↑ for its choices, a / or @ in a
 test "composer history: on a narrow field ↑ lands at the end of a long message's first line and goes on from there" {
   let calls : Array[Made] = []
   let long = "这一条说得很长：先把发布清单从头到尾过一遍，签名、更新日志、商店截图、深色模式，还有夜里的构建，再分人去做，最后统一验收"
-  let said = fn(_p : mbt_compat::MbtJson) -> Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]] {
-    Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s:3")), ("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("text", mbt_compat::MbtJson::String("更早的一句")), ("when", mbt_compat::MbtJson::String("14:05"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s:5")), ("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("text", mbt_compat::MbtJson::String(long)), ("when", mbt_compat::MbtJson::String("14:06"))]))])), ("first", mbt_compat::MbtJson::True), ("ceiling", mbt_compat::MbtJson::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None))]))),)
+  let said = fn(_p : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
+    Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s:3")), ("seq", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("更早的一句")), ("when", codec::Json::String("14:05"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s:5")), ("seq", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String(long)), ("when", codec::Json::String("14:06"))]))])), ("first", codec::Json::True), ("ceiling", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None))]))),)
   }
   let (t, src) = recall_tester(calls, w=390.0, said=said)
   let f = recall_field(src)
@@ -247,13 +247,13 @@ test "composer history: sent from a message shown, it goes as it shows and the d
   { let __mbt_aa_107 = t.find("历史 · ") is Option::None; if !(__mbt_aa_107) { panic("assertion failed at composer_recall_wbtest.mbt:259: expected true") } }
   let kept = collections::arr_filter(named(calls, "composer.recall"), fn(c) { settings::field(Some(c.params), "edits") is Some(_) })
   { let __mbt_aa_108 = kept.length() >= 2; let __mbt_aa_109 : String = "kept as changed, then let go of"; if !(__mbt_aa_108) { panic("assertion failed at composer_recall_wbtest.mbt:261: " + __mbt_aa_109) } }
-  { let __mbt_aa_110 = settings::field(Some(kept[kept.length() - 1].params), "edits"); let __mbt_aa_111 = Some(mbt_compat::MbtJson::Object(collections::ordered_map_new())); if !(__mbt_aa_110 == __mbt_aa_111) { panic("assert_eq failed at composer_recall_wbtest.mbt:262") } }
+  { let __mbt_aa_110 = settings::field(Some(kept[kept.length() - 1].params), "edits"); let __mbt_aa_111 = Some(codec::Json::Object(collections::ordered_map_new())); if !(__mbt_aa_110 == __mbt_aa_111) { panic("assert_eq failed at composer_recall_wbtest.mbt:262") } }
 }
 
 ///|
 test "composer history: older ones read while the station is not reached say to go on once it is, never the earliest" {
   let calls : Array[Made] = []
-  let said = fn(_p : mbt_compat::MbtJson) -> Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]] { Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([])), ("first", mbt_compat::MbtJson::False), ("ceiling", mbt_compat::MbtJson::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None)), ("waiting", mbt_compat::MbtJson::True)])))) }
+  let said = fn(_p : codec::Json) -> Option[Result[codec::Json, codec::Json]] { Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([])), ("first", codec::Json::False), ("ceiling", codec::Json::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None)), ("waiting", codec::Json::True)])))) }
   let (t, src) = recall_tester(calls, said=said)
   recall_up(t)
   { let __mbt_aa_112 = recall_field(src).text(); let __mbt_aa_113 = ""; if !(__mbt_aa_112 == __mbt_aa_113) { panic("assert_eq failed at composer_recall_wbtest.mbt:271") } }

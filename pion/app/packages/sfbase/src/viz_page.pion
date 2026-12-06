@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "sf"
 import "signals"
@@ -89,7 +89,7 @@ fn viz_frame_for(key : String, owner : Int) -> Option[VizFrame] {
 ///|
 /// What a page says to the app (the bridge's messages, relayed): who hears what it keeps, a failure, words to send.
 pub struct VizHears {
-  pub keep : Option[(mbt_compat::MbtJson) -> Unit]
+  pub keep : Option[(codec::Json) -> Unit]
   pub failed : Option[(String) -> Unit]
   pub follow_up : Option[(String) -> Bool]
 }
@@ -115,7 +115,7 @@ struct VizOsc {
 ///|
 /// What a page's view says, read (it says what it likes: a field that is not what it should be is let go).
 pub fn viz_said(f : VizFrame, hears : VizHears, words : String) -> Unit {
-  let m = match (match mbt_compat::mbt_json_parse(words) { Ok(__mbt_ok_24) => Some(__mbt_ok_24), Err(_) => None }) {
+  let m = match (match codec::parse_json(words) { Ok(__mbt_ok_24) => Some(__mbt_ok_24), Err(_) => None }) {
     Some(.Object(m)) => m
     _ => return
   }
@@ -123,7 +123,7 @@ pub fn viz_said(f : VizFrame, hears : VizHears, words : String) -> Unit {
     Option::Some(String("height")) =>
     if !f.page {
       match collections::ordered_map_get_mapkey(m, "height") {
-        Option::Some(mbt_compat::MbtJson::Number(h, _)) if h == h && h < 1.0e9 && h > 0.0 => {
+        Option::Some(codec::Json::Number(h, _)) if h == h && h < 1.0e9 && h > 0.0 => {
           let tall = h.ceil().to_int()
           if f.shown && tall == f.said_height {
             return
@@ -198,7 +198,7 @@ pub fn viz_said(f : VizFrame, hears : VizHears, words : String) -> Unit {
       }
     }
     Option::Some(String("state")) => {
-      let s = collections::ordered_map_get_mapkey(m, "state").unwrap_or(mbt_compat::MbtJson::Null)
+      let s = collections::ordered_map_get_mapkey(m, "state").unwrap_or(codec::Json::Null)
       if utf16::len(s.stringify()) <= viz_max_state {
         match hears.keep {
           Some(k) => k(s)
@@ -234,7 +234,7 @@ pub fn viz_said(f : VizFrame, hears : VizHears, words : String) -> Unit {
 /// The frame of `html` drawn as `key` by `owner` (a node's: viz_node): the one it has, else one no
 /// other has now (a chat's kept as it was left: the same view, not loaded again), else one made, a view of its own for
 /// each copy drawn at once.
-pub fn viz_frame_of(key : String, html : String, state : Option[mbt_compat::MbtJson], hears : VizHears, owner : Int, fill? : Bool, ground? : Int64) -> VizFrame {
+pub fn viz_frame_of(key : String, html : String, state : Option[codec::Json], hears : VizHears, owner : Int, fill? : Bool, ground? : Int64) -> VizFrame {
   let fill = match fill { Some(__mbt_v) => __mbt_v, None => false }
   let ground = match ground { Some(__mbt_v) => __mbt_v, None => sf::theme().p.bg }
 
@@ -313,7 +313,7 @@ pub fn viz_theme_tell(f : VizFrame, dark : Bool, ground : Int64) -> Unit {
     ",scheme:\"" +
     scheme +
     "\",sheets:" +
-    mbt_compat::MbtJson::Array(collections::arr_map(viz_sheets(), fn(h) { mbt_compat::MbtJson::String(h) })).stringify().replace("<", "\\u003c") +
+    codec::Json::Array(collections::arr_map(viz_sheets(), fn(h) { codec::Json::String(h) })).stringify().replace("<", "\\u003c") +
     "},\"*\");var g=document.getElementById(\"mbui-ground\");if(g)g.textContent=\":root:root{background:" +
     g +
     "}\"")
@@ -611,7 +611,7 @@ fn viz_full_node(n : view::View, src : Source, full : VizFull) -> Unit {
 
 ///|
 /// Visualization `full` read (`html`, what its widget kept: `state`) over the whole window in `n` (viz_full_node's).
-fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, state : Option[mbt_compat::MbtJson]) -> Unit {
+fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, state : Option[codec::Json]) -> Unit {
   let place = "full/" + full.station + "/" + full.key + "/" + full.path
   let hears : VizHears = VizHears::{
     keep: Some(fn(s) { viz_keep(src, full.station, full.key, full.path, s) }),
@@ -667,7 +667,7 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
         Some(widget) =>
         body.box(fn(b) {
           sf::style_node(b, fn() { viz_full_mbui_box }, loc="src/sfbase/viz_page.mbt:696:13-696:58@stillfail")
-          viz_mbui_node(b, place, widget, fn() { viz_state_of(full.station, full.key, full.path).unwrap_or(state.unwrap_or(mbt_compat::MbtJson::Null)) }, hears)
+          viz_mbui_node(b, place, widget, fn() { viz_state_of(full.station, full.key, full.path).unwrap_or(state.unwrap_or(codec::Json::Null)) }, hears)
         }, loc="src/sfbase/viz_page.mbt:695:11-698:13@stillfail")
         |> ignore
         Option::None => viz_page_fill_node(body, place, html, state, hears)
@@ -710,7 +710,7 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
 /// A page of its own (`html`, what its widget kept: `state`) drawn as `place` in `parent`, all of the room it is given:
 /// its view ui's native, kept past its node (viz_close lets it go), scrolling in itself; covered by the page's ground till
 /// it has drawn itself and its host has drawn it (viz_frame's cover). The theme told to it as it changes.
-fn viz_page_fill_node(parent : view::View, place : String, html : String, state : Option[mbt_compat::MbtJson], hears : VizHears) -> Unit {
+fn viz_page_fill_node(parent : view::View, place : String, html : String, state : Option[codec::Json], hears : VizHears) -> Unit {
   parent.box(fn(b) {
     sf::style_node(b, fn() { viz_fill }, loc="src/sfbase/viz_page.mbt:773:5-773:41@stillfail")
     // (its node's own: a view to each node drawing it)

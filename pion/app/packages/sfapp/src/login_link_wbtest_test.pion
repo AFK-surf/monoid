@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -17,7 +17,7 @@ test "a login's link: its sheet opened over the page in view" {
   sfbase::app.nav.push(sfbase::Page::Settings)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/login_link_wbtest.mbt:10:11-10:100@stillfail")
   t.run_for(ui::move_most_ms)
-  let target = sfbase::link_target(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("login")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1")), ("login", mbt_compat::MbtJson::String("login-2"))])))
+  let target = sfbase::link_target(codec::Json::Object(collections::ordered_map_from_array([("opens", codec::Json::String("login")), ("workspace", codec::Json::String("ws1")), ("station", codec::Json::String("st1")), ("login", codec::Json::String("login-2"))])))
   { let __mbt_aa_1 = sfbase::open_target(src, target, false, Option::None); if !(__mbt_aa_1) { panic("assertion failed at login_link_wbtest.mbt:13: expected true") } }
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -35,7 +35,7 @@ test "a station's 共享调试 link: its page" {
   let src = sffixture::fixture("settings")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/login_link_wbtest.mbt:28:11-28:100@stillfail")
   t.draw()
-  { let __mbt_aa_6 = sfbase::open_target(src, sfbase::link_target(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("adbShare")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1"))]))), false, Option::None); if !(__mbt_aa_6) { panic("assertion failed at login_link_wbtest.mbt:30: expected true") } }
+  { let __mbt_aa_6 = sfbase::open_target(src, sfbase::link_target(codec::Json::Object(collections::ordered_map_from_array([("opens", codec::Json::String("adbShare")), ("workspace", codec::Json::String("ws1")), ("station", codec::Json::String("st1"))]))), false, Option::None); if !(__mbt_aa_6) { panic("assertion failed at login_link_wbtest.mbt:30: expected true") } }
   t.draw()
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_7 = sfbase::app.nav.top() == sfbase::Page::Setting(.AdbShare("ws1/st1")); if !(__mbt_aa_7) { panic("assertion failed at login_link_wbtest.mbt:33: expected true") } }

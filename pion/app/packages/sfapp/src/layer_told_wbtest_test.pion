@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "motion"
 import "sf"
 import "sfbase"
@@ -104,7 +104,7 @@ test "⌘K in one kind's list, words typed, Escape: what was typed cleared first
 ///|
 /// The fixture's chat on a phone, its picture's page open (opened as 分享图片 in the chat's "…" does), at rest; `preview` and
 /// `finish` as publish_core's.
-fn publish_shown(preview? : () -> mbt_compat::MbtJson, finish? : Bool) -> ui::Tester {
+fn publish_shown(preview? : () -> codec::Json, finish? : Bool) -> ui::Tester {
   let preview = match preview { Some(__mbt_v) => __mbt_v, None => sffixture::fix_preview }
   let finish = match finish { Some(__mbt_v) => __mbt_v, None => true }
 
@@ -149,18 +149,18 @@ test "分享图片's page dismissed by Escape: closed as the key is taken; the f
 ///|
 /// The fixture's preview (fix_preview), Ana's message with a screen recording among its files too: its still in the
 /// picture as the chat draws a video's (its poster, the station's).
-fn preview_with_video() -> mbt_compat::MbtJson {
+fn preview_with_video() -> codec::Json {
   let p = sffixture::fix_preview()
   match p {
-    mbt_compat::MbtJson::Object(m) =>
+    codec::Json::Object(m) =>
     match collections::ordered_map_get_mapkey(m, "list") {
-      Some(mbt_compat::MbtJson::Array(list)) =>
+      Some(codec::Json::Array(list)) =>
       { for item in list {
         match item {
-          mbt_compat::MbtJson::Object(msg) =>
+          codec::Json::Object(msg) =>
           match collections::ordered_map_get_mapkey(msg, "attachments") {
-            Some(mbt_compat::MbtJson::Array(files)) if files.length() > 0 =>
-            files.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("演示录屏.mp4")), ("path", mbt_compat::MbtJson::String("/w/uploads/演示录屏.mp4")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x4130000000000000UL.reinterpret_as_int64()), Option::None))])))
+            Some(codec::Json::Array(files)) if files.length() > 0 =>
+            files.push(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("演示录屏.mp4")), ("path", codec::Json::String("/w/uploads/演示录屏.mp4")), ("size", codec::Json::Number(Double::from_bits(0x4130000000000000UL.reinterpret_as_int64()), Option::None))])))
             _ => ()
           }
           _ => ()

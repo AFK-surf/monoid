@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -61,19 +61,19 @@ test "who is on a screen: each view's device and mode; a member lets one go or a
     sffixture::fixture_reset()
     sf::presenters_reset()
     sf::set_words(sfbase::fill)
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let base = sffixture::fixture("settings")
-    let view = fn(id : String, name : String, control : Bool, more : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("device", mbt_compat::MbtJson::String("still.fail 桌面版 · 书房")), ("ago", mbt_compat::MbtJson::String("13 小时前")), ("control", (if control { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+    let view = fn(id : String, name : String, control : Bool, more : collections::OrderedMap[String, codec::Json]) -> codec::Json {
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("device", codec::Json::String("still.fail 桌面版 · 书房")), ("ago", codec::Json::String("13 小时前")), ("control", (if control { codec::Json::True } else { codec::Json::False }))])
       more.each(fn(k, v) { m.set(k, v) })
-      mbt_compat::MbtJson::Object(m)
+      codec::Json::Object(m)
     }
-    let may : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("may", mbt_compat::MbtJson::True)])
-    let screen : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("desktop")), ("views", mbt_compat::MbtJson::Array([view("v1", "Willow", true, may), view("v2", "Bob", false, may), view("v3", "Agent「部署」", true, ({ let __mbt_pairs_70_47 : Array[(String, mbt_compat::MbtJson)] = [("agent", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_70_47) }))]))]))
+    let may : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("may", codec::Json::True)])
+    let screen : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("views", codec::Json::Array([view("v1", "Willow", true, may), view("v2", "Bob", false, may), view("v3", "Agent「部署」", true, ({ let __mbt_pairs_70_47 : Array[(String, codec::Json)] = [("agent", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_70_47) }))]))]))
     let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "screens" {
         sfbase::Topic::{
-          value: Some(settings::obj([("screens", mbt_compat::MbtJson::Array([screen])), ("outdated", mbt_compat::MbtJson::False), ("control", mbt_compat::MbtJson::True), ("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True)]),),
+          value: Some(settings::obj([("screens", codec::Json::Array([screen])), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]),),
           error: Option::None,
           version: 1,
         }
@@ -82,7 +82,7 @@ test "who is on a screen: each view's device and mode; a member lets one go or a
       }
     }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
       if name.starts_with("screen.") { calls.push((name, params)) }
-      done(Ok(mbt_compat::MbtJson::Null))
+      done(Ok(codec::Json::Null))
     }, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
@@ -117,7 +117,7 @@ test "a failed software update shows its reason without a hover" {
     sf::set_words(sfbase::fill)
     let src = sffixture::fixture("settings")
     let reason = "文件可能已加密或损坏，请检查文件加密软件"
-    let update : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("station")), ("name", mbt_compat::MbtJson::String("Station")), ("installed", mbt_compat::MbtJson::True), ("updatable", mbt_compat::MbtJson::True), ("state", mbt_compat::MbtJson::String("failed")), ("shownText", mbt_compat::MbtJson::String("0.1.6814")), ("failedText", mbt_compat::MbtJson::String("更新失败")), ("message", mbt_compat::MbtJson::String(reason))]))
+    let update : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("failed")), ("shownText", codec::Json::String("0.1.6814")), ("failedText", codec::Json::String("更新失败")), ("message", codec::Json::String(reason))]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
       software_row_node(p, core, "ws1/st1", fn() { Some(update) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
@@ -137,7 +137,7 @@ test "a station's update said beside its name keeps clear of the name" {
     sf::presenters_reset()
     sf::set_words(sfbase::fill)
     let src = sffixture::fixture("settings")
-    let update : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("station")), ("name", mbt_compat::MbtJson::String("Station")), ("installed", mbt_compat::MbtJson::True), ("updatable", mbt_compat::MbtJson::True), ("state", mbt_compat::MbtJson::String("idle")), ("shownText", mbt_compat::MbtJson::String("0.1.8100")), ("done", mbt_compat::MbtJson::String("已更新到 0.1.8100，agent 未中断")), ("channel", mbt_compat::MbtJson::String("beta")), ("auto", mbt_compat::MbtJson::True)]))
+    let update : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("0.1.8100")), ("done", codec::Json::String("已更新到 0.1.8100，agent 未中断")), ("channel", codec::Json::String("beta")), ("auto", codec::Json::True)]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
       software_row_node(p, core, "ws1/st1", fn() { Some(update) }, true, fn() { false }, fn() { true }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
@@ -171,13 +171,13 @@ test "an incomplete Codex offers its manager an explicit npm repair" {
     sffixture::fixture_reset()
     sf::presenters_reset()
     sf::set_words(sfbase::fill)
-    let calls : Array[mbt_compat::MbtJson] = []
+    let calls : Array[codec::Json] = []
     let base = sffixture::fixture("settings")
     let src : sfbase::Source = { let __mbt_su_b_28 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_28.topic_read, topic_key: __mbt_su_b_28.topic_key, topic_keyed: __mbt_su_b_28.topic_keyed, topic_scope: __mbt_su_b_28.topic_scope, topic_alive: __mbt_su_b_28.topic_alive, topic_lease_own: __mbt_su_b_28.topic_lease_own, waits: __mbt_su_b_28.waits, generation: __mbt_su_b_28.generation, call: fn(name, params, done) {
       if name == "software.update" { calls.push(params) }
-      done(Ok(mbt_compat::MbtJson::Null))
+      done(Ok(codec::Json::Null))
     }, call_bytes: __mbt_su_b_28.call_bytes, read_bytes: __mbt_su_b_28.read_bytes, read_going: __mbt_su_b_28.read_going, stream: __mbt_su_b_28.stream, cancel: __mbt_su_b_28.cancel, sign_in: __mbt_su_b_28.sign_in, signing_in: __mbt_su_b_28.signing_in, sign_in_step: __mbt_su_b_28.sign_in_step, picture: __mbt_su_b_28.picture, picture_waits: __mbt_su_b_28.picture_waits, fatal: __mbt_su_b_28.fatal, file: __mbt_su_b_28.file, poster: __mbt_su_b_28.poster, draft_picture: __mbt_su_b_28.draft_picture, images: __mbt_su_b_28.images, now: __mbt_su_b_28.now, leave: __mbt_su_b_28.leave, release: __mbt_su_b_28.release, refresh: __mbt_su_b_28.refresh, read_only: __mbt_su_b_28.read_only, reads_ahead: __mbt_su_b_28.reads_ahead, asks_devices: __mbt_su_b_28.asks_devices, asks_outline: __mbt_su_b_28.asks_outline, switches_ahead: __mbt_su_b_28.switches_ahead, asks_station_updates: __mbt_su_b_28.asks_station_updates, asks_station_move: __mbt_su_b_28.asks_station_move, asks_station_workspaces: __mbt_su_b_28.asks_station_workspaces, asks_terminals: __mbt_su_b_28.asks_terminals, asks_agent_rates: __mbt_su_b_28.asks_agent_rates, swr_views: __mbt_su_b_28.swr_views, gates_opens: __mbt_su_b_28.gates_opens } }
-    let codex : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("codex")), ("name", mbt_compat::MbtJson::String("Codex")), ("installed", mbt_compat::MbtJson::True), ("repairable", mbt_compat::MbtJson::True), ("state", mbt_compat::MbtJson::String("idle")), ("shownText", mbt_compat::MbtJson::String("0.166.0")), ("note", mbt_compat::MbtJson::String("Codex 缺少执行组件"))]))
+    let codex : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("codex")), ("name", codec::Json::String("Codex")), ("installed", codec::Json::True), ("repairable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("0.166.0")), ("note", codec::Json::String("Codex 缺少执行组件"))]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
       software_row_node(p, core, "ws1/st1", fn() { Some(codex) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
@@ -264,7 +264,7 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
   // 2. Top-level Backup tab: unified settings + sequential multi-station apply sharing generatedKeys + station row navigation
   for __mbt_for_215 in [(390.0, 2), (1280.0, 0)] { let (w, platform) = __mbt_for_215;
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let t = setting_tester(.Backup, w, platform=platform, mode="settings-backup", h=2600.0, over=fn(s) {
       { let __mbt_su_b_80 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_80.topic_read, topic_key: __mbt_su_b_80.topic_key, topic_keyed: __mbt_su_b_80.topic_keyed, topic_scope: __mbt_su_b_80.topic_scope, topic_alive: __mbt_su_b_80.topic_alive, topic_lease_own: __mbt_su_b_80.topic_lease_own, waits: __mbt_su_b_80.waits, generation: __mbt_su_b_80.generation, call: fn(name, params, done) {
         if name == "copies.setSettings" {
@@ -272,7 +272,7 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
           // First station generates an encryption key + id for the newly added R2 Extra target
           if calls.length() == 1 &&
           collections::arr_iter(settings::items(Some(params), "s3")).any(fn(x) { settings::text(Some(x), "name") == "R2 Extra" }) {
-            done(Ok(settings::obj([("generatedKeys", settings::obj([("r2abc123", mbt_compat::MbtJson::String("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))]))]),))
+            done(Ok(settings::obj([("generatedKeys", settings::obj([("r2abc123", codec::Json::String("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))]))]),))
           } else {
             done(Ok(settings::obj([])))
           }
@@ -351,10 +351,10 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     { let __mbt_aa_143 = !settings::flag(Some(calls[0].1), "acceptOthers"); let __mbt_aa_144 : String = "acceptOthers false (st1): \{at}"; if !(__mbt_aa_143) { panic("assertion failed at station_page_wbtest.mbt:399: " + __mbt_aa_144) } }
     { let __mbt_aa_145 = settings::field(Some(calls[0].1), "uploadMbps") is Option::None; let __mbt_aa_146 : String = "unchanged uploadMbps omitted: \{at}"; if !(__mbt_aa_145) { panic("assertion failed at station_page_wbtest.mbt:400: " + __mbt_aa_146) } }
     { let __mbt_aa_147 = settings::field(Some(calls[0].1), "s3") is Option::None; let __mbt_aa_148 : String = "no s3 sent on batch manual edit: \{at}"; if !(__mbt_aa_147) { panic("assertion failed at station_page_wbtest.mbt:401: " + __mbt_aa_148) } }
-    { let __mbt_aa_149 = collections::arr_iter(settings::items(Some(calls[0].1), "stations")).any(fn(x) { x == mbt_compat::MbtJson::String("st2") }) &&
-      !collections::arr_iter(settings::items(Some(calls[0].1), "stations")).any(fn(x) { x == mbt_compat::MbtJson::String("st1") }); let __mbt_aa_150 : String = "st1 gets st2 and excludes self: \{at}"; if !(__mbt_aa_149) { panic("assertion failed at station_page_wbtest.mbt:402: " + __mbt_aa_150) } }
-    { let __mbt_aa_151 = collections::arr_iter(settings::items(Some(calls[1].1), "stations")).any(fn(x) { x == mbt_compat::MbtJson::String("st1") }) &&
-      !collections::arr_iter(settings::items(Some(calls[1].1), "stations")).any(fn(x) { x == mbt_compat::MbtJson::String("st2") }); let __mbt_aa_152 : String = "st2 gets st1 and excludes self: \{at}"; if !(__mbt_aa_151) { panic("assertion failed at station_page_wbtest.mbt:407: " + __mbt_aa_152) } }
+    { let __mbt_aa_149 = collections::arr_iter(settings::items(Some(calls[0].1), "stations")).any(fn(x) { x == codec::Json::String("st2") }) &&
+      !collections::arr_iter(settings::items(Some(calls[0].1), "stations")).any(fn(x) { x == codec::Json::String("st1") }); let __mbt_aa_150 : String = "st1 gets st2 and excludes self: \{at}"; if !(__mbt_aa_149) { panic("assertion failed at station_page_wbtest.mbt:402: " + __mbt_aa_150) } }
+    { let __mbt_aa_151 = collections::arr_iter(settings::items(Some(calls[1].1), "stations")).any(fn(x) { x == codec::Json::String("st1") }) &&
+      !collections::arr_iter(settings::items(Some(calls[1].1), "stations")).any(fn(x) { x == codec::Json::String("st2") }); let __mbt_aa_152 : String = "st2 gets st1 and excludes self: \{at}"; if !(__mbt_aa_151) { panic("assertion failed at station_page_wbtest.mbt:407: " + __mbt_aa_152) } }
     // Deleting a partial R2 target sends ONLY `s3` to the station that actually has it (not to st2)
     calls.clear()
     t.click(.Button, label="删除")
@@ -459,17 +459,17 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
   // 3. Per-station StationBackup page: flat config, acceptOthers, S3 form, 1.3x scale, English + 320px narrow
   for __mbt_for_290 in [(390.0, 2), (1280.0, 0)] { let (w, platform) = __mbt_for_290;
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let t = setting_tester(.StationBackup("ws1/st1"), w, platform=platform, mode="settings-backup-station", h=2600.0, over=fn(s) {
       { let __mbt_su_b_230 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_230.topic_read, topic_key: __mbt_su_b_230.topic_key, topic_keyed: __mbt_su_b_230.topic_keyed, topic_scope: __mbt_su_b_230.topic_scope, topic_alive: __mbt_su_b_230.topic_alive, topic_lease_own: __mbt_su_b_230.topic_lease_own, waits: __mbt_su_b_230.waits, generation: __mbt_su_b_230.generation, call: fn(name, params, done) {
         if name.starts_with("copies.") {
           calls.push((name, params))
           if name == "copies.testS3" {
-            done(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
+            done(Ok(settings::obj([("ok", codec::Json::True)])))
             return
           }
           if name == "copies.setSettings" {
-            done(Ok(settings::obj([("generatedKeys", settings::obj([("r2-new", mbt_compat::MbtJson::String("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))]))]),))
+            done(Ok(settings::obj([("generatedKeys", settings::obj([("r2-new", codec::Json::String("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))]))]),))
             return
           }
         }
@@ -566,7 +566,7 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
   let empty_h = setting_tester(.StationBackup("ws1/st1"), 390.0, platform=2, mode="settings-backup-station", h=2400.0, over=fn(s) {
     { let __mbt_su_b_317 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_317.topic_read, topic_key: __mbt_su_b_317.topic_key, topic_keyed: __mbt_su_b_317.topic_keyed, topic_scope: __mbt_su_b_317.topic_scope, topic_alive: __mbt_su_b_317.topic_alive, topic_lease_own: __mbt_su_b_317.topic_lease_own, waits: __mbt_su_b_317.waits, generation: __mbt_su_b_317.generation, call: fn(name, params, done) {
       if name == "copies.history" {
-        done(Ok(settings::obj([("records", mbt_compat::MbtJson::Array([]))])))
+        done(Ok(settings::obj([("records", codec::Json::Array([]))])))
         return
       }
       (s.call)(name, params, done)
@@ -578,7 +578,7 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
   let err_h = setting_tester(.StationBackup("ws1/st1"), 390.0, platform=2, mode="settings-backup-station", h=2400.0, over=fn(s) {
     { let __mbt_su_b_322 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_322.topic_read, topic_key: __mbt_su_b_322.topic_key, topic_keyed: __mbt_su_b_322.topic_keyed, topic_scope: __mbt_su_b_322.topic_scope, topic_alive: __mbt_su_b_322.topic_alive, topic_lease_own: __mbt_su_b_322.topic_lease_own, waits: __mbt_su_b_322.waits, generation: __mbt_su_b_322.generation, call: fn(name, params, done) {
       if name == "copies.history" {
-        done(Err(settings::obj([("code", mbt_compat::MbtJson::String("not_found")), ("message", mbt_compat::MbtJson::String("404 Not Found"))])))
+        done(Err(settings::obj([("code", codec::Json::String("not_found")), ("message", codec::Json::String("404 Not Found"))])))
         return
       }
       (s.call)(name, params, done)
@@ -594,7 +594,7 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
   { let __mbt_aa_329 = off.find("备份方式") is Option::None; let __mbt_aa_330 : String = "no write controls when offline"; if !(__mbt_aa_329) { panic("assertion failed at station_page_wbtest.mbt:683: " + __mbt_aa_330) } }
   { let __mbt_aa_331 = off.audit(); let __mbt_aa_332 : String = "offline audit"; if !(__mbt_aa_331 == []) { panic("assert_eq failed at station_page_wbtest.mbt:684" + ": " + __mbt_aa_332) } }
   // 6. Restore from S3 on StationBackup passes fromS3 (not fromStation)
-  let restore_calls : Array[(String, mbt_compat::MbtJson)] = []
+  let restore_calls : Array[(String, codec::Json)] = []
   let r = setting_tester(.StationBackup("ws1/st1"), 390.0, platform=2, mode="settings-backup-restore-s3", h=2400.0, over=fn(s) {
     { let __mbt_su_b_333 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_333.topic_read, topic_key: __mbt_su_b_333.topic_key, topic_keyed: __mbt_su_b_333.topic_keyed, topic_scope: __mbt_su_b_333.topic_scope, topic_alive: __mbt_su_b_333.topic_alive, topic_lease_own: __mbt_su_b_333.topic_lease_own, waits: __mbt_su_b_333.waits, generation: __mbt_su_b_333.generation, call: fn(name, params, done) {
       if name == "copies.restore" {
@@ -768,7 +768,7 @@ test "more than three GPUs continue on another row" {
 
 ///|
 test "a Windows station's 设置 switches running as administrator, waiting while Windows asks, with how it last failed" {
-  let asked : Array[mbt_compat::MbtJson] = []
+  let asked : Array[codec::Json] = []
   let t = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, over=fn(s) {
     { let __mbt_su_b_458 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_458.topic_read, topic_key: __mbt_su_b_458.topic_key, topic_keyed: __mbt_su_b_458.topic_keyed, topic_scope: __mbt_su_b_458.topic_scope, topic_alive: __mbt_su_b_458.topic_alive, topic_lease_own: __mbt_su_b_458.topic_lease_own, waits: __mbt_su_b_458.waits, generation: __mbt_su_b_458.generation, call: fn(name, params, done) {
       if name == "elevation.set" {
@@ -778,7 +778,7 @@ test "a Windows station's 设置 switches running as administrator, waiting whil
     }, call_bytes: __mbt_su_b_458.call_bytes, read_bytes: __mbt_su_b_458.read_bytes, read_going: __mbt_su_b_458.read_going, stream: __mbt_su_b_458.stream, cancel: __mbt_su_b_458.cancel, sign_in: __mbt_su_b_458.sign_in, signing_in: __mbt_su_b_458.signing_in, sign_in_step: __mbt_su_b_458.sign_in_step, picture: __mbt_su_b_458.picture, picture_waits: __mbt_su_b_458.picture_waits, fatal: __mbt_su_b_458.fatal, file: __mbt_su_b_458.file, poster: __mbt_su_b_458.poster, draft_picture: __mbt_su_b_458.draft_picture, images: __mbt_su_b_458.images, now: __mbt_su_b_458.now, leave: __mbt_su_b_458.leave, release: __mbt_su_b_458.release, refresh: __mbt_su_b_458.refresh, read_only: __mbt_su_b_458.read_only, reads_ahead: __mbt_su_b_458.reads_ahead, asks_devices: __mbt_su_b_458.asks_devices, asks_outline: __mbt_su_b_458.asks_outline, switches_ahead: __mbt_su_b_458.switches_ahead, asks_station_updates: __mbt_su_b_458.asks_station_updates, asks_station_move: __mbt_su_b_458.asks_station_move, asks_station_workspaces: __mbt_su_b_458.asks_station_workspaces, asks_terminals: __mbt_su_b_458.asks_terminals, asks_agent_rates: __mbt_su_b_458.asks_agent_rates, swr_views: __mbt_su_b_458.swr_views, gates_opens: __mbt_su_b_458.gates_opens } }
   }, ready=fn() {
     settings::station_parts.put("ws1/st1", "settings")
-    settings::fixture_elevation(Some(settings::obj([("on", mbt_compat::MbtJson::False), ("busy", mbt_compat::MbtJson::False), ("line", mbt_compat::MbtJson::String("agent 的命令都以管理员权限运行")), ("failed", mbt_compat::MbtJson::String("2 分钟内没人确认 UAC，已取消，设置没有改变")), ("canChange", mbt_compat::MbtJson::True)]),))
+    settings::fixture_elevation(Some(settings::obj([("on", codec::Json::False), ("busy", codec::Json::False), ("line", codec::Json::String("agent 的命令都以管理员权限运行")), ("failed", codec::Json::String("2 分钟内没人确认 UAC，已取消，设置没有改变")), ("canChange", codec::Json::True)]),))
   })
   t.run_for(ui::move_most_ms)
   scrolled_to(t, 390.0, "以管理员身份运行")
@@ -786,7 +786,7 @@ test "a Windows station's 设置 switches running as administrator, waiting whil
   t.click(.Switch, label="以管理员身份运行")
   t.draw()
   { let __mbt_aa_461 = asked.length(); let __mbt_aa_462 = 1; let __mbt_aa_463 : String = "switched"; if !(__mbt_aa_461 == __mbt_aa_462) { panic("assert_eq failed at station_page_wbtest.mbt:899" + ": " + __mbt_aa_463) } }
-  { let __mbt_aa_464 = settings::field(Some(asked[0]), "on"); let __mbt_aa_465 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_464 == __mbt_aa_465) { panic("assert_eq failed at station_page_wbtest.mbt:900") } }
+  { let __mbt_aa_464 = settings::field(Some(asked[0]), "on"); let __mbt_aa_465 = Some(codec::Json::True); if !(__mbt_aa_464 == __mbt_aa_465) { panic("assert_eq failed at station_page_wbtest.mbt:900") } }
   // (a change under way: the switch waits, not pressed again)
   t.run_for(ui::move_most_ms)
   t.click(.Switch, label="以管理员身份运行")
@@ -796,7 +796,7 @@ test "a Windows station's 设置 switches running as administrator, waiting whil
 
 ///|
 test "a Windows station's screen service switch shows its line and failure and toggles once while busy" {
-  let asked : Array[mbt_compat::MbtJson] = []
+  let asked : Array[codec::Json] = []
   let t = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, over=fn(s) {
     { let __mbt_su_b_469 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_469.topic_read, topic_key: __mbt_su_b_469.topic_key, topic_keyed: __mbt_su_b_469.topic_keyed, topic_scope: __mbt_su_b_469.topic_scope, topic_alive: __mbt_su_b_469.topic_alive, topic_lease_own: __mbt_su_b_469.topic_lease_own, waits: __mbt_su_b_469.waits, generation: __mbt_su_b_469.generation, call: fn(name, params, done) {
       if name == "screenService.set" {
@@ -806,7 +806,7 @@ test "a Windows station's screen service switch shows its line and failure and t
     }, call_bytes: __mbt_su_b_469.call_bytes, read_bytes: __mbt_su_b_469.read_bytes, read_going: __mbt_su_b_469.read_going, stream: __mbt_su_b_469.stream, cancel: __mbt_su_b_469.cancel, sign_in: __mbt_su_b_469.sign_in, signing_in: __mbt_su_b_469.signing_in, sign_in_step: __mbt_su_b_469.sign_in_step, picture: __mbt_su_b_469.picture, picture_waits: __mbt_su_b_469.picture_waits, fatal: __mbt_su_b_469.fatal, file: __mbt_su_b_469.file, poster: __mbt_su_b_469.poster, draft_picture: __mbt_su_b_469.draft_picture, images: __mbt_su_b_469.images, now: __mbt_su_b_469.now, leave: __mbt_su_b_469.leave, release: __mbt_su_b_469.release, refresh: __mbt_su_b_469.refresh, read_only: __mbt_su_b_469.read_only, reads_ahead: __mbt_su_b_469.reads_ahead, asks_devices: __mbt_su_b_469.asks_devices, asks_outline: __mbt_su_b_469.asks_outline, switches_ahead: __mbt_su_b_469.switches_ahead, asks_station_updates: __mbt_su_b_469.asks_station_updates, asks_station_move: __mbt_su_b_469.asks_station_move, asks_station_workspaces: __mbt_su_b_469.asks_station_workspaces, asks_terminals: __mbt_su_b_469.asks_terminals, asks_agent_rates: __mbt_su_b_469.asks_agent_rates, swr_views: __mbt_su_b_469.swr_views, gates_opens: __mbt_su_b_469.gates_opens } }
   }, ready=fn() {
     settings::station_parts.put("ws1/st1", "settings")
-    settings::fixture_screen_service(Some(settings::obj([("on", mbt_compat::MbtJson::False), ("busy", mbt_compat::MbtJson::False), ("line", mbt_compat::MbtJson::String("远程查看屏幕时可显示并点击 UAC 弹窗、管理员窗口和锁屏界面")), ("failed", mbt_compat::MbtJson::String("UAC 被拒绝，设置没有改变")), ("canChange", mbt_compat::MbtJson::True)]),))
+    settings::fixture_screen_service(Some(settings::obj([("on", codec::Json::False), ("busy", codec::Json::False), ("line", codec::Json::String("远程查看屏幕时可显示并点击 UAC 弹窗、管理员窗口和锁屏界面")), ("failed", codec::Json::String("UAC 被拒绝，设置没有改变")), ("canChange", codec::Json::True)]),))
   })
   t.run_for(ui::move_most_ms)
   scrolled_to(t, 390.0, "远程控制 UAC 与锁屏")
@@ -814,7 +814,7 @@ test "a Windows station's screen service switch shows its line and failure and t
   t.click(.Switch, label="远程控制 UAC 与锁屏")
   t.draw()
   { let __mbt_aa_472 = asked.length(); let __mbt_aa_473 = 1; let __mbt_aa_474 : String = "switched"; if !(__mbt_aa_472 == __mbt_aa_473) { panic("assert_eq failed at station_page_wbtest.mbt:947" + ": " + __mbt_aa_474) } }
-  { let __mbt_aa_475 = settings::field(Some(asked[0]), "on"); let __mbt_aa_476 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_475 == __mbt_aa_476) { panic("assert_eq failed at station_page_wbtest.mbt:948") } }
+  { let __mbt_aa_475 = settings::field(Some(asked[0]), "on"); let __mbt_aa_476 = Some(codec::Json::True); if !(__mbt_aa_475 == __mbt_aa_476) { panic("assert_eq failed at station_page_wbtest.mbt:948") } }
   t.run_for(ui::move_most_ms)
   t.click(.Switch, label="远程控制 UAC 与锁屏")
   t.draw()
@@ -823,7 +823,7 @@ test "a Windows station's screen service switch shows its line and failure and t
 
 ///|
 test "a station's ⋯ restarts it" {
-  let asked : Array[(String, mbt_compat::MbtJson)] = []
+  let asked : Array[(String, codec::Json)] = []
   let t = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, over=fn(s) { { let __mbt_su_b_480 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_480.topic_read, topic_key: __mbt_su_b_480.topic_key, topic_keyed: __mbt_su_b_480.topic_keyed, topic_scope: __mbt_su_b_480.topic_scope, topic_alive: __mbt_su_b_480.topic_alive, topic_lease_own: __mbt_su_b_480.topic_lease_own, waits: __mbt_su_b_480.waits, generation: __mbt_su_b_480.generation, call: fn(name, params, done) {
     if name == "station.restart" { asked.push((name, params)) }
     (s.call)(name, params, done)
@@ -835,12 +835,12 @@ test "a station's ⋯ restarts it" {
   t.tap_text("重启 station")
   t.draw()
   { let __mbt_aa_481 = asked.length(); let __mbt_aa_482 = 1; let __mbt_aa_483 : String = "asked"; if !(__mbt_aa_481 == __mbt_aa_482) { panic("assert_eq failed at station_page_wbtest.mbt:969" + ": " + __mbt_aa_483) } }
-  { let __mbt_aa_484 = settings::field(Some(asked[0].1), "station") is Some(mbt_compat::MbtJson::String(_)); if !(__mbt_aa_484) { panic("assertion failed at station_page_wbtest.mbt:970: expected true") } }
+  { let __mbt_aa_484 = settings::field(Some(asked[0].1), "station") is Some(codec::Json::String(_)); if !(__mbt_aa_484) { panic("assertion failed at station_page_wbtest.mbt:970: expected true") } }
 }
 
 ///|
 test "a station's 设置 switches sending its log to still.fail off" {
-  let asked : Array[mbt_compat::MbtJson] = []
+  let asked : Array[codec::Json] = []
   let t = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, over=fn(s) {
     { let __mbt_su_b_485 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_485.topic_read, topic_key: __mbt_su_b_485.topic_key, topic_keyed: __mbt_su_b_485.topic_keyed, topic_scope: __mbt_su_b_485.topic_scope, topic_alive: __mbt_su_b_485.topic_alive, topic_lease_own: __mbt_su_b_485.topic_lease_own, waits: __mbt_su_b_485.waits, generation: __mbt_su_b_485.generation, call: fn(name, params, done) {
       if name == "diagnostics.setLogs" {
@@ -855,7 +855,7 @@ test "a station's 设置 switches sending its log to still.fail off" {
   t.click(.Switch, label="发送运行日志给 still.fail")
   t.draw()
   { let __mbt_aa_488 = asked.length(); let __mbt_aa_489 = 1; let __mbt_aa_490 : String = "switched"; if !(__mbt_aa_488 == __mbt_aa_489) { panic("assert_eq failed at station_page_wbtest.mbt:999" + ": " + __mbt_aa_490) } }
-  { let __mbt_aa_491 = settings::field(Some(asked[0]), "logs"); let __mbt_aa_492 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_491 == __mbt_aa_492) { panic("assert_eq failed at station_page_wbtest.mbt:1000") } }
+  { let __mbt_aa_491 = settings::field(Some(asked[0]), "logs"); let __mbt_aa_492 = Some(codec::Json::False); if !(__mbt_aa_491 == __mbt_aa_492) { panic("assert_eq failed at station_page_wbtest.mbt:1000") } }
 }
 
 ///|
@@ -1107,7 +1107,7 @@ test "the variables' field follows the core's text that comes after the page ope
       if name == "agentEnvForm" {
         let (words, v) = env.get()
         sfbase::Topic::{
-          value: Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_1262_28 : Array[(String, mbt_compat::MbtJson)] = [("text", mbt_compat::MbtJson::String(words)), ("lines", mbt_compat::MbtJson::Array([])), ("errors", mbt_compat::MbtJson::Number(0.0, Option::None)), ("dirty", mbt_compat::MbtJson::False), ("pending", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(__mbt_pairs_1262_28) })),),
+          value: Some(codec::Json::Object(({ let __mbt_pairs_1262_28 : Array[(String, codec::Json)] = [("text", codec::Json::String(words)), ("lines", codec::Json::Array([])), ("errors", codec::Json::Number(0.0, Option::None)), ("dirty", codec::Json::False), ("pending", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_1262_28) })),),
           error: Option::None,
           version: v,
         }
@@ -1151,12 +1151,12 @@ test "two station variables editors share the draft without sharing editor state
   sf::set_words(sfbase::fill)
   let env : signals::Signal[(String, Int, Bool)] = signals::signal(("E2E_A=1", 1, false))
   let saving = signals::signal(false)
-  let edits : Array[mbt_compat::MbtJson] = []
+  let edits : Array[codec::Json] = []
   let base = sffixture::fixture("settings")
   let src : sfbase::Source = { let __mbt_su_b_571 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "agentEnvForm" {
       let (words, version, dirty) = env.get()
-      sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("text", mbt_compat::MbtJson::String(words)), ("lines", mbt_compat::MbtJson::Array([])), ("errors", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("dirty", (if dirty { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("pending", (if saving.get() { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))), error: Option::None, version: version }
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(words)), ("lines", codec::Json::Array([])), ("errors", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("dirty", (if dirty { codec::Json::True } else { codec::Json::False })), ("pending", (if saving.get() { codec::Json::True } else { codec::Json::False }))]))), error: Option::None, version: version }
     } else {
       base.topic(name, params).get().snapshot()
     }
@@ -1166,7 +1166,7 @@ test "two station variables editors share the draft without sharing editor state
       if settings::flag(settings::field(Some(params), "input"), "reset") {
         env.set(("E2E_A=1", 5, false))
       }
-      done(Ok(mbt_compat::MbtJson::Null))
+      done(Ok(codec::Json::Null))
     } else {
       (base.call)(name, params, done)
     }
@@ -1268,8 +1268,8 @@ test "a station's overview: its browser one row opening it, the agents' pages an
     sffixture::fixture_reset()
     sf::presenters_reset()
     sf::set_words(sfbase::fill)
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
-    let screens_topic : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("browser", mbt_compat::MbtJson::True), ("control", mbt_compat::MbtJson::True), ("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("screens", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("desktop")), ("kind", mbt_compat::MbtJson::String("desktop")), ("title", mbt_compat::MbtJson::String("Willow 的屏幕")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x40A7A00000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x409EB00000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("3024 × 1964 · 无人在看")), ("link", mbt_compat::MbtJson::String(""))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:u_mail")), ("kind", mbt_compat::MbtJson::String("browser")), ("userTab", mbt_compat::MbtJson::True), ("sleeping", mbt_compat::MbtJson::False), ("closable", mbt_compat::MbtJson::True), ("title", mbt_compat::MbtJson::String("收件箱 - Proton Mail")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("mail.proton.me · 1280 × 800")), ("link", mbt_compat::MbtJson::String(""))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:u_gh")), ("kind", mbt_compat::MbtJson::String("browser")), ("userTab", mbt_compat::MbtJson::True), ("sleeping", mbt_compat::MbtJson::True), ("closable", mbt_compat::MbtJson::True), ("title", mbt_compat::MbtJson::String("GitHub")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("已休眠 · github.com")), ("link", mbt_compat::MbtJson::String(""))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:t1")), ("kind", mbt_compat::MbtJson::String("browser")), ("closable", mbt_compat::MbtJson::True), ("title", mbt_compat::MbtJson::String("Sign in · Anthropic")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("浏览器标签页 · 1280 × 800")), ("link", mbt_compat::MbtJson::String(""))]))]))]))
+    let calls : Array[(String, codec::Json)] = []
+    let screens_topic : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("browser", codec::Json::True), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("kind", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的屏幕")), ("width", codec::Json::Number(Double::from_bits(0x40A7A00000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x409EB00000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("3024 × 1964 · 无人在看")), ("link", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_mail")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("sleeping", codec::Json::False), ("closable", codec::Json::True), ("title", codec::Json::String("收件箱 - Proton Mail")), ("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("mail.proton.me · 1280 × 800")), ("link", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_gh")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("sleeping", codec::Json::True), ("closable", codec::Json::True), ("title", codec::Json::String("GitHub")), ("width", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("已休眠 · github.com")), ("link", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:t1")), ("kind", codec::Json::String("browser")), ("closable", codec::Json::True), ("title", codec::Json::String("Sign in · Anthropic")), ("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("浏览器标签页 · 1280 × 800")), ("link", codec::Json::String(""))]))]))]))
     let base = sffixture::fixture("settings")
     let src : sfbase::Source = { let __mbt_su_b_629 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let tp = base.topic(name, params).get().snapshot()
@@ -1280,7 +1280,7 @@ test "a station's overview: its browser one row opening it, the agents' pages an
       }
     }, topic_key: __mbt_su_b_629.topic_key, topic_keyed: __mbt_su_b_629.topic_keyed, topic_scope: __mbt_su_b_629.topic_scope, topic_alive: __mbt_su_b_629.topic_alive, topic_lease_own: __mbt_su_b_629.topic_lease_own, waits: __mbt_su_b_629.waits, generation: __mbt_su_b_629.generation, call: fn(name, params, done) {
       if name.starts_with("screen.") { calls.push((name, params)) }
-      done(Ok(mbt_compat::MbtJson::Null))
+      done(Ok(codec::Json::Null))
     }, call_bytes: __mbt_su_b_629.call_bytes, read_bytes: __mbt_su_b_629.read_bytes, read_going: __mbt_su_b_629.read_going, stream: __mbt_su_b_629.stream, cancel: __mbt_su_b_629.cancel, sign_in: __mbt_su_b_629.sign_in, signing_in: __mbt_su_b_629.signing_in, sign_in_step: __mbt_su_b_629.sign_in_step, picture: __mbt_su_b_629.picture, picture_waits: __mbt_su_b_629.picture_waits, fatal: __mbt_su_b_629.fatal, file: __mbt_su_b_629.file, poster: __mbt_su_b_629.poster, draft_picture: __mbt_su_b_629.draft_picture, images: __mbt_su_b_629.images, now: __mbt_su_b_629.now, leave: __mbt_su_b_629.leave, release: __mbt_su_b_629.release, refresh: __mbt_su_b_629.refresh, read_only: __mbt_su_b_629.read_only, reads_ahead: __mbt_su_b_629.reads_ahead, asks_devices: __mbt_su_b_629.asks_devices, asks_outline: __mbt_su_b_629.asks_outline, switches_ahead: __mbt_su_b_629.switches_ahead, asks_station_updates: __mbt_su_b_629.asks_station_updates, asks_station_move: __mbt_su_b_629.asks_station_move, asks_station_workspaces: __mbt_su_b_629.asks_station_workspaces, asks_terminals: __mbt_su_b_629.asks_terminals, asks_agent_rates: __mbt_su_b_629.asks_agent_rates, swr_views: __mbt_su_b_629.swr_views, gates_opens: __mbt_su_b_629.gates_opens } }
     let core = sfbase::settings_core(src, rig_workspace)
     let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
@@ -1318,7 +1318,7 @@ test "a station's overview: its browser one row opening it, the agents' pages an
 ///|
 test "the station goes back to an earlier release: picked from its menu, asked, then asked of the station" {
   for __mbt_for_682 in page_cases { let (w, platform) = __mbt_for_682;
-    let calls : Array[mbt_compat::MbtJson] = []
+    let calls : Array[codec::Json] = []
     let t = setting_tester(.Station("ws1/st1"), w, platform=platform, mode="settings-station-back", h=2400.0, over=fn(s) {
       { let __mbt_su_b_659 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_659.topic_read, topic_key: __mbt_su_b_659.topic_key, topic_keyed: __mbt_su_b_659.topic_keyed, topic_scope: __mbt_su_b_659.topic_scope, topic_alive: __mbt_su_b_659.topic_alive, topic_lease_own: __mbt_su_b_659.topic_lease_own, waits: __mbt_su_b_659.waits, generation: __mbt_su_b_659.generation, call: fn(name, params, done) {
         if name == "software.update" { calls.push(params) }
@@ -1361,7 +1361,7 @@ test "gone back, updating by itself held till a newer release says so under the 
     sf::presenters_reset()
     sf::set_words(sfbase::fill)
     let src = sffixture::fixture("settings")
-    let held : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("station")), ("name", mbt_compat::MbtJson::String("Station")), ("installed", mbt_compat::MbtJson::True), ("updatable", mbt_compat::MbtJson::True), ("state", mbt_compat::MbtJson::String("idle")), ("shownText", mbt_compat::MbtJson::String("0.1.1290")), ("latest", mbt_compat::MbtJson::String("0.1.1300")), ("newer", mbt_compat::MbtJson::True), ("channel", mbt_compat::MbtJson::String("stable")), ("auto", mbt_compat::MbtJson::False), ("autoAfter", mbt_compat::MbtJson::String("0.1.1300"))]))
+    let held : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("0.1.1290")), ("latest", codec::Json::String("0.1.1300")), ("newer", codec::Json::True), ("channel", codec::Json::String("stable")), ("auto", codec::Json::False), ("autoAfter", codec::Json::String("0.1.1300"))]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
       software_row_node(p, core, "ws1/st1", fn() { Some(held) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
@@ -1376,7 +1376,7 @@ test "gone back, updating by itself held till a newer release says so under the 
 ///|
 test "an overridden station with autoWhen shows override status, hides auto switch, and restores official after confirm" {
   for __mbt_for_727 in page_cases { let (w, platform) = __mbt_for_727;
-    let calls : Array[mbt_compat::MbtJson] = []
+    let calls : Array[codec::Json] = []
     let t = setting_tester(.Station("ws1/st1"), w, platform=platform, mode="settings-station-override", h=2400.0, over=fn(s) {
       { let __mbt_su_b_690 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_690.topic_read, topic_key: __mbt_su_b_690.topic_key, topic_keyed: __mbt_su_b_690.topic_keyed, topic_scope: __mbt_su_b_690.topic_scope, topic_alive: __mbt_su_b_690.topic_alive, topic_lease_own: __mbt_su_b_690.topic_lease_own, waits: __mbt_su_b_690.waits, generation: __mbt_su_b_690.generation, call: fn(name, params, done) {
         if name == "software.update" { calls.push(params) }
@@ -1413,7 +1413,7 @@ test "an overridden station with autoWhen shows override status, hides auto swit
     sf::presenters_reset()
     sf::set_words(sfbase::fill)
     let src = sffixture::fixture("settings")
-    let row_json : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("station")), ("name", mbt_compat::MbtJson::String("Station")), ("installed", mbt_compat::MbtJson::True), ("updatable", mbt_compat::MbtJson::True), ("state", mbt_compat::MbtJson::String("idle")), ("shownText", mbt_compat::MbtJson::String("本地替换版（基于 0.1.1288）")), ("latest", mbt_compat::MbtJson::String("0.1.1300")), ("overridden", mbt_compat::MbtJson::True), ("overrideBase", mbt_compat::MbtJson::String("0.1.1288")), ("overrideKind", mbt_compat::MbtJson::String("overlay")), ("overrideNote", mbt_compat::MbtJson::String("mm2 overview 扇出热修复")), ("autoWhen", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("#8270"), mbt_compat::MbtJson::String("FB-123")])), ("channel", mbt_compat::MbtJson::String("stable")), ("auto", mbt_compat::MbtJson::False)]))
+    let row_json : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("本地替换版（基于 0.1.1288）")), ("latest", codec::Json::String("0.1.1300")), ("overridden", codec::Json::True), ("overrideBase", codec::Json::String("0.1.1288")), ("overrideKind", codec::Json::String("overlay")), ("overrideNote", codec::Json::String("mm2 overview 扇出热修复")), ("autoWhen", codec::Json::Array([codec::Json::String("#8270"), codec::Json::String("FB-123")])), ("channel", codec::Json::String("stable")), ("auto", codec::Json::False)]))
     let core = sfbase::settings_core(src, rig_workspace)
     let rt = station_part_tester(fn(p) {
       software_row_node(p, core, "ws1/st1", fn() { Some(row_json) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
@@ -1437,7 +1437,7 @@ test "an overridden station with autoHeld shows paused note and restore button c
     sf::presenters_reset()
     sf::set_words(sfbase::fill)
     let src = sffixture::fixture("settings")
-    let held : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("station")), ("name", mbt_compat::MbtJson::String("Station")), ("installed", mbt_compat::MbtJson::True), ("updatable", mbt_compat::MbtJson::True), ("state", mbt_compat::MbtJson::String("idle")), ("shownText", mbt_compat::MbtJson::String("本地替换版")), ("overridden", mbt_compat::MbtJson::True), ("autoHeld", mbt_compat::MbtJson::True), ("channel", mbt_compat::MbtJson::String("stable")), ("auto", mbt_compat::MbtJson::False)]))
+    let held : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("本地替换版")), ("overridden", codec::Json::True), ("autoHeld", codec::Json::True), ("channel", codec::Json::String("stable")), ("auto", codec::Json::False)]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
       software_row_node(p, core, "ws1/st1", fn() { Some(held) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
@@ -1474,7 +1474,7 @@ fn cpu_dial_at(t : ui::Tester, full : String, short : String) -> Option[(Double,
 ///|
 test "the CPU's dial pressed says how much is used, pressed again how much is idle, kept on this device" {
   for __mbt_for_769 in page_cases { let (w, platform) = __mbt_for_769;
-    let asked : Array[mbt_compat::MbtJson] = []
+    let asked : Array[codec::Json] = []
     let t = setting_tester(.Station("ws1/st1"), w, platform=platform, h=2400.0, over=fn(s) {
       { let __mbt_su_b_745 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_745.topic_read, topic_key: __mbt_su_b_745.topic_key, topic_keyed: __mbt_su_b_745.topic_keyed, topic_scope: __mbt_su_b_745.topic_scope, topic_alive: __mbt_su_b_745.topic_alive, topic_lease_own: __mbt_su_b_745.topic_lease_own, waits: __mbt_su_b_745.waits, generation: __mbt_su_b_745.generation, call: fn(name, params, done) {
         if name == "prefs.set" && settings::field(Some(params), "cpuDial") is Some(_) {
@@ -1529,13 +1529,13 @@ test "the stations' list says each machine's CPU the way this device has turned 
     let cpu = fn(words : String) { collections::arr_iter(t.semantics()).any(fn(n) { n.label == words && !n.hidden }) }
     { let __mbt_aa_770 = cpu("CPU 空闲 72%"); let __mbt_aa_771 : String = "idle at first: \{at}"; if !(__mbt_aa_770) { panic("assertion failed at station_page_wbtest.mbt:1761: " + __mbt_aa_771) } }
     let src = collections::opt_unwrap(made.v)
-    (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cpuDial", mbt_compat::MbtJson::String("busy"))])), sfbase::answer_unread)
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("cpuDial", codec::Json::String("busy"))])), sfbase::answer_unread)
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_772 = cpu("CPU 占用 28%"); let __mbt_aa_773 : String = "busy: \{at} " + collections::arr_map(t.semantics(), fn(n) { n.label }).join("|"); if !(__mbt_aa_772) { panic("assertion failed at station_page_wbtest.mbt:1765: " + __mbt_aa_773) } }
     { let __mbt_aa_774 = !cpu("CPU 空闲 72%"); let __mbt_aa_775 : String = "idle no longer: \{at}"; if !(__mbt_aa_774) { panic("assertion failed at station_page_wbtest.mbt:1766: " + __mbt_aa_775) } }
     // (the memory's says what is left whichever way)
     { let __mbt_aa_776 = said("剩 5.8 G") || said("5.8G"); let __mbt_aa_777 : String = "memory: \{at}"; if !(__mbt_aa_776) { panic("assertion failed at station_page_wbtest.mbt:1768: " + __mbt_aa_777) } }
-    (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("cpuDial", mbt_compat::MbtJson::Null)])), sfbase::answer_unread)
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("cpuDial", codec::Json::Null)])), sfbase::answer_unread)
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_778 = cpu("CPU 空闲 72%"); let __mbt_aa_779 : String = "idle again: \{at}"; if !(__mbt_aa_778) { panic("assertion failed at station_page_wbtest.mbt:1771: " + __mbt_aa_779) } }
     { let __mbt_aa_780 = t.audit(); let __mbt_aa_781 : String = at; if !(__mbt_aa_780 == []) { panic("assert_eq failed at station_page_wbtest.mbt:1772" + ": " + __mbt_aa_781) } }
@@ -1544,7 +1544,7 @@ test "the stations' list says each machine's CPU the way this device has turned 
 
 ///|
 test "the backup history says each run of syncs that went well to one place once, by its newest" {
-  let r = fn(id : String, target : String, status : String) { settings::obj([("id", mbt_compat::MbtJson::String(id)), ("kind", mbt_compat::MbtJson::String("sync")), ("target", mbt_compat::MbtJson::String(target)), ("status", mbt_compat::MbtJson::String(status))]) }
+  let r = fn(id : String, target : String, status : String) { settings::obj([("id", codec::Json::String(id)), ("kind", codec::Json::String("sync")), ("target", codec::Json::String(target)), ("status", codec::Json::String(status))]) }
   let runs = copies_history_runs([r("1", "cedar", "ok"), r("2", "r2", "ok"), r("3", "cedar", "ok"), r("4", "cedar", "error"), r("5", "cedar", "ok"), r("6", "cedar", "ok"), r("7", "r2", "ok")])
   { let __mbt_aa_783 = collections::arr_map(runs, fn(x) { settings::text(Some(x), "id") }); let __mbt_aa_784 = ["1", "2", "4", "5"]; if !(__mbt_aa_783 == __mbt_aa_784) { panic("assert_eq failed at station_page_wbtest.mbt:1793") } }
 }
@@ -1558,15 +1558,15 @@ test "Settings MCP tab: lists stations, toggles shared/enabled, reconnects, dele
     sffixture::fixture_reset()
     sf::presenters_reset()
     sf::set_words(sfbase::fill)
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let base = sffixture::fixture("settings")
     let src : sfbase::Source = { let __mbt_su_b_785 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_785.topic_read, topic_key: __mbt_su_b_785.topic_key, topic_keyed: __mbt_su_b_785.topic_keyed, topic_scope: __mbt_su_b_785.topic_scope, topic_alive: __mbt_su_b_785.topic_alive, topic_lease_own: __mbt_su_b_785.topic_lease_own, waits: __mbt_su_b_785.waits, generation: __mbt_su_b_785.generation, call: fn(name, params, done) {
       if name.starts_with("mcpServers.") {
         calls.push((name, params))
       }
-      done(Ok(mbt_compat::MbtJson::Null))
+      done(Ok(codec::Json::Null))
     }, call_bytes: __mbt_su_b_785.call_bytes, read_bytes: __mbt_su_b_785.read_bytes, read_going: __mbt_su_b_785.read_going, stream: __mbt_su_b_785.stream, cancel: __mbt_su_b_785.cancel, sign_in: __mbt_su_b_785.sign_in, signing_in: __mbt_su_b_785.signing_in, sign_in_step: __mbt_su_b_785.sign_in_step, picture: __mbt_su_b_785.picture, picture_waits: __mbt_su_b_785.picture_waits, fatal: __mbt_su_b_785.fatal, file: __mbt_su_b_785.file, poster: __mbt_su_b_785.poster, draft_picture: __mbt_su_b_785.draft_picture, images: __mbt_su_b_785.images, now: __mbt_su_b_785.now, leave: __mbt_su_b_785.leave, release: __mbt_su_b_785.release, refresh: __mbt_su_b_785.refresh, read_only: __mbt_su_b_785.read_only, reads_ahead: __mbt_su_b_785.reads_ahead, asks_devices: __mbt_su_b_785.asks_devices, asks_outline: __mbt_su_b_785.asks_outline, switches_ahead: __mbt_su_b_785.switches_ahead, asks_station_updates: __mbt_su_b_785.asks_station_updates, asks_station_move: __mbt_su_b_785.asks_station_move, asks_station_workspaces: __mbt_su_b_785.asks_station_workspaces, asks_terminals: __mbt_su_b_785.asks_terminals, asks_agent_rates: __mbt_su_b_785.asks_agent_rates, swr_views: __mbt_su_b_785.swr_views, gates_opens: __mbt_su_b_785.gates_opens } }
-    let servers : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("github")), ("transport", mbt_compat::MbtJson::String("stdio")), ("enabled", mbt_compat::MbtJson::True), ("shared", mbt_compat::MbtJson::True), ("command", mbt_compat::MbtJson::String("npx")), ("args", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("-y"), mbt_compat::MbtJson::String("@modelcontextprotocol/server-github")])), ("env", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("GITHUB_TOKEN", mbt_compat::MbtJson::String("ghp_1…9xyz"))]))), ("status", mbt_compat::MbtJson::String("ready")), ("toolCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("tools", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("create_issue")])), ("error", mbt_compat::MbtJson::Null)])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("name", mbt_compat::MbtJson::String("docs")), ("transport", mbt_compat::MbtJson::String("http")), ("enabled", mbt_compat::MbtJson::True), ("shared", mbt_compat::MbtJson::False), ("url", mbt_compat::MbtJson::String("https://docs.example.com/mcp")), ("headers", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("Authorization", mbt_compat::MbtJson::String("Beare…9xyz"))]))), ("status", mbt_compat::MbtJson::String("failed")), ("toolCount", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("tools", mbt_compat::MbtJson::Array([])), ("error", mbt_compat::MbtJson::String("HTTP 502"))]))]
+    let servers : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("github")), ("transport", codec::Json::String("stdio")), ("enabled", codec::Json::True), ("shared", codec::Json::True), ("command", codec::Json::String("npx")), ("args", codec::Json::Array([codec::Json::String("-y"), codec::Json::String("@modelcontextprotocol/server-github")])), ("env", codec::Json::Object(collections::ordered_map_from_array([("GITHUB_TOKEN", codec::Json::String("ghp_1…9xyz"))]))), ("status", codec::Json::String("ready")), ("toolCount", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("tools", codec::Json::Array([codec::Json::String("create_issue")])), ("error", codec::Json::Null)])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("docs")), ("transport", codec::Json::String("http")), ("enabled", codec::Json::True), ("shared", codec::Json::False), ("url", codec::Json::String("https://docs.example.com/mcp")), ("headers", codec::Json::Object(collections::ordered_map_from_array([("Authorization", codec::Json::String("Beare…9xyz"))]))), ("status", codec::Json::String("failed")), ("toolCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("tools", codec::Json::Array([])), ("error", codec::Json::String("HTTP 502"))]))]
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
       mcp_station_card_node(p, core, "ws1/st1", fn() { "Willow" }, fn() { servers }, fn() { true }, fn() { true })
@@ -1648,7 +1648,7 @@ test "Settings MCP tab: lists stations, toggles shared/enabled, reconnects, dele
     presented_in(t)
     { let __mbt_aa_849 = calls.length(); let __mbt_aa_850 = 3; if !(__mbt_aa_849 == __mbt_aa_850) { panic("assert_eq failed at station_page_wbtest.mbt:1922") } }
     { let __mbt_aa_851 = calls[2].0; let __mbt_aa_852 = "mcpServers.save"; if !(__mbt_aa_851 == __mbt_aa_852) { panic("assert_eq failed at station_page_wbtest.mbt:1923") } }
-    { let __mbt_aa_853 = settings::field(settings::field(Some(calls[2].1), "servers"), "github"); let __mbt_aa_854 = Some(mbt_compat::MbtJson::Null); if !(__mbt_aa_853 == __mbt_aa_854) { panic("assert_eq failed at station_page_wbtest.mbt:1924") } }
+    { let __mbt_aa_853 = settings::field(settings::field(Some(calls[2].1), "servers"), "github"); let __mbt_aa_854 = Some(codec::Json::Null); if !(__mbt_aa_853 == __mbt_aa_854) { panic("assert_eq failed at station_page_wbtest.mbt:1924") } }
 
     // Non-manager view hides add button and makes rows non-editable
     let t_ro = station_part_tester(fn(p) {
@@ -1672,9 +1672,9 @@ test "screens and terminals kept state (version < 0) show read-only list but dis
   terminals_here_kept.v = Some(true)
   let screens_ver : signals::Signal[Int] = signals::signal(-3)
   let terms_ver : signals::Signal[Int] = signals::signal(-3)
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
-  let screens_topic : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("browser", mbt_compat::MbtJson::True), ("control", mbt_compat::MbtJson::True), ("screens", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("display:1")), ("kind", mbt_compat::MbtJson::String("display")), ("title", mbt_compat::MbtJson::String("Willow 的屏幕")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("1920 × 1080")), ("link", mbt_compat::MbtJson::String(""))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:t1")), ("kind", mbt_compat::MbtJson::String("browser")), ("closable", mbt_compat::MbtJson::True), ("title", mbt_compat::MbtJson::String("Sign in · Anthropic")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", mbt_compat::MbtJson::String("浏览器标签页 · 1280 × 800")), ("link", mbt_compat::MbtJson::String(""))]))]))]))
-  let terms_topic : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("open", mbt_compat::MbtJson::True), ("terminals", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("term-1")), ("cwd", mbt_compat::MbtJson::String("/work/proj")), ("ended", mbt_compat::MbtJson::False), ("looking", mbt_compat::MbtJson::Array([]))]))]))]))
+  let calls : Array[(String, codec::Json)] = []
+  let screens_topic : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::True), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("display:1")), ("kind", codec::Json::String("display")), ("title", codec::Json::String("Willow 的屏幕")), ("width", codec::Json::Number(Double::from_bits(0x409E000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4090E00000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("1920 × 1080")), ("link", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:t1")), ("kind", codec::Json::String("browser")), ("closable", codec::Json::True), ("title", codec::Json::String("Sign in · Anthropic")), ("width", codec::Json::Number(Double::from_bits(0x4094000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("line", codec::Json::String("浏览器标签页 · 1280 × 800")), ("link", codec::Json::String(""))]))]))]))
+  let terms_topic : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("cwd", codec::Json::String("/work/proj")), ("ended", codec::Json::False), ("looking", codec::Json::Array([]))]))]))]))
   let base = sffixture::fixture("settings")
   let src : sfbase::Source = { let __mbt_su_b_865 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
@@ -1687,7 +1687,7 @@ test "screens and terminals kept state (version < 0) show read-only list but dis
     }
   }, topic_key: __mbt_su_b_865.topic_key, topic_keyed: __mbt_su_b_865.topic_keyed, topic_scope: __mbt_su_b_865.topic_scope, topic_alive: __mbt_su_b_865.topic_alive, topic_lease_own: __mbt_su_b_865.topic_lease_own, waits: __mbt_su_b_865.waits, generation: __mbt_su_b_865.generation, call: fn(name, params, done) {
     calls.push((name, params))
-    done(Ok(mbt_compat::MbtJson::Null))
+    done(Ok(codec::Json::Null))
   }, call_bytes: __mbt_su_b_865.call_bytes, read_bytes: __mbt_su_b_865.read_bytes, read_going: __mbt_su_b_865.read_going, stream: __mbt_su_b_865.stream, cancel: __mbt_su_b_865.cancel, sign_in: __mbt_su_b_865.sign_in, signing_in: __mbt_su_b_865.signing_in, sign_in_step: __mbt_su_b_865.sign_in_step, picture: __mbt_su_b_865.picture, picture_waits: __mbt_su_b_865.picture_waits, fatal: __mbt_su_b_865.fatal, file: __mbt_su_b_865.file, poster: __mbt_su_b_865.poster, draft_picture: __mbt_su_b_865.draft_picture, images: __mbt_su_b_865.images, now: __mbt_su_b_865.now, leave: __mbt_su_b_865.leave, release: __mbt_su_b_865.release, refresh: __mbt_su_b_865.refresh, read_only: __mbt_su_b_865.read_only, reads_ahead: __mbt_su_b_865.reads_ahead, asks_devices: __mbt_su_b_865.asks_devices, asks_outline: __mbt_su_b_865.asks_outline, switches_ahead: __mbt_su_b_865.switches_ahead, asks_station_updates: __mbt_su_b_865.asks_station_updates, asks_station_move: __mbt_su_b_865.asks_station_move, asks_station_workspaces: __mbt_su_b_865.asks_station_workspaces, asks_terminals: __mbt_su_b_865.asks_terminals, asks_agent_rates: __mbt_su_b_865.asks_agent_rates, swr_views: __mbt_su_b_865.swr_views, gates_opens: __mbt_su_b_865.gates_opens } }
   let core = sfbase::settings_core(src, rig_workspace)
   let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
@@ -1739,10 +1739,10 @@ test "screens and terminals kept state (version < 0) show read-only list but dis
 test "remote_node guards close and browser open while screens/terminals are retained (version -3) and recovers when fresh" {
   let screens_ver : signals::Signal[Int] = signals::signal(-3)
   let terms_ver : signals::Signal[Int] = signals::signal(-3)
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let base = sffixture::fixture("settings")
-  let screens_val : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("browser", mbt_compat::MbtJson::True), ("control", mbt_compat::MbtJson::True), ("screens", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:u_1")), ("kind", mbt_compat::MbtJson::String("browser")), ("userTab", mbt_compat::MbtJson::True), ("closable", mbt_compat::MbtJson::True), ("title", mbt_compat::MbtJson::String("Docs"))]))]))]))
-  let terms_val : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("open", mbt_compat::MbtJson::True), ("terminals", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("term-1")), ("cwd", mbt_compat::MbtJson::String("/work/proj")), ("ended", mbt_compat::MbtJson::False)]))]))]))
+  let screens_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::True), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_1")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("title", codec::Json::String("Docs"))]))]))]))
+  let terms_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("cwd", codec::Json::String("/work/proj")), ("ended", codec::Json::False)]))]))]))
   let src : sfbase::Source = { let __mbt_su_b_878 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "screens" {
       sfbase::Topic::{ value: Some(screens_val), error: Option::None, version: screens_ver.get() }
@@ -1753,7 +1753,7 @@ test "remote_node guards close and browser open while screens/terminals are reta
     }
   }, topic_key: __mbt_su_b_878.topic_key, topic_keyed: __mbt_su_b_878.topic_keyed, topic_scope: __mbt_su_b_878.topic_scope, topic_alive: __mbt_su_b_878.topic_alive, topic_lease_own: __mbt_su_b_878.topic_lease_own, waits: __mbt_su_b_878.waits, generation: __mbt_su_b_878.generation, call: fn(name, params, done) {
     calls.push((name, params))
-    done(Ok(mbt_compat::MbtJson::Null))
+    done(Ok(codec::Json::Null))
   }, call_bytes: __mbt_su_b_878.call_bytes, read_bytes: __mbt_su_b_878.read_bytes, read_going: __mbt_su_b_878.read_going, stream: __mbt_su_b_878.stream, cancel: __mbt_su_b_878.cancel, sign_in: __mbt_su_b_878.sign_in, signing_in: __mbt_su_b_878.signing_in, sign_in_step: __mbt_su_b_878.sign_in_step, picture: __mbt_su_b_878.picture, picture_waits: __mbt_su_b_878.picture_waits, fatal: __mbt_su_b_878.fatal, file: __mbt_su_b_878.file, poster: __mbt_su_b_878.poster, draft_picture: __mbt_su_b_878.draft_picture, images: __mbt_su_b_878.images, now: __mbt_su_b_878.now, leave: __mbt_su_b_878.leave, release: __mbt_su_b_878.release, refresh: __mbt_su_b_878.refresh, read_only: __mbt_su_b_878.read_only, reads_ahead: __mbt_su_b_878.reads_ahead, asks_devices: __mbt_su_b_878.asks_devices, asks_outline: __mbt_su_b_878.asks_outline, switches_ahead: __mbt_su_b_878.switches_ahead, asks_station_updates: __mbt_su_b_878.asks_station_updates, asks_station_move: __mbt_su_b_878.asks_station_move, asks_station_workspaces: __mbt_su_b_878.asks_station_workspaces, asks_terminals: __mbt_su_b_878.asks_terminals, asks_agent_rates: __mbt_su_b_878.asks_agent_rates, swr_views: __mbt_su_b_878.swr_views, gates_opens: __mbt_su_b_878.gates_opens } }
   let term_row : RemoteRow = RemoteRow::{
     key: "t/ws1/st1/term-1",
@@ -1802,9 +1802,9 @@ test "remote_node guards close and browser open while screens/terminals are reta
 test "remote_node and station_peek reject unconfirmed empty (0/None), retained (<0), and incapable states before write calls" {
   let screens_state : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 })
   let terms_state : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 })
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let base = sffixture::fixture("settings")
-  let src : sfbase::Source = { let __mbt_su_b_883 = base; let __mbt_su_f_884 : () -> Bool = fn() { true }; let __mbt_su_f_885 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_883 = base; let __mbt_su_f_884 : () -> Bool = fn() { true }; let __mbt_su_f_885 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     if name == "screens" {
       screens_state.get()
     } else if name == "terminals" {
@@ -1812,9 +1812,9 @@ test "remote_node and station_peek reject unconfirmed empty (0/None), retained (
     } else {
       (base.topic_read)(name, params)
     }
-  }; let __mbt_su_f_886 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_886 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push((name, params))
-    done(Ok(mbt_compat::MbtJson::Null))
+    done(Ok(codec::Json::Null))
   }; sfbase::Source::{ ..__mbt_su_b_883, asks_terminals: __mbt_su_f_884, topic_read: __mbt_su_f_885, call: __mbt_su_f_886 } }
   let core = sfbase::settings_core(src, rig_workspace)
 
@@ -1827,8 +1827,8 @@ test "remote_node and station_peek reject unconfirmed empty (0/None), retained (
   { let __mbt_aa_889 = calls.length(); let __mbt_aa_890 = 0; if !(__mbt_aa_889 == __mbt_aa_890) { panic("assert_eq failed at station_page_wbtest.mbt:2160") } }
 
   // 2. Retained (-2) with capable flags: still 0 writes and capabilities false.
-  let capable_screens : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("browser", mbt_compat::MbtJson::True), ("control", mbt_compat::MbtJson::True), ("screens", mbt_compat::MbtJson::Array([]))]))
-  let capable_terms : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("open", mbt_compat::MbtJson::True), ("terminals", mbt_compat::MbtJson::Array([]))]))
+  let capable_screens : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::True), ("screens", codec::Json::Array([]))]))
+  let capable_terms : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([]))]))
   screens_state.set(sfbase::Topic::{ value: Some(capable_screens), error: Option::None, version: -2 })
   terms_state.set(sfbase::Topic::{ value: Some(capable_terms), error: Option::None, version: -2 })
   { let __mbt_aa_891 = remote_can_term(src, "ws1/st1"); if __mbt_aa_891 { panic("assertion failed at station_page_wbtest.mbt:2167: expected false") } }
@@ -1839,7 +1839,7 @@ test "remote_node and station_peek reject unconfirmed empty (0/None), retained (
   { let __mbt_aa_893 = calls.length(); let __mbt_aa_894 = 0; if !(__mbt_aa_893 == __mbt_aa_894) { panic("assert_eq failed at station_page_wbtest.mbt:2172") } }
 
   // 3. Fresh (version >= 0) but browser/control disabled: 0 screen.openBrowser calls.
-  let readonly_screens : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("browser", mbt_compat::MbtJson::True), ("control", mbt_compat::MbtJson::False), ("screens", mbt_compat::MbtJson::Array([]))]))
+  let readonly_screens : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::False), ("screens", codec::Json::Array([]))]))
   screens_state.set(sfbase::Topic::{ value: Some(readonly_screens), error: Option::None, version: 1 })
   remote_open_station_browser_tab(src, "ws1", "ws1/st1")
   settings::open_station_browser(core, "ws1/st1")
@@ -1859,10 +1859,10 @@ test "remote_front_in and remote_row_step skip retained rows and select once con
   let screens_ver : signals::Signal[Int] = signals::signal(-3)
   let terms_ver : signals::Signal[Int] = signals::signal(-3)
   let base = sffixture::fixture("settings")
-  let screens_val : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("browser", mbt_compat::MbtJson::False), ("control", mbt_compat::MbtJson::False), ("screens", mbt_compat::MbtJson::Array([]))]))
-  let terms_val : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("open", mbt_compat::MbtJson::True), ("terminals", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("term-1")), ("cwd", mbt_compat::MbtJson::String("/work/proj")), ("ended", mbt_compat::MbtJson::False)]))]))]))
-  let stations_val : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("name", mbt_compat::MbtJson::String("Studio")), ("online", mbt_compat::MbtJson::True)]))])
-  let src : sfbase::Source = { let __mbt_su_b_900 = base; let __mbt_su_f_901 : () -> Bool = fn() { true }; let __mbt_su_f_902 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let screens_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::False), ("control", codec::Json::False), ("screens", codec::Json::Array([]))]))
+  let terms_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("cwd", codec::Json::String("/work/proj")), ("ended", codec::Json::False)]))]))]))
+  let stations_val : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Studio")), ("online", codec::Json::True)]))])
+  let src : sfbase::Source = { let __mbt_su_b_900 = base; let __mbt_su_f_901 : () -> Bool = fn() { true }; let __mbt_su_f_902 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     if name == "screens" {
       sfbase::Topic::{ value: Some(screens_val), error: Option::None, version: screens_ver.get() }
     } else if name == "terminals" {
@@ -1889,11 +1889,11 @@ test "remote_front_in and remote_row_step skip retained rows and select once con
 
 ///|
 test "remote_row_close re-verifies live target existence and capability at invocation time" {
-  let screens_val : signals::Signal[mbt_compat::MbtJson] = signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("browser", mbt_compat::MbtJson::True), ("control", mbt_compat::MbtJson::False), ("screens", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:u_1")), ("kind", mbt_compat::MbtJson::String("browser")), ("userTab", mbt_compat::MbtJson::True), ("closable", mbt_compat::MbtJson::True), ("title", mbt_compat::MbtJson::String("Docs"))]))]))])))
-  let terms_val : signals::Signal[mbt_compat::MbtJson] = signals::signal(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("open", mbt_compat::MbtJson::False), ("terminals", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("term-1")), ("cwd", mbt_compat::MbtJson::String("/work/proj")), ("ended", mbt_compat::MbtJson::False)]))]))])))
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let screens_val : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::False), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_1")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("title", codec::Json::String("Docs"))]))]))])))
+  let terms_val : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::False), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("cwd", codec::Json::String("/work/proj")), ("ended", codec::Json::False)]))]))])))
+  let calls : Array[(String, codec::Json)] = []
   let base = sffixture::fixture("settings")
-  let src : sfbase::Source = { let __mbt_su_b_909 = base; let __mbt_su_f_910 : () -> Bool = fn() { true }; let __mbt_su_f_911 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_909 = base; let __mbt_su_f_910 : () -> Bool = fn() { true }; let __mbt_su_f_911 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     if name == "screens" {
       sfbase::Topic::{ value: Some(screens_val.get()), error: Option::None, version: 1 }
     } else if name == "terminals" {
@@ -1901,9 +1901,9 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     } else {
       (base.topic_read)(name, params)
     }
-  }; let __mbt_su_f_912 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_912 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push((name, params))
-    done(Ok(mbt_compat::MbtJson::Null))
+    done(Ok(codec::Json::Null))
   }; sfbase::Source::{ ..__mbt_su_b_909, asks_terminals: __mbt_su_f_910, topic_read: __mbt_su_f_911, call: __mbt_su_f_912 } }
   let term_row : RemoteRow = RemoteRow::{
     key: "t/ws1/st1/term-1",
@@ -1939,8 +1939,8 @@ test "remote_row_close re-verifies live target existence and capability at invoc
   { let __mbt_aa_913 = calls.length(); let __mbt_aa_914 = 0; if !(__mbt_aa_913 == __mbt_aa_914) { panic("assert_eq failed at station_page_wbtest.mbt:2307") } }
 
   // 2. Fresh and capable, but target ended/removed or closable: false: still 0 write calls.
-  terms_val.set(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("open", mbt_compat::MbtJson::True), ("terminals", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("term-1")), ("cwd", mbt_compat::MbtJson::String("/work/proj")), ("ended", mbt_compat::MbtJson::True)]))]))])))
-  screens_val.set(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("known", mbt_compat::MbtJson::True), ("confirmed", mbt_compat::MbtJson::True), ("outdated", mbt_compat::MbtJson::False), ("browser", mbt_compat::MbtJson::True), ("control", mbt_compat::MbtJson::True), ("screens", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("browser:u_1")), ("kind", mbt_compat::MbtJson::String("browser")), ("closable", mbt_compat::MbtJson::False), ("title", mbt_compat::MbtJson::String("Docs"))]))]))])))
+  terms_val.set(codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("cwd", codec::Json::String("/work/proj")), ("ended", codec::Json::True)]))]))])))
+  screens_val.set(codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::True), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_1")), ("kind", codec::Json::String("browser")), ("closable", codec::Json::False), ("title", codec::Json::String("Docs"))]))]))])))
   remote_row_close(src, "ws1", term_row)
   remote_row_close(src, "ws1", tab_row)
   { let __mbt_aa_915 = calls.length(); let __mbt_aa_916 = 0; if !(__mbt_aa_915 == __mbt_aa_916) { panic("assert_eq failed at station_page_wbtest.mbt:2314") } }
@@ -1949,7 +1949,7 @@ test "remote_row_close re-verifies live target existence and capability at invoc
 ///|
 test "preset_others_content reactively updates as otherPresets topic changes" {
   let state : signals::Signal[Option[sfbase::TopicState]] = signals::signal(Some(sfbase::TopicState::{
-    value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reading", mbt_compat::MbtJson::False), ("presets", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p1")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("name", mbt_compat::MbtJson::String("Alpha Preset")), ("whose", mbt_compat::MbtJson::String("Bob")), ("summary", mbt_compat::MbtJson::String("app"))]))]))]))),
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Alpha Preset")), ("whose", codec::Json::String("Bob")), ("summary", codec::Json::String("app"))]))]))]))),
     error: Option::None,
     version: 1,
     waiting: false,
@@ -1963,7 +1963,7 @@ test "preset_others_content reactively updates as otherPresets topic changes" {
 
   // Late station answer arrives: Beta Preset appears reactively without reopening the panel.
   state.set(Some(sfbase::TopicState::{
-    value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reading", mbt_compat::MbtJson::False), ("presets", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p1")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("name", mbt_compat::MbtJson::String("Alpha Preset")), ("whose", mbt_compat::MbtJson::String("Bob")), ("summary", mbt_compat::MbtJson::String("app"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p2")), ("station", mbt_compat::MbtJson::String("ws1/st2")), ("name", mbt_compat::MbtJson::String("Beta Preset")), ("whose", mbt_compat::MbtJson::String("Eve")), ("summary", mbt_compat::MbtJson::String("lib"))]))]))]))),
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Alpha Preset")), ("whose", codec::Json::String("Bob")), ("summary", codec::Json::String("app"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p2")), ("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Beta Preset")), ("whose", codec::Json::String("Eve")), ("summary", codec::Json::String("lib"))]))]))]))),
     error: Option::None,
     version: 2,
     waiting: false,
@@ -1974,7 +1974,7 @@ test "preset_others_content reactively updates as otherPresets topic changes" {
 
   // Same-ID rename & summary clear updates row reactively in place.
   state.set(Some(sfbase::TopicState::{
-    value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reading", mbt_compat::MbtJson::False), ("presets", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p1")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("name", mbt_compat::MbtJson::String("Alpha Renamed")), ("whose", mbt_compat::MbtJson::String("Bob")), ("summary", mbt_compat::MbtJson::String(""))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p2")), ("station", mbt_compat::MbtJson::String("ws1/st2")), ("name", mbt_compat::MbtJson::String("Beta Preset")), ("whose", mbt_compat::MbtJson::String("Eve")), ("summary", mbt_compat::MbtJson::String("lib"))]))]))]))),
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p1")), ("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("Alpha Renamed")), ("whose", codec::Json::String("Bob")), ("summary", codec::Json::String(""))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p2")), ("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Beta Preset")), ("whose", codec::Json::String("Eve")), ("summary", codec::Json::String("lib"))]))]))]))),
     error: Option::None,
     version: 3,
     waiting: false,
@@ -1984,7 +1984,7 @@ test "preset_others_content reactively updates as otherPresets topic changes" {
   { let __mbt_aa_922 = t.find("Alpha Preset") is Option::None; if !(__mbt_aa_922) { panic("assertion failed at station_page_wbtest.mbt:2386: expected true") } }
 
   // Auth invalidation / removal clears list reactively.
-  state.set(Some(sfbase::TopicState::{ value: Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reading", mbt_compat::MbtJson::False), ("presets", mbt_compat::MbtJson::Array([]))]))), error: Option::None, version: 4, waiting: false }))
+  state.set(Some(sfbase::TopicState::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("presets", codec::Json::Array([]))]))), error: Option::None, version: 4, waiting: false }))
   t.draw()
   { let __mbt_aa_923 = t.find("Alpha Renamed") is Option::None; if !(__mbt_aa_923) { panic("assertion failed at station_page_wbtest.mbt:2391: expected true") } }
   { let __mbt_aa_924 = t.find("Beta Preset") is Option::None; if !(__mbt_aa_924) { panic("assertion failed at station_page_wbtest.mbt:2392: expected true") } }
@@ -1994,7 +1994,7 @@ test "preset_others_content reactively updates as otherPresets topic changes" {
 test "unprotected blocked station shows full-screen security-mode guidance, adapts by role/signing, switches reactively, and keeps online unprotected unchanged" {
   // 1. Signing owner on blocked unprotected station: full-screen guidance across sizes, scales, and zh/en
   for __mbt_for_948 in [(1280.0, 0), (390.0, 2)] { let (w, platform) = __mbt_for_948;
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let t = setting_tester(.Station("ws1/st1"), w, platform=platform, mode="settings-station-unprotected-blocked", h=900.0, over=fn(s) {
       { let __mbt_su_b_925 : sfbase::Source = s; sfbase::Source::{ topic_read: __mbt_su_b_925.topic_read, topic_key: __mbt_su_b_925.topic_key, topic_keyed: __mbt_su_b_925.topic_keyed, topic_scope: __mbt_su_b_925.topic_scope, topic_alive: __mbt_su_b_925.topic_alive, topic_lease_own: __mbt_su_b_925.topic_lease_own, waits: __mbt_su_b_925.waits, generation: __mbt_su_b_925.generation, call: fn(name, params, done) {
         calls.push((name, params))
@@ -2045,10 +2045,10 @@ test "unprotected blocked station shows full-screen security-mode guidance, adap
         let r = (s.topic_read)(name, params)
         if name == "station" {
           match r.value {
-            Some(mbt_compat::MbtJson::Object(m)) => {
+            Some(codec::Json::Object(m)) => {
               let copy = m.copy()
-              copy.set("protect", mbt_compat::MbtJson::False)
-              { let __mbt_su_b_950 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_950.error, version: __mbt_su_b_950.version } }
+              copy.set("protect", codec::Json::False)
+              { let __mbt_su_b_950 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_950.error, version: __mbt_su_b_950.version } }
             }
             _ => r
           }
@@ -2075,19 +2075,19 @@ test "unprotected blocked station shows full-screen security-mode guidance, adap
         let r = (s.topic_read)(name, params)
         if name == "station" {
           match r.value {
-            Some(mbt_compat::MbtJson::Object(m)) => {
+            Some(codec::Json::Object(m)) => {
               let copy = m.copy()
-              copy.set("protect", mbt_compat::MbtJson::False)
-              { let __mbt_su_b_965 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_965.error, version: __mbt_su_b_965.version } }
+              copy.set("protect", codec::Json::False)
+              { let __mbt_su_b_965 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_965.error, version: __mbt_su_b_965.version } }
             }
             _ => r
           }
         } else if name == "workspace" {
           match r.value {
-            Some(mbt_compat::MbtJson::Object(m)) => {
+            Some(codec::Json::Object(m)) => {
               let copy = m.copy()
-              copy.set("role", mbt_compat::MbtJson::String("member"))
-              { let __mbt_su_b_966 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_966.error, version: __mbt_su_b_966.version } }
+              copy.set("role", codec::Json::String("member"))
+              { let __mbt_su_b_966 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_966.error, version: __mbt_su_b_966.version } }
             }
             _ => r
           }
@@ -2114,20 +2114,20 @@ test "unprotected blocked station shows full-screen security-mode guidance, adap
         let r = (s.topic_read)(name, params)
         if name == "station" {
           match r.value {
-            Some(mbt_compat::MbtJson::Object(m)) => {
+            Some(codec::Json::Object(m)) => {
               let copy = m.copy()
-              copy.set("protect", mbt_compat::MbtJson::False)
-              copy.set("safeModeBlock", mbt_compat::MbtJson::Object(({ let __mbt_pairs_2559_56 : Array[(String, mbt_compat::MbtJson)] = [("reason", mbt_compat::MbtJson::String("tooOld")), ("canManage", (if (role == "owner") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]; collections::ordered_map_from_array(__mbt_pairs_2559_56) })))
-              { let __mbt_su_b_979 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_979.error, version: __mbt_su_b_979.version } }
+              copy.set("protect", codec::Json::False)
+              copy.set("safeModeBlock", codec::Json::Object(({ let __mbt_pairs_2559_56 : Array[(String, codec::Json)] = [("reason", codec::Json::String("tooOld")), ("canManage", (if (role == "owner") { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_2559_56) })))
+              { let __mbt_su_b_979 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_979.error, version: __mbt_su_b_979.version } }
             }
             _ => r
           }
         } else if name == "workspace" {
           match r.value {
-            Some(mbt_compat::MbtJson::Object(m)) => {
+            Some(codec::Json::Object(m)) => {
               let copy = m.copy()
-              copy.set("role", mbt_compat::MbtJson::String(role))
-              { let __mbt_su_b_980 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_980.error, version: __mbt_su_b_980.version } }
+              copy.set("role", codec::Json::String(role))
+              { let __mbt_su_b_980 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_980.error, version: __mbt_su_b_980.version } }
             }
             _ => r
           }
@@ -2155,13 +2155,13 @@ test "unprotected blocked station shows full-screen security-mode guidance, adap
           return r
         }
         match r.value {
-          Some(mbt_compat::MbtJson::Object(m)) => {
+          Some(codec::Json::Object(m)) => {
             let copy = m.copy()
-            copy.set("online", mbt_compat::MbtJson::True)
-            copy.set("unprotected", mbt_compat::MbtJson::False)
-            copy.set("protect", mbt_compat::MbtJson::False)
-            copy.set("problems", mbt_compat::MbtJson::Array([]))
-            { let __mbt_su_b_996 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_996.error, version: r.version + 1 } }
+            copy.set("online", codec::Json::True)
+            copy.set("unprotected", codec::Json::False)
+            copy.set("protect", codec::Json::False)
+            copy.set("problems", codec::Json::Array([]))
+            { let __mbt_su_b_996 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_996.error, version: r.version + 1 } }
           }
           _ => r
         }
@@ -2192,10 +2192,10 @@ test "unprotected blocked station shows full-screen security-mode guidance, adap
       let r = (s.topic_read)(name, params)
       if name == "station" {
         match r.value {
-          Some(mbt_compat::MbtJson::Object(m)) => {
+          Some(codec::Json::Object(m)) => {
             let copy = m.copy()
-            copy.set("blocked", mbt_compat::MbtJson::String(""))
-            { let __mbt_su_b_1014 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_1014.error, version: __mbt_su_b_1014.version } }
+            copy.set("blocked", codec::Json::String(""))
+            { let __mbt_su_b_1014 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_1014.error, version: __mbt_su_b_1014.version } }
           }
           _ => r
         }
@@ -2215,26 +2215,26 @@ test "unprotected blocked station shows full-screen security-mode guidance, adap
 test "Station 设置: legacyOrigin shows 云端域名 switch row and confirm dialog, calls station.switchToMonoid, and hides when cleared or offline" {
   for __mbt_for_1058 in page_cases { let (w, platform) = __mbt_for_1058;
     let legacy = signals::ref_new(true)
-    let asked : Array[(String, mbt_compat::MbtJson)] = []
+    let asked : Array[(String, codec::Json)] = []
     let t = setting_tester(.Station("ws1/st1"), w, platform=platform, h=1200.0, ready=fn() { settings::station_parts.put("ws1/st1", "settings") }, over=fn(base) {
-      { let __mbt_su_b_1023 = base; let __mbt_su_f_1024 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+      { let __mbt_su_b_1023 = base; let __mbt_su_f_1024 : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
         if name == "station.switchToMonoid" {
           asked.push((name, params))
           legacy.v = false
           settings::fixture_changed()
-          done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_2701_36 : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://app.monoid.build"))]; collections::ordered_map_from_array(__mbt_pairs_2701_36) }))))
+          done(Ok(codec::Json::Object(({ let __mbt_pairs_2701_36 : Array[(String, codec::Json)] = [("origin", codec::Json::String("https://app.monoid.build"))]; collections::ordered_map_from_array(__mbt_pairs_2701_36) }))))
         } else {
           (base.call)(name, params, done)
         }
-      }; let __mbt_su_f_1025 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+      }; let __mbt_su_f_1025 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
         settings::fixture_followed()
         let r = (base.topic_read)(name, params)
         if name == "station" && legacy.v {
           match r.value {
-            Some(mbt_compat::MbtJson::Object(m)) => {
+            Some(codec::Json::Object(m)) => {
               let copy = m.copy()
-              copy.set("legacyOrigin", mbt_compat::MbtJson::String("https://app.still.fail"))
-              { let __mbt_su_b_1026 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_1026.error, version: r.version + 1 } }
+              copy.set("legacyOrigin", codec::Json::String("https://app.still.fail"))
+              { let __mbt_su_b_1026 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_1026.error, version: r.version + 1 } }
             }
             _ => r
           }
@@ -2261,7 +2261,7 @@ test "Station 设置: legacyOrigin shows 云端域名 switch row and confirm dia
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_1045 = asked.length(); let __mbt_aa_1046 = 1; let __mbt_aa_1047 : String = at; if !(__mbt_aa_1045 == __mbt_aa_1046) { panic("assert_eq failed at station_page_wbtest.mbt:2741" + ": " + __mbt_aa_1047) } }
     { let __mbt_aa_1048 = asked[0].0; let __mbt_aa_1049 = "station.switchToMonoid"; let __mbt_aa_1050 : String = at; if !(__mbt_aa_1048 == __mbt_aa_1049) { panic("assert_eq failed at station_page_wbtest.mbt:2742" + ": " + __mbt_aa_1050) } }
-    { let __mbt_aa_1051 = asked[0].1; let __mbt_aa_1052 = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1"))])); let __mbt_aa_1053 : String = at; if !(__mbt_aa_1051 == __mbt_aa_1052) { panic("assert_eq failed at station_page_wbtest.mbt:2743" + ": " + __mbt_aa_1053) } }
+    { let __mbt_aa_1051 = asked[0].1; let __mbt_aa_1052 = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1"))])); let __mbt_aa_1053 : String = at; if !(__mbt_aa_1051 == __mbt_aa_1052) { panic("assert_eq failed at station_page_wbtest.mbt:2743" + ": " + __mbt_aa_1053) } }
     { let __mbt_aa_1054 = sf::presenting(); let __mbt_aa_1055 : String = at; if __mbt_aa_1054 { panic("assertion failed at station_page_wbtest.mbt:2744: " + __mbt_aa_1055) } }
     { let __mbt_aa_1056 = drawn_whole(t, "云端域名"); let __mbt_aa_1057 : String = at; if __mbt_aa_1056 { panic("assertion failed at station_page_wbtest.mbt:2745: " + __mbt_aa_1057) } }
   }
@@ -2271,11 +2271,11 @@ test "Station 设置: legacyOrigin shows 云端域名 switch row and confirm dia
       let r = (base.topic_read)(name, params)
       if name == "station" {
         match r.value {
-          Some(mbt_compat::MbtJson::Object(m)) => {
+          Some(codec::Json::Object(m)) => {
             let copy = m.copy()
-            copy.set("online", mbt_compat::MbtJson::False)
-            copy.set("legacyOrigin", mbt_compat::MbtJson::String("https://app.still.fail"))
-            { let __mbt_su_b_1060 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_1060.error, version: __mbt_su_b_1060.version } }
+            copy.set("online", codec::Json::False)
+            copy.set("legacyOrigin", codec::Json::String("https://app.still.fail"))
+            { let __mbt_su_b_1060 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_1060.error, version: __mbt_su_b_1060.version } }
           }
           _ => r
         }
@@ -2291,10 +2291,10 @@ test "Station 设置: legacyOrigin shows 云端域名 switch row and confirm dia
       let r = (base.topic_read)(name, params)
       if name == "station" {
         match r.value {
-          Some(mbt_compat::MbtJson::Object(m)) => {
+          Some(codec::Json::Object(m)) => {
             let copy = m.copy()
-            copy.set("legacyOrigin", mbt_compat::MbtJson::String("https://app.still.fail"))
-            { let __mbt_su_b_1064 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_1064.error, version: __mbt_su_b_1064.version } }
+            copy.set("legacyOrigin", codec::Json::String("https://app.still.fail"))
+            { let __mbt_su_b_1064 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_1064.error, version: __mbt_su_b_1064.version } }
           }
           _ => r
         }
@@ -2313,8 +2313,8 @@ test "Station 设置: legacyOrigin shows 云端域名 switch row and confirm dia
 test "online unprotected station and its profiles page show concise safeModeBlock strip with 1-click protect/update, and clear once protected" {
   // 1. Online unprotected station -> 1-click protect, 1-click update, fallback securityAction, member guidance, reactive clear
   for __mbt_for_1099 in [(1280.0, 0), (390.0, 2)] { let (w, platform) = __mbt_for_1099;
-    let block : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_2816_25 : Array[(String, mbt_compat::MbtJson)] = [("reason", mbt_compat::MbtJson::String("unprotected")), ("canManage", mbt_compat::MbtJson::True), ("canProtect", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_2816_25) }))))
-    let rpcs : Array[(String, mbt_compat::MbtJson)] = []
+    let block : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(({ let __mbt_pairs_2816_25 : Array[(String, codec::Json)] = [("reason", codec::Json::String("unprotected")), ("canManage", codec::Json::True), ("canProtect", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_2816_25) }))))
+    let rpcs : Array[(String, codec::Json)] = []
     let t = setting_tester(.Station("ws1/st1"), w, platform=platform, h=900.0, over=fn(base) {
       { let __mbt_su_b_1068 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
         let r = (base.topic_read)(name, params)
@@ -2322,15 +2322,15 @@ test "online unprotected station and its profiles page show concise safeModeBloc
           match (r.value, block.get()) {
             (Some(.Object(m)), Some(b)) => {
               let copy = m.copy()
-              copy.set("unprotected", mbt_compat::MbtJson::True)
+              copy.set("unprotected", codec::Json::True)
               copy.set("safeModeBlock", b)
-              { let __mbt_su_b_1069 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_1069.error, version: r.version + 1 } }
+              { let __mbt_su_b_1069 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_1069.error, version: r.version + 1 } }
             }
             (Some(.Object(m)), None) => {
               let copy = m.copy()
               copy.remove("unprotected") |> ignore
               copy.remove("safeModeBlock") |> ignore
-              { let __mbt_su_b_1070 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_1070.error, version: r.version + 2 } }
+              { let __mbt_su_b_1070 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(copy)), error: __mbt_su_b_1070.error, version: r.version + 2 } }
             }
             _ => r
           }
@@ -2340,7 +2340,7 @@ test "online unprotected station and its profiles page show concise safeModeBloc
       }, topic_key: __mbt_su_b_1068.topic_key, topic_keyed: __mbt_su_b_1068.topic_keyed, topic_scope: __mbt_su_b_1068.topic_scope, topic_alive: __mbt_su_b_1068.topic_alive, topic_lease_own: __mbt_su_b_1068.topic_lease_own, waits: __mbt_su_b_1068.waits, generation: __mbt_su_b_1068.generation, call: fn(name, params, done) {
         rpcs.push((name, params))
         if name == "lock.joinStation" || name == "software.update" {
-          done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_new())))
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
         } else {
           (base.call)(name, params, done)
         }
@@ -2356,7 +2356,7 @@ test "online unprotected station and its profiles page show concise safeModeBloc
 
     // Switch to tooOld + canUpdate -> 1-click 更新 calls software.update directly
     rpcs.clear()
-    block.set(Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_2870_33 : Array[(String, mbt_compat::MbtJson)] = [("reason", mbt_compat::MbtJson::String("tooOld")), ("canManage", mbt_compat::MbtJson::True), ("canUpdate", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_2870_33) }))))
+    block.set(Some(codec::Json::Object(({ let __mbt_pairs_2870_33 : Array[(String, codec::Json)] = [("reason", codec::Json::String("tooOld")), ("canManage", codec::Json::True), ("canUpdate", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_2870_33) }))))
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_1079 = t.find(sf::t("web-pages.stations.unprotected.bannerBodyTooOld")) is Some(_); let __mbt_aa_1080 : String = "tooOld body: \{dmath::format_double_shortest(w)}"; if !(__mbt_aa_1079) { panic("assertion failed at station_page_wbtest.mbt:2872: " + __mbt_aa_1080) } }
     { let __mbt_aa_1081 = t.query(.Button, label=sf::t("web-pages.security.join")) is Option::None; let __mbt_aa_1082 : String = "tooOld hides protect: \{dmath::format_double_shortest(w)}"; if !(__mbt_aa_1081) { panic("assertion failed at station_page_wbtest.mbt:2873: " + __mbt_aa_1082) } }
@@ -2366,7 +2366,7 @@ test "online unprotected station and its profiles page show concise safeModeBloc
     { let __mbt_aa_1085 = t.audit(); let __mbt_aa_1086 : String = "tooOld banner audit: \{dmath::format_double_shortest(w)} " + t.audit().join("; "); if !(__mbt_aa_1085 == []) { panic("assert_eq failed at station_page_wbtest.mbt:2877" + ": " + __mbt_aa_1086) } }
 
     // Plain member (canManage=false) -> contact admin copy, no action button
-    block.set(Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_2880_33 : Array[(String, mbt_compat::MbtJson)] = [("reason", mbt_compat::MbtJson::String("tooOld")), ("canManage", mbt_compat::MbtJson::False)]; collections::ordered_map_from_array(__mbt_pairs_2880_33) }))))
+    block.set(Some(codec::Json::Object(({ let __mbt_pairs_2880_33 : Array[(String, codec::Json)] = [("reason", codec::Json::String("tooOld")), ("canManage", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_2880_33) }))))
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_1087 = t.find(sf::t("web-pages.stations.unprotected.bannerBodyTooOldMember")) is Some(_); let __mbt_aa_1088 : String = "member tooOld body: \{dmath::format_double_shortest(w)}"; if !(__mbt_aa_1087) { panic("assertion failed at station_page_wbtest.mbt:2882: " + __mbt_aa_1088) } }
     { let __mbt_aa_1089 = t.query(.Button, label=sf::t("web-pages.stations.unprotected.securityAction")) is Option::None; let __mbt_aa_1090 : String = "member hides securityAction: \{dmath::format_double_shortest(w)}"; if !(__mbt_aa_1089) { panic("assertion failed at station_page_wbtest.mbt:2883: " + __mbt_aa_1090) } }
@@ -2381,20 +2381,20 @@ test "online unprotected station and its profiles page show concise safeModeBloc
   }
 
   // 2. Station's own Profiles page shows strip when station has safeModeBlock, navigates to Station for tooOld (!canUpdate), and clears once protected
-  let prof_block : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_2896_23 : Array[(String, mbt_compat::MbtJson)] = [("reason", mbt_compat::MbtJson::String("tooOld")), ("canManage", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_2896_23) }))))
+  let prof_block : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(({ let __mbt_pairs_2896_23 : Array[(String, codec::Json)] = [("reason", codec::Json::String("tooOld")), ("canManage", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_2896_23) }))))
   let tp = setting_tester(.Profiles("ws1/st1"), 1280.0, platform=0, h=900.0, over=fn(base) {
     { let __mbt_su_b_1100 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = (base.topic_read)(name, params)
       if name == "stations" {
         match r.value {
-          Some(mbt_compat::MbtJson::Array(list)) => {
+          Some(codec::Json::Array(list)) => {
             let next = collections::arr_map(list, fn(item) {
               match item {
-                mbt_compat::MbtJson::Object(m) if settings::text(Some(item), "station") == "ws1/st1" => {
+                codec::Json::Object(m) if settings::text(Some(item), "station") == "ws1/st1" => {
                   let copy = m.copy()
                   match prof_block.get() {
                     Some(b) => {
-                      copy.set("unprotected", mbt_compat::MbtJson::True)
+                      copy.set("unprotected", codec::Json::True)
                       copy.set("safeModeBlock", b)
                     }
                     Option::None => {
@@ -2402,12 +2402,12 @@ test "online unprotected station and its profiles page show concise safeModeBloc
                       copy.remove("safeModeBlock") |> ignore
                     }
                   }
-                  mbt_compat::MbtJson::Object(copy)
+                  codec::Json::Object(copy)
                 }
                 _ => item
               }
             })
-            { let __mbt_su_b_1101 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array(next)), error: __mbt_su_b_1101.error, version: r.version + (if prof_block.get() is Some(_) { 1 } else { 2 }) } }
+            { let __mbt_su_b_1101 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Array(next)), error: __mbt_su_b_1101.error, version: r.version + (if prof_block.get() is Some(_) { 1 } else { 2 }) } }
           }
           _ => r
         }

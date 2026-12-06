@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "halt"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -55,7 +55,7 @@ fn activity_card_tester(w : Double, h : Double, platform : Int) -> ui::Tester {
   let base = sffixture::fixture("chat-working")
   let src : sfbase::Source = { let __mbt_su_b_3 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
-    if name == "agentCard" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "key") != "s-c1" {
+    if name == "agentCard" && settings::text(Some(codec::Json::Object(params)), "key") != "s-c1" {
       sfbase::Topic::{ ..got, value: Option::None }
     } else {
       got
@@ -173,7 +173,7 @@ test "the viewer's own message taller than the list is followed to the end: its 
   lines.push("最后一行")
   sffixture::fix_later(1.0, fn() {
     let fc = sffixture::fix_chat("s-c1")
-    fc.sent.push(sffixture::msg(150, "person", sffixture::by_person("林"), lines.join("\n\n"), "刚刚", ({ let __mbt_pairs_167_74 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("me150")), ("mine", mbt_compat::MbtJson::True), ("said", mbt_compat::MbtJson::True)]; collections::ordered_map_from_array(__mbt_pairs_167_74) })))
+    fc.sent.push(sffixture::msg(150, "person", sffixture::by_person("林"), lines.join("\n\n"), "刚刚", ({ let __mbt_pairs_167_74 : Array[(String, codec::Json)] = [("ts", codec::Json::String("me150")), ("mine", codec::Json::True), ("said", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_167_74) })))
     fc.working = clock.v
   })
   sffixture::fix_clock_set(clock, clock.v + 1.0)
@@ -250,13 +250,13 @@ test "activity: an agent given words it has yet to take is at work: its line the
 ///|
 /// The working agent's chat on 小屏, its agent's `live` as the core client holds it (`live`: its version one more each
 /// time it is another value), the rest the fixture's.
-fn activity_live_chat(live : signals::Signal[mbt_compat::MbtJson]) -> ui::Tester {
+fn activity_live_chat(live : signals::Signal[codec::Json]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("chat-working")
   let version = signals::ref_new(0)
-  let seen : signals::Ref[Option[mbt_compat::MbtJson]] = signals::ref_new(Option::None)
+  let seen : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
   let src : sfbase::Source = { let __mbt_su_b_35 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
-    if name == "live" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "key") == "s-c1" {
+    if name == "live" && settings::text(Some(codec::Json::Object(params)), "key") == "s-c1" {
       let value = live.get()
       if !(seen.v is Some(v) && physical_equal(v, value)) {
         seen.v = Some(value)
@@ -291,10 +291,10 @@ fn activity_frame_after(t : ui::Tester, come : () -> Unit) -> (String, ui::TreeF
 /// sent the rest of the agent's state as it changed; the node page builds nothing for such a value either (the line's
 /// words as they were: its row's reads unchanged), shown here by one told. What changes the line, the line.
 test "activity: what its agent's stream changes beside the line builds nothing in the chat; what changes the line builds its row and says it" {
-  let now = fn(key : String, words : String) -> mbt_compat::MbtJson {
-    mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("text", mbt_compat::MbtJson::String(words)), ("mono", mbt_compat::MbtJson::True)]))
+  let now = fn(key : String, words : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("text", codec::Json::String(words)), ("mono", codec::Json::True)]))
   }
-  let live = signals::signal(({ let __mbt_asc_36 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("activity", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("now", now("call:1", sffixture::working_step))])))])); __mbt_asc_36 }), same=fn(a, b) { physical_equal(a, b) })
+  let live = signals::signal(({ let __mbt_asc_36 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("activity", codec::Json::Object(collections::ordered_map_from_array([("now", now("call:1", sffixture::working_step))])))])); __mbt_asc_36 }), same=fn(a, b) { physical_equal(a, b) })
   let t = activity_live_chat(live)
   { let __mbt_aa_37 = t.find(sffixture::working_step) is Some(_); let __mbt_aa_38 : String = "the line says its step"; if !(__mbt_aa_37) { panic("assertion failed at activity_wbtest.mbt:293: " + __mbt_aa_38) } }
   // a rate, a call's input growing, a step ended: nothing comes
@@ -303,10 +303,10 @@ test "activity: what its agent's stream changes beside the line builds nothing i
   { let __mbt_aa_42 = none.1 == { made: 0, let_go: 0, laid: 0, measured: 0, bindings: 0 }; let __mbt_aa_43 : String = "nothing made: \{repr_tuple([utf16::debug_quote(none.0), invar_dbg_tree_frame(none.1), invar_dbg_frame_perf(none.2)])}"; if !(__mbt_aa_42) { panic("assertion failed at activity_wbtest.mbt:297: " + __mbt_aa_43) } }
   // as the core sent it before: the rest of the agent's state changed, the line's words as they were
   let before = activity_frame_after(t, fn() {
-    live.set(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("activity", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("now", now("call:1", sffixture::working_step))]))), ("rate", mbt_compat::MbtJson::Number(Double::from_bits(0x404A000000000000UL.reinterpret_as_int64()), Option::None)), ("steps", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("s-3")), ("step", mbt_compat::MbtJson::String("tool")), ("tool", mbt_compat::MbtJson::String("Bash")), ("input", mbt_compat::MbtJson::String("{\"command\":\"pnpm exec tsgo")), ("startedAt", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))]))])))
+    live.set(codec::Json::Object(collections::ordered_map_from_array([("activity", codec::Json::Object(collections::ordered_map_from_array([("now", now("call:1", sffixture::working_step))]))), ("rate", codec::Json::Number(Double::from_bits(0x404A000000000000UL.reinterpret_as_int64()), Option::None)), ("steps", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("s-3")), ("step", codec::Json::String("tool")), ("tool", codec::Json::String("Bash")), ("input", codec::Json::String("{\"command\":\"pnpm exec tsgo")), ("startedAt", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))]))])))
   })
   t.run_for(ui::move_most_ms)
-  let changed = activity_frame_after(t, fn() { live.set(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("activity", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("now", now("call:2", "整理下一步"))])))]))) })
+  let changed = activity_frame_after(t, fn() { live.set(codec::Json::Object(collections::ordered_map_from_array([("activity", codec::Json::Object(collections::ordered_map_from_array([("now", now("call:2", "整理下一步"))])))]))) })
   t.run_for(ui::move_most_ms * 4.0)
   halt::println(("nothing told: \{repr_tuple([utf16::debug_quote(none.0), invar_dbg_tree_frame(none.1), invar_dbg_frame_perf(none.2)])}\nthe rest of its state told, the line as it was (before): \{repr_tuple([utf16::debug_quote(before.0), invar_dbg_tree_frame(before.1), invar_dbg_frame_perf(before.2)])}\nthe line changed: \{repr_tuple([utf16::debug_quote(changed.0), invar_dbg_tree_frame(changed.1), invar_dbg_frame_perf(changed.2)])}").to_string())
   { let __mbt_aa_44 = before.0; let __mbt_aa_45 = ""; let __mbt_aa_46 : String = "with the node page, non-line agent state changes build nothing: \{repr_tuple([utf16::debug_quote(before.0), invar_dbg_tree_frame(before.1), invar_dbg_frame_perf(before.2)])}"; if !(__mbt_aa_44 == __mbt_aa_45) { panic("assert_eq failed at activity_wbtest.mbt:310" + ": " + __mbt_aa_46) } }
@@ -324,7 +324,7 @@ test "activity: opens execution history within open_hold_ms when session.transcr
     new_run()
     sfdesk::set_history_shut(false)
     let base = sffixture::fixture("chat-working")
-    let held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
     let src : sfbase::Source = { let __mbt_su_b_56 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_56.topic_read, topic_key: __mbt_su_b_56.topic_key, topic_keyed: __mbt_su_b_56.topic_keyed, topic_scope: __mbt_su_b_56.topic_scope, topic_alive: __mbt_su_b_56.topic_alive, topic_lease_own: __mbt_su_b_56.topic_lease_own, waits: __mbt_su_b_56.waits, generation: __mbt_su_b_56.generation, call: fn(name, params, done) {
       if name == "session.transcript" {
         held.push(done)
@@ -351,7 +351,7 @@ test "activity: opens execution history within open_hold_ms when session.transcr
     }
     // When session.transcript answers later, the transcript line reveals smoothly with no layout jump.
     ui::came_from_outside()
-    held[0](Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("path", mbt_compat::MbtJson::String("/Users/lin/.claude/projects/release/7c1e5b2a-4f0d-4c8e-9a61-3b2f.jsonl"))]))))
+    held[0](Ok(codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String("/Users/lin/.claude/projects/release/7c1e5b2a-4f0d-4c8e-9a61-3b2f.jsonl"))]))))
     t.run_for(ui::move_most_ms)
     { let __mbt_aa_69 = t.find("7c1e5b2a-4f0d-4c8e-9a61-3b2f.jsonl") is Some(_); let __mbt_aa_70 : String = "again=\{again}: transcript path appears once answered"; if !(__mbt_aa_69) { panic("assertion failed at activity_wbtest.mbt:357: " + __mbt_aa_70) } }
   }
@@ -362,9 +362,9 @@ test "activity: pressing the row right of its words or while its words narrow st
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   new_run()
   let base = sffixture::fixture("chat-working")
-  let live = signals::signal(({ let __mbt_asc_71 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("activity", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("now", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("call:1")), ("text", mbt_compat::MbtJson::String(sffixture::working_step)), ("mono", mbt_compat::MbtJson::True)])))])))])); __mbt_asc_71 }), same=fn(a, b) { physical_equal(a, b) })
+  let live = signals::signal(({ let __mbt_asc_71 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("activity", codec::Json::Object(collections::ordered_map_from_array([("now", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("call:1")), ("text", codec::Json::String(sffixture::working_step)), ("mono", codec::Json::True)])))])))])); __mbt_asc_71 }), same=fn(a, b) { physical_equal(a, b) })
   let src : sfbase::Source = { let __mbt_su_b_72 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
-    if name == "live" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "key") == "s-c1" {
+    if name == "live" && settings::text(Some(codec::Json::Object(params)), "key") == "s-c1" {
       sfbase::Topic::{ value: Some(live.get()), error: Option::None, version: 1 }
     } else {
       base.topic(name, params).get().snapshot()
@@ -382,7 +382,7 @@ test "activity: pressing the row right of its words or while its words narrow st
   let px = wx + ww - 8.0
   let py = by + bh / 2.0
   t.press_at(px, py)
-  live.set(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("activity", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("now", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("call:2")), ("text", mbt_compat::MbtJson::String("短")), ("mono", mbt_compat::MbtJson::False)])))])))])))
+  live.set(codec::Json::Object(collections::ordered_map_from_array([("activity", codec::Json::Object(collections::ordered_map_from_array([("now", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("call:2")), ("text", codec::Json::String("短")), ("mono", codec::Json::False)])))])))])))
   t.run_for(later_step_shown_ms)
   { let __mbt_aa_78 = t.find("短") is Some(_); let __mbt_aa_79 : String = "step narrowed before release"; if !(__mbt_aa_78) { panic("assertion failed at activity_wbtest.mbt:394: " + __mbt_aa_79) } }
   t.release(px, py)

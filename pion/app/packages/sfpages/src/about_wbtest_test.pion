@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -63,7 +63,7 @@ test "关于 names the build for its channel" {
     let t = setting_tester(.About, 390.0, platform=2, over=fn(s) {
       { let __mbt_su_b_20 : sfbase::Source = s; sfbase::Source::{ topic_read: fn(name, params) {
         if name == "prefs" {
-          sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_54_40 : Array[(String, mbt_compat::MbtJson)] = [("productName", mbt_compat::MbtJson::String(product))]; collections::ordered_map_from_array(__mbt_pairs_54_40) }))), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(codec::Json::Object(({ let __mbt_pairs_54_40 : Array[(String, codec::Json)] = [("productName", codec::Json::String(product))]; collections::ordered_map_from_array(__mbt_pairs_54_40) }))), error: Option::None, version: 1 }
         } else {
           s.topic(name, params).get().snapshot()
         }
@@ -110,7 +110,7 @@ test "关于's version rows, at each width and with either hand: this build alon
     let t = setting_tester(.About, w, platform=platform, host=fn(_) { sffixture::fixture_updates() })
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     { let __mbt_aa_46 = t.query(view::Role::Link, label="检查更新") is Some(_); let __mbt_aa_47 : String = at; if !(__mbt_aa_46) { panic("assertion failed at about_wbtest.mbt:101: " + __mbt_aa_47) } }
-    sfbase::update.available.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("versionCode", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.1")), ("file", mbt_compat::MbtJson::String("android/stillfail-2.apk")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x41766D2DB0000000UL.reinterpret_as_int64()), Option::None))]))))
+    sfbase::update.available.set(Some(codec::Json::Object(collections::ordered_map_from_array([("versionCode", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", codec::Json::String("0.1.1")), ("file", codec::Json::String("android/stillfail-2.apk")), ("size", codec::Json::Number(Double::from_bits(0x41766D2DB0000000UL.reinterpret_as_int64()), Option::None))]))))
     // (its row makes its way in under 检查更新: looked at once there)
     t.run_for(ui::move_most_ms)
     // known, not handed to the host yet: offered, a row of its own under 检查更新 (still there); waiting for Wi‑Fi,
@@ -154,7 +154,7 @@ test "关于's version rows, at each width and with either hand: this build alon
 ///|
 test "关于's update row stays usable with the pointer over it as a download becomes ready between frames" {
   let t = setting_tester(.About, 1280.0, platform=0, host=fn(_) { sffixture::fixture_updates() })
-  sfbase::update.available.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("versionCode", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.1")), ("file", mbt_compat::MbtJson::String("android/stillfail-2.apk")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x41766D2DB0000000UL.reinterpret_as_int64()), Option::None))]))))
+  sfbase::update.available.set(Some(codec::Json::Object(collections::ordered_map_from_array([("versionCode", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", codec::Json::String("0.1.1")), ("file", codec::Json::String("android/stillfail-2.apk")), ("size", codec::Json::Number(Double::from_bits(0x41766D2DB0000000UL.reinterpret_as_int64()), Option::None))]))))
   t.draw()
   t.tells_update("{\"phase\":\"downloading\",\"percent\":40,\"error\":\"\",\"file\":\"stillfail-2.apk\"}")
   // (its row made its way in: the pointer put over it where it rests)
@@ -187,7 +187,7 @@ test "关于 where newer builds are not asked for (no source, as on iOS; no vers
 test "关于's 检查更新 pressed: the update dialog over the page asks still.fail cloud now, then says what it answered in place of a toast; 好 closes it" {
   for case in [(390.0, 2), (1280.0, 0)] {
     let (w, platform) = case
-    let asked : Array[(Result[mbt_compat::MbtJson, String]) -> Unit] = []
+    let asked : Array[(Result[codec::Json, String]) -> Unit] = []
     // (newer builds asked for as the app starts: the page made once with them)
     let t = setting_tester(.About, w, platform=platform, ready=fn() {
       sfbase::update_version.v = 2
@@ -201,7 +201,7 @@ test "关于's 检查更新 pressed: the update dialog over the page asks still.
     { let __mbt_aa_79 = sfbase::update_dialog_open(); let __mbt_aa_80 : String = at; if !(__mbt_aa_79) { panic("assertion failed at about_wbtest.mbt:194: " + __mbt_aa_80) } }
     { let __mbt_aa_81 = t.find("正在检查最新版本") is Some(_); let __mbt_aa_82 : String = at; if !(__mbt_aa_81) { panic("assertion failed at about_wbtest.mbt:195: " + __mbt_aa_82) } }
     { let __mbt_aa_83 = t.find("当前版本 0.1.2") is Some(_); let __mbt_aa_84 : String = at; if !(__mbt_aa_83) { panic("assertion failed at about_wbtest.mbt:196: " + __mbt_aa_84) } }
-    (asked[0])(Ok(mbt_compat::MbtJson::Null))
+    (asked[0])(Ok(codec::Json::Null))
     t.draw()
     t.draw()
     { let __mbt_aa_85 = t.find("已是最新版本") is Some(_); let __mbt_aa_86 : String = at; if !(__mbt_aa_85) { panic("assertion failed at about_wbtest.mbt:200: " + __mbt_aa_86) } }
@@ -216,7 +216,7 @@ test "关于's 检查更新 pressed: the update dialog over the page asks still.
 
 ///|
 test "the update dialog where still.fail cloud could not be asked: why, 重试 asks again" {
-  let asked : Array[(Result[mbt_compat::MbtJson, String]) -> Unit] = []
+  let asked : Array[(Result[codec::Json, String]) -> Unit] = []
   let t = setting_tester(.About, 1280.0, ready=fn() {
     sfbase::update_version.v = 2
     sfbase::set_update_source(Some(sfbase::UpdateSource::{ check: fn(_, now, done) { if now { asked.push(done) } }, url: fn(f) { f } }))
@@ -251,7 +251,7 @@ test "关于's 本机 Station, at each width and with either hand: where the app
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let calls : Array[(String, codec::Json)] = []
     let t = setting_tester(.About, w, platform=platform, host=fn(h) { h.set_app_said("local_station", about_local) }, over=fn(base) {
       { let __mbt_su_b_99 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_99.topic_read, topic_key: __mbt_su_b_99.topic_key, topic_keyed: __mbt_su_b_99.topic_keyed, topic_scope: __mbt_su_b_99.topic_scope, topic_alive: __mbt_su_b_99.topic_alive, topic_lease_own: __mbt_su_b_99.topic_lease_own, waits: __mbt_su_b_99.waits, generation: __mbt_su_b_99.generation, call: fn(name, params, done) {
         calls.push((name, params))
@@ -364,12 +364,12 @@ fn changelog_one_tab(base : sfbase::Source) -> sfbase::Source {
   { let __mbt_su_b_159 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let v = base.topic(name, params).get().snapshot()
     match v.value {
-      Some(mbt_compat::MbtJson::Object(o)) if name == "changelog" =>
+      Some(codec::Json::Object(o)) if name == "changelog" =>
       match collections::ordered_map_get_mapkey(o, "tabs") {
-        __mbt_mc_163 => match __mbt_mc_163 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_161)) => if __mbt_ap_161.length() >= 1 { let __mbt_el_164 = __mbt_ap_161[0]; match __mbt_el_164 { __mbt_pb_first_160 => { let first = __mbt_pb_first_160; {
+        __mbt_mc_163 => match __mbt_mc_163 { Option::Some(codec::Json::Array(__mbt_ap_161)) => if __mbt_ap_161.length() >= 1 { let __mbt_el_164 = __mbt_ap_161[0]; match __mbt_el_164 { __mbt_pb_first_160 => { let first = __mbt_pb_first_160; {
           let one = o.copy()
-          one.set("tabs", mbt_compat::MbtJson::Array([first]))
-          { let __mbt_su_b_162 : sfbase::Topic = v; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(one)), error: __mbt_su_b_162.error, version: __mbt_su_b_162.version } }
+          one.set("tabs", codec::Json::Array([first]))
+          { let __mbt_su_b_162 : sfbase::Topic = v; sfbase::Topic::{ value: Some(codec::Json::Object(one)), error: __mbt_su_b_162.error, version: __mbt_su_b_162.version } }
         } }, _ => match __mbt_mc_163 { _ => v } } } else { match __mbt_mc_163 { _ => v } }, _ => match __mbt_mc_163 { _ => v } }
       }
       _ => v
@@ -456,7 +456,7 @@ test "关于's 性能记录 where the host has no share sheet (Windows): the way
 ///|
 test "自动更新 in 关于, on unless turned off: off, a newer build is said but downloaded only at the person's word; on again, the one known downloaded by itself" {
   let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
-  let newer : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("versionCode", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.3")), ("file", mbt_compat::MbtJson::String("android/stillfail-3.apk")), ("sha256", mbt_compat::MbtJson::String("ab")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None))]))
+  let newer : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("versionCode", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", codec::Json::String("0.1.3")), ("file", codec::Json::String("android/stillfail-3.apk")), ("sha256", codec::Json::String("ab")), ("size", codec::Json::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None))]))
   let t = setting_tester(.About, 390.0, platform=2, over=fn(s) {
     kept.v = Some(s)
     s

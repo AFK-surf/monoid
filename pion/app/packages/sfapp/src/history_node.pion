@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -109,7 +108,7 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
 /// first and the page stays as it is, the tab shown pressed, till it is answered (in the press's frame where it is
 /// already): then they open as they did at the press (sfpages' history_details_open). 步骤 pressed meanwhile gives that
 /// up; 步骤 itself asks nothing.
-fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, agent : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, agent : () -> Option[codec::Json]) -> Unit {
   let s = fn() { settings::field(agent(), "session") }
   // (the tab pressed while what it shows is asked, and what waits for it)
   let pressed : signals::Signal[Option[Int]] = signals::signal(Option::None)
@@ -171,7 +170,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 ///|
 /// What can be done to the agent now: stop a turn while it runs or waits, let an idle process go; each a 28 disc, a
 /// spinner while it is asked.
-fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, agent : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, agent : () -> Option[codec::Json]) -> Unit {
   let s = fn() { settings::field(agent(), "session") }
   let key = fn() { settings::text(s(), "key") }
   let has_stop = fn() { sfpages::history_working(agent()) }
@@ -185,7 +184,7 @@ fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
         sf::disc_key_node(o, fn() { done }, fn() {
           let dkey = signals::untracked(dkey)
           if !sfbase::doing(dkey) {
-            sfbase::act(src, done, dkey, call, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("key", mbt_compat::MbtJson::String(key()))])), done=done)
+            sfbase::act(src, done, dkey, call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(key()))])), done=done)
           }
         }, side=28.0, ground=fn() { sf::theme().p.chip }, fn(k) {
           k.pick(at_once=true, fn() { sfbase::doing(dkey()) }, fn(i, busy) {

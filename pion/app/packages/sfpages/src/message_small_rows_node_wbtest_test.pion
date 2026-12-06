@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "sf"
 import "sfbase"
@@ -118,7 +118,7 @@ test "the line under a message waiting for a runtime: a red mark while it is mis
   let calls : Array[String] = []
   let src = sfbase::made_source(call=fn(name, _, done) {
     calls.push(name)
-    done(Ok(mbt_compat::MbtJson::Null))
+    done(Ok(codec::Json::Null))
   })
   let b = signals::signal(small_rows_install("missing"))
   let t = small_rows_new(390.0, fn(v, tips) {

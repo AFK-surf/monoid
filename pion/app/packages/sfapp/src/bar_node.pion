@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "motion"
 import "settings"
 import "sf"
@@ -1130,7 +1130,7 @@ fn bar_place_marks_node(b : view::View, src : sfbase::Source, ws : () -> Option[
       Some(w) => {
         let (glance, said) = sfbase::stations_at_glance(src, w.id)
         BarPlaceMarks::{
-          trouble: settings::field(sfbase::chats_topic(src, w.id).value, "trouble") is Some(mbt_compat::MbtJson::Object(_)),
+          trouble: settings::field(sfbase::chats_topic(src, w.id).value, "trouble") is Some(codec::Json::Object(_)),
           remote: sfpages::remote_agent_lit(src, w.id),
           glance: glance,
           said: said,

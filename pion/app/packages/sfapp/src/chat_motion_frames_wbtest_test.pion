@@ -1,7 +1,7 @@
+import "codec"
 import "collections"
 import "dmath"
 import "glass"
-import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "sfpages"
@@ -623,7 +623,7 @@ test "every frame, old page and nodes page: send-quote — composer white ground
   t.tap_text("发消息")
   t.type_text("看一下列表")
   let draft = sfbase::writing(src, sent_nodes_draft)
-  sfbase::writing_quote(src, draft, mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String("推送截图前要先登录 gh。")), ("ts", mbt_compat::MbtJson::String("ts10"))])))
+  sfbase::writing_quote(src, draft, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String("推送截图前要先登录 gh。")), ("ts", codec::Json::String("ts10"))])))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_79 = draft.field.text(); let __mbt_aa_80 = "看一下列表"; if !(__mbt_aa_79 == __mbt_aa_80) { panic("assert_eq failed at chat_motion_frames_wbtest.mbt:601") } }
   match back_round_ground(t) {

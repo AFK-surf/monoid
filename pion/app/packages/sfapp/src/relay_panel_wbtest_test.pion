@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -20,14 +20,14 @@ import "view"
 
 ///|
 /// The station's bots (three Slack ones of one workspace and a Feishu one), as `chat.relayPlaces` answers.
-fn relay_two_connects() -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("connects", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("slack-1")), ("kind", mbt_compat::MbtJson::String("slack")), ("name", mbt_compat::MbtJson::String("星火助手")), ("team", mbt_compat::MbtJson::String("星火")), ("places", mbt_compat::MbtJson::Array([]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("slack-2")), ("kind", mbt_compat::MbtJson::String("slack")), ("name", mbt_compat::MbtJson::String("星火二号")), ("team", mbt_compat::MbtJson::String("星火")), ("places", mbt_compat::MbtJson::Array([]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("slack-3")), ("kind", mbt_compat::MbtJson::String("slack")), ("name", mbt_compat::MbtJson::String("星火三号")), ("team", mbt_compat::MbtJson::String("星火")), ("places", mbt_compat::MbtJson::Array([]))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("feishu-1")), ("kind", mbt_compat::MbtJson::String("feishu")), ("name", mbt_compat::MbtJson::String("飞书助手")), ("team", mbt_compat::MbtJson::String("星火")), ("places", mbt_compat::MbtJson::Array([]))]))]))]))
+fn relay_two_connects() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("connects", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("slack-1")), ("kind", codec::Json::String("slack")), ("name", codec::Json::String("星火助手")), ("team", codec::Json::String("星火")), ("places", codec::Json::Array([]))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("slack-2")), ("kind", codec::Json::String("slack")), ("name", codec::Json::String("星火二号")), ("team", codec::Json::String("星火")), ("places", codec::Json::Array([]))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("slack-3")), ("kind", codec::Json::String("slack")), ("name", codec::Json::String("星火三号")), ("team", codec::Json::String("星火")), ("places", codec::Json::Array([]))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("feishu-1")), ("kind", codec::Json::String("feishu")), ("name", codec::Json::String("飞书助手")), ("team", codec::Json::String("星火")), ("places", codec::Json::Array([]))]))]))]))
 }
 
 ///|
 /// A row the picker offers (relay-pick.ts RelayRow).
-fn relay_row(connect : String, kind : String, id : String, name : String, note : String) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String(kind + ":T/" + id)), ("connect", mbt_compat::MbtJson::String(connect)), ("kind", mbt_compat::MbtJson::String(kind)), ("place", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("kind", mbt_compat::MbtJson::String("channel"))]))), ("name", mbt_compat::MbtJson::String(name)), ("note", mbt_compat::MbtJson::String(note)), ("aside", mbt_compat::MbtJson::Null)]))
+fn relay_row(connect : String, kind : String, id : String, name : String, note : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(kind + ":T/" + id)), ("connect", codec::Json::String(connect)), ("kind", codec::Json::String(kind)), ("place", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("kind", codec::Json::String("channel"))]))), ("name", codec::Json::String(name)), ("note", codec::Json::String(note)), ("aside", codec::Json::Null)]))
 }
 
 ///|
@@ -35,29 +35,29 @@ fn relay_row(connect : String, kind : String, id : String, name : String, note :
 /// its thread; "zzz", nothing that matches; "产", the Feishu bot's group; all asked for, three; else the one relayed to
 /// before under 最近接力过, 显示全部 3 个 under it, a connect not read. A place picked: who replies there (`via`), the
 /// one picked or 星火助手, in it; 星火二号 joins it as it relays, 星火三号 only a person there can invite.
-fn relay_made_view(params : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+fn relay_made_view(params : codec::Json) -> codec::Json {
   let query = settings::text(Some(params), "query")
   let chosen = match settings::opt_text(Some(params), "bot") {
     Some("slack-2") => "slack-2"
     _ => "slack-1"
   }
-  let base = fn(rows : Array[mbt_compat::MbtJson], recent : Bool, total : Int, empty : mbt_compat::MbtJson, unread : Array[mbt_compat::MbtJson], link : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
-    let view : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_from_array([("link", link), ("bot", mbt_compat::MbtJson::String("slack-1")), ("bots", mbt_compat::MbtJson::Array([])), ("rows", mbt_compat::MbtJson::Array(rows)), ("recent", (if recent { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("total", mbt_compat::MbtJson::Number(total.to_double(), Option::None)), ("empty", empty), ("unread", mbt_compat::MbtJson::Array(unread))])
+  let base = fn(rows : Array[codec::Json], recent : Bool, total : Int, empty : codec::Json, unread : Array[codec::Json], link : codec::Json) -> codec::Json {
+    let view : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("link", link), ("bot", codec::Json::String("slack-1")), ("bots", codec::Json::Array([])), ("rows", codec::Json::Array(rows)), ("recent", (if recent { codec::Json::True } else { codec::Json::False })), ("total", codec::Json::Number(total.to_double(), Option::None)), ("empty", empty), ("unread", codec::Json::Array(unread))])
     if settings::text(Some(params), "place") != "" {
-      view.set("via", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("bot", mbt_compat::MbtJson::String(chosen)), ("joins", (if (chosen == "slack-2") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("bots", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("slack-1")), ("label", mbt_compat::MbtJson::String("星火助手")), ("state", mbt_compat::MbtJson::String("in"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("slack-2")), ("label", mbt_compat::MbtJson::String("星火二号")), ("state", mbt_compat::MbtJson::String("join"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("slack-3")), ("label", mbt_compat::MbtJson::String("星火三号")), ("state", mbt_compat::MbtJson::String("invite")), ("invite", mbt_compat::MbtJson::String("/invite @星火三号"))]))]))])))
+      view.set("via", codec::Json::Object(collections::ordered_map_from_array([("bot", codec::Json::String(chosen)), ("joins", (if (chosen == "slack-2") { codec::Json::True } else { codec::Json::False })), ("bots", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("slack-1")), ("label", codec::Json::String("星火助手")), ("state", codec::Json::String("in"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("slack-2")), ("label", codec::Json::String("星火二号")), ("state", codec::Json::String("join"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("slack-3")), ("label", codec::Json::String("星火三号")), ("state", codec::Json::String("invite")), ("invite", codec::Json::String("/invite @星火三号"))]))]))])))
     }
-    mbt_compat::MbtJson::Object(view)
+    codec::Json::Object(view)
   }
   if query.starts_with("https://") {
-    base([], false, 0, mbt_compat::MbtJson::Null, [], mbt_compat::MbtJson::String(query))
+    base([], false, 0, codec::Json::Null, [], codec::Json::String(query))
   } else if query == "zzz" {
-    base([], false, 0, mbt_compat::MbtJson::String("noMatch"), [], mbt_compat::MbtJson::Null)
+    base([], false, 0, codec::Json::String("noMatch"), [], codec::Json::Null)
   } else if query == "产" {
-    base([relay_row("feishu-1", "feishu", "oc1", "产品群", "普通群 · 接管群会话")], false, 1, mbt_compat::MbtJson::Null, [], mbt_compat::MbtJson::Null)
+    base([relay_row("feishu-1", "feishu", "oc1", "产品群", "普通群 · 接管群会话")], false, 1, codec::Json::Null, [], codec::Json::Null)
   } else if settings::flag(Some(params), "all") {
-    base([relay_row("slack-1", "slack", "C1", "#dev", "新 thread"), relay_row("slack-1", "slack", "C2", "#ops", "新 thread"), relay_row("slack-1", "slack", "C3", "#qa", "新 thread")], false, 3, mbt_compat::MbtJson::Null, [], mbt_compat::MbtJson::Null)
+    base([relay_row("slack-1", "slack", "C1", "#dev", "新 thread"), relay_row("slack-1", "slack", "C2", "#ops", "新 thread"), relay_row("slack-1", "slack", "C3", "#qa", "新 thread")], false, 3, codec::Json::Null, [], codec::Json::Null)
   } else {
-    base([relay_row("slack-1", "slack", "C1", "#dev", "新 thread")], true, 3, mbt_compat::MbtJson::Null, [mbt_compat::MbtJson::String("飞书超时")], mbt_compat::MbtJson::Null)
+    base([relay_row("slack-1", "slack", "C1", "#dev", "新 thread")], true, 3, codec::Json::Null, [codec::Json::String("飞书超时")], codec::Json::Null)
   }
 }
 
@@ -65,7 +65,7 @@ fn relay_made_view(params : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
 /// A source whose relay calls are answered here and recorded in `calls`: the places as `places` says (None: never
 /// answered, the picker reading still), the picker's view by relay_made_view, chat.relay held where `hold` (busy); the
 /// rest by fixture `over`'s.
-fn relay_src(calls : Array[Made], places? : Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]], hold? : Bool, over? : String) -> sfbase::Source {
+fn relay_src(calls : Array[Made], places? : Option[Result[codec::Json, codec::Json]], hold? : Bool, over? : String) -> sfbase::Source {
   let places = match places { Some(__mbt_v) => __mbt_v, None => Some(Ok(relay_two_connects())) }
   let hold = match hold { Some(__mbt_v) => __mbt_v, None => false }
   let over = match over { Some(__mbt_v) => __mbt_v, None => "home" }
@@ -88,7 +88,7 @@ fn relay_src(calls : Array[Made], places? : Option[Result[mbt_compat::MbtJson, m
       "chat.relay" => {
         calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
         if !hold {
-          done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("place", mbt_compat::MbtJson::String("#dev"))]))))
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("place", codec::Json::String("#dev"))]))))
         }
       }
       _ => (base.call)(name, params, done)
@@ -375,7 +375,7 @@ test "接力到频道 on each screen: 接力 pressed while the station relays it
 
 ///|
 test "接力到频道 on each screen: its places being read, not read, none connected, none joined, each said in their place" {
-  let none_joined : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("connects", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("slack-1")), ("kind", mbt_compat::MbtJson::String("slack")), ("name", mbt_compat::MbtJson::String("星火助手")), ("team", mbt_compat::MbtJson::String("星火")), ("places", mbt_compat::MbtJson::Array([]))]))]))]))
+  let none_joined : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("connects", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("slack-1")), ("kind", codec::Json::String("slack")), ("name", codec::Json::String("星火助手")), ("team", codec::Json::String("星火")), ("places", codec::Json::Array([]))]))]))]))
   for screen in relay_screens {
     let (platform, wide) = screen
     let at = "platform \{platform} wide \{wide}"
@@ -385,12 +385,12 @@ test "接力到频道 on each screen: its places being read, not read, none conn
     { let __mbt_aa_184 = !relay_go_ready(t, "接力"); let __mbt_aa_185 : String = at; if !(__mbt_aa_184) { panic("assertion failed at relay_panel_wbtest.mbt:421: " + __mbt_aa_185) } }
     relay_cancelled(t, at)
     // not read
-    let t = relay_over(relay_src([], places=Some(Err(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("code", mbt_compat::MbtJson::String("offline")), ("message", mbt_compat::MbtJson::String("站点不在线"))]))))), platform=platform, wide=wide)
+    let t = relay_over(relay_src([], places=Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline")), ("message", codec::Json::String("站点不在线"))]))))), platform=platform, wide=wide)
     { let __mbt_aa_186 = t.find("站点不在线") is Some(_); let __mbt_aa_187 : String = "\{at}: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_186) { panic("assertion failed at relay_panel_wbtest.mbt:425: " + __mbt_aa_187) } }
     { let __mbt_aa_188 = t.find("正在读取频道…") is Option::None; let __mbt_aa_189 : String = at; if !(__mbt_aa_188) { panic("assertion failed at relay_panel_wbtest.mbt:426: " + __mbt_aa_189) } }
     relay_cancelled(t, at)
     // none connected
-    let t = relay_over(relay_src([], places=Some(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("connects", mbt_compat::MbtJson::Array([]))]))))), platform=platform, wide=wide)
+    let t = relay_over(relay_src([], places=Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("connects", codec::Json::Array([]))]))))), platform=platform, wide=wide)
     { let __mbt_aa_190 = t.find("这个站点还没有连上 Slack、飞书或 Group") is Some(_); let __mbt_aa_191 : String = "\{at}: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_190) { panic("assertion failed at relay_panel_wbtest.mbt:430: " + __mbt_aa_191) } }
     relay_cancelled(t, at)
     // the bot in none: the core says so (the kept answer for the fixture's one bot lists two; this one, none)
@@ -398,7 +398,7 @@ test "接力到频道 on each screen: its places being read, not read, none conn
     let base = relay_src(calls, places=Some(Ok(none_joined)))
     let src : sfbase::Source = { let __mbt_su_b_192 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_192.topic_read, topic_key: __mbt_su_b_192.topic_key, topic_keyed: __mbt_su_b_192.topic_keyed, topic_scope: __mbt_su_b_192.topic_scope, topic_alive: __mbt_su_b_192.topic_alive, topic_lease_own: __mbt_su_b_192.topic_lease_own, waits: __mbt_su_b_192.waits, generation: __mbt_su_b_192.generation, call: fn(name, params, done) {
       if name == "chat.relayView" {
-        done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("link", mbt_compat::MbtJson::Null), ("bot", mbt_compat::MbtJson::String("slack-1")), ("bots", mbt_compat::MbtJson::Array([])), ("rows", mbt_compat::MbtJson::Array([])), ("recent", mbt_compat::MbtJson::False), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("empty", mbt_compat::MbtJson::String("noPlaces")), ("unread", mbt_compat::MbtJson::Array([]))]))))
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("link", codec::Json::Null), ("bot", codec::Json::String("slack-1")), ("bots", codec::Json::Array([])), ("rows", codec::Json::Array([])), ("recent", codec::Json::False), ("total", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("empty", codec::Json::String("noPlaces")), ("unread", codec::Json::Array([]))]))))
       } else {
         (base.call)(name, params, done)
       }
@@ -413,10 +413,10 @@ test "接力到频道 on each screen: its places being read, not read, none conn
 /// `src` with the people of where the note goes answered (two: pengxiao, Peng Xiao; peter), and whom the note can
 /// mention as the core answers (relay_mentions_kept).
 fn relay_with_people(src : sfbase::Source) -> sfbase::Source {
-  let people : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("U1")), ("name", mbt_compat::MbtJson::String("pengxiao")), ("aka", mbt_compat::MbtJson::String("Peng Xiao"))])), mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("U2")), ("name", mbt_compat::MbtJson::String("peter"))]))])
+  let people : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter"))]))])
   { let __mbt_su_b_195 : sfbase::Source = src; sfbase::Source::{ topic_read: __mbt_su_b_195.topic_read, topic_key: __mbt_su_b_195.topic_key, topic_keyed: __mbt_su_b_195.topic_keyed, topic_scope: __mbt_su_b_195.topic_scope, topic_alive: __mbt_su_b_195.topic_alive, topic_lease_own: __mbt_su_b_195.topic_lease_own, waits: __mbt_su_b_195.waits, generation: __mbt_su_b_195.generation, call: fn(name, params, done) {
     match name {
-      "chat.relayPeople" => done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("people", people)]))))
+      "chat.relayPeople" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("people", people)]))))
       "chat.relayMentions" => done(Ok(relay_mentions_kept(settings::text(Some(params), "note"))))
       _ => (src.call)(name, params, done)
     }
@@ -486,7 +486,7 @@ test "接力到频道: what the core answers for it after it closed falls on not
   let calls : Array[Made] = []
   let base = relay_src(calls)
   // (its views held: answered here when the test says)
-  let held : Array[(mbt_compat::MbtJson) -> Unit] = []
+  let held : Array[(codec::Json) -> Unit] = []
   let src : sfbase::Source = { let __mbt_su_b_231 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_231.topic_read, topic_key: __mbt_su_b_231.topic_key, topic_keyed: __mbt_su_b_231.topic_keyed, topic_scope: __mbt_su_b_231.topic_scope, topic_alive: __mbt_su_b_231.topic_alive, topic_lease_own: __mbt_su_b_231.topic_lease_own, waits: __mbt_su_b_231.waits, generation: __mbt_su_b_231.generation, call: fn(name, params, done) {
     if name == "chat.relayView" {
       held.push(fn(v) { done(Ok(v)) })
@@ -503,12 +503,12 @@ test "接力到频道: what the core answers for it after it closed falls on not
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_235 = held.length(); let __mbt_aa_236 = 2; if !(__mbt_aa_235 == __mbt_aa_236) { panic("assert_eq failed at relay_panel_wbtest.mbt:560") } }
   // the first opening's answer, late: nothing shown of it
-  held[0](mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("link", mbt_compat::MbtJson::Null), ("bot", mbt_compat::MbtJson::String("slack-1")), ("bots", mbt_compat::MbtJson::Array([])), ("rows", mbt_compat::MbtJson::Array([])), ("recent", mbt_compat::MbtJson::False), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("empty", mbt_compat::MbtJson::String("noMatch")), ("unread", mbt_compat::MbtJson::Array([]))])))
+  held[0](codec::Json::Object(collections::ordered_map_from_array([("link", codec::Json::Null), ("bot", codec::Json::String("slack-1")), ("bots", codec::Json::Array([])), ("rows", codec::Json::Array([])), ("recent", codec::Json::False), ("total", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("empty", codec::Json::String("noMatch")), ("unread", codec::Json::Array([]))])))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_237 = t.find("没有匹配的频道或群") is Option::None; let __mbt_aa_238 : String = collections::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_237) { panic("assertion failed at relay_panel_wbtest.mbt:564: " + __mbt_aa_238) } }
   { let __mbt_aa_239 = t.find("正在读取频道…") is Some(_); if !(__mbt_aa_239) { panic("assertion failed at relay_panel_wbtest.mbt:565: expected true") } }
   // this one's: shown
-  held[1](relay_made_view(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("query", mbt_compat::MbtJson::String(""))]))))
+  held[1](relay_made_view(codec::Json::Object(collections::ordered_map_from_array([("query", codec::Json::String(""))]))))
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_240 = t.find("#dev") is Some(_); let __mbt_aa_241 : String = collections::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_240) { panic("assertion failed at relay_panel_wbtest.mbt:569: " + __mbt_aa_241) } }
   relay_cancelled(t, "the second")
@@ -604,7 +604,7 @@ test "接力到频道 with more places than its list shows: what goes on past it
     }
     let src = { let __mbt_su_b_271 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_271.topic_read, topic_key: __mbt_su_b_271.topic_key, topic_keyed: __mbt_su_b_271.topic_keyed, topic_scope: __mbt_su_b_271.topic_scope, topic_alive: __mbt_su_b_271.topic_alive, topic_lease_own: __mbt_su_b_271.topic_lease_own, waits: __mbt_su_b_271.waits, generation: __mbt_su_b_271.generation, call: fn(name, params, done) {
       if name == "chat.relayView" {
-        done(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("link", mbt_compat::MbtJson::Null), ("bot", mbt_compat::MbtJson::String("slack-1")), ("bots", mbt_compat::MbtJson::Array([])), ("rows", mbt_compat::MbtJson::Array(rows)), ("recent", mbt_compat::MbtJson::False), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("empty", mbt_compat::MbtJson::Null), ("unread", mbt_compat::MbtJson::Array([]))]))))
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("link", codec::Json::Null), ("bot", codec::Json::String("slack-1")), ("bots", codec::Json::Array([])), ("rows", codec::Json::Array(rows)), ("recent", codec::Json::False), ("total", codec::Json::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("empty", codec::Json::Null), ("unread", codec::Json::Array([]))]))))
       } else {
         (base.call)(name, params, done)
       }

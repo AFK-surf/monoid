@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "sfbase"
 import "sfscreens"
 import "signals"
@@ -77,8 +77,8 @@ fn mac_frame_times(section : String) -> Array[Double] {
     for p in v.split(" ") {
       parts.push(p)
     }
-    match (match mbt_compat::mbt_json_parse(collections::arr_get(parts, 2).unwrap_or("")) { Ok(__mbt_ok_262) => Some(__mbt_ok_262), Err(_) => None }) {
-      Some(mbt_compat::MbtJson::Number(d, _)) => out.push(d)
+    match (match codec::parse_json(collections::arr_get(parts, 2).unwrap_or("")) { Ok(__mbt_ok_262) => Some(__mbt_ok_262), Err(_) => None }) {
+      Some(codec::Json::Number(d, _)) => out.push(d)
       _ => ()
     }
   }
@@ -144,8 +144,8 @@ fn screen_played(mode : String, opening : Double) -> Result[ui::Tester, MbtFailu
       framed = true
       continue
     }
-    let at = match (match mbt_compat::mbt_json_parse(collections::opt_map(collections::arr_get((v.split(" ")), 2), fn(p) { p }).unwrap_or("")) { Ok(__mbt_ok_264) => Some(__mbt_ok_264), Err(_) => None }) {
-      Some(mbt_compat::MbtJson::Number(d, _)) => d
+    let at = match (match codec::parse_json(collections::opt_map(collections::arr_get((v.split(" ")), 2), fn(p) { p }).unwrap_or("")) { Ok(__mbt_ok_264) => Some(__mbt_ok_264), Err(_) => None }) {
+      Some(codec::Json::Number(d, _)) => d
       _ => continue
     }
     t.frame_at(at)

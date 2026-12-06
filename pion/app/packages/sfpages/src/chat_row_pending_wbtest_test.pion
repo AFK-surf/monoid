@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "sf"
 import "sfbase"
 
@@ -65,13 +65,13 @@ test "android live-watch menu item gates on host capability, read_only, pending,
   }
 
   // Host reports `made` as watched -> `made` flips to "stop", `other` stays "start"
-  let watch_obj = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
-    ("station", mbt_compat::MbtJson::String(made.station)),
-    ("session", mbt_compat::MbtJson::String(made.session)),
-    ("title", mbt_compat::MbtJson::String(made.title)),
+  let watch_obj = codec::Json::Object(collections::ordered_map_from_array([
+    ("station", codec::Json::String(made.station)),
+    ("session", codec::Json::String(made.session)),
+    ("title", codec::Json::String(made.title)),
   ]))
-  let watched_msg = mbt_compat::MbtJson::Object(collections::ordered_map_from_array([
-    ("supported", mbt_compat::MbtJson::True),
+  let watched_msg = codec::Json::Object(collections::ordered_map_from_array([
+    ("supported", codec::Json::True),
     ("watch", watch_obj),
   ]))
   sfbase::live_watch_said(watched_msg.stringify())

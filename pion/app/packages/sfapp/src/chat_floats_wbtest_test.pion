@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -150,12 +150,12 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: opened aga
 /// The long chat of two people away from its end (chat-outline-away) on its page made as nodes, 1280 by 800 on a Mac,
 /// its outline (chatOutline) what `outline` says once it says any (told anew each time it changes); made, nothing run
 /// yet.
-fn rail_told_tester(outline : signals::Signal[Option[mbt_compat::MbtJson]]) -> ui::Tester {
+fn rail_told_tester(outline : signals::Signal[Option[codec::Json]]) -> ui::Tester {
   new_run()
   sf::presenters_reset()
   let base = sffixture::fixture("chat-outline-away")
   let told = signals::ref_new(0)
-  let src : sfbase::Source = { let __mbt_su_b_24 = base; let __mbt_su_f_25 : () -> Bool = fn() { true }; let __mbt_su_f_26 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_24 = base; let __mbt_su_f_25 : () -> Bool = fn() { true }; let __mbt_su_f_26 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
     match (name, outline.get()) {
       ("chatOutline", Some(o)) => {
         told.v += 1
@@ -181,16 +181,16 @@ fn rail_tick_tops(t : ui::Tester, rail : (Double, Double, Double, Double)) -> Ar
 
 ///|
 test "对话目录's rail on a chat's page made as nodes: a message said, on its day and on a day after, its tick comes in as the rail makes room for it; the ticks there before move to their places a little each frame, never a jump" {
-  let outline : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
+  let outline : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
   let t = rail_told_tester(outline)
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
   // (the fixture's outline as the core tells it, told again by the test from now on)
-  let said = (sffixture::fixture("chat-outline-away").topic_read)("chatOutline", ({ let __mbt_pairs_174_71 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_174_71) })).value
+  let said = (sffixture::fixture("chat-outline-away").topic_read)("chatOutline", ({ let __mbt_pairs_174_71 : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_174_71) })).value
   if said is Some(.Object(o)) && collections::ordered_map_get_mapkey(o, "days") is Option::Some(Array(days)) && days.length() > 0 {
 
     let days = days.copy()
-    outline.set(Some(mbt_compat::MbtJson::Object(o)))
+    outline.set(Some(codec::Json::Object(o)))
     t.run_for(ui::move_most_ms)
     match ({ let __mbt_ap_29 = rail_nodes_rails(t, 1280.0); if __mbt_ap_29.length() == 1 { let rail = __mbt_ap_29[0]; Option::Some({
 
@@ -198,22 +198,22 @@ test "对话目录's rail on a chat's page made as nodes: a message said, on its
       { let __mbt_aa_30 = before.length(); let __mbt_aa_31 = 31; let __mbt_aa_32 : String = "\{repr_array(collections::arr_map(before, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_30 == __mbt_aa_31) { panic("assert_eq failed at chat_floats_wbtest.mbt:183" + ": " + __mbt_aa_32) } }
       let last_seq = outline_seqs_of(days)
       // a message said on its last day, then one on a day after it
-      let said_on = fn(day : mbt_compat::MbtJson, seq : Double) -> mbt_compat::MbtJson {
-        guard day is mbt_compat::MbtJson::Object(d) && collections::ordered_map_get_mapkey(d, "seqs") is Some(mbt_compat::MbtJson::Array(seqs)) else { return day }
+      let said_on = fn(day : codec::Json, seq : Double) -> codec::Json {
+        guard day is codec::Json::Object(d) && collections::ordered_map_get_mapkey(d, "seqs") is Some(codec::Json::Array(seqs)) else { return day }
         let d = d.copy()
-        d.set("seqs", mbt_compat::MbtJson::Array(({ let __mbt_sp_33 : Array[mbt_compat::MbtJson] = []; let __mbt_sps_35 : Array[mbt_compat::MbtJson] = seqs; for __mbt_spe_34 in __mbt_sps_35 { __mbt_sp_33.push(__mbt_spe_34) }; __mbt_sp_33.push(mbt_compat::MbtJson::Number(seq, Option::None)); __mbt_sp_33 })))
-        mbt_compat::MbtJson::Object(d)
+        d.set("seqs", codec::Json::Array(({ let __mbt_sp_33 : Array[codec::Json] = []; let __mbt_sps_35 : Array[codec::Json] = seqs; for __mbt_spe_34 in __mbt_sps_35 { __mbt_sp_33.push(__mbt_spe_34) }; __mbt_sp_33.push(codec::Json::Number(seq, Option::None)); __mbt_sp_33 })))
+        codec::Json::Object(d)
       }
       for step in 0..<2 {
         let was = rail_tick_tops(t, rail)
         if step == 0 {
           days[days.length() - 1] = said_on(days[days.length() - 1], last_seq + 1.0)
         } else {
-          days.push(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("date", mbt_compat::MbtJson::String("2026-11-18")), ("day", mbt_compat::MbtJson::String("今天")), ("seqs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(last_seq + 2.0, Option::None)]))])))
+          days.push(codec::Json::Object(collections::ordered_map_from_array([("date", codec::Json::String("2026-11-18")), ("day", codec::Json::String("今天")), ("seqs", codec::Json::Array([codec::Json::Number(last_seq + 2.0, Option::None)]))])))
         }
         let o = o.copy()
-        o.set("days", mbt_compat::MbtJson::Array(days.copy()))
-        outline.set(Some(mbt_compat::MbtJson::Object(o)))
+        o.set("days", codec::Json::Array(days.copy()))
+        outline.set(Some(codec::Json::Object(o)))
         ui::came_from_outside()
         // (each frame on: those there before, each no further than a little from where it was the frame before)
         let mut prev = was
@@ -237,18 +237,18 @@ test "对话目录's rail on a chat's page made as nodes: a message said, on its
       }
     }) } else { Option::None } }) { Option::Some(__mbt_gv_41) => __mbt_gv_41, Option::None => { { let __mbt_aa_28 = "no rail: \{repr_array(collections::arr_map(outline_buttons(t), fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3)]) }))}"; panic("abort: fail at chat_floats_wbtest.mbt:181: " + __mbt_aa_28) } } }
   } else {
-    { let __mbt_aa_27 = "the fixture's outline: \{match (said) { Some(__mbt_dbg_o_0) => repr_some(mbt_compat::mbt_json_debug(__mbt_dbg_o_0)), None => "None" }}"; panic("abort: fail at chat_floats_wbtest.mbt:176: " + __mbt_aa_27) }
+    { let __mbt_aa_27 = "the fixture's outline: \{match (said) { Some(__mbt_dbg_o_0) => repr_some(__mbt_dbg_o_0.stringify()), None => "None" }}"; panic("abort: fail at chat_floats_wbtest.mbt:176: " + __mbt_aa_27) }
   }
 }
 
 ///|
 /// The last of the seqs `days` hold (a chatOutline's days), -1 none.
-fn outline_seqs_of(days : Array[mbt_compat::MbtJson]) -> Double {
+fn outline_seqs_of(days : Array[codec::Json]) -> Double {
   let mut last = -1.0
   for d in days {
     for q in settings::items(Some(d), "seqs") {
       match q {
-        mbt_compat::MbtJson::Number(seq, _) => if seq > last { last = seq }
+        codec::Json::Number(seq, _) => if seq > last { last = seq }
         _ => ()
       }
     }

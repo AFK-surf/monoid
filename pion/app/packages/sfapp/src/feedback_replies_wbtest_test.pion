@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "settings"
 import "sfbase"
 import "signals"
@@ -11,16 +11,16 @@ import "ui"
 
 ///|
 /// The core's `chatFeedback` for the chat: FB-12, the team's reply on it.
-fn feedback_value(latest_id? : String, latest_text? : String, dismissed? : Bool) -> mbt_compat::MbtJson {
+fn feedback_value(latest_id? : String, latest_text? : String, dismissed? : Bool) -> codec::Json {
   let latest_id = match latest_id { Some(__mbt_v) => __mbt_v, None => "r1" }
   let latest_text = match latest_text { Some(__mbt_v) => __mbt_v, None => "能再说一下出错时在跑什么吗？" }
   let dismissed = match dismissed { Some(__mbt_v) => __mbt_v, None => false }
 
-  mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("reports", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("FB12")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("account", mbt_compat::MbtJson::String("u1")), ("number", mbt_compat::MbtJson::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("label", mbt_compat::MbtJson::String("FB-12")), ("title", mbt_compat::MbtJson::String("chat_post 偶尔发不出去")), ("heading", mbt_compat::MbtJson::String("still.fail 团队回复了 FB-12")), ("latest", mbt_compat::MbtJson::String(latest_text)), ("latestId", mbt_compat::MbtJson::String(latest_id)), ("dismissed", (if dismissed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("replies", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String(latest_id)), ("from", mbt_compat::MbtJson::String("team")), ("who", mbt_compat::MbtJson::String("still.fail 团队")), ("text", mbt_compat::MbtJson::String(latest_text)), ("when", mbt_compat::MbtJson::String("14:05"))]))]))]))]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("reports", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("FB12")), ("workspace", codec::Json::String("ws1")), ("account", codec::Json::String("u1")), ("number", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("FB-12")), ("title", codec::Json::String("chat_post 偶尔发不出去")), ("heading", codec::Json::String("still.fail 团队回复了 FB-12")), ("latest", codec::Json::String(latest_text)), ("latestId", codec::Json::String(latest_id)), ("dismissed", (if dismissed { codec::Json::True } else { codec::Json::False })), ("replies", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(latest_id)), ("from", codec::Json::String("team")), ("who", codec::Json::String("still.fail 团队")), ("text", codec::Json::String(latest_text)), ("when", codec::Json::String("14:05"))]))]))]))]))]))
 }
 
 ///|
-fn feedback_core(calls : Array[Made], replied? : Bool, value? : mbt_compat::MbtJson) -> ui::Tester {
+fn feedback_core(calls : Array[Made], replied? : Bool, value? : codec::Json) -> ui::Tester {
   let replied = match replied { Some(__mbt_v) => __mbt_v, None => true }
   let value = match value { Some(__mbt_v) => __mbt_v, None => feedback_value() }
 
@@ -79,7 +79,7 @@ test "查看 opens the replies; 回复 answers the team as the person, the field
   // nothing goes to the chat's agent
   { let __mbt_aa_22 = named(calls, "chat.send").length(); let __mbt_aa_23 = 0; if !(__mbt_aa_22 == __mbt_aa_23) { panic("assert_eq failed at feedback_replies_wbtest.mbt:83") } }
   { let __mbt_aa_24 = named(calls, "composer.quote").length(); let __mbt_aa_25 = 0; if !(__mbt_aa_24 == __mbt_aa_25) { panic("assert_eq failed at feedback_replies_wbtest.mbt:84") } }
-  (asked[0].done)(Ok(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("id", mbt_compat::MbtJson::String("r2"))]))))
+  (asked[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("r2"))]))))
   t.draw()
   { let __mbt_aa_26 = t.find("那会儿在跑 pnpm build") is Option::None; if !(__mbt_aa_26) { panic("assertion failed at feedback_replies_wbtest.mbt:87: expected true") } }
 }
@@ -105,12 +105,12 @@ test "交给 agent puts the team's reply in the chat's draft as a quote, whose i
 ///|
 test "关闭 lets the notice go (feedback.dismiss), still reachable from the chat's menu; a newer reply brings it back" {
   let calls : Array[Made] = []
-  let reply_val : signals::Signal[mbt_compat::MbtJson] = signals::signal(feedback_value())
+  let reply_val : signals::Signal[codec::Json] = signals::signal(feedback_value())
   let t = fake_core(calls, over=fn(name, tp) {
     if name == "chatFeedback" {
       { let __mbt_su_b_36 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(reply_val.get()), error: __mbt_su_b_36.error, version: __mbt_su_b_36.version } }
     } else if name == "chatRow" {
-      { let __mbt_su_b_37 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Null), error: __mbt_su_b_37.error, version: __mbt_su_b_37.version } }
+      { let __mbt_su_b_37 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Null), error: __mbt_su_b_37.error, version: __mbt_su_b_37.version } }
     } else {
       tp
     }

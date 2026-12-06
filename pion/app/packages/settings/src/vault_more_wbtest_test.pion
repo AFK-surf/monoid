@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "signals"
 
 ///|
@@ -13,11 +13,11 @@ test "clear_opened_secrets clears only locked V1 instance while keeping V2 plain
   let id2 = vault_instance_new(s2, on_invalidate=fn() { inv2.v = true })
   let inst1 = collections::opt_unwrap(collections::ordered_map_get_mapkey(vault_instances.instances, id1))
   let inst2 = collections::opt_unwrap(collections::ordered_map_get_mapkey(vault_instances.instances, id2))
-  inst1.plain.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("secret", mbt_compat::MbtJson::String("s1"))]))))
-  inst1.fields.set([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("token")), ("value", mbt_compat::MbtJson::String("s1"))]))])
+  inst1.plain.set(Some(codec::Json::Object(collections::ordered_map_from_array([("secret", codec::Json::String("s1"))]))))
+  inst1.fields.set([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("token")), ("value", codec::Json::String("s1"))]))])
   inst1.shown.set("token", true)
-  inst2.plain.set(Some(mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("secret", mbt_compat::MbtJson::String("s2"))]))))
-  inst2.fields.set([mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("key", mbt_compat::MbtJson::String("token")), ("value", mbt_compat::MbtJson::String("s2"))]))])
+  inst2.plain.set(Some(codec::Json::Object(collections::ordered_map_from_array([("secret", codec::Json::String("s2"))]))))
+  inst2.fields.set([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("token")), ("value", codec::Json::String("s2"))]))])
   inst2.shown.set("token", true)
   // Locking V1 clears V1's plaintext, fields, shown flags, and runs on_invalidate without touching V2
   clear_opened_secrets(ws="wsA", vault="v1")

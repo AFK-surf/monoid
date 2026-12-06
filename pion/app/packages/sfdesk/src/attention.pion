@@ -1,5 +1,5 @@
+import "codec"
 import "collections"
-import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
@@ -77,7 +77,7 @@ fn station_trouble_words(src : sfbase::Source, w : sfbase::Workspace) -> String 
 }
 
 ///|
-fn chats_trouble_words(chats : Option[mbt_compat::MbtJson]) -> String {
+fn chats_trouble_words(chats : Option[codec::Json]) -> String {
   settings::text(settings::field(chats, "trouble"), "text")
 }
 
@@ -86,16 +86,16 @@ fn chats_trouble_words(chats : Option[mbt_compat::MbtJson]) -> String {
 /// words it had then, "" none (the prefs' `trouble`, by `<workspace>\n<what>`).
 fn trouble_kept(src : sfbase::Source, w : sfbase::Workspace, what : String) -> String {
   match settings::field(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "trouble"), w.id + "\n" + what) {
-    Some(mbt_compat::MbtJson::String(s)) => s
+    Some(codec::Json::String(s)) => s
     _ => ""
   }
 }
 
 ///|
-fn trouble_keep(src : sfbase::Source, w : sfbase::Workspace, what : String, words : mbt_compat::MbtJson) -> Unit {
-  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
+fn trouble_keep(src : sfbase::Source, w : sfbase::Workspace, what : String, words : codec::Json) -> Unit {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   m.set(w.id + "\n" + what, words)
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(({ let __mbt_pairs_92_40 : Array[(String, mbt_compat::MbtJson)] = [("trouble", mbt_compat::MbtJson::Object(m))]; collections::ordered_map_from_array(__mbt_pairs_92_40) })), sfbase::answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_92_40 : Array[(String, codec::Json)] = [("trouble", codec::Json::Object(m))]; collections::ordered_map_from_array(__mbt_pairs_92_40) })), sfbase::answer_unread)
 }
 
 ///|
@@ -114,10 +114,10 @@ fn trouble_forget(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
   let clearing = (generation, seen, gone)
   if collections::ordered_map_get_mapkey(attention.trouble_forgotten, w.id) == Some(clearing) { return }
   attention.trouble_forgotten.set(w.id, clearing)
-  let patch : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
-  patch.set(w.id + "\nseen", mbt_compat::MbtJson::Null)
-  patch.set(w.id + "\ngone", mbt_compat::MbtJson::Null)
-  (src.call)("prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("trouble", mbt_compat::MbtJson::Object(patch))])), sfbase::answer_unread)
+  let patch : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  patch.set(w.id + "\nseen", codec::Json::Null)
+  patch.set(w.id + "\ngone", codec::Json::Null)
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("trouble", codec::Json::Object(patch))])), sfbase::answer_unread)
 }
 
 ///|
@@ -152,7 +152,7 @@ pub fn bell_lit(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
 
 ///|
 /// A wanting chat by its station and chat, a failure by itself (keyOf: the same chat failing again is listed anew).
-fn attention_key(i : mbt_compat::MbtJson) -> String {
+fn attention_key(i : codec::Json) -> String {
   let v = Some(i)
   if settings::text(v, "failure") != "" {
     return settings::text(v, "failure")
@@ -169,18 +169,18 @@ fn attention_key(i : mbt_compat::MbtJson) -> String {
 
 ///|
 /// Workspace `ws`'s mark as the core says it (its name, its mark, its 待处理).
-fn attention_mark(src : sfbase::Source, ws : String) -> Option[mbt_compat::MbtJson] {
+fn attention_mark(src : sfbase::Source, ws : String) -> Option[codec::Json] {
   settings::field(settings::field(src.topic("workspaceMarks", sfbase::marks_asked()).get().value, "workspaces"), ws)
 }
 
 ///|
 /// The unread 待处理 lists, read up to their last message: gone at once, back if that could not be done.
-fn attention_read_all(src : sfbase::Source, list : Array[mbt_compat::MbtJson]) -> Unit {
+fn attention_read_all(src : sfbase::Source, list : Array[codec::Json]) -> Unit {
   for i in list {
     let v = Some(i)
     let key = attention_key(i)
     attention.gone.put(key, true)
-    sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(settings::text(v, "station"))), ("thread", mbt_compat::MbtJson::Number(settings::number(v, "thread"), Option::None)), ("seq", collections::opt_unwrap(settings::field(v, "seq")))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.mbt:183:21-183:47@stillfail") })
+    sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", collections::opt_unwrap(settings::field(v, "seq")))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.mbt:183:21-183:47@stillfail") })
   }
 }
 
@@ -213,7 +213,7 @@ fn attention_present(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anc
   attention.trouble_seen = Some(trouble_kept(src, w, "seen"))
   let now = station_trouble_words(src, w)
   if railed && now != "" {
-    trouble_keep(src, w, "seen", mbt_compat::MbtJson::String(now))
+    trouble_keep(src, w, "seen", codec::Json::String(now))
   }
   // the services left up long it lists: shown, no longer lighting it (still listed)
   if railed && sfbase::long_jobs_lit(src, w) {
@@ -239,11 +239,11 @@ fn attention_present(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anc
 ///|
 /// Each workspace's chats in 待处理 (the core's marks' items), the one in view's first, those let go here left out
 /// when `shown`: (workspace, its name, its chats).
-fn attention_groups(src : sfbase::Source, w : sfbase::Workspace, shown : Bool) -> Array[(String, String, Array[mbt_compat::MbtJson])] {
+fn attention_groups(src : sfbase::Source, w : sfbase::Workspace, shown : Bool) -> Array[(String, String, Array[codec::Json])] {
   let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
-  let groups : Array[(String, String, Array[mbt_compat::MbtJson])] = []
+  let groups : Array[(String, String, Array[codec::Json])] = []
   match settings::field(marks, "workspaces") {
-    Some(mbt_compat::MbtJson::Object(by)) => {
+    Some(codec::Json::Object(by)) => {
       let order = collections::ordered_map_keys_iter(by).to_array()
       collections::arr_sort_by(order, fn(a, b) { if a == w.id { -1 } else if b == w.id { 1 } else { 0 } })
       for ws in order {
@@ -262,7 +262,7 @@ fn attention_groups(src : sfbase::Source, w : sfbase::Workspace, shown : Bool) -
 /// What 忽略 does to a row of 待处理 (`i`, the core's item), where it can be let go: a failure, until the chat fails again
 /// (kept on this device: prefs' failsGone); a decision waiting on the viewer (the core says where it is in the chat).
 /// Gone at once, listed again if that could not be done.
-fn attention_dismiss(src : sfbase::Source, i : mbt_compat::MbtJson) -> Option[() -> Unit] {
+fn attention_dismiss(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit] {
   let v = Some(i)
   let key = attention_key(i)
   let thread = settings::number(v, "thread")
@@ -271,14 +271,14 @@ fn attention_dismiss(src : sfbase::Source, i : mbt_compat::MbtJson) -> Option[()
   if settings::text(v, "kind") == "alert" && failure != "" {
     Some(fn() {
       attention.gone.put(key, true)
-      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = collections::ordered_map_new()
-      m.set(settings::text(v, "workspace"), mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(failure)]))
-      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "prefs.set", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("failsGone", mbt_compat::MbtJson::Object(m))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.mbt:315:23-315:49@stillfail") })
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      m.set(settings::text(v, "workspace"), codec::Json::Array([codec::Json::String(failure)]))
+      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "prefs.set", codec::Json::Object(collections::ordered_map_from_array([("failsGone", codec::Json::Object(m))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.mbt:315:23-315:49@stillfail") })
     })
-  } else if settings::text(v, "kind") == "wait" && thread > 0.0 && seq is Some(mbt_compat::MbtJson::Number(_, _)) {
+  } else if settings::text(v, "kind") == "wait" && thread > 0.0 && seq is Some(codec::Json::Number(_, _)) {
     Some(fn() {
       attention.gone.put(key, true)
-      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("station", mbt_compat::MbtJson::String(settings::text(v, "station"))), ("thread", mbt_compat::MbtJson::Number(thread, Option::None)), ("seq", collections::opt_unwrap(seq))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.mbt:328:23-328:49@stillfail") })
+      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(thread, Option::None)), ("seq", collections::opt_unwrap(seq))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.mbt:328:23-328:49@stillfail") })
     })
   } else {
     Option::None
@@ -287,14 +287,14 @@ fn attention_dismiss(src : sfbase::Source, i : mbt_compat::MbtJson) -> Option[()
 
 ///|
 /// What 忽略's tip says of a row of 待处理 (the core's item `v`).
-fn attention_note(v : Option[mbt_compat::MbtJson]) -> String {
+fn attention_note(v : Option[codec::Json]) -> String {
   sf::t(if settings::text(v, "kind") == "alert" { "web-main.attention.dismissFailNote" } else { "web-main.attention.dismissNote" })
 }
 
 ///|
 /// A row of 待处理 (`i`, the core's item, of workspace `ws`) pressed: its chat beside the board in view, or over Home
 /// in its workspace (switched to where it is not `w`).
-fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : mbt_compat::MbtJson, close : () -> Unit) -> Unit {
+fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : codec::Json, close : () -> Unit) -> Unit {
   let v = Some(i)
   let session = settings::text(v, "session")
   close()
@@ -326,11 +326,11 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : mb
 
 ///|
 /// The unread 待处理 lists (what 全部已读 reads), as it lists them now.
-fn attention_unread(src : sfbase::Source, w : sfbase::Workspace) -> Array[mbt_compat::MbtJson] {
-  let out : Array[mbt_compat::MbtJson] = []
+fn attention_unread(src : sfbase::Source, w : sfbase::Workspace) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
   for g in attention_groups(src, w, true) {
     for i in g.2 {
-      if settings::text(Some(i), "kind") == "done" && settings::number(Some(i), "thread") > 0.0 && settings::field(Some(i), "seq") is Some(mbt_compat::MbtJson::Number(_, _)) {
+      if settings::text(Some(i), "kind") == "done" && settings::number(Some(i), "thread") > 0.0 && settings::field(Some(i), "seq") is Some(codec::Json::Number(_, _)) {
         out.push(i)
       }
     }
@@ -398,7 +398,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
     }
     let keys : Array[AttentionBlock] = []
     let names : collections::OrderedMap[String, String] = collections::ordered_map_new()
-    let by_key : collections::OrderedMap[(String, String), mbt_compat::MbtJson] = collections::ordered_map_new_pair()
+    let by_key : collections::OrderedMap[(String, String), codec::Json] = collections::ordered_map_new_pair()
     let top_gap : collections::OrderedMap[AttentionBlock, ui::Space] = collections::ordered_map_new()
     if tr != "" {
       keys.push(.AttTrouble)
@@ -470,7 +470,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
               }
             }
             sf::panel_group_node(row, fn() { "Station" }, fn(rows) {
-              attention_item_node(rows, src, fn() { mbt_compat::MbtJson::Object(collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("alert")), ("title", mbt_compat::MbtJson::String(tr_now()))])) }, fn() {
+              attention_item_node(rows, src, fn() { codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("alert")), ("title", codec::Json::String(tr_now()))])) }, fn() {
                 close()
                 sfbase::go_place("stations", kept=true) |> ignore
               })
@@ -493,7 +493,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
             }, fn(_) { }, loc="src/sfdesk/attention.mbt:512:15-525:16@stillfail")
           }
           AttChatItem(ws_id, ik) => {
-            let last_item : signals::Ref[mbt_compat::MbtJson] = signals::ref_new(signals::untracked(fn() { plan.get().2.get((ws_id, ik)).unwrap_or(mbt_compat::MbtJson::Object(collections::ordered_map_new())) }))
+            let last_item : signals::Ref[codec::Json] = signals::ref_new(signals::untracked(fn() { plan.get().2.get((ws_id, ik)).unwrap_or(codec::Json::Object(collections::ordered_map_new())) }))
             let item_sig = signals::computed(fn(_) {
               match plan.get().2.get((ws_id, ik)) {
                 Option::Some(it) => {
@@ -531,7 +531,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
 /// waiting on the viewer, red gone wrong, blue unread, said as an image of its kind), its title (500) and its line; 忽略
 /// at its end where it can be let go, while the hand is on the row (always to a finger, which hovers over nothing),
 /// its note its tip. Pressed, `go`.
-fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> mbt_compat::MbtJson, top_gap? : () -> Option[ui::Space], go : () -> Unit) -> Unit {
+fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], go : () -> Unit) -> Unit {
   let top_gap = match top_gap { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
 
   let v = fn() { Some(i()) }
@@ -739,7 +739,7 @@ fn attention_link_node(parent : view::View, label : () -> String, press : () -> 
 /// A wanting chat's line without its lead (the core's `what`: 要你帮忙：, 出问题：, 待处理 · taken off; the dot before it
 /// says that), else its station's name.
 /// A login's (`loginEnds`: when it runs out of time) with how long is left as of `now`: 需要你登录 gh · 剩 12 分钟.
-fn attention_line(v : Option[mbt_compat::MbtJson], now : Double) -> String {
+fn attention_line(v : Option[codec::Json], now : Double) -> String {
   let line = match settings::text(v, "what") {
     "" => settings::text(v, "stationName")
     s => s
@@ -753,7 +753,7 @@ fn attention_line(v : Option[mbt_compat::MbtJson], now : Double) -> String {
 ///|
 /// How long is left of a login waiting for the viewer (`loginEnds`), in whole minutes rounded up, as of `now`: 剩 12
 /// 分钟, 不到 1 分钟; "" where it is not known or has gone by.
-fn attention_left(v : Option[mbt_compat::MbtJson], now : Double) -> String {
+fn attention_left(v : Option[codec::Json], now : Double) -> String {
   let ends = settings::number(v, "loginEnds")
   guard ends > 0.0 else { return "" }
   let minutes = ((ends - now + 59999.0) / 60000.0).floor().to_int()

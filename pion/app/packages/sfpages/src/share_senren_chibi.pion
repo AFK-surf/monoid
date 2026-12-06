@@ -1,6 +1,6 @@
+import "codec"
 import "collections"
 import "dmath"
-import "mbt_compat"
 import "paint"
 import "pixels"
 import "settings"
@@ -193,7 +193,7 @@ fn sb_name(who : String) -> String {
 
 ///|
 /// Every model with its tokens (as a number, to rank by) and as said, its cost and its name: the most tokens first.
-fn sb_ranked(fleet : Option[mbt_compat::MbtJson]) -> Array[(String, Double, String, String)] {
+fn sb_ranked(fleet : Option[codec::Json]) -> Array[(String, Double, String, String)] {
   let out : Array[(String, Double, String, String)] = []
   for q in settings::items(fleet, "spent") {
     for m in settings::items(Some(q), "models") {
@@ -414,7 +414,7 @@ fn sb_dashed(pts : Array[Double], on : Double, off : Double) -> Array[(Array[Dou
 /// game says it, which she says she learned next door); her bubble, the week's tokens and cost; six stickers, the
 /// week's tokens, cost and chats archived, the chats at work, the tasks across devices, the devices; still.fail's line
 /// and when.
-fn sr_ciallo(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_ciallo(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.ciallo."
   sr_box(c, flat, ciallo_ground, fn(c) {
@@ -623,7 +623,7 @@ fn sr_ciallo(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) ->
 /// 犬耳: 芳乃's chibi, her dog ears out (a tatari is near, the game's sign of it), a red alarm over her: the tatari
 /// detected is the week's tokens, large, each kind's share a stretch of a meter; each day's chats archived a bar, today
 /// red; her line (有地さん, don't stare); a note in small print; still.fail's line and still.fail.
-fn sr_inumimi(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_inumimi(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.inumimi."
   let spent = fn() { placed(settings::items(fleet(), "spent")) }
@@ -966,7 +966,7 @@ fn sr_inumimi(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -
 /// account from its foot, as thick as its share of the tokens (matcha, strawberry, custard), cream, a wafer and a cherry
 /// on top; beside each layer its kind and its models' tokens, a dotted lead to it. Her line (all 3.1 亿 tokens of it
 /// hers!); the biggest spoon (the top model), today's chats archived and cost; still.fail, when, its line.
-fn sr_parfait(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_parfait(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.parfait."
   let spent = fn() { settings::items(fleet(), "spent") }
@@ -1567,7 +1567,7 @@ fn parfait_leads(spots : Array[(Double, Double, Double)]) -> Array[paint::Shape]
 /// the most tokens first, its rarity by them (SSR from 1 亿, gold and shining; SR from 1000 万; R the rest), its
 /// tokens and cost; her line (an SSR! the parfait's on her, but not her brother's); what the pulls cost (the week's),
 /// the chats still pulling; still.fail, its line and when.
-fn sr_gacha(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_gacha(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.gacha."
   let ranked = fn() { sb_ranked(fleet()) }
@@ -1990,7 +1990,7 @@ fn gacha_ball(top : Int64, ssr : Bool) -> Array[paint::Shape] {
 /// here this week) over the week's tokens and the days of it worked; under it a card each, her name in her colours
 /// and one figure in her voice: 丛雨 the top model's tokens and cost, 芳乃 the chats archived, 茉子 the tasks across
 /// devices, 蕾娜 the devices, 小春 the chats at work, 芦花 the week's cost. still.fail's line and when.
-fn sr_chibi(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_chibi(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.chibi."
   sr_box(c, flat, chibi_ground, fn(c) {
@@ -2213,7 +2213,7 @@ fn sr_chibi(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> 
 /// caption the day and the week's tokens; on its back each one's note in her colour and voice (丛雨 the top model's
 /// tokens, 芳乃 the chats archived, 茉子 the tasks across devices, 蕾娜 the devices, 小春 the chats at work, 芦花 the
 /// week's cost); still.fail and its line.
-fn sr_photo(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_photo(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.photo."
   sr_box(c, flat, photo_ground, fn(c) {
@@ -2454,7 +2454,7 @@ fn photo_tape(turn : (Double, Double), ink : Int64) -> Array[paint::Shape] {
 /// by tokens each a heroine's order (丛雨 the matcha parfait …), its model and tokens under it, its cost at its end; the
 /// week's total large, a stamp asking who pays; 芦花's line (she treats today… wait, how much?!); still.fail's line and
 /// when.
-fn sr_party(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_party(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.party."
   let ranked = fn() { sb_ranked(fleet()) }
@@ -2756,7 +2756,7 @@ fn sr_party(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> 
 /// class (the chats at work), the class fund (the week's cost, the top model's share of it), errands between rooms
 /// (the tasks across devices); 丛雨's doodle in its corner (only Master sees her); the chalk tray; 芳乃's line (fewer
 /// tokens next week, 有地さん); still.fail's line and when.
-fn sr_class(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) -> Pen {
+fn sr_class(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let args = fn() { sr_args(fleet()) }
   let key = "web-main.stations.shareSenren.class."
   let said = fn() {
