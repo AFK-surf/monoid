@@ -300,11 +300,30 @@
     },
     {
       "ts_file": "station/test/sending-pack.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["500-file zstd pack transfer, concurrent truncation/rewrite abort, partial pack resume, 40 MiB chunked transfer, and legacy station fallback"],
-      "notes": "Pion handover streams files individually rather than zstd packs (host_sessions AGENTS.md)."
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/sending_pack_parity_test.pion",
+          "test": "parity(sending-pack): 500 small files go in 1 zstd pack (<30% wire bytes), byte-for-byte, zero .tmp"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/sending_pack_parity_test.pion",
+          "test": "parity(sending-pack): non-strict aborts truncated/rewritten/gone files mid-pack and keeps neighbors; strict fails with WENT/CHANGED"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/sending_pack_parity_test.pion",
+          "test": "parity(sending-pack): partial pack disconnect retries only what peer still lacks; legacy peer falls back to per-file put"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/sending_pack_parity_test.pion",
+          "test": "parity(sending-pack): 40 MiB file streams in bounded pieces, compresses <60%, arrives byte-for-byte"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/src/{handover_pack,handover_in,handover_out}.pion: implemented streaming SFP1 zstd pack transfer (256 KiB chunks via zstd.stream/open/push/close), pack:\"zstd\" negotiation in handover.begin/lacking, non-strict mid-pack truncation/rewrite/deletion abort + strict WENT/CHANGED checks, partial-pack resume, and legacy per-file fallback"
+      ],
+      "missing_assertions": [],
+      "notes": "Promoted from deferred_gap to ported_new: full production SFP1 zstd pack path wired in HandIns/handover_out and verified across all 5 sending-pack.test.ts scenarios."
     },
     {
       "ts_file": "station/test/served-programs.test.ts",

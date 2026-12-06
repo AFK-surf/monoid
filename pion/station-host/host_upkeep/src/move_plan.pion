@@ -289,7 +289,33 @@ fn job_items(data : String, db : sql_db::Db, home : String, ws : String, to : St
     }
     if rows.length() < 200 { break }
   }
-  for kv in move_jobs_load(data) {
+  let loaded_jobs = move_jobs_load(data)
+  let job_ws_map : Map[String,String] = Map::new()
+  let job_keys : Array[base_codec::Json] = []
+  let job_key_seen : Map[String,Bool] = Map::new()
+  for kv in loaded_jobs {
+    let (_,entry) = kv
+    let j = match jget(entry,"moved") { Obj(_) => jget(entry,"moved"); _ => jget(entry,"kept") }
+    let skey = jstr(j,"session")
+    if skey != "" && !job_key_seen.contains(skey) {
+      job_key_seen.set(skey,true)
+      job_keys.push(base_codec::json_str(skey))
+    }
+  }
+  if job_keys.length() > 0 {
+    match db.all("SELECT key, ws FROM sessions WHERE key IN (SELECT value FROM json_each(?1))",[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(job_keys)))]) {
+      Ok(rows) => {
+        for r in rows {
+          let k = match sql_db::row_val(r,"key") { Str(s) => s; _ => continue }
+          let rws = match sql_db::row_val(r,"ws") { Str(s) => s; _ => home }
+          let shown = if rws.starts_with("handed:") { rws.slice(7,rws.length()) } else { rws }
+          job_ws_map.set(k,shown)
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  for kv in loaded_jobs {
     let (item_id,entry) = kv
     if seen.contains(item_id) { continue }
     let (j,state,at) = match jget(entry,"moved") {
@@ -297,17 +323,7 @@ fn job_items(data : String, db : sql_db::Db, home : String, ws : String, to : St
       _ => match jget(entry,"kept") { Obj(_) => (jget(entry,"kept"),"stopped",""); _ => continue }
     }
     let skey = jstr(j,"session")
-    if skey == "" { continue }
-    // (check that session belongs to `ws`, either live or handed)
-    let in_ws = match db.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(skey)]) {
-      Ok(Some(r)) => {
-        let rws = match sql_db::row_val(r,"ws") { Str(s) => s; _ => home }
-        let shown = if rws.starts_with("handed:") { rws.slice(7,rws.length()) } else { rws }
-        shown == ws
-      }
-      _ => false
-    }
-    if !in_ws { continue }
+    if skey == "" || job_ws_map.get(skey) != Some(ws) { continue }
     seen.push(item_id)
     let nm = jstr(j,"name")
     let cmd = jstr(j,"command")
