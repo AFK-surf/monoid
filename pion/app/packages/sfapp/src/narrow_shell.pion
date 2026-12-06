@@ -774,6 +774,11 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("terminal/" + at.station + "/" + at.terminal, fn(p, core, _here, frame, _stint, _acts) {
       sfpages::terminal_pane_node(p, src, at, back=fn() { frame().back.unwrap_or(sf::t("common.back")) }, on_back=core.pop, top=fn() { frame().top }, on_switch_page=fn(next) { sfbase::app.nav.replace(next) })
     })
+    // a page of the open web: its nav bar, the browser's bar under it (sfpages' web_page_node)
+    .WebPage(at) =>
+    made("web/" + at.url, fn(p, core, _here, frame, _stint, _acts) {
+      sfpages::web_page_node(p, at, sfpages::WebPageIn::Narrow, fn() { frame().back.unwrap_or(sf::t("common.back")) }, core.pop, fn() { frame().top })
+    })
     sfbase::Page::Place("remote") =>
     made("place/remote", fn(p, _core, here, frame, stint, _acts) {
       sfpages::remote_page_node(p, src, fn() { here().workspace }, frame=frame, stint=stint)

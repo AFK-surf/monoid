@@ -82,6 +82,7 @@ fn window_spec(p : Page) -> (String, Double, Double, Double, Double) {
     .Service(_, _) | .PreviewFile(_, _, _, _) => ("service", 1120.0, 800.0, 420.0, 320.0)
     // (a chat of its own: its messages' column and its composer, as a desktop's chat reads)
     .Chat(_) => ("chat", 960.0, 780.0, 420.0, 360.0)
+    .WebPage(_) => ("browser", 1160.0, 800.0, 480.0, 360.0)
     _ => ("screen", 1120.0, 760.0, 480.0, 360.0)
   }
 }
@@ -133,6 +134,7 @@ pub fn window_title(p : Page) -> String {
     .Service(_, _) => svc("android-chat.preview.service")
     .PreviewFile(_, _, path, name) => if name != "" { name } else { viz_base_name(path) }
     .Chat(r) => chat_window_title(r)
+    .WebPage(at) => web_page_title(at)
     _ => ""
   }
 }
@@ -159,6 +161,9 @@ pub fn window_text(p : Page) -> Option[String] {
     // (a chat of its own: a window of this run alone, window_chat.pion)
     .Chat(r) if r.station != "" && r.session != "" =>
     (mbt_compat::ordered_map_from_array([("chat", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("session", mbt_compat::MbtJson::String(r.session)), ("title", mbt_compat::MbtJson::String(r.title))])))]), window_title(p))
+    // (a page of the open web: its session, the account it is of)
+    .WebPage(at) if at.url != "" =>
+    (mbt_compat::ordered_map_from_array([("webPage", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(at.id)), ("url", mbt_compat::MbtJson::String(at.url)), ("owner", mbt_compat::MbtJson::String(at.owner))])))]), window_title(p))
     _ => return Option::None
   }
   let (role, w, h, min_w, min_h) = window_spec(p)
@@ -270,7 +275,18 @@ pub fn window_page(s : String) -> Option[Page] {
             let name = match mbt_compat::ordered_map_get_mapkey(at, "name") { Some(.String(n)) => n; _ => "" }
             Some(.PreviewFile(station, key, path, name))
           }
-          _ => chat_window_page(m)
+          _ =>
+          // (a page of the open web: its session's id and its account, a run of its own's made anew)
+          match mbt_compat::ordered_map_get_mapkey(m, "webPage") {
+            Some(.Object(at)) =>
+            match (mbt_compat::ordered_map_get_mapkey(at, "url"), mbt_compat::ordered_map_get_mapkey(at, "id"), mbt_compat::ordered_map_get_mapkey(at, "owner")) {
+              (Some(.String(url)), Some(.String(id)), Some(.String(owner))) if ui::browser_url_allowed(url) && id != "" =>
+              Some(.WebPage(WebPageAt::{ id: id, url: url, owner: owner, epoch: web_owner_epoch(owner) }))
+              (Some(.String(url)), _, _) if ui::browser_url_allowed(url) => Some(.WebPage(web_page_new_at(url, web_owner_now().unwrap_or(account_principal_now()))))
+              _ => Option::None
+            }
+            _ => chat_window_page(m)
+          }
         }
       }
     }
@@ -378,10 +394,12 @@ fn windows_here_changed() -> Unit {
 
 ///|
 fn window_page_owner(p : Page) -> String {
-  // (a screen's and a chat's: their workspace's owner, by their station)
+  // (a screen's and a chat's: their workspace's owner, by their station; a page of the open web's: the account it
+  // was opened for)
   let station = match p {
     Page::Screen(at) => at.station
     .Chat(r) => r.station
+    .WebPage(at) => return at.owner
     _ => return account_principal_now()
   }
   match mbt_compat::str_find(station, "/") {
@@ -515,6 +533,8 @@ fn window_key_for_owner(p : Page, owner : String) -> Option[String] {
     .Service(station, job) => Some(owner + "\u{2}service\n" + station + "\n" + job)
     .PreviewFile(station, key, path, _) => Some(owner + "\u{2}file\n" + station + "\n" + key + "\n" + path)
     .Chat(r) if r.station != "" && r.session != "" => Some(owner + "\u{2}chat\n" + r.station + "\n" + r.session)
+    // (its session's, of the account that opened it: another's never finds its window)
+    .WebPage(at) if at.id != "" => Some(owner + "\u{2}web\n" + at.id)
     _ => Option::None
   }
 }
@@ -766,6 +786,8 @@ fn window_page_released(p : Page, owner : String) -> Unit {
     (.DriveRead(at), _) => reader_left(at)
     (.Service(station, job), Some(src)) => service_left(src, station, job)
     (.PreviewFile(station, key, path, _), Some(src)) => service_left(src, station, "file:" + key + "\n" + path)
+    // (a page of the open web: its view closed)
+    (.WebPage(at), _) => web_page_left(at)
     _ => ()
   }
 }

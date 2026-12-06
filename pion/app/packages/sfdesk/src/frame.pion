@@ -240,7 +240,7 @@ pub fn bring_page() -> Unit {
 /// sidebar's (the chats', the settings', 文件's, the archive's, a rail's place's), nor what is over the whole
 /// window (a screen, a file read or played).
 pub fn shown_in_page(p : sfbase::Page) -> Bool {
-  !((match p { sfbase::Page::Home | .Settings | sfbase::Page::Place(_) | sfbase::Page::Files | sfbase::Page::Archived | sfbase::Page::Screen(_) | sfbase::Page::Terminal(_) | .DriveRead(_) | .DrivePlay(_) => true, _ => false }))
+  !((match p { sfbase::Page::Home | .Settings | sfbase::Page::Place(_) | sfbase::Page::Files | sfbase::Page::Archived => true, _ => false }) || sfbase::page_over_all(p))
 }
 
 ///|
@@ -630,7 +630,7 @@ pub fn wide_back(src : sfbase::Source) -> Option[() -> Unit] {
 
 ///|
 fn wide_back_unheld(src : sfbase::Source) -> Option[() -> Unit] {
-  let over_all = (match sfbase::app.nav.top() { sfbase::Page::Screen(_) | sfbase::Page::Terminal(_) | .DriveRead(_) | .DrivePlay(_) => true, _ => false })
+  let over_all = sfbase::page_over_all(sfbase::app.nav.top())
   if wide.tape.get() && !over_all {
     match tape_back_to() {
       Some(p) => Some(fn() { wide.tape_ask.set(Some(p)) })
@@ -667,7 +667,7 @@ fn wide_back_unheld(src : sfbase::Source) -> Option[() -> Unit] {
 /// falling back to the app's forward history when no panel lies ahead; off the tape, the next entry in the app's history
 /// (sfbase's app_history.mbt). None while a whole-window page is on top.
 pub fn wide_forward(src : sfbase::Source) -> Option[() -> Unit] {
-  let over_all = (match sfbase::app.nav.top() { sfbase::Page::Screen(_) | sfbase::Page::Terminal(_) | .DriveRead(_) | .DrivePlay(_) => true, _ => false })
+  let over_all = sfbase::page_over_all(sfbase::app.nav.top())
   if over_all {
     return Option::None
   }
@@ -832,7 +832,7 @@ fn tape_pull_clamp(at : (Double, Double, Double), p : TapePane, drag : Double) -
 /// taken off, as a phone's are: the page's stack, Ctx::nav_flat's; what is over the whole window put away, the
 /// sidebar's own: wide_back).
 fn tape_back_to() -> Option[TapePane] {
-  if !wide.tape.get() || (match sfbase::app.nav.top() { sfbase::Page::Screen(_) | sfbase::Page::Terminal(_) | .DriveRead(_) | .DrivePlay(_) => true, _ => false }) {
+  if !wide.tape.get() || sfbase::page_over_all(sfbase::app.nav.top()) {
     return Option::None
   }
   match wide.tape_at.get() {
@@ -846,7 +846,7 @@ fn tape_back_to() -> Option[TapePane] {
 /// Which panel forward brings over on the tape: the page from the sidebar, the side panel from the page when one is
 /// open; None where forward is not the tape's (over-all page, Panel in use, or Page without a side panel).
 fn tape_forward_to() -> Option[TapePane] {
-  if !wide.tape.get() || (match sfbase::app.nav.top() { sfbase::Page::Screen(_) | sfbase::Page::Terminal(_) | .DriveRead(_) | .DrivePlay(_) => true, _ => false }) {
+  if !wide.tape.get() || sfbase::page_over_all(sfbase::app.nav.top()) {
     return Option::None
   }
   match wide.tape_at.get() {
