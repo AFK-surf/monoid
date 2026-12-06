@@ -6,8 +6,8 @@
 ///| - Pool `auto`: the stations that said `acceptAutoChats: true` (absent is false) and are not `mode: "tasks"`.
 ///| - A connect's new conversations (its `allowlistOf`): `autoStation: true` runs in `auto` (whatever `stations`
 ///|   it kept) and never falls back to a station outside it; else its `stations` when any, else `[station]`, else
-///|   `[hostStationId]`, the station the connect lives on (pool `connect:<id>`, task-only stations left out, the host
-///|   when that leaves none); a manual connect with none of them is an error (`legacy:default`, pool `auto`, is for
+///|   `[hostStationId]`, the station the connect lives on (pool `connect:<id>`, task-only stations left out; a single
+///|   task-only station falls back to the host); a manual connect with none of them is an error (`legacy:default`, pool `auto`, is for
 ///|   chats no connect names).
 ///| - Accounts paid for already run before metered ones, metered ones by their `priority` (smaller first, unset
 ///|   last: `apiKeyPriority`), before any score (`strictMeteredPriority`); a profile's share settings and new-account
@@ -172,9 +172,10 @@ pub fn compile_legacy_json(legacy : form::Json) -> form::Json {
         }
         k = k + 1
       }
-      // (a conversation none of its task-only stations take runs on the connect's own station, as `here` does)
+      // (a one-station list whose station only runs tasks runs on the connect's own station, as `here` does; a
+      // longer list left empty takes none)
       let host = bare_station(jstr(c, "hostStationId", ""))
-      if members.length() == 0 && host != "" && !has_str(tasks_only, host) {
+      if named.length() == 1 && members.length() == 0 && host != "" && !has_str(tasks_only, host) {
         members.push(host)
       }
       pools.push(form::Json::Obj([("name", form::Json::Str(pool)), ("members", str_list_json(members))]))

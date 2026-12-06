@@ -20690,6 +20690,1023 @@
           "fairShare": null
         }
       }
+    },
+    {
+      "name": "legacy-all-tasks-multi-station-list-stays-empty",
+      "fn": "compile_legacy",
+      "input": {
+        "stations": [
+          {
+            "id": "h1"
+          },
+          {
+            "id": "t1",
+            "mode": "tasks"
+          },
+          {
+            "id": "t2",
+            "mode": "tasks"
+          }
+        ],
+        "connects": [
+          {
+            "id": "two-tasks",
+            "stations": [
+              "t1",
+              "t2"
+            ],
+            "hostStationId": "h1"
+          },
+          {
+            "id": "one-task",
+            "stations": [
+              "t1"
+            ],
+            "hostStationId": "h1"
+          }
+        ]
+      },
+      "assert": [
+        {
+          "path": "ok",
+          "eq": true
+        },
+        {
+          "path": "policy.pools.1.name",
+          "eq": "connect:two-tasks"
+        },
+        {
+          "path": "policy.pools.1.members",
+          "eq": []
+        },
+        {
+          "path": "policy.pools.2.name",
+          "eq": "connect:one-task"
+        },
+        {
+          "path": "policy.pools.2.members",
+          "eq": [
+            "h1"
+          ]
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "policy": {
+          "version": 1,
+          "mode": "enforce",
+          "pools": [
+            {
+              "name": "auto",
+              "members": [],
+              "labels": {},
+              "expr": ""
+            },
+            {
+              "name": "connect:two-tasks",
+              "members": [],
+              "labels": {},
+              "expr": ""
+            },
+            {
+              "name": "connect:one-task",
+              "members": [
+                "h1"
+              ],
+              "labels": {},
+              "expr": ""
+            }
+          ],
+          "rules": [
+            {
+              "id": "connect:two-tasks",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ],
+                "connectId": [
+                  "two-tasks"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "explicit",
+                  "pool": "connect:two-tasks",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 100
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                },
+                {
+                  "name": "least_turns_per_core",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": true
+            },
+            {
+              "id": "connect:one-task",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ],
+                "connectId": [
+                  "one-task"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "explicit",
+                  "pool": "connect:one-task",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 100
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                },
+                {
+                  "name": "least_turns_per_core",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": true
+            },
+            {
+              "id": "legacy:default",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "auto",
+                  "pool": "auto",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 100
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                },
+                {
+                  "name": "least_turns_per_core",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": true
+            },
+            {
+              "id": "legacy:turn",
+              "match": {
+                "kind": [
+                  "turn_account_route"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "route",
+                  "pool": "",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 50
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [
+                "any"
+              ],
+              "strictMeteredPriority": true
+            }
+          ],
+          "accountResilience": {
+            "neverMoveOnQuotaUnavailable": true,
+            "neverMoveOnCrowdedShortWindow": true,
+            "hostDisconnectGraceMs": 600000,
+            "stickyMinMs": 0,
+            "circuitOpenAfterFailures": 3,
+            "circuitHalfOpenAfterMs": 60000,
+            "circuitCloseAfterSuccesses": 2
+          },
+          "fairShare": {
+            "perRequesterMaxShare": 1,
+            "action": "penalize",
+            "penalty": 100
+          },
+          "accountPolicies": []
+        }
+      }
+    },
+    {
+      "name": "legacy-all-tasks-multi-station-list-rejects",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "mode": "enforce",
+          "pools": [
+            {
+              "name": "auto",
+              "members": [],
+              "labels": {},
+              "expr": ""
+            },
+            {
+              "name": "connect:two-tasks",
+              "members": [],
+              "labels": {},
+              "expr": ""
+            },
+            {
+              "name": "connect:one-task",
+              "members": [
+                "h1"
+              ],
+              "labels": {},
+              "expr": ""
+            }
+          ],
+          "rules": [
+            {
+              "id": "connect:two-tasks",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ],
+                "connectId": [
+                  "two-tasks"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "explicit",
+                  "pool": "connect:two-tasks",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 100
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                },
+                {
+                  "name": "least_turns_per_core",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": true
+            },
+            {
+              "id": "connect:one-task",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ],
+                "connectId": [
+                  "one-task"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "explicit",
+                  "pool": "connect:one-task",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 100
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                },
+                {
+                  "name": "least_turns_per_core",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": true
+            },
+            {
+              "id": "legacy:default",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "auto",
+                  "pool": "auto",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 100
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                },
+                {
+                  "name": "least_turns_per_core",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": true
+            },
+            {
+              "id": "legacy:turn",
+              "match": {
+                "kind": [
+                  "turn_account_route"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "route",
+                  "pool": "",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 50
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [
+                "any"
+              ],
+              "strictMeteredPriority": true
+            }
+          ],
+          "accountResilience": {
+            "neverMoveOnQuotaUnavailable": true,
+            "neverMoveOnCrowdedShortWindow": true,
+            "hostDisconnectGraceMs": 600000,
+            "stickyMinMs": 0,
+            "circuitOpenAfterFailures": 3,
+            "circuitHalfOpenAfterMs": 60000,
+            "circuitCloseAfterSuccesses": 2
+          },
+          "fairShare": {
+            "perRequesterMaxShare": 1,
+            "action": "penalize",
+            "penalty": 100
+          },
+          "accountPolicies": []
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "h1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {},
+              "taints": [],
+              "runtimes": [
+                "claude",
+                "codex"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 2,
+                "turns": 2,
+                "cores": 8
+              }
+            },
+            {
+              "id": "t1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {},
+              "taints": [],
+              "runtimes": [
+                "claude",
+                "codex"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 2,
+                "turns": 2,
+                "cores": 8
+              }
+            },
+            {
+              "id": "t2",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {},
+              "taints": [],
+              "runtimes": [
+                "claude",
+                "codex"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 2,
+                "turns": 2,
+                "cores": 8
+              }
+            }
+          ],
+          "accounts": [
+            {
+              "id": "h-acct",
+              "profileId": "h-acct",
+              "runtime": "claude",
+              "billing": "prepaid",
+              "hostStationId": "h1",
+              "shareScope": "all",
+              "health": {
+                "circuit": "closed",
+                "globalActiveSessions": 1,
+                "maxConcurrentSessions": 0,
+                "hostReachable": true,
+                "paceWeight": 0.7,
+                "shortWindowPercent": 20
+              }
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "runtime": "claude",
+          "requester": "lin@example.com",
+          "connectId": "two-tasks",
+          "key": "c-t-6"
+        },
+        "nowMs": 1796600000000,
+        "seed": "s1"
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "trace.matchedRuleId",
+          "eq": "connect:two-tasks"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "no_candidate"
+        },
+        "trace": {
+          "matchedRuleId": "connect:two-tasks",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "explicit",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "legacy-single-task-station-runs-on-host",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "mode": "enforce",
+          "pools": [
+            {
+              "name": "auto",
+              "members": [],
+              "labels": {},
+              "expr": ""
+            },
+            {
+              "name": "connect:two-tasks",
+              "members": [],
+              "labels": {},
+              "expr": ""
+            },
+            {
+              "name": "connect:one-task",
+              "members": [
+                "h1"
+              ],
+              "labels": {},
+              "expr": ""
+            }
+          ],
+          "rules": [
+            {
+              "id": "connect:two-tasks",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ],
+                "connectId": [
+                  "two-tasks"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "explicit",
+                  "pool": "connect:two-tasks",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 100
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                },
+                {
+                  "name": "least_turns_per_core",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": true
+            },
+            {
+              "id": "connect:one-task",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ],
+                "connectId": [
+                  "one-task"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "explicit",
+                  "pool": "connect:one-task",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 100
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                },
+                {
+                  "name": "least_turns_per_core",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": true
+            },
+            {
+              "id": "legacy:default",
+              "match": {
+                "kind": [
+                  "chat_placement"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "auto",
+                  "pool": "auto",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 100
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                },
+                {
+                  "name": "least_turns_per_core",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [],
+              "strictMeteredPriority": true
+            },
+            {
+              "id": "legacy:turn",
+              "match": {
+                "kind": [
+                  "turn_account_route"
+                ]
+              },
+              "tolerations": [],
+              "tiers": [
+                {
+                  "name": "route",
+                  "pool": "",
+                  "split": [],
+                  "allowSleeping": false,
+                  "allowMeteredAccounts": true,
+                  "allowBackfill": false,
+                  "constraints": []
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 50
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [
+                "any"
+              ],
+              "strictMeteredPriority": true
+            }
+          ],
+          "accountResilience": {
+            "neverMoveOnQuotaUnavailable": true,
+            "neverMoveOnCrowdedShortWindow": true,
+            "hostDisconnectGraceMs": 600000,
+            "stickyMinMs": 0,
+            "circuitOpenAfterFailures": 3,
+            "circuitHalfOpenAfterMs": 60000,
+            "circuitCloseAfterSuccesses": 2
+          },
+          "fairShare": {
+            "perRequesterMaxShare": 1,
+            "action": "penalize",
+            "penalty": 100
+          },
+          "accountPolicies": []
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "h1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {},
+              "taints": [],
+              "runtimes": [
+                "claude",
+                "codex"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 2,
+                "turns": 2,
+                "cores": 8
+              }
+            },
+            {
+              "id": "t1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {},
+              "taints": [],
+              "runtimes": [
+                "claude",
+                "codex"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 2,
+                "turns": 2,
+                "cores": 8
+              }
+            },
+            {
+              "id": "t2",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {},
+              "taints": [],
+              "runtimes": [
+                "claude",
+                "codex"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 2,
+                "turns": 2,
+                "cores": 8
+              }
+            }
+          ],
+          "accounts": [
+            {
+              "id": "h-acct",
+              "profileId": "h-acct",
+              "runtime": "claude",
+              "billing": "prepaid",
+              "hostStationId": "h1",
+              "shareScope": "all",
+              "health": {
+                "circuit": "closed",
+                "globalActiveSessions": 1,
+                "maxConcurrentSessions": 0,
+                "hostReachable": true,
+                "paceWeight": 0.7,
+                "shortWindowPercent": 20
+              }
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "runtime": "claude",
+          "requester": "lin@example.com",
+          "connectId": "one-task",
+          "key": "c-t-5"
+        },
+        "nowMs": 1796600000000,
+        "seed": "s1"
+      },
+      "assert": [
+        {
+          "path": "decision.selected.targetId",
+          "eq": "h1"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "h1",
+            "accountId": "h-acct",
+            "tier": "explicit",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "h1",
+              "accountId": "h-acct",
+              "tier": "explicit",
+              "score": 336
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "connect:one-task",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "explicit",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "h1",
+              "accountId": "h-acct",
+              "tier": "explicit",
+              "totalScore": 336,
+              "breakdown": {
+                "prefer_prepaid_over_metered": 200,
+                "account_locality": 100,
+                "quota_urgency_pace": 28,
+                "api_key_priority": 0,
+                "least_turns_per_core": 8
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
     }
   ]
 }

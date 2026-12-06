@@ -111,10 +111,14 @@ pub fn check_asserts(out : form::Json, asserts : Array[form::Json]) -> Array[Str
       None => ()
     }
     match jget(a, "count") {
-      Some(form::Json::Num(n)) => if got.length().to_double() != n {
+      Some(form::Json::Num(n)) =>
+      if !is_finite(n) || n < 0.0 || n.floor() != n {
+        fails.push(path + " count is a whole number >= 0")
+      } else if got.length().to_double() != n {
         fails.push(path + " count " + form::json_stringify(form::Json::Num(n)) + ", got " + got.length().to_string())
       }
-      _ => ()
+      Some(x) => fails.push(path + " count is a number, not " + form::json_stringify(x))
+      None => ()
     }
     i = i + 1
   }

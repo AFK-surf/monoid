@@ -335,3 +335,37 @@ test "round4 keeps very large scores finite" {
   sched_must(round4(100000000000000000000.0) == 100000000000000000000.0, "1e20 stays")
   sched_must(round4(-100000000000000000000.0) == -100000000000000000000.0, "-1e20 stays")
 }
+
+test "round4 rounds the fraction alone at any finite size" {
+  sched_must(round4(100000000000.00002) == 100000000000.0, "1e11 + 2e-5")
+  sched_must(round4(-100000000000.00002) == -100000000000.0, "-(1e11 + 2e-5)")
+  sched_must(round4(12345678.123456) == 12345678.1235, "a fraction past 4 decimals")
+  sched_must(round4(4503599627370497.0) == 4503599627370497.0, "past 2^52 unchanged")
+}
+
+test "cel string comparisons and long keys spend the string budget" {
+  let long = StringBuilder::new()
+  let mut i = 0
+  while i < 5000 {
+    long.write_string("y")
+    i = i + 1
+  }
+  let env = [("target", parse("{\"id\":\"" + long.to_string() + "\",\"w\":{\"" + long.to_string() + "\":1}}"))]
+  match cel_holds("target.id < \"z\"", env) {
+    Err(e) => sched_must(e.contains("4096"), "a 5000-byte comparison is refused: " + e)
+    Ok(_) => panic("a 5000-byte string was compared")
+  }
+  match cel_holds("target.w[target.id] == 1", env) {
+    Err(e) => sched_must(e.contains("4096"), "a 5000-byte key is refused: " + e)
+    Ok(_) => panic("a 5000-byte key was compared")
+  }
+  sched_must(cel_holds("\"a\" < \"b\"", env) is Ok(true), "short strings still compare")
+}
+
+test "conformance refuses a count that is not a whole number" {
+  let bad = parse("{\"version\":1,\"cases\":[{\"name\":\"c\",\"fn\":\"cel_check\",\"input\":{\"expr\":\"nowMs > 0\"},\"assert\":[{\"path\":\"ok\",\"count\":\"1\"}],\"expect\":{\"ok\":true}}]}")
+  sched_must(path_str(run_conformance(bad, false), "ok") == "false", "a string count")
+  sched_must(path_str(run_conformance(bad, true), "ok") == "false", "a string count under --update too")
+  let half = parse("{\"version\":1,\"cases\":[{\"name\":\"c\",\"fn\":\"cel_check\",\"input\":{\"expr\":\"nowMs > 0\"},\"assert\":[{\"path\":\"ok\",\"count\":1.5}],\"expect\":{\"ok\":true}}]}")
+  sched_must(path_str(run_conformance(half, false), "ok") == "false", "a fractional count")
+}

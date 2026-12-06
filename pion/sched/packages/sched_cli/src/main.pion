@@ -15,29 +15,29 @@ import "form"
 import "sched_core"
 
 extern "C" fn exit(code : Int) -> Unit
+extern "C" fn read(fd : Int, buf : Ptr, count : Int) -> Int
 
-///| The most stdin a command reads (4 MiB): a bigger input is refused, never held whole.
+///| The most stdin a command reads (4 MiB, every byte counted): a bigger input is refused, never held whole.
 let max_stdin : Int = 4194304
 
-fn read_stdin(w : World) -> Option[String] {
+let stdin_chunk : Int = 8192
+
+///| Stdin in fixed chunks straight from file descriptor 0, stopping as soon as it passes `max_stdin`.
+fn read_stdin() -> Option[String] {
   let sb = StringBuilder::new()
   let mut size = 0
-  let mut first = true
   while true {
-    match io_read_line(w) {
-      Some(line) => {
-        size = size + line.length() + 1
-        if size > max_stdin {
-          return None
-        }
-        if !first {
-          sb.write_string("\n")
-        }
-        sb.write_string(line)
-        first = false
-      }
-      None => break
+    // (a fresh, unshared buffer each time: `read` writes into it)
+    let buf = Bytes::new(stdin_chunk).to_string()
+    let n = read(0, buf.as_cstr(), stdin_chunk)
+    if n <= 0 {
+      break
     }
+    size = size + n
+    if size > max_stdin {
+      return None
+    }
+    sb.write_string(buf.slice(0, n))
   }
   Some(sb.to_string())
 }
@@ -91,7 +91,7 @@ fn main(w : World) -> Unit {
     }
     return
   }
-  let text = match read_stdin(w) {
+  let text = match read_stdin() {
     Some(t) => t
     None => {
       bad(w, "stdin is longer than " + max_stdin.to_string() + " bytes")

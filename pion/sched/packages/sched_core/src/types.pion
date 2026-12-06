@@ -100,14 +100,21 @@ pub fn is_finite(d : Double) -> Bool {
 ///| Rounds to 4 decimals (half away from zero), so scores print the same in every engine and language.
 pub fn round4(d : Double) -> Double {
   if !is_finite(d) {
-    0.0
-  } else if d >= 100000000000.0 || d <= -100000000000.0 {
-    // (past 1e11, `d * 10000` nears where a double holds no fraction: it is whole enough as it is)
-    d
-  } else if d >= 0.0 {
-    (d * 10000.0 + 0.5).floor() / 10000.0
+    return 0.0
+  }
+  // (from 2^52 a double holds no fraction: it is whole as it is)
+  if d >= 4503599627370496.0 || d <= -4503599627370496.0 {
+    return d
+  }
+  // The fraction is rounded alone, so no product of the whole value is formed.
+  let a = if d >= 0.0 { d } else { 0.0 - d }
+  let ip = a.floor()
+  let rf = ((a - ip) * 10000.0 + 0.5).floor() / 10000.0
+  let out = ip + rf
+  if d >= 0.0 {
+    out
   } else {
-    0.0 - ((0.0 - d) * 10000.0 + 0.5).floor() / 10000.0
+    0.0 - out
   }
 }
 

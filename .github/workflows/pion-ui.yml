@@ -3362,8 +3362,8 @@ jobs:
             # (`pionc test --release` leaves `debug_assert` out whole: the scheduler's tests check with a panic)
             python3 - <<'PY'
           import pathlib, re, sys
-          # (code only: comments and string literals may name it)
-          lexed = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|(debug_assert\s*\()', re.S)
+          # (code only: comments, `#|` raw lines and string literals may name it, and so may a longer identifier)
+          lexed = re.compile(r'//[^\n]*|/\*.*?\*/|#\|[^\n]*|"(?:\\.|[^"\\])*"|(?<![A-Za-z0-9_])(debug_assert\s*\()', re.S)
           hits = [f"{p}:{src.count(chr(10), 0, m.start()) + 1}"
                   for p in sorted(pathlib.Path("pion/sched").rglob("*.pion"))
                   for src in [p.read_text(encoding="utf-8")]

@@ -722,8 +722,14 @@ fn Eval::obj_get(self : Eval, e : Array[(String, form::Json)], key : String) -> 
       Ok(_) => ()
       Err(x) => return Err(x)
     }
-    if e[i].0 == key {
-      return Ok(Some(e[i].1))
+    if e[i].0.length() == key.length() {
+      match self.scan(e[i].0, key) {
+        Ok(_) => ()
+        Err(x) => return Err(x)
+      }
+      if e[i].0 == key {
+        return Ok(Some(e[i].1))
+      }
     }
     i = i + 1
   }
@@ -1029,7 +1035,10 @@ fn Eval::binary(self : Eval, op : String, a : form::Json, b : form::Json) -> Res
   if op == "<" || op == "<=" || op == ">" || op == ">=" {
     let c = match (a, b) {
       (form::Json::Num(x), form::Json::Num(y)) => if x < y { -1 } else if x > y { 1 } else { 0 }
-      (form::Json::Str(x), form::Json::Str(y)) => str_cmp(x, y)
+      (form::Json::Str(x), form::Json::Str(y)) => match self.scan(x, y) {
+        Ok(_) => str_cmp(x, y)
+        Err(e) => return Err(e)
+      }
       _ => return Err("'" + op + "' of a " + kind_of(a) + " and a " + kind_of(b))
     }
     let r = if op == "<" {
