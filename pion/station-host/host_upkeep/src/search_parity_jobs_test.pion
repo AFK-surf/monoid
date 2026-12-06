@@ -316,6 +316,7 @@ test "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL
   // 4. Two-connection SAME-SEARCH interleaving: writer moves 's' right after reader checks session_list_meta readiness!
   let db_path = dir + "/two-conn-job.db"
   let writer = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = writer.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(writer, 1).is_ok() && station_store::install_session_list_index(writer).is_ok(), "init two-conn")
   spd_add_session(writer, "s", Some("mine"))
   debug_assert(writer.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('job','s','needle','run','/w','job','exited',1,'')").is_ok(), "job")

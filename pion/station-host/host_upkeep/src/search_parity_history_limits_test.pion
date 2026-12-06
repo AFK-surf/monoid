@@ -168,6 +168,7 @@ test "parity(search-history-sources-snapshot): dual-connection temp-table isolat
   let dir = sphl_tmp("src-snap")
   let path = dir + "/stillfail.db"
   let writer = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = writer.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(writer, 1).is_ok(), "init writer")
   debug_assert(writer.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('one','ember','t','claude','cc','/w','t',1,1,'mine')").is_ok(), "s1")
   debug_assert(

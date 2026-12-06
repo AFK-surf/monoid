@@ -302,6 +302,77 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 f"pion-station-e2e-gate.mjs SUITES runs {gf!r}, but planner did not enable host_portable_x64: {res}",
             )
 
+    def test_host_sessions_unit_test_triggers_host_unit_and_pipeline_gate_shard(self) -> None:
+        import subprocess
+
+        # Editing only a host_sessions unit test must enable host_unit (not host_engines).
+        res = planner.plan_paths(["pion/station-host/host_sessions/src/waiting_timers_test.pion"])
+        self.assertTrue(res["host_unit"])
+        self.assertFalse(res["host_engines"])
+
+        # Every host_unit-triggering path (including i18n, codecgen, and mb-harness) must enable
+        # station_host_sessions=true in scripts/plan.sh so pipeline.yml never skips host_sessions.
+        for path in (
+            "pion/station-host/host_sessions/src/waiting_timers_test.pion",
+            "client/i18n/catalog/zh/station.json",
+            "pion/tools/codecgen/pion.toml",
+            "station/test/mb-harness.ts",
+        ):
+            self.assertTrue(planner.plan_paths([path])["host_unit"], f"expected host_unit for {path}")
+            out = subprocess.check_output(
+                ["bash", "scripts/plan.sh"],
+                cwd=REPO_ROOT,
+                input=f"{path}\n",
+                text=True,
+            )
+            self.assertIn("station_host_sessions=true", out.splitlines(), f"plan.sh missed {path}")
+
+        # On push to refs/heads/main, --main enables host_unit=true for any path; plan.sh must match.
+        import os
+
+        main_env = {**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push"}
+        for path in ("station/native/launcher/src/main.rs", "scripts/check.sh"):
+            self.assertTrue(planner.plan_paths([path], main_mode=True)["host_unit"], f"expected main host_unit for {path}")
+            out = subprocess.check_output(
+                ["bash", "scripts/plan.sh"],
+                cwd=REPO_ROOT,
+                input=f"{path}\n",
+                text=True,
+                env=main_env,
+            )
+            self.assertIn("station_host_sessions=true", out.splitlines(), f"main push plan.sh missed {path}")
+
+        # pion-station-main.yml's station-host must gate on host_unit (never host_engines) and exclude host_sessions,
+        # and pion-station-main.yml's station-host-sessions must cover schedule/workflow_dispatch runs.
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        m = re.search(r"^  station-host:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
+        self.assertIsNotNone(m, "pion-station-main.yml must define station-host")
+        sh_block = m.group(1)
+        self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sh_block)
+        self.assertNotIn("needs.pion-main-unit.outputs.host_engines == 'true'", sh_block)
+        self.assertIn("pionc test --json --exclude host_sessions pion/station-host", sh_block)
+
+        m_sched = re.search(r"^  station-host-sessions:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
+        self.assertIsNotNone(m_sched, "pion-station-main.yml must define schedule/workflow_dispatch station-host-sessions")
+        sched_block = m_sched.group(1)
+        self.assertIn("github.event_name == 'schedule'", sched_block)
+        self.assertIn("github.event_name == 'workflow_dispatch'", sched_block)
+        self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sched_block)
+        self.assertIn("pionc test --json --package host_sessions pion/station-host", sched_block)
+
+        pipe_text = (REPO_ROOT / ".github/workflows/pipeline.yml").read_text(encoding="utf-8")
+        m_sess = re.search(r"^  station-host-sessions:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", pipe_text, re.M)
+        self.assertIsNotNone(m_sess, "pipeline.yml must define gate-blocking station-host-sessions")
+        sess_block = m_sess.group(1)
+        self.assertIn("needs.plan.outputs.station_host_sessions == 'true'", sess_block)
+        self.assertIn("pionc test --json --package host_sessions pion/station-host", sess_block)
+
+        m_gate = re.search(r"^  gate:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", pipe_text, re.M)
+        self.assertIsNotNone(m_gate, "pipeline.yml must define gate")
+        gate_block = m_gate.group(1)
+        self.assertIn("station-host-sessions", gate_block)
+        self.assertIn("STATION_HOST_SESSIONS_REQUIRED", gate_block)
+
 
 if __name__ == "__main__":
     unittest.main()

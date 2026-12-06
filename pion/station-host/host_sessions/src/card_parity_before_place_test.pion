@@ -21,6 +21,7 @@ fn cbp_open(path : String) -> sql_db::Db {
     Ok(d) => d
     Err(e) => panic("cbp_open: " + e.message)
   }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   debug_assert(station_store::install_card_post_index(db).is_ok(), "install_card_post_index")
   db

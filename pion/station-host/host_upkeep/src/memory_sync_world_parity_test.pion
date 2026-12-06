@@ -33,6 +33,7 @@ struct MemWorld {
   parent : String
   root : String
   host : memory::MemoryHost
+  owns_shell : Bool
   stations : Map[String, MwStation]
   order : Array[String]
 }
@@ -79,7 +80,7 @@ fn mw_write_cloud(
     ("joined", base_codec::json_arr(jarr)),
   ])
   let _ = station_sys::mkdir_p(data + "/mesh")
-  debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", base_codec::json_stringify(obj).to_bytes()), "write cloud.json")
+  debug_assert(station_sys::write_file_mode(data + "/mesh/cloud.json", base_codec::json_stringify(obj).to_bytes(), mode=420), "write cloud.json")
 }
 
 fn mw_make_mem(host : memory::MemoryHost, data : String, st_ref : Array[MwStation]) -> Memory {
@@ -107,10 +108,30 @@ fn mw_new_levels() -> Levels {
   Levels::{ runs: Map::new(), going: Map::new(), level_at: Map::new(), retries: Map::new(), settle: Map::new(), next: 0L }
 }
 
+fn mw_tmp_dir(tag : String) -> (String, String) {
+  if station_sys::os_name() == "linux" {
+    match mem_stat("/dev/shm") {
+      Some(st) if st.kind == "dir" => {
+        let dir = "/dev/shm/stillfail-mw-" + tag + "-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+        if station_sys::mkdir_p(dir) {
+          return ("/dev/shm", dir)
+        }
+      }
+      _ => ()
+    }
+  }
+  cp3_tmp_dir(tag)
+}
+
 fn MemWorld::open(prefix : String) -> MemWorld {
-  let (parent, root) = cp3_tmp_dir(prefix)
+  let (parent, root) = mw_tmp_dir(prefix)
   debug_assert(host_native::acquire_shell(root), "acquire_shell for MemWorld")
-  MemWorld::{ parent: parent, root: root, host: memory::MemoryHost::new(), stations: Map::new(), order: [] }
+  MemWorld::{ parent: parent, root: root, host: memory::MemoryHost::new(), owns_shell: true, stations: Map::new(), order: [] }
+}
+
+fn MemWorld::open_shared(prefix : String) -> MemWorld {
+  let (parent, root) = mw_tmp_dir(prefix)
+  MemWorld::{ parent: parent, root: root, host: memory::MemoryHost::new(), owns_shell: false, stations: Map::new(), order: [] }
 }
 
 fn MemWorld::add(
@@ -146,7 +167,7 @@ fn MemWorld::restart(self : MemWorld, id : String) -> Unit {
 }
 
 fn MemWorld::close(self : MemWorld) -> Unit {
-  host_native::release_shell()
+  if self.owns_shell { host_native::release_shell() }
   let _ = remove_tree_under_root(self.parent, self.root)
 }
 
@@ -203,7 +224,7 @@ fn MemWorld::level(self : MemWorld, ids : Array[String]) -> Unit {
 fn mw_put(dir : String, rel : String, text : String, mode : Int = 420) -> Unit {
   let full = dir + "/" + rel
   let _ = station_sys::mkdir_p(dirname_of(full))
-  debug_assert(station_sys::write_file_atomic(full, text.to_bytes(), mode=mode), "write " + full)
+  debug_assert(station_sys::write_file_mode(full, text.to_bytes(), mode=mode), "write " + full)
   let _ = station_sys::chmod(full, mode)
 }
 
@@ -540,6 +561,9 @@ test "wave2 memory-sync-random: 24 seeded random 2..5-station worlds converge wi
   }
   let all_names = ["ccvm", "Studio", "Mini1", "MBA", "Windows"]
 
+  let (sh_parent, sh_root) = mw_tmp_dir("mw-rnd-shell")
+  debug_assert(host_native::acquire_shell(sh_root), "acquire_shell for memory-sync-random")
+
   for seed in 1..<25 {
     seed_state = (seed.to_int64() * 2654435761L) & 2147483647L
     let n = 2 + (next_rng() % 4)
@@ -551,7 +575,7 @@ test "wave2 memory-sync-random: 24 seeded random 2..5-station worlds converge wi
       peers.push((id, all_names[i]))
       ids.push(id)
     }
-    let w = MemWorld::open("mw-rnd-" + seed.to_string())
+    let w = MemWorld::open_shared("mw-rnd-" + seed.to_string())
     let mem_lines : Map[String, Bool] = Map::new()
     let proj_lines : Map[String, Bool] = Map::new()
     let apart_bodies : Map[String, String] = Map::new()
@@ -680,4 +704,6 @@ test "wave2 memory-sync-random: 24 seeded random 2..5-station worlds converge wi
     }
     w.close()
   }
+  host_native::release_shell()
+  let _ = remove_tree_under_root(sh_parent, sh_root)
 }
