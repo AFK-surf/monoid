@@ -230,3 +230,12 @@ pub fn thread_of_session(db : sql::Sql, st : String, session : String) -> Option
     None
   }
 }
+
+// client/core-ts/src/views/views.ts: connectSessions finds the newest listed thread containing a session.
+pub fn listed_thread_for_session(db : sql::Sql, st : String, session : String) -> Option[Int] {
+  let statement = "SELECT t.id FROM thread_member AS m CROSS JOIN thread AS t " +
+  "WHERE m.station = ? AND m.session = ? AND t.station = m.station AND t.id = m.thread AND t.listed = 1 " +
+  "ORDER BY t.sort_at DESC, t.created_at DESC, t.id DESC LIMIT 1"
+  let ids = hr_ints(db, statement, [base_codec::json_str(st), base_codec::json_str(session)])
+  if ids.length() > 0 { Some(ids[0]) } else { None }
+}

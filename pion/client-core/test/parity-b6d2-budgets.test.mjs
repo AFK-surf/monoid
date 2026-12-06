@@ -2936,6 +2936,10 @@ test("a compact chat and its separate jobs view use the session detail without a
     assert.deepEqual(compact.messages, whole.messages);
     assert.deepEqual([compact.agents[0].jobs, compact.agents[0].hasJobs, compact.agents[0].turns, compact.agents[0].threads], [[], true, undefined, undefined]);
     assert.deepEqual([listed.jobs[0]?.id, summary.hasJobs, summary.jobs], ["j1", true, []]);
+    assert.equal(listed.jobs[0].tone, "live");
+    assert.ok(listed.jobs[0].word && listed.jobs[0].meta.length > 0 && listed.jobs[0].detail);
+    assert.equal(listed.hasJobs, undefined);
+    assert.deepEqual([summary.servicesNote, summary.jobsNote, summary.allText], ["", "", ""]);
     await save("t2", []);
     const next = await read(376, detail);
     assert.deepEqual([next.turns[0]?.id, before.turns[0]?.id, listed.jobs[0]?.id], ["t2", "t1", "j1"]);
@@ -3015,6 +3019,19 @@ test("Slack viewer ids reword only their station's compact chat rows", async () 
     const counted = await rpc("collections.applyKeyed", { value: updated, ops: countChange.delta });
     assert.equal(counted.glyph.running, 3);
     assert.deepEqual(listItems(counted), listItems(updated));
+  } finally { sql.close(); }
+});
+
+// hot-paths.test.ts: untracked_list_row_key_reuses_same_overviewPart_without_rescanning_slackUsers
+test("a hundred untracked chat rows share one station key prefix", async () => {
+  const { sql, call } = await listFixture("list-key-prefix", ["maple"], 100, 100);
+  try {
+    sql.run("INSERT INTO list(station,list) VALUES (?,'chats')", [station]);
+    await call("budget.link", { station, state: "online" });
+    await call("budget.stationEvent", { event: "overview", body: { online: true, slackUsers: ["U1", "U2"] } });
+    const { ok } = await call("budget.listTick", { topic: listTopic, now, first: true });
+    assert.equal(listItems(ok.value).length, 100);
+    assert.equal(ok.listedPrefixes, 1, "one station prefix supplies the keys of all 100 rows");
   } finally { sql.close(); }
 });
 
@@ -3784,4 +3801,26 @@ test("an open chatWatch follows additions and removals of its station's Slack vi
       assert.equal(held.lastMine, mine);
     }
   } finally { sql.close(); }
+});
+
+test("a connect links each session to its newest listed thread, including Slack threads", async () => {
+  const { sql, call } = await listFixture("connect-listed-thread", ["maple"], 1, 10);
+  try {
+    const connect = { id: "slack-link", kind: "slack", name: "Team bot", enabled: true, mode: "multi-session", requireMention: true,
+      bind: { runtime: "claude" }, connection: { state: "connected" }, sessions: 1, session: "joined", slack: { botToken: "", appToken: "" } };
+    const session = { key: "joined", runtime: "claude", connect: connect.id, process: "running", lastActiveAt: now };
+    const thread = (id, at) => ({
+      id, surface: "slack", channel: "C1", threadTs: String(id), last: 0, read: 0, createdAt: at, sortAt: at,
+      sessions: [{ session: "another", thread: id, joinedAt: at }, { session: session.key, thread: id, joinedAt: at + 1 }],
+    });
+    sql.run("INSERT OR IGNORE INTO list(station,list) VALUES (?,'sessions')", [station]);
+    await call("budget.snapshot", { sessions: [session], threads: [thread(101, now - 2000), thread(102, now - 1000)] });
+    await call("budget.stationEvent", { station, event: "overview", body: { id: "maple", name: "Maple", connects: [connect] } });
+    const { ok } = await pion.call(sql, "core.wire", { msg: { id: 91, subscribe: { topic: "connect", scope: workspace, station, id: connect.id } } });
+    assert.ok(ok.value, JSON.stringify(ok));
+    assert.equal(ok.value.sessions[0]?.chat, 102);
+    assert.equal(ok.value?.bound?.chat, 102);
+  } finally {
+    sql.close();
+  }
 });

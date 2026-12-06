@@ -256,8 +256,10 @@ fn sp_legacy_origin(overview : Option[base_codec::Json], joined : Bool) -> Optio
 /// The `stationPart` topic's value: the part as its page's overview has it, put through that field's shape; null
 /// where there is none, or where the overview cannot be read here (`SETTINGS_PARTS`' parts, made of what is kept of
 /// them beside the overview, are then null too: the same as the whole's).
-pub fn station_part(overview : Option[base_codec::Json], station : String, part : String, c : PresentClock) -> base_codec::Json {
+pub fn station_part(overview : Option[base_codec::Json], station : String, part : String, c : PresentClock, settings_only : Bool = false) -> base_codec::Json {
   let shown = match overview {
+    // The settings column contains only these fields. They have their own shape below.
+    Some(o) if settings_only => decorate_overview(o, c, Some(station))
     Some(o) => overview_shown(o, c, station)
     None => base_codec::Json::Null
   }

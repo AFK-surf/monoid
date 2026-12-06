@@ -92,6 +92,7 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
   for i in 0..<sess.runtime_subs.length() {
     let sub = sess.runtime_subs[i]
     if sess.core.auth.matches_topic(sub.topic, ev) {
+      sub.unseen_change = false
       note_runtime_sent(sess, sub, None)
       sub.asked = None
       sub.last_err = None

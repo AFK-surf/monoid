@@ -266,19 +266,6 @@ fn ClientCore::evaluate_accounts_topic(self : ClientCore, id : Int64, topic : pr
   }
 }
 
-/// The `otherPresets` topic.
-fn ClientCore::evaluate_other_presets_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
-    return Some(protocol::CoreEvent::Value(id, views::project_other_presets([], [], "", false), None))
-  }
-  return Some(protocol::CoreEvent::Value(
-    id,
-    views::project_other_presets([self.other_presets_held], self.presets_held, self.viewer_sub, false),
-    None,
-  ))
-  None
-}
-
 /// The `boardDrafts` topic.
 fn ClientCore::evaluate_board_drafts_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
@@ -430,6 +417,7 @@ fn ClientCore::evaluate_settings_topic(self : ClientCore, id : Int64, topic : pr
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     include_workspace_doc=scope_ok,
     lang=self.lang,
+    online_station=self.choose.online,
   ) {
     sql::SqlResult::Ok(j) => {
       // (how the person's agents are asked for progress: theirs, the newest of every workspace of theirs, and this
