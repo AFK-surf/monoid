@@ -20,6 +20,7 @@ struct MarksSyncPending {
   ws : String
   peer : String
   fp : String
+  generation : Int64
   phase : MarksSyncPhase
   sent_ats : Array[(String, Int64)]
 }
@@ -27,6 +28,7 @@ struct MarksSyncPending {
 struct MarksSyncState {
   replies : ReplyQueue
   mut serial : Int64
+  mut generation : Int64
   mut dirty : Bool
   mut was_peers_current : Bool
   pulled : Map[String, Bool]
@@ -42,6 +44,7 @@ fn MarksSyncState::new() -> MarksSyncState {
   MarksSyncState::{
     replies: ReplyQueue::new(128),
     serial: 0L,
+    generation: 0L,
     dirty: true,
     was_peers_current: false,
     pulled: Map::new(),
@@ -64,6 +67,22 @@ fn marks_unknown_method(why : String) -> Bool {
 fn Plane::mark_marks_sync_dirty(self : Plane) -> Unit {
   let st = self.hub.marks_sync
   st.dirty = true
+  st.retries.clear()
+  for k in st.inflight.keys() {
+    st.resync.set(k, true)
+  }
+}
+
+/// Hub connection/disconnection invalidates cached P2P sync fingerprints (`pulled`/`level`/`peer_ats`,
+/// matching TS `followMarks` `levelAt.clear()`) and bumps `generation` so any in-flight reply from
+/// before the transition cannot re-populate `pulled`/`level`.
+fn Plane::reset_marks_sync_on_hub_change(self : Plane) -> Unit {
+  let st = self.hub.marks_sync
+  st.generation += 1L
+  st.dirty = true
+  st.pulled.clear()
+  st.level.clear()
+  st.peer_ats.clear()
   st.retries.clear()
   for k in st.inflight.keys() {
     st.resync.set(k, true)
@@ -158,6 +177,12 @@ fn Plane::marks_sync_handle_reply(
     None => return
   }
   let k = marks_sync_key(item.ws, item.peer)
+  if item.generation != st.generation {
+    let _ = st.inflight.remove(k)
+    let _ = st.resync.remove(k)
+    st.dirty = true
+    return
+  }
   match outcome {
     Err(why) => {
       if marks_unknown_method(why) {
@@ -245,6 +270,7 @@ fn Plane::marks_sync_step_with(
   for m in listed {
     if m.rig.is_some() { continue }
     let ws = m.workspace
+    if self.hub_carries(ws, secs) { continue }
     let fp = self.marks_fingerprint(ws, secs)
     for p in m.peers {
       let pid = match station_common::json_str_field(p, "id") {
@@ -286,7 +312,7 @@ fn Plane::marks_sync_step_with(
       let token = st.serial
       st.inflight.set(k, true)
       match dispatch(ws, pid, req, token) {
-        Ok(_) => st.pending.set(token, MarksSyncPending::{ ws: ws, peer: pid, fp: fp, phase: phase, sent_ats: sent_ats })
+        Ok(_) => st.pending.set(token, MarksSyncPending::{ ws: ws, peer: pid, fp: fp, generation: st.generation, phase: phase, sent_ats: sent_ats })
         Err(why) => {
           if marks_unknown_method(why) {
             st.pulled.set(k, true)

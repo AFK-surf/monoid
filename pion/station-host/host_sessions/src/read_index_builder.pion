@@ -17,6 +17,7 @@ import "station_store"
 // `SessionUp` / `Said` scheduling, non-retry incompatible-version error propagation, and SQLITE_BUSY retry backoff.
 
 let KEY_JOB_ENDS : String = "\u{0}job_ends"
+let KEY_JOB_ENDED_TIME : String = "\u{0}job_ended_time"
 let KEY_WORKSPACE_ACTIVITY : String = "\u{0}workspace_activity"
 let KEY_AWAKE_WAITS : String = "\u{0}awake_waits"
 let KEY_ARCHIVE_POLICY : String = "\u{0}archive_policy"
@@ -216,7 +217,7 @@ pub fn ReadIndexBuilder::start(
 }
 
 fn startup_preenqueue_keys() -> Array[String] {
-  [KEY_JOB_ENDS, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_ARCHIVE_POLICY, KEY_LEGACY_SAID, KEY_LEGACY_LOGIN]
+  [KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_ARCHIVE_POLICY, KEY_LEGACY_SAID, KEY_LEGACY_LOGIN]
 }
 
 fn ReadIndexBuilder::activate(self : ReadIndexBuilder) -> Unit {
@@ -427,6 +428,7 @@ enum ReadIndexWork {
   LatestThread(String)
   SessionDir
   JobEnds
+  JobEndedTime
   WorkspaceActivity
   AwakeWaits
   ArchivePolicy
@@ -450,6 +452,7 @@ fn work_key(work : ReadIndexWork) -> String {
     LatestThread(s) => KEY_LATEST_THREAD_PREFIX + s
     SessionDir => KEY_SESSION_DIR
     JobEnds => KEY_JOB_ENDS
+    JobEndedTime => KEY_JOB_ENDED_TIME
     WorkspaceActivity => KEY_WORKSPACE_ACTIVITY
     AwakeWaits => KEY_AWAKE_WAITS
     ArchivePolicy => KEY_ARCHIVE_POLICY
@@ -558,6 +561,8 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                   ReadIndexWork::NoneWork
                 } else if p.contains(KEY_JOB_ENDS) {
                   ReadIndexWork::JobEnds
+                } else if p.contains(KEY_JOB_ENDED_TIME) {
+                  ReadIndexWork::JobEndedTime
                 } else if p.contains(KEY_WORKSPACE_ACTIVITY) {
                   ReadIndexWork::WorkspaceActivity
                 } else if p.contains(KEY_AWAKE_WAITS) {
@@ -700,6 +705,7 @@ fn ReadIndexBuilder::run_work_with(
       Err(e) => Err(e)
     }
     JobEnds => builders_legacy::job_ends_step(db)
+    JobEndedTime => builders_legacy::job_ended_time_step(db)
     WorkspaceActivity => {
       match station_store::install_workspace_activity(db) {
         Ok(_) => builders_legacy::activity_step(db, limit=64)

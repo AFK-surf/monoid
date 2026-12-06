@@ -181,26 +181,29 @@ fn job_service_link(data : String, db : sql_db::Db, job : station_jobs::JobRecor
   }
 }
 
-fn job_view(w : World, db : sql_db::Db, data : String, job : station_jobs::JobRecord) -> base_codec::Json {
+fn job_view_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, data : String, job : station_jobs::JobRecord) -> base_codec::Json {
   let json = job.to_json()
   let port = match job.port { Some(p) => p; None => return json }
   let fields = match json { Obj(items) => items; _ => return json }
-  let ready = station_jobs::job_state_is_up(job.state) && probe_port_ready(w, port)
+  let ready = station_jobs::job_state_is_up(job.state) && probe_ready(port)
   base_codec::json_obj_set(fields, "ready", base_codec::json_bool(ready))
-  match job_service_link(data, db, job, clock_now_ms(w).to_double() / 1000.0) {
+  match job_service_link(data, db, job, now.to_double() / 1000.0) {
     Some(link) => base_codec::json_obj_set(fields, "link", link)
     None => ()
   }
   base_codec::json_obj(fields)
 }
 
-fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, tool : String, args : base_codec::Json, rpc_id : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
-  let now = clock_now_ms(w)
+fn job_view(w : World, db : sql_db::Db, data : String, job : station_jobs::JobRecord) -> base_codec::Json {
+  job_view_with(clock_now_ms(w), fn(p : Int) -> Bool { probe_port_ready(w, p) }, db, data, job)
+}
+
+fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, tool : String, args : base_codec::Json, rpc_id : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
   if tool == "job_list" {
     let items = jobs.list(Some(session))
     if items.length() == 0 { return Some(text_result("No jobs.", false)) }
     let list : Array[base_codec::Json] = []
-    for j in items { list.push(job_view(w,db,jobs.data_dir,j)) }
+    for j in items { list.push(job_view_with(now, probe_ready, db, jobs.data_dir, j)) }
     return Some(text_result(base_codec::json_stringify(base_codec::json_arr(list)),false))
   }
   if tool == "job_start" {
@@ -217,13 +220,18 @@ fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, schedul
     match port {
       Some(n) if n < 1024 || n > 65535 => return Some(text_result("a service's port is 1024 or above", true))
       Some(n) => {
-        for existing in jobs.list() {
-          if existing.port == Some(n) && (station_jobs::job_state_is_up(existing.state) || existing.next_restart_at.is_some()) {
-            return Some(text_result("port " + n.to_string() + " is " + job_named(existing) + "'s already", true))
-          }
+        match station_store::job_at_port(db, n) {
+          Ok(Some((cid, cname, cport))) => return Some(text_result("port " + n.to_string() + " is Service \"" + cname + "\" (" + cid + ", port " + cport.to_string() + ")'s already", true))
+          Ok(None) => ()
+          Err(e) => return Some(text_result(e.message, true))
         }
       }
       None => ()
+    }
+    match station_store::running_jobs_at_least(db, session, 20) {
+      Ok(true) => return Some(text_result("this chat has 20 jobs already", true))
+      Ok(false) => ()
+      Err(e) => return Some(text_result(e.message, true))
     }
     let ws = text_column(row, "workspace")
     let raw_cwd = field(args, "cwd").trim()
@@ -244,7 +252,7 @@ fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, schedul
     let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return Some(text_result(e,true)) }
     match station_store::insert_job(db,saved_job(job)) {
       Err(e) => { let _ = jobs.stop(job.id,now,true); return Some(text_result(e.message,true)) }
-      Ok(_) => return Some(text_result(base_codec::json_stringify(job_view(w,db,jobs.data_dir,job)),false))
+      Ok(_) => return Some(text_result(base_codec::json_stringify(job_view_with(now,probe_ready,db,jobs.data_dir,job)),false))
     }
   }
   let query = match JobLookup::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
@@ -351,4 +359,232 @@ fn drain_rig_notices(remote : Remoting, requests : host_runtime::Mailbox[Request
       _ => break
     }
   }
+}
+
+fn query_jobs_ends_from_db(db : sql_db::Db, ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+  let id_jsons : Array[base_codec::Json] = []
+  for id in ids {
+    id_jsons.push(base_codec::json_str(id))
+  }
+  let raw = match readops_core::jobs_ends(db, base_codec::json_obj([("ids", base_codec::json_arr(id_jsons))])) {
+    Ok(v) => v
+    Err(_) => return Err("jobs_ends failed")
+  }
+  let out : Map[String, (String, Option[Int64])] = Map::new()
+  match raw {
+    base_codec::Json::Obj(pairs) => {
+      for pair in pairs {
+        let (id, entry_v) = pair
+        let state = match entry_v {
+          base_codec::Json::Obj(fs) => {
+            let mut st = ""
+            let mut ended : Option[Int64] = None
+            for f in fs {
+              if f.0 == "state" {
+                match f.1 { base_codec::Json::Str(s) => st = s; _ => () }
+              } else if f.0 == "endedAt" {
+                match f.1 { base_codec::Json::Num(n, _) => ended = Some(n.to_int64()); _ => () }
+              }
+            }
+            Some((st, ended))
+          }
+          _ => None
+        }
+        match state {
+          Some(s) => out.set(id, s)
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  Ok(out)
+}
+
+// Off-actor job upkeep task (`WaitPool`): rotates running logs and collects expired/orphan job files
+// using a separate read-only SQLite connection (`PRAGMA query_only = ON`) so the sessions actor
+// thread and its writer DB are never blocked or queried. Serialized single-flight per station
+// (`JobUpkeepGate`) so concurrent `JobUpkeep` requests never race `rotate_in_place` on `.1`.
+struct JobUpkeepJob {
+  db_path : String
+  jobs_dir : String
+  now_ms : Int64
+  running_ids : ImmArray[String]
+  running_logs : ImmArray[String]
+  waiters : ImmArray[host_http::Pending]
+  running : AtomicInt
+  on_done : Option[host_runtime::Mailbox[Request]]
+}
+
+fn JobUpkeepJob::notify_done(self : JobUpkeepJob) -> Unit {
+  // Always publish completion via the shared atomic flag before best-effort mailbox wake so a
+  // temporarily full or closing mailbox can never strand `JobUpkeepGate.in_flight` or block exit.
+  self.running.store(0)
+  match self.on_done {
+    Some(box) => {
+      let _ = box.try_send(Request::JobUpkeepDone)
+      wake()
+    }
+    None => ()
+  }
+}
+
+fn JobUpkeepJob::refuse(self : JobUpkeepJob) -> Unit {
+  for w in self.waiters {
+    let _ = w.send(reply(503, "{\"error\":\"station is stopping\"}"))
+  }
+  self.notify_done()
+}
+
+fn JobUpkeepJob::run_with(
+  self : JobUpkeepJob,
+  fs : station_jobs::FsPort,
+  lookup : (Array[String]) -> Result[Map[String, (String, Option[Int64])], String],
+) -> station_jobs::JobUpkeepResult {
+  let rids : Array[String] = []
+  for id in self.running_ids { rids.push(id) }
+  let rlogs : Array[String] = []
+  for p in self.running_logs { rlogs.push(p) }
+  let result = station_jobs::upkeep_files_with_ends(fs, self.jobs_dir, rids, rlogs, self.now_ms, lookup)
+  let body = base_codec::json_stringify(base_codec::json_obj([("capped", base_codec::json_int(result.capped))]))
+  for w in self.waiters {
+    let _ = w.send(reply(200, body))
+  }
+  self.notify_done()
+  result
+}
+
+fn JobUpkeepJob::run(self : JobUpkeepJob) -> Unit {
+  let ro_db_res = match sql_db::Db::attach(self.db_path, wait_ms=250) {
+    Ok(ro) => match ro.exec("PRAGMA query_only = ON;") {
+      Ok(_) => Ok(ro)
+      Err(e) => { ro.close(); Err(e.message) }
+    }
+    Err(e) => Err(e.message)
+  }
+  let _ = self.run_with(station_jobs::sys_fs(), fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    match ro_db_res {
+      Ok(ro) => query_jobs_ends_from_db(ro, ids)
+      Err(e) => Err(e)
+    }
+  })
+  match ro_db_res {
+    Ok(ro) => ro.close()
+    Err(_) => ()
+  }
+}
+
+// Actor-owned single-flight gate ensuring at most one `JobUpkeepJob` executes at a time for a
+// station's data directory; requests arriving while a pass is in flight coalesce into one follow-up pass.
+// Shared `running` atomic flag guarantees completion is observed even if `JobUpkeepDone` is dropped
+// when the actor mailbox is temporarily full, without ever blocking worker shutdown.
+struct JobUpkeepGate {
+  mut in_flight : Bool
+  running : AtomicInt
+  pending : Array[host_http::Pending]
+}
+
+fn JobUpkeepGate::new() -> JobUpkeepGate {
+  JobUpkeepGate::{ in_flight: false, running: AtomicInt::new(0), pending: [] }
+}
+
+fn JobUpkeepGate::poll(
+  self : JobUpkeepGate,
+  waits : WaitPool,
+  box : host_runtime::Mailbox[Request],
+  data : String,
+  jobs : station_jobs::JobManager,
+  now_ms : Int64,
+) -> Unit {
+  if self.in_flight && self.running.load() == 0 {
+    self.finished(waits, box, data, jobs, now_ms)
+  }
+}
+
+fn JobUpkeepGate::request(
+  self : JobUpkeepGate,
+  waits : WaitPool,
+  box : host_runtime::Mailbox[Request],
+  data : String,
+  jobs : station_jobs::JobManager,
+  now_ms : Int64,
+  done : host_http::Pending,
+) -> Option[host_http::Reply] {
+  self.poll(waits, box, data, jobs, now_ms)
+  if self.in_flight {
+    self.pending.push(done)
+    return None
+  }
+  self.in_flight = true
+  self.running.store(1)
+  if submit_job_upkeep(waits, Some(box), self.running, data, jobs, now_ms, [done]) {
+    return None
+  }
+  self.running.store(0)
+  self.in_flight = false
+  Some(reply(503, "{\"error\":\"station busy\"}"))
+}
+
+fn JobUpkeepGate::finished(
+  self : JobUpkeepGate,
+  waits : WaitPool,
+  box : host_runtime::Mailbox[Request],
+  data : String,
+  jobs : station_jobs::JobManager,
+  now_ms : Int64,
+) -> Unit {
+  if self.running.load() != 0 { return }
+  self.in_flight = false
+  if self.pending.length() == 0 { return }
+  let batch : Array[host_http::Pending] = []
+  for w in self.pending { batch.push(w) }
+  self.pending.clear()
+  self.in_flight = true
+  self.running.store(1)
+  if !submit_job_upkeep(waits, Some(box), self.running, data, jobs, now_ms, batch) {
+    self.running.store(0)
+    self.in_flight = false
+    for w in batch {
+      let _ = w.send(reply(503, "{\"error\":\"station busy\"}"))
+    }
+  }
+}
+
+fn JobUpkeepGate::close(self : JobUpkeepGate) -> Unit {
+  self.running.store(0)
+  self.in_flight = false
+  for w in self.pending {
+    let _ = w.send(reply(503, "{\"error\":\"station is stopping\"}"))
+  }
+  self.pending.clear()
+}
+
+fn submit_job_upkeep(
+  waits : WaitPool,
+  box : Option[host_runtime::Mailbox[Request]],
+  running : AtomicInt,
+  data : String,
+  jobs : station_jobs::JobManager,
+  now_ms : Int64,
+  waiters : Array[host_http::Pending],
+) -> Bool {
+  let rids : Array[String] = []
+  let rlogs : Array[String] = []
+  for j in jobs.list(None) {
+    if station_jobs::job_state_is_up(j.state) {
+      rids.push(j.id)
+      rlogs.push(j.log_path)
+    }
+  }
+  let job = JobUpkeepJob::{
+    db_path: data + "/stillfail.db",
+    jobs_dir: jobs.jobs_dir,
+    now_ms: now_ms,
+    running_ids: ImmArray::from_array(rids),
+    running_logs: ImmArray::from_array(rlogs),
+    waiters: ImmArray::from_array(waiters),
+    running: running,
+    on_done: box,
+  }
+  waits.submit(Job::JobUpkeepAsked(job))
 }

@@ -73,6 +73,7 @@ pub enum Request {
   CatalogRepriced(String)
   CatalogNewModels(String)
   DeleteConnectFinish(host_http::Pending)
+  JobUpkeepDone
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)
   RigDowngrade(String, String, Bool, String, Channel[Result[Unit, String]])
   RuntimeId(String,String,String)
