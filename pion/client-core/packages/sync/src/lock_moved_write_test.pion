@@ -537,6 +537,23 @@ test "moved write: a station the state names that keeps none is protected again 
   mw_must(lw_err(w2.frame(1)) == "lock_station_offline", "offline: " + lw_err(w2.frame(1)))
 }
 
+test "moved write R2 reprotect: a repeated protection press refreshes the unchanged lock" {
+  let w = mw_world("mw-protect-repeat", [mv_st(), mv_st2()], [mv_st(), mv_st2()])
+  w.st2.routes.set("GET /lock", (200, rd_level(w.fx)))
+  let _ = w.call(1, "lock.joinStation", "\"station\":\"" + mv_st2() + "\"")
+  mw_must(lw_ok(w.frame(1)), "the station already holds the workspace lock")
+  let digest = w.core.lock_digest_by_ws.get(LW_WS)
+  let _ = w.core.outbox.take()
+  let _ = w.call(2, "lock.joinStation", "\"station\":\"" + mv_st2() + "\"")
+  mw_must(lw_ok(w.frame(2)) && w.cloud.asked.length() == 0, "the repeated press completes without changing the roster")
+  mw_must(digest.is_some() && w.core.lock_digest_by_ws.get(LW_WS) == digest, "the lock digest stayed the same")
+  let mut refreshed = false
+  for event in w.core.outbox.take() {
+    match event { CoreEvent::LockUpdated(ws, _, _, _) if ws == LW_WS => refreshed = true; _ => () }
+  }
+  mw_must(refreshed, "protecting an already pinned station refreshes the unchanged lock")
+}
+
 test "moved write: a device on a log of alice's that is not the root's turns nothing off, even said directly" {
   let k = lw_keys()
   let other = lw_entry(k.a1_sign, "person:u-alice", 0, None, 5.0, "genesis", form::Json::Obj([
