@@ -367,8 +367,11 @@ pub struct Client {
   priv sub_waits : collections::OrderedMap[Int, Int]
   priv echo_waits : collections::OrderedMap[Int, (Int, Bool, Bool)]
   priv mut timing : Option[(Int, String, Option[mbt_compat::MbtJson], Bool) -> Unit]
-  priv mut focus : Option[mbt_compat::MbtJson]
-  priv mut focus_chat : Option[mbt_compat::MbtJson]
+  // (what each of the app's windows last told of its attention and of the chat it shows (`client.focus`), by its
+  // `window` as said ("" where left out: the first window, as a UI of one window says it), told a core started anew
+  // again: Client::restarted; a window's `closed` lets go of its own alone)
+  priv focus_by_window : collections::OrderedMap[String, mbt_compat::MbtJson]
+  priv focus_chat_by_window : collections::OrderedMap[String, mbt_compat::MbtJson]
   priv mut reports : Option[mbt_compat::MbtJson]
   priv perf_calls : collections::OrderedMap[Int, String]
   priv let_go_of : collections::OrderedMap[Int, String]
@@ -433,8 +436,8 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     fatal_said: signals::signal(0),
     start_wait: fn(_) { 0 },
     end_wait: fn(_) { },
-    focus: Option::None,
-    focus_chat: Option::None,
+    focus_by_window: mbt_compat::ordered_map_new(),
+    focus_chat_by_window: mbt_compat::ordered_map_new(),
     reports: Option::None,
     call_waits: mbt_compat::ordered_map_new(),
     sub_waits: mbt_compat::ordered_map_new(),
@@ -1550,6 +1553,45 @@ fn Client::build_call_auth(self : Client, name : String, params : mbt_compat::Mb
 }
 
 ///|
+/// The window a `client.focus` is said of (its `window`, as said: "" where left out, the first window's).
+fn focus_window_of(o : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+  match mbt_compat::ordered_map_get_mapkey(o, "window") {
+    Some(mbt_compat::MbtJson::Number(n, _)) if n != 0.0 => mbt_compat::MbtJson::Number(n, Option::None).stringify()
+    Some(mbt_compat::MbtJson::String(w)) if w != "" && w != "0" => w
+    _ => ""
+  }
+}
+
+///|
+/// What a `client.focus` told is kept as, to tell a core started anew (Client::restarted), by the window it is said of
+/// (focus_window_of): the chat it shows (`chat`) apart from its attention (the rest); `left` lets go only of the chat
+/// it names, as the core lets go only of that one (another may have been told since); `closed` lets go of all that
+/// window told, the core letting go of it whole.
+fn Client::focus_kept(self : Client, params : mbt_compat::MbtJson) -> Unit {
+  guard params is mbt_compat::MbtJson::Object(o) else { return }
+  let w = focus_window_of(o)
+  if mbt_compat::ordered_map_get_mapkey(o, "closed") == Some(mbt_compat::MbtJson::True) {
+    self.focus_by_window.remove(w)
+    self.focus_chat_by_window.remove(w)
+    return
+  }
+  if mbt_compat::ordered_map_contains_mapkey(o, "chat") {
+    self.focus_chat_by_window.set(w, params)
+  } else if mbt_compat::ordered_map_get_mapkey(o, "left") is Some(.Object(left)) {
+    match mbt_compat::ordered_map_get_mapkey(self.focus_chat_by_window, w) {
+      Some(.Object(was)) =>
+      match mbt_compat::ordered_map_get_mapkey(was, "chat") {
+        Some(.Object(c)) if mbt_compat::ordered_map_get_mapkey(c, "station") == mbt_compat::ordered_map_get_mapkey(left, "station") && mbt_compat::ordered_map_get_mapkey(c, "session") == mbt_compat::ordered_map_get_mapkey(left, "session") => self.focus_chat_by_window.remove(w)
+        _ => ()
+      }
+      _ => ()
+    }
+  } else if !mbt_compat::ordered_map_contains_mapkey(o, "left") {
+    self.focus_by_window.set(w, params)
+  }
+}
+
+///|
 /// Calls `name` with `params`; `on_done` gets its answer (`ok`) or the core's error (`{code, message, status?}`).
 /// Returns the call's id. A value the call sends before its answer (how far it has got) is passed on only to a
 /// `stream`'s `on_value`.
@@ -1566,21 +1608,7 @@ pub fn Client::call(self : Client, name : String, params? : mbt_compat::MbtJson,
     self.reports = Some(params)
   }
   if name == "client.focus" {
-    match params {
-      mbt_compat::MbtJson::Object(o) if mbt_compat::ordered_map_contains_mapkey(o, "chat") => self.focus_chat = Some(params)
-      // (left: only the chat it names, as the core lets go only of that one; another may have been told since)
-      // (left: only the chat it names, as the core lets go only of that one; another may have been told since)
-      mbt_compat::MbtJson::Object(o) if mbt_compat::ordered_map_contains_mapkey(o, "left") =>
-      match (self.focus_chat, mbt_compat::ordered_map_get_mapkey(o, "left")) {
-        (Some(.Object(was)), Some(.Object(left))) =>
-        match mbt_compat::ordered_map_get_mapkey(was, "chat") {
-          Some(.Object(c)) if mbt_compat::ordered_map_get_mapkey(c, "station") == mbt_compat::ordered_map_get_mapkey(left, "station") && mbt_compat::ordered_map_get_mapkey(c, "session") == mbt_compat::ordered_map_get_mapkey(left, "session") => self.focus_chat = Option::None
-          _ => ()
-        }
-        _ => ()
-      }
-      _ => self.focus = Some(params)
-    }
+    self.focus_kept(params)
   }
   let id = self.next_id
   self.next_id += 1
@@ -3213,10 +3241,15 @@ pub fn Client::restarted(self : Client) -> Unit {
     Some(p) => self.call("client.reports", params=p) |> ignore
     Option::None => ()
   }
-  for focus in [self.focus, self.focus_chat] {
-    match focus {
-      Some(p) => self.call("client.focus", params=p) |> ignore
-      Option::None => ()
+  // (each window's attention, then the chat it shows: the first window first, the others as they first told)
+  let windows : Array[String] = mbt_compat::ordered_map_keys_iter(self.focus_by_window).collect()
+  { let __w_it = mbt_compat::ordered_map_keys_iter(self.focus_chat_by_window); while true { match (__w_it.next)() { Some(w) => if !windows.contains(w) { windows.push(w) }, None => break } } }
+  for w in windows {
+    for focus in [mbt_compat::ordered_map_get_mapkey(self.focus_by_window, w), mbt_compat::ordered_map_get_mapkey(self.focus_chat_by_window, w)] {
+      match focus {
+        Some(p) => self.call("client.focus", params=p) |> ignore
+        Option::None => ()
+      }
     }
   }
   signals::end_batch()
@@ -3264,8 +3297,8 @@ pub fn Client::reset(self : Client) -> Unit {
   self.echo_waits.clear()
   self.call_waits.clear()
   self.sub_waits.clear()
-  self.focus = Option::None
-  self.focus_chat = Option::None
+  self.focus_by_window.clear()
+  self.focus_chat_by_window.clear()
   self.reports = Option::None
   self.kept.clear()
   self.conn_id = 0L

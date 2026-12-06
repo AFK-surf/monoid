@@ -947,6 +947,12 @@ pub fn app_tree(src : sfbase::Source) -> (view::View) -> Unit {
           _ => false
         }
       }
+    }, dock=fn() {
+      // (a chat alone in the run's first window: as its bar says it, its way back among the window's buttons)
+      match sfbase::first_lone_page() {
+        Some(.Chat(r)) => Some(fn() { sfbase::chat_window_take_back(src, r) |> ignore })
+        _ => Option::None
+      }
     }, loc="src/sfapp/app.mbt:932:5-963:6@stillfail")
   }
 }
@@ -1134,6 +1140,13 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       Some(sfbase::Page::Terminal(at)) => Some((sfbase::Page::Terminal(at), 0))
       Some(.SideTab(f)) => Some((sfbase::Page::SideTab(f), 0))
       Some(p) if (match p { .DriveRead(_) | .DrivePlay(_) | .Service(_, _) | .PreviewFile(_, _, _, _) => true, _ => false }) => Some((p, 0))
+      // (a chat: its workspace's owner's as it opened, as a screen's, never another account's after a switch)
+      Some(.Chat(r)) =>
+      match sfbase::window_here_owner_state(wid, r.station) {
+        .Matched => Some((sfbase::Page::Chat(r), 0))
+        .Waiting => Some((sfbase::Page::Chat(r), 1))
+        .Denied => Some((sfbase::Page::Chat(r), 2))
+      }
       _ => None
     }
   }, fn(q, shown) {
@@ -1168,6 +1181,24 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       // sfpages' drive_window_node; a web service's page or a visualization's, its bar under the window's top)
       Some((p, _)) if (match p { .DriveRead(_) | .DrivePlay(_) => true, _ => false }) => sfpages::drive_window_node(q, src, p)
       Some((p, _)) if (match p { .Service(_, _) | .PreviewFile(_, _, _, _) => true, _ => false }) => sfpages::service_window_node(q, src, p, fn() { ui::system_bars().top })
+      // (a chat: its messages, its composer and its bar, the window's whole, 移回主窗口 in its bar: sfdesk's
+      // chat_window_node; while its workspace's owner is not known yet, waiting; another's, said so, the window closed
+      // by its button there)
+      Some((.Chat(r), 0)) => {
+        q.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+        sfdesk::chat_window_node(q, src, r)
+      }
+      Some((.Chat(_), 1)) => {
+        q.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lines_up(.Is(Some(.Middle))) |> ignore
+        sf::waiting_node(q, fn(_) { })
+      }
+      Some((.Chat(_), _)) => {
+        q.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
+        sf::empty_state_node(q, "external", fn() { sf::t("web-pages.chatWindow.denied") }, action=fn(a) {
+          sf::button_node(a, fn() { sf::t("common.close") }, fn() { lone_closed(q) }, tone=.Primary) |> ignore
+        })
+        |> ignore
+      }
       Some(_) => ()
       None => ()
     }
@@ -1218,6 +1249,23 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       true
     })
     |> ignore
+    // (its own attention told the core by its id as the host says of it alone (sfbase's attend_window): shown or not,
+    // in front or not, and the workspace its page is of (a chat's, a screen's), else the first window's)
+    // (none once it shows nothing, given back and about to close: its `closed` says the rest)
+    root.reacts(fn() {
+      let ws = match sfbase::window_here_page(wid) {
+        Some(.Chat(r)) => Some(settings::workspace_of(r.station))
+        Some(sfbase::Page::Screen(at)) => Some(settings::workspace_of(at.station))
+        Some(_) => Some(sfbase::attention_workspace())
+        None => None
+      }
+      (ui::window_visible_of(wid), ui::window_focused_of(wid), ws)
+    }, fn(a) {
+      match a.2 {
+        Some(ws) => sfbase::attend_window(src, wid, ws)
+        None => ()
+      }
+    })
     root.box(fn(v) {
       v.grow(.Is(1.0), loc="src/sfapp/app.mbt:1246:7-1246:22@stillfail") |> ignore
       lone_tree(v, src)
@@ -1236,7 +1284,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.mbt:1253:5-1265:6@stillfail")
     sfbase::toasts_node(root, fn() { toast_bottom_now(root) }) |> ignore
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.mbt:1267:5-1267:40@stillfail")
-    sf::window_keys_node(root, line=fn() { .Bar }, dock=lone_dock(root, wid), loc="src/sfapp/app.mbt:1268:5-1268:50@stillfail")
+    sf::window_keys_node(root, line=fn() { .Bar }, dock=lone_dock(root, wid, src), loc="src/sfapp/app.mbt:1268:5-1268:50@stillfail")
   }
 }
 
@@ -1247,7 +1295,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
 /// or a terminal's (screen_window_back), a chat's file from the whole window's viewer (back there, sfbase's
 /// viewer_window_back, the window closed). None in the first window or one run alone, nor for a tab from the panel (its
 /// 移到侧边 its bar's).
-fn lone_dock(root : view::View, wid : Int) -> () -> Option[() -> Unit] {
+fn lone_dock(root : view::View, wid : Int, src : sfbase::Source) -> () -> Option[() -> Unit] {
   fn() {
     guard wid > 0 else { return Option::None }
     match sfbase::lone_page.v {
@@ -1261,6 +1309,8 @@ fn lone_dock(root : view::View, wid : Int) -> () -> Option[() -> Unit] {
           sfbase::viewer_window_back(f)
           lone_closed(root)
         })
+        // (a chat: back on top of the first window's stack, in its own workspace: sfbase's chat_window_take_back)
+        .Chat(r) => Some(fn() { sfbase::chat_window_take_back(src, r) |> ignore })
         _ => Option::None
       }
       Option::None => Option::None

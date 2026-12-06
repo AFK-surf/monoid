@@ -42,7 +42,44 @@ struct ChatOwn {
 // moved to 00_init_order.pion: chat_own
 
 ///|
+/// The window whose tree asks it (@ui.current_window_id)'s own chat_own: the first's, else a chat's window of its own
+/// (sfbase's window_chat.pion), its popovers and what opens them its alone, never the first window's (windows_chat_own).
+fn own_here() -> ChatOwn {
+  let wid = ui::current_window_id()
+  guard wid > 0 else { return chat_own }
+  match mbt_compat::ordered_map_get_mapkey(windows_chat_own, wid) {
+    Some(o) => o
+    Option::None => {
+      let o = ChatOwn::{
+        info_open: signals::signal(false, same=fn(a, b) { a == b }),
+        jobs_open: signals::signal(false, same=fn(a, b) { a == b }),
+        subchats_open: signals::signal(false, same=fn(a, b) { a == b }),
+      }
+      windows_chat_own.set(wid, o)
+      o
+    }
+  }
+}
+
+///|
+/// The window whose tree asks it's own chat_pops (own_here's).
+fn pops_here() -> ChatPops {
+  let wid = ui::current_window_id()
+  guard wid > 0 else { return chat_pops }
+  match mbt_compat::ordered_map_get_mapkey(windows_chat_pops, wid) {
+    Some(p) => p
+    Option::None => {
+      let p = ChatPops::{ info: 0, jobs: 0, subchats: 0, left: signals::signal(0) }
+      windows_chat_pops.set(wid, p)
+      p
+    }
+  }
+}
+
+///|
 fn chat_page_reset() -> Unit {
+  windows_chat_own.clear()
+  windows_chat_pops.clear()
   chat_own.info_open.set(false)
   chat_own.jobs_open.set(false)
   chat_own.subchats_open.set(false)
@@ -78,6 +115,7 @@ fn jobs_summary(src : sfbase::Source, r : sfbase::ChatRef) -> Option[mbt_compat:
 /// so; opened again, what was kept of it shows at once (@core.Client::show_kept). Pressed again while it waits, nothing
 /// opens.
 pub fn jobs_pressed(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
+  let own_ = own_here()
   match chat_jobs_wait.v {
     Some(w) if w.waiting() => {
       chat_jobs_wait.v = Option::None
@@ -86,14 +124,14 @@ pub fn jobs_pressed(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
     }
     _ => chat_jobs_wait.v = Option::None
   }
-  if !chat_own.jobs_open.untracked() {
+  if !own_.jobs_open.untracked() {
     let summary = signals::untracked(fn() { src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value })
     if summary is Some(_) && !sfbase::chat_jobs_has_services(summary) {
       side_tab_open(src, r, "jobs")
       return
     }
   }
-  if !(src.swr_views)() || src.read_only || chat_own.jobs_open.untracked() {
+  if !(src.swr_views)() || src.read_only || own_.jobs_open.untracked() {
     toggle_jobs_pop()
     return
   }
@@ -103,7 +141,7 @@ pub fn jobs_pressed(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
     _ => false
   }
   let asks = if none { [] } else { [("chatJobs", sfbase::chat_params(r))] }
-  let w = sfbase::open_answered(src, asks, fn() { chat_own.jobs_open.set(true) })
+  let w = sfbase::open_answered(src, asks, fn() { own_.jobs_open.set(true) })
   if w.waiting() {
     chat_jobs_wait.v = Some(w)
   }
@@ -112,47 +150,55 @@ pub fn jobs_pressed(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
 ///|
 /// The chat's services' popover opened or closed (its keys, ⌘K's 服务和后台任务).
 pub fn toggle_jobs_pop() -> Unit {
-  chat_own.jobs_open.set(!chat_own.jobs_open.untracked())
+  let own_ = own_here()
+  own_.jobs_open.set(!own_.jobs_open.untracked())
 }
 
 ///|
 pub fn open_jobs_pop() -> Unit {
-  chat_own.jobs_open.set(true)
+  let own_ = own_here()
+  own_.jobs_open.set(true)
 }
 
 ///|
 /// Its info's popover open (a screen's fixture).
 pub fn open_info_pop() -> Unit {
-  chat_own.info_open.set(true)
+  let own_ = own_here()
+  own_.info_open.set(true)
 }
 
 ///|
 pub fn open_subchats_pop() -> Unit {
-  chat_own.subchats_open.set(true)
+  let own_ = own_here()
+  own_.subchats_open.set(true)
 }
 
 ///|
 pub fn toggle_subchats_pop() -> Unit {
-  chat_own.subchats_open.set(!chat_own.subchats_open.untracked())
+  let own_ = own_here()
+  own_.subchats_open.set(!own_.subchats_open.untracked())
 }
 
 ///|
 pub fn subchats_pop_open() -> Bool {
-  chat_own.subchats_open.get()
+  let own_ = own_here()
+  own_.subchats_open.get()
 }
 
 ///|
 /// Whether its info's popover is open, and its services' (tests).
 pub fn chat_pops_open() -> (Bool, Bool) {
-  (chat_own.info_open.get(), chat_own.jobs_open.get())
+  let own_ = own_here()
+  (own_.info_open.get(), own_.jobs_open.get())
 }
 
 ///|
 /// ⌘F's bar opened in chat `r`: what opens under the bar closed.
 pub fn chat_find_open(r : sfbase::ChatRef) -> Unit {
-  chat_own.info_open.set(false)
-  chat_own.jobs_open.set(false)
-  chat_own.subchats_open.set(false)
+  let own_ = own_here()
+  own_.info_open.set(false)
+  own_.jobs_open.set(false)
+  own_.subchats_open.set(false)
   sfpages::find_open(sfpages::chat_key(r))
 }
 
@@ -271,6 +317,7 @@ fn chat_bar_said(src : sfbase::Source, r : sfbase::ChatRef, top : Bool) -> (Bool
 /// chat_bar_handed's, what opens from its "…" and its screens beside where `beside` says (given the page's own id's key
 /// for it).
 fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : Option[sfbase::ChatView], chat : Option[mbt_compat::MbtJson], beside : (String) -> (sf::Beside, view::Along)) -> Unit {
+  let own_ = own_here()
   // (its "…" is its chat's whole row's: held while its page is open, asked as it opens, @sfpages.chat_menu_of)
   sfbase::chat_whole_held(src, r) |> ignore
   match v {
@@ -280,7 +327,7 @@ fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
     Some(view) => {
       let archivable = view.archivable && !view.archived
       let archive = fn() { archive_asked(src, w, r, view, chat) }
-      let info = fn() { chat_own.info_open.set(!chat_own.info_open.untracked()) }
+      let info = fn() { own_.info_open.set(!own_.info_open.untracked()) }
       let extra = sfpages::chat_extra_items(src, r, chat)
       let more = fn() {
         let (from, along) = beside("chat-more")
@@ -342,7 +389,8 @@ fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
 ///|
 /// The chat's services' popover opened or closed by its button.
 fn jobs_toggle() -> Unit {
-  chat_own.jobs_open.set(!chat_own.jobs_open.untracked())
+  let own_ = own_here()
+  own_.jobs_open.set(!own_.jobs_open.untracked())
 }
 
 ///|
