@@ -18,7 +18,7 @@ import "utf16"
 
 ///|
 fn link_params(station : String, href : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_13_3 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("url", codec::Json::String(href))]; collections::ordered_map_from_array(__mbt_pairs_13_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("url", codec::Json::String(href))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|

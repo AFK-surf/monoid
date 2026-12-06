@@ -17,19 +17,19 @@ import "ui"
 /// The home fixture, failed as `fatal` says (None: not failed), its accounts never read.
 fn splash_case(fatal : Option[String]) -> sfbase::Source {
   let base = sffixture::fixture("home")
-  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Option[String] = fn() { fatal }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
+  sfbase::Source::{ ..base, fatal: fn() { fatal }, topic_read: fn(name, params) {
     if name == "accounts" {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     } else {
       base.topic(name, params).get().snapshot()
     }
-  }; sfbase::Source::{ ..__mbt_su_b_1, fatal: __mbt_su_f_2, topic_read: __mbt_su_f_3 } }
+  } }
 }
 
 ///|
 /// What is drawn at `at` after the start on `platform`: the glyphs (their places and colours) and the shapes.
 fn splash_drawn(fatal : Option[String], at : Double, platform? : Int) -> (Array[(Double, Double, Int64)], Array[(Double, Double, Double, Double, Double, Int64)]) {
-  let platform = match platform { Some(__mbt_v) => __mbt_v, None => 2 }
+  let platform = match platform { Some(v) => v, None => 2 }
 
   new_run()
   let src = splash_case(fatal)
@@ -54,14 +54,14 @@ test "failed: the splash's words the window's tree's own, on more than two lines
   let lines = collections::arr_fold(collections::arr_map(glyphs, fn(g) { g.1 }), [], fn(ys : Array[Double], y) { if ys.contains(y) { ys } else { collections::arr_concat(ys, [y]) } })
   // (each glyph of the words, none of their spaces or line breaks)
   let letters = collections::str_iter(failed_words).filter(fn(ch) { ch != ' ' && ch != '\n' }).count()
-  { let __mbt_aa_4 = (own, glyphs.length() == letters, shapes.length() > 0, lines.length() > 2); let __mbt_aa_5 = (true, true, true, true); let __mbt_aa_6 : String = "the tree's \{glyphs.length()} glyphs of \{letters}, \{shapes.length()} shapes; lines \{repr_array(collections::arr_map(lines, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_4 == __mbt_aa_5) { panic("assert_eq failed at splash_tree_wbtest.mbt:55" + ": " + __mbt_aa_6) } }
+  if !((own, glyphs.length() == letters, shapes.length() > 0, lines.length() > 2) == (true, true, true, true)) { panic("assert_eq failed at splash_tree_wbtest.mbt:55: the tree's \{glyphs.length()} glyphs of \{letters}, \{shapes.length()} shapes; lines \{repr_array(collections::arr_map(lines, fn(x) { dmath::format_double_shortest(x) }))}") }
 }
 
 ///|
 test "starting: desktop stays ground-only before the splash's second while Android shows the mark immediately" {
   let desk_before = splash_drawn(Option::None, splash_label_ms - 50.0, platform=0)
   let desk_after = splash_drawn(Option::None, splash_label_ms + 50.0, platform=0)
-  { let __mbt_aa_7 = (desk_before.0.length(), desk_before.1.length(), desk_after.0.length(), desk_after.1.length() > 0); let __mbt_aa_8 = (0, 0, 0, true); let __mbt_aa_9 : String = "desktop before \{desk_before.1.length()} shapes, after \{desk_after.1.length()} shapes"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at splash_tree_wbtest.mbt:66" + ": " + __mbt_aa_9) } }
+  if !((desk_before.0.length(), desk_before.1.length(), desk_after.0.length(), desk_after.1.length() > 0) == (0, 0, 0, true)) { panic("assert_eq failed at splash_tree_wbtest.mbt:66: desktop before \{desk_before.1.length()} shapes, after \{desk_after.1.length()} shapes") }
   let has_mark = fn() {
 
     collections::arr_iter(collections::opt_unwrap(ui::view_tree())
@@ -73,7 +73,7 @@ test "starting: desktop stays ground-only before the splash's second while Andro
   let and_after = splash_drawn(Option::None, splash_label_ms + 50.0, platform=2)
   let and_after_mark = and_after.1.length() > 0 || has_mark()
   let has_bar = collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(d) { d.w == 120.0 })
-  { let __mbt_aa_10 = (and_before.0.length(), and_before_mark, and_after.0.length(), and_after_mark, has_bar); let __mbt_aa_11 = (0, true, 0, true, false); let __mbt_aa_12 : String = "android before mark=\{and_before_mark}, after mark=\{and_after_mark} (bar=\{has_bar})"; if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at splash_tree_wbtest.mbt:83" + ": " + __mbt_aa_12) } }
+  if !((and_before.0.length(), and_before_mark, and_after.0.length(), and_after_mark, has_bar) == (0, true, 0, true, false)) { panic("assert_eq failed at splash_tree_wbtest.mbt:83: android before mark=\{and_before_mark}, after mark=\{and_after_mark} (bar=\{has_bar})") }
 }
 
 ///|
@@ -96,7 +96,7 @@ test "failed, the window's buttons come into the app's top row and go again: fro
   t.set_window_inset(false)
   t.frame()
   let gone = pressed()
-  { let __mbt_aa_13 = (none, there, gone); let __mbt_aa_14 = ((false, 0), (true, 1), (false, 0)); if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at splash_tree_wbtest.mbt:110") } }
+  if !((none, there, gone) == ((false, 0), (true, 1), (false, 0))) { panic("assert_eq failed at splash_tree_wbtest.mbt:110") }
 }
 
 ///|
@@ -119,7 +119,7 @@ test "failed, the window drawn at half its points (its content zoomed out), then
   ui::set_window_zoom(1.0)
   t.frame()
   let again = pressed()
-  { let __mbt_aa_15 = (whole, half, again); let __mbt_aa_16 = ((false, 0), (true, 1), (false, 0)); if !(__mbt_aa_15 == __mbt_aa_16) { panic("assert_eq failed at splash_tree_wbtest.mbt:133") } }
+  if !((whole, half, again) == ((false, 0), (true, 1), (false, 0))) { panic("assert_eq failed at splash_tree_wbtest.mbt:133") }
 }
 
 ///|
@@ -133,5 +133,5 @@ test "failed and starting past the second: nothing of the splash an old view hos
   let _ = splash_drawn(Some(failed_words), 0.0)
   let failed = hosts()
   let _ = splash_drawn(Option::None, splash_label_ms + 50.0)
-  { let __mbt_aa_17 = (failed, hosts()); let __mbt_aa_18 = (0, 0); if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at splash_tree_wbtest.mbt:147") } }
+  if !((failed, hosts()) == (0, 0)) { panic("assert_eq failed at splash_tree_wbtest.mbt:147") }
 }

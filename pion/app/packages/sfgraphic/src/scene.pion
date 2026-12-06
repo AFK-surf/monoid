@@ -47,11 +47,11 @@ fn scene_only(m : collections::OrderedMap[String, codec::Json], allowed : Array[
 fn scene_color(m : collections::OrderedMap[String, codec::Json], key : String) -> Option[Int64] {
   guard collections::ordered_map_get_mapkey(m, key) is Some(codec::Json::String(s)) && utf16::len(s) == 9 && s.starts_with("#") else { return Option::None }
   let mut color = 0L
-  { let __mbt_s_41 = utf16::exact_view(s, start=1); let __mbt_sn_41 = __mbt_s_41.length(); let mut __mbt_sp_41 = 0; while __mbt_sp_41 < __mbt_sn_41 { let (__mbt_ch_41, __mbt_spn_41) = utf16::cursor_step(__mbt_s_41, __mbt_sp_41); __mbt_sp_41 = __mbt_spn_41; let ch = __mbt_ch_41;
+  { let str = utf16::exact_view(s, start=1); let n = str.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     let d = match ch {
-      __mbt_rp_1 if (__mbt_rp_1 >= '0' && __mbt_rp_1 <= '9') => ch.to_int() - '0'.to_int()
-      __mbt_rp_2 if (__mbt_rp_2 >= 'a' && __mbt_rp_2 <= 'f') => ch.to_int() - 'a'.to_int() + 10
-      __mbt_rp_3 if (__mbt_rp_3 >= 'A' && __mbt_rp_3 <= 'F') => ch.to_int() - 'A'.to_int() + 10
+      x if (x >= '0' && x <= '9') => ch.to_int() - '0'.to_int()
+      v if (v >= 'a' && v <= 'f') => ch.to_int() - 'a'.to_int() + 10
+      c2 if (c2 >= 'A' && c2 <= 'F') => ch.to_int() - 'A'.to_int() + 10
       _ => return Option::None
     }
     color = color * 16L + d.to_int64()
@@ -114,7 +114,7 @@ fn scene_node(value : codec::Json, depth : Int) -> Option[GraphicNode] {
 ///|
 /// Parse and validate before drawing, so an unknown or incomplete scene cannot silently omit content.
 pub fn graphic_scene(text : String) -> Option[GraphicScene] {
-  let json = match codec::parse_json(text) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => return Option::None }
+  let json = match codec::parse_json(text) { Ok(v) => v, Err(_) => return Option::None }
   guard json is codec::Json::Object(m) && scene_only(m, ["version", "width", "height", "scale", "background", "children"]) &&
   scene_number(m, "version") is Some(version) && version == 1.0 &&
   scene_number(m, "width") is Some(width) && width > 0.0 &&

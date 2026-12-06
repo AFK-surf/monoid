@@ -22,11 +22,11 @@ import "utf16"
 pub fn term_color(c : String, dark : Bool) -> Int64 {
   if c.starts_with("#") && utf16::len(c) == 7 {
     let mut v = 0L
-    { let __mbt_s_18 = utf16::exact_view(c, start=1); let __mbt_sn_18 = __mbt_s_18.length(); let mut __mbt_sp_18 = 0; while __mbt_sp_18 < __mbt_sn_18 { let (__mbt_ch_18, __mbt_spn_18) = utf16::cursor_step(__mbt_s_18, __mbt_sp_18); __mbt_sp_18 = __mbt_spn_18; let ch = __mbt_ch_18;
+    { let s = utf16::exact_view(c, start=1); let count = s.length(); let mut at = 0; while at < count { let (chr, next) = utf16::cursor_step(s, at); at = next; let ch = chr;
       let d = match ch {
-        __mbt_rp_1 if (__mbt_rp_1 >= '0' && __mbt_rp_1 <= '9') => ch.to_int() - '0'.to_int()
-        __mbt_rp_2 if (__mbt_rp_2 >= 'a' && __mbt_rp_2 <= 'f') => ch.to_int() - 'a'.to_int() + 10
-        __mbt_rp_3 if (__mbt_rp_3 >= 'A' && __mbt_rp_3 <= 'F') => ch.to_int() - 'A'.to_int() + 10
+        x if (x >= '0' && x <= '9') => ch.to_int() - '0'.to_int()
+        c2 if (c2 >= 'a' && c2 <= 'f') => ch.to_int() - 'a'.to_int() + 10
+        c3 if (c3 >= 'A' && c3 <= 'F') => ch.to_int() - 'A'.to_int() + 10
         _ => return 0L
       }
       v = v * 16L + d.to_int64()
@@ -37,7 +37,7 @@ pub fn term_color(c : String, dark : Bool) -> Int64 {
   if c == "" {
     return 0L
   }
-  { let __mbt_s_33 = c; let __mbt_sn_33 = __mbt_s_33.length(); let mut __mbt_sp_33 = 0; while __mbt_sp_33 < __mbt_sn_33 { let (__mbt_ch_33, __mbt_spn_33) = utf16::cursor_step(__mbt_s_33, __mbt_sp_33); __mbt_sp_33 = __mbt_spn_33; let ch = __mbt_ch_33;
+  { let s = c; let count = s.length(); let mut at = 0; while at < count { let (chr, next) = utf16::cursor_step(s, at); at = next; let ch = chr;
     if ch < '0' || ch > '9' {
       return 0L
     }

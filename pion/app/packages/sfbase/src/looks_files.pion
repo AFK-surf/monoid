@@ -37,7 +37,7 @@ fn looks_files_reset() -> Unit {
 /// File `file` of the looks: asked of the core the first time (`here` told its bytes once it is), how it stands since;
 /// asked again where it is here but what it was told is `kept` no more (a picture let go of).
 pub fn looks_file(src : Source, file : String, here : (Bytes) -> Unit, kept? : () -> Bool) -> LooksFile {
-  let kept = match kept { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let kept = match kept { Some(v) => v, None => fn() { true } }
 
   match looks_files.get(file) {
     // (here, but what it was told let go of since: asked again, told again)
@@ -59,7 +59,7 @@ pub fn looks_file(src : Source, file : String, here : (Bytes) -> Unit, kept? : (
 ///|
 fn looks_file_ask(src : Source, file : String) -> Unit {
   looks_files.put(file, .LooksComing)
-  (src.read_bytes)("fonts.share", codec::Json::Object(({ let __mbt_pairs_54_48 : Array[(String, codec::Json)] = [("file", codec::to_json(file))]; collections::ordered_map_from_array(__mbt_pairs_54_48) })), fn(r) {
+  (src.read_bytes)("fonts.share", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("file", codec::to_json(file))]; collections::ordered_map_from_array(pairs) })), fn(r) {
     match r {
       Ok((_, bytes)) => {
         match collections::ordered_map_get_mapkey(looks_files_here, file) {

@@ -93,9 +93,9 @@ pub fn serve_end() -> Unit {
 /// still.fail cloud at `cloud`. What it says is taken as a frame begins (mbui's queue, the app's handler for "core":
 /// `receive`). False when this build has no engine linked in.
 pub fn start(data_dir? : String, cloud? : String, beta? : Bool) -> Bool {
-  let data_dir = match data_dir { Some(__mbt_v) => __mbt_v, None => "" }
-  let cloud = match cloud { Some(__mbt_v) => __mbt_v, None => "https://app.still.fail" }
-  let beta = match beta { Some(__mbt_v) => __mbt_v, None => false }
+  let data_dir = match data_dir { Some(v) => v, None => "" }
+  let cloud = match cloud { Some(v) => v, None => "https://app.still.fail" }
+  let beta = match beta { Some(v) => v, None => false }
 
   if engine.started {
     return true
@@ -133,7 +133,7 @@ pub fn track(start : (String) -> Int, end : (Int) -> Unit) -> Unit {
 /// The subscription to `topic` (see Client::subscribe): repeated reads share one Sub and one direct hold, so a view
 /// can call it every frame. They are not independently releasable direct handles.
 pub fn subscribe(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Sub {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   client.subscribe(topic, params=params)
 }
@@ -141,7 +141,7 @@ pub fn subscribe(topic : String, params? : collections::OrderedMap[String, codec
 ///|
 /// Read a source topic as a signal dependency, or as a legacy untracked source hold.
 pub fn follow_topic(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Sub {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   client.follow_topic(topic, params=params)
 }
@@ -149,7 +149,7 @@ pub fn follow_topic(topic : String, params? : collections::OrderedMap[String, co
 ///|
 /// Refresh an existing topic without interrupting its readers.
 pub fn refresh_topic(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   client.refresh_topic(topic, params=params)
 }
@@ -157,8 +157,8 @@ pub fn refresh_topic(topic : String, params? : collections::OrderedMap[String, c
 ///|
 /// Calls `name` (see Client::call); `bytes` beside it. No `on_done`: nobody reads its answer (Client::call).
 pub fn call(name : String, params? : codec::Json, bytes? : Option[Bytes], on_done? : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => codec::Json::Object(collections::ordered_map_new()) }
-  let bytes = match bytes { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
+  let bytes = match bytes { Some(v) => v, None => Option::None }
 
   client.call(name, params=params, bytes=bytes, on_done?=on_done) |> ignore
 }
@@ -167,7 +167,7 @@ pub fn call(name : String, params? : codec::Json, bytes? : Option[Bytes], on_don
 /// Calls `name` for an answer with bytes beside it (see Client::call_bytes):
 /// `media.image`'s picture, say.
 pub fn call_bytes(name : String, params? : codec::Json, on_done~ : (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => codec::Json::Object(collections::ordered_map_new()) }
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
 
   client.call_bytes(name, params=params, on_done=on_done) |> ignore
 }
@@ -175,8 +175,8 @@ pub fn call_bytes(name : String, params? : codec::Json, on_done~ : (Result[(code
 ///|
 /// Calls `name` and hears how it goes (see Client::stream); the call's id, for `cancel`.
 pub fn stream(name : String, params? : codec::Json, bytes? : Option[Bytes], on_value~ : (codec::Json, Option[Bytes]) -> Unit, on_done? : (Result[codec::Json, codec::Json]) -> Unit) -> Int {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => codec::Json::Object(collections::ordered_map_new()) }
-  let bytes = match bytes { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
+  let bytes = match bytes { Some(v) => v, None => Option::None }
 
   client.stream(name, params=params, bytes=bytes, on_value=on_value, on_done?=on_done)
 }
@@ -230,7 +230,7 @@ pub fn said(name : String) -> Unit {
 /// Calls `name` and hears how it goes, for an answer with bytes beside it (see Client::stream_bytes); the call's id,
 /// for `cancel`.
 pub fn stream_bytes(name : String, params? : codec::Json, on_value~ : (codec::Json, Option[Bytes]) -> Unit, on_done~ : (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit) -> Int {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => codec::Json::Object(collections::ordered_map_new()) }
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
 
   client.stream_bytes(name, params=params, on_value=on_value, on_done=on_done)
 }
@@ -266,7 +266,7 @@ pub fn unsubscribe(s : Sub) -> Unit {
 ///|
 /// Ends a topic if it was asked, without starting a new subscription for it.
 pub fn unsubscribe_topic(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   client.unsubscribe_topic(topic, params=params)
 }
@@ -274,7 +274,7 @@ pub fn unsubscribe_topic(topic : String, params? : collections::OrderedMap[Strin
 ///|
 /// A graph-owned reader ended; keep a topic still held by another reader.
 pub fn release_topic(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   client.release_topic(topic, params=params)
 }
@@ -282,7 +282,7 @@ pub fn release_topic(topic : String, params? : collections::OrderedMap[String, c
 ///|
 /// A legacy source reader ended; a direct subscription remains held.
 pub fn leave_topic(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   client.leave_topic(topic, params=params)
 }
@@ -351,7 +351,7 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double, name : signa
       parsed_left.v = Option::None
       m
     }
-    _ => match codec::parse_json(text) { Ok(__mbt_ok_7) => __mbt_ok_7, Err(_) => return }
+    _ => match codec::parse_json(text) { Ok(x) => x, Err(_) => return }
   }
   let what = client.perf_name(msg)
   name.v = what
@@ -366,7 +366,7 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double, name : signa
 /// MBUI_PROBE=1 (mbui's probe, which says perf_said's line on the log: a Mac's, which keeps no record).
 fn perf_counts() -> Bool {
   if probe_env.v < 0 {
-    { let __mbt_r = probe_env; __mbt_r.v = (if hostapi::env("MBUI_PROBE") == "1" { 1 } else { 0 }) }
+    { let r = probe_env; r.v = (if hostapi::env("MBUI_PROBE") == "1" { 1 } else { 0 }) }
   }
   probe_env.v == 1 || hostapi::perf_recording()
 }
@@ -596,7 +596,7 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
   // `receive` is said parsed: taken there, read here)
   let name = signals::ref_new("parsed")
   hostapi::work_part(fn() { "core " + name.v }, fn() {
-    let msg = match codec::parse_json(text) { Ok(__mbt_ok_8) => __mbt_ok_8, Err(_) => return false }
+    let msg = match codec::parse_json(text) { Ok(x) => x, Err(_) => return false }
     match msg {
       codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
         let what = client.perf_name(msg)
@@ -709,7 +709,7 @@ pub fn sign_in(on_done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
         if !browser_session(url, fn(back) {
           match back {
             Ok(query) =>
-            client.call("auth.complete", params=codec::Json::Object(({ let __mbt_pairs_724_43 : Array[(String, codec::Json)] = [("query", codec::Json::String(query))]; collections::ordered_map_from_array(__mbt_pairs_724_43) })), on_done=on_done)
+            client.call("auth.complete", params=codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("query", codec::Json::String(query))]; collections::ordered_map_from_array(pairs) })), on_done=on_done)
             |> ignore
             Err(why) => on_done(Err(error_json("auth", why)))
           }
@@ -756,7 +756,7 @@ pub fn has_browser_session() -> Bool {
 
 ///|
 fn error_json(code : String, message : String) -> codec::Json {
-  codec::Json::Object(({ let __mbt_pairs_773_16 : Array[(String, codec::Json)] = [("code", codec::Json::String(code)), ("message", codec::Json::String(message))]; collections::ordered_map_from_array(__mbt_pairs_773_16) }))
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("code", codec::Json::String(code)), ("message", codec::Json::String(message))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|

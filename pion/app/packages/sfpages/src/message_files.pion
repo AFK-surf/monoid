@@ -39,7 +39,7 @@ fn stored_name(path : String) -> String {
 /// A message's file opened in the preview (FilePreview): an image steps through the chat's. `beside`: asked beside the
 /// chat (its menu's 在侧边打开); else as the press asks (open_preview's).
 fn open_file(here : MessageHere, a : sfbase::Attachment, at? : String, beside? : Bool) -> Unit {
-  let at = match at { Some(__mbt_v) => __mbt_v, None => "" }
+  let at = match at { Some(v) => v, None => "" }
 
   match beside {
     Some(b) => sfbase::open_preview(here.station, owner_of(here, a), a, steps=.InChat(here.view.thread, here.session), at=at, beside=b)
@@ -117,7 +117,7 @@ pub fn file_kind(name : String) -> String {
 /// a box that thick; 240×160 for one sent before sizes were kept. An image at the height limit is cropped to at least
 /// `min_side` across, one at the width limit to at least `min_side` high. (width, height, letterboxed)
 pub fn image_box(a : sfbase::Attachment, least : Double, min_side? : Double) -> (Double, Double, Bool) {
-  let min_side = match min_side { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let min_side = match min_side { Some(v) => v, None => 0.0 }
 
   let (w, h) = match own_size(a) {
     Some(s) => s
@@ -180,7 +180,7 @@ fn image_cropped_from_start(a : sfbase::Attachment) -> Bool {
 /// The share of its box's width and height a picture takes in it (image_box's, `least` thick): all of it, or a
 /// letterboxed one's, its own proportions fitted inside, centred.
 pub fn picture_share(a : sfbase::Attachment, least : Double, min_side? : Double) -> (Double, Double) {
-  let min_side = match min_side { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let min_side = match min_side { Some(v) => v, None => 0.0 }
 
   let (bw, bh, letterbox) = image_box(a, least, min_side=min_side)
   match own_size(a) {

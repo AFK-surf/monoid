@@ -73,11 +73,11 @@ pub fn favorite_stations(src : sfbase::Source, ws : String) -> Array[sfbase::DvS
 ///|
 /// Choose a folder for the person's shortcuts, leaving the station's old pinned folders alone.
 pub fn add_favorite_folder(src : sfbase::Source, ws : String, stations : Array[sfbase::DvStation], picked? : (Favorite) -> Unit) -> Unit {
-  let picked = match picked { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let picked = match picked { Some(x) => x, None => fn(_) { } }
 
   match stations {
-    __mbt_ap_1 if __mbt_ap_1.length() == 1 && (match __mbt_ap_1[0] { s => true, _ => false }) => match __mbt_ap_1[0] { s => picker_open(src, ws, s, picked), _ => panic("unreachable") }
-    __mbt_ap_2 if __mbt_ap_2.length() == 0 => ()
+    xs if xs.length() == 1 && (match xs[0] { s => true, _ => false }) => match xs[0] { s => picker_open(src, ws, s, picked), _ => panic("unreachable") }
+    arr if arr.length() == 0 => ()
     _ =>
     sf::panel_nodes(sf::t("web-pages.files.addFavorite"), fn(v, close) { which_station(v, src, ws, stations, picked, close) }, from=.Unanchored, description=sf::t("web-pages.files.whichFavoriteStation"))
   }

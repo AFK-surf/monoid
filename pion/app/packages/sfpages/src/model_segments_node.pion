@@ -12,11 +12,11 @@ import "view"
 ///   `[full (drop=drop_short), short (drop=drop_hide)]`.
 /// - Otherwise renders a single text node `full (drop=drop_hide)`.
 pub fn model_name_segments_static(parent : view::View, full : String, short : String, look : () -> ui::TextStyle, ink? : Option[() -> Int64], drop_short? : Int, drop_hide? : Int, cuts_last? : Bool, fit_whole? : Bool) -> Unit {
-  let ink = match ink { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let drop_short = match drop_short { Some(__mbt_v) => __mbt_v, None => 1 }
-  let drop_hide = match drop_hide { Some(__mbt_v) => __mbt_v, None => 0 }
-  let cuts_last = match cuts_last { Some(__mbt_v) => __mbt_v, None => false }
-  let fit_whole = match fit_whole { Some(__mbt_v) => __mbt_v, None => false }
+  let ink = match ink { Some(v) => v, None => Option::None }
+  let drop_short = match drop_short { Some(v) => v, None => 1 }
+  let drop_hide = match drop_hide { Some(v) => v, None => 0 }
+  let cuts_last = match cuts_last { Some(v) => v, None => false }
+  let fit_whole = match fit_whole { Some(v) => v, None => false }
 
   let text_ink = match ink {
     Some(f) => f
@@ -91,11 +91,11 @@ pub fn model_name_segments_static(parent : view::View, full : String, short : St
 ///|
 /// Reactive segmented model name for controls whose model can change in place (e.g. `model_triple_node`).
 pub fn model_name_segments_node(parent : view::View, full : () -> String, short : () -> String, look : () -> ui::TextStyle, ink? : Option[() -> Int64], drop_short? : Int, drop_hide? : Int, cuts_last? : Bool, fit_whole? : Bool) -> Unit {
-  let ink = match ink { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let drop_short = match drop_short { Some(__mbt_v) => __mbt_v, None => 1 }
-  let drop_hide = match drop_hide { Some(__mbt_v) => __mbt_v, None => 0 }
-  let cuts_last = match cuts_last { Some(__mbt_v) => __mbt_v, None => false }
-  let fit_whole = match fit_whole { Some(__mbt_v) => __mbt_v, None => false }
+  let ink = match ink { Some(v) => v, None => Option::None }
+  let drop_short = match drop_short { Some(v) => v, None => 1 }
+  let drop_hide = match drop_hide { Some(v) => v, None => 0 }
+  let cuts_last = match cuts_last { Some(v) => v, None => false }
+  let fit_whole = match fit_whole { Some(v) => v, None => false }
 
   parent.pick(at_once=true, fn() { (full(), short()) }, fn(slot, fs) {
     slot
@@ -118,12 +118,12 @@ pub fn model_name_segments_node(parent : view::View, full : () -> String, short 
 /// Model name, effort and speed inside a `fits` row. Shortens the name and drops effort before speed.
 /// Falls back to `fallback_who` when `model_name == ""` (legacy fixtures/replays).
 pub fn model_agent_segments_static(parent : view::View, model_name : String, model_short : String, effort : String, fallback_who : String, look : () -> ui::TextStyle, fast_text? : String, ink? : Option[() -> Int64], drop_short? : Int, drop_effort? : Int, drop_hide? : Int, cuts_last? : Bool) -> Unit {
-  let fast_text = match fast_text { Some(__mbt_v) => __mbt_v, None => "" }
-  let ink = match ink { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let drop_short = match drop_short { Some(__mbt_v) => __mbt_v, None => 1 }
-  let drop_effort = match drop_effort { Some(__mbt_v) => __mbt_v, None => 2 }
-  let drop_hide = match drop_hide { Some(__mbt_v) => __mbt_v, None => 3 }
-  let cuts_last = match cuts_last { Some(__mbt_v) => __mbt_v, None => false }
+  let fast_text = match fast_text { Some(v) => v, None => "" }
+  let ink = match ink { Some(v) => v, None => Option::None }
+  let drop_short = match drop_short { Some(v) => v, None => 1 }
+  let drop_effort = match drop_effort { Some(v) => v, None => 2 }
+  let drop_hide = match drop_hide { Some(v) => v, None => 3 }
+  let cuts_last = match cuts_last { Some(v) => v, None => false }
 
   let text_ink = match ink {
     Some(f) => f
@@ -193,11 +193,11 @@ fn model_speed_icon(speed : String) -> String {
 /// Reactive segmented agent label (`model_name` + optional `· effort`) for views whose agent changes in place
 /// (e.g. `history_head_node`).
 pub fn model_agent_segments_node(parent : view::View, model_name : () -> String, model_short : () -> String, effort : () -> String, fallback_who : () -> String, look : () -> ui::TextStyle, ink? : Option[() -> Int64], drop_short? : Int, drop_effort? : Int, drop_hide? : Int, cuts_last? : Bool) -> Unit {
-  let ink = match ink { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let drop_short = match drop_short { Some(__mbt_v) => __mbt_v, None => 1 }
-  let drop_effort = match drop_effort { Some(__mbt_v) => __mbt_v, None => 2 }
-  let drop_hide = match drop_hide { Some(__mbt_v) => __mbt_v, None => 0 }
-  let cuts_last = match cuts_last { Some(__mbt_v) => __mbt_v, None => false }
+  let ink = match ink { Some(v) => v, None => Option::None }
+  let drop_short = match drop_short { Some(v) => v, None => 1 }
+  let drop_effort = match drop_effort { Some(v) => v, None => 2 }
+  let drop_hide = match drop_hide { Some(v) => v, None => 0 }
+  let cuts_last = match cuts_last { Some(v) => v, None => false }
 
   parent.pick(at_once=true, fn() { (model_name(), model_short(), effort(), fallback_who()) }, fn(slot, cur) {
     slot.row(.Is(true), loc="src/sfpages/model_segments_node.mbt:229:5-229:23@stillfail").fits(.Is(true), loc="src/sfpages/model_segments_node.mbt:229:5-229:38@stillfail").gap(.Is(4.0), loc="src/sfpages/model_segments_node.mbt:229:5-229:51@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_segments_node.mbt:229:5-229:78@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_segments_node.mbt:229:5-229:94@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.mbt:229:5-229:119@stillfail")

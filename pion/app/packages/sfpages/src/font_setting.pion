@@ -608,7 +608,7 @@ fn FontPageCtx::reset_all(self : FontPageCtx) -> Unit {
   self.fonts_undo_snap.set(Some((settings::field(p, "fonts"), sanitize_typography_snapshot(settings::field(p, "typography")))))
   (self.core.call)(
     "prefs.set",
-    codec::Json::Object(({ let __mbt_pairs_636_18 : Array[(String, codec::Json)] = [("fonts", codec::Json::Object(preset_patch(font_presets[0]))), ("typography", codec::Json::Null)]; collections::ordered_map_from_array(__mbt_pairs_636_18) })),
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("fonts", codec::Json::Object(preset_patch(font_presets[0]))), ("typography", codec::Json::Null)]; collections::ordered_map_from_array(pairs) })),
     sfbase::answer_unread,
   )
 }
@@ -892,7 +892,7 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
 
 ///|
 fn face_panel_row_node(parent : view::View, ctx : FontPageCtx, id : String, name : () -> String, face : () -> Int, on : () -> Bool, status : () -> (String, Bool), press : () -> Unit, sample_key? : String, tried_key? : String, note_text? : () -> String) -> Unit {
-  let sample_key = match sample_key { Some(__mbt_v) => __mbt_v, None => "web-pages.appearance.fonts.sampleRow" }
+  let sample_key = match sample_key { Some(v) => v, None => "web-pages.appearance.fonts.sampleRow" }
 
   let tried = match tried_key {
     Some(k) => k
@@ -924,8 +924,8 @@ fn fonts_tried_by(r : view::View, ctx : FontPageCtx, tried : String) -> Unit {
 
 ///|
 fn face_choice_node(parent : view::View, name : () -> String, face : () -> Int, on : () -> Bool, press~ : () -> Unit, sample_key? : String, status? : () -> (String, Bool), note_text? : () -> String) -> Unit {
-  let sample_key = match sample_key { Some(__mbt_v) => __mbt_v, None => "web-pages.appearance.fonts.sampleRow" }
-  let status = match status { Some(__mbt_v) => __mbt_v, None => fn() { ("", false) } }
+  let sample_key = match sample_key { Some(v) => v, None => "web-pages.appearance.fonts.sampleRow" }
+  let status = match status { Some(v) => v, None => fn() { ("", false) } }
 
   let sample = match note_text {
     Some(f) => f
@@ -945,7 +945,7 @@ fn face_choice_node(parent : view::View, name : () -> String, face : () -> Int, 
 
 ///|
 fn face_in_node(parent : view::View, words : () -> String, face : () -> Int, style : ui::TextStyle, person? : () -> Bool, cjk? : () -> Option[view::CjkOverride], size_scale? : () -> Double, line_scale? : () -> Double, mono? : Bool) -> view::View {
-  let mono = match mono { Some(__mbt_v) => __mbt_v, None => false }
+  let mono = match mono { Some(v) => v, None => false }
 
   parent.box(fn(w) {
     w
@@ -966,7 +966,7 @@ fn face_in_node(parent : view::View, words : () -> String, face : () -> Int, sty
       if ss == 1.0 && ls == 1.0 {
         base
       } else {
-        { let __mbt_su_b_1 : view::WordsLook = base; view::WordsLook::{ size: base.size * ss, weight: __mbt_su_b_1.weight, line: base.line * ss * ls, wrap: __mbt_su_b_1.wrap, tracking: __mbt_su_b_1.tracking, balance: __mbt_su_b_1.balance, max_lines: __mbt_su_b_1.max_lines, tabular: __mbt_su_b_1.tabular, diagonal_fractions: __mbt_su_b_1.diagonal_fractions } }
+        view::WordsLook::{ ..base, size: base.size * ss, line: base.line * ss * ls }
       }
     }), loc="src/sfpages/font_setting.mbt:1030:5-1050:8@stillfail")
     .ink(.By(fn() { ui::style_ink(style) }), loc="src/sfpages/font_setting.mbt:1030:5-1051:44@stillfail")
@@ -977,10 +977,10 @@ fn face_in_node(parent : view::View, words : () -> String, face : () -> Int, sty
           Some(c) => c()
           Option::None => None
         }
-        { let __mbt_su_b_2 : view::RunsLook = view::runs_plain; view::RunsLook::{ link: __mbt_su_b_2.link, pressed: __mbt_su_b_2.pressed, code_ink: __mbt_su_b_2.code_ink, code_ground: __mbt_su_b_2.code_ground, code_scale: __mbt_su_b_2.code_scale, words: match person {
+        view::RunsLook::{ ..view::runs_plain, words: match person {
           Some(p) => p()
           Option::None => false
-        }, cjk: if mono { Option::None } else { ov }, code_cjk: if mono { ov } else { Option::None } } }
+        }, cjk: if mono { Option::None } else { ov }, code_cjk: if mono { ov } else { Option::None } }
       }), loc="src/sfpages/font_setting.mbt:1054:7-1068:10@stillfail")
       |> ignore
     }
@@ -1006,7 +1006,7 @@ fn local_font_entries() -> (Array[LocalFontEntry], Bool, Bool) {
   }
   let info_str = ui::local_font_info_signal()
   if info_str != "" {
-    let parsed = match codec::parse_json(info_str) { Ok(__mbt_ok_37) => __mbt_ok_37, Err(_) => codec::Json::Null }
+    let parsed = match codec::parse_json(info_str) { Ok(v) => v, Err(_) => codec::Json::Null }
     match parsed {
       codec::Json::Array(a) if a.length() > 0 => {
         let out : Array[LocalFontEntry] = []
@@ -1085,7 +1085,7 @@ fn local_tried(family : String) -> Int {
 ///|
 fn local_families() -> Array[String] {
   let raw = ui::local_font_families()
-  let parsed = match codec::parse_json(raw) { Ok(__mbt_ok_39) => __mbt_ok_39, Err(_) => codec::Json::Null }
+  let parsed = match codec::parse_json(raw) { Ok(v) => v, Err(_) => codec::Json::Null }
   match parsed {
     codec::Json::Array(a) => collections::arr_filter_map(a, fn(x) { if x is codec::Json::String(s) { Some(s) } else { Option::None } })
     _ => []

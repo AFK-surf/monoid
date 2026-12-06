@@ -19,14 +19,14 @@ test "lang reset: a test that sets English and another product" {
   sf::set_language(Some("en"))
   sf::set_product("monoid")
   t.draw()
-  { let __mbt_aa_1 = sf::language(); let __mbt_aa_2 = "en"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at lang_reset_wbtest.mbt:19") } }
-  { let __mbt_aa_3 = sf::product(); let __mbt_aa_4 = "monoid"; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at lang_reset_wbtest.mbt:20") } }
+  if !(sf::language() == "en") { panic("assert_eq failed at lang_reset_wbtest.mbt:19") }
+  if !(sf::product() == "monoid") { panic("assert_eq failed at lang_reset_wbtest.mbt:20") }
 }
 
 ///|
 test "lang reset: the next test's Tester starts in the device's language and the build's product" {
   let t = lang_reset_tester()
   t.draw()
-  { let __mbt_aa_5 = sf::language(); let __mbt_aa_6 = "zh"; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at lang_reset_wbtest.mbt:27") } }
-  { let __mbt_aa_7 = sf::product(); let __mbt_aa_8 = "still.fail"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at lang_reset_wbtest.mbt:28") } }
+  if !(sf::language() == "zh") { panic("assert_eq failed at lang_reset_wbtest.mbt:27") }
+  if !(sf::product() == "still.fail") { panic("assert_eq failed at lang_reset_wbtest.mbt:28") }
 }

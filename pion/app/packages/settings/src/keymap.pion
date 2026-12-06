@@ -54,8 +54,8 @@ pub fn keys_of(prefs : Option[codec::Json], action : String) -> Array[String] {
 /// An action's first keys as a key cap shows them ("" none): ⌘⇧H on a Mac, Ctrl+Shift+H elsewhere.
 pub fn key_label(prefs : Option[codec::Json], action : String) -> String {
   match strings(key_action(prefs, action), "labels") {
-    __mbt_ap_1 if __mbt_ap_1.length() >= 1 && (match __mbt_ap_1[0] { first => true, _ => false }) => match __mbt_ap_1[0] { first => first, _ => panic("unreachable") }
-    __mbt_ap_2 if __mbt_ap_2.length() == 0 => ""
+    xs if xs.length() >= 1 && (match xs[0] { first => true, _ => false }) => match xs[0] { first => first, _ => panic("unreachable") }
+    arr if arr.length() == 0 => ""
     _ => panic("unreachable")
   }
 }
@@ -140,7 +140,7 @@ fn binding_key(binding : String) -> Option[(Int, Int)] {
     Some(code) => code
     Option::None =>
     match utf16::scalars(key) {
-      __mbt_ap_3 if (__mbt_ap_3).length() == 1 && (match __mbt_ap_3[0] { ch => true, _ => false }) => match __mbt_ap_3[0] { ch => ui::key_of_char(lower_char(ch)), _ => panic("unreachable") }
+      xs if (xs).length() == 1 && (match xs[0] { ch => true, _ => false }) => match xs[0] { ch => ui::key_of_char(lower_char(ch)), _ => panic("unreachable") }
       _ => return Option::None
     }
   }

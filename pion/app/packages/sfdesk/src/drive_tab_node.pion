@@ -75,7 +75,7 @@ fn ntab_pick(chat : String, d : sfbase::Dragged) -> Unit {
   if ntab_has(now, d) {
     ntab_picked.set((chat, collections::arr_filter(now, fn(x) { !(x.station == d.station && x.abs == d.abs) })))
   } else {
-    ntab_picked.set((chat, ({ let __mbt_sp_1 : Array[sfbase::Dragged] = []; let __mbt_sps_3 : Array[sfbase::Dragged] = now; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1.push(d); __mbt_sp_1 })))
+    ntab_picked.set((chat, ({ let out : Array[sfbase::Dragged] = []; let src : Array[sfbase::Dragged] = now; for e in src { out.push(e) }; out.push(d); out })))
   }
 }
 
@@ -117,8 +117,8 @@ fn tab_drag_node(v : view::View, item : () -> sfbase::Dragged, live : () -> Bool
 /// folder, else at its one folder pinned, else at the places. 添加 at its foot as `foot` lays it (in the panel's foot
 /// corner, concentric with it). What is said of what the pointer rests on, in `tips`.
 pub fn files_tab_node(v : view::View, src : sfbase::Source, ws : String, chat : String, station : String, foot : () -> ui::Style, tips : sf::TipLayer, only_station? : Bool, scope_? : String) -> Unit {
-  let only_station = match only_station { Some(__mbt_v) => __mbt_v, None => false }
-  let scope_ = match scope_ { Some(__mbt_v) => __mbt_v, None => ws }
+  let only_station = match only_station { Some(x) => x, None => false }
+  let scope_ = match scope_ { Some(x) => x, None => ws }
 
   let stations = fn() {
     collections::arr_filter(sfbase::dv_stations(src, ws).0.unwrap_or([]), fn(s) { s.drive && (!only_station || s.station == station) })
@@ -209,7 +209,7 @@ fn ftab_place_lines(src : sfbase::Source, ws : String, stations : Array[sfbase::
   let section = fn(key : String, title : String, note : String, rows : Array[TabPlace]) {
     out.push(TabPlace::{ key: "h|" + key, head: true, title: title, note: note, trouble: "", icon: "", station: "", root: "", path: "", piece: .CardWhole })
     for i, r in rows {
-      out.push({ let __mbt_su_b_4 : TabPlace = r; TabPlace::{ key: __mbt_su_b_4.key, head: __mbt_su_b_4.head, title: __mbt_su_b_4.title, note: __mbt_su_b_4.note, trouble: __mbt_su_b_4.trouble, icon: __mbt_su_b_4.icon, station: __mbt_su_b_4.station, root: __mbt_su_b_4.root, path: __mbt_su_b_4.path, piece: sf::card_piece_of(i, rows.length()) } })
+      out.push(TabPlace::{ ..r, piece: sf::card_piece_of(i, rows.length()) })
     }
   }
   let favs = collections::arr_filter(sfpages::favorites(src, ws), fn(f) { ftab_station_in(stations, f.station) is Some(_) })

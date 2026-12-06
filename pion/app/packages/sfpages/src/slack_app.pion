@@ -43,7 +43,7 @@ fn sa_groups(settings : Option[codec::Json]) -> collections::OrderedMap[String, 
   let groups : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   match settings::field(settings, "groups") {
     Some(codec::Json::Object(m)) =>
-    { { let __mbt_mit_34 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_34.next)() { Some((g, v)) => {
+    { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((g, v)) => {
       groups.set(g, v == codec::Json::True)
     }, None => break } } } }
     _ => ()
@@ -81,7 +81,7 @@ fn sa_draft_reset(d : SaDraft, settings : Option[codec::Json]) -> Unit {
   signals::start_batch()
   d.color.set(settings::text(settings, "backgroundColor"))
   d.groups.clear(loc="src/sfpages/slack_app.mbt:78:3-78:19@stillfail")
-  { let __mbt_mit_72 = collections::ordered_map_iter_lazy(sa_groups(settings)); while true { match (__mbt_mit_72.next)() { Some((g, v)) => {
+  { let it = collections::ordered_map_iter_lazy(sa_groups(settings)); while true { match (it.next)() { Some((g, v)) => {
     d.groups.put(g, v)
   }, None => break } } }
   d.icon.set("")
@@ -110,7 +110,7 @@ fn sa_draft_reset(d : SaDraft, settings : Option[codec::Json]) -> Unit {
 /// What an app's look and permissions say of it, as the core takes its settings (the name in messages its name too).
 fn sa_settings_of(name : String, description : String, color : String, groups : collections::OrderedMap[String, Bool], settings : Option[codec::Json]) -> codec::Json {
   let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  { let __mbt_mit_101 = collections::ordered_map_iter_lazy(groups); while true { match (__mbt_mit_101.next)() { Some((g, v)) => {
+  { let it = collections::ordered_map_iter_lazy(groups); while true { match (it.next)() { Some((g, v)) => {
     out.set(g, (if v { codec::Json::True } else { codec::Json::False }))
   }, None => break } } }
   settings::obj([("name", settings::str(name)), ("displayName", settings::str(name)), ("description", settings::str(description)), ("longDescription", settings::str(settings::text(settings, "longDescription"))), ("backgroundColor", settings::str(color)), ("groups", codec::Json::Object(out))])
@@ -183,7 +183,7 @@ fn slack_app_node(b : view::View, core : settings::Core, station : String, id : 
 /// The Slack app's fold open (slack_app_node's) in `i`: the app as Slack has it, as the station reads it now; its page
 /// in Slack under it where Slack gives one.
 fn slack_app_open_node(i : view::View, core : settings::Core, station : String, id : String, page_w : () -> Double, tips : sf::TipLayer) -> Unit {
-  let topic = fn() { (core.topic)("slackApp", ({ let __mbt_pairs_195_47 : Array[(String, codec::Json)] = [("station", settings::str(station)), ("connect", settings::str(id))]; collections::ordered_map_from_array(__mbt_pairs_195_47) })).get() }
+  let topic = fn() { (core.topic)("slackApp", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(station)), ("connect", settings::str(id))]; collections::ordered_map_from_array(pairs) })).get() }
   let view = fn() { topic().value }
   let links = fn() { settings::field(view(), "links") }
   let error = fn() {
@@ -458,7 +458,7 @@ fn sa_form_node(p : view::View, core : settings::Core, station : String, id : St
 /// drawn now; its tips in `tips`. `fresh`: a new app's (the new connect's), which starts as the general helper (else
 /// the first avatar), on its colour, once the avatars are read; its own picture's choice then says 上传, not 保留.
 fn app_fields_node(k : view::View, core : settings::Core, d : SaDraft, sections : () -> Array[codec::Json], width : () -> Double, tips : sf::TipLayer, fresh? : Bool) -> Unit {
-  let fresh = match fresh { Some(__mbt_v) => __mbt_v, None => false }
+  let fresh = match fresh { Some(x) => x, None => false }
 
   sfbase::app_buddies_ask(fn(done) { (core.call)("buddies", settings::obj([]), done) })
   let all = fn() { collections::arr_concat(sfbase::app_buddies_now(), sfbase::app_makers) }

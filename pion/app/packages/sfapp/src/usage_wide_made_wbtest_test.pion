@@ -20,22 +20,22 @@ test "用量 and 价目表 made once wide and on the tape: what each holds the t
     let (platform, w) = case
     let t = large_about_tester(true, platform, w=w, mode="settings-usage")
     let at = "用量 at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}"
-    { let __mbt_aa_1 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Usage); let __mbt_aa_2 : String = at; if !(__mbt_aa_1) { panic("assertion failed at usage_wide_made_wbtest.mbt:10: " + __mbt_aa_2) } }
+    if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Usage)) { panic("assertion failed at usage_wide_made_wbtest.mbt:10: " + at) }
     let own = tree_words_drawn()
     for word in ["$118", "花费明细", "7 天", "30 天", "累计"] {
-      { let __mbt_aa_3 = collections::arr_iter(own).any(fn(o) { o.contains(word) }); let __mbt_aa_4 : String = "\{word} not the tree's own at \{at}: \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_3) { panic("assertion failed at usage_wide_made_wbtest.mbt:13: " + __mbt_aa_4) } }
+      if !(collections::arr_iter(own).any(fn(o) { o.contains(word) })) { panic("assertion failed at usage_wide_made_wbtest.mbt:13: \{word} not the tree's own at \{at}: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
     }
     let share = collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == sf::t("web-main.stations.shareCard") && !s.hidden })
-    { let __mbt_aa_5 = share.length(); let __mbt_aa_6 = 1; let __mbt_aa_7 : String = "its share at \{at}"; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:16" + ": " + __mbt_aa_7) } }
+    if !(share.length() == 1) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:16: its share at \{at}") }
     match t.rect_of("7 天") {
       Some((_, dy, _, dh)) => {
 
-        { let __mbt_aa_9 = (share[0].rect.1 + share[0].rect.3 / 2.0 - (dy + dh / 2.0)).abs() < 4.0; let __mbt_aa_10 : String = "share and days on one line at \{at}"; if !(__mbt_aa_9) { panic("assertion failed at usage_wide_made_wbtest.mbt:18: " + __mbt_aa_10) } }
+        if !((share[0].rect.1 + share[0].rect.3 / 2.0 - (dy + dh / 2.0)).abs() < 4.0) { panic("assertion failed at usage_wide_made_wbtest.mbt:18: share and days on one line at \{at}") }
         let _ = large_about_tester(true, platform, w=w, mode="settings-prices")
         let own = tree_words_drawn()
-        { let __mbt_aa_11 = collections::arr_iter(own).any(fn(o) { o.contains("模型折算单价") }); let __mbt_aa_12 : String = "价目表's card the tree's own at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}: \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_11) { panic("assertion failed at usage_wide_made_wbtest.mbt:21: " + __mbt_aa_12) } }
+        if !(collections::arr_iter(own).any(fn(o) { o.contains("模型折算单价") })) { panic("assertion failed at usage_wide_made_wbtest.mbt:21: 价目表's card the tree's own at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
       }
-      _ => { { let __mbt_aa_8 = "no days at \{at}"; panic("abort: fail at usage_wide_made_wbtest.mbt:17: " + __mbt_aa_8) } }
+      _ => { { panic("abort: fail at usage_wide_made_wbtest.mbt:17: no days at \{at}") } }
     }
   }
 }
@@ -119,10 +119,10 @@ fn usage_words_placed(t : ui::Tester) -> Array[String] {
 /// A frame's words (`now`, at +`ms` from the press) that are not as in `want`, a short line each: what is gone or moved
 /// (where it was), what is new or moved (where it is), eight at most of each.
 fn usage_words_told(at : String, ms : Double, want : Array[String], now : Array[String]) -> Unit {
-  { let __mbt_it_110 = collections::arr_iter(collections::arr_filter(want, fn(w) { !now.contains(w) })).take(8); while true { match (__mbt_it_110.next)() { Some(w) => {
+  { let it = collections::arr_iter(collections::arr_filter(want, fn(w) { !now.contains(w) })).take(8); while true { match (it.next)() { Some(w) => {
     halt::println(("USAGE_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} was \{w}").to_string())
   }, None => break } } }
-  { let __mbt_it_113 = collections::arr_iter(collections::arr_filter(now, fn(w) { !want.contains(w) })).take(8); while true { match (__mbt_it_113.next)() { Some(w) => {
+  { let it = collections::arr_iter(collections::arr_filter(now, fn(w) { !want.contains(w) })).take(8); while true { match (it.next)() { Some(w) => {
     halt::println(("USAGE_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} now \{w}").to_string())
   }, None => break } } }
 }
@@ -136,7 +136,7 @@ fn usage_subscribed(heard : Array[String], from : Int) -> Array[(Double, String,
   for i in from..<heard.length() {
     let h = heard[i]
     guard h.starts_with("out ") else { continue }
-    let j = match codec::parse_json(utf16::exact_view(h, start=4)) { Ok(__mbt_ok_457) => __mbt_ok_457, Err(_) => continue }
+    let j = match codec::parse_json(utf16::exact_view(h, start=4)) { Ok(v) => v, Err(_) => continue }
     guard j is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, "id") is Some(codec::Json::Number(n, _)) else { continue }
     let id = n.to_int()
     match (collections::ordered_map_get_mapkey(m, "subscribe"), collections::ordered_map_get_mapkey(m, "unsubscribe")) {
@@ -223,17 +223,17 @@ test "用量's days and split pressed: the page as it was till what it reads for
         }
         let asked = usage_subscribed(heard, asked_from)
         let said = collections::arr_map(asked, fn(a) { "days \{dmath::format_double_shortest(a.0)} split \{a.1}\{if a.2 { " narrowed" } else { "" }}\{if a.3 { " let go" } else { "" }}" })
-        halt::println(("USAGE_PRESS \{at}: read anew at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, asked after the press \{repr_array(collections::arr_map(said, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}, ways \{repr_array(collections::arr_map(ways, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}").to_string())
-        { let __mbt_aa_13 = faults; let __mbt_aa_14 : String = "\{at}: every frame from the press"; if !(__mbt_aa_13 == []) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:213" + ": " + __mbt_aa_14) } }
-        { let __mbt_aa_15 = ways; let __mbt_aa_16 : String = "\{at}: ways set out after the press"; if !(__mbt_aa_15 == []) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:214" + ": " + __mbt_aa_16) } }
+        halt::println(("USAGE_PRESS \{at}: read anew at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, asked after the press \{repr_array(collections::arr_map(said, fn(e) { utf16::debug_quote(e) }))}, ways \{repr_array(collections::arr_map(ways, fn(e) { utf16::debug_quote(e) }))}").to_string())
+        if !(faults == []) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:213: \{at}: every frame from the press") }
+        if !(ways == []) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:214: \{at}: ways set out after the press") }
         // (the view of those days and split, its chart's the same: once, held)
         // (what it reads for them at rest: on the days' card, brought into view)
         usage_choice_shown(t, s, "按人") |> ignore
-        { let __mbt_aa_17 = t.find(read_anew) is Some(_); let __mbt_aa_18 : String = "\{at}: \{read_anew} on the days' card at rest"; if !(__mbt_aa_17) { panic("assertion failed at usage_wide_made_wbtest.mbt:218: " + __mbt_aa_18) } }
+        if !(t.find(read_anew) is Some(_)) { panic("assertion failed at usage_wide_made_wbtest.mbt:218: \{at}: \{read_anew} on the days' card at rest") }
         // (nothing seen alone: the view and its chart one ask, the same topic and params)
-        { let __mbt_aa_19 = asked.length(); let __mbt_aa_20 = 1; let __mbt_aa_21 : String = "\{at}: asked \{repr_array(collections::arr_map(said, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_19 == __mbt_aa_20) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:220" + ": " + __mbt_aa_21) } }
+        if !(asked.length() == 1) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:220: \{at}: asked \{repr_array(collections::arr_map(said, fn(e) { utf16::debug_quote(e) }))}") }
         for a in asked {
-          { let __mbt_aa_22 = a.0 == days.to_double() && a.1 == split && !a.2 && !a.3; let __mbt_aa_23 : String = "\{at}: \{repr_array(collections::arr_map(said, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))} asked and held"; if !(__mbt_aa_22) { panic("assertion failed at usage_wide_made_wbtest.mbt:222: " + __mbt_aa_23) } }
+          if !(a.0 == days.to_double() && a.1 == split && !a.2 && !a.3) { panic("assertion failed at usage_wide_made_wbtest.mbt:222: \{at}: \{repr_array(collections::arr_map(said, fn(e) { utf16::debug_quote(e) }))} asked and held") }
         }
       }
     }

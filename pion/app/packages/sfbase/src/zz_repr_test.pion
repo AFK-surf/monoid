@@ -42,7 +42,7 @@ fn BoardFile::repr(self : BoardFile) -> String {
 
 ///|
 fn BoardDraft::repr(self : BoardDraft) -> String {
-  repr_struct([("id", utf16::debug_quote(self.id)), ("title", utf16::debug_quote(self.title)), ("station", utf16::debug_quote(self.station)), ("station_name", utf16::debug_quote(self.station_name)), ("files", repr_array(collections::arr_map(self.files, fn(__mbt_dr_x_0) { ((__mbt_dr_x_0).repr()) })))])
+  repr_struct([("id", utf16::debug_quote(self.id)), ("title", utf16::debug_quote(self.title)), ("station", utf16::debug_quote(self.station)), ("station_name", utf16::debug_quote(self.station_name)), ("files", repr_array(collections::arr_map(self.files, fn(x) { ((x).repr()) })))])
 }
 
 ///|
@@ -62,7 +62,7 @@ fn Pose::repr(self : Pose) -> String {
 
 ///|
 fn FoundOpen::repr(self : FoundOpen) -> String {
-  repr_struct([("to", utf16::debug_quote(self.to)), ("station", utf16::debug_quote(self.station)), ("chat", match (self.chat) { Some(__mbt_dr_o_0) => repr_some(utf16::debug_quote(__mbt_dr_o_0)), None => "None" }), ("job", match (self.job) { Some(__mbt_dr_o_0) => repr_some(utf16::debug_quote(__mbt_dr_o_0)), None => "None" }), ("root", match (self.root) { Some(__mbt_dr_o_0) => repr_some(utf16::debug_quote(__mbt_dr_o_0)), None => "None" }), ("path", utf16::debug_quote(self.path)), ("how", utf16::debug_quote(self.how))])
+  repr_struct([("to", utf16::debug_quote(self.to)), ("station", utf16::debug_quote(self.station)), ("chat", match (self.chat) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }), ("job", match (self.job) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }), ("root", match (self.root) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }), ("path", utf16::debug_quote(self.path)), ("how", utf16::debug_quote(self.how))])
 }
 
 ///|
@@ -72,7 +72,7 @@ fn SignInStep::repr(self : SignInStep) -> String {
     SignInStep::Opening => "Opening"
     SignInStep::InBrowser => "InBrowser"
     SignInStep::Verifying => "Verifying"
-    SignInStep::Failed(__mbt_df0) => repr_enum("Failed", [utf16::debug_quote(__mbt_df0)])
+    SignInStep::Failed(x) => repr_enum("Failed", [utf16::debug_quote(x)])
   }
 }
 
@@ -81,6 +81,6 @@ fn UpdateSaid::repr(self : UpdateSaid) -> String {
   match self {
     UpdateSaid::Unsaid => "Unsaid"
     UpdateSaid::NoneNewer => "NoneNewer"
-    UpdateSaid::CouldNot(__mbt_df0) => repr_enum("CouldNot", [utf16::debug_quote(__mbt_df0)])
+    UpdateSaid::CouldNot(x) => repr_enum("CouldNot", [utf16::debug_quote(x)])
   }
 }

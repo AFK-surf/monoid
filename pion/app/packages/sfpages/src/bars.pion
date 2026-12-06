@@ -157,11 +157,11 @@ fn bar_places_sections_node(host : view::View, core : settings::Core, flat : () 
                 view::DragIs::Down =>
                 match held.untracked() {
                   Option::None => begin_hold(d, d.y - d.oy)
-                  Some(h) => held.set(Some({ let __mbt_su_b_1 : BarHeld = h; BarHeld::{ key: __mbt_su_b_1.key, x: __mbt_su_b_1.x, y: __mbt_su_b_1.y, dy: d.wy - from.v, w: __mbt_su_b_1.w, h: __mbt_su_b_1.h, start_wy: __mbt_su_b_1.start_wy } }))
+                  Some(h) => held.set(Some(BarHeld::{ ..h, dy: d.wy - from.v }))
                 }
                 view::DragIs::Moved =>
                 match held.untracked() {
-                  Some(h) => held.set(Some({ let __mbt_su_b_2 : BarHeld = h; BarHeld::{ key: __mbt_su_b_2.key, x: __mbt_su_b_2.x, y: __mbt_su_b_2.y, dy: d.wy - from.v, w: __mbt_su_b_2.w, h: __mbt_su_b_2.h, start_wy: __mbt_su_b_2.start_wy } }))
+                  Some(h) => held.set(Some(BarHeld::{ ..h, dy: d.wy - from.v }))
                   Option::None => ()
                 }
                 view::DragIs::Up =>

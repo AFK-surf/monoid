@@ -13,10 +13,10 @@ import "view"
 /// and whether they are told to report or reminded to; each followed as the core says it.
 pub fn progress_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let scope_ = fn() { here().workspace }
-  let params_of = fn(ws : String) -> collections::OrderedMap[String, codec::Json] { ({ let __mbt_pairs_17_58 : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_17_58) }) }
+  let params_of = fn(ws : String) -> collections::OrderedMap[String, codec::Json] { ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(pairs) }) }
   let read_minutes = fn(v : Option[codec::Json]) -> Double {
     match settings::number(v, "progressMinutes") {
-      __mbt_fp_1 if (__mbt_fp_1 == 0.0) => 10.0
+      num if (num == 0.0) => 10.0
       n => n
     }
   }

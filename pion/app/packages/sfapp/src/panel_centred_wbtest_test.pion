@@ -41,10 +41,10 @@ test "panel centred, 大屏 keyboard and mouse: plain, with what it says, a foot
     // (said a dialog titled as it is: an untitled one says no label of its own, read out by what it holds)
     drawn.push(collections::opt_map(t.query(.Dialog), fn(_) { tree_said(.Dialog, if kind == "untitled" { "" } else { "面板" }) is Some(_) }))
   }
-  { let __mbt_aa_1 = out; let __mbt_aa_2 : String = (
+  inspect_eq(repr_array(collections::arr_map(out, fn(e) { utf16::debug_quote(e) })), (
     #|["plain: dialog Some((面板, (380, 313, 520, 174))) title [(404, 340, 34, 22)] says [] words [(404, 391, 472, 22)] ok Some((406, 429, 468, 32)) close Some((844, 333, 36, 36)) focus None row0 []", "says: dialog Some((面板, (380, 300, 520, 200))) title [(404, 327, 34, 22)] says [(404, 366, 472, 20)] words [(404, 404, 472, 22)] ok Some((406, 442, 468, 32)) close Some((844, 320, 36, 36)) focus None row0 []", "foot: dialog Some((面板, (380, 311, 520, 178))) title [(404, 338, 34, 22)] says [] words [(404, 389, 472, 22)] ok Some((824, 435, 54, 32)) close Some((844, 331, 36, 36)) focus None row0 []", "wide: dialog Some((面板, (320, 313, 640, 174))) title [(344, 340, 34, 22)] says [] words [(344, 391, 592, 22)] ok Some((346, 429, 588, 32)) close Some((904, 333, 36, 36)) focus None row0 []", "untitled: dialog Some((关闭 面板里的话，长一些，好看它怎么折行 好的, (380, 324, 520, 152))) title [] says [] words [(404, 380, 472, 22)] ok Some((406, 418, 468, 32)) close Some((844, 344, 36, 36)) focus None row0 []", "tall 800: dialog Some((面板, (380, 170, 520, 460))) title [(404, 197, 34, 22)] says [] words [] ok Some((824, 576, 54, 32)) close Some((844, 190, 36, 36)) focus None row0 [(404, 248, 472, 22)]", "tall 500: dialog Some((面板, (380, 95, 520, 310))) title [(404, 122, 34, 22)] says [] words [] ok Some((824, 351, 54, 32)) close Some((844, 115, 36, 36)) focus None row0 [(404, 173, 472, 22)]"]
-  ); inspect_eq(repr_array(collections::arr_map(__mbt_aa_1, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) })), __mbt_aa_2, "panel_centred_wbtest.mbt:36") }
-  { let __mbt_aa_3 = drawn; let __mbt_aa_4 = [Some(true), Some(true), Some(true), Some(true), Some(true), Some(true), Some(true)]; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at panel_centred_wbtest.mbt:50") } }
+  ), "panel_centred_wbtest.mbt:36")
+  if !(drawn == [Some(true), Some(true), Some(true), Some(true), Some(true), Some(true), Some(true)]) { panic("assert_eq failed at panel_centred_wbtest.mbt:50") }
 }
 
 ///|
@@ -75,9 +75,9 @@ test "panel centred, 大屏 keyboard and mouse: closed by its close button, by E
     t.run_for(ui::move_most_ms)
     out.push("\{how}: focus closed \{ui::some_text(at_close)} midway \{ui::some_text(midway)} then presenting \{sf::presenting()} gone \{gone.v} said \{ui::list_text(said)} focus \{ui::some_text(collections::opt_map(t.focused(), fn(s) { "\{(s.role).to_string()} \{s.label}" }))}")
   }
-  { let __mbt_aa_5 = out; let __mbt_aa_6 : String = (
+  inspect_eq(repr_array(collections::arr_map(out, fn(e) { utf16::debug_quote(e) })), (
     #|["close: focus closed Some(TextField 发消息) midway Some(TextField 发消息) then presenting false gone 1 said [] focus Some(TextField 发消息)", "escape: focus closed Some(TextField 发消息) midway Some(TextField 发消息) then presenting false gone 1 said [] focus Some(TextField 发消息)", "outside: focus closed Some(TextField 发消息) midway Some(TextField 发消息) then presenting false gone 1 said [] focus Some(TextField 发消息)", "own: focus closed Some(TextField 发消息) midway Some(TextField 发消息) then presenting false gone 0 said [ok] focus Some(TextField 发消息)", "untitled close pressed: focus closed Some(TextField 发消息) midway Some(TextField 发消息) then presenting false gone 1 said [] focus Some(TextField 发消息)"]
-  ); inspect_eq(repr_array(collections::arr_map(__mbt_aa_5, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) })), __mbt_aa_6, "panel_centred_wbtest.mbt:80") }
+  ), "panel_centred_wbtest.mbt:80")
 }
 
 ///|
@@ -110,9 +110,9 @@ test "panel centred, 大屏 keyboard and mouse: untitled saying something; what 
   holds.set(false)
   t.run_for(ui::move_most_ms)
   out.push("holds nothing: dialog \{ui::some_text(collections::opt_map(dialog(t), fn(d) { "(\{d.0}, \{ui::rect_text(d.1)})" }))} foot words \{ui::list_text(collections::arr_map(w(t, "脚注"), ui::rect_text))} ok \{ui::some_text(collections::opt_map(collections::opt_map(t.query(.Button, label="好的"), fn(s) { tenth4(s.rect) }), ui::rect_text))}")
-  { let __mbt_aa_7 = out; let __mbt_aa_8 : String = (
+  inspect_eq(repr_array(collections::arr_map(out, fn(e) { utf16::debug_quote(e) })), (
     #|["untitled says: dialog Some((关闭 说明的话 面板里的话，长一些，好看它怎么折行 好的, (380, 311, 520, 178))) title [] says [(404, 341, 472, 20)] words [(404, 393, 472, 22)] ok Some((406, 431, 468, 32)) close Some((844, 331, 36, 36)) focus None", "holds: dialog Some((面板, (380, 311, 520, 178))) words [(404, 389, 472, 22)] foot words [(788, 440, 28, 22)] ok Some((824, 435, 54, 32))", "holds nothing: dialog Some((面板, (380, 331, 520, 138))) foot words [(788, 420, 28, 22)] ok Some((824, 415, 54, 32))"]
-  ); inspect_eq(repr_array(collections::arr_map(__mbt_aa_7, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) })), __mbt_aa_8, "panel_centred_wbtest.mbt:127") }
+  ), "panel_centred_wbtest.mbt:127")
 }
 
 ///|
@@ -155,7 +155,7 @@ test "panel centred, 大屏 keyboard and mouse: untitled, what it holds reaching
   }
   // (drawn before it, under it, as on main (646 and 647); the press there closing it, on main closing nothing: Some(false),
   // true, 0, 0)
-  { let __mbt_aa_9 = (after, sf::presenting(), gone.v, under.v); let __mbt_aa_10 = (Some(false), false, 1, 0); if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at panel_centred_wbtest.mbt:183") } }
+  if !((after, sf::presenting(), gone.v, under.v) == (Some(false), false, 1, 0)) { panic("assert_eq failed at panel_centred_wbtest.mbt:183") }
 }
 
 ///|
@@ -170,5 +170,5 @@ test "panel centred, 大屏 keyboard and mouse: untitled, Tab pressed twice: rea
     out.push(collections::opt_map(t.focused(), fn(s) { "\{(s.role).to_string()} \{s.label}" }))
   }
   // (on its button, its one stop (its close button none: tab_stop), and there it stays)
-  { let __mbt_aa_11 = out; let __mbt_aa_12 = [Some("Button 好的"), Some("Button 好的")]; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at panel_centred_wbtest.mbt:198") } }
+  if !(out == [Some("Button 好的"), Some("Button 好的")]) { panic("assert_eq failed at panel_centred_wbtest.mbt:198") }
 }

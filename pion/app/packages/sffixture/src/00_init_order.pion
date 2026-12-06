@@ -724,7 +724,7 @@ let paged_days : signals::Ref[Option[Array[codec::Json]]] = signals::ref_new(Opt
 let fixture_answers : collections::OrderedMap[String, (Int, Int, sfbase::Topic)] = collections::ordered_map_new()
 
 // origin: fixture.mbt:3072:1:9:39
-let __mbt_init_fixture_mbt_1 : Unit = {
+let init_fixture : Unit = {
   // (a made-up core's place given back as every run begins: the engine's, or what the run sets)
   ui::on_reset(fn() { core::serve_end() })
 }
@@ -785,7 +785,7 @@ pub let fx_key_unlisted : Array[String] = ["chat.said.prev", "chat.said.next", "
 
 // origin: made.mbt:6:1:9:36
 // origin-probes: mbt_val_set_probe=7:22,8:22,9:13
-let __mbt_init_made_mbt_1 : Unit = {
+let init_made : Unit = {
   sfbase::made_reset.v = fixture_reset
   sfbase::made_frame.v = fn(c) {
     fix_ctx.v = Some(c)

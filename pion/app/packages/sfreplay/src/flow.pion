@@ -8,7 +8,7 @@ import "utf16"
 /// units): two runs that end the same have the same.
 pub fn screen_sum(t : ui::Tester) -> String {
   let mut h = 0x811c9dc5U
-  { let __mbt_s_7 = t.dump(); let __mbt_sn_7 = __mbt_s_7.length(); let mut __mbt_sp_7 = 0; while __mbt_sp_7 < __mbt_sn_7 { let (__mbt_ch_7, __mbt_spn_7) = utf16::cursor_step(__mbt_s_7, __mbt_sp_7); __mbt_sp_7 = __mbt_spn_7; let ch = __mbt_ch_7;
+  { let s = t.dump(); let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     h = (h ^ ch.to_int().reinterpret_as_uint()) * 0x01000193U
   } }
   h.to_string()

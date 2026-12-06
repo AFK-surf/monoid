@@ -305,7 +305,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
     // for it here, its thumbnail none)
     ((w, h + n.keyboard_inset()), if vw.played() { (0.0, 0.0) } else { vw.natural_size(src) }, vw.bar_over(w), marks_foot_over())
   }, fn(told) {
-    let (__mbt_tup_1, __mbt_tup_2, bar, foot) = told; let (bw, bh) = __mbt_tup_1; let (nw, nh) = __mbt_tup_2
+    let (a, q, bar, foot) = told; let (bw, bh) = a; let (nw, nh) = q
     let at = n.cause_at()
     vw.zoom.boxed(bw, bh, at=at)
     vw.zoom.under_bars(bar, foot, at=at)
@@ -628,7 +628,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
       // (a film's or a song's: its name and its actions there, close, 全屏 and download (vf_native_media), as wide as
       // its player is laid out; filling the window, none: the bars put away, its name none either)
       Some(v) if vw.played() => {
-        let __mbt_ds_3 = v; let full = __mbt_ds_3.full; let width = __mbt_ds_3.width
+        let rec = v; let full = rec.full; let width = rec.width
         if sf::native_over_up(if full { "" } else { vw.file.name }, alive=fn() { vw.up_still() }, owner="viewer", over=2) &&
         !full {
           vf_native_media(vw, ui::current(), src, width)
@@ -1174,7 +1174,7 @@ fn Viewer::pinch_now(self : Viewer) -> (Double, Double, Double) {
   if ps.length() < 2 {
     return (0.0, 0.0, 0.0)
   }
-  let (__mbt_tup_4, __mbt_tup_5) = (ps[0], ps[1]); let (x1, y1) = __mbt_tup_4; let (x2, y2) = __mbt_tup_5
+  let (a, b) = (ps[0], ps[1]); let (x1, y1) = a; let (x2, y2) = b
   ((x1 + x2) / 2.0, (y1 + y2) / 2.0, ((x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2)).sqrt())
 }
 
@@ -1287,7 +1287,7 @@ fn Viewer::pull_let_go(self : Viewer, c : ui::Ctx, d : view::Drag, vy : Double) 
 ///|
 /// Shared timer helper for viewer root/canvas deadlines (single `at_moment` callsite in `viewer_tree.mbt`).
 fn viewer_at(node : view::View, due : Double, on_due : () -> Unit, later? : Bool) -> () -> Unit {
-  let later = match later { Some(__mbt_v) => __mbt_v, None => false }
+  let later = match later { Some(v) => v, None => false }
 
   node.at_moment(due, on_due, later=later, loc="src/sfbase/viewer_tree.mbt:1313:3-1313:38@stillfail")
 }
@@ -1796,9 +1796,9 @@ fn image_steps(h : view::View, src : Source, vw : Viewer, stage : () -> (Double,
 /// core downloads it; none while it comes). Each `corner` round, in `ink`, its tip in `tips`; each press done at its
 /// moment, what a download asks for told once, as it is asked.
 fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::ViewerInk, corner : view::Live[Double], tips : sf::TipLayer, seg_most? : () -> Option[Double], watch_focus? : (view::View) -> Unit, show_info? : Bool) -> Unit {
-  let seg_most = match seg_most { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let watch_focus = match watch_focus { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let show_info = match show_info { Some(__mbt_v) => __mbt_v, None => false }
+  let seg_most = match seg_most { Some(x) => x, None => fn() { Option::None } }
+  let watch_focus = match watch_focus { Some(x) => x, None => fn(_) { } }
+  let show_info = match show_info { Some(x) => x, None => false }
 
   let whole = fn() { vw.bytes.get() is Some(_) }
   let dl = fn() { vw.download(src) }
@@ -2030,7 +2030,7 @@ fn download_told(src : Source, vw : Viewer) -> Unit {
 /// in, 220 wide; its size not known (neither the station's, `got`'s, nor the one it was sent with, `sent`), 正在读取 over
 /// a bar that sweeps. Each as it changes: what has come, the words' language, the theme. The card's node.
 pub fn file_progress_node(parent : view::View, got : () -> (Double, Option[Double]), sent : () -> Double, said? : () -> Option[String]) -> view::View {
-  let said = match said { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+  let said = match said { Some(v) => v, None => fn() { Option::None } }
 
   let total = fn() -> Option[Double] {
     match got().1 {
@@ -2181,7 +2181,7 @@ fn viewer_hosted(n : view::View, src : Source, vw : Viewer, width : () -> Double
 /// (tap_stage; told of, none). The whole window's (viewer_hosted) and a tab's beside a chat (viewer_tab_node: `bars`
 /// false, no bars to show or hide, so no press of its own either).
 fn viewer_note_node(note : view::View, src : Source, vw : Viewer, stage : () -> OuterStage, bars? : Bool) -> Unit {
-  let bars = match bars { Some(__mbt_v) => __mbt_v, None => true }
+  let bars = match bars { Some(v) => v, None => true }
 
   note.over(.Is(true), loc="src/sfbase/viewer_tree.mbt:2318:3-2318:22@stillfail").padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sfbase/viewer_tree.mbt:2318:3-2318:60@stillfail").gap(.Is(14.0), loc="src/sfbase/viewer_tree.mbt:2318:3-2318:74@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.mbt:2318:3-2318:101@stillfail") |> ignore
   if bars {
@@ -2345,8 +2345,8 @@ fn film_shared(n : view::View, src : Source, vw : Viewer) -> () -> Bool {
             if settings::flag(dl, "active") {
               Some(settings::number(dl, "progress"))
             } else {
-              { let __mbt_scrut_6 = (keeping_of(src, vw.station, vw.key, vw.name)); match __mbt_scrut_6 {
-                Option::Some(_) => { let kept = __mbt_scrut_6; Some(settings::number(kept, "progress")) }
+              { let subject = (keeping_of(src, vw.station, vw.key, vw.name)); match subject {
+                Option::Some(_) => { let kept = subject; Some(settings::number(kept, "progress")) }
                 Option::None => Option::None
               } }
             }
@@ -2437,7 +2437,7 @@ fn viewer_player(n : view::View, src : Source, vw : Viewer) -> Unit {
           let (top, foot) = sf::player_room(w)
           ((w, h - top - foot), vw.video_natural(src))
         }, fn(told) {
-          let (__mbt_tup_7, __mbt_tup_8) = told; let (bw, bh) = __mbt_tup_7; let (nw, nh) = __mbt_tup_8
+          let (a, b) = told; let (bw, bh) = a; let (nw, nh) = b
           let at = s.cause_at()
           vw.vzoom.boxed(bw, bh, at=at)
           if nw > 0.0 && nh > 0.0 {

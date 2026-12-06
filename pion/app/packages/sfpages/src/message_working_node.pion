@@ -97,11 +97,11 @@ fn working_clock_words(since : Double, most : Option[Double], now : Double) -> S
 // mbt-attr: #warnings("-unused_value")
 
 fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : String, side : () -> Double, top : () -> Double, a : () -> sfbase::Agent, came : () -> Option[Double], steadies : ActivitySteadies, faces? : collections::OrderedMap[String, AgentFace], shows_at? : () -> Double) -> MessageRowNode {
-  let faces = match faces { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
-  let shows_at = match shows_at { Some(__mbt_v) => __mbt_v, None => fn() { -1.0 } }
+  let faces = match faces { Some(x) => x, None => collections::ordered_map_new() }
+  let shows_at = match shows_at { Some(x) => x, None => fn() { -1.0 } }
 
   let live = fn() {
-    sfbase::hold(src, sfbase::chat_scope(here.station, here.session), "live", ({ let __mbt_pairs_101_79 : Array[(String, codec::Json)] = [("station", codec::Json::String(here.station)), ("key", codec::Json::String(a().key))]; collections::ordered_map_from_array(__mbt_pairs_101_79) })).get().value
+    sfbase::hold(src, sfbase::chat_scope(here.station, here.session), "live", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(here.station)), ("key", codec::Json::String(a().key))]; collections::ordered_map_from_array(pairs) })).get().value
   }
   let said = fn() { working_said(a(), live()) }
   // (what it does now folded into its picture as a message of its agent's comes out of it, back once that is out:
@@ -359,7 +359,7 @@ pub struct WorkingChange {
 ///|
 /// The cells `words` on one line are cut into as an agent's line draws them (@ui.glyph_cells), counted.
 fn working_cells(words : String, look : view::WordsLook, scale : Double, mono? : Bool) -> Array[(Double, Double)] {
-  let mono = match mono { Some(__mbt_v) => __mbt_v, None => false }
+  let mono = match mono { Some(x) => x, None => false }
 
   working_cells_made.v = working_cells_made.v + 1
   ui::glyph_cells(words, look, scale, mono=mono)

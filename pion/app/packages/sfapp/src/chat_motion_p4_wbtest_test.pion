@@ -60,7 +60,7 @@ test "Phase 4 Anti-Silent-Snap: failed message retry keeps bubble stationary (eq
   t.run_for(ui::move_most_ms)
   let base_y = match p4_word_y(t, "这条会失败") {
     Some(y) => y
-    Option::None => { let __mbt_aa_1 = "sent message bubble not visible before failure"; panic("abort: fail at chat_motion_p4_wbtest.mbt:55: " + __mbt_aa_1) }
+    Option::None => { panic("abort: fail at chat_motion_p4_wbtest.mbt:55: sent message bubble not visible before failure") }
   }
   // 1) MineTime -> MineUnsent (async failure): zero vertical jump and right-aligned x anchor.
   let fail_ys : Array[(Double, Double)] = []
@@ -77,18 +77,18 @@ test "Phase 4 Anti-Silent-Snap: failed message retry keeps bubble stationary (eq
   }))
   sffixture::fix_clock_set(clock, clock.v + sffixture::fix_deliver_ms)
   t.draw()
-  { let __mbt_aa_2 = t.find("未发送") is Some(_); if !(__mbt_aa_2) { panic("assertion failed at chat_motion_p4_wbtest.mbt:72: expected true") } }
+  if !(t.find("未发送") is Some(_)) { panic("assertion failed at chat_motion_p4_wbtest.mbt:72: expected true") }
   t.run_for(ui::move_most_ms)
   t.each_frame(Option::None)
   let unsent_x = match p4_word_x(t, "未发送") {
     Some((x, _)) => x
-    Option::None => { let __mbt_aa_3 = "未发送 not visible after failure settled"; panic("abort: fail at chat_motion_p4_wbtest.mbt:77: " + __mbt_aa_3) }
+    Option::None => { panic("abort: fail at chat_motion_p4_wbtest.mbt:77: 未发送 not visible after failure settled") }
   }
   for s in fail_ys {
-    { let __mbt_aa_4 = (s.1 - base_y).abs() <= 0.5; let __mbt_aa_5 : String = "MineTime->MineUnsent: bubble shifted vertically to y=\{dmath::format_double_shortest(s.1)} at t=\{dmath::format_double_shortest(s.0)}, expected base_y=\{dmath::format_double_shortest(base_y)}"; if !(__mbt_aa_4) { panic("assertion failed at chat_motion_p4_wbtest.mbt:80: " + __mbt_aa_5) } }
+    if !((s.1 - base_y).abs() <= 0.5) { panic("assertion failed at chat_motion_p4_wbtest.mbt:80: MineTime->MineUnsent: bubble shifted vertically to y=\{dmath::format_double_shortest(s.1)} at t=\{dmath::format_double_shortest(s.0)}, expected base_y=\{dmath::format_double_shortest(base_y)}") }
   }
   for s in fail_unsent_xs {
-    { let __mbt_aa_6 = (s.1 - unsent_x).abs() <= 1.0; let __mbt_aa_7 : String = "MineTime->MineUnsent: 未发送 drifted to x=\{dmath::format_double_shortest(s.1)} (a=\{dmath::format_double_shortest(s.2)}) at t=\{dmath::format_double_shortest(s.0)}, expected resting x=\{dmath::format_double_shortest(unsent_x)}"; if !(__mbt_aa_6) { panic("assertion failed at chat_motion_p4_wbtest.mbt:86: " + __mbt_aa_7) } }
+    if !((s.1 - unsent_x).abs() <= 1.0) { panic("assertion failed at chat_motion_p4_wbtest.mbt:86: MineTime->MineUnsent: 未发送 drifted to x=\{dmath::format_double_shortest(s.1)} (a=\{dmath::format_double_shortest(s.2)}) at t=\{dmath::format_double_shortest(s.0)}, expected resting x=\{dmath::format_double_shortest(unsent_x)}") }
   }
   // 2) MineUnsent -> MineSending (retry tap): zero vertical jump, right-aligned x anchor, sequential crossfade.
   let retry_ys : Array[(Double, Double)] = []
@@ -126,41 +126,41 @@ test "Phase 4 Anti-Silent-Snap: failed message retry keeps bubble stationary (eq
   t.run_for(ui::move_most_ms)
   t.each_frame(Option::None)
   let first_overlap = collections::arr_get(retry_overlaps, 0).unwrap_or("")
-  { let __mbt_aa_8 = retry_overlaps.is_empty(); let __mbt_aa_9 : String = "MineUnsent->MineSending: 未发送 and 正在发送 both visible on same frame (count=\{retry_overlaps.length()}, first=\{first_overlap})"; if !(__mbt_aa_8) { panic("assertion failed at chat_motion_p4_wbtest.mbt:127: " + __mbt_aa_9) } }
-  { let __mbt_aa_10 = retry_ys.length() >= 2; let __mbt_aa_11 : String = "expected >= 2 retry samples, got \{retry_ys.length()}"; if !(__mbt_aa_10) { panic("assertion failed at chat_motion_p4_wbtest.mbt:131: " + __mbt_aa_11) } }
+  if !(retry_overlaps.is_empty()) { panic("assertion failed at chat_motion_p4_wbtest.mbt:127: MineUnsent->MineSending: 未发送 and 正在发送 both visible on same frame (count=\{retry_overlaps.length()}, first=\{first_overlap})") }
+  if !(retry_ys.length() >= 2) { panic("assertion failed at chat_motion_p4_wbtest.mbt:131: expected >= 2 retry samples, got \{retry_ys.length()}") }
   for s in retry_ys {
-    { let __mbt_aa_12 = (s.1 - base_y).abs() <= 0.5; let __mbt_aa_13 : String = "MineUnsent->MineSending: bubble shifted vertically to y=\{dmath::format_double_shortest(s.1)} at t=\{dmath::format_double_shortest(s.0)}, expected base_y=\{dmath::format_double_shortest(base_y)}"; if !(__mbt_aa_12) { panic("assertion failed at chat_motion_p4_wbtest.mbt:133: " + __mbt_aa_13) } }
+    if !((s.1 - base_y).abs() <= 0.5) { panic("assertion failed at chat_motion_p4_wbtest.mbt:133: MineUnsent->MineSending: bubble shifted vertically to y=\{dmath::format_double_shortest(s.1)} at t=\{dmath::format_double_shortest(s.0)}, expected base_y=\{dmath::format_double_shortest(base_y)}") }
   }
   for s in retry_unsent_xs {
-    { let __mbt_aa_14 = (s.1 - unsent_x).abs() <= 1.0; let __mbt_aa_15 : String = "MineUnsent->MineSending: leaving 未发送 drifted to x=\{dmath::format_double_shortest(s.1)} (a=\{dmath::format_double_shortest(s.2)}) at t=\{dmath::format_double_shortest(s.0)}, expected x=\{dmath::format_double_shortest(unsent_x)}"; if !(__mbt_aa_14) { panic("assertion failed at chat_motion_p4_wbtest.mbt:139: " + __mbt_aa_15) } }
+    if !((s.1 - unsent_x).abs() <= 1.0) { panic("assertion failed at chat_motion_p4_wbtest.mbt:139: MineUnsent->MineSending: leaving 未发送 drifted to x=\{dmath::format_double_shortest(s.1)} (a=\{dmath::format_double_shortest(s.2)}) at t=\{dmath::format_double_shortest(s.0)}, expected x=\{dmath::format_double_shortest(unsent_x)}") }
   }
   match p4_word_x(t, "正在发送") {
     Some((sending_x, _)) =>
     { for s in retry_sending_xs {
-      { let __mbt_aa_16 = (s.1 - sending_x).abs() <= 1.0; let __mbt_aa_17 : String = "MineUnsent->MineSending: entering 正在发送 drifted to x=\{dmath::format_double_shortest(s.1)} (a=\{dmath::format_double_shortest(s.2)}) at t=\{dmath::format_double_shortest(s.0)}, expected x=\{dmath::format_double_shortest(sending_x)}"; if !(__mbt_aa_16) { panic("assertion failed at chat_motion_p4_wbtest.mbt:147: " + __mbt_aa_17) } }
+      if !((s.1 - sending_x).abs() <= 1.0) { panic("assertion failed at chat_motion_p4_wbtest.mbt:147: MineUnsent->MineSending: entering 正在发送 drifted to x=\{dmath::format_double_shortest(s.1)} (a=\{dmath::format_double_shortest(s.2)}) at t=\{dmath::format_double_shortest(s.0)}, expected x=\{dmath::format_double_shortest(sending_x)}") }
     } }
     Option::None => ()
   }
   let dt = p4_step_dt(retry_ys)
   let need_fades = if dt <= 20.0 { 2 } else { 1 }
-  { let __mbt_aa_18 = retry_unsent_fades.length() >= need_fades; let __mbt_aa_19 : String = "MineUnsent->MineSending: 未发送 vanished without fade frames @dt=\{dmath::format_double_shortest(dt)}ms (got \{retry_unsent_fades.length()}, need \{need_fades})"; if !(__mbt_aa_18) { panic("assertion failed at chat_motion_p4_wbtest.mbt:156: " + __mbt_aa_19) } }
+  if !(retry_unsent_fades.length() >= need_fades) { panic("assertion failed at chat_motion_p4_wbtest.mbt:156: MineUnsent->MineSending: 未发送 vanished without fade frames @dt=\{dmath::format_double_shortest(dt)}ms (got \{retry_unsent_fades.length()}, need \{need_fades})") }
   // 3) MineSending -> MineTime (retry delivered): fixture also starts agent activity below, sliding the list up;
   // verify under-line vertical geometry (y_under - y_bubble) matches across MineUnsent / MineSending / MineTime.
   let sending_dy = match (p4_word_y(t, "正在发送"), p4_word_y(t, "这条会失败")) {
     (Some(sy), Some(by)) => sy - by
-    _ => { let __mbt_aa_20 = "正在发送 or 这条会失败 missing before delivery"; panic("abort: fail at chat_motion_p4_wbtest.mbt:164: " + __mbt_aa_20) }
+    _ => { panic("abort: fail at chat_motion_p4_wbtest.mbt:164: 正在发送 or 这条会失败 missing before delivery") }
   }
   sffixture::fix_clock_set(clock, clock.v + sffixture::fix_deliver_ms)
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21 = t.find("未发送") is Option::None; if !(__mbt_aa_21) { panic("assertion failed at chat_motion_p4_wbtest.mbt:169: expected true") } }
-  { let __mbt_aa_22 = t.find("这条会失败") is Some(_); if !(__mbt_aa_22) { panic("assertion failed at chat_motion_p4_wbtest.mbt:170: expected true") } }
+  if !(t.find("未发送") is Option::None) { panic("assertion failed at chat_motion_p4_wbtest.mbt:169: expected true") }
+  if !(t.find("这条会失败") is Some(_)) { panic("assertion failed at chat_motion_p4_wbtest.mbt:170: expected true") }
   match (p4_word_y(t, "刚刚"), p4_word_y(t, "这条会失败")) {
     (Some(ty), Some(by)) => {
       let time_dy = ty - by
-      { let __mbt_aa_23 = (time_dy - sending_dy).abs() <= 1.0; let __mbt_aa_24 : String = "MineSending->MineTime: under-line vertical offset changed from \{dmath::format_double_shortest(sending_dy)} to \{dmath::format_double_shortest(time_dy)}"; if !(__mbt_aa_23) { panic("assertion failed at chat_motion_p4_wbtest.mbt:174: " + __mbt_aa_24) } }
+      if !((time_dy - sending_dy).abs() <= 1.0) { panic("assertion failed at chat_motion_p4_wbtest.mbt:174: MineSending->MineTime: under-line vertical offset changed from \{dmath::format_double_shortest(sending_dy)} to \{dmath::format_double_shortest(time_dy)}") }
     }
-    _ => { let __mbt_aa_25 = "刚刚 or 这条会失败 missing after delivery"; panic("abort: fail at chat_motion_p4_wbtest.mbt:179: " + __mbt_aa_25) }
+    _ => { panic("abort: fail at chat_motion_p4_wbtest.mbt:179: 刚刚 or 这条会失败 missing after delivery") }
   }
   sffixture::fix_clock.v = Option::None
 }
@@ -184,10 +184,10 @@ test "Phase 4 Anti-Silent-Snap: composer removing alpha.txt fades cleanly withou
   t.run_for(ui::move_most_ms * 2.0)
   let alpha_at = cw_word(t, "alpha")
   let beta_at = cw_word(t, "beta")
-  { let __mbt_aa_26 = alpha_at is Some(_) && beta_at is Some(_); let __mbt_aa_27 : String = "tiles not shown: \{{ let __mbt_dbg_t_0 = (alpha_at, beta_at); repr_tuple([match (__mbt_dbg_t_0.0) { Some(__mbt_dbg_o_1) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_1.0), dmath::format_double_shortest(__mbt_dbg_o_1.1)])), None => "None" }, match (__mbt_dbg_t_0.1) { Some(__mbt_dbg_o_2) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_2.0), dmath::format_double_shortest(__mbt_dbg_o_2.1)])), None => "None" }]) }}"; if !(__mbt_aa_26) { panic("assertion failed at chat_motion_p4_wbtest.mbt:203: " + __mbt_aa_27) } }
+  if !(alpha_at is Some(_) && beta_at is Some(_)) { panic("assertion failed at chat_motion_p4_wbtest.mbt:203: tiles not shown: \{{ let tup = (alpha_at, beta_at); repr_tuple([match (tup.0) { Some(o) => repr_some(repr_tuple([dmath::format_double_shortest(o.0), dmath::format_double_shortest(o.1)])), None => "None" }, match (tup.1) { Some(o) => repr_some(repr_tuple([dmath::format_double_shortest(o.0), dmath::format_double_shortest(o.1)])), None => "None" }]) }}") }
   let (ax, _) = collections::opt_unwrap(alpha_at)
   let (bx, _) = collections::opt_unwrap(beta_at)
-  { let __mbt_aa_28 = bx > ax + 40.0; let __mbt_aa_29 : String = "expected beta right of alpha: ax=\{dmath::format_double_shortest(ax)}, bx=\{dmath::format_double_shortest(bx)}"; if !(__mbt_aa_28) { panic("assertion failed at chat_motion_p4_wbtest.mbt:206: " + __mbt_aa_29) } }
+  if !(bx > ax + 40.0) { panic("assertion failed at chat_motion_p4_wbtest.mbt:206: expected beta right of alpha: ax=\{dmath::format_double_shortest(ax)}, bx=\{dmath::format_double_shortest(bx)}") }
   let alpha_fades : Array[(Double, Double)] = []
   let beta_xs : Array[(Double, Double)] = []
   t.each_frame(Some(fn() {
@@ -204,10 +204,10 @@ test "Phase 4 Anti-Silent-Snap: composer removing alpha.txt fades cleanly withou
   t.tap(rx + rw / 2.0, ry + rh / 2.0)
   t.run_for(ui::move_most_ms * 2.0)
   t.each_frame(Option::None)
-  { let __mbt_aa_30 = cw_word(t, "alpha") is Option::None; let __mbt_aa_31 : String = "alpha.txt still drawn after removal"; if !(__mbt_aa_30) { panic("assertion failed at chat_motion_p4_wbtest.mbt:223: " + __mbt_aa_31) } }
+  if !(cw_word(t, "alpha") is Option::None) { panic("assertion failed at chat_motion_p4_wbtest.mbt:223: alpha.txt still drawn after removal") }
   match cw_word(t, "beta") {
-    Some((end_bx, _)) => { let __mbt_aa_32 = (end_bx - ax).abs() < 1.0; let __mbt_aa_33 : String = "beta.txt rests at \{dmath::format_double_shortest(end_bx)}, expected \{dmath::format_double_shortest(ax)}"; if !(__mbt_aa_32) { panic("assertion failed at chat_motion_p4_wbtest.mbt:225: " + __mbt_aa_33) } }
-    Option::None => { let __mbt_aa_34 = "beta.txt gone after alpha removal"; panic("abort: fail at chat_motion_p4_wbtest.mbt:226: " + __mbt_aa_34) }
+    Some((end_bx, _)) => { if !((end_bx - ax).abs() < 1.0) { panic("assertion failed at chat_motion_p4_wbtest.mbt:225: beta.txt rests at \{dmath::format_double_shortest(end_bx)}, expected \{dmath::format_double_shortest(ax)}") } }
+    Option::None => { panic("abort: fail at chat_motion_p4_wbtest.mbt:226: beta.txt gone after alpha removal") }
   }
   let dt = p4_step_dt(beta_xs)
   let mut mid_frames = 0
@@ -217,12 +217,12 @@ test "Phase 4 Anti-Silent-Snap: composer removing alpha.txt fades cleanly withou
     }
   }
   if dt <= 20.0 {
-    { let __mbt_aa_35 = alpha_fades.length() >= 2; let __mbt_aa_36 : String = "alpha.txt vanished without intermediate fade frames @dt=\{dmath::format_double_shortest(dt)}ms: \{repr_array(collections::arr_map(alpha_fades, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1)]) }))}"; if !(__mbt_aa_35) { panic("assertion failed at chat_motion_p4_wbtest.mbt:236: " + __mbt_aa_36) } }
-    { let __mbt_aa_37 = mid_frames >= 3; let __mbt_aa_38 : String = "beta.txt snapped @dt=\{dmath::format_double_shortest(dt)}ms (mid=\{mid_frames}, ax=\{dmath::format_double_shortest(ax)}, bx=\{dmath::format_double_shortest(bx)})"; if !(__mbt_aa_37) { panic("assertion failed at chat_motion_p4_wbtest.mbt:240: " + __mbt_aa_38) } }
+    if !(alpha_fades.length() >= 2) { panic("assertion failed at chat_motion_p4_wbtest.mbt:236: alpha.txt vanished without intermediate fade frames @dt=\{dmath::format_double_shortest(dt)}ms: \{repr_array(collections::arr_map(alpha_fades, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1)]) }))}") }
+    if !(mid_frames >= 3) { panic("assertion failed at chat_motion_p4_wbtest.mbt:240: beta.txt snapped @dt=\{dmath::format_double_shortest(dt)}ms (mid=\{mid_frames}, ax=\{dmath::format_double_shortest(ax)}, bx=\{dmath::format_double_shortest(bx)})") }
   } else if dt <= 50.0 {
-    { let __mbt_aa_39 = alpha_fades.length() >= 1 && mid_frames >= 2; let __mbt_aa_40 : String = "composer remove snapped @dt=\{dmath::format_double_shortest(dt)}ms (fades=\{alpha_fades.length()}, mid=\{mid_frames})"; if !(__mbt_aa_39) { panic("assertion failed at chat_motion_p4_wbtest.mbt:245: " + __mbt_aa_40) } }
+    if !(alpha_fades.length() >= 1 && mid_frames >= 2) { panic("assertion failed at chat_motion_p4_wbtest.mbt:245: composer remove snapped @dt=\{dmath::format_double_shortest(dt)}ms (fades=\{alpha_fades.length()}, mid=\{mid_frames})") }
   } else {
-    { let __mbt_aa_41 = alpha_fades.length() >= 1 && mid_frames >= 1; let __mbt_aa_42 : String = "composer remove snapped @dt=\{dmath::format_double_shortest(dt)}ms (fades=\{alpha_fades.length()}, mid=\{mid_frames})"; if !(__mbt_aa_41) { panic("assertion failed at chat_motion_p4_wbtest.mbt:250: " + __mbt_aa_42) } }
+    if !(alpha_fades.length() >= 1 && mid_frames >= 1) { panic("assertion failed at chat_motion_p4_wbtest.mbt:250: composer remove snapped @dt=\{dmath::format_double_shortest(dt)}ms (fades=\{alpha_fades.length()}, mid=\{mid_frames})") }
   }
 }
 
@@ -264,12 +264,12 @@ test "Phase 4 Anti-Silent-Snap: 6 consecutive live messages past 4-item cap stil
     tap_send(t)
     t.run_for(ui::move_most_ms)
     t.each_frame(Option::None)
-    { let __mbt_aa_43 = t.find(label) is Some(_); let __mbt_aa_44 : String = "live message \{label} missing"; if !(__mbt_aa_43) { panic("assertion failed at chat_motion_p4_wbtest.mbt:295: " + __mbt_aa_44) } }
+    if !(t.find(label) is Some(_)) { panic("assertion failed at chat_motion_p4_wbtest.mbt:295: live message \{label} missing") }
     match base_y {
       Some(by) => {
-        { let __mbt_aa_45 = samples.length() >= 2; let __mbt_aa_46 : String = "msg #\{idx}: too few samples (\{samples.length()})"; if !(__mbt_aa_45) { panic("assertion failed at chat_motion_p4_wbtest.mbt:298: " + __mbt_aa_46) } }
+        if !(samples.length() >= 2) { panic("assertion failed at chat_motion_p4_wbtest.mbt:298: msg #\{idx}: too few samples (\{samples.length()})") }
         let end_y = samples[samples.length() - 1].1
-        { let __mbt_aa_47 = by - end_y > 10.0; let __mbt_aa_48 : String = "msg #\{idx}: expected previous message to shift up > 10pt (base=\{dmath::format_double_shortest(by)}, end=\{dmath::format_double_shortest(end_y)})"; if !(__mbt_aa_47) { panic("assertion failed at chat_motion_p4_wbtest.mbt:300: " + __mbt_aa_48) } }
+        if !(by - end_y > 10.0) { panic("assertion failed at chat_motion_p4_wbtest.mbt:300: msg #\{idx}: expected previous message to shift up > 10pt (base=\{dmath::format_double_shortest(by)}, end=\{dmath::format_double_shortest(end_y)})") }
         let dt = p4_step_dt(samples)
         let mut mid_frames = 0
         for s in samples {
@@ -278,7 +278,7 @@ test "Phase 4 Anti-Silent-Snap: 6 consecutive live messages past 4-item cap stil
           }
         }
         let need = if dt <= 50.0 { 2 } else { 1 }
-        { let __mbt_aa_49 = mid_frames >= need; let __mbt_aa_50 : String = "msg #\{idx} (past 4-item cap) snapped @dt=\{dmath::format_double_shortest(dt)}ms (base=\{dmath::format_double_shortest(by)}, end=\{dmath::format_double_shortest(end_y)}, mid=\{mid_frames})"; if !(__mbt_aa_49) { panic("assertion failed at chat_motion_p4_wbtest.mbt:312: " + __mbt_aa_50) } }
+        if !(mid_frames >= need) { panic("assertion failed at chat_motion_p4_wbtest.mbt:312: msg #\{idx} (past 4-item cap) snapped @dt=\{dmath::format_double_shortest(dt)}ms (base=\{dmath::format_double_shortest(by)}, end=\{dmath::format_double_shortest(end_y)}, mid=\{mid_frames})") }
       }
       Option::None => ()
     }

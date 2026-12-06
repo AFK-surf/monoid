@@ -85,14 +85,14 @@ fn still_open(s : StillScreen) -> (ui::Tester, sfbase::Source, signals::Signal[I
   let base = sffixture::fixture("chat")
   // (read as the core's topic is worked out: a change of it told as the core tells one, to what holds the list)
   let bump = signals::signal(0)
-  let made : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Bool = fn() { true }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
+  let made : sfbase::Source = sfbase::Source::{ ..base, reads_ahead: fn() { true }, topic_read: fn(name, params) {
     let t = (base.topic_read)(name, params)
     if name == "chats" {
-      { let __mbt_su_b_4 : sfbase::Topic = t; sfbase::Topic::{ value: still_chats(t.value, bump.get(), params), error: __mbt_su_b_4.error, version: __mbt_su_b_4.version } }
+      sfbase::Topic::{ ..t, value: still_chats(t.value, bump.get(), params) }
     } else {
       t
     }
-  }; sfbase::Source::{ ..__mbt_su_b_1, reads_ahead: __mbt_su_f_2, topic_read: __mbt_su_f_3 } }
+  } }
   let src = sffixture::round_trip_again(sffixture::round_trip(made, still_late), 0.0, late=fn(_, _) { still_late })
   sfbase::open_chat(still_chat("s-c1", "整理发布清单"))
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=s.w, h=s.h, platform=0, loc="src/sfapp/switch_still_wbtest.mbt:94:11-94:96@stillfail")
@@ -118,7 +118,7 @@ fn still_cold(t : ui::Tester) -> Unit {
 /// the ways the window's tree set out (where what went was made), and the composer's and the floats' Anims (still_anims)
 /// that moved. Each a line.
 fn still_after(t : ui::Tester, act : () -> Unit, anims? : Array[String]) -> Array[String] {
-  let anims = match anims { Some(__mbt_v) => __mbt_v, None => still_anims }
+  let anims = match anims { Some(v) => v, None => still_anims }
 
   t.ways_set_out() |> ignore
   let at = t.time()
@@ -169,7 +169,7 @@ fn still_each(walk : (StillScreen) -> Array[String]) -> Unit {
     }
   }
   if found.length() > 0 {
-    { let __mbt_aa_5 = found.join("\n"); panic("abort: fail at switch_still_wbtest.mbt:166: " + __mbt_aa_5) }
+    panic("abort: fail at switch_still_wbtest.mbt:166: " + found.join("\n"))
   }
 }
 
@@ -358,6 +358,6 @@ test "switch: a new chat left for another workspace, and for 设置 then a chat:
 ///|
 /// Whether the composer stands in the page's middle (a new chat's, roomy), well over the window's foot.
 fn still_roomy(t : ui::Tester, h : Double) -> Bool {
-  let (_, y, _, gh) = match composer_glass(t) { Ok(__mbt_ok_449) => __mbt_ok_449, Err(_) => return false }
+  let (_, y, _, gh) = match composer_glass(t) { Ok(v) => v, Err(_) => return false }
   y + gh < h - 200.0
 }

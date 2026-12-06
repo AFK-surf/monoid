@@ -49,7 +49,7 @@ pub fn history_station_name(src : sfbase::Source, station : String, said : Strin
 /// named and marked from; and where they show what the core has under way (`doing`: 中屏 and 大屏's context line),
 /// that. What 详情 pressed asks first.
 pub fn history_details_asks(station : String, key : String, doing? : Bool) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
-  let doing = match doing { Some(__mbt_v) => __mbt_v, None => false }
+  let doing = match doing { Some(v) => v, None => false }
 
   let asks = [
     agent_card_ask(station, key),

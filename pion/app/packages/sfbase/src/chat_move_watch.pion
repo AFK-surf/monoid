@@ -39,7 +39,7 @@ pub fn chat_move_watch(src : Source, station : String, session : String, prev_at
   let key = station + ":" + session
   chat_move_stop_watch(key)
   let scope_ = "chat-move-watch/" + key
-  let sub = hold(src, scope_, "chatRow", ({ let __mbt_pairs_35_41 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("session", codec::Json::String(session))]; collections::ordered_map_from_array(__mbt_pairs_35_41) }))
+  let sub = hold(src, scope_, "chatRow", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("session", codec::Json::String(session))]; collections::ordered_map_from_array(pairs) }))
   let stopped = signals::ref_new(false)
   let dispose : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
   let stop = fn() {

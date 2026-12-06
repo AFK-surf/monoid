@@ -36,7 +36,7 @@ struct Adding {
 ///|
 /// As before anything was asked.
 fn adding_reset(known : Array[String], existing : Bool, tasks? : Bool) -> Unit {
-  let tasks = match tasks { Some(__mbt_v) => __mbt_v, None => false }
+  let tasks = match tasks { Some(v) => v, None => false }
 
   adding.existing.set(existing)
   adding.tasks.set(tasks)
@@ -100,11 +100,11 @@ pub fn place_action(core : Core, here : Here, place : String) -> Option[(sf::Bes
 /// in the window's middle on 中屏 and 大屏), what it holds at its own sides. What it holds and its foot are nodes of the
 /// window's tree, made once as it opens (@sf.panel_nodes), each bound to what the core and the adding say now.
 fn open_add_station(core : Core, here : Here, known : Array[String], existing? : Bool, tasks? : Bool, from? : sf::Anchor) -> Unit {
-  let existing = match existing { Some(__mbt_v) => __mbt_v, None => false }
-  let tasks = match tasks { Some(__mbt_v) => __mbt_v, None => false }
-  let from = match from { Some(__mbt_v) => __mbt_v, None => .Unanchored }
+  let existing = match existing { Some(x) => x, None => false }
+  let tasks = match tasks { Some(x) => x, None => false }
+  let from = match from { Some(x) => x, None => .Unanchored }
 
-  let known = ({ let __mbt_sp_1 = []; for __mbt_spe_2 in known { __mbt_sp_1.push(__mbt_spe_2) }; for __mbt_spe_3 in collections::arr_map(rigs_listed(core, here), fn(r) { text(Some(r), "id") }) { __mbt_sp_1.push(__mbt_spe_3) }; __mbt_sp_1 })
+  let known = ({ let at = []; for e in known { at.push(e) }; for item in collections::arr_map(rigs_listed(core, here), fn(r) { text(Some(r), "id") }) { at.push(item) }; at })
   adding_reset(known, existing, tasks=tasks)
   let manager = manager_of(core, here) == Some(true)
   // (whether this machine can be added here, as the host says it as the panel opens: what the panel shows, on its way
@@ -124,7 +124,7 @@ struct AddingNow {
 
 ///|
 fn adding_now(core : Core, here : Here) -> AddingNow {
-  let joinable = fn() { (core.topic)("joinable", ({ let __mbt_pairs_149_50 : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_149_50) })).get().value }
+  let joinable = fn() { (core.topic)("joinable", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
   let rows = fn() { joinable_rows(joinable()) }
   let offered = fn() { flag(joinable(), "offered") && rows().length() > 0 }
   AddingNow::{ rows: rows, offered: offered, joining: fn() { offered() && adding.existing.get() && adding.made.get() is Option::None } }
@@ -143,7 +143,7 @@ fn joinable_can_full(s : codec::Json) -> Bool {
 fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, here_addable : Bool, close : () -> Unit) -> Unit {
   let now = adding_now(core, here)
   // (the order the joinable ones came in, kept as the core lists another: those joined from here stay where they were)
-  v.reacts(fn() { collections::arr_map(items((core.topic)("joinable", ({ let __mbt_pairs_176_43 : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_176_43) })).get().value, "items"), fn(s) { text(Some(s), "station") }) }, fn(ids) {
+  v.reacts(fn() { collections::arr_map(items((core.topic)("joinable", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value, "items"), fn(s) { text(Some(s), "station") }) }, fn(ids) {
     for id in ids {
       if !adding.order.contains(id) {
         adding.order.put(id, adding.order.length())
@@ -312,7 +312,7 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
 fn joinable_rows(joinable : Option[codec::Json]) -> Array[codec::Json] {
   let items_now = items(joinable, "items")
   let rows = collections::arr_filter(items_now, fn(s) { !took_it(s) })
-  { let __mbt_cit_313 = (adding.took).iter(); while true { match (__mbt_cit_313.next)() { Some(t) => {
+  { let it = (adding.took).iter(); while true { match (it.next)() { Some(t) => {
     rows.push(t)
   }, None => break } } }
   // (each row's place worked out once, then the rows sorted by it)
@@ -553,9 +553,9 @@ fn make_station_command(core : Core, here : Here, tasks : Bool, name : String) -
 /// and still.fail's container's where the cloud gave them), each under its system's name and copied from here, and
 /// the wait.
 fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : String, placeholder? : String, close? : () -> Unit) -> Unit {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => tr("android-settings.station.name") }
-  let placeholder = match placeholder { Some(__mbt_v) => __mbt_v, None => tr("android-settings.station.namePlaceholder") }
-  let close = match close { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let label = match label { Some(x) => x, None => tr("android-settings.station.name") }
+  let placeholder = match placeholder { Some(x) => x, None => tr("android-settings.station.namePlaceholder") }
+  let close = match close { Some(x) => x, None => fn() { } }
 
   let field = station_name_field()
   v.pick(fn() { add_step(core, here) }, fn(b, step) {

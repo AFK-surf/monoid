@@ -306,7 +306,7 @@ fn bar_scroll_watch_node(b : view::View, ws : () -> Option[sfbase::Workspace]) -
     guard ui::view_tree() is Some(tree) else { return None }
     let mut best : Option[view::Scroll] = Option::None
     let mut best_most = 0.0
-    { let __mbt_mit_302 = collections::ordered_map_iter_lazy(tree.lists_scrolled); while true { match (__mbt_mit_302.next)() { Some((_, s)) => {
+    { let it = collections::ordered_map_iter_lazy(tree.lists_scrolled); while true { match (it.next)() { Some((_, s)) => {
       match s.shown_by() {
         Some(v) if v.alive() && tree.takes_keys(v.id()) => {
           let most = s.reach()

@@ -33,7 +33,7 @@ pub fn local_station_node(v : view::View, core : settings::Core, on_back~ : () -
   }
   v.while_active_every(settings::local_read_ms, asked, loc="src/sfpages/local_station.mbt:29:3-29:55@stillfail") |> ignore
   let s = fn() {
-    let parsed = match codec::parse_json(host.get()) { Ok(__mbt_ok_47) => __mbt_ok_47, Err(_) => codec::Json::Null }
+    let parsed = match codec::parse_json(host.get()) { Ok(x) => x, Err(_) => codec::Json::Null }
     Some(parsed)
   }
   let pc = settings::local_machine_pc()
@@ -318,7 +318,7 @@ fn station_short_code(id : String) -> String {
   if utf16::len(id) != 64 {
     return ""
   }
-  { let __mbt_s_308 = id; let __mbt_sn_308 = __mbt_s_308.length(); let mut __mbt_sp_308 = 0; while __mbt_sp_308 < __mbt_sn_308 { let (__mbt_ch_308, __mbt_spn_308) = utf16::cursor_step(__mbt_s_308, __mbt_sp_308); __mbt_sp_308 = __mbt_spn_308; let c = __mbt_ch_308;
+  { let s = id; let n = s.length(); let mut at = 0; while at < n { let (ch, next) = utf16::cursor_step(s, at); at = next; let c = ch;
     if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
       return ""
     }
@@ -444,7 +444,7 @@ fn local_stopped_in(address : String, said : String) -> Option[codec::Json] {
   }
   let s = match said {
     "" => return Option::None
-    j => match codec::parse_json(j) { Ok(__mbt_ok_49) => Some(__mbt_ok_49), Err(_) => return Option::None }
+    j => match codec::parse_json(j) { Ok(v) => Some(v), Err(_) => return Option::None }
   }
   if settings::text(s, "runner") == "none" && local_startable(s) {
     s

@@ -15,9 +15,9 @@ fn opened_view(f : sfreplay::Flow) -> Int {
   for line in f.t.views() {
     if line.starts_with("open ") {
       match (line.split(" ")) {
-        __mbt_ap_1 if (__mbt_ap_1).length() >= 2 && (match (__mbt_ap_1[0], __mbt_ap_1[1]) { (_, n) => true, _ => false }) => match (__mbt_ap_1[0], __mbt_ap_1[1]) { (_, n) => {
+        xs if (xs).length() >= 2 && (match (xs[0], xs[1]) { (_, n) => true, _ => false }) => match (xs[0], xs[1]) { (_, n) => {
           let mut v = 0
-          { let __mbt_s_14 = n; let __mbt_sn_14 = __mbt_s_14.length(); let mut __mbt_sp_14 = 0; while __mbt_sp_14 < __mbt_sn_14 { let (__mbt_ch_14, __mbt_spn_14) = utf16::cursor_step(__mbt_s_14, __mbt_sp_14); __mbt_sp_14 = __mbt_spn_14; let ch = __mbt_ch_14;
+          { let s = n; let len = s.length(); let mut at = 0; while at < len { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
             v = v * 10 + (ch.to_int() - '0'.to_int())
           } }
           id = v

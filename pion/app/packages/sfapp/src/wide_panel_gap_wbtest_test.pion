@@ -23,7 +23,7 @@ import "view"
 /// The fixture's chat open on a 1280 by 800 frame, a file dropped on it (`drop`), its chat and prefs from `client`; its
 /// chat's value as given, and its subscription's id.
 fn panel_gap_open(client : core::Client, drop? : Bool) -> (ui::Tester, sfbase::Source, collections::OrderedMap[String, codec::Json], Int) {
-  let drop = match drop { Some(__mbt_v) => __mbt_v, None => true }
+  let drop = match drop { Some(v2) => v2, None => true }
 
   new_run()
   let base = sffixture::fixture("chat")
@@ -32,19 +32,19 @@ fn panel_gap_open(client : core::Client, drop? : Bool) -> (ui::Tester, sfbase::S
   let which = fn(name : String, p : collections::OrderedMap[String, codec::Json]) {
     name == "prefs" || (name == "chat" && collections::ordered_map_get_mapkey(p, "session") == Some(codec::Json::String("s-c1")))
   }
-  let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, p) {
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, p) {
     if !which(name, p) {
       return base.topic(name, p).get().snapshot()
     }
     let sub = client.subscribe(name, params=sfbase::core_topic_params(name, p)).followed()
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: fn(name, p) {
+  }, waits: fn(name, p) {
     if which(name, p) {
       client.subscribe(name, params=sfbase::core_topic_params(name, p)).followed().waiting
     } else {
       (base.waits)(name, p)
     }
-  }, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
+  } }
   sfbase::open_chat(chat)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_gap_wbtest.mbt:40:11-40:101@stillfail")
   t.frame()
@@ -56,7 +56,7 @@ fn panel_gap_open(client : core::Client, drop? : Bool) -> (ui::Tester, sfbase::S
         client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(m.copy()))])))
         (m.copy(), sub.id)
       }
-      _ => { { let __mbt_aa_2 = "no \{topic} in the fixture"; panic("abort: fail at wide_panel_gap_wbtest.mbt:44: " + __mbt_aa_2) } }
+      _ => { { panic("abort: fail at wide_panel_gap_wbtest.mbt:44: no \{topic} in the fixture") } }
     }
   }
   give("prefs", collections::ordered_map_new()) |> ignore
@@ -72,7 +72,7 @@ fn panel_gap_open(client : core::Client, drop? : Bool) -> (ui::Tester, sfbase::S
       t.run_for(ui::move_most_ms)
     }
     (t, src, chat_value, chat_id)
-  } else { { let __mbt_aa_3 = "the chat's message not shown"; panic("abort: fail at wide_panel_gap_wbtest.mbt:52: " + __mbt_aa_3) } }
+  } else { { panic("abort: fail at wide_panel_gap_wbtest.mbt:52: the chat's message not shown") } }
 }
 
 ///|
@@ -82,7 +82,7 @@ test "wide: a web service's panel sliding in beside a chat, its tabs coming late
   let link = sfbase::link_target(codec::Json::Object(collections::ordered_map_from_array([("opens", codec::Json::String("item")), ("workspace", codec::Json::String("ws1")), ("station", codec::Json::String("st1")), ("session", codec::Json::String("s-c1")), ("service", codec::Json::String("j-web"))])))
   // (with ⌘ held: beside the chat, its panel sliding in; a plain press opens it over the whole window)
   t.hold_mods(ui::mod_cmd)
-  { let __mbt_aa_4 = sfbase::open_target(src, link, false, Option::None); if !(__mbt_aa_4) { panic("assertion failed at wide_panel_gap_wbtest.mbt:69: expected true") } }
+  if !(sfbase::open_target(src, link, false, Option::None)) { panic("assertion failed at wide_panel_gap_wbtest.mbt:69: expected true") }
   t.hold_mods(0)
   t.frame()
   t.frame()
@@ -92,10 +92,10 @@ test "wide: a web service's panel sliding in beside a chat, its tabs coming late
   // (each frame held to rows_steady.mbt as it is drawn)
   t.run_for(ui::move_most_ms)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
-  { let __mbt_aa_5 = side_now(r); let __mbt_aa_6 = (["service:j-web"], "service:j-web"); if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:79") } }
+  if !(side_now(r) == (["service:j-web"], "service:j-web")) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:79") }
   // (its column narrow at rest beside the panel: the way it took crossed chat_narrow_w)
   let widths = collections::arr_filter(collections::arr_map(t.list_row_boxes(), fn(rows) { collections::arr_map(rows, fn(b) { b.2 }) }), fn(ws) { ws.length() > 3 })
-  { let __mbt_aa_7 = widths.length() > 0 && widths[0][0] <= sfpages::chat_narrow_w; let __mbt_aa_8 : String = "\{repr_array(collections::arr_map(widths, fn(__mbt_dbg_x_0) { repr_array(collections::arr_map(__mbt_dbg_x_0, fn(__mbt_dbg_x_1) { dmath::format_double_shortest(__mbt_dbg_x_1) })) }))}"; if !(__mbt_aa_7) { panic("assertion failed at wide_panel_gap_wbtest.mbt:82: " + __mbt_aa_8) } }
+  if !(widths.length() > 0 && widths[0][0] <= sfpages::chat_narrow_w) { panic("assertion failed at wide_panel_gap_wbtest.mbt:82: \{repr_array(collections::arr_map(widths, fn(x) { repr_array(collections::arr_map(x, fn(e) { dmath::format_double_shortest(e) })) }))}") }
   // and out again, the tabs closed coming late as well
   // (closed by its ×: the hand's)
   t.by_hand(fn() { side_change(r, "close", Some("service:j-web")) })
@@ -103,7 +103,7 @@ test "wide: a web service's panel sliding in beside a chat, its tabs coming late
   t.frame()
   client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(chat_id.to_double(), Option::None)), ("value", codec::Json::Object(chat_value))])))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9 = side_now(r); if !(__mbt_aa_9 == ([], "")) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:90") } }
+  if !(side_now(r) == ([], "")) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:90") }
   ui::run_let_go()
 }
 
@@ -198,7 +198,7 @@ test "wide: a web service's panel sliding in beside a chat and out, no file in i
   let link = sfbase::link_target(codec::Json::Object(collections::ordered_map_from_array([("opens", codec::Json::String("item")), ("workspace", codec::Json::String("ws1")), ("station", codec::Json::String("st1")), ("session", codec::Json::String("s-c1")), ("service", codec::Json::String("j-web"))])))
   // (with ⌘ held: beside the chat, its panel sliding in; a plain press opens it over the whole window)
   t.hold_mods(ui::mod_cmd)
-  { let __mbt_aa_10 = sfbase::open_target(src, link, false, Option::None); if !(__mbt_aa_10) { panic("assertion failed at wide_panel_gap_wbtest.mbt:187: expected true") } }
+  if !(sfbase::open_target(src, link, false, Option::None)) { panic("assertion failed at wide_panel_gap_wbtest.mbt:187: expected true") }
   t.hold_mods(0)
   t.frame()
   t.frame()
@@ -214,10 +214,10 @@ test "wide: a web service's panel sliding in beside a chat and out, no file in i
   client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(chat_id.to_double(), Option::None)), ("value", codec::Json::Object(with_tabs))])))
   t.run_as_host(ui::move_most_ms)
   let (crossed, went) = stop()
-  { let __mbt_aa_11 = went; let __mbt_aa_12 = ""; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:203") } }
-  { let __mbt_aa_13 = went_across(crossed, across) && went_across(crossed, sfpages::chat_narrow_w); let __mbt_aa_14 : String = "\{repr_array(collections::arr_map(crossed, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1)]) }))}"; if !(__mbt_aa_13) { panic("assertion failed at wide_panel_gap_wbtest.mbt:204: " + __mbt_aa_14) } }
+  if !(went == "") { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:203") }
+  if !(went_across(crossed, across) && went_across(crossed, sfpages::chat_narrow_w)) { panic("assertion failed at wide_panel_gap_wbtest.mbt:204: \{repr_array(collections::arr_map(crossed, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1)]) }))}") }
   let widths = collections::arr_filter(collections::arr_map(t.list_row_boxes(), fn(rows) { collections::arr_map(rows, fn(b) { b.2 }) }), fn(ws) { ws.length() > 3 })
-  { let __mbt_aa_15 = widths.length() > 0 && widths[0][0] <= sfpages::chat_narrow_w; let __mbt_aa_16 : String = "\{repr_array(collections::arr_map(widths, fn(__mbt_dbg_x_0) { repr_array(collections::arr_map(__mbt_dbg_x_0, fn(__mbt_dbg_x_1) { dmath::format_double_shortest(__mbt_dbg_x_1) })) }))}"; if !(__mbt_aa_15) { panic("assertion failed at wide_panel_gap_wbtest.mbt:206: " + __mbt_aa_16) } }
+  if !(widths.length() > 0 && widths[0][0] <= sfpages::chat_narrow_w) { panic("assertion failed at wide_panel_gap_wbtest.mbt:206: \{repr_array(collections::arr_map(widths, fn(x) { repr_array(collections::arr_map(x, fn(e) { dmath::format_double_shortest(e) })) }))}") }
   // and out again, the tabs closed coming late as well
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   let stop = rows_held(t, 7.5)
@@ -227,8 +227,8 @@ test "wide: a web service's panel sliding in beside a chat and out, no file in i
   client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(chat_id.to_double(), Option::None)), ("value", codec::Json::Object(chat_value))])))
   t.run_as_host(ui::move_most_ms)
   let (crossed, went) = stop()
-  { let __mbt_aa_17 = went; let __mbt_aa_18 = ""; if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:216") } }
-  { let __mbt_aa_19 = went_across(crossed, across) && went_across(crossed, sfpages::chat_narrow_w); let __mbt_aa_20 : String = "\{repr_array(collections::arr_map(crossed, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1)]) }))}"; if !(__mbt_aa_19) { panic("assertion failed at wide_panel_gap_wbtest.mbt:217: " + __mbt_aa_20) } }
+  if !(went == "") { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:216") }
+  if !(went_across(crossed, across) && went_across(crossed, sfpages::chat_narrow_w)) { panic("assertion failed at wide_panel_gap_wbtest.mbt:217: \{repr_array(collections::arr_map(crossed, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1)]) }))}") }
   ui::run_let_go()
 }
 
@@ -248,7 +248,7 @@ fn panel_way_seen(every : Double) -> Array[String] {
   let link = sfbase::link_target(codec::Json::Object(collections::ordered_map_from_array([("opens", codec::Json::String("item")), ("workspace", codec::Json::String("ws1")), ("station", codec::Json::String("st1")), ("session", codec::Json::String("s-c1")), ("service", codec::Json::String("j-web"))])))
   // (with ⌘ held: beside the chat, its panel sliding in; a plain press opens it over the whole window)
   t.hold_mods(ui::mod_cmd)
-  { let __mbt_aa_21 = sfbase::open_target(src, link, false, Option::None); if !(__mbt_aa_21) { panic("assertion failed at wide_panel_gap_wbtest.mbt:237: expected true") } }
+  if !(sfbase::open_target(src, link, false, Option::None)) { panic("assertion failed at wide_panel_gap_wbtest.mbt:237: expected true") }
   t.hold_mods(0)
   t.run_for(way_look_ms)
   let seen = []
@@ -266,7 +266,7 @@ fn panel_way_seen(every : Double) -> Array[String] {
         t.run_for_exact(way_look_ms)
       }
       let rows = chat_rows_drawn(t)
-      let tops = collections::arr_iter(({ let __mbt_sl_22 = rows; collections::array_slice_clamp(__mbt_sl_22, rows.length() - 4, __mbt_sl_22.length()) })).map(fn(b) { dmath::round_half_up((b.1 * 10.0)) / 10.0 }).collect()
+      let tops = collections::arr_iter(({ let xs = rows; collections::array_slice_clamp(xs, rows.length() - 4, xs.length()) })).map(fn(b) { dmath::round_half_up((b.1 * 10.0)) / 10.0 }).collect()
       let w = dmath::round_half_up((rows[0].2 * 10.0)) / 10.0
       let x = dmath::round_half_up((rows[0].0 * 10.0)) / 10.0
       let foot = dmath::round_half_up((rows[rows.length() - 1].3 * 10.0)) / 10.0
@@ -291,6 +291,6 @@ test "wide: a web service's panel sliding in beside a chat and out: its rows and
   let at60 = panel_way_seen(1000.0 / 60.0)
   let at120 = panel_way_seen(1000.0 / 120.0)
   let sparse = panel_way_seen(0.0)
-  { let __mbt_aa_23 = at120; let __mbt_aa_24 = at60; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:280") } }
-  { let __mbt_aa_25 = sparse; let __mbt_aa_26 = at60; if !(__mbt_aa_25 == __mbt_aa_26) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:281") } }
+  if !(at120 == at60) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:280") }
+  if !(sparse == at60) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:281") }
 }

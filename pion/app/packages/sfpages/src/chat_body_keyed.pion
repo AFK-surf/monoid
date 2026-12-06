@@ -78,7 +78,7 @@ fn ChatBodyList::has(self : ChatBodyList, k : String) -> Bool {
 ///|
 /// The list of rows chat_body_rows made, as `made` gives them as they change (each read of a row reads all of them).
 fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit) -> ChatBodyList {
-  let rest = match rest { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let rest = match rest { Some(v) => v, None => fn() { } }
 
   let (keys_index, clear_index) = chat_keys_index_cache()
   ChatBodyList::{
@@ -245,7 +245,7 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
       match collections::ordered_map_get_mapkey(under.rows, pk) {
         Some(r) =>
         match r.entry {
-          sfbase::Entry::Out(o) if !o.followed => under.rows.set(pk, { let __mbt_su_b_1 : ChatBodyRow = r; ChatBodyRow::{ entry: sfbase::Entry::Out(sfbase::Outgoing::{ ..o, followed: true }), gap: __mbt_su_b_1.gap, slices: __mbt_su_b_1.slices } })
+          sfbase::Entry::Out(o) if !o.followed => under.rows.set(pk, ChatBodyRow::{ ..r, entry: sfbase::Entry::Out(sfbase::Outgoing::{ ..o, followed: true }) })
           _ => ()
         }
         Option::None => ()
@@ -303,9 +303,9 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
 /// `kept_told` changes: chat_body_rows wrote it). Each message's rows a computed of its own, made as its key is first
 /// seen and let go as it goes.
 fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head : () -> sfbase::ChatView, msgs : sfbase::ChatMessages, sending? : () -> Array[sfbase::LocalSent], card? : () -> Option[(String, sfbase::Message)], turns? : ChatTurnsOut) -> ChatBodyList {
-  let sending = match sending { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
-  let card = match card { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let turns = match turns { Some(__mbt_v) => __mbt_v, None => ChatTurnsOut::{ answered: sf::LiveMap::new(), lingers: sf::LiveMap::new() } }
+  let sending = match sending { Some(x) => x, None => fn() { [] } }
+  let card = match card { Some(x) => x, None => fn() { Option::None } }
+  let turns = match turns { Some(x) => x, None => ChatTurnsOut::{ answered: sf::LiveMap::new(), lingers: sf::LiveMap::new() } }
 
   // what was sent from here a row of the core's took over (chat_body_rows' `sent_as`): the first of this device's own
   // not there as it was sent (an outbox entry, or a message after the newest there then), looked for among the
@@ -626,17 +626,17 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     if !ends.watched() {
       ends.dispose()
     }
-    { let __mbt_mit_620 = collections::ordered_map_iter_lazy(part_keys); while true { match (__mbt_mit_620.next)() { Some((_, p)) => {
+    { let it = collections::ordered_map_iter_lazy(part_keys); while true { match (it.next)() { Some((_, p)) => {
       if !p.watched() {
         p.dispose()
       }
     }, None => break } } }
-    { let __mbt_mit_625 = collections::ordered_map_iter_lazy(parts); while true { match (__mbt_mit_625.next)() { Some((_, p)) => {
+    { let it = collections::ordered_map_iter_lazy(parts); while true { match (it.next)() { Some((_, p)) => {
       if !p.watched() {
         p.dispose()
       }
     }, None => break } } }
-    { let __mbt_mit_630 = collections::ordered_map_iter_lazy(slice_counts); while true { match (__mbt_mit_630.next)() { Some((_, p)) => {
+    { let it = collections::ordered_map_iter_lazy(slice_counts); while true { match (it.next)() { Some((_, p)) => {
       if !p.watched() {
         p.dispose()
       }
@@ -729,7 +729,7 @@ fn ChatBodyNow::get(self : ChatBodyNow, k : String) -> Option[ChatBodyRow] {
 /// outline's steps, a message found by its time), never as a row is drawn.
 fn chat_whole(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) -> sfbase::ChatView {
   guard v.messages.is_empty() else { return v }
-  { let __mbt_su_b_2 : sfbase::ChatView = v; sfbase::ChatView::{ title: __mbt_su_b_2.title, thread: __mbt_su_b_2.thread, unread: __mbt_su_b_2.unread, people: __mbt_su_b_2.people, agents: __mbt_su_b_2.agents, messages: chat_said_all(src, r, fn() { v }), elsewhere: __mbt_su_b_2.elsewhere, more: __mbt_su_b_2.more, newer: __mbt_su_b_2.newer, first_entry: __mbt_su_b_2.first_entry, last_entry: __mbt_su_b_2.last_entry, older: __mbt_su_b_2.older, older_failed: __mbt_su_b_2.older_failed, letters: __mbt_su_b_2.letters, at: __mbt_su_b_2.at, at_offset: __mbt_su_b_2.at_offset, unread_line: __mbt_su_b_2.unread_line, unread_above: __mbt_su_b_2.unread_above, outbox: __mbt_su_b_2.outbox, joins_until: __mbt_su_b_2.joins_until, offline: __mbt_su_b_2.offline, offline_note: __mbt_su_b_2.offline_note, updating: __mbt_su_b_2.updating, moving: __mbt_su_b_2.moving, move_failed: __mbt_su_b_2.move_failed, cache_cold: __mbt_su_b_2.cache_cold, state: __mbt_su_b_2.state, state_ask: __mbt_su_b_2.state_ask, ask_clear: __mbt_su_b_2.ask_clear, archived: __mbt_su_b_2.archived, archivable: __mbt_su_b_2.archivable, pending: __mbt_su_b_2.pending, key: __mbt_su_b_2.key, asks: __mbt_su_b_2.asks, station_update: __mbt_su_b_2.station_update, me: __mbt_su_b_2.me, tabs: __mbt_su_b_2.tabs, cc: __mbt_su_b_2.cc, screens: __mbt_su_b_2.screens, opener: __mbt_su_b_2.opener, openers: __mbt_su_b_2.openers, opened: __mbt_su_b_2.opened, opened_text: __mbt_su_b_2.opened_text, project: __mbt_su_b_2.project, project_locked: __mbt_su_b_2.project_locked, tags: __mbt_su_b_2.tags, projects: __mbt_su_b_2.projects, projects_writable: __mbt_su_b_2.projects_writable } }
+  sfbase::ChatView::{ ..v, messages: chat_said_all(src, r, fn() { v }) }
 }
 
 ///|

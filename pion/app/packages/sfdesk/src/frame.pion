@@ -976,7 +976,7 @@ fn land_chat(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
   if sfbase::app.nav.depth() != 1 || sfbase::app.nav.top() != .Home || sfbase::board_on_of(src, w.id) {
     return
   }
-  let page = match (match land_page(w.id, sfbase::read_now(src)) { Some(page) => match page { .Chat(_) => Option::Some(page), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_1) => __mbt_gv_1, Option::None => { return } }
+  let page = match (match land_page(w.id, sfbase::read_now(src)) { Some(page) => match page { .Chat(_) => Option::Some(page), _ => Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => { return } }
   wide.landed.set(w.id)
   sfbase::app.nav.push(page)
 }
@@ -1120,15 +1120,15 @@ fn side_follow(c : ui::Ctx, src : sfbase::Source, ws : String) -> Unit {
   let (kept_w, kept_folded) = (wide.side_w.get(), wide.folded.get())
   let w = if wide.side_w.get() == side_default(group) { "" } else { dmath::round_half_up(wide.side_w.get()).to_int().to_string() }
   // (the workspace's says only whether it is folded from now on: a width it kept before is the one across them now)
-  let said = ({ let __mbt_pairs_1207_14 = [
+  let said = ({ let pairs = [
     (width_key, if w == "" { codec::Json::Null } else { codec::Json::String(w) }),
     (key, if wide.folded.get() { codec::Json::String("closed") } else { codec::Json::Null }),
-  ]; collections::ordered_map_from_array(__mbt_pairs_1207_14) })
+  ]; collections::ordered_map_from_array(pairs) })
   // (kept once the frame's builds are over, as the last saw it)
   c.after_build("side-kept", fn() {
     wide.kept_w.set(kept_w)
     wide.kept_folded.set(kept_folded)
-    (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_1215_42 : Array[(String, codec::Json)] = [("sidebars", codec::Json::Object(said))]; collections::ordered_map_from_array(__mbt_pairs_1215_42) })), sfbase::answer_unread)
+    (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("sidebars", codec::Json::Object(said))]; collections::ordered_map_from_array(pairs) })), sfbase::answer_unread)
   })
 }
 
@@ -1177,7 +1177,7 @@ fn whole_of(s : String) -> Option[Int] {
     return Option::None
   }
   let mut n = 0
-  { let __mbt_s_1208 = s; let __mbt_sn_1208 = __mbt_s_1208.length(); let mut __mbt_sp_1208 = 0; while __mbt_sp_1208 < __mbt_sn_1208 { let (__mbt_ch_1208, __mbt_spn_1208) = utf16::cursor_step(__mbt_s_1208, __mbt_sp_1208); __mbt_sp_1208 = __mbt_spn_1208; let ch = __mbt_ch_1208;
+  { let str = s; let len = str.length(); let mut at = 0; while at < len { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     if ch < '0' || ch > '9' {
       return Option::None
     }

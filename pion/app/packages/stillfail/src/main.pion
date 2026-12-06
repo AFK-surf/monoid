@@ -59,8 +59,7 @@ fn core_topic(name : String, params : collections::OrderedMap[String, codec::Jso
 /// A call's params or answer as the call log may show them: every secret's value replaced (`redacted`), and an
 /// agent environment's text (it holds proxies' passwords) too.
 fn logged(name : String, v : codec::Json) -> String {
-  let __mbt_cap_1_name = name; ()
-  __mbt_local_logged_scrub_1(__mbt_cap_1_name, v).stringify()
+  logged_scrub(name, v).stringify()
 }
 
 ///|
@@ -287,7 +286,7 @@ fn main() -> Unit {
   if ui::env("MBUI_CORE_TRACE") == "1" && local_cloud(cloud) {
     // (bytes over MBUI_CORE_TRACE_BYTES, scripts/trace make's MAX_BYTES, kept as their length alone)
     let raw_bytes_max = ui::env("MBUI_CORE_TRACE_BYTES")
-    let bytes_max = match utf16::parse_int(utf16::slice(raw_bytes_max, 0, utf16::len(raw_bytes_max))) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => 16384 }
+    let bytes_max = match utf16::parse_int(utf16::slice(raw_bytes_max, 0, utf16::len(raw_bytes_max))) { Ok(x) => x, Err(_) => 16384 }
     // (and to a scripted run, whose `answered` counts the core's answers as they come, read by the app or not)
     core::trace_to(fn(line) {
       hostapi::log("CORETRACE " + line)
@@ -308,12 +307,12 @@ fn main() -> Unit {
     for name in sfcore::trace_switches {
       started.set(name, codec::Json::String("1"))
     }
-    hostapi::log("CORETRACE " + codec::Json::Object(({ let __mbt_pairs_514_46 : Array[(String, codec::Json)] = [("env", codec::Json::Object(started))]; collections::ordered_map_from_array(__mbt_pairs_514_46) })).stringify())
+    hostapi::log("CORETRACE " + codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("env", codec::Json::Object(started))]; collections::ordered_map_from_array(pairs) })).stringify())
     // and which station this machine is, as the app's own native call says it (`local_station`: what the files' page
     // lists first), for a replay's host to say the same
     let raw_station = hostapi::app_said("local_station")
-    let own_station = match codec::parse_json(raw_station) { Ok(__mbt_ok_3) => __mbt_ok_3, Err(_) => codec::Json::Null }
-    hostapi::log("CORETRACE " + ({ let __mbt_asc_3 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("host", codec::Json::Object(collections::ordered_map_from_array([("localStation", own_station)])))])); __mbt_asc_3 }).stringify())
+    let own_station = match codec::parse_json(raw_station) { Ok(x) => x, Err(_) => codec::Json::Null }
+    hostapi::log("CORETRACE " + ({ let x : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("host", codec::Json::Object(collections::ordered_map_from_array([("localStation", own_station)])))])); x }).stringify())
     // and what the host said of its views (a video's frames' times, a frame grabbed), at the core's clock, beside it
     ui::trace_views(fn(m) { core::trace_note(m) })
     // and what it gives the frames (the window's size and scale, the system and its settings), first as the first
@@ -322,7 +321,7 @@ fn main() -> Unit {
     ui::trace_settings(fn(m) { core::trace_note(m) })
     // and each frame's moment as its host gave it (`{"frame":T}`, beside the core's clock `w` as it began): where the
     // run's display drew, for a replay's strict pass to draw there (src/sfreplay), not on a grid of its own
-    ui::trace_frames(fn(t) { core::trace_note(({ let __mbt_pairs_528_47 : Array[(String, codec::Json)] = [("frame", codec::Json::Number(t, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_528_47) })) })
+    ui::trace_frames(fn(t) { core::trace_note(({ let pairs : Array[(String, codec::Json)] = [("frame", codec::Json::Number(t, Option::None))]; collections::ordered_map_from_array(pairs) })) })
     // and each line of a scripted run's script as it began (`{"step":…}`), and a line that acts again as its input
     // went to the host (`"acted":true`), at the same clock: when the run took each step and when it acted, for a replay
     // to take it when the run did (src/core/replay.mbt: Replay::step_at)
@@ -363,7 +362,7 @@ fn main() -> Unit {
     // session at once (MBUI_OPEN_SESSION=<workspace>/<station>|<session>)
     sfbase::open_titled.v = ui::env("MBUI_OPEN_CHAT")
     match (collections::arr_map(ui::env("MBUI_OPEN_SESSION").split("|"), fn(v) { v })) {
-      __mbt_ap_4 if (__mbt_ap_4).length() == 2 && (match (__mbt_ap_4[0], __mbt_ap_4[1]) { (station, session) => true, _ => false }) => match (__mbt_ap_4[0], __mbt_ap_4[1]) { (station, session) => sfbase::open_chat(sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "" }), _ => panic("unreachable") }
+      xs if (xs).length() == 2 && (match (xs[0], xs[1]) { (station, session) => true, _ => false }) => match (xs[0], xs[1]) { (station, session) => sfbase::open_chat(sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "" }), _ => panic("unreachable") }
       _ => ()
     }
     // MBUI_OPEN_PAGE=files: 文件 pushed over Home (scripted runs; the bottom bar's place until there is one)
@@ -458,24 +457,24 @@ fn run_title() -> String {
     page => page
   }
 }
-fn __mbt_local_logged_scrub_1(__mbt_cap_1_name : String, v : codec::Json) -> codec::Json {
-  let __mbt_self_1_scrub = fn(__mbt_sp0 : codec::Json) -> codec::Json { __mbt_local_logged_scrub_1(__mbt_cap_1_name, __mbt_sp0) };
+fn logged_scrub(name : String, v : codec::Json) -> codec::Json {
+  let scrub = fn(arg : codec::Json) -> codec::Json { logged_scrub(name, arg) };
   match v {
     codec::Json::Object(m) => {
       let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      { let __mbt_mit_456 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_456.next)() { Some((k, x)) => {
-        out.set(k, if secret_fields.contains(k) || (k == "text" && __mbt_cap_1_name.starts_with("agentEnv")) || (k == "servers" && __mbt_cap_1_name.starts_with("mcpServers")) {
+      { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, x)) => {
+        out.set(k, if secret_fields.contains(k) || (k == "text" && name.starts_with("agentEnv")) || (k == "servers" && name.starts_with("mcpServers")) {
           match x {
             codec::Json::Null => x
             _ => codec::Json::String("<redacted>")
           }
         } else {
-          __mbt_local_logged_scrub_1(__mbt_cap_1_name, x)
+          logged_scrub(name, x)
         })
       }, None => break } } }
       codec::Json::Object(out)
     }
-    codec::Json::Array(a) => codec::Json::Array(collections::arr_map(a, __mbt_self_1_scrub))
+    codec::Json::Array(a) => codec::Json::Array(collections::arr_map(a, scrub))
     _ => v
   }
 }

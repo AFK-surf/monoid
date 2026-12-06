@@ -155,7 +155,7 @@ pub fn Browse::follow(self : Browse, v : view::View, src : sfbase::Source) -> Un
         p.renaming.set(Option::None)
       }
       p.told = here
-      browse_send(src, self, ({ let __mbt_pairs_149_30 : Array[(String, codec::Json)] = [("act", codec::Json::String("at"))]; collections::ordered_map_from_array(__mbt_pairs_149_30) }))
+      browse_send(src, self, ({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("at"))]; collections::ordered_map_from_array(pairs) }))
     }
   })
 }
@@ -200,13 +200,13 @@ pub struct BrowseTo {
 /// their readers; never a folder or a way drawn in its bones, on either side. Pressed again before that, or what it was
 /// pressed in gone, the one before is waited for no more and `let_go` done.
 pub fn browse_switch(src : sfbase::Source, sides : Array[(Browse, BrowseTo)], hold : String, folders : (BrowseTo, Option[sfbase::BrowseView]) -> Array[String], commit : () -> Unit, let_go? : () -> Unit) -> Unit {
-  let let_go = match let_go { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let let_go = match let_go { Some(v) => v, None => fn() { } }
 
   signals::untracked(fn() {
     browse_switch_off(hold)
     browse_held_put(hold, true)
     let folder = fn(to : BrowseTo, path : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-      ("drive", ({ let __mbt_pairs_207_9 : Array[(String, codec::Json)] = [("station", codec::Json::String(to.at.station)), ("root", codec::Json::String(to.at.root.unwrap_or(""))), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(__mbt_pairs_207_9) }))
+      ("drive", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(to.at.station)), ("root", codec::Json::String(to.at.root.unwrap_or(""))), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(pairs) }))
     }
     let where_of = fn(b : Browse, to : BrowseTo) {
       sfbase::browse_where(b.owner, browse_place(b.key).name, to.view, to.at.station, to.at.root.unwrap_or(""), to.at.path, write=(b.write)())
@@ -438,7 +438,7 @@ fn browse_call(src : sfbase::Source, b : Browse, o : collections::OrderedMap[Str
 /// `drive.browse` asked of the place (its where as it is now, and `params`), what it answers done.
 fn browse_send(src : sfbase::Source, b : Browse, params : collections::OrderedMap[String, codec::Json]) -> Unit {
   let o = signals::untracked(fn() { b.where_() })
-  { let __mbt_mit_434 = collections::ordered_map_iter_lazy(params); while true { match (__mbt_mit_434.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(params); while true { match (it.next)() { Some((k, v)) => {
     o.set(k, v)
   }, None => break } } }
   browse_call(src, b, o)
@@ -448,13 +448,13 @@ fn browse_send(src : sfbase::Source, b : Browse, params : collections::OrderedMa
 /// A press on a row (a click: ⌘ and ⇧ as Finder has them, held as it was pressed).
 pub fn Browse::press(self : Browse, src : sfbase::Source, folder : String, name : String) -> Unit {
   let held = ui::mods_held()
-  browse_send(src, self, ({ let __mbt_pairs_457_26 : Array[(String, codec::Json)] = [("act", codec::Json::String("press")), ("folder", codec::Json::String(folder)), ("name", codec::Json::String(name)), ("mod", (if ((held & (ui::mod_cmd | ui::mod_ctrl)) != 0) { codec::Json::True } else { codec::Json::False })), ("shift", (if ((held & ui::mod_shift_key) != 0) { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_457_26) }))
+  browse_send(src, self, ({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("press")), ("folder", codec::Json::String(folder)), ("name", codec::Json::String(name)), ("mod", (if ((held & (ui::mod_cmd | ui::mod_ctrl)) != 0) { codec::Json::True } else { codec::Json::False })), ("shift", (if ((held & ui::mod_shift_key) != 0) { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 /// Chosen and nothing else, unless it is among what is (a right click on a row).
 pub fn Browse::choose(self : Browse, src : sfbase::Source, folder : String, name : String) -> Unit {
-  browse_send(src, self, ({ let __mbt_pairs_469_26 : Array[(String, codec::Json)] = [("act", codec::Json::String("menu")), ("folder", codec::Json::String(folder)), ("name", codec::Json::String(name))]; collections::ordered_map_from_array(__mbt_pairs_469_26) }))
+  browse_send(src, self, ({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("menu")), ("folder", codec::Json::String(folder)), ("name", codec::Json::String(name))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -483,14 +483,14 @@ pub fn Browse::chosen_with(self : Browse, src : sfbase::Source, folder : String,
 /// Nothing chosen (a press where there is no row).
 pub fn Browse::clear(self : Browse, src : sfbase::Source) -> Unit {
   if signals::untracked(fn() { self.chosen(src).names.length() }) > 0 {
-    browse_send(src, self, ({ let __mbt_pairs_498_28 : Array[(String, codec::Json)] = [("act", codec::Json::String("clear"))]; collections::ordered_map_from_array(__mbt_pairs_498_28) }))
+    browse_send(src, self, ({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("clear"))]; collections::ordered_map_from_array(pairs) }))
   }
 }
 
 ///|
 /// A folder of the tree opened or closed (its disclosure).
 pub fn Browse::toggle(self : Browse, src : sfbase::Source, path : String) -> Unit {
-  browse_send(src, self, ({ let __mbt_pairs_505_26 : Array[(String, codec::Json)] = [("act", codec::Json::String("tree")), ("folder", codec::Json::String(path))]; collections::ordered_map_from_array(__mbt_pairs_505_26) }))
+  browse_send(src, self, ({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("tree")), ("folder", codec::Json::String(path))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -506,7 +506,7 @@ pub fn Browse::keep_width(self : Browse, src : sfbase::Source, path : String, px
 ///|
 /// Every column as wide as the rest again.
 pub fn Browse::forget_widths(self : Browse, src : sfbase::Source) -> Unit {
-  browse_send(src, self, ({ let __mbt_pairs_521_26 : Array[(String, codec::Json)] = [("act", codec::Json::String("widths"))]; collections::ordered_map_from_array(__mbt_pairs_521_26) }))
+  browse_send(src, self, ({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("widths"))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -534,7 +534,7 @@ fn browse_rename_start(b : Browse, folder : String, name : String, dir : Bool) -
 ///|
 /// A row's name changed in place from here (its menu's 重命名): chosen, its field shown.
 pub fn Browse::start_rename(self : Browse, src : sfbase::Source, folder : String, e : sfbase::DvEntry) -> Unit {
-  browse_send(src, self, ({ let __mbt_pairs_549_26 : Array[(String, codec::Json)] = [("act", codec::Json::String("choose")), ("folder", codec::Json::String(folder)), ("name", codec::Json::String(e.name))]; collections::ordered_map_from_array(__mbt_pairs_549_26) }))
+  browse_send(src, self, ({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("choose")), ("folder", codec::Json::String(folder)), ("name", codec::Json::String(e.name))]; collections::ordered_map_from_array(pairs) }))
   browse_rename_start(self, folder, e.name, e.dir)
 }
 
@@ -569,7 +569,7 @@ pub fn Browse::rename(self : Browse, src : sfbase::Source, folder : String, e : 
         codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("root", codec::Json::String(at.root.unwrap_or(""))), ("from", codec::Json::String(sfbase::dv_join(folder, e.name))), ("to", codec::Json::String(sfbase::dv_join(folder, name)))])),
         fn(r) {
           match r {
-            Ok(_) => browse_send(src, self, ({ let __mbt_pairs_589_47 : Array[(String, codec::Json)] = [("act", codec::Json::String("choose")), ("folder", codec::Json::String(folder)), ("name", codec::Json::String(name))]; collections::ordered_map_from_array(__mbt_pairs_589_47) }))
+            Ok(_) => browse_send(src, self, ({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("choose")), ("folder", codec::Json::String(folder)), ("name", codec::Json::String(name))]; collections::ordered_map_from_array(pairs) }))
             Err(err) => sfbase::toast_later(sf::t("web-main.act.failed", args=[("what", what), ("error", sfbase::dv_error(err))]))
           }
         },
@@ -599,7 +599,7 @@ pub fn Browse::new_folder(self : Browse, src : sfbase::Source, folder : String) 
             fn(r) {
               match r {
                 Ok(_) => {
-                  browse_send(src, self, ({ let __mbt_pairs_624_42 : Array[(String, codec::Json)] = [("act", codec::Json::String("choose")), ("folder", codec::Json::String(folder)), ("name", codec::Json::String(name))]; collections::ordered_map_from_array(__mbt_pairs_624_42) }))
+                  browse_send(src, self, ({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("choose")), ("folder", codec::Json::String(folder)), ("name", codec::Json::String(name))]; collections::ordered_map_from_array(pairs) }))
                   browse_rename_start(self, folder, name, true)
                   browse_place(self.key).show.set(Some(row_key(folder, name)))
                 }
@@ -678,12 +678,12 @@ pub fn Browse::key(self : Browse, src : sfbase::Source, code : Int, mods : Int) 
   match key_name(code, mods) {
     Some(name) if acts.contains(name) => {
       let shift = (mods & ui::mod_shift_key) != 0
-      browse_send(src, self, ({ let __mbt_pairs_703_30 : Array[(String, codec::Json)] = [("act", codec::Json::String("key")), ("key", codec::Json::String(name)), ("shift", (if shift { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_703_30) }))
+      browse_send(src, self, ({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("key")), ("key", codec::Json::String(name)), ("shift", (if shift { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }))
       true
     }
     Some(_) if (mods & (ui::mod_cmd | ui::mod_ctrl | ui::mod_alt)) == 0 && code >= 1000 && code != ui::key_space => {
       let letter = (code - 1000).unsafe_to_char().to_string()
-      browse_send(src, self, ({ let __mbt_pairs_708_30 : Array[(String, codec::Json)] = [("act", codec::Json::String("type")), ("letter", codec::Json::String(letter))]; collections::ordered_map_from_array(__mbt_pairs_708_30) }))
+      browse_send(src, self, ({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("type")), ("letter", codec::Json::String(letter))]; collections::ordered_map_from_array(pairs) }))
       true
     }
     _ => false
@@ -695,7 +695,7 @@ pub fn Browse::key(self : Browse, src : sfbase::Source, code : Int, mods : Int) 
 pub fn files_reset() -> Unit {
   files_arrived.v = ""
   browse_places.clear()
-  { let __mbt_mit_691 = collections::ordered_map_iter_lazy(browse_waits); while true { match (__mbt_mit_691.next)() { Some((_, w)) => {
+  { let it = collections::ordered_map_iter_lazy(browse_waits); while true { match (it.next)() { Some((_, w)) => {
     w.end()
   }, None => break } } }
   browse_waits.clear()

@@ -47,7 +47,7 @@ pub fn read_now(src : Source) -> (String, collections::OrderedMap[String, codec:
 // moved to 00_init_order.pion: opening_pictures
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_workspace_switch_mbt_1
+// moved to 00_init_order.pion: init_workspace_switch
 
 ///|
 /// The workspace a switch waits to show ("" none) and the moment it was asked for.
@@ -174,7 +174,7 @@ fn SwitchWait::answered_now(self : SwitchWait) -> (Bool, Bool) {
 /// to another asked meanwhile, at once where the one in view is asked; once (what the person closed meanwhile is closed already: a
 /// presenter's close of what is no longer open closes nothing).
 pub fn switch_workspace_to(src : Source, ws : String, closes? : () -> Unit) -> Unit {
-  let closes = match closes { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let closes = match closes { Some(x) => x, None => fn() { } }
 
   if ws == "" {
     closes()
@@ -212,7 +212,7 @@ pub fn switch_workspace_to(src : Source, ws : String, closes? : () -> Unit) -> U
   switch_closes.v = []
   switch_called_off()
   switch_wait.v = Some(wait)
-  switch_closes.v = ({ let __mbt_sp_1 : Array[() -> Unit] = []; let __mbt_sps_3 : Array[() -> Unit] = carried; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1.push(closes); __mbt_sp_1 })
+  switch_closes.v = ({ let out : Array[() -> Unit] = []; let rest : Array[() -> Unit] = carried; for x in rest { out.push(x) }; out.push(closes); out })
   if done {
     switch_pick(v)
   } else {
@@ -537,10 +537,10 @@ pub fn page_opens_node(v : view::View, src : Source, opens : (Workspace, Page, (
 /// go as a chat covers them.
 pub fn shell_opens(src : Source, ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> TopicState) -> Bool {
   let of = codec::Json::String(ws)
-  let reads : Array[(String, collections::OrderedMap[String, codec::Json])] = [("lock", ({ let __mbt_pairs_551_14 : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(__mbt_pairs_551_14) })), ("workspaceMarks", marks_asked()), ("doing", collections::ordered_map_new()), ("status", ({ let __mbt_pairs_555_16 : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(__mbt_pairs_555_16) })), ("lockPrompts", collections::ordered_map_new()), ("notify", collections::ordered_map_new()), ("notify", notify_params(ws))]
+  let reads : Array[(String, collections::OrderedMap[String, codec::Json])] = [("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("workspaceMarks", marks_asked()), ("doing", collections::ordered_map_new()), ("status", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("lockPrompts", collections::ordered_map_new()), ("notify", collections::ordered_map_new()), ("notify", notify_params(ws))]
   // (the stations' newer releases waiting for this person: sfpages station_updates.mbt, the bars' key of them)
   if (src.asks_station_updates)() {
-    reads.push(("stationUpdates", ({ let __mbt_pairs_562_35 : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(__mbt_pairs_562_35) })))
+    reads.push(("stationUpdates", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) })))
   }
   collections::arr_fold(reads, true, fn(all, r) { opens_answered(ask(r.0, r.1)) && all })
 }

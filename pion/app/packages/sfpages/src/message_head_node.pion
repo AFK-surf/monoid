@@ -72,8 +72,8 @@ fn message_agent_of(here : MessageNodeHere, agent : String) -> String {
 /// held for it); `bare`, its mark alone with no ground under it (an agent at work's, its ring round it). Each as it
 /// changes. Its node (what its agent's card is over: message_agent_card_node).
 fn agent_avatar_node(v : view::View, maker : () -> String, runtime : () -> String, corner? : Option[() -> String], bare? : Bool) -> view::View {
-  let corner = match corner { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let bare = match bare { Some(__mbt_v) => __mbt_v, None => false }
+  let corner = match corner { Some(x) => x, None => Option::None }
+  let bare = match bare { Some(x) => x, None => false }
 
   v.box(fn(b) {
     let ground = if bare { agent_avatar_bare } else { agent_avatar_ground }
@@ -139,7 +139,7 @@ fn person_avatar_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
 /// chat's agents said after its messages) given its card and its hand then, nothing made again; none watched for so
 /// where it can never be one (`may_be_agent` false: a person's row).
 fn message_name_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, name : () -> String, agent : () -> String, from : () -> String, may_be_agent? : Bool) -> Unit {
-  let may_be_agent = match may_be_agent { Some(__mbt_v) => __mbt_v, None => true }
+  let may_be_agent = match may_be_agent { Some(x) => x, None => true }
 
   // (in a picture of the chat being shared, only words: what it would open is the chat's, not the picture's)
   let goes = fn() { here.picture is Option::None && (agent() != "" || from() != "") }

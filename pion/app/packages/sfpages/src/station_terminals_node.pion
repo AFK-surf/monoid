@@ -17,7 +17,7 @@ import "view"
 ///|
 /// What the terminals' rows read (station_block_asks'): the station's terminals.
 fn terminals_ask(address : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("terminals", ({ let __mbt_pairs_10_17 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_10_17) }))
+  ("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -53,7 +53,7 @@ fn terminal_title(t : Option[codec::Json]) -> String {
 // moved to 00_init_order.pion: terminals_here_kept
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_station_terminals_node_mbt_1
+// moved to 00_init_order.pion: init_station_terminals_node
 
 ///|
 /// Whether this device's host keeps terminals (libghostty-vt linked in: @hostapi.Terminal), asked once by opening one
@@ -96,7 +96,7 @@ fn terminals_shown(s : Option[codec::Json], v : Option[codec::Json]) -> Bool {
 fn terminals_to_show(core : settings::Core, address : String, s : Option[codec::Json]) -> Bool {
   // (an away station's not asked: its page asks what it shows, station_part_asks')
   guard terminals_offered(core, s) && settings::flag(s, "online") && terminals_here() else { return false }
-  let v = (core.topic)("terminals", ({ let __mbt_pairs_91_37 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_91_37) })).get().value
+  let v = (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value
   settings::flag(v, "known") && !settings::flag(v, "outdated") && (settings::flag(v, "open") || settings::items(v, "terminals").length() > 0)
 }
 
@@ -106,7 +106,7 @@ fn terminals_to_show(core : settings::Core, address : String, s : Option[codec::
 fn station_terminal_rows_node(g : view::View, core : settings::Core, address : String, s : () -> Option[codec::Json]) -> Unit {
   // (not in a replay of a run from before the app asked for them: @sfcore's MBUI_TERMINALS)
   guard (core.terminals_on)() else { return }
-  let tr = fn() { (core.topic)("terminals", ({ let __mbt_pairs_101_45 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_101_45) })).get() }
+  let tr = fn() { (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get() }
   let v = fn() { tr().value }
   let shown = fn() { terminals_offered(core, s()) && settings::flag(s(), "online") && terminals_shown(s(), v()) }
   let terminals = fn() { if shown() { settings::items(v(), "terminals") } else { [] } }

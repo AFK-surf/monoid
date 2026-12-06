@@ -279,7 +279,7 @@ fn notice_words_node(v : view::View, here : MessageNodeHere, m : () -> sfbase::M
         .words_runs(.By(runs), loc="src/sfpages/message_notice_node.mbt:323:9-324:30@stillfail")
         .words_look(.By(fn() { ui::style_words(style(open())) }), loc="src/sfpages/message_notice_node.mbt:323:9-325:65@stillfail")
         .runs_look(.By(fn() {
-          { let __mbt_su_b_1 : view::RunsLook = view::runs_plain; view::RunsLook::{ link: if m().notice_failed { sf::theme().p.red } else { sf::theme().p.text }, pressed: __mbt_su_b_1.pressed, code_ink: __mbt_su_b_1.code_ink, code_ground: __mbt_su_b_1.code_ground, code_scale: __mbt_su_b_1.code_scale, words: __mbt_su_b_1.words, cjk: __mbt_su_b_1.cjk, code_cjk: __mbt_su_b_1.code_cjk } }
+          view::RunsLook::{ ..view::runs_plain, link: if m().notice_failed { sf::theme().p.red } else { sf::theme().p.text } }
         }), loc="src/sfpages/message_notice_node.mbt:323:9-328:12@stillfail")
         .ink(.By(fn() { ui::style_ink(style(open())) }), loc="src/sfpages/message_notice_node.mbt:323:9-329:56@stillfail")
         .allow_ellipsis(.By(fn() { !open() }), loc="src/sfpages/message_notice_node.mbt:323:9-330:46@stillfail")
@@ -332,7 +332,7 @@ fn notice_side_node(v : view::View, mark : () -> (String, String), words : () ->
 /// A word at a notice's end that acts on it (notice_action's) in `v`: " · " at 60%, then `action`, underlined, in `ink`;
 /// not offered while it is under way (`busy`: fainter).
 fn notice_action_node(v : view::View, action : () -> String, ink : () -> ui::Color, busy : () -> Bool, strut? : () -> Double, run : () -> Unit) -> Unit {
-  let strut = match strut { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
+  let strut = match strut { Some(x) => x, None => fn() { 0.0 } }
 
   sf::notice_end_action_node(v, action, fn() { ink() == .Danger }, busy, run, strut=strut, loc="src/sfpages/message_notice_node.mbt:403:3-403:85@stillfail") |> ignore
 }
@@ -341,7 +341,7 @@ fn notice_action_node(v : view::View, action : () -> String, ink : () -> ui::Col
 /// A failure sent to the still.fail team (report_action's) in `v`: · 上报, asked first, saying what goes; what it was
 /// filed as said once sent; not offered while it goes.
 fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, ink : () -> ui::Color, strut? : () -> Double) -> Unit {
-  let strut = match strut { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
+  let strut = match strut { Some(x) => x, None => fn() { 0.0 } }
 
   let action = fn() { sf::t("common.report.action") }
   let on = fn() {

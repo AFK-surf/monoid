@@ -50,7 +50,7 @@ test "run_to_rest: only what was said" {
   f.t.draw()
   // the toast going, to its end
   f.run_to_rest("toast", loc="src/sfreplay/flows/bar_archive_test.mbt:48:3-48:25@stillfail")
-  { let __mbt_aa_1 = f.rest_passed("toast"); if !(__mbt_aa_1) { panic("assertion failed at bar_archive_test.mbt:49: expected true") } }
-  { let __mbt_aa_2 = f.rest_passed("dv-sheet"); if __mbt_aa_2 { panic("assertion failed at bar_archive_test.mbt:50: expected false") } }
+  if !(f.rest_passed("toast")) { panic("assertion failed at bar_archive_test.mbt:49: expected true") }
+  if f.rest_passed("dv-sheet") { panic("assertion failed at bar_archive_test.mbt:50: expected false") }
   ignore(f.end())
 }

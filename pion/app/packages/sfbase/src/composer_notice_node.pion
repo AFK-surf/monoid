@@ -41,8 +41,8 @@ pub struct NoticeChoice {
 /// stands. Its tips in `tips`. The capsule's node.
 
 pub fn composer_notice_node(parent : view::View, tips : sf::TipLayer, mark : () -> String, said : () -> String, plus_mid : () -> Double, summary? : () -> Option[(String, String)], offer? : NoticeOffer, dismiss? : NoticeOffer, choice? : NoticeChoice, held? : () -> Bool, failed? : () -> String, loc~ : String = "") -> view::View {
-  let held = match held { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let held = match held { Some(x) => x, None => fn() { false } }
+  let failed = match failed { Some(x) => x, None => fn() { "" } }
 
   // (a line of it: its words' line and its padding; its mark in a square that high at its start)
   let side = fn() { sf::theme().t.meta_line + 2.0 * notice_pad }
@@ -155,7 +155,7 @@ pub fn composer_notice_node(parent : view::View, tips : sf::TipLayer, mark : () 
         Option::None => ()
       }
       match choice {
-        Option::Some(__mbt_sp_1) => match (__mbt_sp_1.choices, __mbt_sp_1.chosen, __mbt_sp_1.choose, __mbt_sp_1.on_open) { (cs, now, f, on_open) => line.box(fn(at) {
+        Option::Some(pos) => match (pos.choices, pos.chosen, pos.choose, pos.on_open) { (cs, now, f, on_open) => line.box(fn(at) {
           // (wrapped under what it says: its words where those begin)
           at.margin(.By(fn() { (outer() - ui::Space::S2.px(), 0.0, 0.0, 0.0) }), loc="src/sfbase/composer_notice_node.mbt:172:13-172:82@stillfail") |> ignore
           on_head(at)

@@ -142,9 +142,9 @@ fn share_pick_of(stations : Array[codec::Json], own : String, allowed : Option[A
 /// station (`own` ticked, not to be unticked, 此 station). Toggling any station switches to 指定 station and never
 /// auto-upgrades to 全部 station, even when every current station is on.
 fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Core], ws? : String, protected_ids? : Option[signals::Signal[Array[String]]]) -> Unit {
-  let core = match core { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let ws = match ws { Some(__mbt_v) => __mbt_v, None => "" }
-  let protected_ids = match protected_ids { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let core = match core { Some(v2) => v2, None => Option::None }
+  let ws = match ws { Some(v2) => v2, None => "" }
+  let protected_ids = match protected_ids { Some(v2) => v2, None => Option::None }
 
   sf::group_node(v, fn(g) {
     sf::choice_row_node(g, fn() { sf::t("web-pages.profiles.share.allStations") }, fn() { pick.mode.get() == All }, press=fn() {
@@ -309,13 +309,13 @@ fn SharePick::params(self : SharePick, address : String, id : String, own : Stri
 /// words, a Claude subscription's warning with them. `stop`: when true and `!initial`, offers 停止分享 alongside
 /// 取消 and 完成 (批量管理 and an account's own page, whose one row opens this pick).
 fn pick_stations(core : settings::Core, address : String, id : String, stations : Array[codec::Json], own : String, allowed : Option[Array[String]], initial? : Bool, subscription? : Bool, claude? : Bool, follow? : Bool, auto_ok? : Bool, stop? : Bool, still_here? : () -> Bool) -> Unit {
-  let initial = match initial { Some(__mbt_v) => __mbt_v, None => false }
-  let subscription = match subscription { Some(__mbt_v) => __mbt_v, None => false }
-  let claude = match claude { Some(__mbt_v) => __mbt_v, None => false }
-  let follow = match follow { Some(__mbt_v) => __mbt_v, None => false }
-  let auto_ok = match auto_ok { Some(__mbt_v) => __mbt_v, None => false }
-  let stop = match stop { Some(__mbt_v) => __mbt_v, None => false }
-  let still_here = match still_here { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let initial = match initial { Some(v2) => v2, None => false }
+  let subscription = match subscription { Some(v2) => v2, None => false }
+  let claude = match claude { Some(v2) => v2, None => false }
+  let follow = match follow { Some(v2) => v2, None => false }
+  let auto_ok = match auto_ok { Some(v2) => v2, None => false }
+  let stop = match stop { Some(v2) => v2, None => false }
+  let still_here = match still_here { Some(v2) => v2, None => fn() { true } }
 
   let pick = share_pick_of(stations, own, allowed, initial, follow, auto_ok)
   let title = if initial {
@@ -484,8 +484,8 @@ fn batch_said(core : settings::Core, n : Int, failed : Array[(String, String)], 
 /// - Mixed or multiple custom allow lists -> neutral undecided state (`initial=true, follow=false`, Primary disabled
 ///   until user explicitly chooses a policy).
 pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stations : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, skipped? : Int, still_here? : () -> Bool) -> Unit {
-  let skipped = match skipped { Some(__mbt_v) => __mbt_v, None => 0 }
-  let still_here = match still_here { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let skipped = match skipped { Some(x) => x, None => 0 }
+  let still_here = match still_here { Some(x) => x, None => fn() { true } }
 
   if rows.is_empty() || stations.is_empty() {
     return
@@ -604,7 +604,7 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stat
 ///|
 /// Batch 停止分享 for `rows`: confirms once, then stops sharing each shared row.
 pub fn stop_sharing_many(core : settings::Core, rows : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool) -> Unit {
-  let still_here = match still_here { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   let shared = collections::arr_filter(rows, fn(r) { settings::flag(Some(r), "canBatchShare") && settings::flag(Some(r), "shared") })
   if shared.length() == 0 {
@@ -638,7 +638,7 @@ pub fn stop_sharing_many(core : settings::Core, rows : Array[codec::Json], busy 
 /// Batch 迁移到… (`profile.move`) for selected `rows`: picks a target station, explains skipped items (machine logins /
 /// unsupported stations / already on target), confirms, and runs `profile.move` concurrently.
 pub fn move_profiles_many(core : settings::Core, rows : Array[codec::Json], stations : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool) -> Unit {
-  let still_here = match still_here { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let still_here = match still_here { Some(v2) => v2, None => fn() { true } }
 
   let movable = collections::arr_filter(rows, fn(r) { can_move_row(r, stations=stations) })
   if movable.is_empty() || stations.is_empty() {
@@ -726,7 +726,7 @@ pub fn move_profiles_many(core : settings::Core, rows : Array[codec::Json], stat
 /// Batch 刷新额度 for selected online `rows`: sends `profile.check` for each row and also `profile.quota` for
 /// subscription/login/quota-bearing profiles.
 pub fn refresh_profiles_many(core : settings::Core, rows : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool) -> Unit {
-  let still_here = match still_here { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   if rows.is_empty() || !signals::untracked(still_here) {
     return
@@ -758,7 +758,7 @@ pub fn refresh_profiles_many(core : settings::Core, rows : Array[codec::Json], b
 /// Batch 删除 (`profile.delete`) for selected online own `rows` with strong danger confirmation listing account &
 /// host names.
 pub fn delete_profiles_many(core : settings::Core, rows : Array[codec::Json], stations : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool) -> Unit {
-  let still_here = match still_here { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   let deletable = collections::arr_filter(rows, fn(r) { !settings::flag(Some(r), "machine") })
   if deletable.is_empty() {
@@ -816,7 +816,7 @@ fn parse_max_sessions(raw : String) -> Option[codec::Json] {
   }
   let mut n = 0
   let mut ok = utf16::len(trimmed) > 0 && utf16::len(trimmed) <= 9
-  { let __mbt_s_808 = trimmed; let __mbt_sn_808 = __mbt_s_808.length(); let mut __mbt_sp_808 = 0; while __mbt_sp_808 < __mbt_sn_808 { let (__mbt_ch_808, __mbt_spn_808) = utf16::cursor_step(__mbt_s_808, __mbt_sp_808); __mbt_sp_808 = __mbt_spn_808; let c = __mbt_ch_808;
+  { let s = trimmed; let count = s.length(); let mut at = 0; while at < count { let (ch, next) = utf16::cursor_step(s, at); at = next; let c = ch;
     if c >= '0' && c <= '9' {
       n = n * 10 + (c.to_int() - '0'.to_int())
     } else {
@@ -833,7 +833,7 @@ fn parse_max_sessions(raw : String) -> Option[codec::Json] {
 ///|
 /// Batch 最大并发会话数 (`profile.put` with `maxConcurrentSessions`) for selected subscription/membership own `rows`.
 pub fn set_max_sessions_many(core : settings::Core, rows : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool) -> Unit {
-  let still_here = match still_here { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   let eligible = collections::arr_filter(rows, fn(r) { profile_max_sessions(settings::field(Some(r), "profile")) })
   if eligible.is_empty() {

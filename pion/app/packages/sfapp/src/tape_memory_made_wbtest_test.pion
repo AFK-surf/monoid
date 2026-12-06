@@ -11,10 +11,10 @@ test "on the tape 一台 station 的记忆 made once: its rows the tree's own; w
   for w in [600.0, 640.0, 700.0, 760.0, 800.0, 839.0] {
     let t = tape_station_memory(w=w)
     let marks = collections::arr_filter(t.semantics(), fn(n) { n.role == .Button && n.label == sf::t("web-main.about") }).length()
-    { let __mbt_aa_1 = marks; let __mbt_aa_2 = 1; let __mbt_aa_3 : String = "its mark at \{dmath::format_double_shortest(w)}"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at tape_memory_made_wbtest.mbt:9" + ": " + __mbt_aa_3) } }
+    if !(marks == 1) { panic("assert_eq failed at tape_memory_made_wbtest.mbt:9: its mark at \{dmath::format_double_shortest(w)}") }
     let own = tree_words_drawn()
     for word in [sf::t("web-main.memory.global"), "习惯", "发布流程", "周报", "pdf、xlsx"] {
-      { let __mbt_aa_4 = collections::arr_iter(own).any(fn(o) { o.contains(word) }); let __mbt_aa_5 : String = "\{word} not the tree's own at \{dmath::format_double_shortest(w)}: \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_4) { panic("assertion failed at tape_memory_made_wbtest.mbt:12: " + __mbt_aa_5) } }
+      if !(collections::arr_iter(own).any(fn(o) { o.contains(word) })) { panic("assertion failed at tape_memory_made_wbtest.mbt:12: \{word} not the tree's own at \{dmath::format_double_shortest(w)}: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
     }
   }
 }

@@ -117,7 +117,7 @@ fn given_reset() -> Unit {
 pub fn files_taken(chat : String) -> Array[Dragged] {
   let all = collections::ordered_map_get_mapkey(given_waiting, chat).unwrap_or([])
   let rows = collections::arr_filter_map(all, fn(g) {
-    { let __mbt_ms_1 = g; match __mbt_ms_1 {
+    { let m = g; match m {
       Given::Dropped(d) => Some(d)
       _ => None
     } }

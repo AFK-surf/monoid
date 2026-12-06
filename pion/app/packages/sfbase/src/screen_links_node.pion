@@ -29,7 +29,7 @@ import "view"
 /// bare one's title (屏幕 until it is known); a station's 共享调试's title its own; a web service's card and title.
 /// `message` names the message (a screen's preview is its card's own: by its message and its link, as screen_links').
 pub fn screen_links_node(src : Source, message? : String) -> sf::ScreensNode {
-  let message = match message { Some(__mbt_v) => __mbt_v, None => "" }
+  let message = match message { Some(x) => x, None => "" }
 
   sf::ScreensNode::{
     card: fn(v, href, to, words) {
@@ -282,7 +282,7 @@ fn screen_peek_node(v : view::View, src : Source, key : String, station : String
       for i in 0..<at {
         ui::add_image(p.pictures[i], "".to_bytes())
       }
-      let rest = ({ let __mbt_sl_1 = p.pictures; collections::array_slice_clamp(__mbt_sl_1, at, __mbt_sl_1.length()) })
+      let rest = ({ let xs = p.pictures; collections::array_slice_clamp(xs, at, xs.length()) })
       p.pictures.clear()
       p.pictures.extend(rest)
 
@@ -326,7 +326,7 @@ fn screen_peek_node(v : view::View, src : Source, key : String, station : String
     f.each(fn() {
       let at = newest()
       let from = if at < 0 { 0 } else { at }
-      ({ let __mbt_sl_2 = p.pictures; collections::array_slice_clamp(__mbt_sl_2, from, __mbt_sl_2.length()) })
+      ({ let xs = p.pictures; collections::array_slice_clamp(xs, from, xs.length()) })
     }, fn(k) { k }, fn(i, k) {
       i
       .over(.Is(true), loc="src/sfbase/screen_links_node.mbt:388:9-389:24@stillfail")

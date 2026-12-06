@@ -26,7 +26,7 @@ import "collections"
 /// Every message out and in from now on given to `line`, as one line of JSON each; bytes beside a message over
 /// `bytes_max` kept as their length alone.
 pub fn trace_to(line : (String) -> Unit, bytes_max? : Int) -> Unit {
-  let bytes_max = match bytes_max { Some(__mbt_v) => __mbt_v, None => 16384 }
+  let bytes_max = match bytes_max { Some(x) => x, None => 16384 }
 
   tracer.v = Some(line)
   trace_bytes_max.v = bytes_max
@@ -65,7 +65,7 @@ pub fn trace_stop() -> Unit {
 fn trace_out(text : String, wall : Double, bytes? : Bytes) -> Unit {
   match tracer.v {
     Some(f) => {
-      let msg = match codec::parse_json(text) { Ok(__mbt_ok_37) => __mbt_ok_37, Err(_) => codec::Json::String(text) }
+      let msg = match codec::parse_json(text) { Ok(x) => x, Err(_) => codec::Json::String(text) }
       let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("out", msg), ("w", codec::Json::Number(wall, Option::None))])
       match bytes {
         Some(b) => trace_bytes(m, b)

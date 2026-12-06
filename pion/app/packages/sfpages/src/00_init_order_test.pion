@@ -81,7 +81,7 @@ let find_thread : Double = 1.0
 let find_past : Double = 40.0
 
 // origin: host_image_bytes_known_wbtest.mbt:7:1:9:61
-let __mbt_init_host_image_bytes_known_wbtest_mbt_1 : Unit = {
+let init_host_image_bytes_known_wbtest : Unit = {
   ui::host_image_bytes_known([// (chat-download's recording's still and its agent's: what the old list's Tester has its host hold, the same, each
     // fixture, screen and place, chat_body_node_wbtest's comparison)
     ("src/sfpages/chat_body_node_wbtest.mbt", 57758), ("src/sfpages/peek_pictures_wbtest.mbt", 89156), ("src/sfpages/peeks_file_node_wbtest.mbt", 31398), ("src/sfpages/screen_wbtest.mbt", 58572), ("src/sfpages/settings_rig_wbtest.mbt", 10862)])
@@ -89,7 +89,7 @@ let __mbt_init_host_image_bytes_known_wbtest_mbt_1 : Unit = {
 
 // origin: kept_wbtest.mbt:4:1:9:43
 // origin-probes: mbt_val_set_probe=5:17
-let __mbt_init_kept_wbtest_mbt_1 : Unit = {
+let init_kept_wbtest : Unit = {
   sf::kept_call.v = Some(sfkept::answer)
 }
 
@@ -217,7 +217,7 @@ let rs_real_latin : FixedArray[Double] = [0.350, 0.350, 0.474, 0.633, 0.642, 0.9
 let rs_real_latin_bold : FixedArray[Double] = [0.350, 0.350, 0.551, 0.649, 0.655, 1.016, 0.722, 0.350, 0.382, 0.382, 0.559, 0.679, 0.350, 0.468, 0.350, 0.388, 0.674, 0.600, 0.629, 0.646, 0.676, 0.639, 0.652, 0.600, 0.651, 0.652, 0.350, 0.350, 0.679, 0.679, 0.679, 0.611, 1.016, 0.747, 0.722, 0.740, 0.728, 0.667, 0.611, 0.778, 0.747, 0.304, 0.584, 0.722, 0.611, 0.932, 0.762, 0.778, 0.667, 0.778, 0.722, 0.667, 0.667, 0.732, 0.747, 1.038, 0.738, 0.731, 0.664, 0.382, 0.422, 0.382, 0.647, 0.576, 0.500, 0.581, 0.630, 0.588, 0.630, 0.596, 0.398, 0.632, 0.623, 0.278, 0.301, 0.580, 0.278, 0.913, 0.623, 0.613, 0.630, 0.630, 0.430, 0.560, 0.366, 0.623, 0.600, 0.850, 0.580, 0.602, 0.573, 0.469, 0.372, 0.469, 0.679]
 
 // origin: rows_steady_known_wbtest.mbt:5:1:9:56
-let __mbt_init_rows_steady_known_wbtest_mbt_1 : Unit = {
+let init_rows_steady_known_wbtest : Unit = {
   ui::rows_steady_known([])
 }
 
@@ -363,7 +363,7 @@ let rig_workspace : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "æ
 let page_cases : Array[(Double, Int)] = [(390.0, 2), (390.0, 0), (720.0, 0), (1100.0, 2), (1280.0, 0)]
 
 // origin: sizes_across_known_wbtest.mbt:7:1:9:57
-let __mbt_init_sizes_across_known_wbtest_mbt_1 : Unit = {
+let init_sizes_across_known_wbtest : Unit = {
   ui::sizes_across_known([])
 }
 

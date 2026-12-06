@@ -68,8 +68,8 @@ fn TriplePanel::pick_now(self : TriplePanel, src : sfbase::Source, station : Str
   // (open, or not yet told its serial as what it holds is first made)
   if self.serial == 0 || sf::presented_open_of(self.serial) {
     // (its last as it leaves: what it shows stays while it goes)
-    { let __mbt_scrut_1 = (src.topic("pick", pick_params(station, of)).get().value); match __mbt_scrut_1 {
-      Option::Some(_) => { let v = __mbt_scrut_1; self.pick = v }
+    { let subject = (src.topic("pick", pick_params(station, of)).get().value); match subject {
+      Option::Some(_) => { let v = subject; self.pick = v }
       Option::None => ()
     } }
   }
@@ -141,7 +141,7 @@ fn triple_ask(src : sfbase::Source, station : String, of : String) -> Unit {
 /// What was asked ahead of the panel of `me` let go of, where nothing reads it: its panel not open, nothing waiting to
 /// open it, no borrowing of it asked, the hand not on its control (`hand`).
 fn triple_let_go(me : String, hand? : Bool) -> Unit {
-  let hand = match hand { Some(__mbt_v) => __mbt_v, None => false }
+  let hand = match hand { Some(v) => v, None => false }
 
   guard triple_ahead.of == me && !hand && triple.open != me && !triple_waiting() && triple.borrow_asking != me else {
     return
@@ -162,8 +162,8 @@ fn triple_let_go(me : String, hand? : Bool) -> Unit {
 /// what it asked let go of then). Opened already, it closes (as open_triple_panel). On `side` of `from` (an agent's
 /// card's: Right).
 fn open_triple_whole(src : sfbase::Source, station : String, of : String, from : sf::Anchor, saved : String, side? : view::Side, up? : Bool) -> Unit {
-  let side = match side { Some(__mbt_v) => __mbt_v, None => .Bottom }
-  let up = match up { Some(__mbt_v) => __mbt_v, None => false }
+  let side = match side { Some(v) => v, None => .Bottom }
+  let up = match up { Some(v) => v, None => false }
 
   let me = station + "\u{1}" + of
   if triple.open == me {
@@ -208,7 +208,7 @@ pub fn effort_text(effort : String) -> String {
 ///|
 /// The pick's topic's params.
 fn pick_params(station : String, of : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_218_3 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("of", codec::Json::String(of))]; collections::ordered_map_from_array(__mbt_pairs_218_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("of", codec::Json::String(of))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -221,11 +221,11 @@ fn triple_other_stations(v : Option[codec::Json]) -> Bool {
 ///|
 /// What the panel picked changed (`pick.set`): only what is given.
 fn pick_draft(src : sfbase::Source, station : String, of : String, patch : collections::OrderedMap[String, codec::Json], on_ok? : () -> Unit, on_err? : () -> Unit) -> Unit {
-  let on_ok = match on_ok { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let on_err = match on_err { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let on_ok = match on_ok { Some(x) => x, None => fn() { } }
+  let on_err = match on_err { Some(x) => x, None => fn() { } }
 
   let p = pick_params(station, of)
-  { let __mbt_mit_217 = collections::ordered_map_iter_lazy(patch); while true { match (__mbt_mit_217.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(patch); while true { match (it.next)() { Some((k, v)) => {
     p.set(k, v)
   }, None => break } } }
   (src.call)("pick.set", codec::Json::Object(p), fn(res) {
@@ -243,12 +243,12 @@ fn pick_draft(src : sfbase::Source, station : String, of : String, patch : colle
 /// What the panel picked made what it runs on at once (`pick.save` given the picks `patch`), said once done with `done`
 /// ("" nothing: a change in the panel, which stays open and shows it).
 fn pick_save(src : sfbase::Source, station : String, of : String, patch : collections::OrderedMap[String, codec::Json], done? : String, ok? : (codec::Json) -> Unit, failed? : () -> Unit) -> Unit {
-  let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
-  let ok = match ok { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let done = match done { Some(x) => x, None => "" }
+  let ok = match ok { Some(x) => x, None => fn(_) { } }
+  let failed = match failed { Some(x) => x, None => fn() { } }
 
   let p = pick_params(station, of)
-  { let __mbt_mit_240 = collections::ordered_map_iter_lazy(patch); while true { match (__mbt_mit_240.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(patch); while true { match (it.next)() { Some((k, v)) => {
     p.set(k, v)
   }, None => break } } }
   sfbase::act(src, sf::t("common.save"), "pick.save/" + station + "/" + of, "pick.save", codec::Json::Object(p), done=done, ok=fn(result) {
@@ -265,11 +265,11 @@ fn pick_save(src : sfbase::Source, station : String, of : String, patch : collec
 /// what opened it stands low in the window, the panel going up from it (said by what opened it, where it stands as it
 /// is pressed: nothing laid out is read back for it), what it keeps nearest what opened it at its foot.
 pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, from : sf::Anchor, saved? : String, side? : view::Side, gone? : () -> Unit, asks? : (Option[codec::Json]) -> Unit, accounts? : Bool, up? : Bool) -> Unit {
-  let saved = match saved { Some(__mbt_v) => __mbt_v, None => "" }
-  let side = match side { Some(__mbt_v) => __mbt_v, None => .Bottom }
-  let gone = match gone { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let accounts = match accounts { Some(__mbt_v) => __mbt_v, None => false }
-  let up = match up { Some(__mbt_v) => __mbt_v, None => false }
+  let saved = match saved { Some(v) => v, None => "" }
+  let side = match side { Some(v) => v, None => .Bottom }
+  let gone = match gone { Some(v) => v, None => fn() { } }
+  let accounts = match accounts { Some(v) => v, None => false }
+  let up = match up { Some(v) => v, None => false }
 
   let me = station + "\u{1}" + of
   if triple.open == me {
@@ -298,12 +298,12 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
     small: false,
     search_at: signals::signal(0),
   }
-  pick_draft(src, station, of, ({ let __mbt_pairs_321_32 : Array[(String, codec::Json)] = [("open", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_321_32) }))
+  pick_draft(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("open", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
   sf::panel_nodes(sf::t("android-chat.new.model"), fn(b, close) { triple_panel_node(b, src, station, of, contents, saved, close) }, from=from, w=dmath::inf(), fits=true, foot=fn(f, close) { triple_foot_node(f, src, station, of, contents, close, saved=saved) }, heads_itself=true, gone=fn() {
     triple.open = ""
     let cur = signals::untracked(fn() { src.topic("pick", pick_params(station, of)).get().value })
-    match triple_selected_accounts(settings::field(cur, "draft")) { Some(__mbt_arr_2) => { let __mbt_ap_3 = __mbt_arr_2; if (__mbt_ap_3).length() == 0 { {
-      pick_draft(src, station, of, ({ let __mbt_pairs_337_38 : Array[(String, codec::Json)] = [("open", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_337_38) }))
+    match triple_selected_accounts(settings::field(cur, "draft")) { Some(xs) => { let arr = xs; if (arr).length() == 0 { {
+      pick_draft(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("open", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))
     } } else { () } }, _ => () }
     gone()
   }, focus=false, fade_out_together=true, ruled=true, steps=true, side=if up { view::Side::Top } else { side })
@@ -344,12 +344,12 @@ fn choice_side(from : sf::Beside) -> view::Side {
 /// `ask_open`: asked from elsewhere as it is made (a new chat's `model` asked of its page), its panel opened as it is
 /// first placed, as the old one's is as it is seen.
 pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : String, of : String, saved? : String, face? : () -> Option[codec::Json], small? : Bool, floating? : Bool, bound? : () -> Bool, on_bound? : (sf::Beside) -> Unit, ask_open? : Bool, instead? : () -> String) -> Unit {
-  let saved = match saved { Some(__mbt_v) => __mbt_v, None => "" }
-  let small = match small { Some(__mbt_v) => __mbt_v, None => false }
-  let floating = match floating { Some(__mbt_v) => __mbt_v, None => false }
-  let bound = match bound { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let ask_open = match ask_open { Some(__mbt_v) => __mbt_v, None => false }
-  let instead = match instead { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let saved = match saved { Some(v2) => v2, None => "" }
+  let small = match small { Some(v2) => v2, None => false }
+  let floating = match floating { Some(v2) => v2, None => false }
+  let bound = match bound { Some(v2) => v2, None => fn() { false } }
+  let ask_open = match ask_open { Some(v2) => v2, None => false }
+  let instead = match instead { Some(v2) => v2, None => fn() { "" } }
 
   let me = station + "\u{1}" + of
   let dkey = "pick.save/" + station + "/" + of
@@ -613,7 +613,7 @@ fn triple_model_of(options : Array[codec::Json], id : String) -> Option[codec::J
 /// The panel in node `b` (its step `at` in a sheet or a dialog in steps: "" its first): what it holds as the core's
 /// `pick` says it once that is read.
 fn triple_panel_node(b : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, saved : String, close : () -> Unit, at? : String) -> Unit {
-  let at = match at { Some(__mbt_v) => __mbt_v, None => "" }
+  let at = match at { Some(v2) => v2, None => "" }
 
   let v = fn() { contents.pick_now(src, station, of) }
   // (made once it is read: what it reads waited for by the panel before it comes in, @sf.OpenGate, so it opens whole,
@@ -818,11 +818,11 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   let pick_effort = fn(e : String) {
     // (not taken: its stops back on what it runs on)
     let back = fn() {
-      { let __mbt_mit_810 = collections::ordered_map_iter_lazy(contents.effort_stops); while true { match (__mbt_mit_810.next)() { Some((_, st)) => {
+      { let it = collections::ordered_map_iter_lazy(contents.effort_stops); while true { match (it.next)() { Some((_, st)) => {
         st.reset()
       }, None => break } } }
     }
-    pick_save(src, station, of, ({ let __mbt_pairs_913_7 : Array[(String, codec::Json)] = [("effort", if e == "" { codec::Json::Null } else { codec::Json::String(e) })]; collections::ordered_map_from_array(__mbt_pairs_913_7) }), ok=fn(res) {
+    pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("effort", if e == "" { codec::Json::Null } else { codec::Json::String(e) })]; collections::ordered_map_from_array(pairs) }), ok=fn(res) {
       if settings::field(Some(res), "saved") is Some(codec::Json::False) {
         back()
       }
@@ -877,9 +877,9 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   }
   let pick_speed = fn(k : String) {
     if k == "ultrafast" {
-      pick_save(src, station, of, ({ let __mbt_pairs_973_35 : Array[(String, codec::Json)] = [("speed", codec::Json::String(k))]; collections::ordered_map_from_array(__mbt_pairs_973_35) }))
+      pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("speed", codec::Json::String(k))]; collections::ordered_map_from_array(pairs) }))
     } else {
-      pick_save(src, station, of, ({ let __mbt_pairs_975_35 : Array[(String, codec::Json)] = [("fast", (if (k == "fast") { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_975_35) }))
+      pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("fast", (if (k == "fast") { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }))
     }
   }
   let all_contexts = fn() -> Array[(String, String)] {
@@ -887,13 +887,13 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   }
   let context_now = fn() { settings::text(v(), "contextNow") }
   let pick_context = fn(k : String) {
-    pick_save(src, station, of, ({ let __mbt_pairs_983_33 : Array[(String, codec::Json)] = [("context", if k == "" { codec::Json::Null } else { codec::Json::String(k) })]; collections::ordered_map_from_array(__mbt_pairs_983_33) }))
+    pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("context", if k == "" { codec::Json::Null } else { codec::Json::String(k) })]; collections::ordered_map_from_array(pairs) }))
   }
   let has_params = fn() { !all_efforts().is_empty() || has_speed() || !all_contexts().is_empty() }
   let pick_model = fn(id : String, oo : Option[codec::Json]) {
     let vv = signals::untracked(v)
     if settings::text(oo, "availability") == "borrowable" {
-      pick_draft(src, station, of, ({ let __mbt_pairs_989_36 : Array[(String, codec::Json)] = [("model", codec::Json::String(id))]; collections::ordered_map_from_array(__mbt_pairs_989_36) }))
+      pick_draft(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("model", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) }))
     } else {
       triple.open = ""
       close()
@@ -1180,7 +1180,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     let groups : Array[(String, Array[String])] = []
     let ks = combos_shown()
     if !ks.is_empty() {
-      groups.push(("combos", ({ let __mbt_sp_4 : Array[String] = []; __mbt_sp_4.push("head/combos"); let __mbt_sps_6 : Array[String] = (if up { collections::arr_rev(ks) } else { ks }); for __mbt_spe_5 in __mbt_sps_6 { __mbt_sp_4.push(__mbt_spe_5) }; __mbt_sp_4 })))
+      groups.push(("combos", ({ let joined : Array[String] = []; joined.push("head/combos"); let rest : Array[String] = (if up { collections::arr_rev(ks) } else { ks }); for item in rest { joined.push(item) }; joined })))
     }
     let st = starred()
     if !st.is_empty() {
@@ -1226,14 +1226,14 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         let was = seen.v
         seen.v = now
         let gone : Array[(String, codec::Json)] = []
-        { let __mbt_mit_1219 = collections::ordered_map_iter_lazy(was); while true { match (__mbt_mit_1219.next)() { Some((k, x)) => {
+        { let it = collections::ordered_map_iter_lazy(was); while true { match (it.next)() { Some((k, x)) => {
           if !collections::ordered_map_contains_mapkey(now, k) {
             gone.push((k, x))
           }
         }, None => break } } }
         guard !gone.is_empty() else { return }
         let came : Array[String] = []
-        { let __mbt_mit_1226 = collections::ordered_map_iter_lazy(now); while true { match (__mbt_mit_1226.next)() { Some((k, _)) => {
+        { let it = collections::ordered_map_iter_lazy(now); while true { match (it.next)() { Some((k, _)) => {
           if !collections::ordered_map_contains_mapkey(was, k) {
             came.push(k)
           }
@@ -1484,7 +1484,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       req_seq.v += 1
       let seq = req_seq.v
       pending.set(Some(i))
-      pick_draft(src, station, of, ({ let __mbt_pairs_1636_11 : Array[(String, codec::Json)] = [("otherStations", (if (i == 1) { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_1636_11) }), on_ok=fn() {
+      pick_draft(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("otherStations", (if (i == 1) { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }), on_ok=fn() {
         if req_seq.v == seq {
           settled_seq.v = seq
           if signals::untracked(server_idx) == i {
@@ -1876,9 +1876,9 @@ fn triple_names_w(v : view::View, pick : Option[codec::Json], combos : Array[cod
 /// pressed (what it opens beside it). All of them one part in one place (2026-11-10: two of them rows with a chevron
 /// under the models, three of them words at the foot with none, read as what it says rather than what is pressed).
 fn triple_chip_node(parent : view::View, head : String, words : () -> String, press : (view::View) -> Unit, mark? : () -> String, maker? : () -> String, look? : () -> ui::TextStyle, option_count? : () -> Int, words_min_w? : (view::View) -> Double) -> view::View {
-  let mark = match mark { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let maker = match maker { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let look = match look { Some(__mbt_v) => __mbt_v, None => fn() { triple_who_name } }
+  let mark = match mark { Some(v) => v, None => fn() { "" } }
+  let maker = match maker { Some(v) => v, None => fn() { "" } }
+  let look = match look { Some(v) => v, None => fn() { triple_who_name } }
 
   sf::action_box_node(parent, words, press, fn(b) {
     if option_count is Some(count) {
@@ -1913,8 +1913,8 @@ fn triple_chip_node(parent : view::View, head : String, words : () -> String, pr
 /// one is short), and where the model picked is another station's, borrowing it (asked first). Nothing to confirm: each
 /// pick is made what it runs on as it is picked (2026-11-01 用户「从第一性原理出发重新思考这个组件的使用场景」).
 fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, close : () -> Unit, saved? : String, at? : String) -> Unit {
-  let saved = match saved { Some(__mbt_v) => __mbt_v, None => "" }
-  let at = match at { Some(__mbt_v) => __mbt_v, None => "" }
+  let saved = match saved { Some(v2) => v2, None => "" }
+  let at = match at { Some(v2) => v2, None => "" }
 
   let v = fn() { contents.pick_now(src, station, of) }
   // (as its body found it is shown: a foot is lent nothing of where it is)
@@ -1927,8 +1927,8 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
     // who runs it, at the foot's start (the web's panel's foot, the phone's sheet's)
     let revert_none = fn() {
       let cur = signals::untracked(fn() { src.topic("pick", pick_params(station, of)).get().value })
-      match triple_selected_accounts(settings::field(cur, "draft")) { Some(__mbt_arr_7) => { let __mbt_ap_8 = __mbt_arr_7; if (__mbt_ap_8).length() == 0 { {
-        pick_draft(src, station, of, ({ let __mbt_pairs_2140_40 : Array[(String, codec::Json)] = [("open", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_2140_40) }))
+      match triple_selected_accounts(settings::field(cur, "draft")) { Some(xs) => { let arr = xs; if (arr).length() == 0 { {
+        pick_draft(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("open", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))
       } } else { () } }, _ => () }
     }
     let accounts = fn(from : sf::Anchor) {
@@ -1975,7 +1975,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
         let choices = collections::arr_filter_map(settings::items(signals::untracked(v), "runtimes"), fn(r) {
           if r is codec::Json::String(r) { Some(sf::choice(r, settings::runtime_label(r), icon="runtime:" + r)) } else { None }
         })
-        sf::pick(head, choices, signals::untracked(now), fn(r) { pick_save(src, station, of, ({ let __mbt_pairs_2208_98 : Array[(String, codec::Json)] = [("runtime", codec::Json::String(r))]; collections::ordered_map_from_array(__mbt_pairs_2208_98) })) }, from=.Node(c), search=false)
+        sf::pick(head, choices, signals::untracked(now), fn(r) { pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("runtime", codec::Json::String(r))]; collections::ordered_map_from_array(pairs) })) }, from=.Node(c), search=false)
       })
       |> ignore
     }, loc="src/sfpages/model_triple.mbt:2180:7-2212:9@stillfail")
@@ -2055,9 +2055,9 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
       }, fn(c) {
         sf::pick(head, signals::untracked(choices), signals::untracked(now), fn(k) {
           if k == "ultrafast" {
-            pick_save(src, station, of, ({ let __mbt_pairs_2300_43 : Array[(String, codec::Json)] = [("speed", codec::Json::String(k))]; collections::ordered_map_from_array(__mbt_pairs_2300_43) }))
+            pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("speed", codec::Json::String(k))]; collections::ordered_map_from_array(pairs) }))
           } else {
-            pick_save(src, station, of, ({ let __mbt_pairs_2302_43 : Array[(String, codec::Json)] = [("fast", (if (k == "fast") { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_2302_43) }))
+            pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("fast", (if (k == "fast") { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }))
           }
         }, from=.Node(c), search=false)
       })
@@ -2077,7 +2077,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
       }, fn(c) {
         let active = signals::untracked(now)
         let default_tui = settings::flag(signals::untracked(v), "defaultTui")
-        sf::menu([Some(sf::menu_item_of("Print", fn() { pick_save(src, station, of, ({ let __mbt_pairs_2329_81 : Array[(String, codec::Json)] = [("tui", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_2329_81) })) }, chosen=active == "Print")), Some(sf::menu_item_of("TUI", fn() { pick_save(src, station, of, ({ let __mbt_pairs_2330_79 : Array[(String, codec::Json)] = [("tui", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_2330_79) })) }, chosen=active == "TUI")), Option::None, Some(sf::menu_item_of(sf::t("web-main.model.defaultTui"), fn() {
+        sf::menu([Some(sf::menu_item_of("Print", fn() { pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("tui", codec::Json::False)]; collections::ordered_map_from_array(pairs) })) }, chosen=active == "Print")), Some(sf::menu_item_of("TUI", fn() { pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("tui", codec::Json::True)]; collections::ordered_map_from_array(pairs) })) }, chosen=active == "TUI")), Option::None, Some(sf::menu_item_of(sf::t("web-main.model.defaultTui"), fn() {
           (src.call)("pick.defaultTui", codec::Json::Object(collections::ordered_map_from_array([("tui", (if (!default_tui) { codec::Json::True } else { codec::Json::False }))])), fn(res) {
             if res is Err(e) { sfbase::toast_later(sf::t("web-main.pick.failed", args=[("error", sfbase::error_words(e))])) }
           })
@@ -2101,7 +2101,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
         ""
       }, fn(c) {
         sf::pick(head, signals::untracked(choices), signals::untracked(now), fn(k) {
-          pick_save(src, station, of, ({ let __mbt_pairs_2358_41 : Array[(String, codec::Json)] = [("context", if k == "" { codec::Json::Null } else { codec::Json::String(k) })]; collections::ordered_map_from_array(__mbt_pairs_2358_41) }))
+          pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("context", if k == "" { codec::Json::Null } else { codec::Json::String(k) })]; collections::ordered_map_from_array(pairs) }))
         }, from=.Node(c), search=false)
       })
       |> ignore
@@ -2200,7 +2200,7 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
       Some(i) => {
         let chosen = g.efforts[i]
         if chosen.0 != n && chosen.2 != "" {
-          pick_save(src, station, of, ({ let __mbt_pairs_2473_39 : Array[(String, codec::Json)] = [("model", codec::Json::String(chosen.2)), ("runtime", codec::Json::String("devin"))]; collections::ordered_map_from_array(__mbt_pairs_2473_39) }))
+          pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("model", codec::Json::String(chosen.2)), ("runtime", codec::Json::String("devin"))]; collections::ordered_map_from_array(pairs) }))
         }
       }
       None => ()
@@ -2256,7 +2256,7 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
               if g.id == "" {
                 let target = collections::opt_map(collections::arr_get(g.efforts, 0), fn(w) { w.2 }).unwrap_or("")
                 if n != "" && target != "" {
-                  pick_save(src, station, of, ({ let __mbt_pairs_2542_49 : Array[(String, codec::Json)] = [("model", codec::Json::String(target)), ("runtime", codec::Json::String("devin"))]; collections::ordered_map_from_array(__mbt_pairs_2542_49) }))
+                  pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("model", codec::Json::String(target)), ("runtime", codec::Json::String("devin"))]; collections::ordered_map_from_array(pairs) }))
                 }
                 back()
               } else {
@@ -2271,7 +2271,7 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
                   }
                 }
                 if chosen.0 != n && chosen.2 != "" {
-                  pick_save(src, station, of, ({ let __mbt_pairs_2557_49 : Array[(String, codec::Json)] = [("model", codec::Json::String(chosen.2)), ("runtime", codec::Json::String("devin"))]; collections::ordered_map_from_array(__mbt_pairs_2557_49) }))
+                  pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("model", codec::Json::String(chosen.2)), ("runtime", codec::Json::String("devin"))]; collections::ordered_map_from_array(pairs) }))
                 }
               }
             })
@@ -2359,8 +2359,8 @@ fn triple_sidekick_groups(v : Option[codec::Json]) -> Array[SidekickGroup] {
 /// Pressed, picked as the core says it runs picked (its `usual`): as it last ran here; one that never ran here, with
 /// what was set by hand in the panel since it opened, where it takes it.
 fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String, of : String, v : () -> Option[codec::Json], o : () -> Option[codec::Json], id : String, picked_id : () -> String, names_w : () -> Double, saved : String, close : () -> Unit, tips : Option[sf::TipLayer], show_picked? : () -> Bool, active? : () -> Bool) -> Unit {
-  let show_picked = match show_picked { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let show_picked = match show_picked { Some(x) => x, None => fn() { true } }
+  let active = match active { Some(x) => x, None => fn() { false } }
 
   let is_current = fn() { picked_id() == id }
   let picked = fn() { is_current() && show_picked() }
@@ -2382,7 +2382,7 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
     let oo = signals::untracked(o)
     if settings::text(oo, "availability") == "borrowable" {
       // (another station's: borrowed first, from the foot)
-      pick_draft(src, station, of, ({ let __mbt_pairs_2681_36 : Array[(String, codec::Json)] = [("model", codec::Json::String(id))]; collections::ordered_map_from_array(__mbt_pairs_2681_36) }))
+      pick_draft(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("model", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) }))
     } else {
       // made what it runs on at once, as it last ran here, and the panel closed: nothing of it left to confirm
       triple.open = ""
@@ -2518,7 +2518,7 @@ fn triple_beside_slot(line : view::View, body : (view::View) -> Unit) -> Unit {
 /// 2026-11-13). Pressed, the panel closes and all of it is made what it runs on at once (`pick.save`): nothing sent
 /// where it already runs on it.
 fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String, of : String, v : () -> Option[codec::Json], x : () -> Option[codec::Json], o : () -> Option[codec::Json], names_w : () -> Double, saved : String, close : () -> Unit, able? : () -> Bool) -> Unit {
-  let able = match able { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let able = match able { Some(v2) => v2, None => fn() { true } }
 
   let on = fn() { settings::flag(x(), "selected") }
   let name = fn() { settings::text(x(), "name") }
@@ -2590,7 +2590,7 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
     triple_beside_slot(line, fn(slot) {
       sf::icon_button_node(slot, "close", fn() { sf::t("web-main.model.forgetCombo", args=[("name", label())]) }, fn() {
         let p = pick_params(station, of)
-        { let __mbt_mit_2569 = collections::ordered_map_iter_lazy(params()); while true { match (__mbt_mit_2569.next)() { Some((k, val_)) => {
+        { let it = collections::ordered_map_iter_lazy(params()); while true { match (it.next)() { Some((k, val_)) => {
           p.set(k, val_)
         }, None => break } } }
         (src.call)("pick.forget", codec::Json::Object(p), fn(res) {
@@ -2639,8 +2639,8 @@ fn triple_combo_key(x : Option[codec::Json]) -> String {
 /// most; `now()` the one picked): each a row of the panel's under the one before, the one picked lit and checked, one
 /// radio group called `label` (one stop of Tab's, ↑ ↓ picking along it); `pick` given the value pressed or come to.
 fn triple_choices_node(parent : view::View, label : String, choices : () -> Array[(String, String)], now : () -> String, pick : (String) -> Unit, icon_of? : (String) -> String, tip_of? : (String) -> String, tips? : sf::TipLayer) -> Unit {
-  let icon_of = match icon_of { Some(__mbt_v) => __mbt_v, None => fn(_) { "" } }
-  let tip_of = match tip_of { Some(__mbt_v) => __mbt_v, None => fn(_) { "" } }
+  let icon_of = match icon_of { Some(v) => v, None => fn(_) { "" } }
+  let tip_of = match tip_of { Some(v) => v, None => fn(_) { "" } }
 
   // (@sf.radio_rows_node's: one radio group named by its column's head, one stop of Tab's, ↑ ↓ picking along it; its
   // rows lit_apart apart, matching triple_effort_column's)
@@ -2708,10 +2708,10 @@ fn triple_column_head_node(parent : view::View, words : String) -> Unit {
 /// toggling selection does not change row width; none at all with `checks` false); `tip()` over it while it is pointed
 /// at (in `tips`); `press` done as it is pressed. Read out a button. Its node.
 fn triple_option_node(parent : view::View, label : () -> String, on : () -> Bool, body : (view::View) -> Unit, trail? : (view::View) -> Unit, has_trail? : () -> Bool, tip? : () -> String, tips? : sf::TipLayer, checks? : Bool, keep_check? : Bool, active? : () -> Bool, press~ : () -> Unit, able? : () -> Bool) -> view::View {
-  let checks = match checks { Some(__mbt_v) => __mbt_v, None => true }
-  let keep_check = match keep_check { Some(__mbt_v) => __mbt_v, None => false }
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let able = match able { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let checks = match checks { Some(v2) => v2, None => true }
+  let keep_check = match keep_check { Some(v2) => v2, None => false }
+  let active = match active { Some(v2) => v2, None => fn() { false } }
+  let able = match able { Some(v2) => v2, None => fn() { true } }
 
   let trail_shown = match has_trail {
     Some(f) => f
@@ -2805,7 +2805,7 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
   let accounts = fn() { settings::items(v(), "accounts") }
   let single_only = fn() { accounts().length() <= 1 }
   let all_on = fn() { triple_selected_accounts(draft()) is Option::None }
-  let none_on = fn() { (match triple_selected_accounts(draft()) { Some(__mbt_isa_9) => (__mbt_isa_9.length() == 0), _ => false }) }
+  let none_on = fn() { (match triple_selected_accounts(draft()) { Some(arr) => (arr.length() == 0), _ => false }) }
   let repicking = "pick.repick/" + station + "/" + of
   n.show(fn() { settings::text(v(), "dropped") != "" }, fn(w) {
     sf::style_node(w, fn() { sf::panel_words_in_node(w).then(triple_dropped_box) }, loc="src/sfpages/model_triple.mbt:3139:5-3139:84@stillfail")
@@ -2837,9 +2837,9 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
   }, press=fn() {
     if !signals::untracked(single_only) {
       if signals::untracked(all_on) {
-        pick_draft(src, station, of, ({ let __mbt_pairs_3178_40 : Array[(String, codec::Json)] = [("profiles", codec::Json::Array([]))]; collections::ordered_map_from_array(__mbt_pairs_3178_40) }))
+        pick_draft(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("profiles", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) }))
       } else {
-        pick_save(src, station, of, ({ let __mbt_pairs_3180_39 : Array[(String, codec::Json)] = [("profiles", codec::Json::Null), ("profile", codec::Json::Null)]; collections::ordered_map_from_array(__mbt_pairs_3180_39) }))
+        pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("profiles", codec::Json::Null), ("profile", codec::Json::Null)]; collections::ordered_map_from_array(pairs) }))
       }
     }
   }, loc="src/sfpages/model_triple.mbt:3142:3-3184:4@stillfail")
@@ -2880,16 +2880,16 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
       if cur_ids.contains(id) {
         let next = collections::arr_filter(cur_ids, fn(x) { x != id })
         if next.is_empty() {
-          pick_draft(src, station, of, ({ let __mbt_pairs_3233_42 : Array[(String, codec::Json)] = [("profiles", codec::Json::Array([]))]; collections::ordered_map_from_array(__mbt_pairs_3233_42) }))
+          pick_draft(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("profiles", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) }))
         } else {
-          pick_save(src, station, of, ({ let __mbt_pairs_3235_41 : Array[(String, codec::Json)] = [("profiles", codec::Json::Array(collections::arr_map(next, fn(s) { codec::Json::String(s) })))]; collections::ordered_map_from_array(__mbt_pairs_3235_41) }))
+          pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("profiles", codec::Json::Array(collections::arr_map(next, fn(s) { codec::Json::String(s) })))]; collections::ordered_map_from_array(pairs) }))
         }
       } else {
         let next = collections::arr_filter(all_ids, fn(x) { x == id || cur_ids.contains(x) })
         if next.length() >= all_ids.length() {
-          pick_save(src, station, of, ({ let __mbt_pairs_3240_41 : Array[(String, codec::Json)] = [("profiles", codec::Json::Null), ("profile", codec::Json::Null)]; collections::ordered_map_from_array(__mbt_pairs_3240_41) }))
+          pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("profiles", codec::Json::Null), ("profile", codec::Json::Null)]; collections::ordered_map_from_array(pairs) }))
         } else {
-          pick_save(src, station, of, ({ let __mbt_pairs_3242_41 : Array[(String, codec::Json)] = [("profiles", codec::Json::Array(collections::arr_map(next, fn(s) { codec::Json::String(s) })))]; collections::ordered_map_from_array(__mbt_pairs_3242_41) }))
+          pick_save(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("profiles", codec::Json::Array(collections::arr_map(next, fn(s) { codec::Json::String(s) })))]; collections::ordered_map_from_array(pairs) }))
         }
       }
     }, loc="src/sfpages/model_triple.mbt:3198:5-3246:6@stillfail")
@@ -2901,7 +2901,7 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
 /// pressed (open_triple_panel's `asks`), what it holds nodes: its title, its lines, 取消 and its action at its foot (a
 /// ring before them while it borrows), closed once it has borrowed it.
 fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Option[codec::Json], gone? : () -> Unit) -> Unit {
-  let gone = match gone { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let gone = match gone { Some(x) => x, None => fn() { } }
 
   let dkey = "pick.borrow/" + station + "/" + of
   let lines = collections::arr_map(settings::items(borrow, "lines"), fn(l) {
@@ -3242,7 +3242,7 @@ fn triple_across(d : view::View, sheet : Bool, has_params : () -> Bool) -> Unit 
 /// Who runs it, a capsule at the foot's start as tall as the foot's buttons (@sf.button_height), so standing in the
 /// panel's foot corner where they stand in the other, concentric with it, as far from its foot as from its side.
 fn triple_who(hot? : Bool) -> ui::Style {
-  let hot = match hot { Some(__mbt_v) => __mbt_v, None => false }
+  let hot = match hot { Some(v) => v, None => false }
 
   (if hot { triple_who_hot } else { triple_who_look }).then(ui::style(h=.Fixed(sf::button_height())))
 }

@@ -112,7 +112,7 @@ pub fn view_pressed(place : String, shown : String) -> String {
 /// folders: columns the way down to the one shown, a tree the one shown and each folder opened in it), the folders
 /// shown as they were meanwhile; never a way drawn in its bones, on either side.
 pub fn view_press(src : sfbase::Source, b : Browse, v : String, others? : Array[Browse]) -> Unit {
-  let others = match others { Some(__mbt_v) => __mbt_v, None => [] }
+  let others = match others { Some(x) => x, None => [] }
 
   let place = b.owner
   signals::untracked(fn() {
@@ -127,7 +127,7 @@ pub fn view_press(src : sfbase::Source, b : Browse, v : String, others? : Array[
     }
     views_put(views_held, place, Some(shown))
     views_put(views_pressed, place, Some(v))
-    browse_switch(src, collections::arr_map(({ let __mbt_sp_1 = []; __mbt_sp_1.push(b); for __mbt_spe_2 in others { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1 }), fn(s) { (s, BrowseTo::{ view: v, at: (s.at)() }) }), place, fn(to, view) {
+    browse_switch(src, collections::arr_map(({ let pos = []; pos.push(b); for x in others { pos.push(x) }; pos }), fn(s) { (s, BrowseTo::{ view: v, at: (s.at)() }) }), place, fn(to, view) {
       let path = to.at.path
       match v {
         "columns" => {
@@ -230,7 +230,7 @@ fn tree_lines(s : Shown, at : sfbase::DriveAt, depth : Int, out : Array[Line], e
   }
   match entries {
     Option::None => out.push(Line::Reading(depth))
-    __mbt_mc_4 => match __mbt_mc_4 { Option::Some(__mbt_ap_3) => if __mbt_ap_3.length() == 0 { if !(depth == 0 && empty) { out.push(Line::Note(sf::t("web-pages.drive.emptyFolder"), depth)) } } else { match __mbt_mc_4 { Some(list) =>
+    j => match j { Option::Some(xs) => if xs.length() == 0 { if !(depth == 0 && empty) { out.push(Line::Note(sf::t("web-pages.drive.emptyFolder"), depth)) } } else { match j { Some(list) =>
       { for e in list {
         let full = sfbase::dv_join(at.path, e.name)
         let open = e.dir && s.b.is_open(src, full)
@@ -239,7 +239,7 @@ fn tree_lines(s : Shown, at : sfbase::DriveAt, depth : Int, out : Array[Line], e
           tree_lines(s, sfbase::DriveAt::{ ..at, path: full }, depth + 1, out, false)
         }
       } }
-      _ => panic("unreachable") } }, _ => match __mbt_mc_4 { Some(list) =>
+      _ => panic("unreachable") } }, _ => match j { Some(list) =>
       { for e in list {
         let full = sfbase::dv_join(at.path, e.name)
         let open = e.dir && s.b.is_open(src, full)
@@ -260,9 +260,9 @@ fn tree_lines(s : Shown, at : sfbase::DriveAt, depth : Int, out : Array[Line], e
 /// one made, taken out or moved coming and going where it is. On a card of pieces (card_piece_node), but where not
 /// `card`: on the ground they stand on (a chat's 文件 tab's, in a panel).
 pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree : Bool, compact? : Bool, card? : Bool, head? : (view::View) -> Unit, empty? : (view::View) -> Unit, foot? : () -> Double, pad? : (Double, Double, Double, Double)) -> Unit {
-  let compact = match compact { Some(__mbt_v) => __mbt_v, None => false }
-  let card = match card { Some(__mbt_v) => __mbt_v, None => true }
-  let foot = match foot { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
+  let compact = match compact { Some(v2) => v2, None => false }
+  let card = match card { Some(v2) => v2, None => true }
+  let foot = match foot { Some(v2) => v2, None => fn() { 0.0 } }
 
   let src = s.src
   let lines = fn() -> Array[LineAt] {
@@ -351,7 +351,7 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
     }, foot=fn(f) { f.height(.By(fn() { Some(rows_foot + foot()) }), loc="src/sfpages/drive_views_node.mbt:366:20-366:67@stillfail") |> ignore }, fn(b, k) {
       guard signals::untracked(fn() { keyed.get(k) }) is Some(first) else { return }
       let now = fn() { keyed.get(k).unwrap_or(first) }
-      { let __mbt_ms_5 = first.line; match __mbt_ms_5 {
+      { let m = first.line; match m {
         Line::Empty => match empty {
           Some(f) => f(b)
           Option::None => ()
@@ -433,8 +433,8 @@ pub fn rows_view_node(parent : view::View, s : Shown, at : sfbase::DriveAt, tree
 /// A folder's rows to come while it is read the first time (the library's Waiting, in its bones), in `parent`: `count`
 /// rows as rows_view_node draws them (on a card but where not `card`), of made-up names, a couple of folders first.
 pub fn rows_sample_node(parent : view::View, s : Shown, at : sfbase::DriveAt, count : Int, compact? : Bool, card? : Bool) -> Unit {
-  let compact = match compact { Some(__mbt_v) => __mbt_v, None => false }
-  let card = match card { Some(__mbt_v) => __mbt_v, None => true }
+  let compact = match compact { Some(v) => v, None => false }
+  let card = match card { Some(v) => v, None => true }
 
   sf::waiting_node(parent, fn(w) {
     // (keep driveBrowse watched after head during pre-order Tree::rest_in while still in "reading",
@@ -444,7 +444,7 @@ pub fn rows_sample_node(parent : view::View, s : Shown, at : sfbase::DriveAt, co
       let (dir, name) = rows_sample_names[i % rows_sample_names.length()]
       let e = sfbase::dv_entry(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sf::sample_words(name) + (if dir { "" } else { ".md" }))), ("dir", (if dir { codec::Json::True } else { codec::Json::False })), ("sizeText", codec::Json::String(if dir { "" } else { sf::sample_words(3) })), ("timeText", codec::Json::String(sf::sample_words(4)))])))
       let row = fn(r : view::View) {
-        drive_row_node(r, { let __mbt_su_b_6 : Shown = s; Shown::{ src: sfbase::sample_source, b: __mbt_su_b_6.b, row_of: fn(_, _) { rows_sample_props }, drop_on: __mbt_su_b_6.drop_on, clear: __mbt_su_b_6.clear, write: __mbt_su_b_6.write, transfers: __mbt_su_b_6.transfers, stacked: __mbt_su_b_6.stacked, carries: __mbt_su_b_6.carries } }, at, fn() { e }, compact=compact)
+        drive_row_node(r, Shown::{ ..s, src: sfbase::sample_source, row_of: fn(_, _) { rows_sample_props } }, at, fn() { e }, compact=compact)
       }
       if card {
         sf::card_piece_node(w, fn() { sf::card_piece_of(i, count) }, row, loc="src/sfpages/drive_views_node.mbt:486:9-486:74@stillfail")
@@ -556,7 +556,7 @@ fn every_column(src : sfbase::Source) -> Double {
     Some((was, w)) if was == kept => return w
     _ => ()
   }
-  match (match codec::parse_json(kept) { Ok(__mbt_ok_33) => __mbt_ok_33, Err(_) => codec::Json::Null }) {
+  match (match codec::parse_json(kept) { Ok(x) => x, Err(_) => codec::Json::Null }) {
     codec::Json::Number(w, _) if w > 0.0 => w
     _ => column_w
   }
@@ -653,8 +653,8 @@ fn column_node(parent : view::View, s : Shown, at : sfbase::DriveAt, next : () -
         (Some(_), _) =>
         match s.b.arranged(src, at.path) {
           Option::None => 2
-          __mbt_mc_8 => match __mbt_mc_8 { Option::Some(__mbt_ap_7) => if __mbt_ap_7.length() == 0 { 3 } else { match __mbt_mc_8 { Some(_) => 4
-            _ => panic("unreachable") } }, _ => match __mbt_mc_8 { Some(_) => 4
+          j => match j { Option::Some(xs) => if xs.length() == 0 { 3 } else { match j { Some(_) => 4
+            _ => panic("unreachable") } }, _ => match j { Some(_) => 4
             _ => panic("unreachable") } }
         }
       }
@@ -759,7 +759,7 @@ fn column_edge_node(parent : view::View, s : Shown, path : String, width : () ->
             // every column as wide, kept on this device
             s.b.forget_widths(src)
             let kept = if w == column_w { codec::Json::Null } else { codec::Json::String(w.to_int().to_string()) }
-            { let __mbt_r = cols_every; __mbt_r.v = (Some((match kept { codec::Json::String(k) => k; _ => "" }, w))) }
+            { let r = cols_every; r.v = (Some((match kept { codec::Json::String(k) => k; _ => "" }, w))) }
             (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("driveViews", codec::Json::Object(collections::ordered_map_from_array([("column", kept)])))])), sfbase::answer_unread)
           } else {
             s.b.keep_width(src, path, w)

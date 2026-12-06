@@ -54,7 +54,7 @@ fn ScreenSess::login_host(self : ScreenSess) -> Option[String] {
 
 ///|
 fn op_item_get_args(l : hostapi::PasswordLogin, fields? : Bool) -> Array[String] {
-  let fields = match fields { Some(__mbt_v) => __mbt_v, None => true }
+  let fields = match fields { Some(v) => v, None => true }
 
   let args = ["item", "get", l.id]
   if l.vault != "" {

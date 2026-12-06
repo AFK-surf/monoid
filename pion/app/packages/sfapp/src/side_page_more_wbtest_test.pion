@@ -18,7 +18,7 @@ fn side_pm_open(asked : Array[String]) -> ui::Tester {
   let src = window_asks(asked)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=840.0, h=900.0, platform=2, loc="src/sfapp/side_page_more_wbtest.mbt:14:11-14:100@stillfail")
   let log = t.drive("system {\"size_class\":{\"width\":\"expanded\",\"height\":\"regular\"}}\n")
-  { let __mbt_aa_1 = log.contains("EXIT 0"); let __mbt_aa_2 : String = log.join("\n"); if !(__mbt_aa_1) { panic("assertion failed at side_page_more_wbtest.mbt:16: " + __mbt_aa_2) } }
+  if !(log.contains("EXIT 0")) { panic("assertion failed at side_page_more_wbtest.mbt:16: " + log.join("\n")) }
   t.draw()
   t.run_for(window_opened_ms)
   t
@@ -67,9 +67,9 @@ test "touch tablet: the sidebar's chats flung into the rows of a page more: thos
       }
     }
   }
-  { let __mbt_aa_3 = side_pm_pages(asked) > 1; let __mbt_aa_4 : String = "no page more asked: \{repr_array(collections::arr_map(asked, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_3) { panic("assertion failed at side_page_more_wbtest.mbt:65: " + __mbt_aa_4) } }
-  { let __mbt_aa_5 = unseen; if !(__mbt_aa_5 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:66") } }
-  { let __mbt_aa_6 = many; if !(__mbt_aa_6 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:67") } }
+  if !(side_pm_pages(asked) > 1) { panic("assertion failed at side_page_more_wbtest.mbt:65: no page more asked: \{repr_array(collections::arr_map(asked, fn(x) { utf16::debug_quote(x) }))}") }
+  if !(unseen == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:66") }
+  if !(many == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:67") }
 }
 
 ///|
@@ -97,6 +97,6 @@ test "touch tablet: the sidebar's chats dragged slowly to their foot: the rows a
     }
     t.run_for(window_rest_ms)
   }
-  { let __mbt_aa_7 = came; let __mbt_aa_8 : String = "no page more asked: \{repr_array(collections::arr_map(asked, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_7) { panic("assertion failed at side_page_more_wbtest.mbt:95: " + __mbt_aa_8) } }
-  { let __mbt_aa_9 = unseen; if !(__mbt_aa_9 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:96") } }
+  if !(came) { panic("assertion failed at side_page_more_wbtest.mbt:95: no page more asked: \{repr_array(collections::arr_map(asked, fn(x) { utf16::debug_quote(x) }))}") }
+  if !(unseen == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:96") }
 }

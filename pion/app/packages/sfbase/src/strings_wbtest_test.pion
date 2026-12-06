@@ -7,8 +7,8 @@ import "utf16"
 ///|
 test "a count's words: one, and more than one" {
   sf::set_language(Some("en"))
-  { let __mbt_aa_1 = fill("web-pages.drive.trashed", [("n", "1")]); let __mbt_aa_2 = "Moved to the station's Trash"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at strings_wbtest.mbt:6") } }
-  { let __mbt_aa_3 = fill("web-pages.drive.trashed", [("n", "3")]); let __mbt_aa_4 = "3 items moved to the station's Trash"; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at strings_wbtest.mbt:7") } }
+  if !(fill("web-pages.drive.trashed", [("n", "1")]) == "Moved to the station's Trash") { panic("assert_eq failed at strings_wbtest.mbt:6") }
+  if !(fill("web-pages.drive.trashed", [("n", "3")]) == "3 items moved to the station's Trash") { panic("assert_eq failed at strings_wbtest.mbt:7") }
   sf::set_language(Option::None)
 }
 
@@ -23,12 +23,12 @@ test "every key the app says has its words in all 5 languages (scripts/strings);
   let lacking = []
   for entry in tables {
     let (lang, tab) = entry
-    { let __mbt_mit_21 = collections::ordered_map_iter_lazy(zh); while true { match (__mbt_mit_21.next)() { Some((k, _)) => {
+    { let it = collections::ordered_map_iter_lazy(zh); while true { match (it.next)() { Some((k, _)) => {
       if !collections::ordered_map_contains_mapkey(tab, k) {
         lacking.push("\{lang}:\{k}")
       }
     }, None => break } } }
-    { let __mbt_mit_27 = collections::ordered_map_iter_lazy(tab); while true { match (__mbt_mit_27.next)() { Some((k, _)) => {
+    { let it = collections::ordered_map_iter_lazy(tab); while true { match (it.next)() { Some((k, _)) => {
       let base = if k.ends_with(".one") { Some(utf16::exact_view(k, end=utf16::len(k) - 4)) } else { None }
       let one_of_key = match base {
         Some(b) => collections::ordered_map_contains_mapkey(tab, b) && collections::ordered_map_contains_mapkey(zh, b)
@@ -39,5 +39,5 @@ test "every key the app says has its words in all 5 languages (scripts/strings);
       }
     }, None => break } } }
   }
-  { let __mbt_aa_5 = lacking; if !(__mbt_aa_5 == []) { panic("assert_eq failed at strings_wbtest.mbt:38") } }
+  if !(lacking == []) { panic("assert_eq failed at strings_wbtest.mbt:38") }
 }

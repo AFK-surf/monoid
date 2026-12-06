@@ -36,9 +36,9 @@ fn last_kind_at(t : ui::Tester, x : Double, y : Double) -> Int {
 /// row up at a time from the chat's end until it is drawn; where it is. `answer`: what the host does for the app (Tester's
 /// `finish`) done by it instead, at each frame's start.
 fn film_in_chat(platform? : Int, w? : Double, answer? : Option[(ui::Tester) -> Unit]) -> (ui::Tester, Double, Double) {
-  let platform = match platform { Some(__mbt_v) => __mbt_v, None => 2 }
-  let w = match w { Some(__mbt_v) => __mbt_v, None => 390.0 }
-  let answer = match answer { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let platform = match platform { Some(v2) => v2, None => 2 }
+  let w = match w { Some(v2) => v2, None => 390.0 }
+  let answer = match answer { Some(v2) => v2, None => Option::None }
 
   new_run()
   let src = sffixture::fixture("chat-download-on")
@@ -63,7 +63,7 @@ fn film_in_chat(platform? : Int, w? : Double, answer? : Option[(ui::Tester) -> U
   }
   t.run_for(ui::image_fade_ms)
   let at = film_at(t)
-  match (fn() -> Result[Unit, MbtFailure] { { let __mbt_aa_1 = at.length() > 0; if !(__mbt_aa_1) { return Err(Failure("assertion failed at flight_under_bar_wbtest.mbt:65")) } }; Ok(()) })() { Ok(__mbt_ok_82) => __mbt_ok_82, Err(_) => () }
+  match (fn() -> Result[Unit, MbtFailure] { { if !(at.length() > 0) { return Err(Failure("assertion failed at flight_under_bar_wbtest.mbt:65")) } }; Ok(()) })() { Ok(v3) => v3, Err(_) => () }
   let (x, y) = at[0]
   (t, x, y)
 }
@@ -86,7 +86,7 @@ fn film_frame_answered(t : ui::Tester) -> Unit {
 /// frames while it went out from under the bar, and back in under it as it is closed (none, as it should be); on a
 /// chat's page made as nodes where `nodes` says so (its thumbnail the end of View::shared's flight that stays).
 fn picture_under_bar_faults(top : Double, platform : Int, w : Double, film? : Bool) -> Array[String] {
-  let film = match film { Some(__mbt_v) => __mbt_v, None => false }
+  let film = match film { Some(v2) => v2, None => false }
 
   let (t, x, y) = if film { film_in_chat(platform=platform, w=w) } else { image_in_chat("compare.png", platform=platform, w=w) }
   // opened once and closed: its whole read and kept, as a picture seen before is (the frame it sets out in again asks
@@ -99,12 +99,12 @@ fn picture_under_bar_faults(top : Double, platform : Int, w : Double, film? : Bo
   }
   t.run_for(ui::move_most_ms)
   let i = collections::arr_filter(t.drawn_images(), fn(i) { i[8] > 0.5 && x >= i[0] && x <= i[0] + i[2] && y >= i[1] && y <= i[1] + i[3] })
-  match (fn() -> Result[Unit, MbtFailure] { { let __mbt_aa_2 = i.length() > 0; if !(__mbt_aa_2) { return Err(Failure("assertion failed at flight_under_bar_wbtest.mbt:99")) } }; Ok(()) })() { Ok(__mbt_ok_84) => __mbt_ok_84, Err(_) => () }
+  match (fn() -> Result[Unit, MbtFailure] { { if !(i.length() > 0) { return Err(Failure("assertion failed at flight_under_bar_wbtest.mbt:99")) } }; Ok(()) })() { Ok(v2) => v2, Err(_) => () }
   let (left, was, w0, h) = (i[0][0], i[0][1], i[0][2], i[0][3])
   t.wheel(x, y, was - top)
   t.run_for(ui::scrollbar_hold_ms + ui::scrollbar_fade_ms)
   let moved = collections::arr_filter(t.drawn_images(), fn(i) { i[8] > 0.5 && (i[0] - left).abs() < 1.0 && (i[2] - w0).abs() < 1.0 })
-  match (fn() -> Result[Unit, MbtFailure] { { let __mbt_aa_3 = moved.length() > 0; if !(__mbt_aa_3) { return Err(Failure("assertion failed at flight_under_bar_wbtest.mbt:104")) } }; Ok(()) })() { Ok(__mbt_ok_86) => __mbt_ok_86, Err(_) => () }
+  match (fn() -> Result[Unit, MbtFailure] { { if !(moved.length() > 0) { return Err(Failure("assertion failed at flight_under_bar_wbtest.mbt:104")) } }; Ok(()) })() { Ok(v2) => v2, Err(_) => () }
   // (each frame built as a host builds it: not built once more to check its rows kept, which would draw a second
   // build of the frame)
   t.check_looks(false)
@@ -182,7 +182,7 @@ test "a picture under a chat's bar, the old page's and one made as nodes: the ba
   for screen in [(0, 1280.0), (0, 820.0), (2, 390.0)] {
     for top in [10.0, -100.0] {
       let faults = picture_under_bar_faults(top, screen.0, screen.1)
-      { let __mbt_aa_4 = faults.is_empty(); let __mbt_aa_5 : String = "\{dmath::format_double_shortest(screen.1)} wide, its top at \{dmath::format_double_shortest(top)}: \{repr_array(collections::arr_map(faults, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_4) { panic("assertion failed at flight_under_bar_wbtest.mbt:184: " + __mbt_aa_5) } }
+      if !(faults.is_empty()) { panic("assertion failed at flight_under_bar_wbtest.mbt:184: \{dmath::format_double_shortest(screen.1)} wide, its top at \{dmath::format_double_shortest(top)}: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}") }
     }
   }
 }
@@ -192,7 +192,7 @@ test "a film under a chat's bar, the old page's and one made as nodes: the bar o
   for screen in [(0, 1280.0), (0, 820.0), (2, 390.0)] {
     for top in [10.0, -100.0] {
       let faults = picture_under_bar_faults(top, screen.0, screen.1, film=true)
-      { let __mbt_aa_6 = faults.is_empty(); let __mbt_aa_7 : String = "\{dmath::format_double_shortest(screen.1)} wide, its top at \{dmath::format_double_shortest(top)}: \{repr_array(collections::arr_map(faults, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_6) { panic("assertion failed at flight_under_bar_wbtest.mbt:194: " + __mbt_aa_7) } }
+      if !(faults.is_empty()) { panic("assertion failed at flight_under_bar_wbtest.mbt:194: \{dmath::format_double_shortest(screen.1)} wide, its top at \{dmath::format_double_shortest(top)}: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}") }
     }
   }
 }
@@ -253,7 +253,7 @@ fn tree_flight_faults(film : Bool, platform : Int, w : Double) -> Array[String] 
           )
         })
         if others.length() > 0 {
-          faults.push("\{said} frame \{frame.v}: another picture beside its flight \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])}: \{repr_array(collections::arr_map(collections::arr_map(others, fn(p) { (p[0], p[1], p[2], p[3]) }), fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3)]) }))}")
+          faults.push("\{said} frame \{frame.v}: another picture beside its flight \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])}: \{repr_array(collections::arr_map(collections::arr_map(others, fn(p) { (p[0], p[1], p[2], p[3]) }), fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3)]) }))}")
         }
         match last.v {
           Some(l) if (l.1 - r.1).abs() > 120.0 || (l.2 - r.2).abs() > 160.0 =>
@@ -292,7 +292,7 @@ fn tree_flight_faults(film : Bool, platform : Int, w : Double) -> Array[String] 
       }
       if !collections::arr_iter(collections::arr_filter(t.drawn_images(), of_it)).any(fn(p) { near(p[0], p[1], p[2]) }) &&
       !collections::arr_iter(t.holes()).any(fn(h) { near(h.0, h.1, h.2) }) {
-        faults.push("in: not at rest where its flight ended, \{repr_tuple([dmath::format_double_shortest(l.0), dmath::format_double_shortest(l.1), dmath::format_double_shortest(l.2), dmath::format_double_shortest(l.3)])}: \{repr_array(collections::arr_map(collections::arr_map(collections::arr_filter(t.drawn_images(), of_it), fn(p) { (p[0], p[1], p[2], p[3]) }), fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3)]) }))}")
+        faults.push("in: not at rest where its flight ended, \{repr_tuple([dmath::format_double_shortest(l.0), dmath::format_double_shortest(l.1), dmath::format_double_shortest(l.2), dmath::format_double_shortest(l.3)])}: \{repr_array(collections::arr_map(collections::arr_map(collections::arr_filter(t.drawn_images(), of_it), fn(p) { (p[0], p[1], p[2], p[3]) }), fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3)]) }))}")
       }
     }
     Option::None => ()
@@ -319,7 +319,7 @@ fn tree_flight_faults(film : Bool, platform : Int, w : Double) -> Array[String] 
   t.run_for(ui::move_most_ms)
   match pic_at(t, x, y) {
     Some((b, _)) if (b.0 - thumb.0).abs() < 1.5 && (b.1 - thumb.1).abs() < 1.5 && (b.2 - thumb.2).abs() < 1.5 => ()
-    other => faults.push("out: the thumbnail not drawn where it was, \{repr_tuple([dmath::format_double_shortest(thumb.0), dmath::format_double_shortest(thumb.1), dmath::format_double_shortest(thumb.2), dmath::format_double_shortest(thumb.3)])}: \{match (collections::opt_map(other, fn(o) { o.0 })) { Some(__mbt_dbg_o_0) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_0.0), dmath::format_double_shortest(__mbt_dbg_o_0.1), dmath::format_double_shortest(__mbt_dbg_o_0.2), dmath::format_double_shortest(__mbt_dbg_o_0.3)])), None => "None" }}")
+    other => faults.push("out: the thumbnail not drawn where it was, \{repr_tuple([dmath::format_double_shortest(thumb.0), dmath::format_double_shortest(thumb.1), dmath::format_double_shortest(thumb.2), dmath::format_double_shortest(thumb.3)])}: \{match (collections::opt_map(other, fn(o) { o.0 })) { Some(inner) => repr_some(repr_tuple([dmath::format_double_shortest(inner.0), dmath::format_double_shortest(inner.1), dmath::format_double_shortest(inner.2), dmath::format_double_shortest(inner.3)])), None => "None" }}")
   }
   if sfbase::viewer.get() is Some(_) || sfbase::pv_leaving.get() is Some(_) {
     faults.push("out: the viewer not gone")
@@ -332,7 +332,7 @@ test "a chat's page made as nodes: a film and a picture fly from their thumbnail
   for screen in [(2, 390.0), (0, 1280.0)] {
     for film in [true, false] {
       let faults = tree_flight_faults(film, screen.0, screen.1)
-      { let __mbt_aa_8 = faults.is_empty(); let __mbt_aa_9 : String = "\{if film { "film" } else { "picture" }}, \{dmath::format_double_shortest(screen.1)} wide: \{repr_array(collections::arr_map(faults, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_8) { panic("assertion failed at flight_under_bar_wbtest.mbt:334: " + __mbt_aa_9) } }
+      if !(faults.is_empty()) { panic("assertion failed at flight_under_bar_wbtest.mbt:334: \{if film { "film" } else { "picture" }}, \{dmath::format_double_shortest(screen.1)} wide: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}") }
     }
   }
 }
@@ -368,7 +368,7 @@ fn ground_over_flight(t : ui::Tester, w0 : Double) -> Option[Double] {
 /// out from under the composer, or coming back in under it) none of it drawn over the composer: what is drawn last where
 /// the composer's words are is never it then.
 fn picture_under_composer_faults(platform : Int, w : Double, film? : Bool) -> Array[String] {
-  let film = match film { Some(__mbt_v) => __mbt_v, None => false }
+  let film = match film { Some(v2) => v2, None => false }
 
   let (t, x, y) = if film {
     film_in_chat(platform=platform, w=w)
@@ -388,7 +388,7 @@ fn picture_under_composer_faults(platform : Int, w : Double, film? : Bool) -> Ar
   // (the composer's words, its middle: what lies over the foot of the chat's list)
   // (its words as it waits for them: 发消息 by touch, 按空格输入 where the keyboard's space takes the hand to it)
   guard collections::arr_iter(t.words()).find_first(fn(wd) { wd.0 == sf::t("web-main.composer.placeholder") || wd.0 == "按空格输入" }) is Some(field) else {
-    return ["no composer: \{repr_array(collections::arr_map(collections::arr_map(collections::arr_filter(t.words(), fn(wd) { wd.2 > 600.0 }), fn(wd) { (wd.0, wd.2) }), fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1)]) }))}"]
+    return ["no composer: \{repr_array(collections::arr_map(collections::arr_map(collections::arr_filter(t.words(), fn(wd) { wd.2 > 600.0 }), fn(wd) { (wd.0, wd.2) }), fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1)]) }))}"]
   }
   let under = field.2 + field.4 / 2.0
   // (half of it under the composer)
@@ -397,7 +397,7 @@ fn picture_under_composer_faults(platform : Int, w : Double, film? : Bool) -> Ar
   t.run_for(ui::scrollbar_hold_ms + ui::scrollbar_fade_ms)
   let moved = collections::arr_filter(t.drawn_images(), fn(i) { i[8] > 0.5 && (i[0] - left).abs() < 1.0 && (i[2] - w0).abs() < 1.0 })
   guard collections::arr_iter(moved).any(fn(m) { (m[1] - top).abs() < 2.0 }) else {
-    return ["not wheeled under the composer: \{repr_array(collections::arr_map(collections::arr_map(moved, fn(m) { m[1] }), fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}, \{dmath::format_double_shortest(top)}"]
+    return ["not wheeled under the composer: \{repr_array(collections::arr_map(collections::arr_map(moved, fn(m) { m[1] }), fn(e) { dmath::format_double_shortest(e) }))}, \{dmath::format_double_shortest(top)}"]
   }
   t.check_looks(false)
   t.drawn_again(true)
@@ -453,7 +453,7 @@ test "a picture and a film half under the composer of a chat's page made as node
   for screen in [(2, 390.0), (0, 1280.0)] {
     for film in [false, true] {
       let faults = picture_under_composer_faults(screen.0, screen.1, film=film)
-      { let __mbt_aa_10 = faults.is_empty(); let __mbt_aa_11 : String = "\{if film { "film" } else { "picture" }}, \{dmath::format_double_shortest(screen.1)} wide: \{repr_array(collections::arr_map(faults, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_10) { panic("assertion failed at flight_under_bar_wbtest.mbt:455: " + __mbt_aa_11) } }
+      if !(faults.is_empty()) { panic("assertion failed at flight_under_bar_wbtest.mbt:455: \{if film { "film" } else { "picture" }}, \{dmath::format_double_shortest(screen.1)} wide: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}") }
     }
   }
 }
@@ -482,7 +482,7 @@ fn high_lift_faults(film : Bool) -> Array[String] {
   t.run_for(ui::scrollbar_hold_ms + ui::scrollbar_fade_ms)
   let moved = collections::arr_filter(t.drawn_images(), fn(i) { i[8] > 0.5 && (i[0] - left).abs() < 1.0 && (i[2] - w0).abs() < 1.0 })
   guard collections::arr_iter(moved).any(fn(m) { (m[1] - top).abs() < 2.0 }) else {
-    return ["not wheeled under the composer: \{repr_array(collections::arr_map(collections::arr_map(moved, fn(m) { m[1] }), fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}, \{dmath::format_double_shortest(top)}"]
+    return ["not wheeled under the composer: \{repr_array(collections::arr_map(collections::arr_map(moved, fn(m) { m[1] }), fn(e) { dmath::format_double_shortest(e) }))}, \{dmath::format_double_shortest(top)}"]
   }
   let faults : Array[String] = []
   t.tap(x, top + 3.0)
@@ -552,6 +552,6 @@ fn high_lift_faults(film : Bool) -> Array[String] {
 test "a film and a picture opened from mostly under a phone's composer: the viewer's ground whole and its bars shown once open, gone once closed" {
   for film in [true, false] {
     let faults = high_lift_faults(film)
-    { let __mbt_aa_12 = faults.is_empty(); let __mbt_aa_13 : String = "\{if film { "film" } else { "picture" }}: \{repr_array(collections::arr_map(faults, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_12) { panic("assertion failed at flight_under_bar_wbtest.mbt:559: " + __mbt_aa_13) } }
+    if !(faults.is_empty()) { panic("assertion failed at flight_under_bar_wbtest.mbt:559: \{if film { "film" } else { "picture" }}: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}") }
   }
 }

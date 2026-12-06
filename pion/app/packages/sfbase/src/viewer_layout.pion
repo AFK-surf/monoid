@@ -14,7 +14,7 @@ pub fn Viewer::desk_back(self : Viewer, src : Source) -> String {
   match self.drive {
     Some(d) => viewer_folder_label(src, d.station, d.root, dv_parent(d.path))
     Option::None => {
-      let title = settings::text(src.topic("chat", ({ let __mbt_pairs_11_42 : Array[(String, codec::Json)] = [("station", codec::Json::String(self.station)), ("session", codec::Json::String(self.key))]; collections::ordered_map_from_array(__mbt_pairs_11_42) })).get().value, "title")
+      let title = settings::text(src.topic("chat", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(self.station)), ("session", codec::Json::String(self.key))]; collections::ordered_map_from_array(pairs) })).get().value, "title")
       if title != "" {
         title
       } else {

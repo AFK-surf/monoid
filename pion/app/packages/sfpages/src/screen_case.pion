@@ -188,8 +188,8 @@ fn device_case_now(v : view::View, s : ScreenSess, size : Option[(Int, Int)]) ->
   let turned = turn % 2 == 1
   let frame_w = if turned { fh } else { fw }
   let frame_h = if turned { fw } else { fh }
-  let body = { let __mbt_scrut_1 = (settings::field(p, "body")); match __mbt_scrut_1 {
-    Option::Some(_) => { let b = __mbt_scrut_1; rect_of(b) }
+  let body = { let subject = (settings::field(p, "body")); match subject {
+    Option::Some(_) => { let b = subject; rect_of(b) }
     Option::None => SRect::{ x: 0.0, y: 0.0, w: frame_w, h: frame_h }
   } }
   Some(DeviceCase::{
@@ -240,7 +240,7 @@ fn case_ask_one(src : sfbase::Source, station : String, screen : String, panels 
       }
     }
   }
-  let params = ({ let __mbt_pairs_239_16 = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen)), ("panel", codec::Json::Number(panel.to_double(), Option::None)), ("turn", codec::Json::Number(turn.to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_239_16) })
+  let params = ({ let pairs = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen)), ("panel", codec::Json::Number(panel.to_double(), Option::None)), ("turn", codec::Json::Number(turn.to_double(), Option::None))]; collections::ordered_map_from_array(pairs) })
   (src.call)("screen.chrome", codec::Json::Object(params), fn(r) {
     if sfbase::workspace_is_revoked(ws) || screen_principal_for(station) != expected_principal {
       release_asked(true)
@@ -370,7 +370,7 @@ fn device_cased_node(o : view::View, pg : ScreenPage, size : () -> Option[(Int, 
           // (pressed, in by half the way: it stays to be seen)
           if down() {
             let scale = r.w / b.at.w
-            { let __mbt_su_b_2 : SRect = r; SRect::{ x: r.x + b.dx * scale / 2.0, y: r.y + b.dy * scale / 2.0, w: __mbt_su_b_2.w, h: __mbt_su_b_2.h } }
+            SRect::{ ..r, x: r.x + b.dx * scale / 2.0, y: r.y + b.dy * scale / 2.0 }
           } else {
             r
           }
@@ -455,7 +455,7 @@ fn case_room(r : SRect, screen : SRect, front : Bool) -> SRect {
 fn case_button_press_node(p : view::View, pg : ScreenPage, b : CaseButton, room : (view::View) -> SRect, usage : (Int, Int), word : String, held : collections::OrderedMap[String, Bool], down : Option[signals::Signal[Bool]]) -> Unit {
   let s = pg.s
   let tell = fn(on : Bool) {
-    s.input(s.src, codec::Json::Object(({ let __mbt_pairs_473_33 : Array[(String, codec::Json)] = [("t", codec::Json::String("button")), ("page", codec::Json::Number(usage.0.to_double(), Option::None)), ("usage", codec::Json::Number(usage.1.to_double(), Option::None)), ("down", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_473_33) })))
+    s.input(s.src, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("button")), ("page", codec::Json::Number(usage.0.to_double(), Option::None)), ("usage", codec::Json::Number(usage.1.to_double(), Option::None)), ("down", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) })))
   }
   let shown = fn(on : Bool) {
     match down {

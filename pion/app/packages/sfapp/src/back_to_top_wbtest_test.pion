@@ -37,9 +37,9 @@ test "小屏 bar: the chats' tab tapped again, its list scrolled a little down: 
   t.run_for(to_top_mid_ms)
   let mid = t.list_offset()
   t.run_for(to_top_past_ms)
-  { let __mbt_aa_1 = away > top + 100.0; let __mbt_aa_2 : String = "scrolled to \{dmath::format_double_shortest(away)} from \{dmath::format_double_shortest(top)}"; if !(__mbt_aa_1) { panic("assertion failed at back_to_top_wbtest.mbt:33: " + __mbt_aa_2) } }
-  { let __mbt_aa_3 = mid < away && mid > top; let __mbt_aa_4 : String = "on its way at \{dmath::format_double_shortest(mid)}, from \{dmath::format_double_shortest(away)} to \{dmath::format_double_shortest(top)}"; if !(__mbt_aa_3) { panic("assertion failed at back_to_top_wbtest.mbt:34: " + __mbt_aa_4) } }
-  { let __mbt_aa_5 = (t.list_offset(), t.visible().0, collections::opt_unwrap(bar.told).active); let __mbt_aa_6 = (top, first, Some("chats")); if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at back_to_top_wbtest.mbt:35") } }
+  if !(away > top + 100.0) { panic("assertion failed at back_to_top_wbtest.mbt:33: scrolled to \{dmath::format_double_shortest(away)} from \{dmath::format_double_shortest(top)}") }
+  if !(mid < away && mid > top) { panic("assertion failed at back_to_top_wbtest.mbt:34: on its way at \{dmath::format_double_shortest(mid)}, from \{dmath::format_double_shortest(away)} to \{dmath::format_double_shortest(top)}") }
+  if !((t.list_offset(), t.visible().0, collections::opt_unwrap(bar.told).active) == (top, first, Some("chats"))) { panic("assert_eq failed at back_to_top_wbtest.mbt:35") }
 }
 
 ///|
@@ -52,7 +52,7 @@ test "小屏 bar: the chats' tab tapped again, its list far down: at its top, th
   let (xs, y) = bar_places_at()
   t.tap(xs[0], y)
   t.run_for(to_top_past_ms)
-  { let __mbt_aa_7 = (t.list_offset(), t.visible().0, collections::opt_unwrap(bar.told).active); let __mbt_aa_8 = (top, first, Some("chats")); if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at back_to_top_wbtest.mbt:48") } }
+  if !((t.list_offset(), t.visible().0, collections::opt_unwrap(bar.told).active) == (top, first, Some("chats"))) { panic("assert_eq failed at back_to_top_wbtest.mbt:48") }
 }
 
 ///|
@@ -70,7 +70,7 @@ test "小屏 bar: the chats' tab tapped again at its top: nothing moves; under r
   t.run_for(to_top_mid_ms)
   let at_once = t.list_offset()
   t.set_reduce_motion(false)
-  { let __mbt_aa_9 = (still, at_once); let __mbt_aa_10 = (top, top); if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at back_to_top_wbtest.mbt:66") } }
+  if !((still, at_once) == (top, top)) { panic("assert_eq failed at back_to_top_wbtest.mbt:66") }
 }
 
 ///|
@@ -114,11 +114,11 @@ test "大屏 rail: the lit chats pressed again, its sidebar's list down: back to
       let folded_after_back = sfdesk::side_folded()
       t.tap(kx + kw / 2.0, ky + kh / 2.0)
       t.run_for(to_top_past_ms)
-      { let __mbt_aa_12 = away > top + 100.0; let __mbt_aa_13 : String = "scrolled to \{dmath::format_double_shortest(away)} from \{dmath::format_double_shortest(top)}, the key \{key.label}"; if !(__mbt_aa_12) { panic("assertion failed at back_to_top_wbtest.mbt:110: " + __mbt_aa_13) } }
-      { let __mbt_aa_14 = (back, folded_after_back, sfdesk::side_folded()); let __mbt_aa_15 = (Some(top), false, true); if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at back_to_top_wbtest.mbt:111") } }
+      if !(away > top + 100.0) { panic("assertion failed at back_to_top_wbtest.mbt:110: scrolled to \{dmath::format_double_shortest(away)} from \{dmath::format_double_shortest(top)}, the key \{key.label}") }
+      if !((back, folded_after_back, sfdesk::side_folded()) == (Some(top), false, true)) { panic("assert_eq failed at back_to_top_wbtest.mbt:111") }
     }
     _ => {
-      { let __mbt_aa_11 = "no chats' key in the rail: \{collections::arr_map(keys, fn(b) { b.label }).join(", ")}"; panic("abort: fail at back_to_top_wbtest.mbt:100: " + __mbt_aa_11) }
+      panic("abort: fail at back_to_top_wbtest.mbt:100: no chats' key in the rail: \{collections::arr_map(keys, fn(b) { b.label }).join(", ")}")
     }
   }
 }

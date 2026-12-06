@@ -17,7 +17,7 @@ import "view"
 ///|
 /// A message row drawn as nodes (`mine_said_node`, `person_said_node`, or `agent_said_node`), for standalone tests.
 pub fn message_row_node(parent : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core? : Option[settings::Core]) -> Unit {
-  let core = match core { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let core = match core { Some(v) => v, None => Option::None }
 
   let now = signals::untracked(m)
   let key = fn() { "m:" + m().ts }

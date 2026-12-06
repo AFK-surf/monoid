@@ -258,7 +258,7 @@ pub fn update_asks() -> Bool {
 /// newer build found is handed to the host to be made ready (update_fetch_found): each time, so one that failed is
 /// tried again as the app is shown again (the host takes one it has, or has coming, as asked already).
 pub fn update_check(src : Source, now : Bool, done? : (String) -> Unit) -> Unit {
-  let done = match done { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let done = match done { Some(x) => x, None => fn(_) { } }
 
   let version = this_version()
   let source = match update.source {
@@ -355,7 +355,7 @@ fn update_fetch_found(v : codec::Json, now : Bool) -> Unit {
       let file = settings::text(Some(v), "file")
       let delta = match update_delta(v) {
         Some(d) =>
-        codec::Json::Object(({ let __mbt_pairs_360_24 : Array[(String, codec::Json)] = [("url", codec::Json::String((source.url)(settings::text(Some(d), "file")))), ("sha256", codec::Json::String(settings::text(Some(d), "sha256"))), ("size", codec::Json::Number(settings::number(Some(d), "size"), Option::None)), ("makes_sha256", codec::Json::String(settings::text(Some(d), "makesSha256"))), ("makes_size", codec::Json::Number(settings::number(Some(d), "makesSize"), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_360_24) })).stringify()
+        codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("url", codec::Json::String((source.url)(settings::text(Some(d), "file")))), ("sha256", codec::Json::String(settings::text(Some(d), "sha256"))), ("size", codec::Json::Number(settings::number(Some(d), "size"), Option::None)), ("makes_sha256", codec::Json::String(settings::text(Some(d), "makesSha256"))), ("makes_size", codec::Json::Number(settings::number(Some(d), "makesSize"), Option::None))]; collections::ordered_map_from_array(pairs) })).stringify()
         Option::None => ""
       }
       ui::update_fetch((source.url)(file), settings::text(Some(v), "sha256"), settings::number(Some(v), "size"), update_file_name(v), now, delta)
@@ -566,13 +566,12 @@ pub fn update_again_node(v : view::View, src : Source, active : () -> Bool) -> U
   // If the signed-in shell tears down on sign-out and remounts past `update_again_at`, `at_moment(due)` runs one
   // catch-up check and reschedules +1h.
   v.owns_while(cancel) |> ignore
-  let __mbt_cap_1_cancel = cancel; let __mbt_cap_1_src = src; let __mbt_cap_1_stop = stop; let __mbt_cap_1_v = v; ()
   v.reacts(active, fn(on) {
     if on {
       if update_again_at.v < 0.0 {
         update_again_at.v = sf::dmax(v.logic_at(), ui::clock_now()) + update_again_ms
       }
-      __mbt_local_update_again_node_arm_1(__mbt_cap_1_cancel, __mbt_cap_1_src, __mbt_cap_1_stop, __mbt_cap_1_v)
+      update_again_node_arm(cancel, src, stop, v)
     } else {
       cancel()
       update_again_at.v = -1.0
@@ -592,7 +591,7 @@ pub fn update_stands() -> settings::VersionNow {
     // the bar sweeping), not in other words for the while it takes
     .Checking if update.available.get() is Some(_) => {
       let under = update_stands_of(update_known())
-      { let __mbt_su_b_1 : settings::VersionNow = under; settings::VersionNow::{ newer: __mbt_su_b_1.newer, label: __mbt_su_b_1.label, note: sf::t("android-misc.updates.checking"), going: true, part: Option::None, ready: __mbt_su_b_1.ready, asks: __mbt_su_b_1.asks } }
+      settings::VersionNow::{ ..under, note: sf::t("android-misc.updates.checking"), going: true, part: Option::None }
     }
     now => update_stands_of(now)
   }
@@ -1008,17 +1007,17 @@ pub fn update_as_row() -> Option[(String, Option[Option[Double]], String)] {
     _ => Option::None
   }
 }
-fn __mbt_local_update_again_node_arm_1(__mbt_cap_1_cancel : () -> Unit, __mbt_cap_1_src : Source, __mbt_cap_1_stop : signals::Ref[() -> Unit], __mbt_cap_1_v : view::View) -> Unit {
-  __mbt_cap_1_cancel()
+fn update_again_node_arm(cancel : () -> Unit, src : Source, stop : signals::Ref[() -> Unit], v_ : view::View) -> Unit {
+  cancel()
   let due = update_again_at.v
   if due < 0.0 {
     return
   }
-  __mbt_cap_1_stop.v = __mbt_cap_1_v.at_moment(due, later=true, fn() { // det-ok(page-at-moment): hourly background update check timer, not UI presence/transition
-    __mbt_cap_1_stop.v = fn() { }
-    let now = sf::dmax(__mbt_cap_1_v.logic_at(), ui::clock_now())
+  stop.v = v_.at_moment(due, later=true, fn() { // det-ok(page-at-moment): hourly background update check timer, not UI presence/transition
+    stop.v = fn() { }
+    let now = sf::dmax(v_.logic_at(), ui::clock_now())
     update_again_at.v = now + update_again_ms
-    __mbt_local_update_again_node_arm_1(__mbt_cap_1_cancel, __mbt_cap_1_src, __mbt_cap_1_stop, __mbt_cap_1_v)
-    update_check(__mbt_cap_1_src, false)
+    update_again_node_arm(cancel, src, stop, v_)
+    update_check(src, false)
   }, loc="src/sfbase/updates.mbt:608:16-614:7@stillfail")
 }

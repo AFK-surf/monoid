@@ -42,8 +42,8 @@ pub fn menu_bar_json(prefs : Option[codec::Json], in_chat : Bool) -> String {
     }
     let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("title", codec::Json::String(menu_tr(title))), ("action", codec::Json::String(action)), ("enabled", (if enabled { codec::Json::True } else { codec::Json::False }))])
     match settings::keys_of(prefs, action) {
-      __mbt_ap_1 if __mbt_ap_1.length() >= 1 && (match __mbt_ap_1[0] { first => true, _ => false }) => match __mbt_ap_1[0] { first => o.set("keys", codec::Json::String(first)), _ => panic("unreachable") }
-      __mbt_ap_2 if __mbt_ap_2.length() == 0 => ()
+      xs if xs.length() >= 1 && (match xs[0] { first => true, _ => false }) => match xs[0] { first => o.set("keys", codec::Json::String(first)), _ => panic("unreachable") }
+      arr if arr.length() == 0 => ()
       _ => panic("unreachable")
     }
     codec::Json::Object(o)

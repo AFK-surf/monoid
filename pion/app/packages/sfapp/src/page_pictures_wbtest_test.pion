@@ -42,11 +42,11 @@ fn face_open(wide : Bool, waits : Bool, decode_ms : Double, mode : String, page 
       _ => done(Some(other))
     }
   })
-  let src : sfbase::Source = { let __mbt_su_b_1 = sffixture::round_trip_again(sffixture::fixture(mode), 0.0); let __mbt_su_f_2 : () -> Bool = fn() { true }; let __mbt_su_f_3 : () -> Bool = fn() { true }; let __mbt_su_f_4 : (String, Int) -> String = fn(url, stint) {
+  let src : sfbase::Source = sfbase::Source::{ ..sffixture::round_trip_again(sffixture::fixture(mode), 0.0), reads_ahead: fn() { true }, gates_opens: fn() { true }, picture: fn(url, stint) {
     let key = (faces.shown)(url, stint)
     sfbase::picture_gated(key)
     key
-  }; let __mbt_su_f_5 : (String) -> Bool = fn(url) { waits && (faces.waits)(url) }; sfbase::Source::{ ..__mbt_su_b_1, reads_ahead: __mbt_su_f_2, gates_opens: __mbt_su_f_3, picture: __mbt_su_f_4, picture_waits: __mbt_su_f_5 } }
+  }, picture_waits: fn(url) { waits && (faces.waits)(url) } }
   let (w, h) = if wide { (1280.0, 800.0) } else { (390.0, 844.0) }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, loc="src/sfapp/page_pictures_wbtest.mbt:61:11-61:78@stillfail")
   t.decode_bytes_after(bytes, decode_ms)
@@ -89,26 +89,26 @@ test "a chat opened whose person's face the device holds but decodes 50 ms late:
       // (drawn by the frame its words first show in, or before: on 小屏 the page slides in, the face with it)
       // (drawn by the frame its words first show in, or before: on 小屏 the page slides in, the face with it)
       (Some(w), Some(f)) if f <= w && w >= 50.0 => ()
-      _ => faults.push("\{at}: its words first drawn at \{match (words) { Some(__mbt_dbg_o_0) => repr_some(dmath::format_double_shortest(__mbt_dbg_o_0)), None => "None" }}, the face at \{match (face) { Some(__mbt_dbg_o_0) => repr_some(dmath::format_double_shortest(__mbt_dbg_o_0)), None => "None" }} (ms after the press)")
+      _ => faults.push("\{at}: its words first drawn at \{match (words) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" }}, the face at \{match (face) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" }} (ms after the press)")
     }
     let (words, face) = chat(false, 50.0)
     match (words, face) {
       (Some(w), Some(f)) if w < f => ()
-      _ => faults.push("\{at}, not waited for: its words first drawn at \{match (words) { Some(__mbt_dbg_o_0) => repr_some(dmath::format_double_shortest(__mbt_dbg_o_0)), None => "None" }}, the face at \{match (face) { Some(__mbt_dbg_o_0) => repr_some(dmath::format_double_shortest(__mbt_dbg_o_0)), None => "None" }}")
+      _ => faults.push("\{at}, not waited for: its words first drawn at \{match (words) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" }}, the face at \{match (face) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" }}")
     }
     // (one never decoded: waited for page_local_ms at most, then the page as it is)
     let (words, face) = chat(true, 600000.0)
     match (words, face) {
       (Some(w), None) if w >= page_local_ms && w < page_local_ms + ui::move_most_ms => ()
-      _ => faults.push("\{at}, never decoded: its words first drawn at \{match (words) { Some(__mbt_dbg_o_0) => repr_some(dmath::format_double_shortest(__mbt_dbg_o_0)), None => "None" }}, the face at \{match (face) { Some(__mbt_dbg_o_0) => repr_some(dmath::format_double_shortest(__mbt_dbg_o_0)), None => "None" }}")
+      _ => faults.push("\{at}, never decoded: its words first drawn at \{match (words) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" }}, the face at \{match (face) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" }}")
     }
     // (one not on the device, the network bringing it 300 ms later: never waited for, the face as it comes)
     let (words, face) = face_open(wide, true, 50.0, "chat-compose", .Chat(layer_chat), layer_chat_words, sffixture::ana_face, net_ms=300.0)
     let (unheld, _) = chat(false, 50.0)
     match (words, face, unheld) {
       (Some(w), Some(f), Some(u)) if w == u && f >= 300.0 => ()
-      _ => faults.push("\{at}, not on the device: its words first drawn at \{match (words) { Some(__mbt_dbg_o_0) => repr_some(dmath::format_double_shortest(__mbt_dbg_o_0)), None => "None" }} (\{match (unheld) { Some(__mbt_dbg_o_0) => repr_some(dmath::format_double_shortest(__mbt_dbg_o_0)), None => "None" }} not waited for), the face at \{match (face) { Some(__mbt_dbg_o_0) => repr_some(dmath::format_double_shortest(__mbt_dbg_o_0)), None => "None" }}")
+      _ => faults.push("\{at}, not on the device: its words first drawn at \{match (words) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" }} (\{match (unheld) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" }} not waited for), the face at \{match (face) { Some(v) => repr_some(dmath::format_double_shortest(v)), None => "None" }}")
     }
   }
-  { let __mbt_aa_6 = faults; if !(__mbt_aa_6 == []) { panic("assert_eq failed at page_pictures_wbtest.mbt:131") } }
+  if !(faults == []) { panic("assert_eq failed at page_pictures_wbtest.mbt:131") }
 }

@@ -15,7 +15,7 @@ fn sources() -> collections::OrderedMap[String, Array[String]] {
     Some(m) => m
     Option::None => {
       let m : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
-      let text = utf16::decode_utf8_lossy(({ let __mbt_sl_1 = carried("sources.txt"); collections::bytes_slice(__mbt_sl_1, 0, __mbt_sl_1.length()) }))
+      let text = utf16::decode_utf8_lossy(({ let xs = carried("sources.txt"); collections::bytes_slice(xs, 0, xs.length()) }))
       let mut path = ""
       let mut lines : Array[String] = []
       for l in text.split("\n") {
@@ -43,7 +43,7 @@ fn sources() -> collections::OrderedMap[String, Array[String]] {
 /// How many spaces a line starts with.
 fn indent(line : String) -> Int {
   let mut n = 0
-  { let __mbt_s_43 = line; let __mbt_sn_43 = __mbt_s_43.length(); let mut __mbt_sp_43 = 0; while __mbt_sp_43 < __mbt_sn_43 { let (__mbt_ch_43, __mbt_spn_43) = utf16::cursor_step(__mbt_s_43, __mbt_sp_43); __mbt_sp_43 = __mbt_spn_43; let c = __mbt_ch_43;
+  { let s = line; let len = s.length(); let mut at = 0; while at < len { let (ch, next) = utf16::cursor_step(s, at); at = next; let c = ch;
     if c != ' ' {
       break
     }

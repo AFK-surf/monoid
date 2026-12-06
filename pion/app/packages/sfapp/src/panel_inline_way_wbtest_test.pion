@@ -57,7 +57,7 @@ test "大屏: the side panel opened and shut, someone's message's name goes with
     return
   }
   let heads = panel_way_heads()
-  { let __mbt_aa_1 = heads.length() > 200; let __mbt_aa_2 : String = "frames with the message seen: \{heads.length()}"; if !(__mbt_aa_1) { panic("assertion failed at panel_inline_way_wbtest.mbt:59: " + __mbt_aa_2) } }
+  if !(heads.length() > 200) { panic("assertion failed at panel_inline_way_wbtest.mbt:59: frames with the message seen: \{heads.length()}") }
   let steps = []
   for i in 1..<heads.length() {
     let (at, nx, bx) = heads[i]
@@ -67,9 +67,9 @@ test "大屏: the side panel opened and shut, someone's message's name goes with
       steps.push("@\{dmath::format_double_shortest(dmath::round_half_up(at))}: name \{dmath::format_double_shortest(nx0)} → \{dmath::format_double_shortest(nx)}, words \{dmath::format_double_shortest(bx0)} → \{dmath::format_double_shortest(bx)}")
     }
   }
-  { let __mbt_aa_3 = steps; if !(__mbt_aa_3 == []) { panic("assert_eq failed at panel_inline_way_wbtest.mbt:69") } }
+  if !(steps == []) { panic("assert_eq failed at panel_inline_way_wbtest.mbt:69") }
   // (and where it rests, as wide as the column is laid out once each way is over: inline beside the panel, the name in
   // past the picture, 25 more than its words; out in the margin with it shut, at its words' start)
   let (_, nx, bx) = heads[heads.length() - 1]
-  { let __mbt_aa_4 = (nx - bx).abs() < 0.5; let __mbt_aa_5 : String = "at rest, the panel shut: name at \{dmath::format_double_shortest(nx)}, words at \{dmath::format_double_shortest(bx)}"; if !(__mbt_aa_4) { panic("assertion failed at panel_inline_way_wbtest.mbt:73: " + __mbt_aa_5) } }
+  if !((nx - bx).abs() < 0.5) { panic("assertion failed at panel_inline_way_wbtest.mbt:73: at rest, the panel shut: name at \{dmath::format_double_shortest(nx)}, words at \{dmath::format_double_shortest(bx)}") }
 }

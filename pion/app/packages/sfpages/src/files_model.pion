@@ -38,7 +38,7 @@ pub struct Favorite {
 fn favorites_read(src : sfbase::Source, ws : String, key : String) -> Array[Favorite] {
   let raw = settings::text(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, key), ws)
   let out : Array[Favorite] = []
-  match (match codec::parse_json(raw) { Ok(__mbt_ok_35) => __mbt_ok_35, Err(_) => codec::Json::Null }) {
+  match (match codec::parse_json(raw) { Ok(v) => v, Err(_) => codec::Json::Null }) {
     codec::Json::Array(list) =>
     { for f in list {
       let f = Some(f)
@@ -314,7 +314,7 @@ pub fn drive_folder_held(src : sfbase::Source, station : String, root : String, 
 
 ///|
 fn drive_folder_where(station : String, root : String, path : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_350_3 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(__mbt_pairs_350_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -342,7 +342,7 @@ pub fn opener_of(kind : String) -> String {
 ///|
 /// What a change set going said should it fail (useAct): 没能{what}：{error} in the toast; `done` once done.
 pub fn act_said(what : String, done? : String) -> (Result[codec::Json, codec::Json]) -> Unit {
-  let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
+  let done = match done { Some(v) => v, None => "" }
 
   fn(r) {
     match r {
@@ -499,7 +499,7 @@ pub fn remove_entries(src : sfbase::Source, st : sfbase::DvStation, items : Arra
 /// What is asked before something goes for good (Confirm): the one, the folder, or how many; 删除 does it.
 fn ask_remove(src : sfbase::Source, asking : Array[(sfbase::DriveAt, sfbase::DvEntry)]) -> Unit {
   let (title, facts) = match asking {
-    __mbt_ap_1 if __mbt_ap_1.length() == 1 && (match __mbt_ap_1[0] { (_, e) => true, _ => false }) => match __mbt_ap_1[0] { (_, e) => (sf::t(if e.dir { "web-pages.drive.deleteFolderAsk" } else { "web-pages.drive.deleteAsk" }), [(sf::t(if e.dir { "common.confirmFact.folder" } else { "common.confirmFact.file" }), e.name)]), _ => panic("unreachable") }
+    xs if xs.length() == 1 && (match xs[0] { (_, e) => true, _ => false }) => match xs[0] { (_, e) => (sf::t(if e.dir { "web-pages.drive.deleteFolderAsk" } else { "web-pages.drive.deleteAsk" }), [(sf::t(if e.dir { "common.confirmFact.folder" } else { "common.confirmFact.file" }), e.name)]), _ => panic("unreachable") }
     many => (sf::t("web-pages.drive.deleteManyAsk"), [(sf::t("common.confirmFact.count"), many.length().to_string())])
   }
   let words = if collections::arr_iter(asking).any(fn(x) { x.1.dir }) {

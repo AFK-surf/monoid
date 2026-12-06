@@ -19,7 +19,7 @@ import "view"
 /// What the core says of workspace `ws`'s stations whose newer release waits for this person (its `stationUpdates`),
 /// None till it is answered.
 pub fn station_updates_now(core : settings::Core, ws : String) -> Option[codec::Json] {
-  (core.topic)("stationUpdates", ({ let __mbt_pairs_13_34 : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_13_34) })).get().value
+  (core.topic)("stationUpdates", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value
 }
 
 ///|

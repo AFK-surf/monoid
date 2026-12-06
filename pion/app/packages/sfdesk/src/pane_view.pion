@@ -180,7 +180,7 @@ struct RoomHeld {
 // moved to 00_init_order.pion: room_held
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_pane_view_mbt_1
+// moved to 00_init_order.pion: init_pane_view
 
 ///|
 fn pane_room(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> PaneRoom {
@@ -194,7 +194,7 @@ fn pane_room(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> PaneRo
     Some(h) if physical_equal(h.src, src) && h.ww == ww && (physical_equal(h.w, w) || h.w == w) && same_board(h.board, board_frame_src.v) => h.room
     _ => {
       let room = signals::untracked(fn() { signals::computed(fn(_) { pane_room_now(src, w, ww) }, loc="src/sfdesk/pane_view.mbt:188:44-188:98@stillfail") })
-      { let __mbt_r = room_held; __mbt_r.v = (Some(RoomHeld::{ src: src, board: board_frame_src.v, w: w, ww: ww, room: room })) }
+      { let r = room_held; r.v = (Some(RoomHeld::{ src: src, board: board_frame_src.v, w: w, ww: ww, room: room })) }
       room
     }
   }
@@ -323,9 +323,9 @@ fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
 /// the page's panel, its line and the closed bar's shadow), the sidebar `s` wide in its column `col`, the bars `top` and
 /// `foot` clear: where it closes from as the tape is left for a place with no sidebar of its own (pane_view).
 fn fold_look_tape(s : Double, col : Double, top : Double, foot : Double, x? : Double) -> FoldLook {
-  let x = match x { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let x = match x { Some(v) => v, None => 0.0 }
 
-  { let __mbt_su_b_1 : FoldLook = fold_look_of(PaneRoom::{ gated: false, bare: false, crowded: false, on_fold: Option::None, bar: false, peek: false, s: s, top: top, foot: foot }, 0.0); FoldLook::{ x: x, col: col, aside: __mbt_su_b_1.aside, bar_pl: __mbt_su_b_1.bar_pl, bar_ml: __mbt_su_b_1.bar_ml, bar_mr: __mbt_su_b_1.bar_mr, brand: __mbt_su_b_1.brand, band: __mbt_su_b_1.band, mark: __mbt_su_b_1.mark, ml: bar_in_now(), mt: bar_in_now(), mr: bar_gap_now(), mb: bar_in_now(), line: 1.0, showing: __mbt_su_b_1.showing, blur: closed_shadow.0, fall: closed_shadow.1, shade: closed_shadow.2, corner: __mbt_su_b_1.corner, glass: 0.0, ground: apart_ground(), side_w: __mbt_su_b_1.side_w, rail_w: __mbt_su_b_1.rail_w, rail_pl: __mbt_su_b_1.rail_pl, rail_pt: __mbt_su_b_1.rail_pt, rail_pb: __mbt_su_b_1.rail_pb, rail_top: __mbt_su_b_1.rail_top, edge: __mbt_su_b_1.edge } }
+  FoldLook::{ ..fold_look_of(PaneRoom::{ gated: false, bare: false, crowded: false, on_fold: Option::None, bar: false, peek: false, s: s, top: top, foot: foot }, 0.0), x: x, col: col, ml: bar_in_now(), mt: bar_in_now(), mr: bar_gap_now(), mb: bar_in_now(), line: 1.0, blur: closed_shadow.0, fall: closed_shadow.1, shade: closed_shadow.2, glass: 0.0, ground: apart_ground() }
 }
 
 ///|
@@ -524,7 +524,7 @@ fn fold_put(to : FoldLook, at : Double) -> Unit {
 /// rail a control's answer past it (`@sf.dur_ms`), so it still shows as the drawer reaches the rail and goes from there
 /// over time.
 fn fold_glass_goes(to : FoldLook, at : Double, move_ms? : Double) -> Unit {
-  let move_ms = match move_ms { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let move_ms = match move_ms { Some(v) => v, None => 0.0 }
 
   let g = fold_goes.glass
   if to.glass == g.target() {

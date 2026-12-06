@@ -75,7 +75,7 @@ fn adb_reset() -> Unit {
 /// The host said what the phone has now (its message on "native:adb.phone": Wireless debugging switched, the app back
 /// from Settings): src/sfapp/app.mbt hands it here.
 pub fn adb_phone_said(json : String) -> Unit {
-  adb_host.phone.set(Some(match codec::parse_json(json) { Ok(__mbt_ok_5) => __mbt_ok_5, Err(_) => return }))
+  adb_host.phone.set(Some(match codec::parse_json(json) { Ok(v) => v, Err(_) => return }))
 }
 
 ///|
@@ -185,7 +185,7 @@ pub fn adb_lend_view(all : Option[codec::Json], address : String) -> Option[code
   match found_lend {
     Some(codec::Json::Object(l)) => {
       let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      { let __mbt_mit_183 = collections::ordered_map_iter_lazy(l); while true { match (__mbt_mit_183.next)() { Some((k, v)) => {
+      { let it = collections::ordered_map_iter_lazy(l); while true { match (it.next)() { Some((k, v)) => {
         out.set(k, v)
       }, None => break } } }
       out.set("sharing", codec::Json::True)
@@ -204,10 +204,10 @@ pub fn adb_lend_view(all : Option[codec::Json], address : String) -> Option[code
 ///|
 /// A step for adb_next to say.
 fn step_of(title : String, sub? : String, go? : String, doing? : String, act? : String) -> Option[AdbStep] {
-  let sub = match sub { Some(__mbt_v) => __mbt_v, None => "" }
-  let go = match go { Some(__mbt_v) => __mbt_v, None => "" }
-  let doing = match doing { Some(__mbt_v) => __mbt_v, None => "" }
-  let act = match act { Some(__mbt_v) => __mbt_v, None => "" }
+  let sub = match sub { Some(v) => v, None => "" }
+  let go = match go { Some(v) => v, None => "" }
+  let doing = match doing { Some(v) => v, None => "" }
+  let act = match act { Some(v) => v, None => "" }
 
   Some(AdbStep::{ title: title, sub: sub, go: go, doing: doing, act: act })
 }
@@ -269,7 +269,7 @@ pub fn adb_step_of(core : Core, station : String, phone : Option[codec::Json]) -
 /// (`wifi`) opened; Wireless debugging turned on by the app (`switch`) or in Settings (`wireless`), the pairing dialog
 /// opened beside the app (`pairing`), the code asked for and paired with (`code`, with `station`'s lending).
 pub fn adb_do(core : Core, what : String, station? : String) -> Unit {
-  let station = match station { Some(__mbt_v) => __mbt_v, None => "" }
+  let station = match station { Some(v) => v, None => "" }
 
   match what {
     "on" => adb_turn(core, true)
@@ -280,7 +280,7 @@ pub fn adb_do(core : Core, what : String, station? : String) -> Unit {
     "code" =>
     ask(tr("android-misc.adb.pair.ask"), "", tr("android-misc.adb.code"), tr("android-misc.adb.pair.action"), hint=tr("android-misc.adb.pair.hint"), fn(code) {
       let digits = StringBuilder()
-      { let __mbt_s_278 = code; let __mbt_sn_278 = __mbt_s_278.length(); let mut __mbt_sp_278 = 0; while __mbt_sp_278 < __mbt_sn_278 { let (__mbt_ch_278, __mbt_spn_278) = utf16::cursor_step(__mbt_s_278, __mbt_sp_278); __mbt_sp_278 = __mbt_spn_278; let ch = __mbt_ch_278;
+      { let s = code; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
         if ch >= '0' && ch <= '9' {
           digits.write_char(ch)
         }
@@ -337,7 +337,7 @@ pub fn station_ask(here : Here, address : String) -> (String, collections::Order
 
 ///|
 fn station_ask_in(scope_ : String, address : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("station", ({ let __mbt_pairs_353_15 : Array[(String, codec::Json)] = [("scope", str(scope_)), ("station", str(address))]; collections::ordered_map_from_array(__mbt_pairs_353_15) }))
+  ("station", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(scope_)), ("station", str(address))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -360,7 +360,7 @@ pub fn station_part(core : Core, here : Here, address : String, part : String) -
 
 ///|
 fn station_part_in(core : Core, scope_ : String, address : String, part : String) -> Option[codec::Json] {
-  (core.topic)("stationPart", ({ let __mbt_pairs_376_31 : Array[(String, codec::Json)] = [("scope", str(scope_)), ("station", str(address)), ("part", str(part))]; collections::ordered_map_from_array(__mbt_pairs_376_31) })).get().value
+  (core.topic)("stationPart", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(scope_)), ("station", str(address)), ("part", str(part))]; collections::ordered_map_from_array(pairs) })).get().value
 }
 
 ///|
@@ -370,7 +370,7 @@ fn station_part_in(core : Core, scope_ : String, address : String, part : String
 /// workspace the address is of (`here`'s for one without it); a list of connects reads their rows (`connects`), never
 /// one whole (the user, 2026-11-10).
 pub fn connect_read(core : Core, here : Here, address : String, id : String) -> Read {
-  (core.topic)("connect", ({ let __mbt_pairs_386_27 : Array[(String, codec::Json)] = [("scope", str(station_scope(here, address))), ("station", str(address)), ("id", str(id))]; collections::ordered_map_from_array(__mbt_pairs_386_27) })).get()
+  (core.topic)("connect", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(station_scope(here, address))), ("station", str(address)), ("id", str(id))]; collections::ordered_map_from_array(pairs) })).get()
 }
 
 ///|
@@ -398,7 +398,7 @@ pub fn connect_candidates(core : Core, here : Here, address : String, id : Strin
 /// What `connectCandidates` is asked with for connect `id` of station `address` (connect_candidates'), for what holds it
 /// ahead of the choice that reads it.
 pub fn connect_candidates_asked(here : Here, address : String, id : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_414_3 : Array[(String, codec::Json)] = [("scope", str(station_scope(here, address))), ("station", str(address)), ("id", str(id))]; collections::ordered_map_from_array(__mbt_pairs_414_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("scope", str(station_scope(here, address))), ("station", str(address)), ("id", str(id))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -408,14 +408,14 @@ pub fn connect_candidates_asked(here : Here, address : String, id : String) -> c
 /// a station (sfpages accounts.mbt); the account's page of all its stations asks it by its key (profile_by_key_read). A
 /// list of accounts reads their rows (`profiles`), never one whole.
 pub fn profile_read(core : Core, here : Here, address : String, id : String) -> Read {
-  (core.topic)("profile", ({ let __mbt_pairs_424_27 : Array[(String, codec::Json)] = [("scope", str(station_scope(here, address))), ("station", str(address)), ("id", str(id))]; collections::ordered_map_from_array(__mbt_pairs_424_27) })).get()
+  (core.topic)("profile", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(station_scope(here, address))), ("station", str(address)), ("id", str(id))]; collections::ordered_map_from_array(pairs) })).get()
 }
 
 ///|
 /// One account of the workspace whole (profile_read), by its key (a row's `key`): the account's page of all its
 /// stations (profile_new.mbt), null where the workspace has no such account.
 pub fn profile_by_key_read(core : Core, here : Here, key : String) -> Read {
-  (core.topic)("profile", ({ let __mbt_pairs_431_27 : Array[(String, codec::Json)] = [("scope", str(here.workspace)), ("key", str(key))]; collections::ordered_map_from_array(__mbt_pairs_431_27) })).get()
+  (core.topic)("profile", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(here.workspace)), ("key", str(key))]; collections::ordered_map_from_array(pairs) })).get()
 }
 
 ///|
@@ -473,7 +473,7 @@ fn adb_lent(view : Option[codec::Json], focus : String) -> Array[(String, Option
 ///|
 /// A lent station's name, as its workspace's station rows say it (its address's last part till they have).
 fn adb_station_name(core : Core, address : String) -> String {
-  match (core.topic)("stations", ({ let __mbt_pairs_489_34 : Array[(String, codec::Json)] = [("scope", str(workspace_of(address)))]; collections::ordered_map_from_array(__mbt_pairs_489_34) })).get().value {
+  match (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(workspace_of(address)))]; collections::ordered_map_from_array(pairs) })).get().value {
     Some(Array(a)) => {
       for s in a {
         if text(Some(s), "station") == address {

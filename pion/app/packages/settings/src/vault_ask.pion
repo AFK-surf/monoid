@@ -96,7 +96,7 @@ fn describe_title_runs(ask : Asked, named : (String) -> text::Run, words : (Stri
 /// its own, all of them where the card's words start, so the card has one edge (the user, 2026-11-12:
 /// 「感觉视觉上还不够清晰」, 「你这样会导致对齐是错的」).
 fn describe_words_runs(was : Bool, words : String, strong? : Bool) -> Array[text::Run] {
-  let strong = match strong { Some(__mbt_v) => __mbt_v, None => false }
+  let strong = match strong { Some(v) => v, None => false }
 
   let t = sf::theme()
   if was {
@@ -342,7 +342,7 @@ pub enum Answer {
 /// How a request is answered here as its card says it (`answer`, `lasts`: its `vaultAsk`'s), the core having answered
 /// that with its message from the vault it holds: nothing more is asked of it. Not the viewer's (`mine`), `who`'s.
 pub fn card_answer(answer : String, lasts : String, mine : Bool, who? : Option[String]) -> Answer {
-  let who = match who { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let who = match who { Some(v) => v, None => Option::None }
 
   if !mine {
     return match who {
@@ -538,7 +538,7 @@ fn ended_name(name : String) -> text::Run {
 ///|
 /// The workspace's vaults as the core has them (`vaults`: its requests, whether keys are kept here).
 fn vaults_of(core : Core, ws : String) -> Option[codec::Json] {
-  (core.topic)("vaults", ({ let __mbt_pairs_474_26 : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(__mbt_pairs_474_26) })).get().value
+  (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(pairs) })).get().value
 }
 
 ///|

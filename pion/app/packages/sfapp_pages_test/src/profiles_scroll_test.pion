@@ -22,17 +22,17 @@ test "profiles: the sidebar thumb is outside its rows, dragging it scrolls witho
   t.wheel(260.0, 200.0, 100.0)
   t.run_for(ui::scrollbar_fade_ms)
   let bar = profiles_side_bar(t)
-  { let __mbt_aa_1 = bar.0 >= row.x + row.w; if !(__mbt_aa_1) { panic("assertion failed at profiles_scroll_test.mbt:19: expected true") } }
+  if !(bar.0 >= row.x + row.w) { panic("assertion failed at profiles_scroll_test.mbt:19: expected true") }
   // (as far in from the panel's edge as a bar is from what holds it: what the panel holds reaches its edge, under its
   // line)
-  { let __mbt_aa_2 = bar.0 + bar.2; let __mbt_aa_3 = edge - ui::scroll_bar_inset; if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at profiles_scroll_test.mbt:22") } }
+  if !((bar.0 + bar.2) == (edge - ui::scroll_bar_inset)) { panic("assert_eq failed at profiles_scroll_test.mbt:22") }
   let x = bar.0 + bar.2 / 2.0
   let y = bar.1 + bar.3 / 2.0
   t.move_to(x, y)
   t.drag(x, y, x, y - 80.0)
-  { let __mbt_aa_4 = profiles_side_bar(t).1 < bar.1; if !(__mbt_aa_4) { panic("assertion failed at profiles_scroll_test.mbt:27: expected true") } }
-  { let __mbt_aa_5 = sfdesk::wide.side_w.get(); let __mbt_aa_6 = width; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at profiles_scroll_test.mbt:28") } }
-  { let __mbt_aa_7 = sfdesk::wide.folded.get(); if __mbt_aa_7 { panic("assertion failed at profiles_scroll_test.mbt:29: expected false") } }
+  if !(profiles_side_bar(t).1 < bar.1) { panic("assertion failed at profiles_scroll_test.mbt:27: expected true") }
+  if !(sfdesk::wide.side_w.get() == width) { panic("assert_eq failed at profiles_scroll_test.mbt:28") }
+  if sfdesk::wide.folded.get() { panic("assertion failed at profiles_scroll_test.mbt:29: expected false") }
   t.drag(edge + 2.0, 200.0, edge + 62.0, 200.0)
-  { let __mbt_aa_8 = sfdesk::wide.side_w.get(); let __mbt_aa_9 = width + 60.0; if !(__mbt_aa_8 == __mbt_aa_9) { panic("assert_eq failed at profiles_scroll_test.mbt:31") } }
+  if !(sfdesk::wide.side_w.get() == (width + 60.0)) { panic("assert_eq failed at profiles_scroll_test.mbt:31") }
 }

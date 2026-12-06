@@ -12,6 +12,6 @@ test "a station with a home offers all its files without listing old pins" {
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=2400.0, platform=2, loc="src/sfapp_pages_test/files_station_summary_test.mbt:7:11-7:101@stillfail")
   sfbase::open_setting("station:ws1/st1")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1 = t.find("打开文件") is Some(_); let __mbt_aa_2 : String = "all files remain reachable"; if !(__mbt_aa_1) { panic("assertion failed at files_station_summary_test.mbt:10: " + __mbt_aa_2) } }
-  { let __mbt_aa_3 = t.find("/Users/lin/文档") is Option::None; let __mbt_aa_4 : String = "old pins are not the station's file list"; if !(__mbt_aa_3) { panic("assertion failed at files_station_summary_test.mbt:11: " + __mbt_aa_4) } }
+  if !(t.find("打开文件") is Some(_)) { panic("assertion failed at files_station_summary_test.mbt:10: all files remain reachable") }
+  if !(t.find("/Users/lin/文档") is Option::None) { panic("assertion failed at files_station_summary_test.mbt:11: old pins are not the station's file list") }
 }

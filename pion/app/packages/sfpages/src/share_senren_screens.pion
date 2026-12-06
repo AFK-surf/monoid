@@ -32,7 +32,7 @@ fn gc_unit(value : String) -> String {
   let b = StringBuilder()
   let mut seen = false
   let mut started = false
-  { let __mbt_s_22 = value; let __mbt_sn_22 = __mbt_s_22.length(); let mut __mbt_sp_22 = 0; while __mbt_sp_22 < __mbt_sn_22 { let (__mbt_ch_22, __mbt_spn_22) = utf16::cursor_step(__mbt_s_22, __mbt_sp_22); __mbt_sp_22 = __mbt_spn_22; let ch = __mbt_ch_22;
+  { let s = value; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if !started {
       if (ch >= '0' && ch <= '9') || ch == '.' || ch == ',' {
         seen = true
@@ -145,7 +145,7 @@ fn gc_edged(c : Pen, runs : () -> Array[text::Run], style : ui::TextStyle, edge 
 fn gc_spread(words : String) -> String {
   let b = StringBuilder()
   let mut first = true
-  { let __mbt_s_136 = words; let __mbt_sn_136 = __mbt_s_136.length(); let mut __mbt_sp_136 = 0; while __mbt_sp_136 < __mbt_sn_136 { let (__mbt_ch_136, __mbt_spn_136) = utf16::cursor_step(__mbt_s_136, __mbt_sp_136); __mbt_sp_136 = __mbt_spn_136; let ch = __mbt_ch_136;
+  { let s = words; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if !first {
       b.write_char(' ')
     }
@@ -162,7 +162,7 @@ fn gc_spread_han(words : String) -> String {
   let b = StringBuilder()
   let mut last = ' '
   let mut first = true
-  { let __mbt_s_153 = words; let __mbt_sn_153 = __mbt_s_153.length(); let mut __mbt_sp_153 = 0; while __mbt_sp_153 < __mbt_sn_153 { let (__mbt_ch_153, __mbt_spn_153) = utf16::cursor_step(__mbt_s_153, __mbt_sp_153); __mbt_sp_153 = __mbt_spn_153; let ch = __mbt_ch_153;
+  { let s = words; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if !first && last.to_int() > 0x7F && ch.to_int() > 0x7F {
       b.write_char(' ')
     }
@@ -179,7 +179,7 @@ fn gc_spread_han(words : String) -> String {
 fn gc_caps(words : String, small : Double, spread : Bool) -> Array[text::Run] {
   let runs : Array[text::Run] = []
   let mut start = true
-  { let __mbt_s_170 = words; let __mbt_sn_170 = __mbt_s_170.length(); let mut __mbt_sp_170 = 0; while __mbt_sp_170 < __mbt_sn_170 { let (__mbt_ch_170, __mbt_spn_170) = utf16::cursor_step(__mbt_s_170, __mbt_sp_170); __mbt_sp_170 = __mbt_spn_170; let ch = __mbt_ch_170;
+  { let s = words; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if spread && runs.length() > 0 {
       runs.push(text::span(" "))
     }
@@ -280,9 +280,9 @@ fn gc_log10(x : Double) -> Double {
 ///|
 /// Points as a shape's outline has them (x0 y0 x1 y1 …), each moved by (`dx`, `dy`) and grown `k` times.
 fn gc_flat(pts : Array[(Double, Double)], dx? : Double, dy? : Double, k? : Double) -> Array[Double] {
-  let dx = match dx { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let dy = match dy { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let k = match k { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let dx = match dx { Some(v) => v, None => 0.0 }
+  let dy = match dy { Some(v) => v, None => 0.0 }
+  let k = match k { Some(v) => v, None => 1.0 }
 
   let out = []
   for p in pts {
@@ -319,9 +319,9 @@ fn gc_quad(out : Array[(Double, Double)], a : (Double, Double), b : (Double, Dou
 ///|
 /// An ellipse about (`cx`, `cy`), `rx` by `ry`, turned `turn` radians about (`ox`, `oy`): its points round.
 fn gc_ellipse(cx : Double, cy : Double, rx : Double, ry : Double, turn? : Double, ox? : Double, oy? : Double) -> Array[(Double, Double)] {
-  let turn = match turn { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let ox = match ox { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let oy = match oy { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let turn = match turn { Some(v) => v, None => 0.0 }
+  let ox = match ox { Some(v) => v, None => 0.0 }
+  let oy = match oy { Some(v) => v, None => 0.0 }
 
   let out = []
   let cs = gc_cos(turn)
@@ -1825,7 +1825,7 @@ fn ch_minutes(at : String) -> Int {
   let mut m = 0
   let mut colon = false
   let mut any = false
-  { let __mbt_s_2053 = at; let __mbt_sn_2053 = __mbt_s_2053.length(); let mut __mbt_sp_2053 = 0; while __mbt_sp_2053 < __mbt_sn_2053 { let (__mbt_ch_2053, __mbt_spn_2053) = utf16::cursor_step(__mbt_s_2053, __mbt_sp_2053); __mbt_sp_2053 = __mbt_spn_2053; let ch = __mbt_ch_2053;
+  { let s = at; let n = s.length(); let mut pos = 0; while pos < n { let (c, next) = utf16::cursor_step(s, pos); pos = next; let ch = c;
     if ch == ' ' {
       h = 0
       m = 0
@@ -2515,7 +2515,7 @@ fn swd_seal_words(c : Pen, words : () -> String, style : ui::TextStyle) -> Unit 
   for r in 0..<2 {
     sr_words(c, fn() {
       let chars : Array[String] = []
-      { let __mbt_s_2850 = words(); let __mbt_sn_2850 = __mbt_s_2850.length(); let mut __mbt_sp_2850 = 0; while __mbt_sp_2850 < __mbt_sn_2850 { let (__mbt_ch_2850, __mbt_spn_2850) = utf16::cursor_step(__mbt_s_2850, __mbt_sp_2850); __mbt_sp_2850 = __mbt_spn_2850; let ch = __mbt_ch_2850;
+      { let s = words(); let n = s.length(); let mut at = 0; while at < n { let (chr, next) = utf16::cursor_step(s, at); at = next; let ch = chr;
         chars.push(ch.to_string())
       } }
       let a = if r * 2 < chars.length() { chars[r * 2] } else { "" }

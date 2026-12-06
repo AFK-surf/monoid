@@ -30,7 +30,7 @@ fn asked_whole(n : Int) -> codec::Json {
 /// `base` whose workspace ws1 has the three stations of asked_whole, every topic of them answered from them.
 fn three_stations(base : sfbase::Source) -> sfbase::Source {
   let wholes = Some(codec::Json::Array([asked_whole(1), asked_whole(2), asked_whole(3)]))
-  { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let p = Some(codec::Json::Object(params))
     match name {
       "stations" =>
@@ -50,15 +50,15 @@ fn three_stations(base : sfbase::Source) -> sfbase::Source {
       // account whole of them)
       "profiles" => {
         let r = base.topic(name, params).get().snapshot()
-        { let __mbt_su_b_2 : sfbase::Topic = r; sfbase::Topic::{ value: settings::profiles_rows(settings::profiles_of_stations(r.value, wholes)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
+        sfbase::Topic::{ ..r, value: settings::profiles_rows(settings::profiles_of_stations(r.value, wholes)) }
       }
       "profile" => {
-        let r = base.topic("profiles", ({ let __mbt_pairs_75_42 : Array[(String, codec::Json)] = [("scope", collections::ordered_map_get_mapkey(params, "scope").unwrap_or(codec::Json::String("")))]; collections::ordered_map_from_array(__mbt_pairs_75_42) })).get().snapshot()
-        { let __mbt_su_b_3 : sfbase::Topic = r; sfbase::Topic::{ value: settings::profile_said(r.value, params), error: __mbt_su_b_3.error, version: __mbt_su_b_3.version } }
+        let r = base.topic("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", collections::ordered_map_get_mapkey(params, "scope").unwrap_or(codec::Json::String("")))]; collections::ordered_map_from_array(pairs) })).get().snapshot()
+        sfbase::Topic::{ ..r, value: settings::profile_said(r.value, params) }
       }
       _ => base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
+  } }
 }
 
 ///|
@@ -68,14 +68,14 @@ fn asked_phone(said : Array[String]) -> ui::Tester {
   sfapp::new_run()
   let heard = fn(h : String) {
     guard h.starts_with("out ") else { return }
-    let j = match codec::parse_json(utf16::exact_view(h, start=4)) { Ok(__mbt_ok_4) => __mbt_ok_4, Err(_) => return }
+    let j = match codec::parse_json(utf16::exact_view(h, start=4)) { Ok(v) => v, Err(_) => return }
     guard j is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, "subscribe") is Some(codec::Json::Object(sub)) && collections::ordered_map_get_mapkey(sub, "topic") is Some(codec::Json::String(topic)) else {
       return
     }
     let rest = collections::arr_filter(sub.to_array(), fn(kv) { kv.0 != "topic" })
     said.push(topic + " " + codec::Json::Object(collections::ordered_map_from_array(rest)).stringify())
   }
-  let src = { let __mbt_su_b_4 : sfbase::Source = sffixture::round_trip_again(three_stations(sffixture::fixture("home")), sfapptest::place_core_soon_ms, heard=heard); sfbase::Source::{ topic_read: __mbt_su_b_4.topic_read, topic_key: __mbt_su_b_4.topic_key, topic_keyed: __mbt_su_b_4.topic_keyed, topic_scope: __mbt_su_b_4.topic_scope, topic_alive: __mbt_su_b_4.topic_alive, topic_lease_own: __mbt_su_b_4.topic_lease_own, waits: __mbt_su_b_4.waits, generation: __mbt_su_b_4.generation, call: __mbt_su_b_4.call, call_bytes: __mbt_su_b_4.call_bytes, read_bytes: __mbt_su_b_4.read_bytes, read_going: __mbt_su_b_4.read_going, stream: __mbt_su_b_4.stream, cancel: __mbt_su_b_4.cancel, sign_in: __mbt_su_b_4.sign_in, signing_in: __mbt_su_b_4.signing_in, sign_in_step: __mbt_su_b_4.sign_in_step, picture: __mbt_su_b_4.picture, picture_waits: __mbt_su_b_4.picture_waits, fatal: __mbt_su_b_4.fatal, file: __mbt_su_b_4.file, poster: __mbt_su_b_4.poster, draft_picture: __mbt_su_b_4.draft_picture, images: __mbt_su_b_4.images, now: __mbt_su_b_4.now, leave: __mbt_su_b_4.leave, release: __mbt_su_b_4.release, refresh: __mbt_su_b_4.refresh, read_only: __mbt_su_b_4.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_4.asks_devices, asks_outline: __mbt_su_b_4.asks_outline, switches_ahead: __mbt_su_b_4.switches_ahead, asks_station_updates: __mbt_su_b_4.asks_station_updates, asks_station_move: __mbt_su_b_4.asks_station_move, asks_station_workspaces: __mbt_su_b_4.asks_station_workspaces, asks_terminals: __mbt_su_b_4.asks_terminals, asks_agent_rates: __mbt_su_b_4.asks_agent_rates, swr_views: __mbt_su_b_4.swr_views, gates_opens: __mbt_su_b_4.gates_opens } }
+  let src = sfbase::Source::{ ..sffixture::round_trip_again(three_stations(sffixture::fixture("home")), sfapptest::place_core_soon_ms, heard=heard), reads_ahead: fn() { true } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, loc="src/sfapp_pages_test/station_asks_test.mbt:99:11-99:88@stillfail")
   t.draw()
   t.run_for(sfapptest::place_core_soon_ms * 8.0)
@@ -93,9 +93,9 @@ fn asked_of(said : Array[String], topic : String) -> Array[String] {
 test "Home with the bar (小屏) at rest: the stations' rows subscribed once, no station's page nor part" {
   let said : Array[String] = []
   let _ = asked_phone(said)
-  { let __mbt_aa_5 = asked_of(said, "stations"); let __mbt_aa_6 = ["stations {\"scope\":\"ws1\"}"]; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at station_asks_test.mbt:116") } }
-  { let __mbt_aa_7 = asked_of(said, "station"); if !(__mbt_aa_7 == []) { panic("assert_eq failed at station_asks_test.mbt:117") } }
-  { let __mbt_aa_8 = asked_of(said, "stationPart"); if !(__mbt_aa_8 == []) { panic("assert_eq failed at station_asks_test.mbt:118") } }
+  if !(asked_of(said, "stations") == ["stations {\"scope\":\"ws1\"}"]) { panic("assert_eq failed at station_asks_test.mbt:116") }
+  if !(asked_of(said, "station") == []) { panic("assert_eq failed at station_asks_test.mbt:117") }
+  if !(asked_of(said, "stationPart") == []) { panic("assert_eq failed at station_asks_test.mbt:118") }
 }
 
 ///|
@@ -108,10 +108,10 @@ test "a station's page open: that station alone subscribed, no other's, no part"
   sfbase::app.nav.replace_above(1, [sfbase::Page::Setting(settings::Route::Station("ws1/st2"))])
   t.run_for(ui::move_most_ms)
   t.run_for(sfapptest::place_core_soon_ms * 4.0)
-  let now = ({ let __mbt_sl_9 = said; collections::array_slice_clamp(__mbt_sl_9, before, __mbt_sl_9.length()) })
-  { let __mbt_aa_10 = asked_of(now, "station"); let __mbt_aa_11 = ["station {\"scope\":\"ws1\",\"station\":\"ws1/st2\"}"]; if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at station_asks_test.mbt:132") } }
-  { let __mbt_aa_12 = asked_of(now, "stationPart"); if !(__mbt_aa_12 == []) { panic("assert_eq failed at station_asks_test.mbt:133") } }
-  { let __mbt_aa_13 = t.find("Maple") is Some(_); let __mbt_aa_14 : String = "its page shows it"; if !(__mbt_aa_13) { panic("assertion failed at station_asks_test.mbt:134: " + __mbt_aa_14) } }
+  let now = ({ let xs = said; collections::array_slice_clamp(xs, before, xs.length()) })
+  if !(asked_of(now, "station") == ["station {\"scope\":\"ws1\",\"station\":\"ws1/st2\"}"]) { panic("assert_eq failed at station_asks_test.mbt:132") }
+  if !(asked_of(now, "stationPart") == []) { panic("assert_eq failed at station_asks_test.mbt:133") }
+  if !(t.find("Maple") is Some(_)) { panic("assertion failed at station_asks_test.mbt:134: its page shows it") }
 }
 
 ///|
@@ -124,12 +124,12 @@ test "权限's archiving open: each station's archiving subscribed by its own ro
   sfbase::app.nav.replace_above(1, [sfbase::Page::Setting(settings::Route::Archiving)])
   t.run_for(ui::move_most_ms)
   t.run_for(sfapptest::place_core_soon_ms * 4.0)
-  let now = ({ let __mbt_sl_15 = said; collections::array_slice_clamp(__mbt_sl_15, before, __mbt_sl_15.length()) })
+  let now = ({ let xs = said; collections::array_slice_clamp(xs, before, xs.length()) })
   let parts = asked_of(now, "stationPart")
   collections::arr_sort_string(parts)
-  { let __mbt_aa_16 = parts; let __mbt_aa_17 = collections::arr_map([1, 2, 3], fn(n) { "stationPart {\"scope\":\"ws1\",\"station\":\"ws1/st\{n}\",\"part\":\"archiving\"}" }); if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at station_asks_test.mbt:150") } }
-  { let __mbt_aa_18 = asked_of(now, "station"); if !(__mbt_aa_18 == []) { panic("assert_eq failed at station_asks_test.mbt:151") } }
-  { let __mbt_aa_19 = t.find("空闲就归档 · 3 天") is Some(_); let __mbt_aa_20 : String = "each row shows its own part"; if !(__mbt_aa_19) { panic("assertion failed at station_asks_test.mbt:152: " + __mbt_aa_20) } }
+  if !(parts == collections::arr_map([1, 2, 3], fn(n) { "stationPart {\"scope\":\"ws1\",\"station\":\"ws1/st\{n}\",\"part\":\"archiving\"}" })) { panic("assert_eq failed at station_asks_test.mbt:150") }
+  if !(asked_of(now, "station") == []) { panic("assert_eq failed at station_asks_test.mbt:151") }
+  if !(t.find("空闲就归档 · 3 天") is Some(_)) { panic("assertion failed at station_asks_test.mbt:152: each row shows its own part") }
 }
 
 ///|
@@ -138,9 +138,9 @@ test "the Profile place (小屏): the machine logins offered shown on its first 
   let t = asked_phone(said)
   sfapp::go_place(t.ctx().moment(), "profiles", [], -1)
   t.draw()
-  { let __mbt_aa_21 = t.find("已在 Maple 上登录") is Some(_); let __mbt_aa_22 : String = "the offer on the place's first frame"; if !(__mbt_aa_21) { panic("assertion failed at station_asks_test.mbt:161: " + __mbt_aa_22) } }
+  if !(t.find("已在 Maple 上登录") is Some(_)) { panic("assertion failed at station_asks_test.mbt:161: the offer on the place's first frame") }
   t.run_for(ui::move_most_ms)
   t.run_for(sfapptest::place_core_soon_ms * 4.0)
-  { let __mbt_aa_23 = t.find("maple@example.com") is Some(_); let __mbt_aa_24 : String = "the offered login"; if !(__mbt_aa_23) { panic("assertion failed at station_asks_test.mbt:164: " + __mbt_aa_24) } }
-  { let __mbt_aa_25 = asked_of(said, "stationPart"); if !(__mbt_aa_25 == []) { panic("assert_eq failed at station_asks_test.mbt:165") } }
+  if !(t.find("maple@example.com") is Some(_)) { panic("assertion failed at station_asks_test.mbt:164: the offered login") }
+  if !(asked_of(said, "stationPart") == []) { panic("assert_eq failed at station_asks_test.mbt:165") }
 }

@@ -49,7 +49,7 @@ import "view"
 /// before this file's judge has said all it sees (each of theirs is printed with this file's own; a first run without
 /// them stopped at the old page's 大屏 chat opened over a core 400 ms late: `rows not steady … row m:ts7 went -82 a
 /// frame`). The pictures the fixture's chat holds handed over: what the Testers here hold at most.
-// moved to 00_init_order_test.pion: __mbt_init_chat_old_at_once_help_wbtest_mbt_1
+// moved to 00_init_order_test.pion: init_chat_old_at_once_help_wbtest
 
 ///|
 /// The screens: name, width, height, platform.
@@ -97,7 +97,7 @@ fn oa_keep_words(j : codec::Json) -> Unit {
     codec::Json::String(s) => if utf16::len(s) >= 2 { oa_texts.set(s, true) }
     codec::Json::Array(a) => { for x in a { oa_keep_words(x) } }
     codec::Json::Object(o) =>
-    { { let __mbt_mit_95 = collections::ordered_map_iter_lazy(o); while true { match (__mbt_mit_95.next)() { Some((k, v)) => {
+    { { let it = collections::ordered_map_iter_lazy(o); while true { match (it.next)() { Some((k, v)) => {
       if k != "md" && k != "seq" && k != "ts" && k != "key" {
         oa_keep_words(v)
       }
@@ -110,7 +110,7 @@ fn oa_keep_words(j : codec::Json) -> Unit {
 /// `base` with each value it gives counted as told where its version is new, and the words of a chat's messages and
 /// agents kept.
 fn oa_source(base : sfbase::Source) -> sfbase::Source {
-  { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
     let k = name + codec::Json::Object(params).stringify()
     if got.value is Option::None {
@@ -135,7 +135,7 @@ fn oa_source(base : sfbase::Source) -> sfbase::Source {
       }
     }
     got
-  }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
+  } }
 }
 
 ///|
@@ -144,7 +144,7 @@ fn oa_clock(s : String) -> Bool {
   let t = s
   guard utf16::len(t) > 0 else { return false }
   let mut digit = false
-  { let __mbt_s_142 = t; let __mbt_sn_142 = __mbt_s_142.length(); let mut __mbt_sp_142 = 0; while __mbt_sp_142 < __mbt_sn_142 { let (__mbt_ch_142, __mbt_spn_142) = utf16::cursor_step(__mbt_s_142, __mbt_sp_142); __mbt_sp_142 = __mbt_spn_142; let c = __mbt_ch_142;
+  { let str = t; let n = str.length(); let mut at = 0; while at < n { let (ch, next) = utf16::cursor_step(str, at); at = next; let c = ch;
     if c >= '0' && c <= '9' {
       digit = true
     }
@@ -159,7 +159,7 @@ fn oa_said(s : String) -> Bool {
     return false
   }
   let head = if utf16::len(s) > 8 { utf16::substr(s, start=0, end=8) } else { s }
-  { let __mbt_mit_157 = collections::ordered_map_iter_lazy(oa_texts); while true { match (__mbt_mit_157.next)() { Some((k, _)) => {
+  { let it = collections::ordered_map_iter_lazy(oa_texts); while true { match (it.next)() { Some((k, _)) => {
     if k.contains(head) {
       return true
     }
@@ -363,9 +363,9 @@ struct OaFault {
 /// list drawn in more than two ways as the core told it said as well (not for a chat opened over a late core yet: its
 /// rows put again 82 apart in a frame as its second telling comes, left to be mended on its own).
 fn oa_watch(t : ui::Tester, s : (String, Double, Double, Int), label : String, cause : () -> Unit, upto : Double, scroll? : Bool, pump? : () -> Unit, in_ways? : Bool) -> Array[String] {
-  let scroll = match scroll { Some(__mbt_v) => __mbt_v, None => false }
-  let pump = match pump { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let in_ways = match in_ways { Some(__mbt_v) => __mbt_v, None => true }
+  let scroll = match scroll { Some(v2) => v2, None => false }
+  let pump = match pump { Some(v2) => v2, None => fn() { } }
+  let in_ways = match in_ways { Some(v2) => v2, None => true }
 
   let h = s.2
   let band = (h * 0.15, h * 0.75)
@@ -492,7 +492,7 @@ fn oa_watch(t : ui::Tester, s : (String, Double, Double, Int), label : String, c
 ///|
 /// `ms` of display frames, `pump` before each.
 fn oa_run(t : ui::Tester, ms : Double, pump? : () -> Unit) -> Unit {
-  let pump = match pump { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let pump = match pump { Some(v) => v, None => fn() { } }
 
   let from = t.time()
   while t.time() - from < ms - 1.0e-6 {
@@ -584,7 +584,7 @@ fn oa_runs(which : OaWhich, device : Bool, s : (String, Double, Double, Int), ca
 /// The app over a core answering every topic subscribed from `armed` on `ms` late (round_trip_again), at rest on chat
 /// s-c2, then chat s-c1 opened.
 fn oa_open_late(s : (String, Double, Double, Int), device : Bool, ms : Double, ways? : Bool) -> Array[String] {
-  let ways = match ways { Some(__mbt_v) => __mbt_v, None => false }
+  let ways = match ways { Some(x) => x, None => false }
 
   new_run()
   oa_begin()
@@ -600,8 +600,8 @@ fn oa_open_late(s : (String, Double, Double, Int), device : Bool, ms : Double, w
 
 ///|
 fn oa_case1(ways? : Bool, which? : OaWhich) -> Unit {
-  let ways = match ways { Some(__mbt_v) => __mbt_v, None => false }
-  let which = match which { Some(__mbt_v) => __mbt_v, None => OaWhich::Held }
+  let ways = match ways { Some(v) => v, None => false }
+  let which = match which { Some(v) => v, None => OaWhich::Held }
 
   let all = []
   for s in oa_screens {
@@ -614,7 +614,7 @@ fn oa_case1(ways? : Bool, which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_2 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:617: " + __mbt_aa_2) }
+    panic("abort: fail at chat_old_at_once_help_wbtest.mbt:617: " + all.join("\n"))
   }
 }
 
@@ -754,19 +754,19 @@ fn oa_attended(a : OaAttend, v : collections::OrderedMap[String, codec::Json]) -
 /// `a`, the core's clock `a.now` the Tester's (set as each frame is drawn by oa_tick).
 fn oa_attending(a : OaAttend) -> sfbase::Source {
   let base = sffixture::fixture("chat")
-  { let __mbt_su_b_3 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
     guard name == "chat" && collections::ordered_map_get_mapkey(params, "session") == Some(codec::Json::String("s-c1")) && got.value is Some(codec::Json::Object(v)) else {
       return got
     }
     let rev = a.rev.get()
-    { let __mbt_su_b_4 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(oa_attended(a, v))), error: __mbt_su_b_4.error, version: got.version + rev * 1000000 } }
-  }, topic_key: __mbt_su_b_3.topic_key, topic_keyed: __mbt_su_b_3.topic_keyed, topic_scope: __mbt_su_b_3.topic_scope, topic_alive: __mbt_su_b_3.topic_alive, topic_lease_own: __mbt_su_b_3.topic_lease_own, waits: __mbt_su_b_3.waits, generation: __mbt_su_b_3.generation, call: fn(name, params, done) {
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(oa_attended(a, v))), version: got.version + rev * 1000000 }
+  }, call: fn(name, params, done) {
     if name == "client.focus" {
       oa_focus(a, params)
     }
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_3.call_bytes, read_bytes: __mbt_su_b_3.read_bytes, read_going: __mbt_su_b_3.read_going, stream: __mbt_su_b_3.stream, cancel: __mbt_su_b_3.cancel, sign_in: __mbt_su_b_3.sign_in, signing_in: __mbt_su_b_3.signing_in, sign_in_step: __mbt_su_b_3.sign_in_step, picture: __mbt_su_b_3.picture, picture_waits: __mbt_su_b_3.picture_waits, fatal: __mbt_su_b_3.fatal, file: __mbt_su_b_3.file, poster: __mbt_su_b_3.poster, draft_picture: __mbt_su_b_3.draft_picture, images: __mbt_su_b_3.images, now: __mbt_su_b_3.now, leave: __mbt_su_b_3.leave, release: __mbt_su_b_3.release, refresh: __mbt_su_b_3.refresh, read_only: __mbt_su_b_3.read_only, reads_ahead: __mbt_su_b_3.reads_ahead, asks_devices: __mbt_su_b_3.asks_devices, asks_outline: __mbt_su_b_3.asks_outline, switches_ahead: __mbt_su_b_3.switches_ahead, asks_station_updates: __mbt_su_b_3.asks_station_updates, asks_station_move: __mbt_su_b_3.asks_station_move, asks_station_workspaces: __mbt_su_b_3.asks_station_workspaces, asks_terminals: __mbt_su_b_3.asks_terminals, asks_agent_rates: __mbt_su_b_3.asks_agent_rates, swr_views: __mbt_su_b_3.swr_views, gates_opens: __mbt_su_b_3.gates_opens } }
+  } }
 }
 
 ///|
@@ -865,8 +865,8 @@ fn oa_held_then(s : (String, Double, Double, Int), device : Bool, later : OaLate
 ///|
 /// (not yet told by a resumed stream: the core marks those said, wrongly, attend.ts, left to be mended there)
 fn oa_case2(laters? : Array[OaLater], which? : OaWhich) -> Unit {
-  let laters = match laters { Some(__mbt_v) => __mbt_v, None => [.CaughtUp, .Away] }
-  let which = match which { Some(__mbt_v) => __mbt_v, None => OaWhich::Held }
+  let laters = match laters { Some(v) => v, None => [.CaughtUp, .Away] }
+  let which = match which { Some(v) => v, None => OaWhich::Held }
 
   let all = []
   for s in oa_screens {
@@ -879,7 +879,7 @@ fn oa_case2(laters? : Array[OaLater], which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_5 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:883: " + __mbt_aa_5) }
+    panic("abort: fail at chat_old_at_once_help_wbtest.mbt:883: " + all.join("\n"))
   }
 }
 
@@ -934,20 +934,20 @@ fn oa_long(l : LongChat, working : Bool, ms : Double, held : Array[(Double, () -
   let base = sffixture::fixture("chat")
   let long = long_source(l)
   let tpl = settings::items(signals::untracked(fn() { base.topic("chat", sfbase::chat_params(oa_c1)).get().snapshot().value }), "messages")
-  { let __mbt_su_b_6 : sfbase::Source = long; sfbase::Source::{ topic_read: fn(name, params) {
+  sfbase::Source::{ ..long, topic_read: fn(name, params) {
     if name == "chat" && collections::ordered_map_get_mapkey(params, "session") != Some(codec::Json::String("s-c1")) {
       return (base.topic_read)(name, params)
     }
     let got = (long.topic_read)(name, params)
     guard name == "chat" && got.value is Some(codec::Json::Object(v)) else { return got }
-    { let __mbt_su_b_7 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(oa_long_value(v, tpl, working))), error: __mbt_su_b_7.error, version: __mbt_su_b_7.version } }
-  }, topic_key: __mbt_su_b_6.topic_key, topic_keyed: __mbt_su_b_6.topic_keyed, topic_scope: __mbt_su_b_6.topic_scope, topic_alive: __mbt_su_b_6.topic_alive, topic_lease_own: __mbt_su_b_6.topic_lease_own, waits: __mbt_su_b_6.waits, generation: __mbt_su_b_6.generation, call: fn(name, params, done) {
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(oa_long_value(v, tpl, working))) }
+  }, call: fn(name, params, done) {
     if name == "chat.older" || name == "chat.newer" {
       held.push((now() + ms, fn() { (long.call)(name, params, done) }))
     } else {
       (long.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_6.call_bytes, read_bytes: __mbt_su_b_6.read_bytes, read_going: __mbt_su_b_6.read_going, stream: __mbt_su_b_6.stream, cancel: __mbt_su_b_6.cancel, sign_in: __mbt_su_b_6.sign_in, signing_in: __mbt_su_b_6.signing_in, sign_in_step: __mbt_su_b_6.sign_in_step, picture: __mbt_su_b_6.picture, picture_waits: __mbt_su_b_6.picture_waits, fatal: __mbt_su_b_6.fatal, file: __mbt_su_b_6.file, poster: __mbt_su_b_6.poster, draft_picture: __mbt_su_b_6.draft_picture, images: __mbt_su_b_6.images, now: __mbt_su_b_6.now, leave: __mbt_su_b_6.leave, release: __mbt_su_b_6.release, refresh: __mbt_su_b_6.refresh, read_only: __mbt_su_b_6.read_only, reads_ahead: __mbt_su_b_6.reads_ahead, asks_devices: __mbt_su_b_6.asks_devices, asks_outline: __mbt_su_b_6.asks_outline, switches_ahead: __mbt_su_b_6.switches_ahead, asks_station_updates: __mbt_su_b_6.asks_station_updates, asks_station_move: __mbt_su_b_6.asks_station_move, asks_station_workspaces: __mbt_su_b_6.asks_station_workspaces, asks_terminals: __mbt_su_b_6.asks_terminals, asks_agent_rates: __mbt_su_b_6.asks_agent_rates, swr_views: __mbt_su_b_6.swr_views, gates_opens: __mbt_su_b_6.gates_opens } }
+  } }
 }
 
 ///|
@@ -1021,7 +1021,7 @@ fn oa_read_up(s : (String, Double, Double, Int), device : Bool, ms : Double) -> 
 // mbt-attr: #warnings("-unused_value")
 
 fn oa_case3(which? : OaWhich) -> Unit {
-  let which = match which { Some(__mbt_v) => __mbt_v, None => OaWhich::Held }
+  let which = match which { Some(v) => v, None => OaWhich::Held }
 
   let all = []
   for s in oa_screens {
@@ -1034,7 +1034,7 @@ fn oa_case3(which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_8 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1045: " + __mbt_aa_8) }
+    panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1045: " + all.join("\n"))
   }
 }
 
@@ -1081,7 +1081,7 @@ fn oa_read_down(s : (String, Double, Double, Int), device : Bool, ms : Double) -
 // mbt-attr: #warnings("-unused_value")
 
 fn oa_case4(which? : OaWhich) -> Unit {
-  let which = match which { Some(__mbt_v) => __mbt_v, None => OaWhich::Held }
+  let which = match which { Some(v) => v, None => OaWhich::Held }
 
   let all = []
   for s in oa_screens {
@@ -1094,7 +1094,7 @@ fn oa_case4(which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_9 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1102: " + __mbt_aa_9) }
+    panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1102: " + all.join("\n"))
   }
 }
 
@@ -1118,7 +1118,7 @@ fn oa_open_by_hand(t : ui::Tester, s : (String, Double, Double, Int), r : sfbase
 
 ///|
 fn oa_switch(s : (String, Double, Double, Int), device : Bool, ms : Double, ways? : Bool) -> Array[String] {
-  let ways = match ways { Some(__mbt_v) => __mbt_v, None => false }
+  let ways = match ways { Some(x) => x, None => false }
 
   new_run()
   oa_begin()
@@ -1153,8 +1153,8 @@ fn oa_switch(s : (String, Double, Double, Int), device : Bool, ms : Double, ways
 
 ///|
 fn oa_case5(ways? : Bool, which? : OaWhich) -> Unit {
-  let ways = match ways { Some(__mbt_v) => __mbt_v, None => false }
-  let which = match which { Some(__mbt_v) => __mbt_v, None => OaWhich::Held }
+  let ways = match ways { Some(v) => v, None => false }
+  let which = match which { Some(v) => v, None => OaWhich::Held }
 
   let all = []
   for s in oa_screens {
@@ -1167,7 +1167,7 @@ fn oa_case5(ways? : Bool, which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_10 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1176: " + __mbt_aa_10) }
+    panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1176: " + all.join("\n"))
   }
 }
 
@@ -1209,7 +1209,7 @@ fn oa_covered(s : (String, Double, Double, Int), device : Bool) -> Array[String]
 
 ///|
 fn oa_case6(which? : OaWhich) -> Unit {
-  let which = match which { Some(__mbt_v) => __mbt_v, None => OaWhich::Held }
+  let which = match which { Some(v) => v, None => OaWhich::Held }
 
   let all = []
   for s in oa_screens {
@@ -1220,7 +1220,7 @@ fn oa_case6(which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_11 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1226: " + __mbt_aa_11) }
+    panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1226: " + all.join("\n"))
   }
 }
 
@@ -1258,7 +1258,7 @@ fn oa_working(s : (String, Double, Double, Int), device : Bool, ms : Double) -> 
 
 ///|
 fn oa_case7(which? : OaWhich) -> Unit {
-  let which = match which { Some(__mbt_v) => __mbt_v, None => OaWhich::Held }
+  let which = match which { Some(v) => v, None => OaWhich::Held }
 
   let all = []
   for s in oa_screens {
@@ -1271,6 +1271,6 @@ fn oa_case7(which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_12 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1276: " + __mbt_aa_12) }
+    panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1276: " + all.join("\n"))
   }
 }

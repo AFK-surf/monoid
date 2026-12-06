@@ -11,12 +11,12 @@ import "ui"
 /// What a page of the settings is drawn in (and the desktop's own pages', src/sfdesk): its core, where it
 /// stands, the sheet a fixture's mode puts up over it.
 pub fn frame(core : Core, here : Here, root? : Bool, top? : Double) -> Unit {
-  let root = match root { Some(__mbt_v) => __mbt_v, None => false }
-  let top = match top { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let root = match root { Some(x) => x, None => false }
+  let top = match top { Some(x) => x, None => 0.0 }
 
   frame_core.v = Some(core)
   at_root.v = root
-  { let __mbt_r = root_top; __mbt_r.v = (if root { top } else { 0.0 }) }
+  { let r = root_top; r.v = (if root { top } else { 0.0 }) }
   left_core.v = Some(core)
   fixture_sheet(core, here)
 }

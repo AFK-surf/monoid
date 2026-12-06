@@ -181,7 +181,7 @@ fn tell_device() -> Unit {
   }
   let built_at = ui::env("MBUI_BUILT_AT")
   if built_at != "" {
-    let parsed = match codec::parse_json(built_at) { Ok(__mbt_ok_0) => Some(__mbt_ok_0), Err(_) => None }
+    let parsed = match codec::parse_json(built_at) { Ok(v) => Some(v), Err(_) => None }
     if parsed is Some(.Number(n, _)) && n > 0.0 {
       facts.set("builtAt", codec::Json::Number(n, Option::None))
     }
@@ -204,7 +204,7 @@ pub fn frame(accounts : core::Sub) -> Unit {
     if state.account != "" {
       let account = state.account
       state.account = ""
-      match list { codec::Json::Array(__mbt_arr_1) => { let __mbt_ap_2 = __mbt_arr_1; if __mbt_ap_2.length() == 0 { {
+      match list { codec::Json::Array(xs) => { let arr = xs; if arr.length() == 0 { {
         take_account(account)
       } } else { () } }, _ => () }
     }
@@ -240,7 +240,7 @@ pub fn frame(accounts : core::Sub) -> Unit {
 // moved to 00_init_order.pion: on_accounts_told
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_signin_mbt_1
+// moved to 00_init_order.pion: init_signin
 
 ///|
 /// The accounts said: one signed in or out since they were last, nothing kept of what the one before was shown is
@@ -284,13 +284,13 @@ fn web_sign_in_needed(list : codec::Json) -> Bool {
     return false
   }
   state.web_auto = false
-  (match list { Array(__mbt_isa_3) => (__mbt_isa_3.length() == 0), _ => false })
+  (match list { Array(xs) => (xs.length() == 0), _ => false })
 }
 
 ///|
 /// MBUI_CORE_ACCOUNT: the account taken in as signed in (`migrate`).
 fn take_account(account : String) -> Unit {
-  let parsed = match codec::parse_json(account) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => {
+  let parsed = match codec::parse_json(account) { Ok(v) => v, Err(_) => {
     hostapi::log("MBUI_CORE_ACCOUNT is not JSON")
     return
   } }

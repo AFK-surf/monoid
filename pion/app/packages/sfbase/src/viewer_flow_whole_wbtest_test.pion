@@ -16,15 +16,15 @@ fn flow_read(f : Flow, parts : Array[String]) -> Unit {
 test "a text read in parts copied whole as it was read: its line ends as the file has them, the last ended or not" {
   let f = Flow::new()
   flow_read(f, ["a\nb", "\nc"])
-  { let __mbt_aa_1 = f.whole() && f.whole_pickable(); if !(__mbt_aa_1) { panic("assertion failed at viewer_flow_whole_wbtest.mbt:16: expected true") } }
-  { let __mbt_aa_2 = f.whole_text(); let __mbt_aa_3 = "a\nb\nc"; let __mbt_aa_4 : String = "the last line not ended"; if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:17" + ": " + __mbt_aa_4) } }
+  if !(f.whole() && f.whole_pickable()) { panic("assertion failed at viewer_flow_whole_wbtest.mbt:16: expected true") }
+  if !(f.whole_text() == "a\nb\nc") { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:17: the last line not ended") }
   let g = Flow::new()
   flow_read(g, ["a\n", "b\n"])
-  { let __mbt_aa_5 = g.whole_text(); let __mbt_aa_6 = "a\nb\n"; let __mbt_aa_7 : String = "the last line ended"; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:20" + ": " + __mbt_aa_7) } }
+  if !(g.whole_text() == "a\nb\n") { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:20: the last line ended") }
   let h = Flow::new()
   flow_read(h, ["a\r\n", "b\r\n"])
-  { let __mbt_aa_8 = h.whole_text(); let __mbt_aa_9 = "a\r\nb\r\n"; let __mbt_aa_10 : String = "CRLF as it came"; if !(__mbt_aa_8 == __mbt_aa_9) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:23" + ": " + __mbt_aa_10) } }
-  { let __mbt_aa_11 = h.lines; let __mbt_aa_12 = ["a", "b"]; let __mbt_aa_13 : String = "shown without its CR, as before"; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:24" + ": " + __mbt_aa_13) } }
+  if !(h.whole_text() == "a\r\nb\r\n") { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:23: CRLF as it came") }
+  if !(h.lines == ["a", "b"]) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:24: shown without its CR, as before") }
 }
 
 ///|
@@ -33,8 +33,8 @@ test "a text read in parts bigger than show_limit is never picked whole, and kee
   f.total = (show_limit + 1).to_double()
   f.got = 4.0
   f.take(utf16::encode_utf8("a\nb\n"))
-  { let __mbt_aa_14 = f.whole_pickable(); if __mbt_aa_14 { panic("assertion failed at viewer_flow_whole_wbtest.mbt:33: expected false") } }
-  { let __mbt_aa_15 = f.whole_text(); let __mbt_aa_16 = ""; if !(__mbt_aa_15 == __mbt_aa_16) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:34") } }
+  if f.whole_pickable() { panic("assertion failed at viewer_flow_whole_wbtest.mbt:33: expected false") }
+  if !(f.whole_text() == "") { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:34") }
 }
 
 ///|
@@ -46,6 +46,6 @@ test "a text read in parts whose size was said bigger than show_limit at first i
   f.total = 11.0
   f.got = 11.0
   f.take(utf16::encode_utf8("last\n"))
-  { let __mbt_aa_17 = f.whole(); if !(__mbt_aa_17) { panic("assertion failed at viewer_flow_whole_wbtest.mbt:46: expected true") } }
-  { let __mbt_aa_18 = f.whole_pickable(); let __mbt_aa_19 : String = "its first part not kept: never all of it"; if __mbt_aa_18 { panic("assertion failed at viewer_flow_whole_wbtest.mbt:47: " + __mbt_aa_19) } }
+  if !(f.whole()) { panic("assertion failed at viewer_flow_whole_wbtest.mbt:46: expected true") }
+  if f.whole_pickable() { panic("assertion failed at viewer_flow_whole_wbtest.mbt:47: its first part not kept: never all of it") }
 }

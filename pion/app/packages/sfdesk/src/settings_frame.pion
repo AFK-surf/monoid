@@ -29,12 +29,12 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     "fonts-advanced" => sfpages::fx_advanced_up.v = true
     "connect-mode" =>
     // (the first connect listed, as its page has it: the ways it could change are its page's)
-    match settings::items((core.topic)("connects", ({ let __mbt_pairs_22_44 : Array[(String, codec::Json)] = [("scope", settings::str("ws1")), ("mine", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_22_44) })).get().value, "items") {
-      __mbt_ap_2 if __mbt_ap_2.length() >= 1 && (match __mbt_ap_2[0] { row => true, _ => false }) => match __mbt_ap_2[0] { row => {
+    match settings::items((core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str("ws1")), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value, "items") {
+      xs if xs.length() >= 1 && (match xs[0] { row => true, _ => false }) => match xs[0] { row => {
         let station = settings::text(Some(row), "station")
         let here = settings::here_of(core, "ws1", "星火工作室")
-        { let __mbt_scrut_1 = (settings::connect_of(core, here, station, settings::text(settings::field(Some(row), "connect"), "id"))); match __mbt_scrut_1 {
-          Option::Some(_) => { let item = __mbt_scrut_1; sfpages::cd_mode_dialog(core, station, item) }
+        { let subject = (settings::connect_of(core, here, station, settings::text(settings::field(Some(row), "connect"), "id"))); match subject {
+          Option::Some(_) => { let item = subject; sfpages::cd_mode_dialog(core, station, item) }
           Option::None => ()
         } }
       }, _ => panic("unreachable") }
@@ -45,7 +45,7 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     "vault-editor" => sfpages::vault_editor_dialog(core, "ws1", "v1", Option::None, kind="token")
     "vault-workspace-members" => {
       let here = settings::here_of(core, "ws1", "星火工作室")
-      let row = collections::arr_iter(settings::items((core.topic)("vaults", ({ let __mbt_pairs_38_46 : Array[(String, codec::Json)] = [("workspace", settings::str("ws1"))]; collections::ordered_map_from_array(__mbt_pairs_38_46) })).get().value, "vaults")).find_first(fn(r) {
+      let row = collections::arr_iter(settings::items((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str("ws1"))]; collections::ordered_map_from_array(pairs) })).get().value, "vaults")).find_first(fn(r) {
         settings::text(Some(r), "scope") == "workspace"
       })
       sfpages::vault_members_dialog(core, here, settings::text(row, "id"))
@@ -59,15 +59,15 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     "vault-recover" => sfpages::vault_recover_dialog(core, "ws1")
     "vault-setup-confirm" => {
       let here = settings::here_of(core, "ws1", "星火工作室")
-      let v = { let __mbt_scrut_3 = ((core.topic)("vaults", ({ let __mbt_pairs_59_44 : Array[(String, codec::Json)] = [("workspace", settings::str("ws1"))]; collections::ordered_map_from_array(__mbt_pairs_59_44) })).get().value); match __mbt_scrut_3 {
-        Option::Some(_) => { let cur = __mbt_scrut_3; cur }
-        None => Some(codec::Json::Object(({ let __mbt_pairs_61_35 : Array[(String, codec::Json)] = [("thisDeviceText", settings::str("林的 MacBook Pro"))]; collections::ordered_map_from_array(__mbt_pairs_61_35) })))
+      let v = { let subject = ((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str("ws1"))]; collections::ordered_map_from_array(pairs) })).get().value); match subject {
+        Option::Some(_) => { let cur = subject; cur }
+        None => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("thisDeviceText", settings::str("林的 MacBook Pro"))]; collections::ordered_map_from_array(pairs) })))
       } }
       sfpages::vault_setup_confirm(core, here, v, create_only=false)
     }
     "copies-confirm" =>
     match settings::items(settings::fixture_copies(), "offers") {
-      __mbt_ap_4 if __mbt_ap_4.length() >= 1 && (match __mbt_ap_4[0] { copy => true, _ => false }) => match __mbt_ap_4[0] { copy => sfpages::copies_restore_confirm(core, "ws1/st1", Some(copy)), _ => panic("unreachable") }
+      xs if xs.length() >= 1 && (match xs[0] { copy => true, _ => false }) => match xs[0] { copy => sfpages::copies_restore_confirm(core, "ws1/st1", Some(copy)), _ => panic("unreachable") }
       _ => ()
     }
     "copies-s3-form" =>

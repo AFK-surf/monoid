@@ -245,7 +245,7 @@ fn doc_shown_at(key : String, at : Int, n : Int) -> Int {
 /// Which page a tab's key (its place, as figures) is.
 fn md_page_at(k : String) -> Int {
   let mut n = 0
-  { let __mbt_s_241 = k; let __mbt_sn_241 = __mbt_s_241.length(); let mut __mbt_sp_241 = 0; while __mbt_sp_241 < __mbt_sn_241 { let (__mbt_ch_241, __mbt_spn_241) = utf16::cursor_step(__mbt_s_241, __mbt_sp_241); __mbt_sp_241 = __mbt_spn_241; let c = __mbt_ch_241;
+  { let s = k; let len = s.length(); let mut at = 0; while at < len { let (ch, next) = utf16::cursor_step(s, at); at = next; let c = ch;
     n = n * 10 + (c.to_int() - '0'.to_int())
   } }
   n
@@ -304,7 +304,7 @@ fn md_page_at(k : String) -> Int {
 fn doc_sample(skill : String) -> codec::Json {
   let words = collections::arr_map([24, 40, 16, 32], sf::sample_words).join("\n\n")
   let parts = codec::Json::Array(collections::arr_map([4, 6, 5], fn(n) {
-    codec::Json::Object(({ let __mbt_pairs_360_20 : Array[(String, codec::Json)] = [("title", codec::Json::String(sf::sample_words(n))), ("label", codec::Json::String(sf::sample_words(n))), ("note", codec::Json::String(sf::sample_words(3))), ("size", codec::Json::String(sf::sample_words(3))), ("text", codec::Json::String(words))]; collections::ordered_map_from_array(__mbt_pairs_360_20) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("title", codec::Json::String(sf::sample_words(n))), ("label", codec::Json::String(sf::sample_words(n))), ("note", codec::Json::String(sf::sample_words(3))), ("size", codec::Json::String(sf::sample_words(3))), ("text", codec::Json::String(words))]; collections::ordered_map_from_array(pairs) }))
   }))
   codec::Json::Object(collections::ordered_map_from_array([("global", codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::String(sf::sample_words(3))), ("sections", parts)]))), ("skills", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(skill)), ("kindText", codec::Json::String(sf::sample_words(4))), ("whenText", codec::Json::String(sf::sample_words(16))), ("pages", parts)]))]))]))
 }

@@ -61,7 +61,7 @@ fn open_context(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit
     let s = fn() { settings::field(sfbase::agent_json(src.topic("chat", sfbase::chat_params(r)).get().value, key), "session") }
     let params = fn() -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))])) }
     let compacted = fn() {
-      let card = src.topic("agentCard", ({ let __mbt_pairs_56_41 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_56_41) })).get().value
+      let card = src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })).get().value
       settings::text(settings::field(card, "context"), "compacted")
     }
     // (quiet, at the rows' words' start: none of them, and no press)

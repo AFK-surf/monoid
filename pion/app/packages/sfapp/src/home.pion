@@ -19,7 +19,7 @@ import "sfpages"
 /// The filter's menu chosen on Home: a filter its list, 已归档 its page; on the board (`board`), as the board's menu has
 /// it (sfpages' board_filter_go).
 fn home_filter_go(src : sfbase::Source, w : sfbase::Workspace, f : String, board? : Bool) -> Unit {
-  let board = match board { Some(__mbt_v) => __mbt_v, None => false }
+  let board = match board { Some(v) => v, None => false }
 
   match f {
     "archive" => sfbase::open_page(.Archived)

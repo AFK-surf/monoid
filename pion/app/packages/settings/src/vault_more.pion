@@ -74,9 +74,9 @@ pub fn vault_said(e : codec::Json) -> Option[String] {
 /// A vault call (`vault.<name>` on the workspace), as act is for others (vaultAct): `done` said once through, a
 /// failure said (a write made elsewhere first said as such; the prompt turned down, nothing).
 pub fn vault_act(core : Core, ws : String, name : String, params : Array[(String, codec::Json)], what : String, done? : String, then? : (codec::Json) -> Unit, failed? : (codec::Json) -> Unit) -> Unit {
-  let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
-  let then = match then { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let done = match done { Some(v2) => v2, None => "" }
+  let then = match then { Some(v2) => v2, None => fn(_) { } }
+  let failed = match failed { Some(v2) => v2, None => fn(_) { } }
 
   let p = [("workspace", str(ws))]
   for x in params {
@@ -218,7 +218,7 @@ fn invalidate_vault_instance(inst : VaultInstance) -> Unit {
 ///|
 /// Registers a new `VaultItem` page instance and returns its unique `page_instance_id`.
 pub fn vault_instance_new(scope_ : VaultScope, on_invalidate? : () -> Unit) -> Int {
-  let on_invalidate = match on_invalidate { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let on_invalidate = match on_invalidate { Some(v) => v, None => fn() { } }
 
   let id = vault_instances.next_id
   vault_instances.next_id = id + 1
@@ -282,7 +282,7 @@ pub fn vault_instance_dispose(instance_id : Int) -> Unit {
 /// matching live `VaultItem` instances so plaintext/visibility clear at once and any in-flight `vault.open` callbacks
 /// are rejected.
 pub fn vault_lock_bump(ws : String, vault? : String) -> Unit {
-  let vault = match vault { Some(__mbt_v) => __mbt_v, None => "" }
+  let vault = match vault { Some(v) => v, None => "" }
 
   if vault == "" {
     vault_instances.ws_gen.set(ws, collections::ordered_map_get_mapkey(vault_instances.ws_gen, ws).unwrap_or(0) + 1)
@@ -291,7 +291,7 @@ pub fn vault_lock_bump(ws : String, vault? : String) -> Unit {
     vault_instances.vault_gen.set(k, collections::ordered_map_get_mapkey(vault_instances.vault_gen, k).unwrap_or(0) + 1)
   }
   let affected : Array[VaultInstance] = []
-  { let __mbt_mit_290 = collections::ordered_map_iter_lazy(vault_instances.instances); while true { match (__mbt_mit_290.next)() { Some((_, inst)) => {
+  { let it = collections::ordered_map_iter_lazy(vault_instances.instances); while true { match (it.next)() { Some((_, inst)) => {
     if inst.alive && inst.scope_.workspace == ws && (vault == "" || inst.scope_.vault == vault) {
       affected.push(inst)
     }
@@ -309,7 +309,7 @@ pub fn vault_lock_bump(ws : String, vault? : String) -> Unit {
 pub fn vault_lock_bump_all() -> Unit {
   vault_instances.all_lock_gen = vault_instances.all_lock_gen + 1
   let affected : Array[VaultInstance] = []
-  { let __mbt_mit_308 = collections::ordered_map_iter_lazy(vault_instances.instances); while true { match (__mbt_mit_308.next)() { Some((_, inst)) => {
+  { let it = collections::ordered_map_iter_lazy(vault_instances.instances); while true { match (it.next)() { Some((_, inst)) => {
     if inst.alive {
       affected.push(inst)
     }
@@ -326,8 +326,8 @@ pub fn vault_lock_bump_all() -> Unit {
 /// instances matching `(ws, vault)`: `("", "")` clears all; `(ws, "")` clears workspace `ws`;
 /// `(ws, v)` clears only vault `v` in `ws` (leaving unrelated vaults like V2 intact).
 pub fn clear_opened_secrets(ws? : String, vault? : String) -> Unit {
-  let ws = match ws { Some(__mbt_v) => __mbt_v, None => "" }
-  let vault = match vault { Some(__mbt_v) => __mbt_v, None => "" }
+  let ws = match ws { Some(v) => v, None => "" }
+  let vault = match vault { Some(v) => v, None => "" }
 
   if ws == "" && vault == "" {
     vault_lock_bump_all()
@@ -349,7 +349,7 @@ fn vault_instances_reset() -> Unit {
 /// page instance, then invokes `then` with its plaintext. The async callback strictly verifies
 /// `(page_instance_id, pending_id, account, workspace, vault_gen)` and `active()` before mutating any state.
 pub fn open_item(instance_id : Int, core : Core, scope_now : () -> VaultScope, active : () -> Bool, then : (codec::Json) -> Unit, reveal? : String) -> Unit {
-  let reveal = match reveal { Some(__mbt_v) => __mbt_v, None => "" }
+  let reveal = match reveal { Some(x) => x, None => "" }
 
   guard collections::ordered_map_get_mapkey(vault_instances.instances, instance_id) is Some(inst) else { return }
   guard inst.alive && signals::untracked(active) else { return }
@@ -371,7 +371,7 @@ pub fn open_item(instance_id : Int, core : Core, scope_now : () -> VaultScope, a
   } else {
     inst.reveal_field.set(Option::None)
   }
-  let params : Array[(String, codec::Json)] = ({ let __mbt_sp_1 : Array[(String, codec::Json)] = []; __mbt_sp_1.push(("workspace", str(captured.workspace))); __mbt_sp_1.push(("item", str(captured.item))); let __mbt_sps_3 : Array[(String, codec::Json)] = if captured.vault != "" { [("vault", str(captured.vault))] } else { [] }; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1 })
+  let params : Array[(String, codec::Json)] = ({ let out : Array[(String, codec::Json)] = []; out.push(("workspace", str(captured.workspace))); out.push(("item", str(captured.item))); let src : Array[(String, codec::Json)] = if captured.vault != "" { [("vault", str(captured.vault))] } else { [] }; for x in src { out.push(x) }; out })
   (core.call)("vault.open", obj(params), fn(r) {
     guard collections::ordered_map_get_mapkey(vault_instances.instances, instance_id) is Some(cur) else { return }
     guard cur.alive && signals::untracked(active) else { return }

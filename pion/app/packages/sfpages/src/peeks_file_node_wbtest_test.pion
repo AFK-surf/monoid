@@ -78,7 +78,7 @@ fn pf_src(read : () -> (Option[codec::Json], Option[codec::Json]), held? : Array
   sf::set_words(sfbase::fill)
   pf_pictures.v = 0
   let made = sffixture::fixture("rich-chat")
-  { let __mbt_su_b_1 = made; let __mbt_su_f_2 : (String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit) -> Unit = fn(name, params, done) {
+  sfbase::Source::{ ..made, read_bytes: fn(name, params, done) {
     if name == "file.peek.picture" {
       pf_pictures.v += 1
     }
@@ -86,14 +86,14 @@ fn pf_src(read : () -> (Option[codec::Json], Option[codec::Json]), held? : Array
       Some(h) => h.push((name, params, done))
       Option::None => (made.read_bytes)(name, params, done)
     }
-  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::Topic = fn(name, params) {
+  }, topic_read: fn(name, params) {
     if name == "filePeek" {
       let (value, error) = read()
       sfbase::Topic::{ value: value, error: error, version: if value is Option::None && error is Option::None { 0 } else { 1 } }
     } else {
       made.topic(name, params).get().snapshot()
     }
-  }; sfbase::Source::{ ..__mbt_su_b_1, read_bytes: __mbt_su_f_2, topic_read: __mbt_su_f_3 } }
+  } }
 }
 
 ///|
@@ -110,7 +110,7 @@ fn pf_params(path : String, line : Option[Int]) -> collections::OrderedMap[Strin
 ///|
 /// The nodes' card (file_card_node) of `path` at `line`, read as `read` says, colours as `ink` says.
 fn pf_new(path : String, line : Option[Int], read : () -> (Option[codec::Json], Option[codec::Json]), ink : PfInk, scale? : Double, held? : Array[(String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit)]) -> ui::Tester {
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let scale = match scale { Some(v) => v, None => 1.0 }
 
   let src = pf_src(read, held?=held)
   let t = ui::Tester::new(fn(c) {
@@ -182,11 +182,11 @@ test "a file's card made once as nodes: lines marked and coloured as the core sa
   for c in pf_cases() {
     let (name, path, line, read, ink) = c
     let t = pf_new(path, line, fn() { read }, ink)
-    { let __mbt_aa_4 = utf16::len(pf_drawn(t)) > 0; let __mbt_aa_5 : String = name; if !(__mbt_aa_4) { panic("assertion failed at peeks_file_node_wbtest.mbt:212: " + __mbt_aa_5) } }
+    if !(utf16::len(pf_drawn(t)) > 0) { panic("assertion failed at peeks_file_node_wbtest.mbt:212: " + name) }
     let asks = if ink == .NoCore || path != "src/list/place.mbt" || read.0 is Option::None { 0 } else { 1 }
-    { let __mbt_aa_6 = pf_asked.v; let __mbt_aa_7 = asks; let __mbt_aa_8 : String = name; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:214" + ": " + __mbt_aa_8) } }
-    { let __mbt_aa_9 = pf_pictures.v; let __mbt_aa_10 = if name == "a picture" { 1 } else { 0 }; let __mbt_aa_11 : String = name; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:215" + ": " + __mbt_aa_11) } }
-    { let __mbt_aa_12 = pf_audit(t); let __mbt_aa_13 : String = name; if !(__mbt_aa_12 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:216" + ": " + __mbt_aa_13) } }
+    if !(pf_asked.v == asks) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:214: " + name) }
+    if !(pf_pictures.v == (if name == "a picture" { 1 } else { 0 })) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:215: " + name) }
+    if !(pf_audit(t) == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:216: " + name) }
   }
 }
 
@@ -196,10 +196,10 @@ test "a file's card's path copied says so copied_ms from the press, then asks to
   let t = pf_new("src/list/place.mbt", Some(12), fn() { read }, .NoCore)
   t.tap_text(sf::t("web-main.preview.copyPath"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_14 = t.find(sf::t("common.copied")) is Some(_); if !(__mbt_aa_14) { panic("assertion failed at peeks_file_node_wbtest.mbt:226: expected true") } }
+  if !(t.find(sf::t("common.copied")) is Some(_)) { panic("assertion failed at peeks_file_node_wbtest.mbt:226: expected true") }
   t.run_for(sf::copied_ms)
-  { let __mbt_aa_15 = t.find(sf::t("web-main.preview.copyPath")) is Some(_); if !(__mbt_aa_15) { panic("assertion failed at peeks_file_node_wbtest.mbt:228: expected true") } }
-  { let __mbt_aa_16 = pf_audit(t); if !(__mbt_aa_16 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:229") } }
+  if !(t.find(sf::t("web-main.preview.copyPath")) is Some(_)) { panic("assertion failed at peeks_file_node_wbtest.mbt:228: expected true") }
+  if !(pf_audit(t) == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:229") }
 }
 
 ///|
@@ -208,7 +208,7 @@ test "a file's card at the system's words set to 1.3: its lines, a directory" {
     let (name, path, line, read, ink) = c
     guard name == "lines, colours said" || name == "a directory" else { continue }
     let t = pf_new(path, line, fn() { read }, ink, scale=1.3)
-    { let __mbt_aa_17 = pf_audit(t); let __mbt_aa_18 : String = name; if !(__mbt_aa_17 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:238" + ": " + __mbt_aa_18) } }
+    if !(pf_audit(t) == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:238: " + name) }
   }
 }
 
@@ -217,13 +217,13 @@ test "a file's card read while it shows: its bones, then the file in their place
   let text : (Option[codec::Json], Option[codec::Json]) = (Some(sffixture::fixture_file_peek("src/list/place.mbt")), Option::None)
   let read : signals::Signal[(Option[codec::Json], Option[codec::Json])] = signals::signal((None, None))
   let t = pf_new("src/list/place.mbt", Some(12), fn() { read.get() }, PfInk::Said)
-  { let __mbt_aa_19 = t.find("place.mbt:12") is Option::None; if !(__mbt_aa_19) { panic("assertion failed at peeks_file_node_wbtest.mbt:247: expected true") } }
-  { let __mbt_aa_20 = pf_asked.v; let __mbt_aa_21 = 0; let __mbt_aa_22 : String = "nothing asked of its bones"; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:248" + ": " + __mbt_aa_22) } }
+  if !(t.find("place.mbt:12") is Option::None) { panic("assertion failed at peeks_file_node_wbtest.mbt:247: expected true") }
+  if !(pf_asked.v == 0) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:248: nothing asked of its bones") }
   read.set(text)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23 = t.find("place.mbt:12") is Some(_); if !(__mbt_aa_23) { panic("assertion failed at peeks_file_node_wbtest.mbt:251: expected true") } }
-  { let __mbt_aa_24 = pf_asked.v; let __mbt_aa_25 = 1; if !(__mbt_aa_24 == __mbt_aa_25) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:252") } }
-  { let __mbt_aa_26 = pf_audit(t); if !(__mbt_aa_26 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:253") } }
+  if !(t.find("place.mbt:12") is Some(_)) { panic("assertion failed at peeks_file_node_wbtest.mbt:251: expected true") }
+  if !(pf_asked.v == 1) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:252") }
+  if !(pf_audit(t) == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:253") }
 }
 
 ///|
@@ -231,8 +231,8 @@ test "a file's card's picture told as it comes: its bones till then, asked once 
   let read : (Option[codec::Json], Option[codec::Json]) = (Some(sffixture::fixture_file_peek("shots/list.png")), Option::None)
   let held = []
   let t = pf_new("shots/list.png", Option::None, fn() { read }, PfInk::Said, held=held)
-  { let __mbt_aa_27 = collections::arr_map(held, fn(a) { a.0 }); let __mbt_aa_28 = ["file.peek.picture"]; let __mbt_aa_29 : String = "asked once as it is read"; if !(__mbt_aa_27 == __mbt_aa_28) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:261" + ": " + __mbt_aa_29) } }
-  { let __mbt_aa_30 = pf_pictures.v; let __mbt_aa_31 = 1; if !(__mbt_aa_30 == __mbt_aa_31) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:262") } }
+  if !(collections::arr_map(held, fn(a) { a.0 }) == ["file.peek.picture"]) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:261: asked once as it is read") }
+  if !(pf_pictures.v == 1) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:262") }
   let bones = pf_drawn(t)
   let now = held.copy()
   held.clear()
@@ -241,24 +241,24 @@ test "a file's card's picture told as it comes: its bones till then, asked once 
   }
   ui::came_from_outside()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_32 = pf_drawn(t) != bones; if !(__mbt_aa_32) { panic("assertion failed at peeks_file_node_wbtest.mbt:271: expected true") } }
-  { let __mbt_aa_33 = pf_pictures.v; let __mbt_aa_34 = 1; let __mbt_aa_35 : String = "asked no more"; if !(__mbt_aa_33 == __mbt_aa_34) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:272" + ": " + __mbt_aa_35) } }
-  { let __mbt_aa_36 = pf_audit(t); if !(__mbt_aa_36 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:273") } }
+  if !(pf_drawn(t) != bones) { panic("assertion failed at peeks_file_node_wbtest.mbt:271: expected true") }
+  if !(pf_pictures.v == 1) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:272: asked no more") }
+  if !(pf_audit(t) == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:273") }
 }
 
 ///|
 test "a file's card handles Windows drive paths, relative backslash paths, and trailing backslash directories" {
   let win_refused : (Option[codec::Json], Option[codec::Json]) = (Option::None, Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("没有这个文件"))]))))
   let t1 = pf_new("D:\\work\\proj\\", Option::None, fn() { win_refused }, .NoCore)
-  { let __mbt_aa_37 = t1.find("proj") is Some(_); let __mbt_aa_38 : String = "Windows directory basename in refused card"; if !(__mbt_aa_37) { panic("assertion failed at peeks_file_node_wbtest.mbt:280: " + __mbt_aa_38) } }
-  { let __mbt_aa_39 = pf_audit(t1); if !(__mbt_aa_39 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:281") } }
+  if !(t1.find("proj") is Some(_)) { panic("assertion failed at peeks_file_node_wbtest.mbt:280: Windows directory basename in refused card") }
+  if !(pf_audit(t1) == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:281") }
   let t2 = pf_new(".\\scripts\\deploy.ps1", Option::None, fn() { win_refused }, .NoCore)
-  { let __mbt_aa_40 = t2.find("deploy.ps1") is Some(_); let __mbt_aa_41 : String = "Windows relative path basename in refused card"; if !(__mbt_aa_40) { panic("assertion failed at peeks_file_node_wbtest.mbt:283: " + __mbt_aa_41) } }
-  { let __mbt_aa_42 = pf_audit(t2); if !(__mbt_aa_42 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:284") } }
+  if !(t2.find("deploy.ps1") is Some(_)) { panic("assertion failed at peeks_file_node_wbtest.mbt:283: Windows relative path basename in refused card") }
+  if !(pf_audit(t2) == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:284") }
   let win_text : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text")), ("name", codec::Json::String("report.md")), ("path", codec::Json::String("D:\\work\\proj\\report.md")), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("lines", codec::Json::Object(collections::ordered_map_from_array([("start", codec::Json::Number(Double::from_bits(0x4044800000000000UL.reinterpret_as_int64()), Option::None)), ("at", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::Array([codec::Json::String("line 41"), codec::Json::String("line 42"), codec::Json::String("line 43")]))]))), ("time", codec::Json::Object(collections::ordered_map_from_array([("mtime", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", codec::Json::String("2 分钟前")), ("full", codec::Json::String("11/21 23:00")), ("until", codec::Json::String("")), ("past", codec::Json::True)])))])))]))
   let t3 = pf_new("D:\\work\\proj\\report.md", Some(42), fn() { (Some(win_text), Option::None) }, .NoCore)
-  { let __mbt_aa_43 = t3.find("report.md:42") is Some(_); if !(__mbt_aa_43) { panic("assertion failed at peeks_file_node_wbtest.mbt:294: expected true") } }
-  { let __mbt_aa_44 = t3.find("D:\\work\\proj\\report.md") is Some(_); if !(__mbt_aa_44) { panic("assertion failed at peeks_file_node_wbtest.mbt:295: expected true") } }
+  if !(t3.find("report.md:42") is Some(_)) { panic("assertion failed at peeks_file_node_wbtest.mbt:294: expected true") }
+  if !(t3.find("D:\\work\\proj\\report.md") is Some(_)) { panic("assertion failed at peeks_file_node_wbtest.mbt:295: expected true") }
   let faults = collections::arr_filter(pf_audit(t3), fn(f) { !(f.contains("42 ") && (f.ends_with(" meet") || f.contains("stands 0 in from its left"))) })
-  { let __mbt_aa_45 = faults; if !(__mbt_aa_45 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:297") } }
+  if !(faults == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:297") }
 }

@@ -115,7 +115,7 @@ struct VizOsc {
 ///|
 /// What a page's view says, read (it says what it likes: a field that is not what it should be is let go).
 pub fn viz_said(f : VizFrame, hears : VizHears, words : String) -> Unit {
-  let m = match (match codec::parse_json(words) { Ok(__mbt_ok_24) => Some(__mbt_ok_24), Err(_) => None }) {
+  let m = match (match codec::parse_json(words) { Ok(v) => Some(v), Err(_) => None }) {
     Some(.Object(m)) => m
     _ => return
   }
@@ -235,8 +235,8 @@ pub fn viz_said(f : VizFrame, hears : VizHears, words : String) -> Unit {
 /// other has now (a chat's kept as it was left: the same view, not loaded again), else one made, a view of its own for
 /// each copy drawn at once.
 pub fn viz_frame_of(key : String, html : String, state : Option[codec::Json], hears : VizHears, owner : Int, fill? : Bool, ground? : Int64) -> VizFrame {
-  let fill = match fill { Some(__mbt_v) => __mbt_v, None => false }
-  let ground = match ground { Some(__mbt_v) => __mbt_v, None => sf::theme().p.bg }
+  let fill = match fill { Some(x) => x, None => false }
+  let ground = match ground { Some(x) => x, None => sf::theme().p.bg }
 
   let dark = sf::theme().dark
   if !viz_left_chats.is_empty() {
@@ -389,7 +389,7 @@ fn viz_faces_key() -> String {
 /// The pages drawn as `prefix…` let go (their place gone: the chat left, the full screen closed).
 pub fn viz_close(prefix : String) -> Unit {
   let gone = []
-  { let __mbt_mit_397 = collections::ordered_map_iter_lazy(viz_frames); while true { match (__mbt_mit_397.next)() { Some((k, f)) => {
+  { let it = collections::ordered_map_iter_lazy(viz_frames); while true { match (it.next)() { Some((k, f)) => {
     if k.starts_with(prefix) {
       viz_osc.remove(f.view.id())
       f.view.close()
@@ -522,7 +522,7 @@ pub struct VizFull {
 /// held: full_asked); else, or beside the system's bars (an iPhone Duo's), over the whole window on its own (`linked`: opened
 /// by a link in a sentence, its wait said under the words).
 pub fn viz_open(name : String, station : String, key : String, path : String, session : String, linked? : Bool, full? : Bool) -> Unit {
-  let linked = match linked { Some(__mbt_v) => __mbt_v, None => false }
+  let linked = match linked { Some(v) => v, None => false }
 
   let full = full.unwrap_or(full_asked())
   if is_mbui_viz(name) || is_mbui_viz(path) {

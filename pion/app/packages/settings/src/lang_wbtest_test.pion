@@ -17,5 +17,5 @@ test "every word of the settings' table has all 5 languages (scripts/strings)" {
       }
     }
   }
-  { let __mbt_aa_1 = lacking; if !(__mbt_aa_1 == []) { panic("assert_eq failed at lang_wbtest.mbt:18") } }
+  if !(lacking == []) { panic("assert_eq failed at lang_wbtest.mbt:18") }
 }

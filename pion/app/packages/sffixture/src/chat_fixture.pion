@@ -60,7 +60,7 @@ pub fn msg(seq : Int, kind : String, by : codec::Json, text : String, when : Str
       Option::None => ()
     }
   }
-  { let __mbt_mit_55 = collections::ordered_map_iter_lazy(more); while true { match (__mbt_mit_55.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => {
     m.set(k, v)
   }, None => break } } }
   codec::Json::Object(m)
@@ -108,10 +108,10 @@ pub fn rich_chat(older : Int) -> codec::Json {
     for k in 0..<10 {
       let seq = -100 * (older - p) + k * 2
       early.push(msg(seq, "agent", claude, "第 \{older - p} 页之前的第 \{k + 1} 条：检查了构建脚本的第 \{k + 3} 步。", "昨天", collections::ordered_map_new()))
-      early.push(msg(seq + 1, "person", by_person("林"), "好，继续。", "昨天", ({ let __mbt_pairs_171_79 : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com"))]; collections::ordered_map_from_array(__mbt_pairs_171_79) })))
+      early.push(msg(seq + 1, "person", by_person("林"), "好，继续。", "昨天", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com"))]; collections::ordered_map_from_array(pairs) })))
     }
   }
-  let messages : Array[codec::Json] = [msg(1, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "Willow 上的 claude 已启动。", "3 小时前", ({ let __mbt_pairs_179_99 : Array[(String, codec::Json)] = [("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String("Willow 上的 claude 已启动"))])))]; collections::ordered_map_from_array(__mbt_pairs_179_99) })), msg(2, "person", by_person("林"), "帮我把聊天页的列表做成虚拟列表，几千条消息也要滚得顺。", "3 小时前", ({ let __mbt_pairs_182_140 : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com"))]; collections::ordered_map_from_array(__mbt_pairs_182_140) })), msg(3, "agent", claude, long_reply, "2 小时前", collections::ordered_map_new()), msg(4, "person", by_person("Ana"), "第二屏的插画可以再小一点，参考这张：https://example.com/review/42", "2 小时前", ({ let __mbt_pairs_187_142 : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("插画参考.png", 1200, 800, 245760)]))]; collections::ordered_map_from_array(__mbt_pairs_187_142) })), msg(5, "agent", claude, "改好后的样子：\n\n![首页](home-after.png)\n\n对比图和构建日志附在下面。", "1 小时前", ({ let __mbt_pairs_196_7 : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("home-after.png", 1170, 2532, 812000), file("compare.png", 1600, 900, 402000), file("build.log", 0, 0, 18432)])), ("placed", codec::Json::Array([codec::Json::String("home-after.png")])), ("elsewhere", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("e1")), ("after", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("createdAt", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("*发布清单* 第三项已经核对完：安装包签名正确。")), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("星火#发布")), ("surface", codec::Json::String("slack:T1"))]))), ("failed", codec::Json::False), ("by", claude), ("time", ago("1 小时前", "10/19 05:20:00"))]))]))]; collections::ordered_map_from_array(__mbt_pairs_196_7) })), msg(6, "person", by_person("林"), "这里的高度是怎么估的？", "40 分钟前", ({ let __mbt_pairs_217_93 : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com")), ("followed", codec::Json::True), ("quotes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String("其余的行按估计的高度占位，滚到时再量真实高度")), ("comment", codec::Json::String("")), ("ts", codec::Json::String("ts3"))]))]))]; collections::ordered_map_from_array(__mbt_pairs_217_93) })), msg(7, "person", by_person("林"), "还有深色模式也看一下", "40 分钟前", ({ let __mbt_pairs_230_90 : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com")), ("joined", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_230_90) })), msg(8, "agent", claude, "高度先按 90 估，量过一次就记住。深色模式我一起看。要不要把旧的截图也一起换掉？", "30 分钟前", ({ let __mbt_pairs_235_164 : Array[(String, codec::Json)] = [("ending", codec::Json::String("need_decision")), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assigneeText", codec::Json::String("等 林 决定")), ("options", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("先不换")), ("detail", codec::Json::String("这次只改列表，截图下次再说"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("一起换")), ("detail", codec::Json::String("把首页和聊天页的截图都更新")), ("recommended", codec::Json::True)]))]))]))), ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))), ("asked", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_235_164) })), msg(9, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ Willow 上 codex 的登录已失效：请在设置里重新登录。", "20 分钟前", ({ let __mbt_pairs_248_142 : Array[(String, codec::Json)] = [("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("Willow 上 codex 的登录已失效：请在设置里重新登录"))])))]; collections::ordered_map_from_array(__mbt_pairs_248_142) })), msg(10, "agent", claude, "推送截图前要先登录 gh。", "15 分钟前", ({ let __mbt_pairs_251_83 : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("login")), ("login", codec::Json::String("login-1"))]))), ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)])))]; collections::ordered_map_from_array(__mbt_pairs_251_83) })), msg(11, "agent", claude, "做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。", "5 分钟前", ({ let __mbt_pairs_255_145 : Array[(String, codec::Json)] = [("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(__mbt_pairs_255_145) }))]
+  let messages : Array[codec::Json] = [msg(1, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "Willow 上的 claude 已启动。", "3 小时前", ({ let pairs : Array[(String, codec::Json)] = [("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String("Willow 上的 claude 已启动"))])))]; collections::ordered_map_from_array(pairs) })), msg(2, "person", by_person("林"), "帮我把聊天页的列表做成虚拟列表，几千条消息也要滚得顺。", "3 小时前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com"))]; collections::ordered_map_from_array(pairs) })), msg(3, "agent", claude, long_reply, "2 小时前", collections::ordered_map_new()), msg(4, "person", by_person("Ana"), "第二屏的插画可以再小一点，参考这张：https://example.com/review/42", "2 小时前", ({ let pairs : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("插画参考.png", 1200, 800, 245760)]))]; collections::ordered_map_from_array(pairs) })), msg(5, "agent", claude, "改好后的样子：\n\n![首页](home-after.png)\n\n对比图和构建日志附在下面。", "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("home-after.png", 1170, 2532, 812000), file("compare.png", 1600, 900, 402000), file("build.log", 0, 0, 18432)])), ("placed", codec::Json::Array([codec::Json::String("home-after.png")])), ("elsewhere", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("e1")), ("after", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("createdAt", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("*发布清单* 第三项已经核对完：安装包签名正确。")), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("星火#发布")), ("surface", codec::Json::String("slack:T1"))]))), ("failed", codec::Json::False), ("by", claude), ("time", ago("1 小时前", "10/19 05:20:00"))]))]))]; collections::ordered_map_from_array(pairs) })), msg(6, "person", by_person("林"), "这里的高度是怎么估的？", "40 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com")), ("followed", codec::Json::True), ("quotes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String("其余的行按估计的高度占位，滚到时再量真实高度")), ("comment", codec::Json::String("")), ("ts", codec::Json::String("ts3"))]))]))]; collections::ordered_map_from_array(pairs) })), msg(7, "person", by_person("林"), "还有深色模式也看一下", "40 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com")), ("joined", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(8, "agent", claude, "高度先按 90 估，量过一次就记住。深色模式我一起看。要不要把旧的截图也一起换掉？", "30 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("need_decision")), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assigneeText", codec::Json::String("等 林 决定")), ("options", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("先不换")), ("detail", codec::Json::String("这次只改列表，截图下次再说"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("一起换")), ("detail", codec::Json::String("把首页和聊天页的截图都更新")), ("recommended", codec::Json::True)]))]))]))), ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))), ("asked", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(9, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ Willow 上 codex 的登录已失效：请在设置里重新登录。", "20 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("Willow 上 codex 的登录已失效：请在设置里重新登录"))])))]; collections::ordered_map_from_array(pairs) })), msg(10, "agent", claude, "推送截图前要先登录 gh。", "15 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("login")), ("login", codec::Json::String("login-1"))]))), ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) })), msg(11, "agent", claude, "做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。", "5 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(pairs) }))]
   let all = collections::arr_concat(early, messages)
   codec::Json::Object(collections::ordered_map_from_array([("archived", codec::Json::False), ("me", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("lin@example.com"))]))), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), ("title", codec::Json::String("整理发布清单")), ("people", codec::Json::Array([me, ana_faced])), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1")), ("runtime", codec::Json::String("claude")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("name", codec::Json::String("Anthropic"))]))), ("agentText", codec::Json::String("Claude")), (// (where it stands in words and its tone, as the core says an idle one: present.ts session, format.ts)
     "statusText", codec::Json::String("未开始")), ("tone", codec::Json::String("neutral"))]))), ("status", codec::Json::String("idle"))]))])), ("messages", codec::Json::Array(all)), ("more", (if (older < rich_chat_pages) { codec::Json::True } else { codec::Json::False })), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False), ("archivable", codec::Json::True), (// what waits to be decided: the two cards not answered (with_cards takes those answered here off)
@@ -134,7 +134,7 @@ pub fn feishu_chat() -> codec::Json {
 pub fn small_chat(title : String, session : String) -> codec::Json {
   let claude = by_agent("anthropic", "claude", session)
   codec::Json::Object(collections::ordered_map_from_array([("me", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("lin@example.com"))]))), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), ("title", codec::Json::String(title)), ("people", codec::Json::Array([])), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(session)), ("runtime", codec::Json::String("claude")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("name", codec::Json::String("Anthropic"))]))), ("agentText", codec::Json::String("Claude")), (// (where it stands in words and its tone, as the core says an idle one: present.ts session, format.ts)
-    "statusText", codec::Json::String("未开始")), ("tone", codec::Json::String("neutral"))]))), ("status", codec::Json::String("idle"))]))])), ("messages", codec::Json::Array([msg(1, "person", by_person("林"), title, "1 小时前", ({ let __mbt_pairs_370_64 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_370_64) })), msg(2, "agent", claude, "好的，我来处理。", "1 小时前", collections::ordered_map_new())])), ("more", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)]))
+    "statusText", codec::Json::String("未开始")), ("tone", codec::Json::String("neutral"))]))), ("status", codec::Json::String("idle"))]))])), ("messages", codec::Json::Array([msg(1, "person", by_person("林"), title, "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(2, "agent", claude, "好的，我来处理。", "1 小时前", collections::ordered_map_new())])), ("more", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)]))
 }
 
 ///|
@@ -171,7 +171,7 @@ pub fn long_chat(n : Int) -> codec::Json {
   for i in 0..<n {
     let seq = i + 1
     let m = match i % 5 {
-      0 => msg(seq, "person", by_person("林"), "第 \{seq} 条：这一步看起来可以了，继续下一步。", "昨天", ({ let __mbt_pairs_413_128 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_413_128) }))
+      0 => msg(seq, "person", by_person("林"), "第 \{seq} 条：这一步看起来可以了，继续下一步。", "昨天", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
       1 => msg(seq, "agent", claude, long_reply, "昨天", collections::ordered_map_new())
       2 => msg(seq, "agent", claude, "好的，第 \{seq} 步跑完了，`moon test` 全部通过，接着看第 \{seq + 1} 步。", "昨天", collections::ordered_map_new())
       3 => msg(seq, "person", by_person("Ana"), "我这边也看了一下，第 \{seq} 条里的说明写得很清楚。", "昨天", collections::ordered_map_new())
@@ -480,7 +480,7 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       // `@` alone: the Android app's ChatShareTest's (its screenshots' twin, xws-menu): two of this workspace's, then
       // two of the viewer's other workspaces', each saying whose
       if query == "" && collections::ordered_map_get_mapkey(params, "elsewhere") is Some(codec::Json::True) {
-        return Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([row("c-2", "登录页在 Safari 上没反应", "ws1/st1", "12 分钟前", collections::ordered_map_new()), row("c-3", "发版说明 0.1.2500", "ws1/st1", "40 分钟前", collections::ordered_map_new()), row("c-9", "首页改版的配色方案", "ws-design/mac", "5 分钟前", ({ let __mbt_pairs_851_87 : Array[(String, codec::Json)] = [("outside", codec::Json::String("设计组")), ("stationName", codec::Json::String("mac"))]; collections::ordered_map_from_array(__mbt_pairs_851_87) })), row("c-8", "Q3 招聘计划", "ws-acme/srv", "90 分钟前", ({ let __mbt_pairs_852_74 : Array[(String, codec::Json)] = [("outside", codec::Json::String("Acme 海外")), ("stationName", codec::Json::String("srv"))]; collections::ordered_map_from_array(__mbt_pairs_852_74) }))]))])))
+        return Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([row("c-2", "登录页在 Safari 上没反应", "ws1/st1", "12 分钟前", collections::ordered_map_new()), row("c-3", "发版说明 0.1.2500", "ws1/st1", "40 分钟前", collections::ordered_map_new()), row("c-9", "首页改版的配色方案", "ws-design/mac", "5 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("outside", codec::Json::String("设计组")), ("stationName", codec::Json::String("mac"))]; collections::ordered_map_from_array(pairs) })), row("c-8", "Q3 招聘计划", "ws-acme/srv", "90 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("outside", codec::Json::String("Acme 海外")), ("stationName", codec::Json::String("srv"))]; collections::ordered_map_from_array(pairs) }))]))])))
       }
       let out : Array[codec::Json] = []
       for d in fixture_days(f) {
@@ -502,7 +502,7 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
         for x in fix_outside {
           let (id, title, _) = x
           if title.contains(query) && out.length() < 8 {
-            out.push(row(id, title, "ws2/st9", "昨天", ({ let __mbt_pairs_877_51 : Array[(String, codec::Json)] = [("session", codec::Json::String(id)), ("outside", codec::Json::String("个人")), ("stationName", codec::Json::String("家里"))]; collections::ordered_map_from_array(__mbt_pairs_877_51) })))
+            out.push(row(id, title, "ws2/st9", "昨天", ({ let pairs : Array[(String, codec::Json)] = [("session", codec::Json::String(id)), ("outside", codec::Json::String("个人")), ("stationName", codec::Json::String("家里"))]; collections::ordered_map_from_array(pairs) })))
           }
         }
       }
@@ -797,7 +797,7 @@ pub fn fix_clock_set(clock : signals::Ref[Double], ms : Double) -> Unit {
 /// it puts out (sfbench's APPBENCH, a film's record).
 pub fn fix_pace_said(pace : String, core : String) -> Unit {
   let ms = fn(s : String) -> Option[Double] {
-    match (match codec::parse_json(utf16::trim(s, chars=" ")) { Ok(__mbt_ok_0) => Some(__mbt_ok_0), Err(_) => None }) {
+    match (match codec::parse_json(utf16::trim(s, chars=" ")) { Ok(x) => Some(x), Err(_) => None }) {
       Some(codec::Json::Number(n, _)) => Some(n)
       _ => Option::None
     }
@@ -944,7 +944,7 @@ pub fn with_sent(base : codec::Json, session : String) -> codec::Json {
                   let turn : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("fix-turn-\{fc.turns}")), ("kind", codec::Json::String("message"))])
                   match (fc.about, thread) {
                     (n, Some(t)) if n >= 0 && fc.working < 0.0 =>
-                    turn.set("about", codec::Json::Object(({ let __mbt_pairs_1383_54 : Array[(String, codec::Json)] = [("thread", t), ("seq", codec::Json::Number(n.to_double(), Option::None)), ("ts", codec::Json::String("reply\{n - 100}"))]; collections::ordered_map_from_array(__mbt_pairs_1383_54) })))
+                    turn.set("about", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("thread", t), ("seq", codec::Json::Number(n.to_double(), Option::None)), ("ts", codec::Json::String("reply\{n - 100}"))]; collections::ordered_map_from_array(pairs) })))
                     _ => ()
                   }
                   sc.set("lastTurn", codec::Json::Object(turn))
@@ -1050,8 +1050,8 @@ pub fn fix_deliver(session : String, id : String) -> Unit {
 
   fix_serial.v += 1
   let seq = 100 + fix_serial.v
-  fc.sent.push(msg(seq, "person", by_person("林"), words, "刚刚", ({ let __mbt_pairs_1496_59 : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com")), ("ts", codec::Json::String("sent\{fix_serial.v}")), (// the outbox entry it was, as the core says it (views.ts: a message sent from here keeps its outbox row)
-    "outgoing", codec::Json::String(id)), ("attachments", codec::Json::Array(fix_own(settings::items(Some(params), "attachments")))), ("quotes", codec::Json::Array(settings::items(Some(params), "quotes")))]; collections::ordered_map_from_array(__mbt_pairs_1496_59) })))
+  fc.sent.push(msg(seq, "person", by_person("林"), words, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com")), ("ts", codec::Json::String("sent\{fix_serial.v}")), (// the outbox entry it was, as the core says it (views.ts: a message sent from here keeps its outbox row)
+    "outgoing", codec::Json::String(id)), ("attachments", codec::Json::Array(fix_own(settings::items(Some(params), "attachments")))), ("quotes", codec::Json::Array(settings::items(Some(params), "quotes")))]; collections::ordered_map_from_array(pairs) })))
   // its agent sets to work at once (its activity comes in), answers a moment later (its answer said while the chat
   // shows: out of the activity's avatar), and its turn ends a moment after that
   // (at work from its source's now: the fixture's is 0, fixture.mbt)
@@ -1565,29 +1565,29 @@ pub fn seeded_outbox(mode : String) -> Array[codec::Json] {
 /// chat-vault's last post: an agent asking to keep a password (`typed`: a token the person types in; `file`: a file
 /// they pick), or `use_secret` for an already answered request to use a token; its card as the core says it.
 pub fn vault_post(typed : Bool, file? : Bool, use_secret? : Bool, timed? : Bool, describe? : Bool, remove? : Bool, oauth? : Bool, off? : Bool, no_key? : Bool) -> codec::Json {
-  let file = match file { Some(__mbt_v) => __mbt_v, None => false }
-  let use_secret = match use_secret { Some(__mbt_v) => __mbt_v, None => false }
-  let timed = match timed { Some(__mbt_v) => __mbt_v, None => false }
-  let describe = match describe { Some(__mbt_v) => __mbt_v, None => false }
-  let remove = match remove { Some(__mbt_v) => __mbt_v, None => false }
-  let oauth = match oauth { Some(__mbt_v) => __mbt_v, None => false }
-  let off = match off { Some(__mbt_v) => __mbt_v, None => false }
-  let no_key = match no_key { Some(__mbt_v) => __mbt_v, None => false }
+  let file = match file { Some(x) => x, None => false }
+  let use_secret = match use_secret { Some(x) => x, None => false }
+  let timed = match timed { Some(x) => x, None => false }
+  let describe = match describe { Some(x) => x, None => false }
+  let remove = match remove { Some(x) => x, None => false }
+  let oauth = match oauth { Some(x) => x, None => false }
+  let off = match off { Some(x) => x, None => false }
+  let no_key = match no_key { Some(x) => x, None => false }
 
   let ask : collections::OrderedMap[String, codec::Json] = if remove {
-    ({ let __mbt_pairs_2075_5 : Array[(String, codec::Json)] = [("name", codec::Json::String("办公室 Mac 主机管理员登录")), ("reason", codec::Json::String("这个密码在 Office-Host-2 上登不上，能用的那个已经另存了，留着会让别的 agent 拿它去试")), ("mode", codec::Json::String("env")), ("hosts", codec::Json::Array([])), ("remove", codec::Json::True), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(__mbt_pairs_2075_5) })
+    ({ let pairs : Array[(String, codec::Json)] = [("name", codec::Json::String("办公室 Mac 主机管理员登录")), ("reason", codec::Json::String("这个密码在 Office-Host-2 上登不上，能用的那个已经另存了，留着会让别的 agent 拿它去试")), ("mode", codec::Json::String("env")), ("hosts", codec::Json::Array([])), ("remove", codec::Json::True), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(pairs) })
   } else if describe {
-    ({ let __mbt_pairs_2077_5 : Array[(String, codec::Json)] = [("name", codec::Json::String("127.0.0.1 登录态")), ("reason", codec::Json::String("原名称无法看出用途，补充可辨识的名称与使用说明")), ("mode", codec::Json::String("browser")), ("hosts", codec::Json::Array([])), ("describe", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("UniFi 管理后台登录状态（经 Studio 转发至 127.0.0.1:8443）")), ("about", codec::Json::String("家中 UniFi 管理后台（192.168.0.1）的登录状态。访问方式：先在 Studio 上将 192.168.0.1:443 转发至 127.0.0.1:8443，再转发至本机，然后在对话的浏览器中打开 https://127.0.0.1:8443/。")), ("wasAbout", codec::Json::String(""))]))), ("howText", codec::Json::String("名称改为：UniFi 管理后台登录状态（经 Studio 转发至 127.0.0.1:8443）")), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(__mbt_pairs_2077_5) })
+    ({ let pairs : Array[(String, codec::Json)] = [("name", codec::Json::String("127.0.0.1 登录态")), ("reason", codec::Json::String("原名称无法看出用途，补充可辨识的名称与使用说明")), ("mode", codec::Json::String("browser")), ("hosts", codec::Json::Array([])), ("describe", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("UniFi 管理后台登录状态（经 Studio 转发至 127.0.0.1:8443）")), ("about", codec::Json::String("家中 UniFi 管理后台（192.168.0.1）的登录状态。访问方式：先在 Studio 上将 192.168.0.1:443 转发至 127.0.0.1:8443，再转发至本机，然后在对话的浏览器中打开 https://127.0.0.1:8443/。")), ("wasAbout", codec::Json::String(""))]))), ("howText", codec::Json::String("名称改为：UniFi 管理后台登录状态（经 Studio 转发至 127.0.0.1:8443）")), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(pairs) })
   } else if use_secret {
-    ({ let __mbt_pairs_2091_5 : Array[(String, codec::Json)] = [("name", codec::Json::String("Axiom 查询 token")), ("reason", codec::Json::String("查询中继连接日志，定位拨号失败的原因")), ("mode", codec::Json::String("proxy")), ("hosts", codec::Json::Array([codec::Json::String("api.axiom.co")])), ("howText", codec::Json::String("代理 · 限 api.axiom.co")), ("command", codec::Json::String("curl -s https://api.axiom.co/v1/datasets/_apl")), ("answer", codec::Json::String("approve")), ("scope", codec::Json::String("chat"))]; collections::ordered_map_from_array(__mbt_pairs_2091_5) })
+    ({ let pairs : Array[(String, codec::Json)] = [("name", codec::Json::String("Axiom 查询 token")), ("reason", codec::Json::String("查询中继连接日志，定位拨号失败的原因")), ("mode", codec::Json::String("proxy")), ("hosts", codec::Json::Array([codec::Json::String("api.axiom.co")])), ("howText", codec::Json::String("代理 · 限 api.axiom.co")), ("command", codec::Json::String("curl -s https://api.axiom.co/v1/datasets/_apl")), ("answer", codec::Json::String("approve")), ("scope", codec::Json::String("chat"))]; collections::ordered_map_from_array(pairs) })
   } else if oauth {
-    ({ let __mbt_pairs_2093_5 : Array[(String, codec::Json)] = [("name", codec::Json::String("Slack · 星火工作室")), ("reason", codec::Json::String("以你的身份搜索 Slack 里关于发布的讨论")), ("mode", codec::Json::String("proxy")), ("hosts", codec::Json::Array([codec::Json::String("slack.com")])), ("save", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("token")), ("typed", codec::Json::True), ("oauth", codec::Json::String("slack"))]))), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(__mbt_pairs_2093_5) })
+    ({ let pairs : Array[(String, codec::Json)] = [("name", codec::Json::String("Slack · 星火工作室")), ("reason", codec::Json::String("以你的身份搜索 Slack 里关于发布的讨论")), ("mode", codec::Json::String("proxy")), ("hosts", codec::Json::Array([codec::Json::String("slack.com")])), ("save", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("token")), ("typed", codec::Json::True), ("oauth", codec::Json::String("slack"))]))), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(pairs) })
   } else if file {
-    ({ let __mbt_pairs_2095_5 : Array[(String, codec::Json)] = [("name", codec::Json::String("生产集群")), ("mode", codec::Json::String("file")), ("save", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("file")), ("typed", codec::Json::True)]))), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(__mbt_pairs_2095_5) })
+    ({ let pairs : Array[(String, codec::Json)] = [("name", codec::Json::String("生产集群")), ("mode", codec::Json::String("file")), ("save", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("file")), ("typed", codec::Json::True)]))), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(pairs) })
   } else if typed {
-    ({ let __mbt_pairs_2097_5 : Array[(String, codec::Json)] = [("name", codec::Json::String("OpenCode Go")), ("mode", codec::Json::String("proxy")), ("hosts", codec::Json::Array([codec::Json::String("opencode.ai")])), ("save", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("token")), ("typed", codec::Json::True)]))), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(__mbt_pairs_2097_5) })
+    ({ let pairs : Array[(String, codec::Json)] = [("name", codec::Json::String("OpenCode Go")), ("mode", codec::Json::String("proxy")), ("hosts", codec::Json::Array([codec::Json::String("opencode.ai")])), ("save", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("token")), ("typed", codec::Json::True)]))), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(pairs) })
   } else {
-    ({ let __mbt_pairs_2099_5 : Array[(String, codec::Json)] = [("name", codec::Json::String("测试服务登录")), ("reason", codec::Json::String("把测试服务密码安全保存，方便以后登录")), ("mode", codec::Json::String("env")), ("save", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("login")), ("username", codec::Json::String("demo-user"))]))), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(__mbt_pairs_2099_5) })
+    ({ let pairs : Array[(String, codec::Json)] = [("name", codec::Json::String("测试服务登录")), ("reason", codec::Json::String("把测试服务密码安全保存，方便以后登录")), ("mode", codec::Json::String("env")), ("save", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("login")), ("username", codec::Json::String("demo-user"))]))), ("answer", codec::Json::String("approve"))]; collections::ordered_map_from_array(pairs) })
   }
   // (chat-vault-off: the person's vault not turned on yet, the workspace in no safe mode or not: 开启 first, on the card)
   if off {
@@ -1603,7 +1603,7 @@ pub fn vault_post(typed : Bool, file? : Bool, use_secret? : Bool, timed? : Bool,
   if fix_vault.v != "" {
     ask.set("status", codec::Json::String(fix_vault.v))
   }
-  msg(60, "agent", by_agent("Anthropic", "claude", "s-c1"), if remove { "申请删除密钥「办公室 Mac 主机管理员登录」" } else if describe { "申请修改密钥「127.0.0.1 登录态」的名称与说明" } else if use_secret { "申请使用 Axiom 查询 token 查询日志" } else if oauth { "请用 Slack 授权，把你的 Slack 账号存入密钥库" } else if file { "请选择生产集群的 kubeconfig" } else if typed { "请填入 OpenCode Go 的 API key" } else { "要存入 测试服务登录 的密码" }, "刚刚", ({ let __mbt_pairs_2115_542 : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r-demo")), ("vaultAsk", codec::Json::Object(ask))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2115_542) }))
+  msg(60, "agent", by_agent("Anthropic", "claude", "s-c1"), if remove { "申请删除密钥「办公室 Mac 主机管理员登录」" } else if describe { "申请修改密钥「127.0.0.1 登录态」的名称与说明" } else if use_secret { "申请使用 Axiom 查询 token 查询日志" } else if oauth { "请用 Slack 授权，把你的 Slack 账号存入密钥库" } else if file { "请选择生产集群的 kubeconfig" } else if typed { "请填入 OpenCode Go 的 API key" } else { "要存入 测试服务登录 的密码" }, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r-demo")), ("vaultAsk", codec::Json::Object(ask))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -1636,7 +1636,7 @@ pub fn phone_post() -> codec::Json {
       }
     }
   }
-  msg(61, "agent", by_agent("Anthropic", "claude", "s-c1"), "申请调试你的手机：装上刚编好的测试包，看首屏在折叠屏展开时排得对不对", "刚刚", ({ let __mbt_pairs_2151_177 : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("phoneAsk", codec::Json::Object(ask))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2151_177) }))
+  msg(61, "agent", by_agent("Anthropic", "claude", "s-c1"), "申请调试你的手机：装上刚编好的测试包，看首屏在折叠屏展开时排得对不对", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("phoneAsk", codec::Json::Object(ask))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -1653,7 +1653,7 @@ pub fn phone_post() -> codec::Json {
 /// by its person; decided, how it went. `mine`: whether the rig is the viewer's (chat-rig-other: 陈's, who is asked).
 /// `device`: for one of its devices alone (chat-rig-device: 开发板).
 pub fn rig_post(mine : Bool, device? : Bool) -> codec::Json {
-  let device = match device { Some(__mbt_v) => __mbt_v, None => false }
+  let device = match device { Some(x) => x, None => false }
 
   let ask : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("request", codec::Json::String("r-1")), ("rig", codec::Json::String("aa11")), ("name", codec::Json::String("build-box")), ("owner", if mine { codec::Json::String("s") } else { codec::Json::String("u-chen") }), ("reason", codec::Json::String("在 Linux 上跑一遍完整的 station 测试")), ("timeoutKind", codec::Json::String("idle")), ("timeoutSeconds", codec::Json::Number(Double::from_bits(0x40AC200000000000UL.reinterpret_as_int64()), Option::None)), ("session", codec::Json::String("s-c1")), ("chat", codec::Json::String("CHAT/1")), ("title", codec::Json::String("修 CI")), ("by", codec::Json::String("lin@example.com"))])
   if device {
@@ -1679,7 +1679,7 @@ pub fn rig_post(mine : Bool, device? : Bool) -> codec::Json {
   if !mine {
     card.set("assigneeText", codec::Json::String("等 陈 决定"))
   }
-  msg(63, "agent", by_agent("Anthropic", "claude", "s-c1"), "申请使用 station「build-box」：在 Linux 上跑一遍完整的 station 测试", "刚刚", ({ let __mbt_pairs_2207_159 : Array[(String, codec::Json)] = [("card", codec::Json::Object(card)), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2207_159) }))
+  msg(63, "agent", by_agent("Anthropic", "claude", "s-c1"), "申请使用 station「build-box」：在 Linux 上跑一遍完整的 station 测试", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(card)), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -1708,21 +1708,21 @@ pub fn signin_post(mode : String) -> codec::Json {
     }
     _ => ()
   }
-  msg(63, "agent", by_agent("Anthropic", "claude", "s-c1"), "要登录 github.com：查看 PR #512 的 Actions 日志", "刚刚", ({ let __mbt_pairs_2239_131 : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("signinAsk", codec::Json::Object(ask))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2239_131) }))
+  msg(63, "agent", by_agent("Anthropic", "claude", "s-c1"), "要登录 github.com：查看 PR #512 的 Actions 日志", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("signinAsk", codec::Json::Object(ask))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 /// chat-ask-end's last post: an agent asking with an options card, waiting; anything sent in the chat answers it at
 /// once, as the core says it (decisions.ts inMessages: what is sending answers the last card).
 pub fn ask_end_post() -> codec::Json {
-  msg(62, "agent", by_agent("Anthropic", "claude", "s-c1"), "列表的动效改好了，要不要顺便把网页也按同一套改？", "刚刚", ({ let __mbt_pairs_2249_147 : Array[(String, codec::Json)] = [("ending", codec::Json::String("need_decision")), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assigneeText", codec::Json::String("等 林 决定")), ("options", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("先不改网页")), ("detail", codec::Json::String("这次只改 app"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("一起改")), ("detail", codec::Json::String("网页的列表也按同一套重做")), ("recommended", codec::Json::True)]))]))]))), ("decision", fix_decided.get(62).unwrap_or(codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)])))), ("asked", (if (!fix_decided.contains(62)) { codec::Json::True } else { codec::Json::False })), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2249_147) }))
+  msg(62, "agent", by_agent("Anthropic", "claude", "s-c1"), "列表的动效改好了，要不要顺便把网页也按同一套改？", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("need_decision")), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("assigneeText", codec::Json::String("等 林 决定")), ("options", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("先不改网页")), ("detail", codec::Json::String("这次只改 app"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("一起改")), ("detail", codec::Json::String("网页的列表也按同一套重做")), ("recommended", codec::Json::True)]))]))]))), ("decision", fix_decided.get(62).unwrap_or(codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)])))), ("asked", (if (!fix_decided.contains(62)) { codec::Json::True } else { codec::Json::False })), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 /// chat-ask-text's last post: an agent asking for words (a text card: a field to write the answer in, its hint the
 /// agent's), waiting; answered, as the core says it (decisions.ts: replied).
 pub fn ask_text_post() -> codec::Json {
-  msg(63, "agent", by_agent("Anthropic", "claude", "s-c1"), "发布说明的开头想写一句话概括这次改动，你来定这句话？", "刚刚", ({ let __mbt_pairs_2269_153 : Array[(String, codec::Json)] = [("ending", codec::Json::String("need_decision")), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("text")), ("assigneeText", codec::Json::String("等 林 决定")), ("placeholder", codec::Json::String("比如：对话页更顺滑了"))]))), ("decision", fix_decided.get(63).unwrap_or(codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)])))), ("asked", (if (!fix_decided.contains(63)) { codec::Json::True } else { codec::Json::False })), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2269_153) }))
+  msg(63, "agent", by_agent("Anthropic", "claude", "s-c1"), "发布说明的开头想写一句话概括这次改动，你来定这句话？", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("need_decision")), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("text")), ("assigneeText", codec::Json::String("等 林 决定")), ("placeholder", codec::Json::String("比如：对话页更顺滑了"))]))), ("decision", fix_decided.get(63).unwrap_or(codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)])))), ("asked", (if (!fix_decided.contains(63)) { codec::Json::True } else { codec::Json::False })), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -1755,7 +1755,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
     fix_phone.v = "granted"
   }
   if stepped && fix_phone_link.v == "" {
-    { let __mbt_r = fix_phone_link; __mbt_r.v = (match f.mode {
+    { let r = fix_phone_link; r.v = (match f.mode {
       "chat-phone-step-wireless" | "chat-phone-step-refused" => "off"
       "chat-phone-step-code" => "unpaired"
       _ => "gone"
@@ -1766,7 +1766,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
   }
   if linked && fix_phone_link.v == "" {
     let rest = utf16::substr(f.mode, start=utf16::len("chat-phone-linked-"), end=utf16::len(f.mode))
-    { let __mbt_r = fix_phone_link; __mbt_r.v = (match utf16::find(rest, "-") {
+    { let r = fix_phone_link; r.v = (match utf16::find(rest, "-") {
       Some(i) => utf16::substr(rest, start=0, end=i)
       None => rest
     }) }
@@ -1832,14 +1832,14 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
       }
       // chat-vault-browse: settled browse outcome + cross-workspace secret_use card + pending browse card
       if vault_browse {
-        all.push(msg(58, "agent", by_agent("Anthropic", "claude", "s-c1"), "已查看其它工作区的个人密钥列表", "2 分钟前", ({ let __mbt_pairs_2390_133 : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r-browse-done")), ("vaultAsk", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("")), ("reason", codec::Json::String("查找个人仓库发布用的 token")), ("mode", codec::Json::String("proxy")), ("hosts", codec::Json::Array([])), ("browse", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("个人")), ("workspaces", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("items", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))), ("status", codec::Json::String("granted")), ("answer", codec::Json::String("approve"))])))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2390_133) })))
-        all.push(msg(59, "agent", by_agent("Anthropic", "claude", "s-c1"), "申请使用跨工作区个人密钥 GitHub 个人 Token", "1 分钟前", ({ let __mbt_pairs_2408_144 : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r-cross-use")), ("vaultAsk", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("GitHub 个人 Token")), ("reason", codec::Json::String("拉取个人仓库的 PR 状态以核对依赖版本")), ("mode", codec::Json::String("proxy")), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("howText", codec::Json::String("代理 · 限 api.github.com")), ("command", codec::Json::String("gh pr list --repo me/tools")), ("cross", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws-personal")), ("workspaceName", codec::Json::String("个人")), ("vaultName", codec::Json::String("个人密钥库"))]))), ("answer", codec::Json::String("approve")), ("lasts", codec::Json::String("chat"))])))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2408_144) })))
+        all.push(msg(58, "agent", by_agent("Anthropic", "claude", "s-c1"), "已查看其它工作区的个人密钥列表", "2 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r-browse-done")), ("vaultAsk", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("")), ("reason", codec::Json::String("查找个人仓库发布用的 token")), ("mode", codec::Json::String("proxy")), ("hosts", codec::Json::Array([])), ("browse", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("个人")), ("workspaces", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("items", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))), ("status", codec::Json::String("granted")), ("answer", codec::Json::String("approve"))])))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) })))
+        all.push(msg(59, "agent", by_agent("Anthropic", "claude", "s-c1"), "申请使用跨工作区个人密钥 GitHub 个人 Token", "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r-cross-use")), ("vaultAsk", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("GitHub 个人 Token")), ("reason", codec::Json::String("拉取个人仓库的 PR 状态以核对依赖版本")), ("mode", codec::Json::String("proxy")), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("howText", codec::Json::String("代理 · 限 api.github.com")), ("command", codec::Json::String("gh pr list --repo me/tools")), ("cross", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws-personal")), ("workspaceName", codec::Json::String("个人")), ("vaultName", codec::Json::String("个人密钥库"))]))), ("answer", codec::Json::String("approve")), ("lasts", codec::Json::String("chat"))])))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) })))
         let pending_browse : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("name", codec::Json::String("")), ("reason", codec::Json::String("需要查找你的个人 GitHub 或 Cloudflare Token 以完成部署")), ("mode", codec::Json::String("proxy")), ("hosts", codec::Json::Array([])), ("browse", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("个人"))]))), ("browseWorkspaces", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("browseItems", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("answer", codec::Json::String("approve"))])
         if fix_vault.v != "" {
           pending_browse.set("status", codec::Json::String(fix_vault.v))
           pending_browse.set("browse", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("个人")), ("workspaces", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("items", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
         }
-        all.push(msg(60, "agent", by_agent("Anthropic", "claude", "s-c1"), "申请查看其它工作区的个人密钥列表", "刚刚", ({ let __mbt_pairs_2442_131 : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r-browse")), ("vaultAsk", codec::Json::Object(pending_browse))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2442_131) })))
+        all.push(msg(60, "agent", by_agent("Anthropic", "claude", "s-c1"), "申请查看其它工作区的个人密钥列表", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r-browse")), ("vaultAsk", codec::Json::Object(pending_browse))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) })))
       }
       // chat-phone's request for the person's phone, last
       if phone {
@@ -1854,7 +1854,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
       }
       if f.mode == "chat-bitwarden-approve" || f.mode == "chat-bitwarden-disabled" {
         let ans = if f.mode == "chat-bitwarden-approve" { "approve" } else { "disabled" }
-        all.push(msg(60, "agent", by_agent("Anthropic", "claude", "s-c1"), "请求使用 Bitwarden 条目「GitHub Deploy Token」", "刚刚", ({ let __mbt_pairs_2468_13 : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("password")), ("assignee", codec::Json::String("lin@example.com")), ("passwordAsk", codec::Json::Object(collections::ordered_map_from_array([("request", codec::Json::String("p_01DEMO_BW_1")), ("query", codec::Json::String("GitHub Deploy Token")), ("uri", codec::Json::String("https://api.github.com")), ("kind", codec::Json::String("token")), ("reason", codec::Json::String("触发生产环境发布流水线")), ("mode", codec::Json::String("proxy")), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("howText", codec::Json::String("api.github.com")), ("command", codec::Json::String("gh workflow run release.yml --ref main")), ("provider", codec::Json::String("bitwarden")), ("answer", codec::Json::String(ans)), ("matchedItem", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("bw-1")), ("name", codec::Json::String("GitHub Deploy Token")), ("kind", codec::Json::String("token")), ("noticeFields", codec::Json::Array([codec::Json::String("owner"), codec::Json::String("repo"), codec::Json::String("备注")])), ("envFields", codec::Json::Array([codec::Json::String("owner"), codec::Json::String("repo")]))])))])))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2468_13) })))
+        all.push(msg(60, "agent", by_agent("Anthropic", "claude", "s-c1"), "请求使用 Bitwarden 条目「GitHub Deploy Token」", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("password")), ("assignee", codec::Json::String("lin@example.com")), ("passwordAsk", codec::Json::Object(collections::ordered_map_from_array([("request", codec::Json::String("p_01DEMO_BW_1")), ("query", codec::Json::String("GitHub Deploy Token")), ("uri", codec::Json::String("https://api.github.com")), ("kind", codec::Json::String("token")), ("reason", codec::Json::String("触发生产环境发布流水线")), ("mode", codec::Json::String("proxy")), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("howText", codec::Json::String("api.github.com")), ("command", codec::Json::String("gh workflow run release.yml --ref main")), ("provider", codec::Json::String("bitwarden")), ("answer", codec::Json::String(ans)), ("matchedItem", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("bw-1")), ("name", codec::Json::String("GitHub Deploy Token")), ("kind", codec::Json::String("token")), ("noticeFields", codec::Json::Array([codec::Json::String("owner"), codec::Json::String("repo"), codec::Json::String("备注")])), ("envFields", codec::Json::Array([codec::Json::String("owner"), codec::Json::String("repo")]))])))])))]))), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) })))
       }
       // chat-ask-end's card, last of what was there: what was sent since comes after it, as it was said after it (put
       // at the end, words sent under it came to stand over it once the station had them, a whole row up in one frame)
@@ -1888,9 +1888,9 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
       // once the station had it, its row up and the answer's down in one frame)
       let said : Array[(Int, Int, codec::Json)] = []
       let last = 1000000
-      { let __mbt_mit_1928 = collections::ordered_map_iter_lazy(fix_replied); while true { match (__mbt_mit_1928.next)() { Some((seq, label)) => {
+      { let it = collections::ordered_map_iter_lazy(fix_replied); while true { match (it.next)() { Some((seq, label)) => {
         let (order, before) = fix_reply_at.get("r:\{seq}").unwrap_or((last + said.length(), last))
-        said.push((order, before, msg(100 + seq, "person", by_person("林"), label, "刚刚", ({ let __mbt_pairs_2527_87 : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("said", codec::Json::True), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2527_87) }))))
+        said.push((order, before, msg(100 + seq, "person", by_person("林"), label, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True), ("said", codec::Json::True), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) }))))
       }, None => break } } }
       for i, x in fix_card_replies {
         let (order, before) = fix_reply_at.get("c:\{i}").unwrap_or((last + said.length(), last))
@@ -1953,7 +1953,7 @@ pub fn fixture_card_call(f : Fixture, name : String, params : codec::Json) -> Op
         fix_serial.v += 1
         fix_later(fix_turn_end_ms, fn() { fix_chat("s-c1").working = -1.0 })
         fix_reply_at.set("c:\{fix_card_replies.length()}", (fix_reply_at.length(), fix_chat("s-c1").sent.length()))
-        fix_card_replies.push(msg(300 + fix_serial.v, "agent", by_agent("anthropic", "claude", "s-c1"), "好，按「" + label + "」来。", "刚刚", ({ let __mbt_pairs_2600_135 : Array[(String, codec::Json)] = [("ts", codec::Json::String("card-reply\{fix_serial.v}")), ("said", codec::Json::True), ("ending", codec::Json::String("all_done")), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_2600_135) })))
+        fix_card_replies.push(msg(300 + fix_serial.v, "agent", by_agent("anthropic", "claude", "s-c1"), "好，按「" + label + "」来。", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("card-reply\{fix_serial.v}")), ("said", codec::Json::True), ("ending", codec::Json::String("all_done")), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) })))
       })
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
@@ -1977,7 +1977,7 @@ pub fn fixture_card_call(f : Fixture, name : String, params : codec::Json) -> Op
     // chat-vault's request decided: how it went on its card at once, as the core puts it
     "adb.decide" if settings::text(p, "request") == "p-1" => {
       fix_phone_scope.v = settings::text(p, "scope")
-      { let __mbt_r = fix_phone; __mbt_r.v = (if settings::text(p, "scope") != "" { "granted" } else { "denied" }) }
+      { let r = fix_phone; r.v = (if settings::text(p, "scope") != "" { "granted" } else { "denied" }) }
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
@@ -1992,14 +1992,14 @@ pub fn fixture_card_call(f : Fixture, name : String, params : codec::Json) -> Op
     // chat-rig's request decided: how it went on its card at once, as the core puts it
     "rig.decide" if settings::text(p, "request") == "r-1" => {
       fix_rig_asked.push(params)
-      { let __mbt_r = fix_rig; __mbt_r.v = (if settings::flag(p, "allow") { "granted" } else { "denied" }) }
+      { let r = fix_rig; r.v = (if settings::flag(p, "allow") { "granted" } else { "denied" }) }
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
     "vault.browseCandidates" =>
     Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-personal")), ("name", codec::Json::String("个人")), ("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("vault", codec::Json::String("v-p1")), ("vaultName", codec::Json::String("个人密钥库")), ("item", codec::Json::String("it-gh")), ("name", codec::Json::String("GitHub 个人 Token")), ("about", codec::Json::String("个人仓库 PR 与发布权限")), ("kind", codec::Json::String("token")), ("howText", codec::Json::String("api.github.com"))])), codec::Json::Object(collections::ordered_map_from_array([("vault", codec::Json::String("v-p1")), ("vaultName", codec::Json::String("个人密钥库")), ("item", codec::Json::String("it-cf")), ("name", codec::Json::String("Cloudflare API Token")), ("about", codec::Json::String("个人域名 DNS 与 Workers 部署")), ("kind", codec::Json::String("token")), ("howText", codec::Json::String("代理 · 限 api.cloudflare.com"))]))]))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-lab")), ("name", codec::Json::String("实验室")), ("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("vault", codec::Json::String("v-l1")), ("vaultName", codec::Json::String("个人密钥库")), ("item", codec::Json::String("it-oai")), ("name", codec::Json::String("OpenAI 个人 Key")), ("about", codec::Json::String("离线评测脚本专用")), ("kind", codec::Json::String("token")), ("howText", codec::Json::String("环境变量 · OPENAI_API_KEY"))]))]))]))])), ("unkeyedWorkspaces", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])),),)
     "vault.approve" | "vault.deny" if settings::text(p, "request") == "r-demo" || settings::text(p, "request") == "r-browse" => {
-      { let __mbt_r = fix_vault; __mbt_r.v = (if name == "vault.approve" { "granted" } else { "denied" }) }
+      { let r = fix_vault; r.v = (if name == "vault.approve" { "granted" } else { "denied" }) }
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))
     }
@@ -2021,7 +2021,7 @@ pub fn with_viz_message(v : codec::Json) -> codec::Json {
         Some(codec::Json::Array(a)) => a.copy()
         _ => []
       }
-      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), viz_answer, "1 分钟前", ({ let __mbt_pairs_2736_94 : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("release.html", 0, 0, 1200)])), ("placed", codec::Json::Array([codec::Json::String("release.html")])), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(__mbt_pairs_2736_94) })))
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), viz_answer, "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("release.html", 0, 0, 1200)])), ("placed", codec::Json::Array([codec::Json::String("release.html")])), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(pairs) })))
       o.set("messages", codec::Json::Array(all))
       codec::Json::Object(o)
     }
@@ -2042,7 +2042,7 @@ pub fn with_mbui_viz_message(v : codec::Json) -> codec::Json {
         Some(codec::Json::Array(a)) => a.copy()
         _ => []
       }
-      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), mbui_viz_answer, "1 分钟前", ({ let __mbt_pairs_2772_99 : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("release.mbui", 0, 0, 1600)])), ("placed", codec::Json::Array([codec::Json::String("release.mbui")])), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4047800000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4049000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x404C800000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("release.mbui")), ("path", codec::Json::String("release.mbui"))]))])])])])), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(__mbt_pairs_2772_99) })))
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), mbui_viz_answer, "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("release.mbui", 0, 0, 1600)])), ("placed", codec::Json::Array([codec::Json::String("release.mbui")])), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4047800000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4049000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x404C800000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("release.mbui")), ("path", codec::Json::String("release.mbui"))]))])])])])), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(pairs) })))
       o.set("messages", codec::Json::Array(all))
       codec::Json::Object(o)
     }
@@ -2062,7 +2062,7 @@ pub fn with_memory_mbui_viz_message(v : codec::Json) -> codec::Json {
         Some(codec::Json::Array(a)) => a.copy()
         _ => []
       }
-      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), memory_mbui_viz_answer, "1 分钟前", ({ let __mbt_pairs_2805_106 : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("memory-schemes.mbui", 0, 0, 2400)])), ("placed", codec::Json::Array([codec::Json::String("memory-schemes.mbui")])), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4043800000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4049800000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("memory-schemes.mbui")), ("path", codec::Json::String("memory-schemes.mbui"))]))])])])])), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(__mbt_pairs_2805_106) })))
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), memory_mbui_viz_answer, "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("memory-schemes.mbui", 0, 0, 2400)])), ("placed", codec::Json::Array([codec::Json::String("memory-schemes.mbui")])), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4043800000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4049800000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("memory-schemes.mbui")), ("path", codec::Json::String("memory-schemes.mbui"))]))])])])])), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(pairs) })))
       o.set("messages", codec::Json::Array(all))
       codec::Json::Object(o)
     }
@@ -2122,7 +2122,7 @@ fn with_coming_screenshot(v : codec::Json) -> codec::Json {
         }
         a => a
       }
-      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), "截图在这里。", "1 分钟前", ({ let __mbt_pairs_3007_104 : Array[(String, codec::Json)] = [("ending", codec::Json::String("all_done")), ("attachments", codec::Json::Array([photo, shot]))]; collections::ordered_map_from_array(__mbt_pairs_3007_104) })))
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), "截图在这里。", "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("all_done")), ("attachments", codec::Json::Array([photo, shot]))]; collections::ordered_map_from_array(pairs) })))
       o.set("messages", codec::Json::Array(all))
       codec::Json::Object(o)
     }
@@ -2141,7 +2141,7 @@ pub fn with_file_links(v : codec::Json) -> codec::Json {
         Some(codec::Json::Array(a)) => a.copy()
         _ => []
       }
-      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), file_links_answer, "1 分钟前", ({ let __mbt_pairs_3028_101 : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("release.html", 0, 0, 1200), file("界面草图.png", 600, 400, 18000)])), ("placed", codec::Json::Array([codec::Json::String("release.html"), codec::Json::String("界面草图.png")])), ("md", file_links_md), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(__mbt_pairs_3028_101) })))
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), file_links_answer, "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("release.html", 0, 0, 1200), file("界面草图.png", 600, 400, 18000)])), ("placed", codec::Json::Array([codec::Json::String("release.html"), codec::Json::String("界面草图.png")])), ("md", file_links_md), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(pairs) })))
       o.set("messages", codec::Json::Array(all))
       codec::Json::Object(o)
     }
@@ -2193,7 +2193,7 @@ pub fn with_table_images(v : codec::Json) -> codec::Json {
         Some(codec::Json::Array(a)) => a.copy()
         _ => []
       }
-      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), table_images_answer, "1 分钟前", ({ let __mbt_pairs_3072_103 : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("web-folded.png", 1440, 900, 90000), file("phone.png", 780, 1688, 60000)])), ("placed", codec::Json::Array([codec::Json::String("web-folded.png"), codec::Json::String("phone.png")])), ("md", table_images_md), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(__mbt_pairs_3072_103) })))
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), table_images_answer, "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("web-folded.png", 1440, 900, 90000), file("phone.png", 780, 1688, 60000)])), ("placed", codec::Json::Array([codec::Json::String("web-folded.png"), codec::Json::String("phone.png")])), ("md", table_images_md), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(pairs) })))
       o.set("messages", codec::Json::Array(all))
       codec::Json::Object(o)
     }
@@ -2219,7 +2219,7 @@ pub fn with_table_cells(v : codec::Json) -> codec::Json {
         Some(codec::Json::Array(a)) => a.copy()
         _ => []
       }
-      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), table_cells_answer, "1 分钟前", ({ let __mbt_pairs_3118_102 : Array[(String, codec::Json)] = [("md", table_cells_md), ("chats", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("https://app.still.fail/o/01M3HNG540559HJG7H4RCWW0TE/021f71b0713034920b2879b925aaaf3f6e177668046da38347495a3fe573904b/chat%3Ac-d7ecd00060fb77645242d89fc573424b")), ("title", codec::Json::String("新架构 chat 表格问题"))]))])), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(__mbt_pairs_3118_102) })))
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), table_cells_answer, "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("md", table_cells_md), ("chats", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("https://app.still.fail/o/01M3HNG540559HJG7H4RCWW0TE/021f71b0713034920b2879b925aaaf3f6e177668046da38347495a3fe573904b/chat%3Ac-d7ecd00060fb77645242d89fc573424b")), ("title", codec::Json::String("新架构 chat 表格问题"))]))])), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(pairs) })))
       o.set("messages", codec::Json::Array(all))
       codec::Json::Object(o)
     }
@@ -2265,7 +2265,7 @@ pub fn table_long_md() -> codec::Json {
   for r in 1..=10 {
     rows.push(codec::Json::Array([codec::Json::String("tr"), codec::Json::Array(collections::arr_makei(table_long_head.length(), fn(c) { cell("td", table_long_cell(r, c)) }))]))
   }
-  codec::Json::Array([codec::Json::Array([codec::Json::String("table"), codec::Json::Array(rows), codec::Json::Object(({ let __mbt_pairs_3176_84 : Array[(String, codec::Json)] = [("md", codec::Json::String(table_long_answer)), ("csv", codec::Json::String(""))]; collections::ordered_map_from_array(__mbt_pairs_3176_84) }))])])
+  codec::Json::Array([codec::Json::Array([codec::Json::String("table"), codec::Json::Array(rows), codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("md", codec::Json::String(table_long_answer)), ("csv", codec::Json::String(""))]; collections::ordered_map_from_array(pairs) }))])])
 }
 
 ///|
@@ -2304,11 +2304,11 @@ pub fn with_long_pieces(v : codec::Json) -> codec::Json {
       guard j is codec::Json::Object(was) else { return j }
       let n = was.copy()
       match was.get("seq") {
-        Some(codec::Json::Number(__mbt_flt_1, _)) if __mbt_flt_1 == 3.0 => {
+        Some(codec::Json::Number(num, _)) if num == 3.0 => {
           n.set("text", codec::Json::String(t3))
           n.set("md", md3)
         }
-        Some(codec::Json::Number(__mbt_flt_2, _)) if __mbt_flt_2 == 8.0 => {
+        Some(codec::Json::Number(n2, _)) if n2 == 8.0 => {
           n.set("text", codec::Json::String(t8))
           n.set("md", md8)
         }
@@ -2321,7 +2321,7 @@ pub fn with_long_pieces(v : codec::Json) -> codec::Json {
   // (the viewer's own at the end, quoting it)
   let mut found_msg : Option[codec::Json] = Option::None
   for j in all {
-    match j { .Object(m) => match m.get("seq") { Option::Some(codec::Json::Number(__mbt_fpat_3, _)) if __mbt_fpat_3 == 7.0 => {
+    match j { .Object(m) => match m.get("seq") { Option::Some(codec::Json::Number(num, _)) if num == 7.0 => {
       found_msg = Some(j)
       break
     }, _ => () }, _ => () }
@@ -2345,7 +2345,7 @@ pub fn with_long_pieces(v : codec::Json) -> codec::Json {
 ///|
 /// The chat with an agent's answer of `words` at its end.
 pub fn with_message(v : codec::Json, words : String, md? : Option[codec::Json]) -> codec::Json {
-  let md = match md { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let md = match md { Some(x) => x, None => Option::None }
 
   match v {
     codec::Json::Object(m) => {
@@ -2355,8 +2355,8 @@ pub fn with_message(v : codec::Json, words : String, md? : Option[codec::Json]) 
         _ => []
       }
       all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), words, "1 分钟前", match md {
-        Some(t) => ({ let __mbt_pairs_3443_22 : Array[(String, codec::Json)] = [("ending", codec::Json::String("all_done")), ("md", t)]; collections::ordered_map_from_array(__mbt_pairs_3443_22) })
-        Option::None => ({ let __mbt_pairs_3444_19 : Array[(String, codec::Json)] = [("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(__mbt_pairs_3444_19) })
+        Some(t) => ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("all_done")), ("md", t)]; collections::ordered_map_from_array(pairs) })
+        Option::None => ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(pairs) })
       }))
       o.set("messages", codec::Json::Array(all))
       codec::Json::Object(o)
@@ -2382,7 +2382,7 @@ fn with_run_change(v : codec::Json) -> codec::Json {
       let mid = "现在：Claude Code · Sonnet 5.5 · 中 · 自动 · lin@example.com"
       let now = "现在：Codex · GPT-6 Astra · 高 · Fast · 自动 · lin@example.com"
       let long = "Claude Code · Sonnet 5.5 · 中 · 标准 → Codex · GPT-6 Astra · 高 · Fast"
-      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "换个模型试试", "刚刚", ({ let __mbt_pairs_3486_76 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3486_76) })), msg(2, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "已切换：Opus 5.5 · high → Sonnet 5.5 · medium", "刚刚", ({ let __mbt_pairs_3487_118 : Array[(String, codec::Json)] = [("notice", notice("Opus 5.5 · 高 → Sonnet 5.5 · 中", "换成 Sonnet 5.5 · 中", was, mid, sides("Opus 5.5 · 高", "anthropic", "claude", "Sonnet 5.5 · 中", "anthropic", "claude")))]; collections::ordered_map_from_array(__mbt_pairs_3487_118) })), msg(3, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "已切换：" + long, "刚刚", ({ let __mbt_pairs_3496_84 : Array[(String, codec::Json)] = [("notice", notice(long, "换成 Codex · GPT-6 Astra · 高 · Fast", "之前：Claude Code · Sonnet 5.5 · 中 · 标准 · 自动 · lin@example.com", now, sides("Claude Code · Sonnet 5.5 · 中 · 标准", "anthropic", "claude", "Codex · GPT-6 Astra · 高 · Fast", "openai", "codex")))]; collections::ordered_map_from_array(__mbt_pairs_3496_84) }))]))
+      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "换个模型试试", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(2, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "已切换：Opus 5.5 · high → Sonnet 5.5 · medium", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("notice", notice("Opus 5.5 · 高 → Sonnet 5.5 · 中", "换成 Sonnet 5.5 · 中", was, mid, sides("Opus 5.5 · 高", "anthropic", "claude", "Sonnet 5.5 · 中", "anthropic", "claude")))]; collections::ordered_map_from_array(pairs) })), msg(3, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "已切换：" + long, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("notice", notice(long, "换成 Codex · GPT-6 Astra · 高 · Fast", "之前：Claude Code · Sonnet 5.5 · 中 · 标准 · 自动 · lin@example.com", now, sides("Claude Code · Sonnet 5.5 · 中 · 标准", "anthropic", "claude", "Codex · GPT-6 Astra · 高 · Fast", "openai", "codex")))]; collections::ordered_map_from_array(pairs) }))]))
       o.set("asks", codec::Json::Array([]))
       o.set("askClear", codec::Json::False)
       o.set("more", codec::Json::False)
@@ -2409,7 +2409,7 @@ fn with_model_limit(v : codec::Json, after : Bool) -> codec::Json {
       } else {
         ("额度已用完，恢复后自动继续", "出错：额度已用完")
       }
-      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let __mbt_pairs_3533_85 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3533_85) })), msg(2, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", ({ let __mbt_pairs_3534_80 : Array[(String, codec::Json)] = [("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words))])))]; collections::ordered_map_from_array(__mbt_pairs_3534_80) }))]))
+      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(2, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words))])))]; collections::ordered_map_from_array(pairs) }))]))
       o.set("agents", codec::Json::Array(collections::arr_map(settings::items(Some(v), "agents"), fn(a) {
         match (a, settings::field(Some(a), "session")) {
           (.Object(am), Some(.Object(session))) => {
@@ -2457,7 +2457,7 @@ fn with_overload_notice(v : codec::Json, after : Bool, canceled : Bool) -> codec
       }
       let claude = by_agent("anthropic", "claude", "s-c1")
       // (a chat as long as its view and more, for what opens at its end to be seen held where it is)
-      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "把发布清单整理一下：签名、渠道包、更新日志、回滚预案，各自谁负责、到哪一步了。", "1 小时前", ({ let __mbt_pairs_3588_180 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3588_180) })), msg(2, "agent", claude, "好。我先把四项列出来，逐项去查现在的状态：签名看证书和构建日志，渠道包看各平台的上传记录，更新日志看这周合进 main 的改动，回滚预案看上次发布留下的步骤。查完一项就在这里更新一次。", "1 小时前", collections::ordered_map_new()), msg(3, "person", by_person("林"), "渠道包那边昨天说华为的审核卡住了，顺便看一下。", "50 分钟前", ({ let __mbt_pairs_3590_133 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3590_133) })), msg(4, "agent", claude, "华为的审核是因为隐私政策的链接打不开，已经换成新的链接重新提交了，现在在排队。签名这项查完了：证书有效期到明年三月，这次的构建都用的新证书。", "40 分钟前", collections::ordered_map_new()), msg(5, "person", by_person("林"), "更新日志按渠道分开写吗？还是一份通用的？", "30 分钟前", ({ let __mbt_pairs_3592_124 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3592_124) })), msg(6, "agent", claude, "一份通用的就够了：这周合进 main 的改动里，只有两条是某个平台独有的，我在那两条后面标上平台名。回滚预案还差最后一步没确认：上次发布留下的回滚脚本引用了已经删掉的配置项，我先改好再跑一遍演练。", "20 分钟前", collections::ordered_map_new()), msg(7, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let __mbt_pairs_3594_85 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3594_85) })), msg(8, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", ({ let __mbt_pairs_3595_80 : Array[(String, codec::Json)] = [("notice", codec::Json::Object(notice))]; collections::ordered_map_from_array(__mbt_pairs_3595_80) }))]))
+      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "把发布清单整理一下：签名、渠道包、更新日志、回滚预案，各自谁负责、到哪一步了。", "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(2, "agent", claude, "好。我先把四项列出来，逐项去查现在的状态：签名看证书和构建日志，渠道包看各平台的上传记录，更新日志看这周合进 main 的改动，回滚预案看上次发布留下的步骤。查完一项就在这里更新一次。", "1 小时前", collections::ordered_map_new()), msg(3, "person", by_person("林"), "渠道包那边昨天说华为的审核卡住了，顺便看一下。", "50 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(4, "agent", claude, "华为的审核是因为隐私政策的链接打不开，已经换成新的链接重新提交了，现在在排队。签名这项查完了：证书有效期到明年三月，这次的构建都用的新证书。", "40 分钟前", collections::ordered_map_new()), msg(5, "person", by_person("林"), "更新日志按渠道分开写吗？还是一份通用的？", "30 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(6, "agent", claude, "一份通用的就够了：这周合进 main 的改动里，只有两条是某个平台独有的，我在那两条后面标上平台名。回滚预案还差最后一步没确认：上次发布留下的回滚脚本引用了已经删掉的配置项，我先改好再跑一遍演练。", "20 分钟前", collections::ordered_map_new()), msg(7, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(8, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("notice", codec::Json::Object(notice))]; collections::ordered_map_from_array(pairs) }))]))
       o.set("asks", codec::Json::Array([]))
       o.set("askClear", codec::Json::False)
       o.set("more", codec::Json::False)
@@ -2473,7 +2473,7 @@ fn with_overload_notice(v : codec::Json, after : Bool, canceled : Bool) -> codec
 /// ("chat-turn-failed-repeated"): so many of them one after another, folded by the core into one (views.ts
 /// foldNotices: ×11, the last's seq and failure in words).
 fn with_failed_turn(v : codec::Json, retried : Bool, repeated? : Int) -> codec::Json {
-  let repeated = match repeated { Some(__mbt_v) => __mbt_v, None => 0 }
+  let repeated = match repeated { Some(x) => x, None => 0 }
 
   match v {
     codec::Json::Object(m) => {
@@ -2490,7 +2490,7 @@ fn with_failed_turn(v : codec::Json, retried : Bool, repeated? : Int) -> codec::
       }
       let claude = by_agent("anthropic", "claude", "s-c1")
       // (a chat as long as its view and more, for what opens at its end to be seen held where it is)
-      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "把发布清单整理一下：签名、渠道包、更新日志、回滚预案，各自谁负责、到哪一步了。", "1 小时前", ({ let __mbt_pairs_3628_180 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3628_180) })), msg(2, "agent", claude, "好。我先把四项列出来，逐项去查现在的状态：签名看证书和构建日志，渠道包看各平台的上传记录，更新日志看这周合进 main 的改动，回滚预案看上次发布留下的步骤。查完一项就在这里更新一次。", "1 小时前", collections::ordered_map_new()), msg(3, "person", by_person("林"), "渠道包那边昨天说华为的审核卡住了，顺便看一下。", "50 分钟前", ({ let __mbt_pairs_3630_133 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3630_133) })), msg(4, "agent", claude, "华为的审核是因为隐私政策的链接打不开，已经换成新的链接重新提交了，现在在排队。签名这项查完了：证书有效期到明年三月，这次的构建都用的新证书。", "40 分钟前", collections::ordered_map_new()), msg(5, "person", by_person("林"), "更新日志按渠道分开写吗？还是一份通用的？", "30 分钟前", ({ let __mbt_pairs_3632_124 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3632_124) })), msg(6, "agent", claude, "一份通用的就够了：这周合进 main 的改动里，只有两条是某个平台独有的，我在那两条后面标上平台名。回滚预案还差最后一步没确认：上次发布留下的回滚脚本引用了已经删掉的配置项，我先改好再跑一遍演练。", "20 分钟前", collections::ordered_map_new()), msg(7, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let __mbt_pairs_3634_85 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3634_85) })), msg(8, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", ({ let __mbt_pairs_3635_80 : Array[(String, codec::Json)] = [("notice", codec::Json::Object(notice))]; collections::ordered_map_from_array(__mbt_pairs_3635_80) }))]))
+      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "把发布清单整理一下：签名、渠道包、更新日志、回滚预案，各自谁负责、到哪一步了。", "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(2, "agent", claude, "好。我先把四项列出来，逐项去查现在的状态：签名看证书和构建日志，渠道包看各平台的上传记录，更新日志看这周合进 main 的改动，回滚预案看上次发布留下的步骤。查完一项就在这里更新一次。", "1 小时前", collections::ordered_map_new()), msg(3, "person", by_person("林"), "渠道包那边昨天说华为的审核卡住了，顺便看一下。", "50 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(4, "agent", claude, "华为的审核是因为隐私政策的链接打不开，已经换成新的链接重新提交了，现在在排队。签名这项查完了：证书有效期到明年三月，这次的构建都用的新证书。", "40 分钟前", collections::ordered_map_new()), msg(5, "person", by_person("林"), "更新日志按渠道分开写吗？还是一份通用的？", "30 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(6, "agent", claude, "一份通用的就够了：这周合进 main 的改动里，只有两条是某个平台独有的，我在那两条后面标上平台名。回滚预案还差最后一步没确认：上次发布留下的回滚脚本引用了已经删掉的配置项，我先改好再跑一遍演练。", "20 分钟前", collections::ordered_map_new()), msg(7, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(8, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("notice", codec::Json::Object(notice))]; collections::ordered_map_from_array(pairs) }))]))
       o.set("asks", codec::Json::Array([]))
       o.set("askClear", codec::Json::False)
       o.set("more", codec::Json::False)
@@ -2518,7 +2518,7 @@ fn with_limit_turn(v : codec::Json, moved : Bool) -> codec::Json {
       }
       let claude = by_agent("anthropic", "claude", "s-c1")
       // (a chat as long as its view and more, for what opens at its end to be seen held where it is)
-      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "把发布清单整理一下：签名、渠道包、更新日志、回滚预案，各自谁负责、到哪一步了。", "1 小时前", ({ let __mbt_pairs_3669_180 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3669_180) })), msg(2, "agent", claude, "好。我先把四项列出来，逐项去查现在的状态：签名看证书和构建日志，渠道包看各平台的上传记录，更新日志看这周合进 main 的改动，回滚预案看上次发布留下的步骤。查完一项就在这里更新一次。", "1 小时前", collections::ordered_map_new()), msg(3, "person", by_person("林"), "渠道包那边昨天说华为的审核卡住了，顺便看一下。", "50 分钟前", ({ let __mbt_pairs_3671_133 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3671_133) })), msg(4, "agent", claude, "华为的审核是因为隐私政策的链接打不开，已经换成新的链接重新提交了，现在在排队。签名这项查完了：证书有效期到明年三月，这次的构建都用的新证书。", "40 分钟前", collections::ordered_map_new()), msg(5, "person", by_person("林"), "更新日志按渠道分开写吗？还是一份通用的？", "30 分钟前", ({ let __mbt_pairs_3673_124 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3673_124) })), msg(6, "agent", claude, "一份通用的就够了：这周合进 main 的改动里，只有两条是某个平台独有的，我在那两条后面标上平台名。回滚预案还差最后一步没确认：上次发布留下的回滚脚本引用了已经删掉的配置项，我先改好再跑一遍演练。", "20 分钟前", collections::ordered_map_new()), msg(7, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let __mbt_pairs_3675_85 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3675_85) })), msg(8, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", ({ let __mbt_pairs_3676_80 : Array[(String, codec::Json)] = [("notice", codec::Json::Object(notice))]; collections::ordered_map_from_array(__mbt_pairs_3676_80) }))]))
+      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "把发布清单整理一下：签名、渠道包、更新日志、回滚预案，各自谁负责、到哪一步了。", "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(2, "agent", claude, "好。我先把四项列出来，逐项去查现在的状态：签名看证书和构建日志，渠道包看各平台的上传记录，更新日志看这周合进 main 的改动，回滚预案看上次发布留下的步骤。查完一项就在这里更新一次。", "1 小时前", collections::ordered_map_new()), msg(3, "person", by_person("林"), "渠道包那边昨天说华为的审核卡住了，顺便看一下。", "50 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(4, "agent", claude, "华为的审核是因为隐私政策的链接打不开，已经换成新的链接重新提交了，现在在排队。签名这项查完了：证书有效期到明年三月，这次的构建都用的新证书。", "40 分钟前", collections::ordered_map_new()), msg(5, "person", by_person("林"), "更新日志按渠道分开写吗？还是一份通用的？", "30 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(6, "agent", claude, "一份通用的就够了：这周合进 main 的改动里，只有两条是某个平台独有的，我在那两条后面标上平台名。回滚预案还差最后一步没确认：上次发布留下的回滚脚本引用了已经删掉的配置项，我先改好再跑一遍演练。", "20 分钟前", collections::ordered_map_new()), msg(7, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(8, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("notice", codec::Json::Object(notice))]; collections::ordered_map_from_array(pairs) }))]))
       o.set("asks", codec::Json::Array([]))
       o.set("askClear", codec::Json::False)
       o.set("more", codec::Json::False)
@@ -2546,7 +2546,7 @@ fn with_quota_turn(v : codec::Json, after : Bool, resumed : Bool) -> codec::Json
         extra.set("reportable", codec::Json::True)
       }
       let claude = by_agent("anthropic", "claude", "s-c1")
-      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "把发布清单整理一下：签名、渠道包、更新日志、回滚预案，各自谁负责、到哪一步了。", "1 小时前", ({ let __mbt_pairs_3710_180 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3710_180) })), msg(2, "agent", claude, "好。我先把四项列出来，逐项去查现在的状态：签名看证书和构建日志，渠道包看各平台的上传记录，更新日志看这周合进 main 的改动，回滚预案看上次发布留下的步骤。查完一项就在这里更新一次。", "1 小时前", collections::ordered_map_new()), msg(3, "person", by_person("林"), "渠道包那边昨天说华为的审核卡住了，顺便看一下。", "50 分钟前", ({ let __mbt_pairs_3712_133 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3712_133) })), msg(4, "agent", claude, "华为的审核是因为隐私政策的链接打不开，已经换成新的链接重新提交了，现在在排队。签名这项查完了：证书有效期到明年三月，这次的构建都用的新证书。", "40 分钟前", collections::ordered_map_new()), msg(5, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let __mbt_pairs_3714_85 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3714_85) })), msg(6, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", extra)]))
+      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "把发布清单整理一下：签名、渠道包、更新日志、回滚预案，各自谁负责、到哪一步了。", "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(2, "agent", claude, "好。我先把四项列出来，逐项去查现在的状态：签名看证书和构建日志，渠道包看各平台的上传记录，更新日志看这周合进 main 的改动，回滚预案看上次发布留下的步骤。查完一项就在这里更新一次。", "1 小时前", collections::ordered_map_new()), msg(3, "person", by_person("林"), "渠道包那边昨天说华为的审核卡住了，顺便看一下。", "50 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(4, "agent", claude, "华为的审核是因为隐私政策的链接打不开，已经换成新的链接重新提交了，现在在排队。签名这项查完了：证书有效期到明年三月，这次的构建都用的新证书。", "40 分钟前", collections::ordered_map_new()), msg(5, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(6, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", extra)]))
       o.set("asks", codec::Json::Array([]))
       o.set("askClear", codec::Json::False)
       o.set("more", codec::Json::False)
@@ -2574,7 +2574,7 @@ fn with_unanswered_turn(v : codec::Json, retried : Bool) -> codec::Json {
       }
       let claude = by_agent("anthropic", "claude", "s-c1")
       // (a chat as long as its view and more, for what opens at its end to be seen held where it is)
-      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "把发布清单整理一下：签名、渠道包、更新日志、回滚预案，各自谁负责、到哪一步了。", "1 小时前", ({ let __mbt_pairs_3745_180 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3745_180) })), msg(2, "agent", claude, "好。我先把四项列出来，逐项去查现在的状态：签名看证书和构建日志，渠道包看各平台的上传记录，更新日志看这周合进 main 的改动，回滚预案看上次发布留下的步骤。查完一项就在这里更新一次。", "1 小时前", collections::ordered_map_new()), msg(3, "person", by_person("林"), "渠道包那边昨天说华为的审核卡住了，顺便看一下。", "50 分钟前", ({ let __mbt_pairs_3747_133 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3747_133) })), msg(4, "agent", claude, "华为的审核是因为隐私政策的链接打不开，已经换成新的链接重新提交了，现在在排队。签名这项查完了：证书有效期到明年三月，这次的构建都用的新证书。", "40 分钟前", collections::ordered_map_new()), msg(5, "person", by_person("林"), "更新日志按渠道分开写吗？还是一份通用的？", "30 分钟前", ({ let __mbt_pairs_3749_124 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3749_124) })), msg(6, "agent", claude, "一份通用的就够了：这周合进 main 的改动里，只有两条是某个平台独有的，我在那两条后面标上平台名。回滚预案还差最后一步没确认：上次发布留下的回滚脚本引用了已经删掉的配置项，我先改好再跑一遍演练。", "20 分钟前", collections::ordered_map_new()), msg(7, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let __mbt_pairs_3751_85 : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3751_85) })), msg(8, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", ({ let __mbt_pairs_3752_80 : Array[(String, codec::Json)] = [("notice", codec::Json::Object(notice))]; collections::ordered_map_from_array(__mbt_pairs_3752_80) }))]))
+      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "把发布清单整理一下：签名、渠道包、更新日志、回滚预案，各自谁负责、到哪一步了。", "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(2, "agent", claude, "好。我先把四项列出来，逐项去查现在的状态：签名看证书和构建日志，渠道包看各平台的上传记录，更新日志看这周合进 main 的改动，回滚预案看上次发布留下的步骤。查完一项就在这里更新一次。", "1 小时前", collections::ordered_map_new()), msg(3, "person", by_person("林"), "渠道包那边昨天说华为的审核卡住了，顺便看一下。", "50 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(4, "agent", claude, "华为的审核是因为隐私政策的链接打不开，已经换成新的链接重新提交了，现在在排队。签名这项查完了：证书有效期到明年三月，这次的构建都用的新证书。", "40 分钟前", collections::ordered_map_new()), msg(5, "person", by_person("林"), "更新日志按渠道分开写吗？还是一份通用的？", "30 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(6, "agent", claude, "一份通用的就够了：这周合进 main 的改动里，只有两条是某个平台独有的，我在那两条后面标上平台名。回滚预案还差最后一步没确认：上次发布留下的回滚脚本引用了已经删掉的配置项，我先改好再跑一遍演练。", "20 分钟前", collections::ordered_map_new()), msg(7, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(8, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("notice", codec::Json::Object(notice))]; collections::ordered_map_from_array(pairs) }))]))
       o.set("asks", codec::Json::Array([]))
       o.set("askClear", codec::Json::False)
       o.set("more", codec::Json::False)
@@ -2595,7 +2595,7 @@ pub fn with_need(v : codec::Json) -> codec::Json {
         Some(codec::Json::Array(a)) => a.copy()
         _ => []
       }
-      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), "你在手机上试一下新的列表，有问题截个图给我。", "1 分钟前", ({ let __mbt_pairs_3775_152 : Array[(String, codec::Json)] = [("ending", codec::Json::String("need_human"))]; collections::ordered_map_from_array(__mbt_pairs_3775_152) })))
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), "你在手机上试一下新的列表，有问题截个图给我。", "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("need_human"))]; collections::ordered_map_from_array(pairs) })))
       o.set("messages", codec::Json::Array(all))
       o.set("stateText", codec::Json::String(need_state.0))
       o.set("stateLead", codec::Json::String(need_state.1))
@@ -2910,11 +2910,11 @@ pub fn fix_relay_places() -> codec::Json {
 /// its links and its pull requests (`many`: four, else the latest), the latest first; those of each kind whose name has
 /// the words `q`.
 pub fn fixture_things(q : String, many? : Bool) -> codec::Json {
-  let many = match many { Some(__mbt_v) => __mbt_v, None => true }
+  let many = match many { Some(x) => x, None => true }
 
   let thing = fn(key : String, seq : Int, by : String, when : String, more : collections::OrderedMap[String, codec::Json]) -> codec::Json {
     let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("key", codec::Json::String(key)), ("seq", codec::Json::Number(seq.to_double(), Option::None)), ("createdAt", codec::Json::Number(seq.to_double(), Option::None)), ("by", codec::Json::String(by)), ("time", codec::Json::Object(collections::ordered_map_from_array([("createdAt", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", codec::Json::String(when)), ("full", codec::Json::String("10/19 0\{seq % 10}:12:00")), ("until", codec::Json::String("")), ("past", codec::Json::True)])))])))])
-    { let __mbt_mit_2961 = collections::ordered_map_iter_lazy(more); while true { match (__mbt_mit_2961.next)() { Some((k, v)) => {
+    { let it = collections::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => {
       m.set(k, v)
     }, None => break } } }
     codec::Json::Object(m)
@@ -2931,23 +2931,23 @@ pub fn fixture_things(q : String, many? : Bool) -> codec::Json {
     }
   }
   let media = [
-    said(thing("9/work/s-c1/after.png", 9, "Claude", "10 分钟前", ({ let __mbt_pairs_4236_70 : Array[(String, codec::Json)] = [("file", file("after.png", 1170, 2532, 702000))]; collections::ordered_map_from_array(__mbt_pairs_4236_70) })), "列表高度改前改后"),
-    said(thing("9/work/s-c1/before.png", 9, "Claude", "10 分钟前", ({ let __mbt_pairs_4237_71 : Array[(String, codec::Json)] = [("file", file("before.png", 1170, 2532, 698000))]; collections::ordered_map_from_array(__mbt_pairs_4237_71) })), "列表高度改前改后"),
-    said(thing("4/work/s-c1/演示录屏.mp4", 4, "Claude", "2 小时前", ({ let __mbt_pairs_4238_76 : Array[(String, codec::Json)] = [("file", film_file("演示录屏.mp4", 1920, 1080, 3200000, 12000, 360))]; collections::ordered_map_from_array(__mbt_pairs_4238_76) })), "录了一段滑动"),
-    thing("3/work/s-c1/插画参考.png", 3, "Ana", "昨天 22:40", ({ let __mbt_pairs_4239_69 : Array[(String, codec::Json)] = [("file", file("插画参考.png", 1200, 800, 245760))]; collections::ordered_map_from_array(__mbt_pairs_4239_69) })),
+    said(thing("9/work/s-c1/after.png", 9, "Claude", "10 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("file", file("after.png", 1170, 2532, 702000))]; collections::ordered_map_from_array(pairs) })), "列表高度改前改后"),
+    said(thing("9/work/s-c1/before.png", 9, "Claude", "10 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("file", file("before.png", 1170, 2532, 698000))]; collections::ordered_map_from_array(pairs) })), "列表高度改前改后"),
+    said(thing("4/work/s-c1/演示录屏.mp4", 4, "Claude", "2 小时前", ({ let pairs : Array[(String, codec::Json)] = [("file", film_file("演示录屏.mp4", 1920, 1080, 3200000, 12000, 360))]; collections::ordered_map_from_array(pairs) })), "录了一段滑动"),
+    thing("3/work/s-c1/插画参考.png", 3, "Ana", "昨天 22:40", ({ let pairs : Array[(String, codec::Json)] = [("file", file("插画参考.png", 1200, 800, 245760))]; collections::ordered_map_from_array(pairs) })),
   ]
   // (when each message was said, the day's heading and its time)
   let when : collections::OrderedMap[Int, (String, String)] = collections::ordered_map_from_array([(9, ("今天", "19:20")), (4, ("今天", "17:05")), (3, ("昨天", "22:40"))])
   let files = [
-    thing("5/work/s-c1/build.log", 5, "Claude", "1 小时前", ({ let __mbt_pairs_4244_64 : Array[(String, codec::Json)] = [("file", file("build.log", 0, 0, 18432))]; collections::ordered_map_from_array(__mbt_pairs_4244_64) })),
-    thing("3/work/s-c1/性能报告.pdf", 3, "Claude", "2 小时前", ({ let __mbt_pairs_4245_71 : Array[(String, codec::Json)] = [("file", file("性能报告.pdf", 0, 0, 1048576))]; collections::ordered_map_from_array(__mbt_pairs_4245_71) })),
+    thing("5/work/s-c1/build.log", 5, "Claude", "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("file", file("build.log", 0, 0, 18432))]; collections::ordered_map_from_array(pairs) })),
+    thing("3/work/s-c1/性能报告.pdf", 3, "Claude", "2 小时前", ({ let pairs : Array[(String, codec::Json)] = [("file", file("性能报告.pdf", 0, 0, 1048576))]; collections::ordered_map_from_array(pairs) })),
   ]
   let links = [
-    thing("https://example.com/bench/list", 6, "Claude", "40 分钟前", ({ let __mbt_pairs_4248_74 : Array[(String, codec::Json)] = [("url", codec::Json::String("https://example.com/bench/list")), ("site", codec::Json::String("example.com/bench/list")), ("title", codec::Json::String("列表滚动的性能数据")), ("count", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_4248_74) })),
-    thing("https://example.com/review/42", 4, "Ana", "2 小时前", ({ let __mbt_pairs_4254_69 : Array[(String, codec::Json)] = [("url", codec::Json::String("https://example.com/review/42")), ("site", codec::Json::String("example.com/review/42")), ("count", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_4254_69) })),
+    thing("https://example.com/bench/list", 6, "Claude", "40 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("url", codec::Json::String("https://example.com/bench/list")), ("site", codec::Json::String("example.com/bench/list")), ("title", codec::Json::String("列表滚动的性能数据")), ("count", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(pairs) })),
+    thing("https://example.com/review/42", 4, "Ana", "2 小时前", ({ let pairs : Array[(String, codec::Json)] = [("url", codec::Json::String("https://example.com/review/42")), ("site", codec::Json::String("example.com/review/42")), ("count", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(pairs) })),
   ]
   let pull = fn(n : Int, seq : Int, title : String, state : String, failed : Int, when : String) -> codec::Json {
-    thing("acme/shop#\{n}", seq, "Claude", when, ({ let __mbt_pairs_4257_50 : Array[(String, codec::Json)] = [("url", codec::Json::String("https://github.com/acme/shop/pull/\{n}")), ("repository", codec::Json::String("acme/shop")), ("number", codec::Json::Number(n.to_double(), Option::None)), ("title", codec::Json::String(title)), ("state", codec::Json::String(state)), ("count", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("checks", codec::Json::Object(collections::ordered_map_from_array([("passed", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("failed", codec::Json::Number(failed.to_double(), Option::None)), ("pending", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])))]; collections::ordered_map_from_array(__mbt_pairs_4257_50) }))
+    thing("acme/shop#\{n}", seq, "Claude", when, ({ let pairs : Array[(String, codec::Json)] = [("url", codec::Json::String("https://github.com/acme/shop/pull/\{n}")), ("repository", codec::Json::String("acme/shop")), ("number", codec::Json::Number(n.to_double(), Option::None)), ("title", codec::Json::String(title)), ("state", codec::Json::String(state)), ("count", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("checks", codec::Json::Object(collections::ordered_map_from_array([("passed", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("failed", codec::Json::Number(failed.to_double(), Option::None)), ("pending", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])))]; collections::ordered_map_from_array(pairs) }))
   }
   let pulls = [
     pull(131, 7, "列表里的图片按需解码", "open", 1, "10 分钟前"),
@@ -2995,10 +2995,10 @@ fn media_days(media : codec::Json, when : collections::OrderedMap[Int, (String, 
     }
   }
   codec::Json::Array(collections::arr_map(days, fn(d) {
-    codec::Json::Object(({ let __mbt_pairs_4329_20 : Array[(String, codec::Json)] = [("day", codec::Json::String(d.0)), ("groups", codec::Json::Array(collections::arr_map(d.1, fn(g) {
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("day", codec::Json::String(d.0)), ("groups", codec::Json::Array(collections::arr_map(d.1, fn(g) {
       let first = Some(g.1[0])
-      codec::Json::Object(({ let __mbt_pairs_4334_26 : Array[(String, codec::Json)] = [("seq", codec::Json::Number(g.0.to_double(), Option::None)), ("clock", codec::Json::String(when.get(g.0).unwrap_or(("", "")).1)), ("by", codec::Json::String(settings::text(first, "by"))), ("words", codec::Json::String(settings::text(first, "words"))), ("items", codec::Json::Array(g.1))]; collections::ordered_map_from_array(__mbt_pairs_4334_26) }))
-    })))]; collections::ordered_map_from_array(__mbt_pairs_4329_20) }))
+      codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("seq", codec::Json::Number(g.0.to_double(), Option::None)), ("clock", codec::Json::String(when.get(g.0).unwrap_or(("", "")).1)), ("by", codec::Json::String(settings::text(first, "by"))), ("words", codec::Json::String(settings::text(first, "words"))), ("items", codec::Json::Array(g.1))]; collections::ordered_map_from_array(entries) }))
+    })))]; collections::ordered_map_from_array(pairs) }))
   }))
 }
 
@@ -3036,7 +3036,7 @@ fn fix_chat_skills(p : Option[codec::Json]) -> codec::Json {
   list.push(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("release-check")), ("description", codec::Json::String("发布前回归清单与构建校验")), ("source", codec::Json::String("workspace"))])))
   list.push(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("monoid")), ("description", codec::Json::String("项目记忆：monoid 仓库构建与测试约定")), ("source", codec::Json::String("project"))])))
   list.push(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("stillfail-show")), ("description", codec::Json::String("生成并展示界面改动截图或视频证据")), ("source", codec::Json::String("builtin"))])))
-  codec::Json::Object(({ let __mbt_pairs_4382_16 : Array[(String, codec::Json)] = [("runtime", codec::Json::String(runtime)), ("skills", codec::Json::Array(list))]; collections::ordered_map_from_array(__mbt_pairs_4382_16) }))
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("runtime", codec::Json::String(runtime)), ("skills", codec::Json::Array(list))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|

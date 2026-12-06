@@ -275,7 +275,7 @@ fn poster_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
           }
         }, style=poster_words)
         // its other models, each its own tokens and cost (no kind adds its models' up), each kept by its place
-        c.each_rich(fn() { if used() { placed(({ let __mbt_sl_1 = models(); collections::array_slice_clamp(__mbt_sl_1, 1, __mbt_sl_1.length()) })) } else { [] } }, fn(m) { m.0 }, fn(m) { [text::span(settings::text(Some(m().1), "name") + "  " + settings::text(Some(m().1), "lineText"))] }, style=poster_small)
+        c.each_rich(fn() { if used() { placed(({ let xs = models(); collections::array_slice_clamp(xs, 1, xs.length()) })) } else { [] } }, fn(m) { m.0 }, fn(m) { [text::span(settings::text(Some(m().1), "name") + "  " + settings::text(Some(m().1), "lineText"))] }, style=poster_small)
       })
       |> ignore
       c.box(style=poster_more, fn(c) {
@@ -396,7 +396,7 @@ fn receipt_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
         }
         out
       }
-      c.each(lines, fn(l) { ({ let __mbt_asc_2 : ReceiptLineKey = ReceiptLineKey::{ kind: l.kind, model: l.model }; __mbt_asc_2 }) }, style_of=fn(l) {
+      c.each(lines, fn(l) { ({ let v : ReceiptLineKey = ReceiptLineKey::{ kind: l.kind, model: l.model }; v }) }, style_of=fn(l) {
         if l.model >= 0 {
           receipt_model
         } else if l.kind == 0 {
@@ -462,7 +462,7 @@ fn dashes(c : Pen) -> Unit {
 fn barcode(c : Pen, words : () -> String) -> Unit {
   let codes = fn() {
     let out : Array[(Int, Int)] = []
-    { let __mbt_s_458 = words(); let __mbt_sn_458 = __mbt_s_458.length(); let mut __mbt_sp_458 = 0; while __mbt_sp_458 < __mbt_sn_458 { let (__mbt_ch_458, __mbt_spn_458) = utf16::cursor_step(__mbt_s_458, __mbt_sp_458); __mbt_sp_458 = __mbt_spn_458; let ch = __mbt_ch_458;
+    { let s = words(); let n = s.length(); let mut at = 0; while at < n { let (chr, next) = utf16::cursor_step(s, at); at = next; let ch = chr;
       if out.length() >= receipt_code_most {
         break
       }

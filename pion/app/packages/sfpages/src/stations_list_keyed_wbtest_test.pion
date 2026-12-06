@@ -38,8 +38,8 @@ fn sl_keyed_run(n : Int, which : Int) -> (Int, Int, Bool) {
   let core = sfbase::settings_core(src, rig_workspace)
   let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
   let t = station_part_tester(fn(p) { stations_list_node(p, core, here, on_back=fn() { }, frame=fn() { sf::no_frame }) }, w=390.0, h=8000.0, platform=2)
-  { let __mbt_aa_1 = t.find("设备 \{which}") is Some(_); let __mbt_aa_2 : String = "\{n}: its devices shown"; if !(__mbt_aa_1) { panic("assertion failed at stations_list_keyed_wbtest.mbt:38: " + __mbt_aa_2) } }
-  { let __mbt_aa_3 = t.find("机器 \{which}") is Some(_); let __mbt_aa_4 : String = "\{n}: its rigs shown"; if !(__mbt_aa_3) { panic("assertion failed at stations_list_keyed_wbtest.mbt:39: " + __mbt_aa_4) } }
+  if !(t.find("设备 \{which}") is Some(_)) { panic("assertion failed at stations_list_keyed_wbtest.mbt:38: \{n}: its devices shown") }
+  if !(t.find("机器 \{which}") is Some(_)) { panic("assertion failed at stations_list_keyed_wbtest.mbt:39: \{n}: its rigs shown") }
   let ran = fn(change : () -> Unit) {
     t.tree_frames_from_now()
     change()
@@ -67,8 +67,8 @@ fn sl_keyed_run(n : Int, which : Int) -> (Int, Int, Bool) {
 test "stations_list: one device or rig of many changed runs its own card's bindings alone, as many as of a few" {
   let (few_device, few_rig, few_shown) = sl_keyed_run(3, 1)
   let (many_device, many_rig, many_shown) = sl_keyed_run(30, 17)
-  { let __mbt_aa_5 = few_shown && many_shown; let __mbt_aa_6 : String = "the changed one's new name shown, the others as they were"; if !(__mbt_aa_5) { panic("assertion failed at stations_list_keyed_wbtest.mbt:67: " + __mbt_aa_6) } }
-  { let __mbt_aa_7 = few_device > 0 && few_rig > 0; let __mbt_aa_8 : String = "the changed card told: \{few_device}, \{few_rig}"; if !(__mbt_aa_7) { panic("assertion failed at stations_list_keyed_wbtest.mbt:68: " + __mbt_aa_8) } }
+  if !(few_shown && many_shown) { panic("assertion failed at stations_list_keyed_wbtest.mbt:67: the changed one's new name shown, the others as they were") }
+  if !(few_device > 0 && few_rig > 0) { panic("assertion failed at stations_list_keyed_wbtest.mbt:68: the changed card told: \{few_device}, \{few_rig}") }
   // (the other cards' bindings woken none: the same count at thirty as at three)
-  { let __mbt_aa_9 = (many_device, many_rig); let __mbt_aa_10 = (few_device, few_rig); if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at stations_list_keyed_wbtest.mbt:70") } }
+  if !((many_device, many_rig) == (few_device, few_rig)) { panic("assert_eq failed at stations_list_keyed_wbtest.mbt:70") }
 }

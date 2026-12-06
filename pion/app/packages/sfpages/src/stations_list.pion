@@ -25,7 +25,7 @@ import "view"
 /// each station is reached is sampled of it, so read only while it does, let go of as it is covered, as the old page's
 /// was.
 pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, shown? : () -> Bool) -> Unit {
-  let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let shown = match shown { Some(v2) => v2, None => fn() { true } }
 
   let topic = fn() { settings::stations_of(core, here()) }
   // (each list worked out once for each change of what it reads, read by the blocks and by each row)
@@ -339,10 +339,10 @@ fn copy_item(label : String, words : String) -> Option[sf::MenuItem] {
 /// - Optional extra lines: cross-workspace origin (`joined`), offline block reason (`blocked`), and `加入安全模式`
 ///   action row (`protect`).
 fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[codec::Json], piece : () -> sf::CardPiece, press : () -> Unit, shown : () -> Bool, menu_address? : String, sample? : Bool, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String]) -> Unit {
-  let menu_address = match menu_address { Some(__mbt_v) => __mbt_v, None => "" }
-  let sample = match sample { Some(__mbt_v) => __mbt_v, None => false }
-  let key = match key { Some(__mbt_v) => __mbt_v, None => "" }
-  let prev_key = match prev_key { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+  let menu_address = match menu_address { Some(v) => v, None => "" }
+  let sample = match sample { Some(v) => v, None => false }
+  let key = match key { Some(v) => v, None => "" }
+  let prev_key = match prev_key { Some(v) => v, None => fn() { Option::None } }
 
   let online = fn() { settings::flag(s(), "online") }
   let unreadable = fn() { collections::arr_iter(settings::items(s(), "problems")).any(fn(p) { settings::text(Some(p), "key") == "incompatible" }) }
@@ -359,7 +359,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
     if sample || !online() || !shown() {
       return None
     }
-    match (core.topic)("stationNet", ({ let __mbt_pairs_436_38 : Array[(String, codec::Json)] = [("station", settings::str(settings::text(s(), "station")))]; collections::ordered_map_from_array(__mbt_pairs_436_38) })).get().value {
+    match (core.topic)("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(settings::text(s(), "station")))]; collections::ordered_map_from_array(pairs) })).get().value {
       n if (match n { Some(.Object(_)) => true, _ => false }) => n
       _ => None
     }
@@ -785,7 +785,7 @@ fn sl_issue_figure(m : Option[codec::Json]) -> String {
 /// Right-aligned compact network status (`path`, optional packet `loss`, and `rtt`) when `net()` is known,
 /// or a compact skeleton placeholder while `stationNet` is still being sampled for an online station.
 fn sl_net_tail_node(r : view::View, net : () -> Option[codec::Json], waiting? : Bool) -> Unit {
-  let waiting = match waiting { Some(__mbt_v) => __mbt_v, None => false }
+  let waiting = match waiting { Some(v) => v, None => false }
 
   r.pick(fn() {
     match net() {
@@ -841,8 +841,8 @@ fn sl_net_tail_node(r : view::View, net : () -> Option[codec::Json], waiting? : 
 ///|
 /// Compact grouped row for a task-only station (rig).
 fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> sf::CardPiece, press : () -> Unit, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String]) -> Unit {
-  let key = match key { Some(__mbt_v) => __mbt_v, None => "" }
-  let prev_key = match prev_key { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+  let key = match key { Some(v) => v, None => "" }
+  let prev_key = match prev_key { Some(v) => v, None => fn() { Option::None } }
 
   b.grow(.Is(1.0), loc="src/sfpages/stations_list.mbt:934:3-934:18@stillfail") |> ignore
   sf::card_piece_node(b, piece, wide_group=true, wide_group_ends_pad=true, fn(card) {
@@ -886,8 +886,8 @@ fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> 
 ///|
 /// Compact grouped row for a workspace device.
 fn sl_device_row_node(b : view::View, d : () -> Option[codec::Json], piece : () -> sf::CardPiece, press : () -> Unit, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String]) -> Unit {
-  let key = match key { Some(__mbt_v) => __mbt_v, None => "" }
-  let prev_key = match prev_key { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+  let key = match key { Some(v) => v, None => "" }
+  let prev_key = match prev_key { Some(v) => v, None => fn() { Option::None } }
 
   let online = fn() { !(settings::field(d(), "online") is Some(codec::Json::False)) }
   b.grow(.Is(1.0), loc="src/sfpages/stations_list.mbt:989:3-989:18@stillfail") |> ignore

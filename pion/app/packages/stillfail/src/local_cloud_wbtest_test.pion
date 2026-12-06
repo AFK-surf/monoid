@@ -1,11 +1,11 @@
 ///|
 test "a trace only for a cloud whose host is this machine's" {
-  { let __mbt_aa_1 = local_cloud("http://127.0.0.1:18900"); if !(__mbt_aa_1) { panic("assertion failed at local_cloud_wbtest.mbt:3: expected true") } }
-  { let __mbt_aa_2 = local_cloud("http://localhost:8787/"); if !(__mbt_aa_2) { panic("assertion failed at local_cloud_wbtest.mbt:4: expected true") } }
-  { let __mbt_aa_3 = local_cloud("http://127.0.0.1"); if !(__mbt_aa_3) { panic("assertion failed at local_cloud_wbtest.mbt:5: expected true") } }
-  { let __mbt_aa_4 = local_cloud("http://localhost.example.com"); if __mbt_aa_4 { panic("assertion failed at local_cloud_wbtest.mbt:6: expected false") } }
-  { let __mbt_aa_5 = local_cloud("http://127.0.0.1.nip.io:18900"); if __mbt_aa_5 { panic("assertion failed at local_cloud_wbtest.mbt:7: expected false") } }
-  { let __mbt_aa_6 = local_cloud("http://127.0.0.1@cloud.example.com/"); if __mbt_aa_6 { panic("assertion failed at local_cloud_wbtest.mbt:8: expected false") } }
-  { let __mbt_aa_7 = local_cloud("https://still.fail"); if __mbt_aa_7 { panic("assertion failed at local_cloud_wbtest.mbt:9: expected false") } }
-  { let __mbt_aa_8 = local_cloud(""); if __mbt_aa_8 { panic("assertion failed at local_cloud_wbtest.mbt:10: expected false") } }
+  if !(local_cloud("http://127.0.0.1:18900")) { panic("assertion failed at local_cloud_wbtest.mbt:3: expected true") }
+  if !(local_cloud("http://localhost:8787/")) { panic("assertion failed at local_cloud_wbtest.mbt:4: expected true") }
+  if !(local_cloud("http://127.0.0.1")) { panic("assertion failed at local_cloud_wbtest.mbt:5: expected true") }
+  if local_cloud("http://localhost.example.com") { panic("assertion failed at local_cloud_wbtest.mbt:6: expected false") }
+  if local_cloud("http://127.0.0.1.nip.io:18900") { panic("assertion failed at local_cloud_wbtest.mbt:7: expected false") }
+  if local_cloud("http://127.0.0.1@cloud.example.com/") { panic("assertion failed at local_cloud_wbtest.mbt:8: expected false") }
+  if local_cloud("https://still.fail") { panic("assertion failed at local_cloud_wbtest.mbt:9: expected false") }
+  if local_cloud("") { panic("assertion failed at local_cloud_wbtest.mbt:10: expected false") }
 }

@@ -30,7 +30,7 @@ pub fn job_dot_tone(tone : String) -> String {
 /// What a job said, newest first, each with how long ago (job_notices', the popover's), `most` at most, in `body`: none
 /// said, how a job says something.
 pub fn job_notices_node(body : view::View, job : () -> Option[codec::Json], most? : Int) -> Unit {
-  let most = match most { Some(__mbt_v) => __mbt_v, None => 3 }
+  let most = match most { Some(v) => v, None => 3 }
 
   let notices = fn() {
     let all = settings::items(job(), "notices")

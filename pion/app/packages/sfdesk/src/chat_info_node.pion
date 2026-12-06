@@ -161,7 +161,7 @@ fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts
               sf::icon_node(b, "spawned", 14.0, .By(fn() { if sf::lit_node(b) { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfdesk/chat_info_node.mbt:162:15-162:133@stillfail") |> ignore
               sf::words_node(b, fn() { of(fn(o) { o.chat.title }) }, fn() { if sf::lit_node(b) { info_words_hot } else { info_words } }, loc="src/sfdesk/chat_info_node.mbt:163:15-163:137@stillfail")
               |> ignore
-              b.show(at_once=true, fn() { (match facts().opener { Option::Some(__mbt_sp_1) if (__mbt_sp_1.archived == true) => true, _ => false }) }, fn(n) {
+              b.show(at_once=true, fn() { (match facts().opener { Option::Some(at) if (at.archived == true) => true, _ => false }) }, fn(n) {
                 sf::words_node(n, fn() { of(fn(o) { o.note }) }, fn() { info_quiet }, loc="src/sfdesk/chat_info_node.mbt:166:17-166:86@stillfail") |> ignore
               }, loc="src/sfdesk/chat_info_node.mbt:165:15-167:17@stillfail")
               sf::tip_node(tips, b, fn() { of(fn(o) { o.text }) }, repeats=true) |> ignore

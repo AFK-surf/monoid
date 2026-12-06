@@ -196,7 +196,7 @@ fn ndrag_takes(t : NTarget) -> Bool {
 /// of two as deep (what is drawn in the other).
 fn ndrag_at(x : Double, y : Double) -> Option[NTarget] {
   let mut best : Option[(NTarget, Double)] = Option::None
-  { let __mbt_mit_190 = collections::ordered_map_iter_lazy(ndrag.targets); while true { match (__mbt_mit_190.next)() { Some((_, t)) => {
+  { let it = collections::ordered_map_iter_lazy(ndrag.targets); while true { match (it.next)() { Some((_, t)) => {
     if !t.node.alive() || t.node.shown_nowhere() || !ndrag_takes(t) {
       continue
     }
@@ -217,7 +217,7 @@ fn ndrag_at(x : Double, y : Double) -> Option[NTarget] {
 /// is, where it is that): said as it is made, let go with it. What a drop there would do, while what is held is over it
 /// ("move", "copy", "upload", "keep"), else None: read as that changes.
 pub fn drop_target_node(v : view::View, src : sfbase::Source, key : String, into : Option[sfbase::DriveAt], name : String, write : () -> Bool, transfers : () -> Bool, depth : Int, outside? : Bool, ws? : String) -> () -> Option[String] {
-  let outside = match outside { Some(__mbt_v) => __mbt_v, None => true }
+  let outside = match outside { Some(x) => x, None => true }
 
   let ws = match (ws, into) {
     (Some(w), _) => w
@@ -275,7 +275,7 @@ pub fn files_from_outside_node(v : view::View) -> Unit {
     }
   }, take=fn(x, y) {
     match ndrag_at(x, y) {
-      Option::Some(__mbt_sp_1) if (match (__mbt_sp_1.into, __mbt_sp_1.src) { (Some(into), src) => true, _ => false }) => match (__mbt_sp_1.into, __mbt_sp_1.src) { (Some(into), src) => Some(fn(pick : ui::Pick) {
+      Option::Some(pos) if (match (pos.into, pos.src) { (Some(into), src) => true, _ => false }) => match (pos.into, pos.src) { (Some(into), src) => Some(fn(pick : ui::Pick) {
         // (up once their reading is done: its answer)
         let files : signals::Ref[Option[Array[hostapi::Picked]]] = signals::ref_new(Option::None)
         ndrag_when(fn() {
@@ -337,8 +337,7 @@ fn ndrag_put_up(src : sfbase::Source, into : sfbase::DriveAt, files : Array[host
     sfbase::dv_pump(src)
   }
   // (one after another: a folder's parent made before it)
-  let __mbt_cap_1_folders = folders; let __mbt_cap_1_into = into; let __mbt_cap_1_root = root; let __mbt_cap_1_send = send; let __mbt_cap_1_src = src; ()
-  __mbt_local_ndrag_put_up_make_1(__mbt_cap_1_folders, __mbt_cap_1_into, __mbt_cap_1_root, __mbt_cap_1_send, __mbt_cap_1_src, 0)
+  ndrag_put_up_make(folders, into, root, send, src, 0)
 }
 
 ///|
@@ -451,7 +450,7 @@ fn ndrag_send(src : sfbase::Source, item : sfbase::Dragged, into : sfbase::Drive
           match r {
             Ok(v) =>
             match settings::items(Some(v), "moves") {
-              __mbt_ap_2 if __mbt_ap_2.length() == 1 && (match __mbt_ap_2[0] { m => true, _ => false }) => match __mbt_ap_2[0] { m => rename(Some(m), answer), _ => panic("unreachable") }
+              xs if xs.length() == 1 && (match xs[0] { m => true, _ => false }) => match xs[0] { m => rename(Some(m), answer), _ => panic("unreachable") }
               _ => transfer(answer)
             }
             Err(e) => (act_said(what))(Err(e))
@@ -783,14 +782,14 @@ fn dv_kind_of(name : String) -> String {
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: clash_note
 
-fn __mbt_local_ndrag_put_up_make_1(__mbt_cap_1_folders : Array[String], __mbt_cap_1_into : sfbase::DriveAt, __mbt_cap_1_root : String, __mbt_cap_1_send : () -> Unit, __mbt_cap_1_src : sfbase::Source, i : Int) -> Unit {
-  if i >= __mbt_cap_1_folders.length() {
-    __mbt_cap_1_send()
+fn ndrag_put_up_make(folders : Array[String], into : sfbase::DriveAt, root : String, send : () -> Unit, src : sfbase::Source, i : Int) -> Unit {
+  if i >= folders.length() {
+    send()
     return
   }
-  (__mbt_cap_1_src.call)(
+  (src.call)(
     "drive.mkdir",
-    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(__mbt_cap_1_into.station)), ("root", codec::Json::String(__mbt_cap_1_root)), ("path", codec::Json::String(sfbase::dv_join(__mbt_cap_1_into.path, __mbt_cap_1_folders[i])))])),
-    fn(_) { __mbt_local_ndrag_put_up_make_1(__mbt_cap_1_folders, __mbt_cap_1_into, __mbt_cap_1_root, __mbt_cap_1_send, __mbt_cap_1_src, i + 1) },
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(into.station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(sfbase::dv_join(into.path, folders[i])))])),
+    fn(_) { ndrag_put_up_make(folders, into, root, send, src, i + 1) },
   )
 }

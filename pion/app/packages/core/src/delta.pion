@@ -39,7 +39,7 @@ fn json_same(a : codec::Json, b : codec::Json) -> Bool {
       if x.length() != y.length() {
         return false
       }
-      { let __mbt_mit_38 = collections::ordered_map_iter_lazy(x); while true { match (__mbt_mit_38.next)() { Some((k, v)) => {
+      { let it = collections::ordered_map_iter_lazy(x); while true { match (it.next)() { Some((k, v)) => {
         match collections::ordered_map_get_mapkey(y, k) {
           Some(w) => if !json_same(v, w) { return false }
           Option::None => return false
@@ -72,9 +72,9 @@ struct CowArr {
 
 ///|
 fn cow_arr_new(items : Array[codec::Json], key_fields? : Option[Array[codec::Json]], key_index? : Option[collections::OrderedMap[String, Int]], index_owned? : Bool) -> CowArr {
-  let key_fields = match key_fields { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let key_index = match key_index { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let index_owned = match index_owned { Some(__mbt_v) => __mbt_v, None => false }
+  let key_fields = match key_fields { Some(v) => v, None => Option::None }
+  let key_index = match key_index { Some(v) => v, None => Option::None }
+  let index_owned = match index_owned { Some(v) => v, None => false }
 
   CowArr::{ items: items, children: collections::ordered_map_new(), key_fields: key_fields, key_index: key_index, index_owned: index_owned }
 }
@@ -82,7 +82,7 @@ fn cow_arr_new(items : Array[codec::Json], key_fields? : Option[Array[codec::Jso
 ///|
 fn CowArr::flush_children(self : CowArr) -> Unit {
   if !self.children.is_empty() {
-    { let __mbt_mit_81 = collections::ordered_map_iter_lazy(self.children); while true { match (__mbt_mit_81.next)() { Some((idx, child)) => {
+    { let it = collections::ordered_map_iter_lazy(self.children); while true { match (it.next)() { Some((idx, child)) => {
       self.items[idx] = cow_freeze(child)
     }, None => break } } }
     self.children.clear()
@@ -123,7 +123,7 @@ fn cow_freeze(node : Cow) -> codec::Json {
     .Shared(j) => j
     .Obj(m, children) => {
       if !children.is_empty() {
-        { let __mbt_mit_122 = collections::ordered_map_iter_lazy(children); while true { match (__mbt_mit_122.next)() { Some((k, child)) => {
+        { let it = collections::ordered_map_iter_lazy(children); while true { match (it.next)() { Some((k, child)) => {
           m.set(k, cow_freeze(child))
         }, None => break } } }
         children.clear()
@@ -868,7 +868,7 @@ fn json_key_text(j : codec::Json) -> String {
     codec::Json::Object(m) => {
       let idx_keys : Array[(Int64, String, codec::Json)] = []
       let str_keys : Array[(String, codec::Json)] = []
-      { let __mbt_mit_867 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_867.next)() { Some((k, v)) => {
+      { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
         match js_array_index(k) {
           Some(n) => idx_keys.push((n, k, v))
           Option::None => str_keys.push((k, v))

@@ -18,7 +18,7 @@ import "view"
 ///|
 /// Translate a chat-projects catalog key via `@sf.t`.
 fn proj_t(key : String, args? : Array[(String, String)]) -> String {
-  let args = match args { Some(__mbt_v) => __mbt_v, None => [] }
+  let args = match args { Some(v) => v, None => [] }
 
   sf::t(key, args=args)
 }
@@ -292,7 +292,7 @@ pub fn open_chat_project_picker(src : sfbase::Source, r : sfbase::ChatRef, view 
         err.set(proj_t("web-main.projects.read_only_hint"))
         return
       }
-      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_1) => match __mbt_sp_1.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_2) => __mbt_gv_2, Option::None => { return } }
+      let th = match (match signals::untracked(view) { Option::Some(at) => match at.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => { return } }
       if target != "" {
         match sfbase::validate_project_name(target) {
           Err(msg) => {
@@ -445,7 +445,7 @@ pub fn open_chat_tag_picker(src : sfbase::Source, r : sfbase::ChatRef, view : ()
         err.set(proj_t("web-main.projects.read_only_hint"))
         return
       }
-      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_3) => match __mbt_sp_3.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_4) => __mbt_gv_4, Option::None => { return } }
+      let th = match (match signals::untracked(view) { Option::Some(at) => match at.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => { return } }
       match sfbase::validate_tag_name(raw) {
         Err(msg) => {
           err.set(msg)
@@ -539,7 +539,7 @@ pub fn open_chat_tag_picker(src : sfbase::Source, r : sfbase::ChatRef, view : ()
 /// and narrow bottom sheets (`sfapp/sheets.mbt`).
 /// Strictly gated on `cv.projects == true` (renders zero nodes when `false`).
 pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], in_sheet? : Bool) -> Unit {
-  let in_sheet = match in_sheet { Some(__mbt_v) => __mbt_v, None => false }
+  let in_sheet = match in_sheet { Some(v) => v, None => false }
 
   let on = fn() {
     match view() {
@@ -580,7 +580,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
     })
     let remove_tag = fn(target : String) {
       guard signals::untracked(can_edit) else { return }
-      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_5) => match __mbt_sp_5.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_6) => __mbt_gv_6, Option::None => { return } }
+      let th = match (match signals::untracked(view) { Option::Some(pos) => match pos.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => { return } }
       sfbase::chat_remove_tag(src, r.station, th, signals::untracked(tags_now), target, on_done=fn(res) {
         if !res.ok {
           sfbase::toast_later(res.error)
@@ -869,7 +869,7 @@ fn open_proposal_edit_panel(src : sfbase::Source, station : String, thread : Dou
 /// Reuses `ask_in_place_node` (`under_post_room` width constraint + `msg_part_leave_ms` smooth cross-fade + `held` snapshot)
 /// so the card never overflows narrow 320px viewports and converges smoothly in place.
 pub fn agent_proposal_node(b : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, only_while? : () -> Bool) -> Unit {
-  let only_while = match only_while { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let only_while = match only_while { Some(v) => v, None => fn() { true } }
 
   let shown = fn() {
     only_while() && (here.view)().projects && m().proposal is Some(_)

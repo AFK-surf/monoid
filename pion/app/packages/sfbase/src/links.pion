@@ -110,7 +110,7 @@ pub fn copy_chat_link(title : String, link : String) -> Unit {
   // (its first 120 characters, as Android's chatLinkText cuts it)
   let cut = StringBuilder()
   let mut n = 0
-  { let __mbt_s_69 = shown; let __mbt_sn_69 = __mbt_s_69.length(); let mut __mbt_sp_69 = 0; while __mbt_sp_69 < __mbt_sn_69 { let (__mbt_ch_69, __mbt_spn_69) = utf16::cursor_step(__mbt_s_69, __mbt_sp_69); __mbt_sp_69 = __mbt_spn_69; let ch = __mbt_ch_69;
+  { let s = shown; let len = s.length(); let mut at = 0; while at < len { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if n < chat_link_most {
       cut.write_char(ch)
     }

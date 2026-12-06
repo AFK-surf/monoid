@@ -12,22 +12,22 @@ import "utf16"
 
 ///|
 fn activity_extreme_clock_positions(before : String, next : String, two_agents? : Bool, w? : Double, h? : Double, platform? : Int) -> Array[Double] {
-  let two_agents = match two_agents { Some(__mbt_v) => __mbt_v, None => false }
-  let w = match w { Some(__mbt_v) => __mbt_v, None => 360.0 }
-  let h = match h { Some(__mbt_v) => __mbt_v, None => 740.0 }
-  let platform = match platform { Some(__mbt_v) => __mbt_v, None => 2 }
+  let two_agents = match two_agents { Some(v2) => v2, None => false }
+  let w = match w { Some(v2) => v2, None => 360.0 }
+  let h = match h { Some(v2) => v2, None => 740.0 }
+  let platform = match platform { Some(v2) => v2, None => 2 }
 
   let base = fixture_app("chat-working")
   let src : sfbase::Source = if two_agents {
-    { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let got = base.topic(name, params).get().snapshot()
       guard name == "chat" && got.value is Some(codec::Json::Object(chat)) else { return got }
       let agents = settings::items(got.value, "agents").copy()
       agents.push(codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-other")), ("runtime", codec::Json::String("codex")), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("openai")), ("name", codec::Json::String("OpenAI"))]))), ("agentText", codec::Json::String("Codex")), ("statusText", codec::Json::String("未开始")), ("tone", codec::Json::String("neutral"))]))), ("status", codec::Json::String("idle"))])))
       let changed = chat.copy()
       changed.set("agents", codec::Json::Array(agents))
-      { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(codec::Json::Object(changed)), error: __mbt_su_b_2.error, version: __mbt_su_b_2.version } }
-    }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Object(changed)) }
+    } }
   } else {
     base
   }
@@ -39,7 +39,7 @@ fn activity_extreme_clock_positions(before : String, next : String, two_agents? 
     let (x, y, w, h) = t.get(.Button, label="Claude：" + before).rect
     t.move_to(x + w - 2.0, y + h / 2.0)
     t.frame()
-    { let __mbt_aa_3 = collections::arr_iter(t.all(.Button)).any(fn(s) { s.label == "停止 Claude" }); let __mbt_aa_4 : String = "the stop control is visible"; if !(__mbt_aa_3) { panic("assertion failed at activity_extreme_wbtest.mbt:47: " + __mbt_aa_4) } }
+    if !(collections::arr_iter(t.all(.Button)).any(fn(s) { s.label == "停止 Claude" })) { panic("assertion failed at activity_extreme_wbtest.mbt:47: the stop control is visible") }
   }
   sffixture::fix_now(fn() { sffixture::fix_working_now.v = ("call:2", next) })
   t.draw()
@@ -51,13 +51,13 @@ fn activity_extreme_clock_positions(before : String, next : String, two_agents? 
 
         if two_agents {
           let stops = collections::arr_filter(t.all(.Button), fn(s) { s.label == "停止 Claude" })
-          { let __mbt_aa_6 = stops.length(); let __mbt_aa_7 = 1; let __mbt_aa_8 : String = "the stop control stays visible"; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at activity_extreme_wbtest.mbt:57" + ": " + __mbt_aa_8) } }
-          { let __mbt_aa_9 = x + w <= stops[0].rect.0 + 0.5; let __mbt_aa_10 : String = "the clock stays clear of the stop control"; if !(__mbt_aa_9) { panic("assertion failed at activity_extreme_wbtest.mbt:58: " + __mbt_aa_10) } }
+          if !(stops.length() == 1) { panic("assert_eq failed at activity_extreme_wbtest.mbt:57: the stop control stays visible") }
+          if !(x + w <= stops[0].rect.0 + 0.5) { panic("assertion failed at activity_extreme_wbtest.mbt:58: the clock stays clear of the stop control") }
         }
         positions.push(x)
         t.run_for(ui::move_most_ms / 6.0)
       }
-      _ => { { let __mbt_aa_5 = "the activity clock is visible"; panic("abort: fail at activity_extreme_wbtest.mbt:54: " + __mbt_aa_5) } }
+      _ => { { panic("abort: fail at activity_extreme_wbtest.mbt:54: the activity clock is visible") } }
     }
   }
   positions
@@ -71,7 +71,7 @@ fn activity_extreme_clock_does_not_follow_hidden_words(growing : Bool) -> Unit {
   let a = if growing { activity_extreme_clock_positions(short, long) } else { activity_extreme_clock_positions(long, short) }
   let b = if growing { activity_extreme_clock_positions(short, longer) } else { activity_extreme_clock_positions(longer, short) }
   for i in 0..<a.length() {
-    { let __mbt_aa_11 = (a[i] - b[i]).abs() < 0.5; let __mbt_aa_12 : String = "invisible words moved the clock at frame \{i}: \{repr_array(collections::arr_map(a, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))} / \{repr_array(collections::arr_map(b, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_11) { panic("assertion failed at activity_extreme_wbtest.mbt:74: " + __mbt_aa_12) } }
+    if !((a[i] - b[i]).abs() < 0.5) { panic("assertion failed at activity_extreme_wbtest.mbt:74: invisible words moved the clock at frame \{i}: \{repr_array(collections::arr_map(a, fn(x) { dmath::format_double_shortest(x) }))} / \{repr_array(collections::arr_map(b, fn(x) { dmath::format_double_shortest(x) }))}") }
   }
 }
 
@@ -95,11 +95,11 @@ fn activity_extreme_clock_moves_through_the_change(growing : Bool) -> Unit {
   let end = positions[positions.length() - 1]
   let left = sf::dmin(start, end)
   let right = sf::dmax(start, end)
-  { let __mbt_aa_13 = right - left > 2.0; let __mbt_aa_14 : String = "the two steps take different room: \{repr_array(collections::arr_map(positions, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_13) { panic("assertion failed at activity_extreme_wbtest.mbt:98: " + __mbt_aa_14) } }
-  { let __mbt_aa_15 = middle > left + 0.5 && middle < right - 0.5; let __mbt_aa_16 : String = "the clock should move through the change: \{repr_array(collections::arr_map(positions, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_15) { panic("assertion failed at activity_extreme_wbtest.mbt:99: " + __mbt_aa_16) } }
+  if !(right - left > 2.0) { panic("assertion failed at activity_extreme_wbtest.mbt:98: the two steps take different room: \{repr_array(collections::arr_map(positions, fn(x) { dmath::format_double_shortest(x) }))}") }
+  if !(middle > left + 0.5 && middle < right - 0.5) { panic("assertion failed at activity_extreme_wbtest.mbt:99: the clock should move through the change: \{repr_array(collections::arr_map(positions, fn(x) { dmath::format_double_shortest(x) }))}") }
   for i in 1..<positions.length() {
     let advanced = if growing { positions[i] - positions[i - 1] } else { positions[i - 1] - positions[i] }
-    { let __mbt_aa_17 = advanced >= -0.5; let __mbt_aa_18 : String = "the clock should not jump back: \{repr_array(collections::arr_map(positions, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_17) { panic("assertion failed at activity_extreme_wbtest.mbt:102: " + __mbt_aa_18) } }
+    if !(advanced >= -0.5) { panic("assertion failed at activity_extreme_wbtest.mbt:102: the clock should not jump back: \{repr_array(collections::arr_map(positions, fn(x) { dmath::format_double_shortest(x) }))}") }
   }
 }
 
@@ -121,7 +121,7 @@ test "activity: a stop control keeps its room while a short step becomes long" {
   let a = activity_extreme_clock_positions(short, long, two_agents=true)
   let b = activity_extreme_clock_positions(short, longer, two_agents=true)
   for i in 0..<a.length() {
-    { let __mbt_aa_19 = (a[i] - b[i]).abs() < 0.5; let __mbt_aa_20 : String = "invisible words moved the clock: \{repr_array(collections::arr_map(a, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))} / \{repr_array(collections::arr_map(b, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_19) { panic("assertion failed at activity_extreme_wbtest.mbt:124: " + __mbt_aa_20) } }
+    if !((a[i] - b[i]).abs() < 0.5) { panic("assertion failed at activity_extreme_wbtest.mbt:124: invisible words moved the clock: \{repr_array(collections::arr_map(a, fn(x) { dmath::format_double_shortest(x) }))} / \{repr_array(collections::arr_map(b, fn(x) { dmath::format_double_shortest(x) }))}") }
   }
 }
 
@@ -132,11 +132,11 @@ test "activity: a short step opens smoothly into a long one on a wide screen" {
   let longer = utf16::str_repeat("正在检查项目并核对结果", 64)
   let a = activity_extreme_clock_positions(short, long, w=1100.0, h=800.0, platform=0)
   let b = activity_extreme_clock_positions(short, longer, w=1100.0, h=800.0, platform=0)
-  { let __mbt_aa_21 = a[2] > a[0] + 0.5 && a[2] < a[a.length() - 1] - 0.5; let __mbt_aa_22 : String = "the clock moves through the change: \{repr_array(collections::arr_map(a, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_21) { panic("assertion failed at activity_extreme_wbtest.mbt:135: " + __mbt_aa_22) } }
+  if !(a[2] > a[0] + 0.5 && a[2] < a[a.length() - 1] - 0.5) { panic("assertion failed at activity_extreme_wbtest.mbt:135: the clock moves through the change: \{repr_array(collections::arr_map(a, fn(x) { dmath::format_double_shortest(x) }))}") }
   for i in 0..<a.length() {
-    { let __mbt_aa_23 = (a[i] - b[i]).abs() < 0.5; let __mbt_aa_24 : String = "invisible words moved the clock: \{repr_array(collections::arr_map(a, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))} / \{repr_array(collections::arr_map(b, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_23) { panic("assertion failed at activity_extreme_wbtest.mbt:137: " + __mbt_aa_24) } }
+    if !((a[i] - b[i]).abs() < 0.5) { panic("assertion failed at activity_extreme_wbtest.mbt:137: invisible words moved the clock: \{repr_array(collections::arr_map(a, fn(x) { dmath::format_double_shortest(x) }))} / \{repr_array(collections::arr_map(b, fn(x) { dmath::format_double_shortest(x) }))}") }
     if i > 0 {
-      { let __mbt_aa_25 = a[i] >= a[i - 1] - 0.5; let __mbt_aa_26 : String = "the clock should not jump back: \{repr_array(collections::arr_map(a, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_25) { panic("assertion failed at activity_extreme_wbtest.mbt:139: " + __mbt_aa_26) } }
+      if !(a[i] >= a[i - 1] - 0.5) { panic("assertion failed at activity_extreme_wbtest.mbt:139: the clock should not jump back: \{repr_array(collections::arr_map(a, fn(x) { dmath::format_double_shortest(x) }))}") }
     }
   }
 }

@@ -100,7 +100,7 @@ pub fn fixture_typography(kept : collections::OrderedMap[String, codec::Json], f
 /// The chosen faces as kept (`fonts`).
 pub fn fixture_fonts(fonts : collections::OrderedMap[String, String]) -> codec::Json {
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  { let __mbt_mit_99 = collections::ordered_map_iter_lazy(fonts); while true { match (__mbt_mit_99.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(fonts); while true { match (it.next)() { Some((k, v)) => {
     m.set(k, codec::to_json(v))
   }, None => break } } }
   codec::Json::Object(m)
@@ -148,7 +148,7 @@ pub fn fixture_fonts_call(f : Fixture, name : String, params : codec::Json, done
 ///|
 /// A face's file (gzipped once a face was fetched; not here before), or its preview.
 pub fn fixture_fonts_read(f : Fixture, name : String, params? : codec::Json) -> Option[Result[(codec::Json, Bytes), codec::Json]] {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => codec::Json::Null }
+  let params = match params { Some(v) => v, None => codec::Json::Null }
 
   let file = collections::opt_unwrap(codec::from_base64_exact(fixture_face_gz))
   match name {

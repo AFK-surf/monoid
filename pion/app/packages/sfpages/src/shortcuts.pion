@@ -194,7 +194,7 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
       }
       _ => ()
     }
-    let i = match utf16::parse_int(utf16::slice(key, 0, utf16::find(key, "/").unwrap_or(0))) { Ok(__mbt_ok_169) => __mbt_ok_169, Err(_) => 0 }
+    let i = match utf16::parse_int(utf16::slice(key, 0, utf16::find(key, "/").unwrap_or(0))) { Ok(x) => x, Err(_) => 0 }
     let group = fn() { settings::text(collections::arr_get(groups(), i), "group") }
     let first = i == 0
     sf::section_node(b, fn() { settings::text(collections::arr_get(groups(), i), "name") }, fn(s) {

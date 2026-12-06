@@ -24,13 +24,13 @@ test "a web page nobody can approve: the core's words where the ask would be, no
       let t = screen_in(mode, win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:18:15-18:41@stillfail")
       let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
       let at = "\{mode} \{win.0}"
-      { let __mbt_aa_1 = words.contains(needs_app_piece); let __mbt_aa_2 : String = "\{at}: the core's words drawn (\{words})"; if !(__mbt_aa_1) { panic("assertion failed at lock_needs_app_wbtest.mbt:21: " + __mbt_aa_2) } }
-      { let __mbt_aa_3 = !words.contains(sf::t("web-pages.security.request")); let __mbt_aa_4 : String = "\{at}: no button that asks"; if !(__mbt_aa_3) { panic("assertion failed at lock_needs_app_wbtest.mbt:22: " + __mbt_aa_4) } }
-      { let __mbt_aa_5 = !words.contains(sf::t("web-pages.security.notAsked")); let __mbt_aa_6 : String = "\{at}: no word of asking"; if !(__mbt_aa_5) { panic("assertion failed at lock_needs_app_wbtest.mbt:23: " + __mbt_aa_6) } }
+      if !(words.contains(needs_app_piece)) { panic("assertion failed at lock_needs_app_wbtest.mbt:21: \{at}: the core's words drawn (\{words})") }
+      if !(!words.contains(sf::t("web-pages.security.request"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:22: \{at}: no button that asks") }
+      if !(!words.contains(sf::t("web-pages.security.notAsked"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:23: \{at}: no word of asking") }
       // (nothing waits and this person has no trusted device: the page says neither, its title says what to do)
-      { let __mbt_aa_7 = words.contains(sf::t("web-pages.security.needsAppTitle")); let __mbt_aa_8 : String = "\{at}: 请先安装客户端 its title (\{words})"; if !(__mbt_aa_7) { panic("assertion failed at lock_needs_app_wbtest.mbt:25: " + __mbt_aa_8) } }
-      { let __mbt_aa_9 = !words.contains(sf::t("web-pages.security.waitingTitle")); let __mbt_aa_10 : String = "\{at}: not 等待批准此设备"; if !(__mbt_aa_9) { panic("assertion failed at lock_needs_app_wbtest.mbt:26: " + __mbt_aa_10) } }
-      { let __mbt_aa_11 = !words.contains("新设备需由你的受信任设备批准"); let __mbt_aa_12 : String = "\{at}: no word of a trusted device"; if !(__mbt_aa_11) { panic("assertion failed at lock_needs_app_wbtest.mbt:27: " + __mbt_aa_12) } }
+      if !(words.contains(sf::t("web-pages.security.needsAppTitle"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:25: \{at}: 请先安装客户端 its title (\{words})") }
+      if !(!words.contains(sf::t("web-pages.security.waitingTitle"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:26: \{at}: not 等待批准此设备") }
+      if !(!words.contains("新设备需由你的受信任设备批准")) { panic("assertion failed at lock_needs_app_wbtest.mbt:27: \{at}: no word of a trusted device") }
       for f in t.audit() {
         if f.contains("sfpages/lock_wait") || f.contains("sfpages/security") {
           faults.push("\{at}: \{f}")
@@ -41,7 +41,7 @@ test "a web page nobody can approve: the core's words where the ask would be, no
   if faults.length() > 0 {
     halt::println((faults.join("\n")).to_string())
   }
-  { let __mbt_aa_13 = faults; if !(__mbt_aa_13 == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:38") } }
+  if !(faults == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:38") }
 }
 
 ///|
@@ -56,10 +56,10 @@ test "its person taken out of an upgraded workspace: who and when, and whom to a
       let t = screen_in(mode, win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:50:15-50:41@stillfail")
       let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
       let at = "\{mode} \{win.0}"
-      { let __mbt_aa_14 = words.contains(out_piece); let __mbt_aa_15 : String = "\{at}: the core's words drawn (\{words})"; if !(__mbt_aa_14) { panic("assertion failed at lock_needs_app_wbtest.mbt:53: " + __mbt_aa_15) } }
+      if !(words.contains(out_piece)) { panic("assertion failed at lock_needs_app_wbtest.mbt:53: \{at}: the core's words drawn (\{words})") }
       // (the ask still there: once added back, it is how this device comes in again)
-      { let __mbt_aa_16 = words.contains(sf::t("web-pages.security.request")); let __mbt_aa_17 : String = "\{at}: the ask (\{words})"; if !(__mbt_aa_16) { panic("assertion failed at lock_needs_app_wbtest.mbt:55: " + __mbt_aa_17) } }
-      { let __mbt_aa_18 = !words.contains(sf::t("web-pages.security.needsAppTitle")); let __mbt_aa_19 : String = "\{at}: not 请先安装客户端"; if !(__mbt_aa_18) { panic("assertion failed at lock_needs_app_wbtest.mbt:56: " + __mbt_aa_19) } }
+      if !(words.contains(sf::t("web-pages.security.request"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:55: \{at}: the ask (\{words})") }
+      if !(!words.contains(sf::t("web-pages.security.needsAppTitle"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:56: \{at}: not 请先安装客户端") }
       for f in t.audit() {
         if f.contains("sfpages/lock_wait") || f.contains("sfpages/security") {
           faults.push("\{at}: \{f}")
@@ -70,7 +70,7 @@ test "its person taken out of an upgraded workspace: who and when, and whom to a
   if faults.length() > 0 {
     halt::println((faults.join("\n")).to_string())
   }
-  { let __mbt_aa_20 = faults; if !(__mbt_aa_20 == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:67") } }
+  if !(faults == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:67") }
 }
 
 ///|
@@ -124,22 +124,22 @@ test "none of its person's devices answering: they are listed, a phone and a com
       let t = screen_in(mode, win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:118:15-118:41@stillfail")
       let at = "\{mode} \{win.0}"
       let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
-      { let __mbt_aa_21 = words.contains(sf::t("web-pages.security.request")); let __mbt_aa_22 : String = "\{at}: the ask (\{words})"; if !(__mbt_aa_21) { panic("assertion failed at lock_needs_app_wbtest.mbt:121: " + __mbt_aa_22) } }
-      { let __mbt_aa_23 = words.contains("我的其它设备都不在了"); let __mbt_aa_24 : String = "\{at}: the way out offered (\{words})"; if !(__mbt_aa_23) { panic("assertion failed at lock_needs_app_wbtest.mbt:122: " + __mbt_aa_24) } }
-      { let __mbt_aa_25 = words.contains(restart_piece); let __mbt_aa_26 : String = "\{at}: what it does (\{words})"; if !(__mbt_aa_25) { panic("assertion failed at lock_needs_app_wbtest.mbt:123: " + __mbt_aa_26) } }
-      { let __mbt_aa_27 = words.contains("Pixel 9") && words.contains("林的 MacBook Pro"); let __mbt_aa_28 : String = "\{at}: whom it asked (\{words})"; if !(__mbt_aa_27) { panic("assertion failed at lock_needs_app_wbtest.mbt:124: " + __mbt_aa_28) } }
+      if !(words.contains(sf::t("web-pages.security.request"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:121: \{at}: the ask (\{words})") }
+      if !(words.contains("我的其它设备都不在了")) { panic("assertion failed at lock_needs_app_wbtest.mbt:122: \{at}: the way out offered (\{words})") }
+      if !(words.contains(restart_piece)) { panic("assertion failed at lock_needs_app_wbtest.mbt:123: \{at}: what it does (\{words})") }
+      if !(words.contains("Pixel 9") && words.contains("林的 MacBook Pro")) { panic("assertion failed at lock_needs_app_wbtest.mbt:124: \{at}: whom it asked (\{words})") }
       scroll_seen(t, win, "林的 MacBook Pro")
-      { let __mbt_aa_29 = t.locate("icon:phone").length() >= 1 && t.locate("icon:monitor").length() >= 1; let __mbt_aa_30 : String = "\{at}: a phone and a computer"; if !(__mbt_aa_29) { panic("assertion failed at lock_needs_app_wbtest.mbt:126: " + __mbt_aa_30) } }
+      if !(t.locate("icon:phone").length() >= 1 && t.locate("icon:monitor").length() >= 1) { panic("assertion failed at lock_needs_app_wbtest.mbt:126: \{at}: a phone and a computer") }
       lock_own_faults(t, at, faults)
       // (the ask kept at the card's foot, the way out over it where the two have not the room side by side)
       match (t.find(sf::t("web-pages.security.request")), t.find("我的其它设备都不在了")) {
         (Some((rx, ry)), Some((ox, oy))) =>
         if mode.ends_with("-security") {
-          { let __mbt_aa_31 = oy <= ry + 0.5; let __mbt_aa_32 : String = "\{at}: the ask not over the way out (\{dmath::format_double_shortest(rx)},\{dmath::format_double_shortest(ry)} \{dmath::format_double_shortest(ox)},\{dmath::format_double_shortest(oy)})"; if !(__mbt_aa_31) { panic("assertion failed at lock_needs_app_wbtest.mbt:132: " + __mbt_aa_32) } }
+          if !(oy <= ry + 0.5) { panic("assertion failed at lock_needs_app_wbtest.mbt:132: \{at}: the ask not over the way out (\{dmath::format_double_shortest(rx)},\{dmath::format_double_shortest(ry)} \{dmath::format_double_shortest(ox)},\{dmath::format_double_shortest(oy)})") }
         } else {
-          { let __mbt_aa_33 = oy >= ry - 0.5; let __mbt_aa_34 : String = "\{at}: the ask first (\{dmath::format_double_shortest(rx)},\{dmath::format_double_shortest(ry)} \{dmath::format_double_shortest(ox)},\{dmath::format_double_shortest(oy)})"; if !(__mbt_aa_33) { panic("assertion failed at lock_needs_app_wbtest.mbt:134: " + __mbt_aa_34) } }
+          if !(oy >= ry - 0.5) { panic("assertion failed at lock_needs_app_wbtest.mbt:134: \{at}: the ask first (\{dmath::format_double_shortest(rx)},\{dmath::format_double_shortest(ry)} \{dmath::format_double_shortest(ox)},\{dmath::format_double_shortest(oy)})") }
         }
-        _ => { let __mbt_aa_35 = "\{at}: both drawn"; panic("abort: fail at lock_needs_app_wbtest.mbt:136: " + __mbt_aa_35) }
+        _ => { panic("abort: fail at lock_needs_app_wbtest.mbt:136: \{at}: both drawn") }
       }
       // (pressed on the waiting page here; on 安全 by the page's own harness, security_wbtest.mbt)
       if mode.ends_with("-security") {
@@ -148,16 +148,16 @@ test "none of its person's devices answering: they are listed, a phone and a com
       tap_seen(t, win, "我的其它设备都不在了")
       t.run_for(ui::move_most_ms)
       let after = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
-      { let __mbt_aa_36 = after.contains(rebound_piece); let __mbt_aa_37 : String = "\{at}: whom to ask once pressed (\{after})"; if !(__mbt_aa_36) { panic("assertion failed at lock_needs_app_wbtest.mbt:145: " + __mbt_aa_37) } }
-      { let __mbt_aa_38 = !after.contains(sf::t("web-pages.security.request")); let __mbt_aa_39 : String = "\{at}: nothing to ask then (\{after})"; if !(__mbt_aa_38) { panic("assertion failed at lock_needs_app_wbtest.mbt:146: " + __mbt_aa_39) } }
-      { let __mbt_aa_40 = !after.contains("我的其它设备都不在了"); let __mbt_aa_41 : String = "\{at}: the way out taken (\{after})"; if !(__mbt_aa_40) { panic("assertion failed at lock_needs_app_wbtest.mbt:147: " + __mbt_aa_41) } }
+      if !(after.contains(rebound_piece)) { panic("assertion failed at lock_needs_app_wbtest.mbt:145: \{at}: whom to ask once pressed (\{after})") }
+      if !(!after.contains(sf::t("web-pages.security.request"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:146: \{at}: nothing to ask then (\{after})") }
+      if !(!after.contains("我的其它设备都不在了")) { panic("assertion failed at lock_needs_app_wbtest.mbt:147: \{at}: the way out taken (\{after})") }
       lock_own_faults(t, "\{at} pressed", faults)
     }
   }
   if faults.length() > 0 {
     halt::println((faults.join("\n")).to_string())
   }
-  { let __mbt_aa_42 = faults; if !(__mbt_aa_42 == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:154") } }
+  if !(faults == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:154") }
 }
 
 ///|
@@ -168,16 +168,16 @@ test "made its person's only trusted device: whom to ask, no button, on every sc
       let t = screen_in(mode, win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:162:15-162:41@stillfail")
       let at = "\{mode} \{win.0}"
       let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
-      { let __mbt_aa_43 = words.contains(rebound_piece); let __mbt_aa_44 : String = "\{at}: whom to ask (\{words})"; if !(__mbt_aa_43) { panic("assertion failed at lock_needs_app_wbtest.mbt:165: " + __mbt_aa_44) } }
-      { let __mbt_aa_45 = words.contains("stillfail lock reset"); let __mbt_aa_46 : String = "\{at}: an owner's way out (\{words})"; if !(__mbt_aa_45) { panic("assertion failed at lock_needs_app_wbtest.mbt:166: " + __mbt_aa_46) } }
-      { let __mbt_aa_47 = !words.contains(sf::t("web-pages.security.request")); let __mbt_aa_48 : String = "\{at}: no ask"; if !(__mbt_aa_47) { panic("assertion failed at lock_needs_app_wbtest.mbt:167: " + __mbt_aa_48) } }
+      if !(words.contains(rebound_piece)) { panic("assertion failed at lock_needs_app_wbtest.mbt:165: \{at}: whom to ask (\{words})") }
+      if !(words.contains("stillfail lock reset")) { panic("assertion failed at lock_needs_app_wbtest.mbt:166: \{at}: an owner's way out (\{words})") }
+      if !(!words.contains(sf::t("web-pages.security.request"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:167: \{at}: no ask") }
       lock_own_faults(t, at, faults)
     }
   }
   if faults.length() > 0 {
     halt::println((faults.join("\n")).to_string())
   }
-  { let __mbt_aa_49 = faults; if !(__mbt_aa_49 == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:174") } }
+  if !(faults == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:174") }
 }
 
 ///|
@@ -188,9 +188,9 @@ test "its person's own lock begun anew on another device: what happened, never �
       let t = screen_in(mode, win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:182:15-182:41@stillfail")
       let at = "\{mode} \{win.0}"
       let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
-      { let __mbt_aa_50 = words.contains("你的受信任设备被重新设置过"); let __mbt_aa_51 : String = "\{at}: what happened (\{words})"; if !(__mbt_aa_50) { panic("assertion failed at lock_needs_app_wbtest.mbt:185: " + __mbt_aa_51) } }
-      { let __mbt_aa_52 = words.contains(replaced_piece); let __mbt_aa_53 : String = "\{at}: what it means (\{words})"; if !(__mbt_aa_52) { panic("assertion failed at lock_needs_app_wbtest.mbt:186: " + __mbt_aa_53) } }
-      { let __mbt_aa_54 = !words.contains(sf::t("web-pages.security.request")); let __mbt_aa_55 : String = "\{at}: nothing asked before it"; if !(__mbt_aa_54) { panic("assertion failed at lock_needs_app_wbtest.mbt:187: " + __mbt_aa_55) } }
+      if !(words.contains("你的受信任设备被重新设置过")) { panic("assertion failed at lock_needs_app_wbtest.mbt:185: \{at}: what happened (\{words})") }
+      if !(words.contains(replaced_piece)) { panic("assertion failed at lock_needs_app_wbtest.mbt:186: \{at}: what it means (\{words})") }
+      if !(!words.contains(sf::t("web-pages.security.request"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:187: \{at}: nothing asked before it") }
       lock_own_faults(t, at, faults)
       if mode.ends_with("-security") {
         continue
@@ -198,13 +198,13 @@ test "its person's own lock begun anew on another device: what happened, never �
       tap_seen(t, win, "是我做的，继续")
       t.run_for(ui::move_most_ms)
       let after = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
-      { let __mbt_aa_56 = after.contains(sf::t("web-pages.security.request")); let __mbt_aa_57 : String = "\{at}: the ask to join once pressed (\{after})"; if !(__mbt_aa_56) { panic("assertion failed at lock_needs_app_wbtest.mbt:195: " + __mbt_aa_57) } }
-      { let __mbt_aa_58 = !after.contains(replaced_piece); let __mbt_aa_59 : String = "\{at}: what happened said no more (\{after})"; if !(__mbt_aa_58) { panic("assertion failed at lock_needs_app_wbtest.mbt:196: " + __mbt_aa_59) } }
+      if !(after.contains(sf::t("web-pages.security.request"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:195: \{at}: the ask to join once pressed (\{after})") }
+      if !(!after.contains(replaced_piece)) { panic("assertion failed at lock_needs_app_wbtest.mbt:196: \{at}: what happened said no more (\{after})") }
       lock_own_faults(t, "\{at} pressed", faults)
     }
   }
   if faults.length() > 0 {
     halt::println((faults.join("\n")).to_string())
   }
-  { let __mbt_aa_60 = faults; if !(__mbt_aa_60 == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:203") } }
+  if !(faults == []) { panic("assert_eq failed at lock_needs_app_wbtest.mbt:203") }
 }

@@ -78,7 +78,7 @@ fn refs_kept_key(workspace : String, title : String) -> String {
 /// Mark `mark` (`@[its title]`) kept by the core as the chat of station `station`, for that station's workspace and for
 /// workspace `into` (one written in, where that is another), as `chat.ref` keeps it.
 fn refs_kept_put(mark : String, station : String, into? : String) -> Unit {
-  let into = match into { Some(__mbt_v) => __mbt_v, None => "" }
+  let into = match into { Some(v) => v, None => "" }
 
   guard mark.starts_with("@[") && mark.ends_with("]") && utf16::len(mark) > 3 else { return }
   let title = utf16::exact_view(mark, start=2, end=utf16::len(mark) - 1)
@@ -498,7 +498,7 @@ pub fn refs_look_by(key : String, accent : () -> Int64) -> (String) -> (String, 
     let sb = StringBuilder()
     let spans : Array[(Int, Int, Int64)] = []
     let mut at = 0
-    { let __mbt_cit_495 = (f.marks).iter(); while true { match (__mbt_cit_495.next)() { Some(m) => {
+    { let it = (f.marks).iter(); while true { match (it.next)() { Some(m) => {
       let (a, b) = m
       if a < at || b > utf16::len(s) || b - a < 4 {
         continue

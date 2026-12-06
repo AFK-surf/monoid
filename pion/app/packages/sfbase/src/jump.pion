@@ -25,8 +25,8 @@ import "utf16"
 /// go-to opens the chat, a notification's, a search's): where the reader was is kept (place_kept), unless a place is
 /// kept already, for the way to the newest to go back to first.
 pub fn go_to(r : ChatRef, seq : Double, passage? : String, keep_place? : Bool) -> Unit {
-  let passage = match passage { Some(__mbt_v) => __mbt_v, None => "" }
-  let keep_place = match keep_place { Some(__mbt_v) => __mbt_v, None => true }
+  let passage = match passage { Some(v) => v, None => "" }
+  let keep_place = match keep_place { Some(v) => v, None => true }
 
   let k = r.station + "\u{1}" + r.session
   if keep_place {

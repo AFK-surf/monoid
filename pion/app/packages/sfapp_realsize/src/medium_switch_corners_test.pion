@@ -47,15 +47,15 @@ fn medium_switch_walk(w : Double) -> Unit {
           t.tap(x + 4.0, y + 4.0)
           t.run_for(sfbase::switch_wait_ms + ui::move_most_ms * 3.0)
           // (the preset's capsule is there: what the rule was broken on)
-          { let __mbt_aa_3 = collections::arr_iter(t.words()).any(fn(x) { x.0.contains("still.fail App") }); let __mbt_aa_4 : String = "the preset's capsule not shown"; if !(__mbt_aa_3) { panic("assertion failed at medium_switch_corners_test.mbt:43: " + __mbt_aa_4) } }
+          if !(collections::arr_iter(t.words()).any(fn(x) { x.0.contains("still.fail App") })) { panic("assertion failed at medium_switch_corners_test.mbt:43: the preset's capsule not shown") }
         }
         _ => {
-          { let __mbt_aa_2 = "no \{title}"; panic("abort: fail at medium_switch_corners_test.mbt:30: " + __mbt_aa_2) }
+          panic("abort: fail at medium_switch_corners_test.mbt:30: no \{title}")
         }
       }
     }
     _ => {
-      { let __mbt_aa_1 = "no chat of the list shown"; panic("abort: fail at medium_switch_corners_test.mbt:27: " + __mbt_aa_1) }
+      panic("abort: fail at medium_switch_corners_test.mbt:27: no chat of the list shown")
     }
   }
 }

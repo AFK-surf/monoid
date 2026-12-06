@@ -49,7 +49,7 @@ pub fn runtime_short(rt : String) -> String {
 ///|
 /// The online stations of the workspace, as `stations` has them.
 fn online_stations(core : Core, here : Here, only? : String) -> Array[codec::Json] {
-  let only = match only { Some(__mbt_v) => __mbt_v, None => "" }
+  let only = match only { Some(v) => v, None => "" }
 
   match stations_of(core, here).value {
     Some(codec::Json::Array(a)) =>

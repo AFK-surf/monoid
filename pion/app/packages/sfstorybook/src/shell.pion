@@ -362,7 +362,7 @@ fn jump_open(all : Array[Story], chosen : signals::Signal[Int], jump : signals::
     choices.push(sf::choice(i.to_string(), s.name, note=s.group, value=s.file))
   }
   sf::pick("跳转到页面", choices, chosen.untracked().to_string(), fn(k) {
-    let i = match utf16::parse_int(utf16::slice(k, 0, utf16::len(k))) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => return }
+    let i = match utf16::parse_int(utf16::slice(k, 0, utf16::len(k))) { Ok(x) => x, Err(_) => return }
     chosen.set(i)
   }, from=.Node(at), along=.End)
 }

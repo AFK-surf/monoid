@@ -220,7 +220,7 @@ fn nav_page_for(page : sfbase::Page) -> Unit {
 /// own among them, its rows a press away, not a "…" beside the system's and not a row opening a sheet of the page's:
 /// the user, 2026-11-03). A page on its way out (a stack's move) hands none: the one on top does.
 fn bar_action(id : String, title : String, icon : String, act : () -> Unit, raw? : String, rows? : Array[Option[sf::MenuItem]], dot? : Bool) -> Bool {
-  let dot = match dot { Some(__mbt_v) => __mbt_v, None => false }
+  let dot = match dot { Some(x) => x, None => false }
 
   if drawn_page.v is Some(p) && p != sfbase::app.nav.top() {
     return false
@@ -477,7 +477,7 @@ fn native_side_now() -> Unit {
 /// Whether the column's cards are logged as they change (MBUI_NAV_LOG=1).
 fn nav_logged() -> Bool {
   if nav_log_on.v < 0 {
-    { let __mbt_r = nav_log_on; __mbt_r.v = (if ui::env("MBUI_NAV_LOG") == "1" { 1 } else { 0 }) }
+    { let r = nav_log_on; r.v = (if ui::env("MBUI_NAV_LOG") == "1" { 1 } else { 0 }) }
   }
   nav_log_on.v == 1
 }
@@ -702,7 +702,7 @@ fn rail_nav(src : sfbase::Source, w : sfbase::Workspace, _all : Array[sfbase::Wo
     if p == "stations" {
       // (its icon the stations at a glance, as the rail's: online ones lit, a dot while one fails)
       let glance = sfbase::stations_at_glance(src, w.id).0
-      { let __mbt_su_b_1 : hostapi::NavItem = item("place/stations", rail_label(src, "stations"), "stations"); hostapi::NavItem::{ id: __mbt_su_b_1.id, title: __mbt_su_b_1.title, icon: sf::station_glyph_icon(glance), dot: glance.failing > 0, prominent: __mbt_su_b_1.prominent, menu: __mbt_su_b_1.menu } }
+      hostapi::NavItem::{ ..item("place/stations", rail_label(src, "stations"), "stations"), icon: sf::station_glyph_icon(glance), dot: glance.failing > 0 }
     } else {
       // (密钥 is no place of the rail's: its words the bar's)
       let title = if p == "vault" { sf::t("android-misc.bar.place.vault") } else { rail_label(src, p) }
@@ -728,7 +728,7 @@ fn rail_nav(src : sfbase::Source, w : sfbase::Workspace, _all : Array[sfbase::Wo
   let at = if sf::native_side() { "act/" } else { "lead/" }
   // (待处理 a popover over the page, as the bell's: pressed, never chosen; in the column down the side, upright at the
   // bar's lead, left of the top, on the status bar's row: the user 2026-10-27)
-  tabs.push({ let __mbt_su_b_2 : hostapi::NavItem = item(at + "attention", rail_label(src, "attention"), "bell"); hostapi::NavItem::{ id: __mbt_su_b_2.id, title: __mbt_su_b_2.title, icon: __mbt_su_b_2.icon, dot: bell_lit(src, w), prominent: __mbt_su_b_2.prominent, menu: __mbt_su_b_2.menu } })
+  tabs.push(hostapi::NavItem::{ ..item(at + "attention", rail_label(src, "attention"), "bell"), dot: bell_lit(src, w) })
   let selected = tab_of_place(slots.slots(), lit)
   let t = sf::theme()
   let new_item : hostapi::NavItem = hostapi::NavItem::{
@@ -835,7 +835,7 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
   }
   // (another page come to by what was chosen, mid-frame: the actions the one left handed in frames before not its; the
   // one come to hands its own as it is drawn after this: nav_frame)
-  let __mbt_defer_fn_3 = fn() -> Unit {
+  let cleanup = fn() -> Unit {
     nav_page_for(sfbase::app.nav.top())
     ()
   }
@@ -954,7 +954,7 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
       rail_go(c, src, w, "attention")
     }
   }
-  __mbt_defer_fn_3()
+  cleanup()
   ()
 }
 

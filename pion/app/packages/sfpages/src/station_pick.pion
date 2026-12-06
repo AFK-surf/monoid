@@ -299,7 +299,7 @@ enum FolderShows {
 ///|
 /// A folder in node `v`: itself to tick as a whole, then what is in it (a folder entered, a file ticked).
 fn station_pick_folder(v : view::View, src : sfbase::Source, at : PickAt) -> Unit {
-  let topic = sfbase::hold(src, sfbase::drive_scope, "drive", ({ let __mbt_pairs_323_63 : Array[(String, codec::Json)] = [("station", codec::Json::String(at.station)), ("root", codec::Json::String(at.root)), ("path", codec::Json::String(at.path))]; collections::ordered_map_from_array(__mbt_pairs_323_63) }))
+  let topic = sfbase::hold(src, sfbase::drive_scope, "drive", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(at.station)), ("root", codec::Json::String(at.root)), ("path", codec::Json::String(at.path))]; collections::ordered_map_from_array(pairs) }))
   let shown = fn() {
     let entries = sfbase::dv_entries(src, at.station, at.root, at.path).unwrap_or([])
     sfbase::dv_shown(src, at.station, at.root, at.path, entries).unwrap_or([])
@@ -326,7 +326,7 @@ fn station_pick_folder(v : view::View, src : sfbase::Source, at : PickAt) -> Uni
     if ticked(d) {
       spick.ticked.set(collections::arr_filter(spick.ticked.get(), fn(x) { !(x.station == d.station && x.abs == d.abs) }))
     } else {
-      spick.ticked.set(({ let __mbt_sp_1 : Array[sfbase::Dragged] = []; let __mbt_sps_3 : Array[sfbase::Dragged] = spick.ticked.get(); for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1.push(d); __mbt_sp_1 }))
+      spick.ticked.set(({ let out : Array[sfbase::Dragged] = []; let rest : Array[sfbase::Dragged] = spick.ticked.get(); for item in rest { out.push(item) }; out.push(d); out }))
     }
   }
   // its mark

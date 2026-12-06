@@ -26,27 +26,27 @@ test "things_kind_read: another kind there at once, read again in the change as 
     out.push("foot")
     out
   }
-  { let __mbt_aa_1 = read(rows("links", ["a", "b"]), "links"); let __mbt_aa_2 = false; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at things_kind_read_wbtest.mbt:20") } }
+  if !(read(rows("links", ["a", "b"]), "links") == false) { panic("assert_eq failed at things_kind_read_wbtest.mbt:20") }
   // (another kind: another list, there at once, however often the change reads its keys)
-  { let __mbt_aa_3 = read(rows("files", ["x"]), "files"); let __mbt_aa_4 = true; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at things_kind_read_wbtest.mbt:22") } }
-  { let __mbt_aa_5 = read(rows("files", ["x"]), "files"); let __mbt_aa_6 = true; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at things_kind_read_wbtest.mbt:23") } }
+  if !(read(rows("files", ["x"]), "files") == true) { panic("assert_eq failed at things_kind_read_wbtest.mbt:22") }
+  if !(read(rows("files", ["x"]), "files") == true) { panic("assert_eq failed at things_kind_read_wbtest.mbt:23") }
   // (one thing come of the same kind: its way)
-  { let __mbt_aa_7 = read(rows("files", ["x", "y"]), "files"); let __mbt_aa_8 = false; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at things_kind_read_wbtest.mbt:25") } }
-  { let __mbt_aa_9 = read(rows("files", ["x", "y"]), "files"); let __mbt_aa_10 = false; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at things_kind_read_wbtest.mbt:26") } }
+  if !(read(rows("files", ["x", "y"]), "files") == false) { panic("assert_eq failed at things_kind_read_wbtest.mbt:25") }
+  if !(read(rows("files", ["x", "y"]), "files") == false) { panic("assert_eq failed at things_kind_read_wbtest.mbt:26") }
   // (one gone, then the last one: each its way, none found in its place)
-  { let __mbt_aa_11 = read(rows("files", ["y"]), "files"); let __mbt_aa_12 = false; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at things_kind_read_wbtest.mbt:28") } }
-  { let __mbt_aa_13 = read(rows("files", []), "files"); let __mbt_aa_14 = false; if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at things_kind_read_wbtest.mbt:29") } }
+  if !(read(rows("files", ["y"]), "files") == false) { panic("assert_eq failed at things_kind_read_wbtest.mbt:28") }
+  if !(read(rows("files", []), "files") == false) { panic("assert_eq failed at things_kind_read_wbtest.mbt:29") }
   // (another kind with nothing in it: another list still)
-  { let __mbt_aa_15 = read(rows("links", []), "links"); let __mbt_aa_16 = true; if !(__mbt_aa_15 == __mbt_aa_16) { panic("assert_eq failed at things_kind_read_wbtest.mbt:31") } }
+  if !(read(rows("links", []), "links") == true) { panic("assert_eq failed at things_kind_read_wbtest.mbt:31") }
   // (back to a kind with things: another list)
-  { let __mbt_aa_17 = read(rows("files", ["z"]), "files"); let __mbt_aa_18 = true; if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at things_kind_read_wbtest.mbt:33") } }
+  if !(read(rows("files", ["z"]), "files") == true) { panic("assert_eq failed at things_kind_read_wbtest.mbt:33") }
 }
 
 ///|
 /// A picture's or a video's tile of the chat's things (media_tile_node), `w` × `h`, of the picture `file` says, the
 /// station's thumbnail of it `thumb` ("" none yet), pictures of `images` known to the host.
 fn things_tile_tester(file : codec::Json, w : Double, h : Double, thumb : String, images : Array[(String, Int, Int)]) -> ui::Tester {
-  let src : sfbase::Source = { let __mbt_su_b_19 : sfbase::Source = files_src(); sfbase::Source::{ topic_read: __mbt_su_b_19.topic_read, topic_key: __mbt_su_b_19.topic_key, topic_keyed: __mbt_su_b_19.topic_keyed, topic_scope: __mbt_su_b_19.topic_scope, topic_alive: __mbt_su_b_19.topic_alive, topic_lease_own: __mbt_su_b_19.topic_lease_own, waits: __mbt_su_b_19.waits, generation: __mbt_su_b_19.generation, call: __mbt_su_b_19.call, call_bytes: __mbt_su_b_19.call_bytes, read_bytes: __mbt_su_b_19.read_bytes, read_going: __mbt_su_b_19.read_going, stream: __mbt_su_b_19.stream, cancel: __mbt_su_b_19.cancel, sign_in: __mbt_su_b_19.sign_in, signing_in: __mbt_su_b_19.signing_in, sign_in_step: __mbt_su_b_19.sign_in_step, picture: __mbt_su_b_19.picture, picture_waits: __mbt_su_b_19.picture_waits, fatal: __mbt_su_b_19.fatal, file: fn(_, _, _) { thumb }, poster: __mbt_su_b_19.poster, draft_picture: __mbt_su_b_19.draft_picture, images: __mbt_su_b_19.images, now: __mbt_su_b_19.now, leave: __mbt_su_b_19.leave, release: __mbt_su_b_19.release, refresh: __mbt_su_b_19.refresh, read_only: __mbt_su_b_19.read_only, reads_ahead: __mbt_su_b_19.reads_ahead, asks_devices: __mbt_su_b_19.asks_devices, asks_outline: __mbt_su_b_19.asks_outline, switches_ahead: __mbt_su_b_19.switches_ahead, asks_station_updates: __mbt_su_b_19.asks_station_updates, asks_station_move: __mbt_su_b_19.asks_station_move, asks_station_workspaces: __mbt_su_b_19.asks_station_workspaces, asks_terminals: __mbt_su_b_19.asks_terminals, asks_agent_rates: __mbt_su_b_19.asks_agent_rates, swr_views: __mbt_su_b_19.swr_views, gates_opens: __mbt_su_b_19.gates_opens } }
+  let src : sfbase::Source = sfbase::Source::{ ..files_src(), file: fn(_, _, _) { thumb } }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "st", session: "ag", title: "", station_name: "" }
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
@@ -69,12 +69,12 @@ test "the chat's things: a phone's long screenshot's tile shows its top in its o
   let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("long.png")), ("path", codec::Json::String("/w/uploads/long.png")), ("owner", codec::Json::String("ag")), ("width", codec::Json::Number(Double::from_bits(0x4091D00000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x40A4700000000000UL.reinterpret_as_int64()), Option::None))]))
   let t = things_tile_tester(file, 100.0, 100.0, "long-thumb.png", [("long-thumb.png", 360, 826)])
   let pic = t.drawn_images()
-  { let __mbt_aa_20 = pic.length(); let __mbt_aa_21 = 1; let __mbt_aa_22 : String = "\{repr_array(collections::arr_map(pic, fn(__mbt_dbg_x_0) { repr_array(collections::arr_map(__mbt_dbg_x_0, fn(__mbt_dbg_x_1) { dmath::format_double_shortest(__mbt_dbg_x_1) })) }))}"; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at things_kind_read_wbtest.mbt:69" + ": " + __mbt_aa_22) } }
+  if !(pic.length() == 1) { panic("assert_eq failed at things_kind_read_wbtest.mbt:69: \{repr_array(collections::arr_map(pic, fn(x) { repr_array(collections::arr_map(x, fn(e) { dmath::format_double_shortest(e) })) }))}") }
   let p = pic[0]
   // (as big as its tile, all of it across, its top: as much of it down as its tile is tall for as wide)
-  { let __mbt_aa_23 = (p[2] - 100.0).abs() < 0.01 && (p[3] - 100.0).abs() < 0.01; let __mbt_aa_24 : String = "\{repr_array(collections::arr_map(p, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_23) { panic("assertion failed at things_kind_read_wbtest.mbt:72: " + __mbt_aa_24) } }
-  { let __mbt_aa_25 = p[5].abs() < 0.001 && p[6] > 0.999; let __mbt_aa_26 : String = "\{repr_array(collections::arr_map(p, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_25) { panic("assertion failed at things_kind_read_wbtest.mbt:73: " + __mbt_aa_26) } }
-  { let __mbt_aa_27 = (p[7] - 1140.0 / 2616.0).abs() < 0.01; let __mbt_aa_28 : String = "\{repr_array(collections::arr_map(p, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_27) { panic("assertion failed at things_kind_read_wbtest.mbt:74: " + __mbt_aa_28) } }
+  if !((p[2] - 100.0).abs() < 0.01 && (p[3] - 100.0).abs() < 0.01) { panic("assertion failed at things_kind_read_wbtest.mbt:72: \{repr_array(collections::arr_map(p, fn(x) { dmath::format_double_shortest(x) }))}") }
+  if !(p[5].abs() < 0.001 && p[6] > 0.999) { panic("assertion failed at things_kind_read_wbtest.mbt:73: \{repr_array(collections::arr_map(p, fn(x) { dmath::format_double_shortest(x) }))}") }
+  if !((p[7] - 1140.0 / 2616.0).abs() < 0.01) { panic("assertion failed at things_kind_read_wbtest.mbt:74: \{repr_array(collections::arr_map(p, fn(x) { dmath::format_double_shortest(x) }))}") }
 }
 
 ///|
@@ -82,12 +82,12 @@ test "the chat's things: a picture sent before sizes were kept is as wide for as
   // (5 wide for 7 high, as its header says: pixels_test's)
   let hash = "1QcSHQRnh493V4dIh4eXh1h4kJUI"
   let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("old.png")), ("path", codec::Json::String("/w/uploads/old.png")), ("owner", codec::Json::String("ag")), ("thumbhash", codec::Json::String(hash))]))
-  { let __mbt_aa_29 = media_aspect(codec::Json::Object(collections::ordered_map_from_array([("file", file)]))); let __mbt_aa_30 = 5.0 / 7.0; if !(__mbt_aa_29 == __mbt_aa_30) { panic("assert_eq failed at things_kind_read_wbtest.mbt:82") } }
+  if !(media_aspect(codec::Json::Object(collections::ordered_map_from_array([("file", file)]))) == (5.0 / 7.0)) { panic("assert_eq failed at things_kind_read_wbtest.mbt:82") }
   // (a tile wider than that for its height: covering it from its top, its likeness and its picture alike)
   let t = things_tile_tester(file, 100.0, 100.0, "old-thumb.png", [("old-thumb.png", 250, 350)])
   let p = t.drawn_images()[0]
-  { let __mbt_aa_31 = (p[3] - 100.0).abs() < 0.01 && p[5].abs() < 0.001; let __mbt_aa_32 : String = "\{repr_array(collections::arr_map(p, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_31) { panic("assertion failed at things_kind_read_wbtest.mbt:86: " + __mbt_aa_32) } }
-  { let __mbt_aa_33 = (p[7] - 5.0 / 7.0).abs() < 0.01; let __mbt_aa_34 : String = "\{repr_array(collections::arr_map(p, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_33) { panic("assertion failed at things_kind_read_wbtest.mbt:87: " + __mbt_aa_34) } }
+  if !((p[3] - 100.0).abs() < 0.01 && p[5].abs() < 0.001) { panic("assertion failed at things_kind_read_wbtest.mbt:86: \{repr_array(collections::arr_map(p, fn(x) { dmath::format_double_shortest(x) }))}") }
+  if !((p[7] - 5.0 / 7.0).abs() < 0.01) { panic("assertion failed at things_kind_read_wbtest.mbt:87: \{repr_array(collections::arr_map(p, fn(x) { dmath::format_double_shortest(x) }))}") }
 }
 
 ///|
@@ -96,6 +96,6 @@ test "the chat's things: a picture sent from here shows the picture it was picke
   sfbase::sent_picture_kept(sfbase::sent_key("st", "/w/uploads/mine.png"), "picked/mine.png")
   // (the station's thumbnail of it not there yet: none asked for, the picture picked shown)
   let t = things_tile_tester(file, 100.0, 100.0, "", [("picked/mine.png", 400, 300)])
-  { let __mbt_aa_35 = t.drawn_images().length(); let __mbt_aa_36 = 1; if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at things_kind_read_wbtest.mbt:96") } }
-  { let __mbt_aa_37 = collections::arr_iter(t.image_loads()).any(fn(l) { l.0 == "picked/mine.png" }); let __mbt_aa_38 : String = "\{repr_array(collections::arr_map(t.image_loads(), fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), (__mbt_dbg_x_0.1).to_string()]) }))}"; if !(__mbt_aa_37) { panic("assertion failed at things_kind_read_wbtest.mbt:97: " + __mbt_aa_38) } }
+  if !(t.drawn_images().length() == 1) { panic("assert_eq failed at things_kind_read_wbtest.mbt:96") }
+  if !(collections::arr_iter(t.image_loads()).any(fn(l) { l.0 == "picked/mine.png" })) { panic("assertion failed at things_kind_read_wbtest.mbt:97: \{repr_array(collections::arr_map(t.image_loads(), fn(x) { repr_tuple([utf16::debug_quote(x.0), (x.1).to_string()]) }))}") }
 }

@@ -458,7 +458,7 @@ pub fn with_download_message(v : codec::Json) -> codec::Json {
         Some(codec::Json::Array(a)) => a.copy()
         _ => []
       }
-      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), "打好的发布包在这里，下载下来装一下看看。", "1 分钟前", ({ let __mbt_pairs_497_146 : Array[(String, codec::Json)] = [("ending", codec::Json::String("all_done")), ("attachments", codec::Json::Array([file("发布包.zip", 0, 0, 52428800), film_file("演示录屏.mp4", 1280, 720, 5242880, 12500, 375)]))]; collections::ordered_map_from_array(__mbt_pairs_497_146) })))
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), "打好的发布包在这里，下载下来装一下看看。", "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("all_done")), ("attachments", codec::Json::Array([file("发布包.zip", 0, 0, 52428800), film_file("演示录屏.mp4", 1280, 720, 5242880, 12500, 375)]))]; collections::ordered_map_from_array(pairs) })))
       o.set("messages", codec::Json::Array(all))
       codec::Json::Object(o)
     }
@@ -477,7 +477,7 @@ pub fn with_sent_files(v : codec::Json) -> codec::Json {
         Some(codec::Json::Array(a)) => a.copy()
         _ => []
       }
-      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), "改好的列表代码、跑出来的帧时间表和一段录屏都在这里。", "1 分钟前", ({ let __mbt_pairs_521_164 : Array[(String, codec::Json)] = [("ending", codec::Json::String("all_done")), ("attachments", codec::Json::Array([file("list.ts", 0, 0, 600), file("数据.csv", 0, 0, 200), film_file("演示录屏.mp4", 1280, 720, 5242880, 12500, 375)]))]; collections::ordered_map_from_array(__mbt_pairs_521_164) })))
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), "改好的列表代码、跑出来的帧时间表和一段录屏都在这里。", "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("all_done")), ("attachments", codec::Json::Array([file("list.ts", 0, 0, 600), file("数据.csv", 0, 0, 200), film_file("演示录屏.mp4", 1280, 720, 5242880, 12500, 375)]))]; collections::ordered_map_from_array(pairs) })))
       o.set("messages", codec::Json::Array(all))
       codec::Json::Object(o)
     }

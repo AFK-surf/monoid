@@ -102,7 +102,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       let made_as = stations_line_shape(signals::untracked(key))
       if made_as == 6 {
         let summed = signals::computed(fn(_) {
-          sfpages::stations_overview_summary(stations_listed(src, w), settings::rigs_listed(core, here()), ws_view=src.topic("workspace", ({ let __mbt_pairs_96_44 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_96_44) })).get().value)
+          sfpages::stations_overview_summary(stations_listed(src, w), settings::rigs_listed(core, here()), ws_view=src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value)
         }, loc="src/sfdesk/places_side_node.mbt:92:22-98:11@stillfail")
         let ov_label = fn() { sf::t("web-pages.stations.overview.title") }
         sf::nav_item_node(line, list_at, fn() { lit("ov") }, ov_label, fn(_) {
@@ -186,7 +186,7 @@ struct ProfileStationInfo {
 /// kind and machine logins offered.
 fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt) -> Unit {
   place_side_node(s, src, tips, at, "profiles", band_add=false, fn(q, core, w, here, list_at, action) {
-    let topic_state = fn() { src.topic("profiles", ({ let __mbt_pairs_220_52 : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_220_52) })).get() }
+    let topic_state = fn() { src.topic("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get() }
     let topic = fn() { topic_state().value }
     let stations_map = signals::computed(fn(_) {
       let out : collections::OrderedMap[String, ProfileStationInfo] = collections::ordered_map_new()
@@ -241,7 +241,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       key_order.set(Some(next))
       (src.call)(
         "profiles.reorder",
-        codec::Json::Object(({ let __mbt_pairs_278_22 : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id)), ("keys", codec::Json::Array(collections::arr_map(next, codec::Json::string)))]; collections::ordered_map_from_array(__mbt_pairs_278_22) })),
+        codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id)), ("keys", codec::Json::Array(collections::arr_map(next, codec::Json::string)))]; collections::ordered_map_from_array(pairs) })),
         fn(res) {
           match res {
             Ok(_) => ()
@@ -282,7 +282,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         }
       }
       let out : collections::OrderedMap[String, sfbase::QuotaCompactGroup] = collections::ordered_map_new()
-      { let __mbt_mit_263 = collections::ordered_map_iter_lazy(by_quotas); while true { match (__mbt_mit_263.next)() { Some((k, qs)) => {
+      { let it = collections::ordered_map_iter_lazy(by_quotas); while true { match (it.next)() { Some((k, qs)) => {
         out.set(k, sfbase::quota_compact_group(q, qs, tight=true))
       }, None => break } } }
       out
@@ -323,7 +323,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         }
         out.push(PlaceLine::{ key: "mh/" + station, data: Some(codec::Json::String(settings::text(Some(o.0), "name"))), more: false })
         for j, l in o.1 {
-          let row : codec::Json = codec::Json::Object(({ let __mbt_pairs_366_41 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("login", l)]; collections::ordered_map_from_array(__mbt_pairs_366_41) }))
+          let row : codec::Json = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("login", l)]; collections::ordered_map_from_array(pairs) }))
           out.push(PlaceLine::{ key: "m/" + station + "/" + settings::text(Some(l), "runtime"), data: Some(row), more: j + 1 < o.1.length() })
         }
       }
@@ -583,7 +583,7 @@ fn profiles_side_quota_room_w(laid_w : () -> Double, list_at : sf::ListAt) -> ()
 /// what it shows is answered, the pane as it was meanwhile, what it asked handed to that page (sfbase's
 /// account_open.mbt).
 fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, list_at : sf::ListAt, e : () -> Option[codec::Json], more : () -> Bool, lit : (String) -> Bool, group_of : (String) -> sfbase::QuotaCompactGroup, station_of : (String) -> Option[ProfileStationInfo], room_w : () -> Double, is_key_shape? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit) -> Unit {
-  let is_key_shape = match is_key_shape { Some(__mbt_v) => __mbt_v, None => false }
+  let is_key_shape = match is_key_shape { Some(v) => v, None => false }
 
   // (each part of it it shows worked out once as the row's account changes, told on only as it comes out otherwise:
   // an account's state changed runs only what shows it)
@@ -827,7 +827,7 @@ fn machine_side_row_node(line : view::View, src : sfbase::Source, core : setting
 /// may add one to `place`, the update at its end where one is offered), the list `rows` makes under it, scrolling
 /// under the band, the room under its last.
 fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt, place : String, rows : (view::View, settings::Core, sfbase::Workspace, () -> settings::Here, sf::ListAt, () -> Option[(sf::Beside) -> Unit]) -> Unit, band_add? : Bool) -> Unit {
-  let band_add = match band_add { Some(__mbt_v) => __mbt_v, None => true }
+  let band_add = match band_add { Some(v) => v, None => true }
 
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   let list_at = side_list_at(signals::untracked(at))

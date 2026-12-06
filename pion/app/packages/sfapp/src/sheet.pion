@@ -53,8 +53,8 @@ struct SheetHost {
 /// shows made as it opens (sheet_body_node). What was typed lets go of the keyboard first. `title`: its title (the
 /// login's; the invitation's says its own as it changes, what is shared heads itself).
 fn raise_sheet(kind : SheetKind, from? : sf::Anchor, title? : String) -> Unit {
-  let from = match from { Some(__mbt_v) => __mbt_v, None => .Unanchored }
-  let title = match title { Some(__mbt_v) => __mbt_v, None => "" }
+  let from = match from { Some(x) => x, None => .Unanchored }
+  let title = match title { Some(x) => x, None => "" }
 
   lower_sheet()
   let s = sheet_host

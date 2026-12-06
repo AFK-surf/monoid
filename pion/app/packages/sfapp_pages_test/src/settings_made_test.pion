@@ -30,11 +30,11 @@ import "view"
 ///|
 /// The settings' list on a small screen (`platform`'s input), 390 × `h`: drawn by the window's tree, its page made once.
 fn settings_home_tester(platform : Int, h? : Double, mode? : String, wait? : Double, scale? : Double, corners_held? : Bool) -> (ui::Tester, sfbase::Source) {
-  let h = match h { Some(__mbt_v) => __mbt_v, None => 2400.0 }
-  let mode = match mode { Some(__mbt_v) => __mbt_v, None => "settings-home" }
-  let wait = match wait { Some(__mbt_v) => __mbt_v, None => ui::move_most_ms }
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let corners_held = match corners_held { Some(__mbt_v) => __mbt_v, None => true }
+  let h = match h { Some(v) => v, None => 2400.0 }
+  let mode = match mode { Some(v) => v, None => "settings-home" }
+  let wait = match wait { Some(v) => v, None => ui::move_most_ms }
+  let scale = match scale { Some(v) => v, None => 1.0 }
+  let corners_held = match corners_held { Some(v) => v, None => true }
 
   let src = sfapp::fixture_app(mode)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=h, platform=platform, corners_held=corners_held, loc="src/sfapp_pages_test/settings_made_test.mbt:29:11-29:109@stillfail")
@@ -119,7 +119,7 @@ fn same_drawn(made : Array[String], old : Array[String], what : String) -> Unit 
   let short = fn(a : Array[String]) {
     a.join("\n  ")
   }
-  { let __mbt_aa_1 = "\{what}: made \{made.length()}, old \{old.length()}; by kind, old's alone \{kinds(left)}; made's alone \{kinds(extra)}\nold's alone:\n  \{short(left)}\nmade's alone:\n  \{short(extra)}"; panic("abort: fail at settings_made_test.mbt:110: " + __mbt_aa_1) }
+  panic("abort: fail at settings_made_test.mbt:110: \{what}: made \{made.length()}, old \{old.length()}; by kind, old's alone \{kinds(left)}; made's alone \{kinds(extra)}\nold's alone:\n  \{short(left)}\nmade's alone:\n  \{short(extra)}")
 }
 
 ///|
@@ -127,7 +127,7 @@ test "the settings' list made once: its title, back, headings, rows and what the
   let (_, _) = settings_home_tester(2)
   let own = tree_words_drawn()
   for w in ["设置", "外观", "通知", "关于", "密钥", "星火工作室", "林"] {
-    { let __mbt_aa_2 = collections::arr_iter(own).any(fn(o) { o.contains(w) }); let __mbt_aa_3 : String = "not the tree's own: \{w} in \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_2) { panic("assertion failed at settings_made_test.mbt:120: " + __mbt_aa_3) } }
+    if !(collections::arr_iter(own).any(fn(o) { o.contains(w) })) { panic("assertion failed at settings_made_test.mbt:120: not the tree's own: \{w} in \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
   }
 }
 
@@ -136,10 +136,10 @@ test "the settings' list made once: a row pressed opens its page" {
   let (t, _) = settings_home_tester(2)
   let at = t.find("外观")
   let shown = collections::arr_map(t.words(), fn(w) { w.0 })
-  { let __mbt_aa_4 = shown.contains("外观"); let __mbt_aa_5 : String = "外观 not shown: \{repr_array(collections::arr_map(shown, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_4) { panic("assertion failed at settings_made_test.mbt:129: " + __mbt_aa_5) } }
+  if !(shown.contains("外观")) { panic("assertion failed at settings_made_test.mbt:129: 外观 not shown: \{repr_array(collections::arr_map(shown, fn(x) { utf16::debug_quote(x) }))}") }
   t.tap_text("外观")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Appearance); let __mbt_aa_7 : String = "at \{match (at) { Some(__mbt_dbg_o_0) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_0.0), dmath::format_double_shortest(__mbt_dbg_o_0.1)])), None => "None" }}: on top \{sfbase::page_kind(sfbase::app.nav.top())}, \{sfbase::app.nav.depth()} deep"; if !(__mbt_aa_6) { panic("assertion failed at settings_made_test.mbt:132: " + __mbt_aa_7) } }
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Appearance)) { panic("assertion failed at settings_made_test.mbt:132: at \{match (at) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1)])), None => "None" }}: on top \{sfbase::page_kind(sfbase::app.nav.top())}, \{sfbase::app.nav.depth()} deep") }
 }
 
 ///|
@@ -147,13 +147,13 @@ test "关于 made once: its title, rows and switch are the tree's own nodes; its
   let (t, _) = settings_home_tester(2, mode="settings-about")
   let own = tree_words_drawn()
   for w in [sf::t("web-pages.settings.nav.about"), sf::t("web-pages.settings.nav.changelog"), sf::t("common.legal.terms"), sf::t("common.legal.privacy")] {
-    { let __mbt_aa_8 = collections::arr_iter(own).any(fn(o) { o.contains(w) }); let __mbt_aa_9 : String = "not the tree's own: \{w} in \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_8) { panic("assertion failed at settings_made_test.mbt:143: " + __mbt_aa_9) } }
+    if !(collections::arr_iter(own).any(fn(o) { o.contains(w) })) { panic("assertion failed at settings_made_test.mbt:143: not the tree's own: \{w} in \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
   }
   let told : Array[Bool] = []
   sfbase::reporting_host.set(Some(sfbase::ReportingHost::{ get: fn() { collections::arr_last(told).unwrap_or(true) }, set: fn(on) { told.push(on) } }))
   t.click(.Switch, label=sf::t("common.telemetry.title"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_10 = told; let __mbt_aa_11 = [false]; if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at settings_made_test.mbt:149") } }
+  if !(told == [false]) { panic("assert_eq failed at settings_made_test.mbt:149") }
 }
 
 ///|
@@ -174,15 +174,15 @@ test "the settings' list made once: what the core says of a row followed by the 
   let (t, _) = settings_home_tester(2)
   let title = tree_node_of("通知")
   let page = tree_node_of("设置")
-  { let __mbt_aa_12 = title is Some(_) && page is Some(_); if !(__mbt_aa_12) { panic("assertion failed at settings_made_test.mbt:170: expected true") } }
+  if !(title is Some(_) && page is Some(_)) { panic("assertion failed at settings_made_test.mbt:170: expected true") }
   let off = sf::t("web-pages.notifications.off")
-  { let __mbt_aa_13 = tree_node_of(off) is Option::None; if !(__mbt_aa_13) { panic("assertion failed at settings_made_test.mbt:172: expected true") } }
+  if !(tree_node_of(off) is Option::None) { panic("assertion failed at settings_made_test.mbt:172: expected true") }
   // (switched off where its page switches it: what the row says at its end follows, at the next frame drawn)
   // (told from outside any event, a frame of the clock alone: the node told of it, nothing built again for it)
   settings::notify_switched.set(Some(false))
   t.frame_at(t.next_frame_time())
-  { let __mbt_aa_14 = tree_node_of(off) is Some(_); let __mbt_aa_15 : String = "\{repr_array(collections::arr_map(tree_words_drawn(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_14) { panic("assertion failed at settings_made_test.mbt:177: " + __mbt_aa_15) } }
-  { let __mbt_aa_16 = tree_node_of("通知") == title && tree_node_of("设置") == page; if !(__mbt_aa_16) { panic("assertion failed at settings_made_test.mbt:178: expected true") } }
+  if !(tree_node_of(off) is Some(_)) { panic("assertion failed at settings_made_test.mbt:177: \{repr_array(collections::arr_map(tree_words_drawn(), fn(x) { utf16::debug_quote(x) }))}") }
+  if !(tree_node_of("通知") == title && tree_node_of("设置") == page) { panic("assertion failed at settings_made_test.mbt:178: expected true") }
 }
 
 ///|
@@ -192,11 +192,11 @@ test "the settings' list made once: flung by a finger, it glides on as a list's 
   let before = at()
   t.drag(195.0, 600.0, 195.0, 200.0)
   let end = ui::rest_of("a list's")
-  { let __mbt_aa_17 = end > t.time(); let __mbt_aa_18 : String = "at rest at \{dmath::format_double_shortest(end)}, now \{dmath::format_double_shortest(t.time())}; 外观 at \{repr_array(collections::arr_map(before, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))} before, \{repr_array(collections::arr_map(at(), fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))} after"; if !(__mbt_aa_17) { panic("assertion failed at settings_made_test.mbt:188: " + __mbt_aa_18) } }
+  if !(end > t.time()) { panic("assertion failed at settings_made_test.mbt:188: at rest at \{dmath::format_double_shortest(end)}, now \{dmath::format_double_shortest(t.time())}; 外观 at \{repr_array(collections::arr_map(before, fn(x) { dmath::format_double_shortest(x) }))} before, \{repr_array(collections::arr_map(at(), fn(x) { dmath::format_double_shortest(x) }))} after") }
   t.run_for(end - t.time())
   // (at rest: when it came to rest, as it last said it (its glide's end worked out again on the way), not -1)
   let rested = ui::rest_of("a list's")
-  { let __mbt_aa_19 = rested > 0.0 && rested <= t.time(); let __mbt_aa_20 : String = "at rest at \{dmath::format_double_shortest(rested)}, now \{dmath::format_double_shortest(t.time())}"; if !(__mbt_aa_19) { panic("assertion failed at settings_made_test.mbt:192: " + __mbt_aa_20) } }
+  if !(rested > 0.0 && rested <= t.time()) { panic("assertion failed at settings_made_test.mbt:192: at rest at \{dmath::format_double_shortest(rested)}, now \{dmath::format_double_shortest(t.time())}") }
 }
 
 ///|
@@ -220,11 +220,11 @@ test "the settings' list dragged on past its end by a finger, counted taller bel
   if end > t.time() {
     t.run_for(end - t.time())
   }
-  { let __mbt_aa_21 = ui::rest_of("a list's") <= t.time(); if !(__mbt_aa_21) { panic("assertion failed at settings_made_test.mbt:216: expected true") } }
+  if !(ui::rest_of("a list's") <= t.time()) { panic("assertion failed at settings_made_test.mbt:216: expected true") }
   let rests = at()
-  { let __mbt_aa_22 = before.length() == 1 && held.length() == 1 && rests.length() == 1; let __mbt_aa_23 : String = "\{repr_array(collections::arr_map(before, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))} \{repr_array(collections::arr_map(held, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))} \{repr_array(collections::arr_map(rests, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_22) { panic("assertion failed at settings_made_test.mbt:218: " + __mbt_aa_23) } }
-  { let __mbt_aa_24 = held[0] < before[0]; let __mbt_aa_25 : String = "not moved by the finger: \{repr_array(collections::arr_map(before, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))} \{repr_array(collections::arr_map(held, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_24) { panic("assertion failed at settings_made_test.mbt:219: " + __mbt_aa_25) } }
-  { let __mbt_aa_26 = held; let __mbt_aa_27 = rests; if !(__mbt_aa_26 == __mbt_aa_27) { panic("assert_eq failed at settings_made_test.mbt:220") } }
+  if !(before.length() == 1 && held.length() == 1 && rests.length() == 1) { panic("assertion failed at settings_made_test.mbt:218: \{repr_array(collections::arr_map(before, fn(x) { dmath::format_double_shortest(x) }))} \{repr_array(collections::arr_map(held, fn(x) { dmath::format_double_shortest(x) }))} \{repr_array(collections::arr_map(rests, fn(x) { dmath::format_double_shortest(x) }))}") }
+  if !(held[0] < before[0]) { panic("assertion failed at settings_made_test.mbt:219: not moved by the finger: \{repr_array(collections::arr_map(before, fn(x) { dmath::format_double_shortest(x) }))} \{repr_array(collections::arr_map(held, fn(x) { dmath::format_double_shortest(x) }))}") }
+  if !(held == rests) { panic("assert_eq failed at settings_made_test.mbt:220") }
 }
 
 ///|
@@ -246,14 +246,14 @@ fn settings_list_follows_the_finger(scale : Double) -> Unit {
     t.draw()
     // (from the first step past the touch's slop, and short of the list's top)
     if at() < rest && was < rest {
-      { let __mbt_aa_28 = at() - was; let __mbt_aa_29 = d; let __mbt_aa_30 : String = "the finger at \{dmath::format_double_shortest(finger)}: from \{dmath::format_double_shortest(was)} to \{dmath::format_double_shortest(at())}"; if !(__mbt_aa_28 == __mbt_aa_29) { panic("assert_eq failed at settings_made_test.mbt:242" + ": " + __mbt_aa_30) } }
+      if !((at() - was) == d) { panic("assert_eq failed at settings_made_test.mbt:242: the finger at \{dmath::format_double_shortest(finger)}: from \{dmath::format_double_shortest(was)} to \{dmath::format_double_shortest(at())}") }
     }
   }
   t.touch(0, 195.0, finger)
   for _ in 0..<30 {
     drag(-8.0)
   }
-  { let __mbt_aa_31 = at() < rest - 200.0; let __mbt_aa_32 : String = "not past its search: \{dmath::format_double_shortest(rest)} to \{dmath::format_double_shortest(at())}"; if !(__mbt_aa_31) { panic("assertion failed at settings_made_test.mbt:249: " + __mbt_aa_32) } }
+  if !(at() < rest - 200.0) { panic("assertion failed at settings_made_test.mbt:249: not past its search: \{dmath::format_double_shortest(rest)} to \{dmath::format_double_shortest(at())}") }
   for _ in 0..<30 {
     drag(8.0)
   }
@@ -269,21 +269,21 @@ test "the settings' list dragged back past its search block: what it holds does 
 /// 记忆 on a small screen (`platform`'s input), 390 × 2400, its stations as the fixture has them, never come (`held`) or
 /// failed (`failed`): drawn by the window's tree, its page made once.
 fn memories_tester(platform : Int, held? : Bool, failed? : Bool, scale? : Double, mode? : String, calls? : Array[String], wrap? : (sfbase::Source) -> sfbase::Source, w? : Double, words_over_held? : Bool) -> ui::Tester {
-  let held = match held { Some(__mbt_v) => __mbt_v, None => false }
-  let failed = match failed { Some(__mbt_v) => __mbt_v, None => false }
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let mode = match mode { Some(__mbt_v) => __mbt_v, None => "settings-memories" }
-  let calls = match calls { Some(__mbt_v) => __mbt_v, None => [] }
-  let wrap = match wrap { Some(__mbt_v) => __mbt_v, None => fn(s) { s } }
-  let w = match w { Some(__mbt_v) => __mbt_v, None => 390.0 }
-  let words_over_held = match words_over_held { Some(__mbt_v) => __mbt_v, None => true }
+  let held = match held { Some(v) => v, None => false }
+  let failed = match failed { Some(v) => v, None => false }
+  let scale = match scale { Some(v) => v, None => 1.0 }
+  let mode = match mode { Some(v) => v, None => "settings-memories" }
+  let calls = match calls { Some(v) => v, None => [] }
+  let wrap = match wrap { Some(v) => v, None => fn(s) { s } }
+  let w = match w { Some(v) => v, None => 390.0 }
+  let words_over_held = match words_over_held { Some(v) => v, None => true }
 
   let made = sfapp::fixture_app(mode)
   // (what is asked of the core, by name, kept in `calls`)
-  let base : sfbase::Source = { let __mbt_su_b_33 : sfbase::Source = made; sfbase::Source::{ topic_read: __mbt_su_b_33.topic_read, topic_key: __mbt_su_b_33.topic_key, topic_keyed: __mbt_su_b_33.topic_keyed, topic_scope: __mbt_su_b_33.topic_scope, topic_alive: __mbt_su_b_33.topic_alive, topic_lease_own: __mbt_su_b_33.topic_lease_own, waits: __mbt_su_b_33.waits, generation: __mbt_su_b_33.generation, call: fn(name, params, done) {
+  let base : sfbase::Source = sfbase::Source::{ ..made, call: fn(name, params, done) {
     calls.push(name)
     (made.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_33.call_bytes, read_bytes: __mbt_su_b_33.read_bytes, read_going: __mbt_su_b_33.read_going, stream: __mbt_su_b_33.stream, cancel: __mbt_su_b_33.cancel, sign_in: __mbt_su_b_33.sign_in, signing_in: __mbt_su_b_33.signing_in, sign_in_step: __mbt_su_b_33.sign_in_step, picture: __mbt_su_b_33.picture, picture_waits: __mbt_su_b_33.picture_waits, fatal: __mbt_su_b_33.fatal, file: __mbt_su_b_33.file, poster: __mbt_su_b_33.poster, draft_picture: __mbt_su_b_33.draft_picture, images: __mbt_su_b_33.images, now: __mbt_su_b_33.now, leave: __mbt_su_b_33.leave, release: __mbt_su_b_33.release, refresh: __mbt_su_b_33.refresh, read_only: __mbt_su_b_33.read_only, reads_ahead: __mbt_su_b_33.reads_ahead, asks_devices: __mbt_su_b_33.asks_devices, asks_outline: __mbt_su_b_33.asks_outline, switches_ahead: __mbt_su_b_33.switches_ahead, asks_station_updates: __mbt_su_b_33.asks_station_updates, asks_station_move: __mbt_su_b_33.asks_station_move, asks_station_workspaces: __mbt_su_b_33.asks_station_workspaces, asks_terminals: __mbt_su_b_33.asks_terminals, asks_agent_rates: __mbt_su_b_33.asks_agent_rates, swr_views: __mbt_su_b_33.swr_views, gates_opens: __mbt_su_b_33.gates_opens } }
+  } }
   let base = wrap(base)
   let src = if held {
     sffixture::held_topics(base, ["stations"])
@@ -312,13 +312,13 @@ test "记忆 made once, its stations read the first time: its list in its bones,
     let words = words_where(t)
     let said = collections::arr_map(t.words_said(), fn(w) { w.0 })
     for i, o in out {
-      { let __mbt_aa_34 = o.length() > 0; let __mbt_aa_35 : String = "nothing drawn at \{dmath::format_double_shortest(scale)}, step \{i}"; if !(__mbt_aa_34) { panic("assertion failed at settings_made_test.mbt:312: " + __mbt_aa_35) } }
+      if !(o.length() > 0) { panic("assertion failed at settings_made_test.mbt:312: nothing drawn at \{dmath::format_double_shortest(scale)}, step \{i}") }
     }
     // (it breathes: not drawn the same at its faintest as at first)
-    { let __mbt_aa_36 = out[0] != out[2]; let __mbt_aa_37 : String = "not breathing at \{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_36) { panic("assertion failed at settings_made_test.mbt:315: " + __mbt_aa_37) } }
+    if !(out[0] != out[2]) { panic("assertion failed at settings_made_test.mbt:315: not breathing at \{dmath::format_double_shortest(scale)}") }
     // (its bones' words neither drawn nor read out)
-    { let __mbt_aa_38 = !collections::arr_iter(words).any(fn(w) { w.contains("字") }); let __mbt_aa_39 : String = "\{repr_array(collections::arr_map(words, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_38) { panic("assertion failed at settings_made_test.mbt:317: " + __mbt_aa_39) } }
-    { let __mbt_aa_40 = !collections::arr_iter(said).any(fn(w) { w.contains("字") }); let __mbt_aa_41 : String = "read out at \{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(said, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_40) { panic("assertion failed at settings_made_test.mbt:318: " + __mbt_aa_41) } }
+    if !(!collections::arr_iter(words).any(fn(w) { w.contains("字") })) { panic("assertion failed at settings_made_test.mbt:317: \{repr_array(collections::arr_map(words, fn(x) { utf16::debug_quote(x) }))}") }
+    if !(!collections::arr_iter(said).any(fn(w) { w.contains("字") })) { panic("assertion failed at settings_made_test.mbt:318: read out at \{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(said, fn(x) { utf16::debug_quote(x) }))}") }
   }
 }
 
@@ -331,9 +331,9 @@ test "记忆 made once, its stations not read: what failed said over its list in
     t.frame_at(t0 + sf::breath_ms / 2.0)
     out.push(instances_sorted(t))
     let said = collections::arr_map(t.words_said(), fn(w) { w.0 })
-    { let __mbt_aa_42 = said.contains("网络连接失败"); let __mbt_aa_43 : String = "\{repr_array(collections::arr_map(said, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_42) { panic("assertion failed at settings_made_test.mbt:331: " + __mbt_aa_43) } }
-    { let __mbt_aa_44 = t.find("网络连接失败") is Some(_); if !(__mbt_aa_44) { panic("assertion failed at settings_made_test.mbt:332: expected true") } }
-    { let __mbt_aa_45 = out[0].length() > 0; let __mbt_aa_46 : String = "nothing drawn at \{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_45) { panic("assertion failed at settings_made_test.mbt:333: " + __mbt_aa_46) } }
+    if !(said.contains("网络连接失败")) { panic("assertion failed at settings_made_test.mbt:331: \{repr_array(collections::arr_map(said, fn(x) { utf16::debug_quote(x) }))}") }
+    if !(t.find("网络连接失败") is Some(_)) { panic("assertion failed at settings_made_test.mbt:332: expected true") }
+    if !(out[0].length() > 0) { panic("assertion failed at settings_made_test.mbt:333: nothing drawn at \{dmath::format_double_shortest(scale)}") }
     // (still: what failed stops its breath, whole at its faintest's moment as at first)
     same_drawn(out[1], out[0], "still at \{dmath::format_double_shortest(scale)}")
   }
@@ -344,11 +344,11 @@ test "记忆 made once: its rows are the tree's own; a skill row opens its memor
   let t = memories_tester(2)
   let own = tree_words_drawn()
   for w in [sf::t("web-pages.settings.memory.title"), sf::t("android-misc.memory.note"), "发布流程"] {
-    { let __mbt_aa_47 = collections::arr_iter(own).any(fn(o) { o.contains(w) }); let __mbt_aa_48 : String = "not the tree's own: \{w} in \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_47) { panic("assertion failed at settings_made_test.mbt:344: " + __mbt_aa_48) } }
+    if !(collections::arr_iter(own).any(fn(o) { o.contains(w) })) { panic("assertion failed at settings_made_test.mbt:344: not the tree's own: \{w} in \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
   }
   t.tap_text("发布流程")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_49 = sfbase::app.nav.top() is .Setting(settings::Route::MemoryDoc(_, "发布流程", 0)); let __mbt_aa_50 : String = "on top \{sfbase::page_kind(sfbase::app.nav.top())}"; if !(__mbt_aa_49) { panic("assertion failed at settings_made_test.mbt:348: " + __mbt_aa_50) } }
+  if !(sfbase::app.nav.top() is .Setting(settings::Route::MemoryDoc(_, "发布流程", 0))) { panic("assertion failed at settings_made_test.mbt:348: on top \{sfbase::page_kind(sfbase::app.nav.top())}") }
 }
 
 ///|
@@ -356,10 +356,10 @@ test "归档 made once: its choice, notes and stations drawn, with a finger and 
   for case in [(2, 1.0), (0, 1.0), (2, 1.5), (2, 2.0)] {
     let (platform, scale) = case
     let made = memories_tester(platform, scale=scale, mode="settings-archiving")
-    { let __mbt_aa_51 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Archiving); if !(__mbt_aa_51) { panic("assertion failed at settings_made_test.mbt:356: expected true") } }
-    { let __mbt_aa_52 = instances_sorted(made).length() > 0; let __mbt_aa_53 : String = "\{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}"; if !(__mbt_aa_52) { panic("assertion failed at settings_made_test.mbt:357: " + __mbt_aa_53) } }
+    if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Archiving)) { panic("assertion failed at settings_made_test.mbt:356: expected true") }
+    if !(instances_sorted(made).length() > 0) { panic("assertion failed at settings_made_test.mbt:357: \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}") }
     for w in ["Willow", sf::t("web-pages.appearance.archive.title"), sf::t("web-pages.archiving.auto.title")] {
-      { let __mbt_aa_54 = made.find(w) is Some(_); let __mbt_aa_55 : String = "\{w} at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}"; if !(__mbt_aa_54) { panic("assertion failed at settings_made_test.mbt:359: " + __mbt_aa_55) } }
+      if !(made.find(w) is Some(_)) { panic("assertion failed at settings_made_test.mbt:359: \{w} at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}") }
     }
   }
 }
@@ -372,13 +372,13 @@ test "归档 made once, its stations read the first time: their rows in their bo
     let first = instances_sorted(t)
     t.frame_at(t0 + sf::breath_ms / 2.0)
     let faintest = instances_sorted(t)
-    { let __mbt_aa_56 = first.length() > 0; let __mbt_aa_57 : String = "nothing drawn at \{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_56) { panic("assertion failed at settings_made_test.mbt:372: " + __mbt_aa_57) } }
+    if !(first.length() > 0) { panic("assertion failed at settings_made_test.mbt:372: nothing drawn at \{dmath::format_double_shortest(scale)}") }
     // (they breathe: not drawn the same at their faintest as at first)
-    { let __mbt_aa_58 = first != faintest; let __mbt_aa_59 : String = "not breathing at \{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_58) { panic("assertion failed at settings_made_test.mbt:374: " + __mbt_aa_59) } }
+    if !(first != faintest) { panic("assertion failed at settings_made_test.mbt:374: not breathing at \{dmath::format_double_shortest(scale)}") }
     // (their made-up words neither drawn nor read out)
     let said = collections::arr_map(t.words_said(), fn(w) { w.0 })
-    { let __mbt_aa_60 = !collections::arr_iter(words_where(t)).any(fn(w) { w.contains("字") }); let __mbt_aa_61 : String = "its bones drawn at \{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_60) { panic("assertion failed at settings_made_test.mbt:377: " + __mbt_aa_61) } }
-    { let __mbt_aa_62 = !collections::arr_iter(said).any(fn(w) { w.contains("字") }); let __mbt_aa_63 : String = "its bones read out at \{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(said, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_62) { panic("assertion failed at settings_made_test.mbt:378: " + __mbt_aa_63) } }
+    if !(!collections::arr_iter(words_where(t)).any(fn(w) { w.contains("字") })) { panic("assertion failed at settings_made_test.mbt:377: its bones drawn at \{dmath::format_double_shortest(scale)}") }
+    if !(!collections::arr_iter(said).any(fn(w) { w.contains("字") })) { panic("assertion failed at settings_made_test.mbt:378: its bones read out at \{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(said, fn(x) { utf16::debug_quote(x) }))}") }
   }
 }
 
@@ -388,17 +388,17 @@ test "归档 made once: its own nodes; its choice chosen, what the one chosen me
   let t = memories_tester(2, mode="settings-archiving", calls=calls)
   let own = tree_words_drawn()
   for w in [sf::t("web-pages.archiving.title"), sf::t("web-pages.archiving.auto.title")] {
-    { let __mbt_aa_64 = collections::arr_iter(own).any(fn(o) { o.contains(w) }); let __mbt_aa_65 : String = "not the tree's own: \{w} in \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_64) { panic("assertion failed at settings_made_test.mbt:388: " + __mbt_aa_65) } }
+    if !(collections::arr_iter(own).any(fn(o) { o.contains(w) })) { panic("assertion failed at settings_made_test.mbt:388: not the tree's own: \{w} in \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
   }
   let sets = fn() { collections::arr_filter(calls, fn(n) { n == "prefs.set" }).length() }
   // (the one set (做完就提示, the device's own) chosen again: nothing kept anew)
   t.tap_text(sf::t("web-pages.appearance.archive.done"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_66 = sets(); let __mbt_aa_67 = 0; if !(__mbt_aa_66 == __mbt_aa_67) { panic("assert_eq failed at settings_made_test.mbt:394") } }
+  if !(sets() == 0) { panic("assert_eq failed at settings_made_test.mbt:394") }
   t.tap_text(sf::t("web-pages.appearance.archive.off"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_68 = sets(); let __mbt_aa_69 = 1; if !(__mbt_aa_68 == __mbt_aa_69) { panic("assert_eq failed at settings_made_test.mbt:397") } }
-  { let __mbt_aa_70 = t.find(sf::t("web-pages.appearance.archive.offHint")) is Some(_); let __mbt_aa_71 : String = "\{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_70) { panic("assertion failed at settings_made_test.mbt:398: " + __mbt_aa_71) } }
+  if !(sets() == 1) { panic("assert_eq failed at settings_made_test.mbt:397") }
+  if !(t.find(sf::t("web-pages.appearance.archive.offHint")) is Some(_)) { panic("assertion failed at settings_made_test.mbt:398: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
@@ -406,7 +406,7 @@ test "归档 made once: its own nodes; its choice chosen, what the one chosen me
 /// the core said to have it anew), and the station's save `busy()` on its way as long as that says so (the core's
 /// `doing`).
 fn archiving_as(base : sfbase::Source, f : signals::Signal[(codec::Json) -> codec::Json], busy : signals::Signal[Bool]) -> sfbase::Source {
-  { let __mbt_su_b_72 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let r = base.topic(name, params).get().snapshot()
     match name {
       // (its page, whole, and that part alone, as a row of 归档 asks it)
@@ -435,14 +435,14 @@ fn archiving_as(base : sfbase::Source, f : signals::Signal[(codec::Json) -> code
       }
       "stationPart" if params.get("part") == Some(codec::Json::String("archiving")) =>
       match r.value {
-        Option::Some(ar) if (match ar { .Object(_) => true, _ => false }) => { let __mbt_su_b_73 : sfbase::Topic = r; sfbase::Topic::{ value: Some(f.get()(ar)), error: __mbt_su_b_73.error, version: __mbt_su_b_73.version } }
+        Option::Some(ar) if (match ar { .Object(_) => true, _ => false }) => sfbase::Topic::{ ..r, value: Some(f.get()(ar)) }
         _ => r
       }
       "doing" if busy.get() =>
-      { let __mbt_su_b_74 : sfbase::Topic = r; sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("archiving.save")), ("stage", codec::Json::String("running")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1"))])))]))]))]))), error: __mbt_su_b_74.error, version: __mbt_su_b_74.version } }
+      sfbase::Topic::{ ..r, value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("archiving.save")), ("stage", codec::Json::String("running")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1"))])))]))]))]))) }
       _ => r
     }
-  }, topic_key: __mbt_su_b_72.topic_key, topic_keyed: __mbt_su_b_72.topic_keyed, topic_scope: __mbt_su_b_72.topic_scope, topic_alive: __mbt_su_b_72.topic_alive, topic_lease_own: __mbt_su_b_72.topic_lease_own, waits: __mbt_su_b_72.waits, generation: __mbt_su_b_72.generation, call: __mbt_su_b_72.call, call_bytes: __mbt_su_b_72.call_bytes, read_bytes: __mbt_su_b_72.read_bytes, read_going: __mbt_su_b_72.read_going, stream: __mbt_su_b_72.stream, cancel: __mbt_su_b_72.cancel, sign_in: __mbt_su_b_72.sign_in, signing_in: __mbt_su_b_72.signing_in, sign_in_step: __mbt_su_b_72.sign_in_step, picture: __mbt_su_b_72.picture, picture_waits: __mbt_su_b_72.picture_waits, fatal: __mbt_su_b_72.fatal, file: __mbt_su_b_72.file, poster: __mbt_su_b_72.poster, draft_picture: __mbt_su_b_72.draft_picture, images: __mbt_su_b_72.images, now: __mbt_su_b_72.now, leave: __mbt_su_b_72.leave, release: __mbt_su_b_72.release, refresh: __mbt_su_b_72.refresh, read_only: __mbt_su_b_72.read_only, reads_ahead: __mbt_su_b_72.reads_ahead, asks_devices: __mbt_su_b_72.asks_devices, asks_outline: __mbt_su_b_72.asks_outline, switches_ahead: __mbt_su_b_72.switches_ahead, asks_station_updates: __mbt_su_b_72.asks_station_updates, asks_station_move: __mbt_su_b_72.asks_station_move, asks_station_workspaces: __mbt_su_b_72.asks_station_workspaces, asks_terminals: __mbt_su_b_72.asks_terminals, asks_agent_rates: __mbt_su_b_72.asks_agent_rates, swr_views: __mbt_su_b_72.swr_views, gates_opens: __mbt_su_b_72.gates_opens } }
+  } }
 }
 
 ///|
@@ -465,10 +465,10 @@ fn archiving_with(fields : Array[(String, codec::Json)]) -> (codec::Json) -> cod
 ///|
 /// The station's own archiving page (st1's), made once, its archiving as `f` has it.
 fn station_archiving_tester(platform : Int, scale? : Double, f? : signals::Signal[(codec::Json) -> codec::Json], busy? : signals::Signal[Bool], calls? : Array[String]) -> ui::Tester {
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let f = match f { Some(__mbt_v) => __mbt_v, None => signals::signal_ref(fn(a) { a }) }
-  let busy = match busy { Some(__mbt_v) => __mbt_v, None => signals::signal(false) }
-  let calls = match calls { Some(__mbt_v) => __mbt_v, None => [] }
+  let scale = match scale { Some(v) => v, None => 1.0 }
+  let f = match f { Some(v) => v, None => signals::signal_ref(fn(a) { a }) }
+  let busy = match busy { Some(v) => v, None => signals::signal(false) }
+  let calls = match calls { Some(v) => v, None => [] }
 
   memories_tester(platform, scale=scale, mode="settings-archiving:ws1/st1", calls=calls, wrap=fn(s) { archiving_as(s, f, busy) })
 }
@@ -480,12 +480,12 @@ test "一台 station 的归档 made once, with a finger and with keyboard and mo
   for c in cases {
     let (what, platform, scale, f, shown, none) = c
     let made = station_archiving_tester(platform, scale=scale, f=signals::signal_ref(f))
-    { let __mbt_aa_75 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::StationArchiving("ws1/st1")); let __mbt_aa_76 : String = "\{what}"; if !(__mbt_aa_75) { panic("assertion failed at settings_made_test.mbt:495: " + __mbt_aa_76) } }
+    if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::StationArchiving("ws1/st1"))) { panic("assertion failed at settings_made_test.mbt:495: \{what}") }
     for w in shown() {
-      { let __mbt_aa_77 = made.find(w) is Some(_); let __mbt_aa_78 : String = "\{what}: \{w} at \{platform} \{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_77) { panic("assertion failed at settings_made_test.mbt:497: " + __mbt_aa_78) } }
+      if !(made.find(w) is Some(_)) { panic("assertion failed at settings_made_test.mbt:497: \{what}: \{w} at \{platform} \{dmath::format_double_shortest(scale)}") }
     }
     for w in none() {
-      { let __mbt_aa_79 = made.find(w) is Option::None; let __mbt_aa_80 : String = "\{what}: no \{w} at \{platform} \{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_79) { panic("assertion failed at settings_made_test.mbt:500: " + __mbt_aa_80) } }
+      if !(made.find(w) is Option::None) { panic("assertion failed at settings_made_test.mbt:500: \{what}: no \{w} at \{platform} \{dmath::format_double_shortest(scale)}") }
     }
   }
 }
@@ -507,7 +507,7 @@ test "一台 station 的归档 made once: chosen: a way, after how long, Slack's
   let cases : Array[(String, (codec::Json) -> codec::Json, Bool, (ui::Tester) -> Unit, Int)] = [("another way", fn(a) { a }, false, tap("按模型判断"), 1), ("the way it is", fn(a) { a }, false, tap("空闲就归档"), 0), ("after another while", fn(a) { a }, false, tap("7 天"), 1), ("after the while it is", fn(a) { a }, false, tap("1 天"), 0), ("Slack's", fn(a) { a }, false, tap("不归档"), 1), ("a way not allowed", archiving_with([("modes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("mode", codec::Json::String("off")), ("label", codec::Json::String("不自动归档")), ("days", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("reviewed", codec::Json::False), ("allowed", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("mode", codec::Json::String("idle")), ("label", codec::Json::String("空闲就归档")), ("days", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("reviewed", codec::Json::False), ("allowed", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("mode", codec::Json::String("reviewed")), ("label", codec::Json::String("按模型判断")), ("days", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("reviewed", codec::Json::True), ("allowed", codec::Json::False)]))]))]), false, tap("按模型判断"), 0), ("not a manager", archiving_with([("canEdit", codec::Json::False)]), false, tap("按模型判断"), 0), ("a save on its way", fn(a) { a }, true, tap("7 天"), 0)]
   for c in cases {
     let (what, f, busy, act, n) = c
-    { let __mbt_aa_81 = station_archiving_saves(f, busy, act); let __mbt_aa_82 = n; let __mbt_aa_83 : String = "\{what}"; if !(__mbt_aa_81 == __mbt_aa_82) { panic("assert_eq failed at settings_made_test.mbt:546" + ": " + __mbt_aa_83) } }
+    if !(station_archiving_saves(f, busy, act) == n) { panic("assert_eq failed at settings_made_test.mbt:546: \{what}") }
   }
 }
 
@@ -521,14 +521,14 @@ test "一台 station 的归档 made once: as the core says it anew, the same nod
   }
   let before = (ids("7 天"), ids("按模型判断"), ids(sf::t("web-pages.archiving.slackHint")))
   // (7 天 both an idle while and a Slack one: two nodes, each the same)
-  { let __mbt_aa_84 = before.0.length() == 2 && before.1.length() == 1 && before.2.length() == 1; let __mbt_aa_85 : String = "\{repr_tuple([repr_array(collections::arr_map(before.0, fn(__mbt_dbg_x_1) { repr_tuple([(__mbt_dbg_x_1.0).to_string(), (__mbt_dbg_x_1.1).to_string()]) })), repr_array(collections::arr_map(before.1, fn(__mbt_dbg_x_2) { repr_tuple([(__mbt_dbg_x_2.0).to_string(), (__mbt_dbg_x_2.1).to_string()]) })), repr_array(collections::arr_map(before.2, fn(__mbt_dbg_x_3) { repr_tuple([(__mbt_dbg_x_3.0).to_string(), (__mbt_dbg_x_3.1).to_string()]) }))])}"; if !(__mbt_aa_84) { panic("assertion failed at settings_made_test.mbt:560: " + __mbt_aa_85) } }
+  if !(before.0.length() == 2 && before.1.length() == 1 && before.2.length() == 1) { panic("assertion failed at settings_made_test.mbt:560: \{repr_tuple([repr_array(collections::arr_map(before.0, fn(x) { repr_tuple([(x.0).to_string(), (x.1).to_string()]) })), repr_array(collections::arr_map(before.1, fn(e) { repr_tuple([(e.0).to_string(), (e.1).to_string()]) })), repr_array(collections::arr_map(before.2, fn(el) { repr_tuple([(el.0).to_string(), (el.1).to_string()]) }))])}") }
   f.set(anew)
   // (its thumbs sent to the way and the while said anew, from that moment, on a cover's way, 0 to 1: at rest at the
   // first whole ms past its length, as a Way ends; nothing still moving then)
   t.run_for(ui::cover_slide_ms.ceil())
-  { let __mbt_aa_86 = t.moving(); let __mbt_aa_87 : String = "at rest once a cover's way is out"; if !(__mbt_aa_86 == []) { panic("assert_eq failed at settings_made_test.mbt:565" + ": " + __mbt_aa_87) } }
-  { let __mbt_aa_88 = (ids("7 天"), ids("按模型判断"), ids(sf::t("web-pages.archiving.slackHint"))); let __mbt_aa_89 = before; let __mbt_aa_90 : String = "the same nodes"; if !(__mbt_aa_88 == __mbt_aa_89) { panic("assert_eq failed at settings_made_test.mbt:566" + ": " + __mbt_aa_90) } }
-  { let __mbt_aa_91 = t.find("按模型判断，空闲七天以上") is Some(_); let __mbt_aa_92 : String = "its note said anew"; if !(__mbt_aa_91) { panic("assertion failed at settings_made_test.mbt:567: " + __mbt_aa_92) } }
+  if !(t.moving() == []) { panic("assert_eq failed at settings_made_test.mbt:565: at rest once a cover's way is out") }
+  if !((ids("7 天"), ids("按模型判断"), ids(sf::t("web-pages.archiving.slackHint"))) == before) { panic("assert_eq failed at settings_made_test.mbt:566: the same nodes") }
+  if !(t.find("按模型判断，空闲七天以上") is Some(_)) { panic("assertion failed at settings_made_test.mbt:567: its note said anew") }
 }
 
 ///|
@@ -536,9 +536,9 @@ test "归档 made once: a station's row pressed opens its own archiving, made on
   let t = memories_tester(2, mode="settings-archiving")
   t.tap_text("Willow")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_93 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::StationArchiving("ws1/st1")); let __mbt_aa_94 : String = "on top \{sfbase::page_kind(sfbase::app.nav.top())}"; if !(__mbt_aa_93) { panic("assertion failed at settings_made_test.mbt:575: " + __mbt_aa_94) } }
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::StationArchiving("ws1/st1"))) { panic("assertion failed at settings_made_test.mbt:575: on top \{sfbase::page_kind(sfbase::app.nav.top())}") }
   let own = tree_words_drawn()
-  { let __mbt_aa_95 = collections::arr_iter(own).any(fn(o) { o.contains(sf::t("web-pages.archiving.mode")) }); let __mbt_aa_96 : String = "not the tree's own: \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_95) { panic("assertion failed at settings_made_test.mbt:577: " + __mbt_aa_96) } }
+  if !(collections::arr_iter(own).any(fn(o) { o.contains(sf::t("web-pages.archiving.mode")) })) { panic("assertion failed at settings_made_test.mbt:577: not the tree's own: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
@@ -546,16 +546,16 @@ test "自动决定 made once, with a finger and with keyboard and mouse, at the 
   for case in [(2, 1.0), (0, 1.0), (2, 1.5), (2, 2.0)] {
     let (platform, scale) = case
     let made = memories_tester(platform, scale=scale, mode="settings-decisions-settings")
-    { let __mbt_aa_97 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::AutoDecisions); if !(__mbt_aa_97) { panic("assertion failed at settings_made_test.mbt:585: expected true") } }
+    if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::AutoDecisions)) { panic("assertion failed at settings_made_test.mbt:585: expected true") }
     // (narrow: its row's note short)
-    { let __mbt_aa_98 = made.find(sf::t("web-pages.automaticDecisions.completionShort")) is Some(_); let __mbt_aa_99 : String = "\{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}"; if !(__mbt_aa_98) { panic("assertion failed at settings_made_test.mbt:587: " + __mbt_aa_99) } }
+    if !(made.find(sf::t("web-pages.automaticDecisions.completionShort")) is Some(_)) { panic("assertion failed at settings_made_test.mbt:587: \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}") }
   }
   let t = memories_tester(2, mode="settings-decisions-settings")
   let own = tree_words_drawn()
-  { let __mbt_aa_100 = collections::arr_iter(own).any(fn(o) { o.contains(sf::t("web-pages.automaticDecisions.completion")) }); let __mbt_aa_101 : String = "not the tree's own: \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_100) { panic("assertion failed at settings_made_test.mbt:591: " + __mbt_aa_101) } }
+  if !(collections::arr_iter(own).any(fn(o) { o.contains(sf::t("web-pages.automaticDecisions.completion")) })) { panic("assertion failed at settings_made_test.mbt:591: not the tree's own: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
   t.tap_text(sf::t("web-pages.automaticDecisions.completion"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_102 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::AutoCompletion); let __mbt_aa_103 : String = "on top \{sfbase::page_kind(sfbase::app.nav.top())}"; if !(__mbt_aa_102) { panic("assertion failed at settings_made_test.mbt:594: " + __mbt_aa_103) } }
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::AutoCompletion)) { panic("assertion failed at settings_made_test.mbt:594: on top \{sfbase::page_kind(sfbase::app.nav.top())}") }
 }
 
 ///|
@@ -563,17 +563,17 @@ test "用量 made once: its figures, its days, its chats and its stations the tr
   for case in [(2, 1.0), (0, 1.0), (2, 1.5), (2, 2.0)] {
     let (platform, scale) = case
     let made = memories_tester(platform, scale=scale, mode="settings-usage")
-    { let __mbt_aa_104 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Usage); if !(__mbt_aa_104) { panic("assertion failed at settings_made_test.mbt:602: expected true") } }
-    { let __mbt_aa_105 = instances_sorted(made).length() > 0; if !(__mbt_aa_105) { panic("assertion failed at settings_made_test.mbt:603: expected true") } }
+    if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Usage)) { panic("assertion failed at settings_made_test.mbt:602: expected true") }
+    if !(instances_sorted(made).length() > 0) { panic("assertion failed at settings_made_test.mbt:603: expected true") }
     let own = tree_words_drawn()
     for w in ["用量", "$118", "比前 7 天", "10/4", "花费明细", "整理发布清单"] {
-      { let __mbt_aa_106 = collections::arr_iter(own).any(fn(o) { o.contains(w) }); let __mbt_aa_107 : String = "\{w} not the tree's own at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}: \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_106) { panic("assertion failed at settings_made_test.mbt:606: " + __mbt_aa_107) } }
+      if !(collections::arr_iter(own).any(fn(o) { o.contains(w) })) { panic("assertion failed at settings_made_test.mbt:606: \{w} not the tree's own at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
     }
     made.tap_text("累计")
     made.run_for(ui::move_most_ms)
     let sum_own = tree_words_drawn()
     for w in ["各设备的工作量", "Maple"] {
-      { let __mbt_aa_108 = collections::arr_iter(sum_own).any(fn(o) { o.contains(w) }); let __mbt_aa_109 : String = "\{w} not the tree's own at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}: \{repr_array(collections::arr_map(sum_own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_108) { panic("assertion failed at settings_made_test.mbt:612: " + __mbt_aa_109) } }
+      if !(collections::arr_iter(sum_own).any(fn(o) { o.contains(w) })) { panic("assertion failed at settings_made_test.mbt:612: \{w} not the tree's own at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}: \{repr_array(collections::arr_map(sum_own, fn(x) { utf16::debug_quote(x) }))}") }
     }
   }
 }
@@ -583,22 +583,22 @@ test "用量 keeps its history visible while recent details are prepared" {
   let t = memories_tester(2, mode="settings-usage-details-pending")
   let first = instances_sorted(t)
   let said = collections::arr_map(t.words_said(), fn(w) { w.0 })
-  { let __mbt_aa_110 = !collections::arr_iter(said).any(fn(w) { w == "$0" }); let __mbt_aa_111 : String = "unprepared usage is not said to be zero: \{repr_array(collections::arr_map(said, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_110) { panic("assertion failed at settings_made_test.mbt:622: " + __mbt_aa_111) } }
+  if !(!collections::arr_iter(said).any(fn(w) { w == "$0" })) { panic("assertion failed at settings_made_test.mbt:622: unprepared usage is not said to be zero: \{repr_array(collections::arr_map(said, fn(x) { utf16::debug_quote(x) }))}") }
   let status = collections::arr_map(collections::arr_filter(t.semantics(), fn(s) { s.role == .Status }), fn(s) { s.label })
-  { let __mbt_aa_112 = collections::arr_iter(status).any(fn(w) { w.contains("正在读取") }); let __mbt_aa_113 : String = "the recent details are still being read: \{repr_array(collections::arr_map(status, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_112) { panic("assertion failed at settings_made_test.mbt:624: " + __mbt_aa_113) } }
+  if !(collections::arr_iter(status).any(fn(w) { w.contains("正在读取") })) { panic("assertion failed at settings_made_test.mbt:624: the recent details are still being read: \{repr_array(collections::arr_map(status, fn(x) { utf16::debug_quote(x) }))}") }
   t.frame_at(t.time() + sf::breath_ms / 2.0)
-  { let __mbt_aa_114 = first != instances_sorted(t); let __mbt_aa_115 : String = "the details' bones breathe"; if !(__mbt_aa_114) { panic("assertion failed at settings_made_test.mbt:626: " + __mbt_aa_115) } }
+  if !(first != instances_sorted(t)) { panic("assertion failed at settings_made_test.mbt:626: the details' bones breathe") }
   t.tap_text("累计")
   t.run_for(ui::move_most_ms)
   let sum_said = collections::arr_map(t.words_said(), fn(w) { w.0 })
-  { let __mbt_aa_116 = collections::arr_iter(sum_said).any(fn(w) { w.contains("各设备的工作量") }); let __mbt_aa_117 : String = "the available history is visible on 累计: \{repr_array(collections::arr_map(sum_said, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_116) { panic("assertion failed at settings_made_test.mbt:630: " + __mbt_aa_117) } }
+  if !(collections::arr_iter(sum_said).any(fn(w) { w.contains("各设备的工作量") })) { panic("assertion failed at settings_made_test.mbt:630: the available history is visible on 累计: \{repr_array(collections::arr_map(sum_said, fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
 /// 用量's 价目表 reached by its link (查看价目表 →), made once, at `platform`'s hand and the system's size of
 /// words `scale`; its usage as `state` says once there (prices_said).
 fn prices_tester(platform : Int, scale : Double, state? : signals::Signal[String]) -> ui::Tester {
-  let state = match state { Some(__mbt_v) => __mbt_v, None => signals::signal("") }
+  let state = match state { Some(v) => v, None => signals::signal("") }
 
   let t = memories_tester(platform, scale=scale, mode="settings-usage", wrap=fn(base) { prices_said(base, state) })
   t.tap_text("查看价目表 →")
@@ -610,7 +610,7 @@ fn prices_tester(platform : Int, scale : Double, state? : signals::Signal[String
 /// `base` with its usage as `state` says, as it changes: "" as it is; "held" not read yet; "failed" failing to be read;
 /// "reading" read with no prices, the stations' still reading; "failing" so, a station failing; "none" no prices.
 fn prices_said(base : sfbase::Source, state : signals::Signal[String]) -> sfbase::Source {
-  { let __mbt_su_b_118 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let t = base.topic(name, params).get().snapshot()
     if name != "usage" {
       return t
@@ -625,17 +625,17 @@ fn prices_said(base : sfbase::Source, state : signals::Signal[String]) -> sfbase
         Some(w) => m.set("wait", w)
         Option::None => m.remove("wait")
       }
-      { let __mbt_su_b_119 : sfbase::Topic = t; sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: __mbt_su_b_119.error, version: __mbt_su_b_119.version } }
+      sfbase::Topic::{ ..t, value: Some(codec::Json::Object(m)) }
     }
     match state.get() {
-      "held" => ({ let __mbt_asc_120 : sfbase::Topic = sfbase::Topic::{ value: Option::None, error: Option::None, version: -1 }; __mbt_asc_120 })
-      "failed" => ({ let __mbt_asc_121 : sfbase::Topic = sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("网络连接失败"))]))), version: 1 }; __mbt_asc_121 })
+      "held" => ({ let v : sfbase::Topic = sfbase::Topic::{ value: Option::None, error: Option::None, version: -1 }; v })
+      "failed" => ({ let v : sfbase::Topic = sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("网络连接失败"))]))), version: 1 }; v })
       "reading" => read_as(Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::True)]))))
       "failing" => read_as(Some(codec::Json::Object(collections::ordered_map_from_array([("failing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("Willow 离线"))]))]))]))))
       "none" => read_as(Option::None)
       _ => t
     }
-  }, topic_key: __mbt_su_b_118.topic_key, topic_keyed: __mbt_su_b_118.topic_keyed, topic_scope: __mbt_su_b_118.topic_scope, topic_alive: __mbt_su_b_118.topic_alive, topic_lease_own: __mbt_su_b_118.topic_lease_own, waits: __mbt_su_b_118.waits, generation: __mbt_su_b_118.generation, call: __mbt_su_b_118.call, call_bytes: __mbt_su_b_118.call_bytes, read_bytes: __mbt_su_b_118.read_bytes, read_going: __mbt_su_b_118.read_going, stream: __mbt_su_b_118.stream, cancel: __mbt_su_b_118.cancel, sign_in: __mbt_su_b_118.sign_in, signing_in: __mbt_su_b_118.signing_in, sign_in_step: __mbt_su_b_118.sign_in_step, picture: __mbt_su_b_118.picture, picture_waits: __mbt_su_b_118.picture_waits, fatal: __mbt_su_b_118.fatal, file: __mbt_su_b_118.file, poster: __mbt_su_b_118.poster, draft_picture: __mbt_su_b_118.draft_picture, images: __mbt_su_b_118.images, now: __mbt_su_b_118.now, leave: __mbt_su_b_118.leave, release: __mbt_su_b_118.release, refresh: __mbt_su_b_118.refresh, read_only: __mbt_su_b_118.read_only, reads_ahead: __mbt_su_b_118.reads_ahead, asks_devices: __mbt_su_b_118.asks_devices, asks_outline: __mbt_su_b_118.asks_outline, switches_ahead: __mbt_su_b_118.switches_ahead, asks_station_updates: __mbt_su_b_118.asks_station_updates, asks_station_move: __mbt_su_b_118.asks_station_move, asks_station_workspaces: __mbt_su_b_118.asks_station_workspaces, asks_terminals: __mbt_su_b_118.asks_terminals, asks_agent_rates: __mbt_su_b_118.asks_agent_rates, swr_views: __mbt_su_b_118.swr_views, gates_opens: __mbt_su_b_118.gates_opens } }
+  } }
 }
 
 ///|
@@ -648,20 +648,20 @@ test "价目表 made once while its usage is not read yet, fails to be read, is 
       said.set(state)
       t.run_for(ui::move_most_ms)
       let at = "\{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])} \{state}"
-      { let __mbt_aa_122 = sfbase::app.nav.top() is .Setting(settings::Route::UsagePrices(_)); let __mbt_aa_123 : String = at; if !(__mbt_aa_122) { panic("assertion failed at settings_made_test.mbt:692: " + __mbt_aa_123) } }
-      { let __mbt_aa_124 = instances_sorted(t).length() > 0; let __mbt_aa_125 : String = at; if !(__mbt_aa_124) { panic("assertion failed at settings_made_test.mbt:693: " + __mbt_aa_125) } }
+      if !(sfbase::app.nav.top() is .Setting(settings::Route::UsagePrices(_))) { panic("assertion failed at settings_made_test.mbt:692: " + at) }
+      if !(instances_sorted(t).length() > 0) { panic("assertion failed at settings_made_test.mbt:693: " + at) }
       let words = words_where(t)
       let out = collections::arr_map(t.words_said(), fn(w) { w.0 })
       let has = fn(w : String) { collections::arr_iter(words).any(fn(x) { x.contains(w) }) }
       match state {
-        "failed" => { let __mbt_aa_126 = has("网络连接失败") && collections::arr_iter(out).any(fn(w) { w.contains("网络连接失败") }); let __mbt_aa_127 : String = at; if !(__mbt_aa_126) { panic("assertion failed at settings_made_test.mbt:698: " + __mbt_aa_127) } }
-        "failing" => { let __mbt_aa_128 = has("Willow 离线"); let __mbt_aa_129 : String = "\{at}: \{repr_array(collections::arr_map(words, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_128) { panic("assertion failed at settings_made_test.mbt:699: " + __mbt_aa_129) } }
-        "none" => { let __mbt_aa_130 = has(sf::t("web-main.usage.noPrices")); let __mbt_aa_131 : String = "\{at}: \{repr_array(collections::arr_map(words, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_130) { panic("assertion failed at settings_made_test.mbt:700: " + __mbt_aa_131) } }
+        "failed" => { if !(has("网络连接失败") && collections::arr_iter(out).any(fn(w) { w.contains("网络连接失败") })) { panic("assertion failed at settings_made_test.mbt:698: " + at) } }
+        "failing" => { if !(has("Willow 离线")) { panic("assertion failed at settings_made_test.mbt:699: \{at}: \{repr_array(collections::arr_map(words, fn(e) { utf16::debug_quote(e) }))}") } }
+        "none" => { if !(has(sf::t("web-main.usage.noPrices"))) { panic("assertion failed at settings_made_test.mbt:700: \{at}: \{repr_array(collections::arr_map(words, fn(e) { utf16::debug_quote(e) }))}") } }
         _ => ()
       }
       // (its bones' made-up words neither drawn nor read out)
-      { let __mbt_aa_132 = !collections::arr_iter(words).any(fn(w) { w.contains("字") }); let __mbt_aa_133 : String = "bones drawn at \{at}: \{repr_array(collections::arr_map(words, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_132) { panic("assertion failed at settings_made_test.mbt:704: " + __mbt_aa_133) } }
-      { let __mbt_aa_134 = !collections::arr_iter(out).any(fn(w) { w.contains("字") }); let __mbt_aa_135 : String = "bones read out at \{at}: \{repr_array(collections::arr_map(out, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_134) { panic("assertion failed at settings_made_test.mbt:705: " + __mbt_aa_135) } }
+      if !(!collections::arr_iter(words).any(fn(w) { w.contains("字") })) { panic("assertion failed at settings_made_test.mbt:704: bones drawn at \{at}: \{repr_array(collections::arr_map(words, fn(e) { utf16::debug_quote(e) }))}") }
+      if !(!collections::arr_iter(out).any(fn(w) { w.contains("字") })) { panic("assertion failed at settings_made_test.mbt:705: bones read out at \{at}: \{repr_array(collections::arr_map(out, fn(e) { utf16::debug_quote(e) }))}") }
     }
   }
 }
@@ -676,9 +676,9 @@ test "价目表 made once in a window made narrower and wider as it shows: its c
       made.run_for(ui::move_most_ms)
       // (its card's name and what its prices are within the window; its table scrolls across within the card)
       let words = collections::arr_filter(made.words(), fn(x) { x.5 > 0.5 && (x.0 == "模型折算单价" || x.0.contains("价")) })
-      { let __mbt_aa_136 = collections::arr_iter(words).any(fn(x) { x.0 == "模型折算单价" }); let __mbt_aa_137 : String = "its card at \{dmath::format_double_shortest(w)}"; if !(__mbt_aa_136) { panic("assertion failed at settings_made_test.mbt:720: " + __mbt_aa_137) } }
+      if !(collections::arr_iter(words).any(fn(x) { x.0 == "模型折算单价" })) { panic("assertion failed at settings_made_test.mbt:720: its card at \{dmath::format_double_shortest(w)}") }
       for x in words {
-        { let __mbt_aa_138 = x.1 >= -0.5 && x.1 + x.3 <= w + 0.5; let __mbt_aa_139 : String = "\{x.0} within \{dmath::format_double_shortest(w)} at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}: \{repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)])}"; if !(__mbt_aa_138) { panic("assertion failed at settings_made_test.mbt:722: " + __mbt_aa_139) } }
+        if !(x.1 >= -0.5 && x.1 + x.3 <= w + 0.5) { panic("assertion failed at settings_made_test.mbt:722: \{x.0} within \{dmath::format_double_shortest(w)} at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}: \{repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)])}") }
       }
     }
   }
@@ -689,11 +689,11 @@ test "价目表 made once: its stations' cards and their tables the tree's own, 
   for case in [(2, 1.0), (0, 1.0), (2, 1.5), (2, 2.0)] {
     let (platform, scale) = case
     let made = prices_tester(platform, scale)
-    { let __mbt_aa_140 = sfbase::app.nav.top() is .Setting(settings::Route::UsagePrices(_)); let __mbt_aa_141 : String = "\{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}"; if !(__mbt_aa_140) { panic("assertion failed at settings_made_test.mbt:733: " + __mbt_aa_141) } }
-    { let __mbt_aa_142 = instances_sorted(made).length() > 0; if !(__mbt_aa_142) { panic("assertion failed at settings_made_test.mbt:734: expected true") } }
+    if !(sfbase::app.nav.top() is .Setting(settings::Route::UsagePrices(_))) { panic("assertion failed at settings_made_test.mbt:733: \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}") }
+    if !(instances_sorted(made).length() > 0) { panic("assertion failed at settings_made_test.mbt:734: expected true") }
     let own = tree_words_drawn()
     for w in ["价目表", "模型折算单价"] {
-      { let __mbt_aa_143 = collections::arr_iter(own).any(fn(o) { o.contains(w) }); let __mbt_aa_144 : String = "\{w} not the tree's own at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}: \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_143) { panic("assertion failed at settings_made_test.mbt:737: " + __mbt_aa_144) } }
+      if !(collections::arr_iter(own).any(fn(o) { o.contains(w) })) { panic("assertion failed at settings_made_test.mbt:737: \{w} not the tree's own at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
     }
   }
 }
@@ -702,7 +702,7 @@ test "价目表 made once: its stations' cards and their tables the tree's own, 
 test "用量 made once in a window 220 wide at words twice as large, as it is reached: its title on its line and 分享 with its days under it at the line's end, each within the window and over none, 分享 opening its card; the year's head and the days' split each a line beside its choice; no words over words on its title's line" {
   let made = memories_tester(2, scale=2.0, mode="settings-usage", w=220.0, words_over_held=false)
   let made_over = made.words_over_frames()
-  { let __mbt_aa_145 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Usage); if !(__mbt_aa_145) { panic("assertion failed at settings_made_test.mbt:746: expected true") } }
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Usage)) { panic("assertion failed at settings_made_test.mbt:746: expected true") }
   let words = made.words()
   let at = fn(all : Array[(String, Double, Double, Double, Double, Double)], w : String) {
     match collections::arr_search_by(all, fn(x) { x.0 == w }) {
@@ -713,19 +713,19 @@ test "用量 made once in a window 220 wide at words twice as large, as it is re
   let title = collections::opt_unwrap(at(words, "用量"))
   let share = match collections::arr_search_by(made.semantics(), fn(n) { n.role == .Button && n.label == sf::t("web-main.stations.shareCard") }) {
     Some(i) => made.semantics()[i].rect
-    None => { let __mbt_aa_146 = "分享 read out"; panic("abort: fail at settings_made_test.mbt:757: " + __mbt_aa_146) }
+    None => { panic("abort: fail at settings_made_test.mbt:757: 分享 read out") }
   }
   let day = collections::opt_unwrap(at(words, "7 天"))
   // (each within the window; 分享 sits inline in the floating top bar beside the title, and the days sit full-width below the bar)
   for p in [("title", (title.1, title.2, title.3, title.4)), ("分享", share), ("7 天", (day.1, day.2, day.3, day.4))] {
     let (x, y, w, h) = p.1
-    { let __mbt_aa_147 = x >= 0.0 && x + w <= 220.0 + 0.01 && y >= 0.0 && w > 0.0 && h > 0.0; let __mbt_aa_148 : String = "\{p.0} within the window: \{""}"; if !(__mbt_aa_147) { panic("assertion failed at settings_made_test.mbt:763: " + __mbt_aa_148) } }
+    if !(x >= 0.0 && x + w <= 220.0 + 0.01 && y >= 0.0 && w > 0.0 && h > 0.0) { panic("assertion failed at settings_made_test.mbt:763: \{p.0} within the window: \{""}") }
   }
-  { let __mbt_aa_149 = share.0 >= title.1 + title.3; let __mbt_aa_150 : String = "分享 beside the title: \{repr_tuple([utf16::debug_quote(title.0), dmath::format_double_shortest(title.1), dmath::format_double_shortest(title.2), dmath::format_double_shortest(title.3), dmath::format_double_shortest(title.4), dmath::format_double_shortest(title.5)])} \{repr_tuple([dmath::format_double_shortest(share.0), dmath::format_double_shortest(share.1), dmath::format_double_shortest(share.2), dmath::format_double_shortest(share.3)])}"; if !(__mbt_aa_149) { panic("assertion failed at settings_made_test.mbt:765: " + __mbt_aa_150) } }
-  { let __mbt_aa_151 = day.2 >= title.2 + title.4 && day.2 >= share.1 + share.3; let __mbt_aa_152 : String = "days under the bar: \{repr_tuple([utf16::debug_quote(title.0), dmath::format_double_shortest(title.1), dmath::format_double_shortest(title.2), dmath::format_double_shortest(title.3), dmath::format_double_shortest(title.4), dmath::format_double_shortest(title.5)])} \{repr_tuple([dmath::format_double_shortest(share.0), dmath::format_double_shortest(share.1), dmath::format_double_shortest(share.2), dmath::format_double_shortest(share.3)])} \{repr_tuple([utf16::debug_quote(day.0), dmath::format_double_shortest(day.1), dmath::format_double_shortest(day.2), dmath::format_double_shortest(day.3), dmath::format_double_shortest(day.4), dmath::format_double_shortest(day.5)])}"; if !(__mbt_aa_151) { panic("assertion failed at settings_made_test.mbt:766: " + __mbt_aa_152) } }
+  if !(share.0 >= title.1 + title.3) { panic("assertion failed at settings_made_test.mbt:765: 分享 beside the title: \{repr_tuple([utf16::debug_quote(title.0), dmath::format_double_shortest(title.1), dmath::format_double_shortest(title.2), dmath::format_double_shortest(title.3), dmath::format_double_shortest(title.4), dmath::format_double_shortest(title.5)])} \{repr_tuple([dmath::format_double_shortest(share.0), dmath::format_double_shortest(share.1), dmath::format_double_shortest(share.2), dmath::format_double_shortest(share.3)])}") }
+  if !(day.2 >= title.2 + title.4 && day.2 >= share.1 + share.3) { panic("assertion failed at settings_made_test.mbt:766: days under the bar: \{repr_tuple([utf16::debug_quote(title.0), dmath::format_double_shortest(title.1), dmath::format_double_shortest(title.2), dmath::format_double_shortest(title.3), dmath::format_double_shortest(title.4), dmath::format_double_shortest(title.5)])} \{repr_tuple([dmath::format_double_shortest(share.0), dmath::format_double_shortest(share.1), dmath::format_double_shortest(share.2), dmath::format_double_shortest(share.3)])} \{repr_tuple([utf16::debug_quote(day.0), dmath::format_double_shortest(day.1), dmath::format_double_shortest(day.2), dmath::format_double_shortest(day.3), dmath::format_double_shortest(day.4), dmath::format_double_shortest(day.5)])}") }
   // (no words over words on its title's line as it comes in)
   let made_end = usage_line_end(words)
-  { let __mbt_aa_153 = collections::arr_iter(made_over).all(fn(m) { m.y >= made_end }); let __mbt_aa_154 : String = "words over words on its title's line: \{repr_array(collections::arr_map(made_over, fn(__mbt_dbg_x_0) { invar_dbg_words_over_at(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_153) { panic("assertion failed at settings_made_test.mbt:769: " + __mbt_aa_154) } }
+  if !(collections::arr_iter(made_over).all(fn(m) { m.y >= made_end })) { panic("assertion failed at settings_made_test.mbt:769: words over words on its title's line: \{repr_array(collections::arr_map(made_over, fn(e) { invar_dbg_words_over_at(e) }))}") }
   // (the days' bars' split, a line of words beside a choice)
   let bands = fn(all : Array[(String, Double, Double, Double, Double, Double)]) {
     let band = fn(names : Array[String]) {
@@ -745,18 +745,18 @@ test "用量 made once in a window 220 wide at words twice as large, as it is re
     let track = collections::arr_filter(made_drawn, fn(a) {
       a[5] == 0.0 && a[3] >= 34.0 && a[4] == a[3] / 2.0 && a[1] + a[3] > b.0 && a[1] < b.1
     })
-    { let __mbt_aa_155 = track.length() == 1; let __mbt_aa_156 : String = "the choice's track in \{repr_tuple([dmath::format_double_shortest(b.0), dmath::format_double_shortest(b.1)])}: \{track.length()}"; if !(__mbt_aa_155) { panic("assertion failed at settings_made_test.mbt:789: " + __mbt_aa_156) } }
+    if !(track.length() == 1) { panic("assertion failed at settings_made_test.mbt:789: the choice's track in \{repr_tuple([dmath::format_double_shortest(b.0), dmath::format_double_shortest(b.1)])}: \{track.length()}") }
     let (tx, tw) = (track[0][0], track[0][2])
     // (what is beside it from the card's room's start, where 花费明细 starts, to 12 before it: as wide as it,
     // each within that)
     let beside = collections::arr_filter(words, fn(x) { x.2 + x.4 > b.0 && x.2 < b.1 && x.1 + x.3 <= tx })
     let start = collections::arr_fold(words, 1.0e9, fn(m, x) { if x.0 == "花费明细" { collections::cmp_minimum(m, x.1) } else { m } })
-    { let __mbt_aa_157 = beside.length() > 0 && (tx - 12.0 - start - tw).abs() < 0.5; let __mbt_aa_158 : String = "the line shared alike: from \{dmath::format_double_shortest(start)}, \{repr_array(collections::arr_map(beside, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))} \{dmath::format_double_shortest(tx)}+\{dmath::format_double_shortest(tw)}"; if !(__mbt_aa_157) { panic("assertion failed at settings_made_test.mbt:795: " + __mbt_aa_158) } }
+    if !(beside.length() > 0 && (tx - 12.0 - start - tw).abs() < 0.5) { panic("assertion failed at settings_made_test.mbt:795: the line shared alike: from \{dmath::format_double_shortest(start)}, \{repr_array(collections::arr_map(beside, fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4), dmath::format_double_shortest(e.5)]) }))} \{dmath::format_double_shortest(tx)}+\{dmath::format_double_shortest(tw)}") }
     for x in beside {
-      { let __mbt_aa_159 = x.1 + x.3 <= tx - 12.0 + 0.5; let __mbt_aa_160 : String = "\{x.0} beside the track \{dmath::format_double_shortest(tx)}+\{dmath::format_double_shortest(tw)}"; if !(__mbt_aa_159) { panic("assertion failed at settings_made_test.mbt:797: " + __mbt_aa_160) } }
+      if !(x.1 + x.3 <= tx - 12.0 + 0.5) { panic("assertion failed at settings_made_test.mbt:797: \{x.0} beside the track \{dmath::format_double_shortest(tx)}+\{dmath::format_double_shortest(tw)}") }
     }
     let glyphs = collections::arr_filter(made_drawn, fn(a) { a[5] == 1.0 && a[1] + a[3] > b.0 && a[1] < b.1 && a[0] >= tx })
-    { let __mbt_aa_161 = glyphs.length() > 0 && collections::arr_iter(glyphs).all(fn(a) { a[0] + a[2] <= tx + tw + 0.5 && a[18] > a[0] }); let __mbt_aa_162 : String = "the chosen one's words within the track, seen: \{repr_array(collections::arr_map(collections::arr_map(glyphs, fn(a) { (a[0], a[2], a[16], a[18]) }), fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3)]) }))}"; if !(__mbt_aa_161) { panic("assertion failed at settings_made_test.mbt:800: " + __mbt_aa_162) } }
+    if !(glyphs.length() > 0 && collections::arr_iter(glyphs).all(fn(a) { a[0] + a[2] <= tx + tw + 0.5 && a[18] > a[0] })) { panic("assertion failed at settings_made_test.mbt:800: the chosen one's words within the track, seen: \{repr_array(collections::arr_map(collections::arr_map(glyphs, fn(a) { (a[0], a[2], a[16], a[18]) }), fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3)]) }))}") }
   }
   // (分享: its card; then 30 天: chosen there, or from the pick the chosen one opens)
   // (its card put up and drawn: what the library's presenters show)
@@ -764,7 +764,7 @@ test "用量 made once in a window 220 wide at words twice as large, as it is re
   made.tap(share.0 + share.2 / 2.0, share.1 + share.3 / 2.0)
   made.run_for(ui::move_most_ms)
   let card = sf::last_presented()
-  { let __mbt_aa_163 = card != shown && sf::presented_drawn_of(card); let __mbt_aa_164 : String = "分享's card: \{shown} then \{card}"; if !(__mbt_aa_163) { panic("assertion failed at settings_made_test.mbt:811: " + __mbt_aa_164) } }
+  if !(card != shown && sf::presented_drawn_of(card)) { panic("assertion failed at settings_made_test.mbt:811: 分享's card: \{shown} then \{card}") }
 }
 
 ///|
@@ -794,9 +794,9 @@ test "用量 made once in a window 220 wide at words twice as large: 30 天 chos
   let made_end = usage_line_end(made.words())
   let from = made.words_over_frames().length()
   usage_30_days(made)
-  { let __mbt_aa_165 = collections::arr_iter(made.words()).any(fn(x) { x.0 == "$486" }); let __mbt_aa_166 : String = "30 天's total"; if !(__mbt_aa_165) { panic("assertion failed at settings_made_test.mbt:841: " + __mbt_aa_166) } }
-  let over = ({ let __mbt_sl_167 = made.words_over_frames(); collections::array_slice_clamp(__mbt_sl_167, from, __mbt_sl_167.length()) })
-  { let __mbt_aa_168 = collections::arr_iter(over).all(fn(m) { m.y >= made_end }); let __mbt_aa_169 : String = "words over words on its title's line: \{repr_array(collections::arr_map(over, fn(__mbt_dbg_x_0) { invar_dbg_words_over_at(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_168) { panic("assertion failed at settings_made_test.mbt:843: " + __mbt_aa_169) } }
+  if !(collections::arr_iter(made.words()).any(fn(x) { x.0 == "$486" })) { panic("assertion failed at settings_made_test.mbt:841: 30 天's total") }
+  let over = ({ let xs = made.words_over_frames(); collections::array_slice_clamp(xs, from, xs.length()) })
+  if !(collections::arr_iter(over).all(fn(m) { m.y >= made_end })) { panic("assertion failed at settings_made_test.mbt:843: words over words on its title's line: \{repr_array(collections::arr_map(over, fn(e) { invar_dbg_words_over_at(e) }))}") }
 }
 ///|
 /// 用量 made once, a finger's steps on its days' bars (by where its days' names are), then what it says: its
@@ -871,7 +871,7 @@ test "用量 made once: its days chosen by a finger: a day tapped seen alone, ta
   }
   // (a day tapped: seen alone, its words other than all of them; the one let go on as the one tapped is)
   let tapped = seen("tapped")
-  { let __mbt_aa_170 = tapped != none; let __mbt_aa_171 : String = "a day tapped: nothing changed"; if !(__mbt_aa_170) { panic("assertion failed at settings_made_test.mbt:924: " + __mbt_aa_171) } }
+  if !(tapped != none) { panic("assertion failed at settings_made_test.mbt:924: a day tapped: nothing changed") }
   same_drawn(usage_days_after(tap("10/5")), seen("slid across"), "slid across: the one let go on")
   // (tapped again, called off: all of them, as at first; slid up: the list's (moved, maybe), no day of it picked)
   for what in ["tapped again", "called off"] {
@@ -892,14 +892,14 @@ test "用量 made once: its days chosen by a finger: a day tapped seen alone, ta
 ///|
 /// `base` with the core's `usage` view as `f` makes it of the one it says.
 fn usage_as(base : sfbase::Source, f : (codec::Json) -> codec::Json) -> sfbase::Source {
-  { let __mbt_su_b_172 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let r = base.topic(name, params).get().snapshot()
     if name == "usage" {
-      { let __mbt_su_b_173 : sfbase::Topic = r; sfbase::Topic::{ value: collections::opt_map(r.value, f), error: __mbt_su_b_173.error, version: __mbt_su_b_173.version } }
+      sfbase::Topic::{ ..r, value: collections::opt_map(r.value, f) }
     } else {
       r
     }
-  }, topic_key: __mbt_su_b_172.topic_key, topic_keyed: __mbt_su_b_172.topic_keyed, topic_scope: __mbt_su_b_172.topic_scope, topic_alive: __mbt_su_b_172.topic_alive, topic_lease_own: __mbt_su_b_172.topic_lease_own, waits: __mbt_su_b_172.waits, generation: __mbt_su_b_172.generation, call: __mbt_su_b_172.call, call_bytes: __mbt_su_b_172.call_bytes, read_bytes: __mbt_su_b_172.read_bytes, read_going: __mbt_su_b_172.read_going, stream: __mbt_su_b_172.stream, cancel: __mbt_su_b_172.cancel, sign_in: __mbt_su_b_172.sign_in, signing_in: __mbt_su_b_172.signing_in, sign_in_step: __mbt_su_b_172.sign_in_step, picture: __mbt_su_b_172.picture, picture_waits: __mbt_su_b_172.picture_waits, fatal: __mbt_su_b_172.fatal, file: __mbt_su_b_172.file, poster: __mbt_su_b_172.poster, draft_picture: __mbt_su_b_172.draft_picture, images: __mbt_su_b_172.images, now: __mbt_su_b_172.now, leave: __mbt_su_b_172.leave, release: __mbt_su_b_172.release, refresh: __mbt_su_b_172.refresh, read_only: __mbt_su_b_172.read_only, reads_ahead: __mbt_su_b_172.reads_ahead, asks_devices: __mbt_su_b_172.asks_devices, asks_outline: __mbt_su_b_172.asks_outline, switches_ahead: __mbt_su_b_172.switches_ahead, asks_station_updates: __mbt_su_b_172.asks_station_updates, asks_station_move: __mbt_su_b_172.asks_station_move, asks_station_workspaces: __mbt_su_b_172.asks_station_workspaces, asks_terminals: __mbt_su_b_172.asks_terminals, asks_agent_rates: __mbt_su_b_172.asks_agent_rates, swr_views: __mbt_su_b_172.swr_views, gates_opens: __mbt_su_b_172.gates_opens } }
+  } }
 }
 
 ///|
@@ -931,15 +931,15 @@ test "用量 made once, while it is read, failed, nothing spent (still read or n
       let first = instances_sorted(t)
       t.frame_at(t0 + sf::breath_ms / 2.0)
       let later = instances_sorted(t)
-      { let __mbt_aa_174 = first.length() > 0 && later.length() > 0; let __mbt_aa_175 : String = at; if !(__mbt_aa_174) { panic("assertion failed at settings_made_test.mbt:995: " + __mbt_aa_175) } }
+      if !(first.length() > 0 && later.length() > 0) { panic("assertion failed at settings_made_test.mbt:995: " + at) }
       let words = words_where(t)
       let said = collections::arr_map(t.words_said(), fn(w) { w.0 })
-      { let __mbt_aa_176 = !collections::arr_iter(words).any(fn(w) { w.contains("字") }); let __mbt_aa_177 : String = "bones drawn, \{at}: \{repr_array(collections::arr_map(words, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_176) { panic("assertion failed at settings_made_test.mbt:998: " + __mbt_aa_177) } }
-      { let __mbt_aa_178 = !collections::arr_iter(said).any(fn(w) { w.contains("字") }); let __mbt_aa_179 : String = "bones read out, \{at}: \{repr_array(collections::arr_map(said, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_178) { panic("assertion failed at settings_made_test.mbt:999: " + __mbt_aa_179) } }
-      { let __mbt_aa_180 = collections::arr_iter(said).any(fn(w) { w.contains("网络连接失败") }); let __mbt_aa_181 = what == "failed"; let __mbt_aa_182 : String = "\{at}: \{repr_array(collections::arr_map(said, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_180 == __mbt_aa_181) { panic("assert_eq failed at settings_made_test.mbt:1000" + ": " + __mbt_aa_182) } }
+      if !(!collections::arr_iter(words).any(fn(w) { w.contains("字") })) { panic("assertion failed at settings_made_test.mbt:998: bones drawn, \{at}: \{repr_array(collections::arr_map(words, fn(x) { utf16::debug_quote(x) }))}") }
+      if !(!collections::arr_iter(said).any(fn(w) { w.contains("字") })) { panic("assertion failed at settings_made_test.mbt:999: bones read out, \{at}: \{repr_array(collections::arr_map(said, fn(x) { utf16::debug_quote(x) }))}") }
+      if !(collections::arr_iter(said).any(fn(w) { w.contains("网络连接失败") }) == (what == "failed")) { panic("assert_eq failed at settings_made_test.mbt:1000: \{at}: \{repr_array(collections::arr_map(said, fn(x) { utf16::debug_quote(x) }))}") }
       // (in its bones while read the first time: breathing)
       if what == "read the first time" {
-        { let __mbt_aa_183 = first != later; let __mbt_aa_184 : String = "breathing, \{at}"; if !(__mbt_aa_183) { panic("assertion failed at settings_made_test.mbt:1003: " + __mbt_aa_184) } }
+        if !(first != later) { panic("assertion failed at settings_made_test.mbt:1003: breathing, \{at}") }
       }
     }
   }
@@ -948,12 +948,12 @@ test "用量 made once, while it is read, failed, nothing spent (still read or n
 test "用量 made once: a day's bar activated by a screen reader seen alone, as a finger's tap on it has it; read out so" {
   let t = memories_tester(2, mode="settings-usage")
   let said = collections::arr_filter(t.semantics(), fn(s) { s.role == .Button && s.label.contains("$") })
-  { let __mbt_aa_185 = said.length() >= 3; let __mbt_aa_186 : String = "the days read out: \{said.length()}"; if !(__mbt_aa_185) { panic("assertion failed at settings_made_test.mbt:1012: " + __mbt_aa_186) } }
+  if !(said.length() >= 3) { panic("assertion failed at settings_made_test.mbt:1012: the days read out: \{said.length()}") }
   let before = words_where(t)
   t.act(.Button, .Activate, label=said[2].label)
   t.run_for(ui::move_most_ms)
   let after = words_where(t)
-  { let __mbt_aa_187 = after != before; let __mbt_aa_188 : String = "nothing seen alone"; if !(__mbt_aa_187) { panic("assertion failed at settings_made_test.mbt:1017: " + __mbt_aa_188) } }
+  if !(after != before) { panic("assertion failed at settings_made_test.mbt:1017: nothing seen alone") }
   // (the same day tapped by a finger: the same seen)
   let (x, y, w, h) = said[2].rect
   let tapped = usage_days_after(fn(t2, _) {
@@ -973,12 +973,12 @@ test "用量 made once: what the pointer rests on said: a day of the year; by we
     Some(i) => t.words()[i]
     None => ("", 0.0, 0.0, 0.0, 0.0, 0.0)
   }
-  { let __mbt_aa_189 = mon.0 != ""; let __mbt_aa_190 : String = "the year's Monday row found"; if !(__mbt_aa_189) { panic("assertion failed at settings_made_test.mbt:1037: " + __mbt_aa_190) } }
+  if !(mon.0 != "") { panic("assertion failed at settings_made_test.mbt:1037: the year's Monday row found") }
   let before = words_where(t)
   t.move_to(370.0 - 20.0, mon.2 + mon.4 / 2.0)
   t.run_for(ui::move_most_ms + sf::tip_delay_ms)
   let first = words_where(t)
-  { let __mbt_aa_191 = first.length() > before.length(); let __mbt_aa_192 : String = "a tip shown: \{first.length()} words, \{before.length()} before"; if !(__mbt_aa_191) { panic("assertion failed at settings_made_test.mbt:1042: " + __mbt_aa_192) } }
+  if !(first.length() > before.length()) { panic("assertion failed at settings_made_test.mbt:1042: a tip shown: \{first.length()} words, \{before.length()} before") }
   t.tap_text("按周")
   t.leave()
   t.run_for(ui::move_most_ms + sf::tip_delay_ms)
@@ -986,23 +986,23 @@ test "用量 made once: what the pointer rests on said: a day of the year; by we
   let squares = collections::arr_filter(t.drawn_rects(), fn(r) {
     r.2 == r.3 && r.2 > 4.0 && r.2 < 20.0 && (r.1 + r.3 / 2.0 - (mon.2 + mon.4 / 2.0)).abs() < r.3
   })
-  { let __mbt_aa_193 = squares.length() > 0; let __mbt_aa_194 : String = "the last weeks' columns lit"; if !(__mbt_aa_193) { panic("assertion failed at settings_made_test.mbt:1050: " + __mbt_aa_194) } }
+  if !(squares.length() > 0) { panic("assertion failed at settings_made_test.mbt:1050: the last weeks' columns lit") }
   let cell = squares[squares.length() - 1]
   t.move_to(cell.0 + cell.2 / 2.0, cell.1 + cell.3 / 2.0)
   t.run_for(ui::move_most_ms + sf::tip_delay_ms)
   let week = words_where(t)
-  { let __mbt_aa_195 = collections::arr_iter(week).any(fn(w) { w.contains("起一周") }); let __mbt_aa_196 : String = "its week said: \{repr_array(collections::arr_map(week, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_195) { panic("assertion failed at settings_made_test.mbt:1055: " + __mbt_aa_196) } }
+  if !(collections::arr_iter(week).any(fn(w) { w.contains("起一周") })) { panic("assertion failed at settings_made_test.mbt:1055: its week said: \{repr_array(collections::arr_map(week, fn(x) { utf16::debug_quote(x) }))}") }
 }
 ///|
 test "一台 station 的记忆 made once: its global memory's parts, its project's, its other skills and its own folded, the tree's own, with a finger and with keyboard and mouse, at the system's larger words" {
   for case in [(2, 1.0), (0, 1.0), (2, 1.5), (2, 2.0)] {
     let (platform, scale) = case
     let made = memories_tester(platform, scale=scale, mode="settings-memory")
-    { let __mbt_aa_197 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memory("ws1/st1")); let __mbt_aa_198 : String = "on top \{sfbase::page_kind(sfbase::app.nav.top())}"; if !(__mbt_aa_197) { panic("assertion failed at settings_made_test.mbt:1062: " + __mbt_aa_198) } }
-    { let __mbt_aa_199 = instances_sorted(made).length() > 0; if !(__mbt_aa_199) { panic("assertion failed at settings_made_test.mbt:1063: expected true") } }
+    if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memory("ws1/st1"))) { panic("assertion failed at settings_made_test.mbt:1062: on top \{sfbase::page_kind(sfbase::app.nav.top())}") }
+    if !(instances_sorted(made).length() > 0) { panic("assertion failed at settings_made_test.mbt:1063: expected true") }
     let own = tree_words_drawn()
     for w in [sf::t("web-main.memory.global"), "习惯", "发布流程", "周报", "pdf、xlsx"] {
-      { let __mbt_aa_200 = collections::arr_iter(own).any(fn(o) { o.contains(w) }); let __mbt_aa_201 : String = "\{w} not the tree's own at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}: \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_200) { panic("assertion failed at settings_made_test.mbt:1066: " + __mbt_aa_201) } }
+      if !(collections::arr_iter(own).any(fn(o) { o.contains(w) })) { panic("assertion failed at settings_made_test.mbt:1066: \{w} not the tree's own at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
     }
   }
 }
@@ -1031,9 +1031,9 @@ test "一台 station 的记忆 made once, its own skills' row pressed: folded op
     t.tap_text(sf::t("web-main.memory.builtin"))
     t.run_for(motion::ripple_tap_ms)
     let shut = words_where(t)
-    { let __mbt_aa_202 = said == [Some(true)]; let __mbt_aa_203 : String = "read out open: \{repr_array(collections::arr_map(said, fn(__mbt_dbg_x_0) { match (__mbt_dbg_x_0) { Some(__mbt_dbg_o_1) => repr_some((__mbt_dbg_o_1).to_string()), None => "None" } }))}"; if !(__mbt_aa_202) { panic("assertion failed at settings_made_test.mbt:1095: " + __mbt_aa_203) } }
+    if !(said == [Some(true)]) { panic("assertion failed at settings_made_test.mbt:1095: read out open: \{repr_array(collections::arr_map(said, fn(x) { match (x) { Some(v) => repr_some((v).to_string()), None => "None" } }))}") }
     same_drawn(again, open.0, "in again as it was left at \{platform}")
-    { let __mbt_aa_204 = collections::arr_iter(open.1).any(fn(w) { w.starts_with("xlsx at") }) && !collections::arr_iter(shut).any(fn(w) { w.starts_with("xlsx at") }); let __mbt_aa_205 : String = "its rows"; if !(__mbt_aa_204) { panic("assertion failed at settings_made_test.mbt:1097: " + __mbt_aa_205) } }
+    if !(collections::arr_iter(open.1).any(fn(w) { w.starts_with("xlsx at") }) && !collections::arr_iter(shut).any(fn(w) { w.starts_with("xlsx at") })) { panic("assertion failed at settings_made_test.mbt:1097: its rows") }
   }
 }
 
@@ -1048,13 +1048,13 @@ test "一台 station 的记忆 made once, read the first time or failing to be: 
       }
     }
     let made = memories_tester(2, mode="settings-memory", wrap=wrap)
-    { let __mbt_aa_206 = instances_sorted(made).length() > 0; let __mbt_aa_207 : String = "nothing drawn, failed \{failed}"; if !(__mbt_aa_206) { panic("assertion failed at settings_made_test.mbt:1112: " + __mbt_aa_207) } }
+    if !(instances_sorted(made).length() > 0) { panic("assertion failed at settings_made_test.mbt:1112: nothing drawn, failed \{failed}") }
     let said = collections::arr_map(made.words_said(), fn(w) { w.0 })
     // (its bones' made-up words neither drawn nor read out; what failed said, and read out)
     let words = words_where(made)
-    { let __mbt_aa_208 = !collections::arr_iter(words).any(fn(w) { w.contains("字") }); let __mbt_aa_209 : String = "its bones drawn, failed \{failed}: \{repr_array(collections::arr_map(words, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_208) { panic("assertion failed at settings_made_test.mbt:1116: " + __mbt_aa_209) } }
-    { let __mbt_aa_210 = !collections::arr_iter(said).any(fn(w) { w.contains("字") }); let __mbt_aa_211 : String = "its bones read out, failed \{failed}: \{repr_array(collections::arr_map(said, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_210) { panic("assertion failed at settings_made_test.mbt:1117: " + __mbt_aa_211) } }
-    { let __mbt_aa_212 = collections::arr_iter(said).any(fn(w) { w.contains("网络连接失败") }); let __mbt_aa_213 = failed; let __mbt_aa_214 : String = "\{repr_array(collections::arr_map(said, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_212 == __mbt_aa_213) { panic("assert_eq failed at settings_made_test.mbt:1118" + ": " + __mbt_aa_214) } }
+    if !(!collections::arr_iter(words).any(fn(w) { w.contains("字") })) { panic("assertion failed at settings_made_test.mbt:1116: its bones drawn, failed \{failed}: \{repr_array(collections::arr_map(words, fn(x) { utf16::debug_quote(x) }))}") }
+    if !(!collections::arr_iter(said).any(fn(w) { w.contains("字") })) { panic("assertion failed at settings_made_test.mbt:1117: its bones read out, failed \{failed}: \{repr_array(collections::arr_map(said, fn(x) { utf16::debug_quote(x) }))}") }
+    if !(collections::arr_iter(said).any(fn(w) { w.contains("网络连接失败") }) == failed) { panic("assert_eq failed at settings_made_test.mbt:1118: \{repr_array(collections::arr_map(said, fn(x) { utf16::debug_quote(x) }))}") }
   }
 }
 
@@ -1073,12 +1073,12 @@ test "一台 station 的记忆 made once: a part of its global memory pressed op
   t.run_for(ui::move_most_ms)
   let skill = sfbase::app.nav.top()
   sf::markdown_read.v = Option::None
-  { let __mbt_aa_215 = part == .Setting(settings::Route::MemoryDoc("ws1/st1", "", 1)) && skill == .Setting(settings::Route::MemoryDoc("ws1/st1", "发布流程", 0)); let __mbt_aa_216 : String = "\{sfbase::page_kind(part)} \{sfbase::page_kind(skill)}"; if !(__mbt_aa_215) { panic("assertion failed at settings_made_test.mbt:1137: " + __mbt_aa_216) } }
+  if !(part == .Setting(settings::Route::MemoryDoc("ws1/st1", "", 1)) && skill == .Setting(settings::Route::MemoryDoc("ws1/st1", "发布流程", 0))) { panic("assertion failed at settings_made_test.mbt:1137: \{sfbase::page_kind(part)} \{sfbase::page_kind(skill)}") }
   let list = memories_tester(2)
   ignore(list)
-  { let __mbt_aa_217 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memories); let __mbt_aa_218 : String = "on top \{sfbase::page_kind(sfbase::app.nav.top())}"; if !(__mbt_aa_217) { panic("assertion failed at settings_made_test.mbt:1143: " + __mbt_aa_218) } }
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memories)) { panic("assertion failed at settings_made_test.mbt:1143: on top \{sfbase::page_kind(sfbase::app.nav.top())}") }
   let own = tree_words_drawn()
-  { let __mbt_aa_219 = collections::arr_iter(own).any(fn(o) { o.contains("习惯") }); let __mbt_aa_220 : String = "not the tree's own: \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_219) { panic("assertion failed at settings_made_test.mbt:1145: " + __mbt_aa_220) } }
+  if !(collections::arr_iter(own).any(fn(o) { o.contains("习惯") })) { panic("assertion failed at settings_made_test.mbt:1145: not the tree's own: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
@@ -1095,15 +1095,15 @@ test "一台 station 的记忆 made once, a skill shared and no longer and again
   settings::fixture_call("skill.share", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("发布流程")), ("on", codec::Json::True)]))) |> ignore
   t.run_for(ui::move_most_ms)
   let on = (row(), tagged(), at())
-  { let __mbt_aa_221 = first.0.length() == 1 && first.0 == off.0 && off.0 == on.0; let __mbt_aa_222 : String = "the same row: \{repr_array(collections::arr_map(first.0, fn(__mbt_dbg_x_0) { repr_tuple([(__mbt_dbg_x_0.0).to_string(), (__mbt_dbg_x_0.1).to_string()]) }))} \{repr_array(collections::arr_map(off.0, fn(__mbt_dbg_x_0) { repr_tuple([(__mbt_dbg_x_0.0).to_string(), (__mbt_dbg_x_0.1).to_string()]) }))} \{repr_array(collections::arr_map(on.0, fn(__mbt_dbg_x_0) { repr_tuple([(__mbt_dbg_x_0.0).to_string(), (__mbt_dbg_x_0.1).to_string()]) }))}"; if !(__mbt_aa_221) { panic("assertion failed at settings_made_test.mbt:1162: " + __mbt_aa_222) } }
-  { let __mbt_aa_223 = (first.1, off.1, on.1); let __mbt_aa_224 = (true, false, true); if !(__mbt_aa_223 == __mbt_aa_224) { panic("assert_eq failed at settings_made_test.mbt:1163") } }
-  { let __mbt_aa_225 = on.2; let __mbt_aa_226 = first.2; if !(__mbt_aa_225 == __mbt_aa_226) { panic("assert_eq failed at settings_made_test.mbt:1164") } }
+  if !(first.0.length() == 1 && first.0 == off.0 && off.0 == on.0) { panic("assertion failed at settings_made_test.mbt:1162: the same row: \{repr_array(collections::arr_map(first.0, fn(x) { repr_tuple([(x.0).to_string(), (x.1).to_string()]) }))} \{repr_array(collections::arr_map(off.0, fn(x) { repr_tuple([(x.0).to_string(), (x.1).to_string()]) }))} \{repr_array(collections::arr_map(on.0, fn(x) { repr_tuple([(x.0).to_string(), (x.1).to_string()]) }))}") }
+  if !((first.1, off.1, on.1) == (true, false, true)) { panic("assert_eq failed at settings_made_test.mbt:1163") }
+  if !(on.2 == first.2) { panic("assert_eq failed at settings_made_test.mbt:1164") }
 }
 
 ///|
 /// The core's topic `name` as it is read, its params' `key` each time (the source `base` otherwise as it is).
 fn topic_asked(base : sfbase::Source, name : String, key : String, asked : Array[String]) -> sfbase::Source {
-  { let __mbt_su_b_227 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(n, params) {
+  sfbase::Source::{ ..base, topic_read: fn(n, params) {
     if n == name {
       asked.push(match params.get(key) {
         Some(codec::Json::String(s)) => s
@@ -1112,7 +1112,7 @@ fn topic_asked(base : sfbase::Source, name : String, key : String, asked : Array
       })
     }
     base.topic(n, params).get().snapshot()
-  }, topic_key: __mbt_su_b_227.topic_key, topic_keyed: __mbt_su_b_227.topic_keyed, topic_scope: __mbt_su_b_227.topic_scope, topic_alive: __mbt_su_b_227.topic_alive, topic_lease_own: __mbt_su_b_227.topic_lease_own, waits: __mbt_su_b_227.waits, generation: __mbt_su_b_227.generation, call: __mbt_su_b_227.call, call_bytes: __mbt_su_b_227.call_bytes, read_bytes: __mbt_su_b_227.read_bytes, read_going: __mbt_su_b_227.read_going, stream: __mbt_su_b_227.stream, cancel: __mbt_su_b_227.cancel, sign_in: __mbt_su_b_227.sign_in, signing_in: __mbt_su_b_227.signing_in, sign_in_step: __mbt_su_b_227.sign_in_step, picture: __mbt_su_b_227.picture, picture_waits: __mbt_su_b_227.picture_waits, fatal: __mbt_su_b_227.fatal, file: __mbt_su_b_227.file, poster: __mbt_su_b_227.poster, draft_picture: __mbt_su_b_227.draft_picture, images: __mbt_su_b_227.images, now: __mbt_su_b_227.now, leave: __mbt_su_b_227.leave, release: __mbt_su_b_227.release, refresh: __mbt_su_b_227.refresh, read_only: __mbt_su_b_227.read_only, reads_ahead: __mbt_su_b_227.reads_ahead, asks_devices: __mbt_su_b_227.asks_devices, asks_outline: __mbt_su_b_227.asks_outline, switches_ahead: __mbt_su_b_227.switches_ahead, asks_station_updates: __mbt_su_b_227.asks_station_updates, asks_station_move: __mbt_su_b_227.asks_station_move, asks_station_workspaces: __mbt_su_b_227.asks_station_workspaces, asks_terminals: __mbt_su_b_227.asks_terminals, asks_agent_rates: __mbt_su_b_227.asks_agent_rates, swr_views: __mbt_su_b_227.swr_views, gates_opens: __mbt_su_b_227.gates_opens } }
+  } }
 }
 
 ///|
@@ -1124,7 +1124,7 @@ test "a station's memory made once become another's in its place: its title that
   t.draw()
   t.run_for(ui::move_most_ms)
   let own = tree_words_drawn()
-  { let __mbt_aa_228 = (first, collections::arr_last(asked), own.contains("Maple"), collections::arr_iter(own).any(fn(o) { o.contains("发布流程") })); let __mbt_aa_229 = ((Some("ws1/st1"), true), Some("ws1/st2"), true, true); let __mbt_aa_230 : String = "\{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_228 == __mbt_aa_229) { panic("assert_eq failed at settings_made_test.mbt:1196" + ": " + __mbt_aa_230) } }
+  if !((first, collections::arr_last(asked), own.contains("Maple"), collections::arr_iter(own).any(fn(o) { o.contains("发布流程") })) == ((Some("ws1/st1"), true), Some("ws1/st2"), true, true)) { panic("assert_eq failed at settings_made_test.mbt:1196: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
@@ -1140,8 +1140,8 @@ test "价目表 made once become another's of other days in its place: its usage
       sfbase::app.nav.become(sfbase::Page::Setting(settings::Route::UsagePrices(other)))
       t.run_for(ui::move_most_ms)
       let own = tree_words_drawn()
-      { let __mbt_aa_232 = (collections::arr_last(asked), collections::arr_iter(own).any(fn(o) { o.contains("Opus") })); let __mbt_aa_233 = (Some(other.to_string()), true); let __mbt_aa_234 : String = "\{repr_array(collections::arr_map(asked, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))} \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_232 == __mbt_aa_233) { panic("assert_eq failed at settings_made_test.mbt:1214" + ": " + __mbt_aa_234) } }
+      if !((collections::arr_last(asked), collections::arr_iter(own).any(fn(o) { o.contains("Opus") })) == (Some(other.to_string()), true)) { panic("assert_eq failed at settings_made_test.mbt:1214: \{repr_array(collections::arr_map(asked, fn(x) { utf16::debug_quote(x) }))} \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
     }
-    _ => { { let __mbt_aa_231 = "not on 价目表"; panic("abort: fail at settings_made_test.mbt:1209: " + __mbt_aa_231) } }
+    _ => { { panic("abort: fail at settings_made_test.mbt:1209: not on 价目表") } }
   }
 }

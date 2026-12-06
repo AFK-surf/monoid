@@ -30,7 +30,7 @@ import "view"
 /// off the window's side, made, till what it opens on is answered (sfapp's page_ready): its rows are laid out as its
 /// view comes and laid out again as its login's card does, a lateness later, before it slides in, unseen; the Tester
 /// sees that row go, once a Tester (rows_steady's), and this file's own judge looks only at what is in the window.
-// moved to 00_init_order_test.pion: __mbt_init_chat_opens_whole_wbtest_mbt_1
+// moved to 00_init_order_test.pion: init_chat_opens_whole_wbtest
 
 ///|
 /// The screens: name, width, height, platform.
@@ -66,7 +66,7 @@ fn ow_keep_words(j : codec::Json) -> Unit {
     codec::Json::String(s) => if utf16::len(s) >= 2 { ow_texts.set(s, true) }
     codec::Json::Array(a) => { for x in a { ow_keep_words(x) } }
     codec::Json::Object(o) =>
-    { { let __mbt_mit_63 = collections::ordered_map_iter_lazy(o); while true { match (__mbt_mit_63.next)() { Some((k, v)) => {
+    { { let it = collections::ordered_map_iter_lazy(o); while true { match (it.next)() { Some((k, v)) => {
       if k != "md" && k != "seq" && k != "ts" && k != "key" {
         ow_keep_words(v)
       }
@@ -78,7 +78,7 @@ fn ow_keep_words(j : codec::Json) -> Unit {
 ///|
 /// `base` with the words of a chat's messages and agents kept as it gives them.
 fn ow_source(base : sfbase::Source) -> sfbase::Source {
-  { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
     // (not an archived chat's, which 已归档 reads for its rows: words of another page)
     let archived = match collections::ordered_map_get_mapkey(params, "session") {
@@ -96,7 +96,7 @@ fn ow_source(base : sfbase::Source) -> sfbase::Source {
       }
     }
     got
-  }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
+  } }
 }
 
 ///|
@@ -104,7 +104,7 @@ fn ow_source(base : sfbase::Source) -> sfbase::Source {
 fn ow_clock(s : String) -> Bool {
   guard utf16::len(s) > 0 else { return false }
   let mut digit = false
-  { let __mbt_s_101 = s; let __mbt_sn_101 = __mbt_s_101.length(); let mut __mbt_sp_101 = 0; while __mbt_sp_101 < __mbt_sn_101 { let (__mbt_ch_101, __mbt_spn_101) = utf16::cursor_step(__mbt_s_101, __mbt_sp_101); __mbt_sp_101 = __mbt_spn_101; let c = __mbt_ch_101;
+  { let str = s; let n = str.length(); let mut at = 0; while at < n { let (ch, next) = utf16::cursor_step(str, at); at = next; let c = ch;
     if c >= '0' && c <= '9' {
       digit = true
     }
@@ -119,7 +119,7 @@ fn ow_said(s : String) -> Bool {
     return false
   }
   let head = if utf16::len(s) > 8 { utf16::substr(s, start=0, end=8) } else { s }
-  { let __mbt_mit_116 = collections::ordered_map_iter_lazy(ow_texts); while true { match (__mbt_mit_116.next)() { Some((k, _)) => {
+  { let it = collections::ordered_map_iter_lazy(ow_texts); while true { match (it.next)() { Some((k, _)) => {
     if k.contains(head) {
       return true
     }
@@ -370,9 +370,9 @@ fn ow_run(t : ui::Tester, ms : Double) -> Unit {
 ///|
 /// The app over a core answering every topic subscribed from `armed` on `ms` late, at rest on chat `at`.
 fn ow_app(s : (String, Double, Double, Int), ms : Double, at : sfbase::ChatRef, mode? : String, heard? : (String) -> Unit, core? : (sfbase::Source) -> sfbase::Source) -> ui::Tester {
-  let mode = match mode { Some(__mbt_v) => __mbt_v, None => "chat" }
-  let heard = match heard { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let core = match core { Some(__mbt_v) => __mbt_v, None => fn(s) { s } }
+  let mode = match mode { Some(x) => x, None => "chat" }
+  let heard = match heard { Some(x) => x, None => fn(_) { } }
+  let core = match core { Some(x) => x, None => fn(s) { s } }
 
   new_run()
   ow_begin()
@@ -421,7 +421,7 @@ fn ow_open_by_hand(t : ui::Tester, s : (String, Double, Double, Int), r : sfbase
 ///|
 /// Case 1: chat s-c1 opened from s-c2.
 fn ow_opened(s : (String, Double, Double, Int), ms : Double, core? : (sfbase::Source) -> sfbase::Source) -> Array[String] {
-  let core = match core { Some(__mbt_v) => __mbt_v, None => fn(s) { s } }
+  let core = match core { Some(v) => v, None => fn(s) { s } }
 
   let t = ow_app(s, ms, ow_c2, core=core)
   ow_watch(t, s, "\{ow_name()} \{s.0} opened, core \{dmath::format_double_shortest(ms)} ms", fn() {
@@ -432,7 +432,7 @@ fn ow_opened(s : (String, Double, Double, Int), ms : Double, core? : (sfbase::So
 ///|
 /// Case 5: from s-c1 to s-c2 and back, each by its row.
 fn ow_switched(s : (String, Double, Double, Int), ms : Double, core? : (sfbase::Source) -> sfbase::Source) -> Result[Array[String], MbtFailure] {
-  let core = match core { Some(__mbt_v) => __mbt_v, None => fn(s) { s } }
+  let core = match core { Some(x) => x, None => fn(s) { s } }
   Ok({
     let t = ow_app(s, ms, ow_c1, core=core)
     let small = s.3 == 2
@@ -444,7 +444,7 @@ fn ow_switched(s : (String, Double, Double, Int), ms : Double, core? : (sfbase::
       }
       let missing : signals::Ref[Option[MbtFailure]] = signals::ref_new(Option::None)
       collections::arr_push_iter(out, collections::arr_iter(ow_watch(t, s, "\{ow_name()} \{s.0} to 「\{r.title}」, core \{dmath::format_double_shortest(ms)} ms", fn() {
-        match ow_open_by_hand(t, s, r) { Ok(__mbt_ok_18) => __mbt_ok_18, Err(__mbt_err_19) => match __mbt_err_19 { e => missing.v = Some(e) } }
+        match ow_open_by_hand(t, s, r) { Ok(x) => x, Err(err) => match err { e => missing.v = Some(e) } }
       }, ms * 2.0 + 1000.0)))
 
       if missing.v is Some(e) {
@@ -458,18 +458,18 @@ fn ow_switched(s : (String, Double, Double, Int), ms : Double, core? : (sfbase::
 /// `base` with its login's `machineLogin` answered as the core answers one it cannot read soon (its station down, not
 /// in the list, or whose list it would not give: client/core-ts station/topics.ts `#logins`): an error, at once.
 fn ow_login_unread(base : sfbase::Source) -> sfbase::Source {
-  { let __mbt_su_b_2 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "machineLogin" {
       sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline")), ("message", codec::Json::String("Willow 连不上"))]))), version: 1 }
     } else {
       (base.topic_read)(name, params)
     }
-  }, topic_key: __mbt_su_b_2.topic_key, topic_keyed: __mbt_su_b_2.topic_keyed, topic_scope: __mbt_su_b_2.topic_scope, topic_alive: __mbt_su_b_2.topic_alive, topic_lease_own: __mbt_su_b_2.topic_lease_own, waits: __mbt_su_b_2.waits, generation: __mbt_su_b_2.generation, call: __mbt_su_b_2.call, call_bytes: __mbt_su_b_2.call_bytes, read_bytes: __mbt_su_b_2.read_bytes, read_going: __mbt_su_b_2.read_going, stream: __mbt_su_b_2.stream, cancel: __mbt_su_b_2.cancel, sign_in: __mbt_su_b_2.sign_in, signing_in: __mbt_su_b_2.signing_in, sign_in_step: __mbt_su_b_2.sign_in_step, picture: __mbt_su_b_2.picture, picture_waits: __mbt_su_b_2.picture_waits, fatal: __mbt_su_b_2.fatal, file: __mbt_su_b_2.file, poster: __mbt_su_b_2.poster, draft_picture: __mbt_su_b_2.draft_picture, images: __mbt_su_b_2.images, now: __mbt_su_b_2.now, leave: __mbt_su_b_2.leave, release: __mbt_su_b_2.release, refresh: __mbt_su_b_2.refresh, read_only: __mbt_su_b_2.read_only, reads_ahead: __mbt_su_b_2.reads_ahead, asks_devices: __mbt_su_b_2.asks_devices, asks_outline: __mbt_su_b_2.asks_outline, switches_ahead: __mbt_su_b_2.switches_ahead, asks_station_updates: __mbt_su_b_2.asks_station_updates, asks_station_move: __mbt_su_b_2.asks_station_move, asks_station_workspaces: __mbt_su_b_2.asks_station_workspaces, asks_terminals: __mbt_su_b_2.asks_terminals, asks_agent_rates: __mbt_su_b_2.asks_agent_rates, swr_views: __mbt_su_b_2.swr_views, gates_opens: __mbt_su_b_2.gates_opens } }
+  } }
 }
 
 ///|
 fn ow_case(core? : (sfbase::Source) -> sfbase::Source) -> Result[Unit, MbtFailure] {
-  let core = match core { Some(__mbt_v) => __mbt_v, None => fn(s) { s } }
+  let core = match core { Some(v) => v, None => fn(s) { s } }
 
   let all = []
   for s in ow_screens {
@@ -488,12 +488,12 @@ fn ow_case(core? : (sfbase::Source) -> sfbase::Source) -> Result[Unit, MbtFailur
 
 ///|
 test "a chat opens whole: opened, and switched to and back, over a core at once and 400 ms late, on 大屏 and 小屏: drawn in two ways at most, nothing drawn moving" {
-  (match ow_case() { Ok(__mbt_ok_20) => __mbt_ok_20, Err(__mbt_err_21) => panic((__mbt_err_21).to_string()) })
+  (match ow_case() { Ok(v) => v, Err(e) => panic((e).to_string()) })
 }
 
 ///|
 /// The login's card of a station the core cannot read now (answered at once with why: an error): the chat's messages
 /// drawn one lateness after the chat's own answer, the card as one unanswered, and nothing moving as it is.
 test "a chat opens whole with a login's card the core says it cannot read now, over a core at once and 400 ms late, on 大屏 and 小屏: drawn in two ways at most, nothing drawn moving" {
-  (match ow_case(core=ow_login_unread) { Ok(__mbt_ok_22) => __mbt_ok_22, Err(__mbt_err_23) => panic((__mbt_err_23).to_string()) })
+  (match ow_case(core=ow_login_unread) { Ok(v) => v, Err(e) => panic((e).to_string()) })
 }

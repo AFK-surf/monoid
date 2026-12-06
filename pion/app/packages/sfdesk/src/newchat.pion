@@ -22,10 +22,10 @@ import "view"
 /// lays it out; `apart` and `pane`: its composer's, as the chat's in the same place has them (chat_composer_node's);
 /// `bar`: what is over its top (a pane's: the window's top row it drags by, page_pane's new_node).
 fn new_frame_node(src : sfbase::Source, w : sfbase::Workspace, width : () -> Double, ground? : (view::View) -> Int64, apart? : () -> Bool, pane? : () -> Option[FixedArray[paint::CornerOf]], bar? : (view::View) -> Unit) -> sfpages::NewChatNodeFrame {
-  let ground = match ground { Some(__mbt_v) => __mbt_v, None => fn(_) { sf::theme().p.bg } }
-  let apart = match apart { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let pane = match pane { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let bar = match bar { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let ground = match ground { Some(x) => x, None => fn(_) { sf::theme().p.bg } }
+  let apart = match apart { Some(x) => x, None => fn() { false } }
+  let pane = match pane { Some(x) => x, None => fn() { Option::None } }
+  let bar = match bar { Some(x) => x, None => fn(_) { } }
 
   sfpages::NewChatNodeFrame::{
     core: sfbase::settings_core(src, w),

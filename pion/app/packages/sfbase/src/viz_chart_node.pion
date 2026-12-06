@@ -174,7 +174,7 @@ fn viz_fmt_num(v : Double, unit : String) -> String {
 
 ///|
 fn viz_register_svg(prefix : String, svg : String, max_px? : Int) -> String {
-  let max_px = match max_px { Some(__mbt_v) => __mbt_v, None => 640 }
+  let max_px = match max_px { Some(v) => v, None => 640 }
 
   ignore(max_px)
   let dark_tag = if sf::theme().dark { "d" } else { "l" }
@@ -185,7 +185,7 @@ fn viz_register_svg(prefix : String, svg : String, max_px? : Int) -> String {
 
 ///|
 fn viz_svg_node(parent : view::View, key_prefix : String, svg : () -> (String, Double, Double), in_row? : Bool) -> Unit {
-  let in_row = match in_row { Some(__mbt_v) => __mbt_v, None => false }
+  let in_row = match in_row { Some(v) => v, None => false }
 
   parent.box(fn(b) {
     sf::style_node(b, fn() {
@@ -249,7 +249,7 @@ fn viz_spark_bars(values : Array[Double], h : Double) -> Array[Double] {
 
 ///|
 fn viz_spark_node(parent : view::View, key_prefix : String, values : () -> Array[Double], color : String, w : Double, h : Double, in_row? : Bool) -> Unit {
-  let in_row = match in_row { Some(__mbt_v) => __mbt_v, None => false }
+  let in_row = match in_row { Some(v) => v, None => false }
 
   ignore(key_prefix)
   let w_safe = if w > 8.0 { w } else { 72.0 }
@@ -468,7 +468,7 @@ fn viz_pie_node(parent : view::View, chart : VizChart) -> Unit {
 
 ///|
 fn viz_chart_node(parent : view::View, key_prefix : String, chart : VizChart, in_row? : Bool) -> Unit {
-  let in_row = match in_row { Some(__mbt_v) => __mbt_v, None => false }
+  let in_row = match in_row { Some(v) => v, None => false }
 
   let kind = sf::lower(chart.kind)
   let sub = if chart.subtitle != "" && chart.reference_label != "" {

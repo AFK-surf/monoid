@@ -21,7 +21,7 @@ fn station_tab(tab : String) -> Option[(String, String, String)] {
   for kind in ["screen", "terminal", "drive", "station", "adb"] {
     let prefix = kind + ":"
     if tab.starts_with(prefix) {
-      let value = match codec::parse_json(({ let __mbt_sl_1 = tab; utf16::slice(__mbt_sl_1, utf16::len(prefix), utf16::len(__mbt_sl_1)) })) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => return Option::None }
+      let value = match codec::parse_json(({ let all = tab; utf16::slice(all, utf16::len(prefix), utf16::len(all)) })) { Ok(v) => v, Err(_) => return Option::None }
       guard value is codec::Json::Array(xs) else { return Option::None }
       if kind == "screen" {
         guard xs.length() == 2 && xs[0] is codec::Json::String(station) && station != "" && xs[1] is codec::Json::String(screen) else { return Option::None }
@@ -52,7 +52,7 @@ fn station_terminal_at(r : sfbase::ChatRef, tab : String) -> Option[sfbase::Term
   }
   let mut cwd = ""
   if tab.starts_with("terminal:") {
-    let v = match codec::parse_json(utf16::slice(tab, 9, utf16::len(tab))) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => codec::Json::Null }
+    let v = match codec::parse_json(utf16::slice(tab, 9, utf16::len(tab))) { Ok(x) => x, Err(_) => codec::Json::Null }
     if v is codec::Json::Array(xs) && xs.length() >= 3 && xs[2] is codec::Json::String(c) {
       cwd = c
     }
@@ -120,7 +120,7 @@ pub fn station_page_beside(src : sfbase::Source, r : sfbase::ChatRef, p : sfbase
       } else {
         ""
       }
-      panel_terminal_pages.set(tabs_key(r) + "/" + tab, { let __mbt_su_b_2 : sfbase::TerminalAt = at; sfbase::TerminalAt::{ station: __mbt_su_b_2.station, terminal: sfbase::terminal_with_chat(term_id, chat), watch: __mbt_su_b_2.watch, cwd: __mbt_su_b_2.cwd } })
+      panel_terminal_pages.set(tabs_key(r) + "/" + tab, sfbase::TerminalAt::{ ..at, terminal: sfbase::terminal_with_chat(term_id, chat) })
       tab
     }
     .Drive(at) => {
@@ -164,7 +164,7 @@ fn station_cwd_leaf(cwd : String) -> String {
 fn station_tab_name(src : sfbase::Source, tab : String) -> Option[String] {
   guard station_tab(tab) is Some((kind, station, screen)) else { return Option::None }
   if kind == "screen" {
-    let card = src.topic("screenCard", ({ let __mbt_pairs_158_40 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen))]; collections::ordered_map_from_array(__mbt_pairs_158_40) })).get().value
+    let card = src.topic("screenCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen))]; collections::ordered_map_from_array(pairs) })).get().value
     let name = settings::text(card, "title")
     return Some(if name == "" { sf::t("web-pages.screen.section") } else { name })
   }
@@ -172,7 +172,7 @@ fn station_tab_name(src : sfbase::Source, tab : String) -> Option[String] {
     if screen.starts_with("new") {
       return Some(sf::t("web-pages.terminal.title"))
     }
-    let card = src.topic("terminalCard", ({ let __mbt_pairs_166_42 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("terminal", codec::Json::String(screen))]; collections::ordered_map_from_array(__mbt_pairs_166_42) })).get().value
+    let card = src.topic("terminalCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("terminal", codec::Json::String(screen))]; collections::ordered_map_from_array(pairs) })).get().value
     let leaf = station_cwd_leaf(settings::text(card, "cwd"))
     return Some(if leaf == "" { sf::t("web-pages.terminal.title") } else { leaf })
   }

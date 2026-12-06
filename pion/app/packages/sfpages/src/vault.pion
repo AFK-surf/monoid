@@ -48,7 +48,7 @@ fn clear_vault_ui_secrets(ws : String, vault : String) -> Unit {
 }
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_vault_mbt_1
+// moved to 00_init_order.pion: init_vault
 
 ///|
 /// 密钥 (VaultSettings, VaultScreen) made once as nodes in node `v` (page_node, as vault_items_node is): as the core's
@@ -57,12 +57,12 @@ fn clear_vault_ui_secrets(ws : String, vault : String) -> Unit {
 pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   sfbase::clear_vault_secrets.v = clear_vault_ui_secrets
   let ws = fn() { here().workspace }
-  let view = fn() { (core.topic)("vaults", ({ let __mbt_pairs_60_44 : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_60_44) })).get() }
+  let view = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
   let pw_view = fn() {
     if ui::platform() == 4 || !(sfbase::passwords_plugin_enabled.v)() {
       None
     } else {
-      (core.topic)("passwords", ({ let __mbt_pairs_65_33 : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_65_33) })).get().value
+      (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value
     }
   }
   // (what the library's blocks show of it: each vault but how many items it keeps, which changes with every one added
@@ -583,7 +583,7 @@ fn vault_kept_node(b : view::View, core : settings::Core, here : () -> settings:
 /// where it `lacks`), what it does in the link's ink at its end (`action`), turning while it is done (`busy`: not done
 /// again then); pressed anywhere, `press`.
 fn vault_do_row_node(g : view::View, title : () -> String, note : () -> String, action : () -> String, busy : () -> Bool, lacks? : Bool, press : () -> Unit) -> Unit {
-  let lacks = match lacks { Some(__mbt_v) => __mbt_v, None => false }
+  let lacks = match lacks { Some(v) => v, None => false }
 
   sf::link_row_node(g, title, fn() { if !busy() { press() } }, note=note, lacks=lacks, value=action, value_lit=true, chevron=false, tail=fn(t) { t.show(busy, fn(s) { sf::spinner_node(s, size=doing_mark_inline, loc="src/sfpages/vault.mbt:737:39-737:82@stillfail") |> ignore }, loc="src/sfpages/vault.mbt:737:18-737:95@stillfail") }, loc="src/sfpages/vault.mbt:728:3-738:4@stillfail")
 }
@@ -651,7 +651,7 @@ fn vault_delete_row_node(row : view::View, core : settings::Core, ws : () -> Str
       // (as the core says it now, how many items it keeps with it)
       let w = signals::untracked(ws)
       let id = settings::text(signals::untracked(rv), "id")
-      let whole = collections::arr_iter(settings::items((core.topic)("vaults", ({ let __mbt_pairs_828_50 : Array[(String, codec::Json)] = [("workspace", settings::str(w))]; collections::ordered_map_from_array(__mbt_pairs_828_50) })).untracked().value, "vaults")).find_first(fn(r) {
+      let whole = collections::arr_iter(settings::items((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(w))]; collections::ordered_map_from_array(pairs) })).untracked().value, "vaults")).find_first(fn(r) {
         settings::text(Some(r), "id") == id
       })
       vault_delete_ask(core, w, whole)
@@ -715,7 +715,7 @@ fn vault_ask_send(core : settings::Core, ws : String, vid : String, to : Option[
 /// vaults with multiple keyed managers, lets the person pick their own other devices or one specific admin so only
 /// the chosen approver is notified) and the recovery words typed where they can give it one.
 fn vault_no_key_node(b : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[codec::Json]) -> Unit {
-  let this_code = fn() { settings::text((core.topic)("vaults", ({ let __mbt_pairs_911_54 : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_911_54) })).get().value, "thisDeviceCode") }
+  let this_code = fn() { settings::text((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "thisDeviceCode") }
   let note = fn() {
     let v = rv()
     if !vault_is_workspace(v) {
@@ -1103,8 +1103,8 @@ fn vault_workspace_create_confirm(core : settings::Core, here : settings::Here, 
 /// This device set up (`vault.setup`, which makes the person's own vault when they have none): the first time the
 /// recovery words come back, to be saved.
 fn vault_setup(core : settings::Core, ws : String, snapshot_id? : String, trust_devices? : Array[codec::Json]) -> Unit {
-  let snapshot_id = match snapshot_id { Some(__mbt_v) => __mbt_v, None => "" }
-  let trust_devices = match trust_devices { Some(__mbt_v) => __mbt_v, None => [] }
+  let snapshot_id = match snapshot_id { Some(v) => v, None => "" }
+  let trust_devices = match trust_devices { Some(v) => v, None => [] }
 
   let args : Array[(String, codec::Json)] = []
   if snapshot_id != "" {
@@ -1157,7 +1157,7 @@ fn vaults_sample() -> codec::Json {
 /// A vault's items made up, for what is shown while they are read: their names, kinds and lines as long as theirs.
 fn vault_sample_items() -> Array[collections::OrderedMap[String, codec::Json]] {
   collections::arr_mapi([(6, 14), (9, 11), (5, 16)], fn(i, n) {
-    ({ let __mbt_pairs_1452_5 = [("id", codec::Json::String("sample" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n.0))), ("kindText", codec::Json::String(sf::sample_words(2))), ("lineText", codec::Json::String(sf::sample_words(n.1))), ("agentText", codec::Json::String(sf::sample_words(n.1)))]; collections::ordered_map_from_array(__mbt_pairs_1452_5) })
+    ({ let pairs = [("id", codec::Json::String("sample" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n.0))), ("kindText", codec::Json::String(sf::sample_words(2))), ("lineText", codec::Json::String(sf::sample_words(n.1))), ("agentText", codec::Json::String(sf::sample_words(n.1)))]; collections::ordered_map_from_array(pairs) })
   })
 }
 
@@ -1227,7 +1227,7 @@ fn vault_sample_items() -> Array[collections::OrderedMap[String, codec::Json]] {
 /// (vault_all_node), 添加 at its head while it is there to be used; what has to come first, as on 密钥.
 pub fn vault_items_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
-  let view = fn() { (core.topic)("vaults", ({ let __mbt_pairs_1537_44 : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_1537_44) })).get() }
+  let view = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
   // (what comes before the library, worked out once for each change of the vaults and told on only as it changes: a
   // vault's own row changed (an item more in it) runs none of what reads it)
   let first = signals::computed(fn(_) { vault_first_keys(ws(), view().value) }, loc="src/sfpages/vault.mbt:1540:15-1540:80@stillfail")
@@ -1277,7 +1277,7 @@ pub fn vault_items_node(v : view::View, core : settings::Core, here : () -> sett
 /// ("confirm-signer": its `confirmText`) or the members still syncing ("lock-waiting"). None where the library is there
 /// to be used (in plain text on the station, or locked, signed and set up here).
 fn vault_first_keys(ws : String, v : Option[codec::Json], include_discover? : Bool) -> Option[Array[String]] {
-  let include_discover = match include_discover { Some(__mbt_v) => __mbt_v, None => false }
+  let include_discover = match include_discover { Some(x) => x, None => false }
 
   // (the words as they are now: read, so that what reads this follows them as they come or go)
   settings::recovery_words_turned.get() |> ignore
@@ -1572,7 +1572,7 @@ fn vault_tofu_confirm_node(b : view::View, core : settings::Core, here : () -> s
 /// (confirmed first, then `vault.setup`) at its foot.
 /// `beside`: under the card of devices their stations keep (vault_elsewhere_node), the lesser way, its button plain.
 fn vault_off_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read, beside? : Bool) -> Unit {
-  let beside = match beside { Some(__mbt_v) => __mbt_v, None => false }
+  let beside = match beside { Some(v) => v, None => false }
 
   let ws = fn() { here().workspace }
   sf::page_card_node(b, footed=true, fn(k) {
@@ -1761,7 +1761,7 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[co
   // (a row's line: what is said of it, those words that are not empty, a dot between)
   let said = fn(words : Array[String]) { collections::arr_filter(words, fn(w) { w != "" }).join(" · ") }
   let vaults = fn() { settings::items(view(), "vaults") }
-  let topic_of = fn(rv : Option[codec::Json]) { (core.topic)("vaultItems", ({ let __mbt_pairs_2213_62 : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv, "id")))]; collections::ordered_map_from_array(__mbt_pairs_2213_62) })).get() }
+  let topic_of = fn(rv : Option[codec::Json]) { (core.topic)("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv, "id")))]; collections::ordered_map_from_array(pairs) })).get() }
   // (each worked out once for each change of what it reads, read by all that shows it: the card's rows, whether there
   // are any, what is said in their place)
   let reading = signals::computed(fn(_) { let mut a = false; for r in vaults() { if topic_of(Some(r)).value is None { a = true; break } }; a }, loc="src/sfpages/vault.mbt:2216:17-2216:144@stillfail")
@@ -1795,7 +1795,7 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[co
   // (the secrets found by their names: not found, whatever a vault does not name)
   let named = signals::computed(fn(_) { collections::arr_iter(rows.get()).filter(fn(r) { r.1 is Secret(_, _, _, _, _) }).count() }, loc="src/sfpages/vault.mbt:2250:15-2250:116@stillfail")
   // (the profiles' accounts in their groups, as the profiles list them)
-  let groups = signals::computed(fn(_) { settings::profile_groups(settings::items((core.topic)("profiles", ({ let __mbt_pairs_2253_59 : Array[(String, codec::Json)] = [("scope", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_2253_59) })).get().value, "items")) }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.mbt:2252:16-2255:4@stillfail")
+  let groups = signals::computed(fn(_) { settings::profile_groups(settings::items((core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "items")) }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.mbt:2252:16-2255:4@stillfail")
   // the profiles' accounts, as the profiles list them: each its key, its title, what is said under it, its trouble, its
   // group, where it goes
   let accounts = signals::computed(fn(_) {
@@ -2059,7 +2059,7 @@ fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r 
 /// may ask for it under it, a green dot at its end where agents are told of it; while they are read the first time,
 /// rows of made-up ones in their bones.
 fn vault_named_node(b : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[codec::Json]) -> Unit {
-  let topic = fn() { (core.topic)("vaultItems", ({ let __mbt_pairs_2556_49 : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv(), "id")))]; collections::ordered_map_from_array(__mbt_pairs_2556_49) })).get() }
+  let topic = fn() { (core.topic)("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv(), "id")))]; collections::ordered_map_from_array(pairs) })).get() }
   let list = fn() { settings::items(topic().value, "items") }
   sf::section_node(b, fn() { settings::text(rv(), "name") }, fn(s) {
     s.pick(fn() {

@@ -152,7 +152,7 @@ pub fn dv_stations(src : Source, ws : String) -> (Option[Array[DvStation]], Opti
 /// (`here`) first, then as the workspace lists them (the core's drive-browse.ts withDrive), and why they could not be
 /// read: of the rows every list reads, not a list of the core's own for the files.
 pub fn dv_drive_stations(src : Source, ws : String, here? : String) -> (Option[Array[DvStation]], Option[String]) {
-  let here = match here { Some(__mbt_v) => __mbt_v, None => "" }
+  let here = match here { Some(v) => v, None => "" }
 
   let (all, error) = dv_stations(src, ws)
   match all {
@@ -179,7 +179,7 @@ pub struct DvRights {
 
 ///|
 pub fn dv_rights(src : Source, ws : String, s : Option[DvStation]) -> DvRights {
-  let w = src.topic("workspace", ({ let __mbt_pairs_179_34 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_179_34) })).get().value
+  let w = src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value
   let role = match s {
     Some(st) => st.role
     Option::None => ""

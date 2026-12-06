@@ -21,14 +21,14 @@ test "chat_mark_node: silent on initial mount, pure fade-in over @sf.dur_ms with
   })
   t.draw()
   // Initial non-empty tone settles immediately at rest (alpha = 1.0, no motion).
-  { let __mbt_aa_1 = t.at_rest(); let __mbt_aa_2 : String = "initial mark should settle silently"; if !(__mbt_aa_1) { panic("assertion failed at chat_mark_pop_wbtest.mbt:18: " + __mbt_aa_2) } }
+  if !(t.at_rest()) { panic("assertion failed at chat_mark_pop_wbtest.mbt:18: initial mark should settle silently") }
   let dot_rects = fn() { collections::arr_filter(t.drawn_rects(), fn(r) { r.2 > 0.0 && r.3 > 0.0 && r.2 < 20.0 && r.3 < 20.0 }) }
   match dot_rects() {
-    __mbt_ap_8 if __mbt_ap_8.length() == 1 && (match __mbt_ap_8[0] { r => true, _ => false }) => match __mbt_ap_8[0] { r => {
-      { let __mbt_aa_3 = (r.2 - chat_mark_dot).abs() < 0.01 && (r.3 - chat_mark_dot).abs() < 0.01; let __mbt_aa_4 : String = "initial dot size=\{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3), (r.4).to_string()])}"; if !(__mbt_aa_3) { panic("assertion failed at chat_mark_pop_wbtest.mbt:22: " + __mbt_aa_4) } }
-      { let __mbt_aa_5 = r.4 & 0xFFL; let __mbt_aa_6 = 0xFFL; let __mbt_aa_7 : String = "initial dot should be fully opaque"; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at chat_mark_pop_wbtest.mbt:23" + ": " + __mbt_aa_7) } }
+    xs if xs.length() == 1 && (match xs[0] { r => true, _ => false }) => match xs[0] { r => {
+      if !((r.2 - chat_mark_dot).abs() < 0.01 && (r.3 - chat_mark_dot).abs() < 0.01) { panic("assertion failed at chat_mark_pop_wbtest.mbt:22: initial dot size=\{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3), (r.4).to_string()])}") }
+      if !((r.4 & 0xFFL) == 0xFFL) { panic("assert_eq failed at chat_mark_pop_wbtest.mbt:23: initial dot should be fully opaque") }
     }, _ => panic("unreachable") }
-    other => { let __mbt_aa_9 = "expected one initial dot rect, got \{repr_array(collections::arr_map(other, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), (__mbt_dbg_x_0.4).to_string()]) }))}"; panic("abort: fail at chat_mark_pop_wbtest.mbt:25: " + __mbt_aa_9) }
+    other => { panic("abort: fail at chat_mark_pop_wbtest.mbt:25: expected one initial dot rect, got \{repr_array(collections::arr_map(other, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
   }
   // Tone changes from "done" to "alert": pure fade-in over @sf.dur_ms, scale stays 1.0 (dot size constant at 8.0).
   tone.set("alert")
@@ -43,29 +43,29 @@ test "chat_mark_node: silent on initial mount, pure fade-in over @sf.dur_ms with
     }
     t.frame_at(if w <= t.time() { t.next_frame_time() } else { t.display_frame(w) })
     match dot_rects() {
-      __mbt_ap_12 if __mbt_ap_12.length() == 1 && (match __mbt_ap_12[0] { r => true, _ => false }) => match __mbt_ap_12[0] { r => {
+      xs if xs.length() == 1 && (match xs[0] { r => true, _ => false }) => match xs[0] { r => {
         // Scale must remain strictly 1.0 (no 1.3x overshoot, no shrink).
-        { let __mbt_aa_10 = (r.2 - chat_mark_dot).abs() < 0.01 && (r.3 - chat_mark_dot).abs() < 0.01; let __mbt_aa_11 : String = "dot scaled during fade: \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3), (r.4).to_string()])}"; if !(__mbt_aa_10) { panic("assertion failed at chat_mark_pop_wbtest.mbt:42: " + __mbt_aa_11) } }
+        if !((r.2 - chat_mark_dot).abs() < 0.01 && (r.3 - chat_mark_dot).abs() < 0.01) { panic("assertion failed at chat_mark_pop_wbtest.mbt:42: dot scaled during fade: \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3), (r.4).to_string()])}") }
         let a = r.4 & 0xFFL
         if alphas.is_empty() || alphas[alphas.length() - 1] != a {
           alphas.push(a)
         }
       }, _ => panic("unreachable") }
-      __mbt_ap_13 if __mbt_ap_13.length() == 0 => ()
-      other => { let __mbt_aa_14 = "unexpected dot rects during fade: \{repr_array(collections::arr_map(other, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), (__mbt_dbg_x_0.4).to_string()]) }))}"; panic("abort: fail at chat_mark_pop_wbtest.mbt:49: " + __mbt_aa_14) }
+      arr if arr.length() == 0 => ()
+      other => { panic("abort: fail at chat_mark_pop_wbtest.mbt:49: unexpected dot rects during fade: \{repr_array(collections::arr_map(other, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
     }
   }
   t.frame_at(t.display_frame(end))
-  { let __mbt_aa_15 = t.at_rest(); let __mbt_aa_16 : String = "mark should rest after @sf.dur_ms"; if !(__mbt_aa_15) { panic("assertion failed at chat_mark_pop_wbtest.mbt:53: " + __mbt_aa_16) } }
-  { let __mbt_aa_17 = alphas.length() >= 3; let __mbt_aa_18 : String = "expected monotonic fade steps, got \{repr_array(collections::arr_map(alphas, fn(__mbt_dbg_x_0) { (__mbt_dbg_x_0).to_string() }))}"; if !(__mbt_aa_17) { panic("assertion failed at chat_mark_pop_wbtest.mbt:54: " + __mbt_aa_18) } }
+  if !(t.at_rest()) { panic("assertion failed at chat_mark_pop_wbtest.mbt:53: mark should rest after @sf.dur_ms") }
+  if !(alphas.length() >= 3) { panic("assertion failed at chat_mark_pop_wbtest.mbt:54: expected monotonic fade steps, got \{repr_array(collections::arr_map(alphas, fn(x) { (x).to_string() }))}") }
   for i in 1..<alphas.length() {
-    { let __mbt_aa_19 = alphas[i] >= alphas[i - 1]; let __mbt_aa_20 : String = "alpha should rise monotonically: \{repr_array(collections::arr_map(alphas, fn(__mbt_dbg_x_0) { (__mbt_dbg_x_0).to_string() }))}"; if !(__mbt_aa_19) { panic("assertion failed at chat_mark_pop_wbtest.mbt:56: " + __mbt_aa_20) } }
+    if !(alphas[i] >= alphas[i - 1]) { panic("assertion failed at chat_mark_pop_wbtest.mbt:56: alpha should rise monotonically: \{repr_array(collections::arr_map(alphas, fn(x) { (x).to_string() }))}") }
   }
   match dot_rects() {
-    __mbt_ap_26 if __mbt_ap_26.length() == 1 && (match __mbt_ap_26[0] { r => true, _ => false }) => match __mbt_ap_26[0] { r => {
-      { let __mbt_aa_21 = (r.2 - chat_mark_dot).abs() < 0.01 && (r.3 - chat_mark_dot).abs() < 0.01; let __mbt_aa_22 : String = "final dot size=\{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3), (r.4).to_string()])}"; if !(__mbt_aa_21) { panic("assertion failed at chat_mark_pop_wbtest.mbt:60: " + __mbt_aa_22) } }
-      { let __mbt_aa_23 = r.4 & 0xFFL; let __mbt_aa_24 = 0xFFL; let __mbt_aa_25 : String = "final dot should be fully opaque"; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at chat_mark_pop_wbtest.mbt:61" + ": " + __mbt_aa_25) } }
+    xs if xs.length() == 1 && (match xs[0] { r => true, _ => false }) => match xs[0] { r => {
+      if !((r.2 - chat_mark_dot).abs() < 0.01 && (r.3 - chat_mark_dot).abs() < 0.01) { panic("assertion failed at chat_mark_pop_wbtest.mbt:60: final dot size=\{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3), (r.4).to_string()])}") }
+      if !((r.4 & 0xFFL) == 0xFFL) { panic("assert_eq failed at chat_mark_pop_wbtest.mbt:61: final dot should be fully opaque") }
     }, _ => panic("unreachable") }
-    other => { let __mbt_aa_27 = "expected one final dot rect, got \{repr_array(collections::arr_map(other, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), (__mbt_dbg_x_0.4).to_string()]) }))}"; panic("abort: fail at chat_mark_pop_wbtest.mbt:63: " + __mbt_aa_27) }
+    other => { panic("abort: fail at chat_mark_pop_wbtest.mbt:63: expected one final dot rect, got \{repr_array(collections::arr_map(other, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
   }
 }
