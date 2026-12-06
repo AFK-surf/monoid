@@ -306,8 +306,8 @@ fn ClientCore::take_observed_web_removal_conflict(
   }
   match cloud_lock_entries_of(reply) {
     Some(entries) if lock_same_hash_seq(entries, kept, native_lock_crypto()) =>
-      // The current chain was already checked by the local reader. The retry checks its signer and rules again.
-      fence.gen = gen
+    // The current chain was already checked by the local reader. The retry checks its signer and rules again.
+    fence.gen = gen
     _ => ()
   }
 }
@@ -516,7 +516,7 @@ fn ClientCore::commit_workspace_lock_k(
   post(adding, fn(first : CloudLockStep) -> Unit {
     match first {
       CloudLockStep::Refused(err, 409, data) if state_before.is_some() && is_workspace_lock_conflict(err.code) =>
-        self.take_observed_web_removal_conflict(fence, state_before, adding[0], data)
+      self.take_observed_web_removal_conflict(fence, state_before, adding[0], data)
       _ => ()
     }
     match stale() {
