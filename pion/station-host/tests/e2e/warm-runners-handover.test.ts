@@ -152,7 +152,7 @@ async function warmStation(twins: Twins, kind: "node" | "pion" = "node", cold = 
   if (cold) {
     config.afreshWhenCold = true;
     // (Antigravity CLI's hour counts only where it is switched on)
-    config.afreshRuntimes = ["claude", "agy"];
+    config.agyColdAfterHour = true;
     const primary = config.profiles.find((profile: { id: string }) => profile.id === "cc");
     primary.env = { ANTHROPIC_BASE_URL: "http://127.0.0.1:9", ANTHROPIC_API_KEY: "sk-ant-cache-test" };
     config.profiles.push({ id: "pa-backup", runtime: "agy", home: "homes/pa-backup", models: ["gemini-4-neon"] });

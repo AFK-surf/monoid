@@ -2563,7 +2563,7 @@ export class Views implements Owner {
     // Its agent's prompt cache over: said over the composer, computed again as the next one's is over.
     const context = get(overview, "context");
     const above = get(context, "afreshAbove");
-    const [cold, coldIn] = v.archived === true ? [null, Infinity] : brief.cacheCold(v.agents, this.#core.host.nowMs(), get(context, "afreshWhenCold") === true, typeof above === "number" ? above : undefined, get(context, "afreshRuntimes") ?? null);
+    const [cold, coldIn] = v.archived === true ? [null, Infinity] : brief.cacheCold(v.agents, this.#core.host.nowMs(), get(context, "afreshWhenCold") === true, typeof above === "number" ? above : undefined, get(context, "agyColdAfterHour") === true);
     if (cold !== null) v.cacheCold = cold;
     this.#againIn(coldIn);
     // Its sharing with the viewer's other workspaces, as asked here meanwhile.

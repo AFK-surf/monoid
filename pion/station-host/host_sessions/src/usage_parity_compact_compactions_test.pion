@@ -536,9 +536,9 @@ test "cold delivery restores old AGY identity and rechecks the latest committed 
   let before = match usage_context(db,"s",price) { Ok(v) => v; Err(e) => panic(e.message) }
   debug_assert(before.cache_ms == Some(3600000.0) && before.reread_cost == Some(0.4), "old AGY call proves its runtime")
   let now = 4000000L
-  let settings = context_view(base_codec::json_obj([("afreshRuntimes",base_codec::json_arr([base_codec::json_str("agy")]))]))
+  let settings = base_codec::json_obj([("afreshWhenCold",base_codec::json_bool(true)),("agyColdAfterHour",base_codec::json_bool(true))])
   debug_assert(expired_above(before,"agy",1.0,now.to_double(),true) == Some(0.0), "preflight is cold")
-  debug_assert(expired_above(before,"agy",1.0,now.to_double(),false) is None, "an Antigravity CLI hour does not count where agy is not switched on")
+  debug_assert(expired_above(before,"agy",1.0,now.to_double(),false) is None, "an Antigravity CLI hour does not count where the station is not set to")
   let _ = ucp_record(counter,"s",2.0,"m",[(ucp_call("agy:hot",now.to_double(),"m",Some(100000.0)),ucp_for())],runtime="agy")
   let rechecked = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
     recheck_cold_context_in_tx(t,"s","old",now,settings,None,"cache expired")

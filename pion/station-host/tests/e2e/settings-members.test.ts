@@ -90,16 +90,11 @@ test("members' settings and chat marks over the member door: kept where Node kee
     assert.deepEqual((await ask(owner, "PUT", "/network/settings", { congestion: "cubic" })).json, { congestion: "cubic" });
     assert.deepEqual(config().network, { other: 1, congestion: "cubic" });
 
-    assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshWhenCold: true, afreshAbove: 2.5 })).json, { afreshWhenCold: true, afreshAbove: 2.5, afreshRuntimes: ["claude"] });
+    assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshWhenCold: true, afreshAbove: 2.5 })).json, { afreshWhenCold: true, afreshAbove: 2.5, agyColdAfterHour: false });
     assert.equal(config().afreshAbove, 2.5);
     assert.equal((await ask(owner, "PUT", "/context/settings", [])).json.error, "expected an object");
-    assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshWhenCold: false, afreshAbove: 1 })).json, { afreshWhenCold: false, afreshAbove: 1, afreshRuntimes: [] });
+    assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshWhenCold: false, afreshAbove: 1 })).json, { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false });
     assert.ok(!("afreshWhenCold" in config()) && !("afreshAbove" in config()), "the defaults are not kept");
-    assert.equal((await ask(owner, "PUT", "/context/settings", { afreshRuntimes: ["gemini"] })).status, 400);
-    assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshRuntimes: ["agy", "claude"] })).json, { afreshWhenCold: true, afreshAbove: 1, afreshRuntimes: ["claude", "agy"] });
-    assert.deepEqual(config().afreshRuntimes, ["claude", "agy"]);
-    assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshWhenCold: false })).json, { afreshWhenCold: false, afreshAbove: 1, afreshRuntimes: [] });
-    assert.ok(!("afreshRuntimes" in config()), "the old switch alone lets the list go");
 
     assert.deepEqual((await ask(owner, "PUT", "/diagnostics/settings", { logs: false })).json, { logs: false });
     assert.deepEqual(config().telemetry, { logs: false });

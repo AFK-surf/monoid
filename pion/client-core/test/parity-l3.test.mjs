@@ -1702,9 +1702,9 @@ test("Sub-suite 9: an agent in brief and the words it reads a call with TS vs Pi
       const now = 1795441000000;
       const station = rng.next() < 0.5;
       const threshold = rng.pick([undefined, 0, 1, 2.5]);
-      const runtimes = rng.pick([undefined, [], ["agy"], ["claude", "codex"], ["codex", "agy"]]);
-      const [cold, coldIn] = briefTs.cacheCold(agents, now, station, threshold, runtimes ?? null);
-      const got = await rpc.call("brief.card", { agent, live, stations: stationsObj, lang, agents, now, station, ...(runtimes !== undefined ? { runtimes } : {}), ...(threshold !== undefined ? { threshold } : {}) });
+      const agyColdAfterHour = rng.next() < 0.5;
+      const [cold, coldIn] = briefTs.cacheCold(agents, now, station, threshold, agyColdAfterHour);
+      const got = await rpc.call("brief.card", { agent, live, stations: stationsObj, lang, agents, now, station, agyColdAfterHour, ...(threshold !== undefined ? { threshold } : {}) });
       assertExact(briefTs.card(structuredClone(agent), structuredClone(live), stations), got.card, `card ${lang} #${i}`);
       assertExact(briefTs.latestOf(agent, live, stations), got.latest, `latestOf ${lang} #${i}`);
       assertExact(briefTs.usageNow(agent.session, live), got.usage, `usageNow ${lang} #${i}`);

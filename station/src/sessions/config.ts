@@ -3,7 +3,7 @@
 // edits apply to the next decision. A profile stays config.json's object (the drivers read its access, env, model…),
 // its home made absolute and what parse_config derives added: name, runtimes, models, backgroundOnMessage.
 import { isAbsolute, join } from "node:path";
-import { afreshRuntimesOf, afreshThreshold } from "../../../client/core-ts/src/cache-policy.ts";
+import { afreshThreshold } from "../../../client/core-ts/src/cache-policy.ts";
 import { contextDefaultOf } from "./context-cap.ts";
 import { agyBaseModel } from "../agents/agy.ts";
 import { devinFusionBase, splitDevinFusion } from "../agents/devin.ts";
@@ -138,10 +138,9 @@ export type HubConfig = {
   afreshWhenCold: boolean;
   /// Estimated USD to reread a cold cache at which the station defaults to starting afresh.
   afreshAbove: number;
-  /// The runtimes that go afresh once a cache is over, each switched on its own (cache-policy.ts `afreshOn`); null: none
-  /// kept, `afreshWhenCold` then for every runtime but Antigravity CLI, whose cache is taken to be over an hour after its
-  /// last call only where it is listed (Gemini says nothing of it).
-  afreshRuntimes: string[] | null;
+  /// An Antigravity CLI chat's cache is taken to be over an hour after its last call (cache-policy.ts `AGY_CACHE_MS`);
+  /// off, its cache is never taken to be over (Gemini says nothing of it).
+  agyColdAfterHour: boolean;
 };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -371,7 +370,7 @@ export function hubConfig(
     archivedWorkspaceMs: Math.trunc(Math.max(0, typeof raw?.archivedWorkspaceDays === "number" ? raw.archivedWorkspaceDays : 7) * 86_400_000),
     afreshWhenCold: raw?.afreshWhenCold === true,
     afreshAbove: afreshThreshold(raw?.afreshAbove),
-    afreshRuntimes: afreshRuntimesOf(raw?.afreshRuntimes),
+    agyColdAfterHour: raw?.agyColdAfterHour === true,
   };
 }
 

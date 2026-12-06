@@ -1392,11 +1392,10 @@ export interface StationContext {
 	 */
 	afreshAbove?: number;
 	/**
-	 * The runtimes (claude, agy) whose chats go afresh so: each switched on apart. Absent on an older
-	 * station, whose `afreshWhenCold` holds for all but agy. An Antigravity CLI chat's cache is taken to be over an hour after its
-	 * last call (Gemini says nothing of it) only where agy is on (`context.setAfresh`).
+	 * An Antigravity CLI chat's prompt cache is taken to be over an hour after its last call (Gemini says
+	 * nothing of it); off (the default, and absent on an older station), it is never taken to be over (`context.setAfresh`).
 	 */
-	afreshRuntimes?: string[];
+	agyColdAfterHour?: boolean;
 }
 
 /** What a station sends still.fail to find its problems by (`Overview.diagnostics`). */

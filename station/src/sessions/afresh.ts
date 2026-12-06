@@ -5,7 +5,7 @@
 // reads them as one (read/tail.ts ChainTail).
 import { access, mkdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { afreshOn, agyCacheOver, coldAfresh, coldWorth, thresholdFor } from "../../../client/core-ts/src/cache-policy.ts";
+import { agyCacheOver, coldAfresh, coldWorth, thresholdFor } from "../../../client/core-ts/src/cache-policy.ts";
 import { LONG_CHAT, afresh, cleared, longChat, resumeLost, threadAddress } from "../agents/instructions.ts";
 import type { Profile } from "../agents/runtime.ts";
 import { cloneFile } from "../ops/clone.ts";
@@ -53,12 +53,11 @@ export function goesAfresh(hub: Hub, key: string, now: number): boolean {
   if (row?.runtimeSessionId == null) return false;
   const u = usageNow(hub.store, key);
   if (u?.lastCallAt === undefined || u.cacheMs === undefined || u.lastCallAt + u.cacheMs > now) return false;
-  const config = hub.config();
-  // (its station's switch for its runtime; an Antigravity CLI chat's hour counts only where it goes afresh: cache-policy.ts)
-  const afreshWhenCold = afreshOn(row.runtime, config.afreshWhenCold, config.afreshRuntimes);
-  if (!agyCacheOver(row.runtime, u.cacheMs, afreshWhenCold || row.afresh === true)) return false;
+  const { afreshWhenCold, agyColdAfterHour } = hub.config();
+  // (an Antigravity CLI chat's hour counts only where its station is set to: cache-policy.ts `agyCacheOver`)
+  if (!agyCacheOver(row.runtime, u.cacheMs, agyColdAfterHour)) return false;
   // (an Antigravity CLI chat past its hour whatever reading it again would cost: cache-policy.ts `thresholdFor`)
-  const afreshAbove = thresholdFor(row.runtime, u.cacheMs, config.afreshAbove) as number;
+  const afreshAbove = thresholdFor(row.runtime, u.cacheMs, hub.config().afreshAbove) as number;
   const threshold = afreshWhenCold || row.afresh === true ? afreshAbove : undefined;
   return coldWorth(u.contextTokens ?? 0, u.rereadCost, threshold, row.afresh, afreshWhenCold) && coldAfresh(row.afresh, afreshWhenCold, afreshAbove, u.rereadCost);
 }

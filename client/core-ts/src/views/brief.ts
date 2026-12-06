@@ -3,7 +3,7 @@
 // and used (its tokens, the cache's hit rate, how full its context is), the latest of what it did and what it does now,
 // its jobs at work, and what is wrong.
 import { args, doing, type Known, tasksOf, toolName } from "../activity.ts";
-import { afreshOn, agyCacheOver, coldAfresh, coldWorth, thresholdFor } from "../cache-policy.ts";
+import { agyCacheOver, coldAfresh, coldWorth, thresholdFor } from "../cache-policy.ts";
 import * as format from "../format.ts";
 import { usageOf } from "../history.ts";
 import { t } from "../i18n.ts";
@@ -136,9 +136,8 @@ export function usageNow(session: unknown, live: unknown): J {
 /// (ChatCacheCold); and in how long, at `now`, another's is over (Infinity: none's to come). None at work, with no
 /// runtime session to go on in, or of a station that does not tell how long its cache lasts. One waiting on work of its
 /// own is said too: what it waits on starts it again. Whether it goes on afresh as it is next started (by a message or
-/// a notice): as chosen in its chat (its session's `afresh`), or else as its station is set for its runtime (`station`,
-/// and `runtimes`, the runtimes switched on, where the station tells them: cache-policy.ts `afreshOn`).
-export function cacheCold(agents: unknown, now: number, station = false, threshold?: number, runtimes: unknown = null): [J, number] {
+/// a notice): as chosen in its chat (its session's `afresh`), or else as its station is set (`station`).
+export function cacheCold(agents: unknown, now: number, station = false, threshold?: number, agyColdAfterHour = false): [J, number] {
   let cold: { session: string; context: number | null; cost: number | null; afresh: boolean } | null = null;
   let next = Infinity;
   for (const a of arr(agents)) {
@@ -154,16 +153,14 @@ export function cacheCold(agents: unknown, now: number, station = false, thresho
     // The price makes a small context worth mentioning even when automatic replacement is off: the person can still
     // choose what to do with it. An older station gives no threshold and keeps its former 50K-token rule.
     const count = typeof context === "number" ? context : null;
-    const runtime = get(session, "runtime");
-    const on = afreshOn(runtime, station, runtimes);
-    const above = thresholdFor(runtime, ms, threshold);
-    if (typeof at !== "number" || typeof ms !== "number" || !agyCacheOver(runtime, ms, on || chosen === true) ||
-      !coldWorth(count ?? 0, cost, above, chosen, on)) continue;
+    const above = thresholdFor(get(session, "runtime"), ms, threshold);
+    if (typeof at !== "number" || typeof ms !== "number" || !agyCacheOver(get(session, "runtime"), ms, agyColdAfterHour) ||
+      !coldWorth(count ?? 0, cost, above, chosen, station)) continue;
     if (at + ms > now) {
       next = Math.min(next, at + ms - now);
       continue;
     }
-    const afresh = coldAfresh(chosen, on, above, cost);
+    const afresh = coldAfresh(chosen, station, above, cost);
     if (cold === null || (count ?? 0) > (cold.context ?? 0)) cold = { session: key, context: count, cost: cost ?? null, afresh };
   }
   if (cold === null) return [null, next];
