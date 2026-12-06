@@ -45,6 +45,7 @@ const EXPECTED_LASTING = [
   "changelog",
   "chats",
   "connects",
+  "hub",
   "longJobs",
   "profiles",
   "screens",
@@ -95,10 +96,10 @@ const EXPECTED_B2B_POLICY_GATED = [
 ];
 
 describe("topic-policy SSOT", () => {
-  it("matches TOPICS bidirectionally across all 132 protocol topics", () => {
+  it("matches TOPICS bidirectionally across all 134 protocol topics", () => {
     const protocolKeys = Object.keys(TOPICS).sort();
     const policyKeys = Object.keys(TOPIC_POLICY).sort();
-    assert.equal(protocolKeys.length, 132);
+    assert.equal(protocolKeys.length, 134);
     assert.deepEqual(policyKeys, protocolKeys);
     assert.deepEqual([...TOPIC_NAMES].sort(), protocolKeys);
     for (const name of protocolKeys) {

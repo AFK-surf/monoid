@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_upkeep"
 import "sql_db"
+import "station_jobs"
 import "station_store"
 import "station_sys"
 
@@ -555,6 +556,131 @@ fn handle_group_inbound_message(
   }
 }
 
+fn dispatch_group_local_inbound_cb(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  remoting : Remoting,
+  connects : Option[host_connects::ConnectsHandle],
+  plane : Option[host_mesh::PlaneInbox],
+  connect_pool : WaitPool,
+  waits : WaitPool,
+  stop : host_runtime::CancelToken,
+  gl : GroupLocalInbound,
+  on_delivered : Option[(World) -> Unit] = None,
+) -> Result[String, String] {
+  let (ch, tts) = host_connects::group_thread_of(gl.space, gl.topic)
+  let fwd_ev = host_connects::ConnectInboundEvent::{
+    kind: "group", connect_id: gl.connect_id, workspace: gl.cws, surface: "group:" + gl.connect_id,
+    channel: ch, thread_ts: tts, message_ts: gl.ts, author: gl.author, text: gl.text, attachments: None,
+    is_mention: gl.addressed, bind_runtime: gl.brt, bind_profile: gl.bprof, explicit_runtime: "", explicit_model: "", ack: None, files_json: gl.files_j,
+  }
+  match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=gl.quoted, quoted_text=gl.q_text, quoted_files_json=gl.q_files_j, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::Group(gl))) {
+    Handled => Ok("ok")
+    ForwardFailed => Err("routed group forward failed")
+    Local => match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof) {
+      Ok(delivered) => {
+        if delivered {
+          match on_delivered { Some(f) => f(w); None => () }
+        }
+        Ok("ok")
+      }
+      Err(e) => Err(e)
+    }
+  }
+}
+
+fn handle_group_local_edit(w : World, db : sql_db::Db, data : String, ge : GroupLocalEdit) -> Result[String, String] {
+  match verify_group_connect_scope(w, data, ge.connect_id, ge.cws, ge.server, ge.key_hex) {
+    Err(e) => Err(e)
+    Ok((target_ws, _, _)) => {
+      let (channel, thread_ts) = host_connects::group_thread_of(ge.space, ge.topic)
+      let home_ws = home_workspace(w, data).unwrap_or("")
+      let tws = target_ws.unwrap_or("")
+      let now = clock_now_ms(w)
+      let upd = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let (existing_opt, _) = find_workspace_thread_in_tx(t, "group:" + ge.connect_id, channel, thread_ts, tws, home_ws, ge.connect_id)?
+        match existing_opt {
+          Some((tid, _)) => {
+            let _ = append_group_edit_in_tx(t, tid, ge.ts, "person", "", ge.text, now)?
+          }
+          None => ()
+        }
+        Ok(())
+      })
+      match upd { Ok(_) => Ok("ok"); Err(e) => Err(e.message) }
+    }
+  }
+}
+
+fn dispatch_group_local_edit(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  remoting : Remoting,
+  connects : Option[host_connects::ConnectsHandle],
+  plane : Option[host_mesh::PlaneInbox],
+  connect_pool : WaitPool,
+  waits : WaitPool,
+  stop : host_runtime::CancelToken,
+  ge : GroupLocalEdit,
+) -> Result[String, String] {
+  let (ch, tts) = host_connects::group_thread_of(ge.space, ge.topic)
+  let fwd_edit = host_connects::ConnectInboundEvent::{
+    kind: "slack-edit", connect_id: ge.connect_id, workspace: ge.cws, surface: "group:" + ge.connect_id,
+    channel: ch, thread_ts: tts, message_ts: ge.ts, author: "", text: ge.text, attachments: None,
+    is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
+  }
+  match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_edit, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::GroupEdit(ge))) {
+    Handled => Ok("ok")
+    ForwardFailed => Err("routed group edit forward failed")
+    Local => handle_group_local_edit(w, db, data, ge)
+  }
+}
+
+fn handle_group_local_stop(w : World, db : sql_db::Db, data : String, owner : TurnOwner, jobs : station_jobs::JobManager, gs : GroupLocalStop) -> Result[String, String] {
+  match verify_group_connect_scope(w, data, gs.connect_id, gs.cws, gs.server, gs.key_hex) {
+    Err(e) => Err(e)
+    Ok((target_ws, _, _)) => {
+      let (channel, thread_ts) = host_connects::group_thread_of(gs.space, gs.topic)
+      let home_ws = home_workspace(w, data).unwrap_or("")
+      let tws = target_ws.unwrap_or("")
+      let base_surf = "group:" + gs.connect_id
+      let scoped_surf = base_surf + "@" + (if tws != "" { tws } else { gs.connect_id })
+      apply_connect_stop_in_db(w, db, owner, jobs, gs.connect_id, base_surf, scoped_surf, channel, thread_ts, gs.mts, tws, home_ws)
+      Ok("ok")
+    }
+  }
+}
+
+fn dispatch_group_local_stop(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  remoting : Remoting,
+  connects : Option[host_connects::ConnectsHandle],
+  plane : Option[host_mesh::PlaneInbox],
+  connect_pool : WaitPool,
+  waits : WaitPool,
+  stop : host_runtime::CancelToken,
+  gs : GroupLocalStop,
+) -> Result[String, String] {
+  let (ch, tts) = host_connects::group_thread_of(gs.space, gs.topic)
+  let fwd_stop = host_connects::ConnectInboundEvent::{
+    kind: "group-stop", connect_id: gs.connect_id, workspace: gs.cws, surface: "group:" + gs.connect_id,
+    channel: ch, thread_ts: tts, message_ts: gs.mts, author: "", text: "", attachments: None,
+    is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
+  }
+  match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_stop, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::GroupStop(gs))) {
+    Handled => Ok("ok")
+    ForwardFailed => Err("routed group stop forward failed")
+    Local => handle_group_local_stop(w, db, data, owner, remoting.jobs, gs)
+  }
+}
+
 fn handle_group_rpc(
   w : World,
   s : Scope,
@@ -572,81 +698,21 @@ fn handle_group_rpc(
 ) -> Unit {
   let out : Result[String, String] = match rpc.kind {
     InboundMessage(cws, server, key_hex, space, topic, ts, author, text, addressed, files_j, quoted, q_text, q_files_j, brt, bprof) => {
-      let (ch, tts) = host_connects::group_thread_of(space, topic)
-      let fwd_ev = host_connects::ConnectInboundEvent::{
-        kind: "group", connect_id: rpc.connect_id, workspace: cws, surface: "group:" + rpc.connect_id,
-        channel: ch, thread_ts: tts, message_ts: ts, author, text, attachments: None,
-        is_mention: addressed, bind_runtime: brt, bind_profile: bprof, explicit_runtime: "", explicit_model: "", ack: None, files_json: files_j,
+      let gl = GroupLocalInbound::{
+        connect_id: rpc.connect_id, cws, server, key_hex, space, topic, ts, author, text,
+        addressed, files_j, quoted, q_text, q_files_j, brt, bprof,
       }
-      match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=quoted, quoted_text=q_text, quoted_files_json=q_files_j) {
-        Handled => Ok("ok")
-        ForwardFailed => Err("routed group forward failed")
-        Local => match handle_group_inbound_message(w, db, data, rpc.connect_id, cws, server, key_hex, space, topic, ts, author, text, addressed, files_j, quoted, q_text, q_files_j, brt, bprof) {
-          Ok(delivered) => {
-            if delivered {
-              match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
-            }
-            Ok("ok")
-          }
-          Err(e) => Err(e)
-        }
-      }
+      dispatch_group_local_inbound_cb(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, gl, on_delivered=Some(fn(dw : World) -> Unit {
+        match deliver_pending(dw, s, engine, db, owner) { Err(e) => io_eprintln(dw, e); _ => () }
+      }))
     }
     InboundEdited(cws, server, key_hex, space, topic, ts, text) => {
-      let (ch, tts) = host_connects::group_thread_of(space, topic)
-      let fwd_edit = host_connects::ConnectInboundEvent::{
-        kind: "slack-edit", connect_id: rpc.connect_id, workspace: cws, surface: "group:" + rpc.connect_id,
-        channel: ch, thread_ts: tts, message_ts: ts, author: "", text, attachments: None,
-        is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
-      }
-      match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_edit) {
-        Handled => Ok("ok")
-        ForwardFailed => Err("routed group edit forward failed")
-        Local => match verify_group_connect_scope(w, data, rpc.connect_id, cws, server, key_hex) {
-          Err(e) => Err(e)
-          Ok((target_ws, _, _)) => {
-            let (channel, thread_ts) = host_connects::group_thread_of(space, topic)
-            let home_ws = home_workspace(w, data).unwrap_or("")
-            let tws = target_ws.unwrap_or("")
-            let now = clock_now_ms(w)
-            let upd = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-              let (existing_opt, _) = find_workspace_thread_in_tx(t, "group:" + rpc.connect_id, channel, thread_ts, tws, home_ws, rpc.connect_id)?
-              match existing_opt {
-                Some((tid, _)) => {
-                  let _ = append_group_edit_in_tx(t, tid, ts, "person", "", text, now)?
-                }
-                None => ()
-              }
-              Ok(())
-            })
-            match upd { Ok(_) => Ok("ok"); Err(e) => Err(e.message) }
-          }
-        }
-      }
+      let ge = GroupLocalEdit::{ connect_id: rpc.connect_id, cws, server, key_hex, space, topic, ts, text }
+      dispatch_group_local_edit(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, ge)
     }
     InboundStop(cws, server, key_hex, space, topic, mts) => {
-      let (ch, tts) = host_connects::group_thread_of(space, topic)
-      let fwd_stop = host_connects::ConnectInboundEvent::{
-        kind: "group-stop", connect_id: rpc.connect_id, workspace: cws, surface: "group:" + rpc.connect_id,
-        channel: ch, thread_ts: tts, message_ts: mts, author: "", text: "", attachments: None,
-        is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
-      }
-      match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_stop) {
-        Handled => Ok("ok")
-        ForwardFailed => Err("routed group stop forward failed")
-        Local => match verify_group_connect_scope(w, data, rpc.connect_id, cws, server, key_hex) {
-          Err(e) => Err(e)
-          Ok((target_ws, _, _)) => {
-            let (channel, thread_ts) = host_connects::group_thread_of(space, topic)
-            let home_ws = home_workspace(w, data).unwrap_or("")
-            let tws = target_ws.unwrap_or("")
-            let base_surf = "group:" + rpc.connect_id
-            let scoped_surf = base_surf + "@" + (if tws != "" { tws } else { rpc.connect_id })
-            apply_connect_stop_in_db(w, db, owner, remoting.jobs, rpc.connect_id, base_surf, scoped_surf, channel, thread_ts, mts, tws, home_ws)
-            Ok("ok")
-          }
-        }
-      }
+      let gs = GroupLocalStop::{ connect_id: rpc.connect_id, cws, server, key_hex, space, topic, mts }
+      dispatch_group_local_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, gs)
     }
     PersistJoined(server, key_hex, member_id, bot_name, used_code_hash) => {
       match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {

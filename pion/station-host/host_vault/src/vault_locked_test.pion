@@ -232,6 +232,7 @@ fn test_mem_cloud_fs(files : Map[String, String]) -> station_cloud::CloudFs {
     rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Err("unsupported") },
     mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
     exists: fn(p : String) -> Bool { files.contains(p) },
+    with_lock: None,
   }
 }
 

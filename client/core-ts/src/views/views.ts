@@ -129,7 +129,7 @@ export const WINDOW_UNTOLD = 50;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags", "hub"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -1204,6 +1204,8 @@ const agentOverviewOf = (v: Value | undefined): J => {
 export type ViewsEnv = {
   hubConnectorsOf?: HubConnectors["shown"];
   hubCanResume?: HubConnectors["canResume"];
+  /// Whether a workspace is routed to a Hub now (none, or safe mode keeping it on its mesh: no Hub row).
+  hubConfigured?: (workspace: string) => boolean | undefined;
   host: Host;
   runner: Runner;
   store: Store;
@@ -1301,6 +1303,7 @@ export function envOf(core: Inner): ViewsEnv {
   return {
     hubConnectorsOf: (workspace) => core.hubConnectors.shown(workspace),
     hubCanResume: (workspace) => core.hubConnectors.canResume(workspace),
+    hubConfigured: (workspace) => core.stations.wire.hubConfigured?.(workspace),
     host: core.host,
     runner: core.runner,
     store: core.store,
@@ -2116,6 +2119,10 @@ export class Views implements Owner {
         ];
       case "stationNet":
         return [{ topic: "net", station }];
+      // (the workspace's Hub link, sampled while shown: station/hub-shown.ts; its connects are the connectors' own,
+      // read through `hubConnectorsOf`)
+      case "hub":
+        return [{ topic: "hubNet", workspace: view.scope as string }, { topic: "workspace", workspace: view.scope as string }];
       case "stationDiag":
         return [{ topic: "link", station }, { topic: "net", station }, { topic: "workspace", workspace: ofAddress(station) }];
       case "history":
@@ -2848,6 +2855,27 @@ export class Views implements Owner {
       }
       case "stationDiag":
         return { ok: this.#stationDiag(view.station as string) };
+      case "hub": {
+        // The workspace's Monoid Hub on a row of its own: none where it has none (or safe mode keeps it off the Hub).
+        const scope = view.scope as string;
+        const raw = this.ok({ topic: "hubNet", workspace: scope });
+        if (raw === undefined) return undefined;
+        // (safe mode turned on, or the Hub taken off, says none at once: not at the next sample)
+        if (!isObject(raw) || this.#core.hubConfigured?.(scope) === false) return { ok: null };
+        const connectors = this.#core.hubConnectorsOf?.(scope);
+        return {
+          ok: {
+            host: raw.host,
+            online: raw.online === true,
+            reconnecting: raw.reconnecting === true,
+            net: isObject(raw.net) ? present.net(raw.net, (h) => this.relayName(h)) : null,
+            routedStations: typeof raw.routedStations === "number" ? raw.routedStations : 0,
+            routedStationIds: Array.isArray(raw.routedStationIds) ? raw.routedStationIds : [],
+            connectorsAvailable: connectors?.hubConnectorsAvailable === true,
+            connectsCount: connectors?.rows.length ?? 0,
+          },
+        };
+      }
       case "agentCard": {
         const agent = this.agent(view.station as string, view.key as string);
         if (agent === null) return undefined;

@@ -15,7 +15,10 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
     let transport = sync::StationTransport::{
       request_k: fn(method : String, path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
-        let body = if method == "GET" { replies.get(path) } else { None }
+        let body = match replies.get(method + " " + path) {
+          Some(b) => Some(b)
+          None => if method == "GET" { replies.get(path) } else { None }
+        }
         k(effect::Exit::Succeeded(match body {
           Some(bytes) => sync::HttpReply::{ status: 200, headers: [], body: bytes }
           None => sync::HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }
@@ -49,11 +52,66 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     return ok_resp(base_codec::json_bool(true))
   }
   if op == "budget.stationEvent" {
-    let event = wire::Event::{ id: None, name: j_s(args, "event"), data: base_codec::json_stringify(get_json(args, "body")) }
-    return match sess.core.events.apply_sse_batch([event]) {
+    let st = j_s(args, "station")
+    let evs = if st.length() > 0 && st != sess.core.station {
+      match sess.core.station_events(st) {
+        Some(e) => e
+        None => sess.core.events
+      }
+    } else {
+      sess.core.events
+    }
+    let batch : Array[wire::Event] = []
+    let items = get_arr(args, "events")
+    if items.length() > 0 {
+      for item in items {
+        batch.push(wire::Event::{ id: None, name: j_s(item, "event"), data: base_codec::json_stringify(get_json(item, "body")) })
+      }
+    } else {
+      batch.push(wire::Event::{ id: None, name: j_s(args, "event"), data: base_codec::json_stringify(get_json(args, "body")) })
+    }
+    return match evs.apply_sse_batch(batch) {
       sql::SqlResult::Ok(_) => budget_pending_wire(sess)
       sql::SqlResult::Err(e) => err_resp(e.to_string())
     }
+  }
+  if op == "budget.overviewProfiled" {
+    let st = j_s(args, "station")
+    if j_b(args, "fromMemory") {
+      return sess.core.with_overview_read_scope(fn() -> String {
+        let _ = sess.core.overview_raw_cached(st)
+        let reads : Array[String] = []
+        let v = sess.db.with_read_trace(fn(q : String) -> Unit { reads.push(q) }, fn() -> Option[base_codec::Json] {
+          sess.core.overview_profiled(st)
+        })
+        ok_resp(base_codec::json_obj([
+          ("value", match v { Some(x) => x; None => base_codec::Json::Null }),
+          ("sqlQueries", base_codec::json_int(reads.length())),
+        ]))
+      })
+    }
+    return match sess.core.overview_profiled(st) {
+      Some(v) => ok_resp(v)
+      None => ok_resp(base_codec::Json::Null)
+    }
+  }
+  if op == "budget.overviewWork" {
+    let oc = sess.core.overview_cache
+    if j_b(args, "reset") {
+      oc.reset_counters()
+      sess.core.choose.models_runs = 0
+    }
+    return ok_resp(base_codec::json_obj([
+      ("overviewsRead", base_codec::json_int(oc.overviews_read)),
+      ("overviewsDecorated", base_codec::json_int(oc.overviews_decorated)),
+      ("profiledPartsDecorated", base_codec::json_int(oc.profiled_parts_decorated)),
+      ("pickRuns", base_codec::json_int(oc.pick_runs)),
+      ("newChatRuns", base_codec::json_int(oc.new_chat_runs)),
+      ("stationPartRuns", base_codec::json_int(oc.station_part_runs)),
+      ("agentCardRuns", base_codec::json_int(oc.agent_card_runs)),
+      ("modelsRuns", base_codec::json_int(sess.core.choose.models_runs)),
+      ("pickMakeMs", base_codec::json_int64(sess.core.spent_part_ms("pick.make"))),
+    ]))
   }
   if op == "budget.snapshot" {
     return match sess.core.events.apply_snapshot(args) {

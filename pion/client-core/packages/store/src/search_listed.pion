@@ -38,6 +38,28 @@ pub fn search_chat_target(db : sql::Sql, station : String, id : String) -> Optio
   search_chat_first(db.all(sql_search_chat_target(), params=[base_codec::json_str(station), base_codec::json_str(id)]))
 }
 
+pub fn sql_search_chat_pk() -> String {
+  "SELECT thread, last_active, json FROM chat WHERE station = ? AND archived = 0 AND id = ?"
+}
+
+pub fn search_chat_pk(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[(Option[Int], Int64, String)]] {
+  match db.all(sql_search_chat_pk(), params=[base_codec::json_str(station), base_codec::json_str(id)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() == 0 {
+        sql::SqlResult::Ok(None)
+      } else {
+        let r = rows[0]
+        let thread = match sql::col_opt_int64(r, 0) {
+          Some(v) => Some(v.to_int())
+          None => None
+        }
+        sql::SqlResult::Ok(Some((thread, sql::col_int64(r, 1), sql::col_text(r, 2))))
+      }
+    }
+  }
+}
+
 pub fn sql_search_chat_thread() -> String {
   "SELECT station, archived, id, thread, last_active, json, pinned_at, unread FROM chat INDEXED BY chat_thread " +
   "WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1"

@@ -1,3 +1,4 @@
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -7,7 +8,7 @@ import "view"
 
 fn hub_params(ws : String, id : String, fields : Array[(String, mbt_compat::MbtJson)]) -> mbt_compat::MbtJson {
   let args = [("workspace", settings::str(ws)), ("id", settings::str(id))]
-  mbt_compat::arr_append(args, fields)
+  args.extend(fields)
   settings::obj(args)
 }
 
@@ -54,7 +55,7 @@ fn station_hub_move_node(b : view::View, core : settings::Core, here : () -> set
           let cid = fn() { settings::text(current(), "id") }
           let start = fn(title : String, lead : String, operation : String, extra : Array[(String, mbt_compat::MbtJson)], navigate : Bool) {
             let params = [("station", settings::str(station))]
-            mbt_compat::arr_append(params, extra)
+            params.extend(extra)
             hub_action_dialog(core, title, lead, operation, fn() {
               hub_params(ws(), cid(), params)
             }, fn() { true }, fn(_) {}, fn(answer) {
@@ -99,7 +100,7 @@ fn hub_connect_node(b : view::View, core : settings::Core, here : () -> settings
   let routing = fn() {
     if settings::flag(item(), "autoStation") { sf::t("web-pages.connect.startsOnAuto") }
     else {
-      let names = mbt_compat::arr_map(settings::strings(item(), "allowlist"), fn(s) { cd_station_name(core, here(), s) })
+      let names = collections::arr_map(settings::strings(item(), "allowlist"), fn(s) { cd_station_name(core, here(), s) })
       settings::join(names, ", ")
     }
   }
@@ -193,7 +194,7 @@ fn hub_routing_body(v : view::View, core : settings::Core, here : settings::Here
       for row in hub_choice_stations(core, here, false) {
         let (id, label) = row
         sf::switch_row_node(list, fn() { label }, fn() { picked.get().contains(id) }, fn(on) {
-          let next = mbt_compat::arr_filter(picked.untracked(), fn(old) { old != id })
+          let next = collections::arr_filter(picked.untracked(), fn(old) { old != id })
           if on { next.push(id) }
           picked.set(next)
         })
@@ -207,7 +208,7 @@ fn hub_bool(on : Bool) -> mbt_compat::MbtJson {
 }
 
 fn hub_routing_fields(auto : Bool, picked : Array[String]) -> Array[(String, mbt_compat::MbtJson)] {
-  [("autoStation", hub_bool(auto)), ("allowlist", mbt_compat::MbtJson::Array(mbt_compat::arr_map(picked, settings::str)))]
+  [("autoStation", hub_bool(auto)), ("allowlist", mbt_compat::MbtJson::Array(collections::arr_map(picked, settings::str)))]
 }
 
 fn hub_routing_dialog(core : settings::Core, here : settings::Here, item : Option[mbt_compat::MbtJson], id : String, revision : mbt_compat::MbtJson) -> Unit {

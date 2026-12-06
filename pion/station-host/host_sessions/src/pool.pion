@@ -109,7 +109,9 @@ enum Job {
   PeerRead(PeerRead)
   PeerConnectCall(PeerConnectCall)
   PeerConnectForward(PeerConnectForward)
+  PeerConnectRoute(PeerConnectRouteJob)
   PeerConnectBots(PeerConnectBotsBroadcast)
+  RemoteMetaLookup(RemoteMetaLookupJob)
   Tool(StationTool)
   Grant(GrantJob)
   BrowserCall(BrowserCall)
@@ -162,6 +164,8 @@ enum Job {
   MemberSearch(MemberSearchJob)
   MemberSaidRead(MemberSaidReadJob)
   PeerOutflowRead(PeerOutflowReadJob)
+  CommaRouterTitle(CommaRouterTitleJob)
+  CommaCapabilities(CommaCapabilitiesJob)
   MemberPace(MemberPaceJob)
   MemberHost(MemberHostJob)
   ProfileCreate(ProfileCreateJob)
@@ -174,6 +178,7 @@ enum Job {
   NoticeReport(NoticeReportJob)
   TellFixed(host_runtime::CancelToken,String,Option[host_runtime::Mailbox[Request]])
   Tier(TierJob)
+  JobUpkeepAsked(JobUpkeepJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -300,6 +305,7 @@ struct ConnectPostJob {
   reply_ts_opt : Option[String]
   explicit_reply_to : Option[String]
   edit_ts_opt : Option[String]
+  opening_fold : Option[PendingOpening]
   existing_tid : Int64
   to : String
   text : String
@@ -366,7 +372,9 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(PeerRead(job)) => job.run(w)
           Some(PeerConnectCall(job)) => job.run(w)
           Some(PeerConnectForward(job)) => job.run(w)
+          Some(PeerConnectRoute(job)) => job.run(w)
           Some(PeerConnectBots(job)) => job.run(w)
+          Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(job)
           Some(Tool(call)) => answer(call.id,call.run(w),call.done)
           Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
           Some(ConnectApi(job)) => run_connect_api_job(w, job)
@@ -413,6 +421,8 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(MemberSearch(job)) => job.run(w)
           Some(MemberSaidRead(job)) => job.run(w)
           Some(PeerOutflowRead(job)) => job.run(w)
+          Some(CommaRouterTitle(job)) => job.run()
+          Some(CommaCapabilities(job)) => job.run(w)
           Some(MemberPace(job)) => job.run(w)
           Some(MemberHost(job)) => job.run(w)
           Some(ProfileCreate(job)) => job.run(w)
@@ -431,6 +441,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
             Err(e) => io_eprintln(w,"feedback: fixed bug reports not read: " + e)
           }
           Some(Tier(job)) => job.run(w)
+          Some(JobUpkeepAsked(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }
@@ -458,6 +469,8 @@ fn refuse_wait_job(job : Job) -> Unit {
     PeerRead(j) => j.ask.answer(Err("station stopping"))
     PeerConnectCall(j) => { j.ask.discard_spool(); j.ask.answer(Err("station stopping")) }
     PeerConnectForward(_) | PeerConnectBots(_) => ()
+    RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
+    PeerConnectRoute(j) => { let _ = thread_route_finish(j.route_key) }
     Tool(c) => answer(c.id, Err("station stopping"), c.done)
     Grant(j) => j.refuse("station stopping")
     ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)
@@ -507,6 +520,8 @@ fn refuse_wait_job(job : Job) -> Unit {
     MemberSearch(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     MemberSaidRead(j) => j.ask.answer(503, "application/json", "{\"error\":\"station stopping\"}")
     PeerOutflowRead(j) => j.req.answer(Err("station stopping"))
+    CommaRouterTitle(j) => { let _ = j.reply_ch.send(Err("station stopping")) }
+    CommaCapabilities(j) => { let _ = j.reply_ch.send(Err("station stopping")) }
     MemberPace(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     MemberHost(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     ProfileCreate(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
@@ -527,6 +542,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     TellFixed(_, _, _) => ()
     // (refused: its session goes on `medium`, let go as the station stops)
     Tier(j) => { let _ = j.box.send(Request::TierDecided(TierDecided::{ key: j.key, kind: j.kind, tier: "medium", decided: false, why: "station stopping", targets: j.targets, hidden: false, held: j.held, thread: j.thread, due_mono_ms: j.due_mono_ms })) }
+    JobUpkeepAsked(j) => j.refuse()
   }
 }
 

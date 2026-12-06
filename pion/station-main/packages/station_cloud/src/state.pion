@@ -20,23 +20,37 @@ pub let CURRENT_HOST : String = "https://app.still.fail"
 
 let OFF_LOGS_MAX : Int = 4
 
-// Authoritative per-data-dir monotonic home-workspace generation, bumped atomically whenever
-// `CloudStore` opens, reloads (`reload_state_if_changed` / `reload`), or saves (`save_state`)
-// a different `state.workspace` so readers detect A -> B -> A home transitions with zero
-// intermediate sampling.
+// Authoritative per-data-dir monotonic home-workspace generation, bumped atomically in
+// `cloud.json` (`homeGen`) on `write_state` / `CloudStore::save_state` and tracked in memory
+// for legacy writers without `homeGen`. Read-only `home_workspace_gen` never mutates
+// `CloudStore`'s per-subscriber `seen_home_gen` or `last_cloud_raw`.
 let HOME_WS_STATE : Mutex[Map[String, (String, Int64)]] = Mutex::new(Map::new())
 
-fn record_home_ws_for(data : String, ws : String) -> Unit {
+fn note_in_mem_home_ws(data : String, ws : String, disk_gen : Int64) -> Int64 {
   let m = HOME_WS_STATE.lock()
-  match m.get(data) {
+  let next = match m.get(data) {
     Some((prev_ws, prev_gen)) => {
-      if prev_ws != ws {
-        m.set(data, (ws, prev_gen + 1L))
-      }
+      let base = if disk_gen > prev_gen { disk_gen } else { prev_gen }
+      if prev_ws != ws && disk_gen <= prev_gen { base + 1L } else { base }
     }
-    None => m.set(data, (ws, 0L))
+    None => disk_gen
   }
+  m.set(data, (ws, next))
   HOME_WS_STATE.unlock()
+  next
+}
+
+fn read_cloud_home_gen_disk(data : String) -> Int64 {
+  match station_ops::read_text_strict(state_path(data)) {
+    Some(text) => match base_codec::json_parse(text) {
+      Ok(j) => match json_int64_opt(base_codec::json_get(j, "homeGen")) {
+        Some(g) if g >= 0L => g
+        _ => 0L
+      }
+      Err(_) => 0L
+    }
+    None => 0L
+  }
 }
 
 fn sync_station_brand(state : Option[CloudState]) -> Unit {
@@ -48,13 +62,14 @@ fn sync_station_brand(state : Option[CloudState]) -> Unit {
 }
 
 pub fn home_workspace_gen(data : String) -> Int64 {
+  let disk_gen = read_cloud_home_gen_disk(data)
   let m = HOME_WS_STATE.lock()
-  let g = match m.get(data) {
-    Some((_, gen)) => gen
+  let mem_gen = match m.get(data) {
+    Some((_, g)) => g
     None => 0L
   }
   HOME_WS_STATE.unlock()
-  g
+  if disk_gen > mem_gen { disk_gen } else { mem_gen }
 }
 
 // ── Types ──
@@ -149,6 +164,7 @@ pub struct CloudState {
   pub mut rig_pending : Map[String, RigPendingEntry]
   pub mut rig_due : Array[String]
   pub mut full_pending : Map[String, Int64]
+  pub mut home_gen : Int64
 }
 
 pub struct KeptLock {
@@ -408,6 +424,7 @@ pub struct CloudFs {
   pub rename_file : (String, String) -> Result[Unit, String]
   pub mkdir_p : (String) -> Result[Unit, String]
   pub exists : (String) -> Bool
+  pub with_lock : Option[(String, () -> Result[Unit, String]) -> Result[Unit, String]]
 }
 
 // ── JSON parsing & serialization for CloudState ──
@@ -869,6 +886,10 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
     rig_pending: rig_pending,
     rig_due: rig_due,
     full_pending: full_pending,
+    home_gen: match json_int64_opt(base_codec::json_obj_get(fields, "homeGen")) {
+      Some(g) if g >= 0L => g
+      _ => 0L
+    },
   })
 }
 
@@ -982,6 +1003,9 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
   fields.push(("origin", base_codec::json_str(s.origin)))
   fields.push(("station", base_codec::json_str(s.station)))
   fields.push(("workspace", base_codec::json_str(s.workspace)))
+  if s.home_gen > 0L {
+    fields.push(("homeGen", base_codec::json_int64(s.home_gen)))
+  }
   fields.push(("workspace_name", base_codec::json_str(s.workspace_name)))
   match s.workspace_emoji {
     Some(e) => if e != "" { fields.push(("workspace_emoji", base_codec::json_str(e))) }
@@ -1111,14 +1135,48 @@ pub fn read_state(data : String, fs : CloudFs, sep : String = "/") -> Result[Opt
   }
 }
 
-pub fn write_state(data : String, s : CloudState, fs : CloudFs, sep : String = "/") -> Result[Unit, String] {
-  match (fs.write_private_text)(state_path(data, sep=sep), serialize_cloud_state(s)) {
-    Ok(_) => {
-      record_home_ws_for(data, s.workspace)
-      Ok(())
-    }
-    Err(e) => Err(e)
+let CLOUD_STATE_WRITE_MUTEX : Mutex[Int] = Mutex::new(0)
+
+fn with_cloud_write_lock(
+  fs : CloudFs,
+  data : String,
+  sep : String,
+  f : () -> Result[Unit, String],
+) -> Result[Unit, String] {
+  let _g = CLOUD_STATE_WRITE_MUTEX.lock()
+  let res = match fs.with_lock {
+    Some(locker) => locker(cloud_lock_path(data, sep=sep), f)
+    None => f()
   }
+  CLOUD_STATE_WRITE_MUTEX.unlock()
+  res
+}
+
+fn cloud_lock_path(data : String, sep : String = "/") -> String {
+  nodepath::join(sep, [data, "mesh", "cloud.lock"])
+}
+
+pub fn write_state(data : String, s : CloudState, fs : CloudFs, sep : String = "/") -> Result[Unit, String] {
+  with_cloud_write_lock(fs, data, sep, fn() -> Result[Unit, String] {
+    let prev_opt = read_state(data, fs, sep=sep)?
+    let prev_gen = match prev_opt {
+      Some(p) => p.home_gen
+      None => 0L
+    }
+    let base_gen = if s.home_gen > prev_gen { s.home_gen } else { prev_gen }
+    let next_gen = match prev_opt {
+      Some(p) if p.workspace != s.workspace => base_gen + 1L
+      _ => base_gen
+    }
+    s.home_gen = next_gen
+    match (fs.write_private_text)(state_path(data, sep=sep), serialize_cloud_state(s)) {
+      Ok(_) => {
+        let _ = note_in_mem_home_ws(data, s.workspace, next_gen)
+        Ok(())
+      }
+      Err(e) => Err(e)
+    }
+  })
 }
 
 pub fn read_pending_lock(
@@ -1512,6 +1570,7 @@ pub struct CloudStore {
   pub mut skipped_rig_ws : Array[String]
   pub mut skipped_rig_frame : Option[base_codec::Json]
   mut last_cloud_raw : Option[String]
+  mut seen_home_gen : Int64
   mut cached_lock_raw : LockFileState
   mut last_lock_raw : LockFileState
   mut joined_cached_raw : Map[String, LockFileState]
@@ -1602,13 +1661,18 @@ pub fn CloudStore::open(
     skipped_rig_ws: [],
     skipped_rig_frame: None,
     last_cloud_raw: initial_cloud_raw,
+    seen_home_gen: match state { Some(s) => s.home_gen; None => 0L },
     cached_lock_raw: initial_lock_raw,
     last_lock_raw: initial_lock_raw,
     joined_cached_raw: Map::new(),
     joined_lock_raw: initial_joined_lock_raw,
     on_person_chains_saved: None,
   }
-  record_home_ws_for(data, match state { Some(s) => s.workspace; None => "" })
+  let _ = note_in_mem_home_ws(
+    data,
+    match state { Some(s) => s.workspace; None => "" },
+    match state { Some(s) => s.home_gen; None => 0L },
+  )
   sync_station_brand(state)
   store
 }
@@ -1640,10 +1704,16 @@ pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
     Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
     None => None
   }
+  let next_gen = match next_state {
+    Some(s) => s.home_gen
+    None => 0L
+  }
+  let gen_changed = next_gen != self.seen_home_gen
+  self.seen_home_gen = next_gen
   self.state = next_state
-  record_home_ws_for(self.data, next_ws.unwrap_or(""))
+  let _ = note_in_mem_home_ws(self.data, next_ws.unwrap_or(""), next_gen)
   sync_station_brand(next_state)
-  if prev_ws != next_ws {
+  if prev_ws != next_ws || gen_changed {
     self.home_plane = None
     self.peers_current = false
   }
@@ -1775,8 +1845,13 @@ pub fn CloudStore::reload(self : CloudStore) -> Bool {
     Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
     None => None
   }
+  let next_gen = match next_state {
+    Some(s) => s.home_gen
+    None => 0L
+  }
+  self.seen_home_gen = next_gen
   self.state = next_state
-  record_home_ws_for(self.data, next_ws.unwrap_or(""))
+  let _ = note_in_mem_home_ws(self.data, next_ws.unwrap_or(""), next_gen)
   sync_station_brand(next_state)
   let lp = lock_path(self.data, sep=self.sep)
   let home_state = read_lock_file_state(lp, self.fs)
@@ -3405,16 +3480,30 @@ pub fn CloudStore::switch_to_monoid_origin(
 pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
   match self.state {
     Some(s) => {
-      let body = serialize_cloud_state(s)
-      match (self.fs.write_private_text)(state_path(self.data, sep=self.sep), body) {
-        Ok(_) => {
-          self.last_cloud_raw = Some(body)
-          record_home_ws_for(self.data, s.workspace)
-          sync_station_brand(Some(s))
-          Ok(())
+      with_cloud_write_lock(self.fs, self.data, self.sep, fn() -> Result[Unit, String] {
+        let prev_opt = read_state(self.data, self.fs, sep=self.sep)?
+        let prev_gen = match prev_opt {
+          Some(p) => p.home_gen
+          None => self.seen_home_gen
         }
-        Err(e) => Err(e)
-      }
+        let base_gen = if s.home_gen > prev_gen { s.home_gen } else { prev_gen }
+        let next_gen = match prev_opt {
+          Some(p) if p.workspace != s.workspace => base_gen + 1L
+          _ => base_gen
+        }
+        s.home_gen = next_gen
+        let body = serialize_cloud_state(s)
+        match (self.fs.write_private_text)(state_path(self.data, sep=self.sep), body) {
+          Ok(_) => {
+            self.last_cloud_raw = Some(body)
+            self.seen_home_gen = next_gen
+            let _ = note_in_mem_home_ws(self.data, s.workspace, next_gen)
+            sync_station_brand(Some(s))
+            Ok(())
+          }
+          Err(e) => Err(e)
+        }
+      })
     }
     None => Ok(())
   }

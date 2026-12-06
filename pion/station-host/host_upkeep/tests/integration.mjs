@@ -287,6 +287,21 @@ for (const [name, what] of [
   });
 }
 
+test("handover: history=without skips transcripts on both move and move.back while history=with carries them", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w7b-handover-history");
+});
+
+test("handover: two-agent conversation moves together A -> B -> A preserving conv anchor and members_of", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w7b-handover-conversation");
+});
+
+test("handover: placings flush before returning, flush failure rolls back cleanly, and mid-handover receiver reboot drops and retries whole", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w7b-handover-flush");
+});
+
 test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {
   const data = await sandbox(t);
   const ws = join(data,"workspace");

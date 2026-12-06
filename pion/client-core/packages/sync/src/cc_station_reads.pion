@@ -450,7 +450,8 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     // (what moves to another station changed: read again where shown, `#event`'s `move`)
     self.moves_again(st)
   } else if name == "presets" {
-    // (the presets, or the folders offered for one, changed: read again where shown or held)
+    // (the presets, or the folders offered for one, changed: carry preset records and read again where shown or held)
+    self.carry_presets(st)
     self.station_presets_again(st)
   } else if name == "projects" || name == "projectsInfo" {
     self.projects_info_told(st, data)

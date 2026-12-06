@@ -429,6 +429,24 @@ pub fn get_job(db : sql_db::Db, id : String) -> Result[Option[JobRecord], sql_db
   }
 }
 
+/// Bounded lookup of the newest active/paused service claiming `port` (`station/src/store/rows.ts` `JOB_AT_PORT`).
+pub let JOB_AT_PORT_SQL : String =
+"SELECT id, name, port FROM (" +
+" SELECT id, name, port, started_at FROM jobs INDEXED BY jobs_up WHERE state = 'running' AND port = ?1" +
+" UNION ALL" +
+" SELECT id, name, port, started_at FROM jobs INDEXED BY jobs_up WHERE state = 'exited' AND port = ?1" +
+") ORDER BY started_at DESC LIMIT 1"
+
+/// Returns `(id, name, port)` of the newest running or paused (`exited`) service claiming `port`,
+/// using `jobs_up` without scanning unrelated active jobs.
+pub fn job_at_port(db : sql_db::Db, port : Int) -> Result[Option[(String, String, Int)], sql_db::SqlError] {
+  match db.first(JOB_AT_PORT_SQL, [base_codec::json_int(port)]) {
+    Ok(Some(r)) => Ok(Some((row_str(r, "id", ""), row_str(r, "name", ""), row_i64(r, "port", port.to_int64()).to_int())))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
 /// Look up a persisted job's `(state, exit_code, ended_at)` for remote task handover reconciliation.
 /// Distinguishes `Ok(Some(...))` (row found), `Ok(None)` (absent), and `Err(msg)` (DB error).
 pub fn lookup_job_status(

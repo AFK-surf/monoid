@@ -25,6 +25,38 @@ pub struct HandOut {
   pub lang : Words
   // What the chats wait for where they go, as JSON (`{module, id, label}`; "": nothing), handover.ts `stoppedFor`.
   pub stopped_for : String
+  // True when `history: "without"` (handover.ts `noHistory`): transcripts & Antigravity CLI store stay here.
+  pub no_history : Bool
+}
+
+// Sessions handed over with `key`: those sharing its still.fail home chat and its conversation (handover.ts `together`).
+pub fn handover_together(db : sql_db::Db, key : String) -> Array[String] {
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  let add = fn(k : String) -> Unit {
+    if k != "" && !seen.contains(k) {
+      seen.set(k, true)
+      out.push(k)
+    }
+  }
+  add(key)
+  match db.all("SELECT ts.session FROM threads t JOIN thread_sessions ts ON ts.thread=t.id WHERE t.home=?1 AND t.surface IN ('chat','stillfail','ember')", [base_codec::json_str(key)]) {
+    Ok(rows) => {
+      for r in rows {
+        match sql_db::row_val(r, "session") { Str(s) => add(s); _ => () }
+      }
+    }
+    Err(_) => ()
+  }
+  match station_store::conversation_of(db, key) {
+    Ok(anchor) => match station_store::members_of(db, anchor) {
+      Ok(ms) => { for m in ms { add(m) } }
+      Err(_) => ()
+    }
+    Err(_) => ()
+  }
+  out.sort()
+  out
 }
 
 pub fn why_in(lang : Words, key : String, args : Array[(String,String)]) -> String {
@@ -295,10 +327,10 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       ("method",base_codec::json_str("handover.begin")),("keys",station_common::json_str_arr(o.keys)),("ws",base_codec::json_str(o.ws)),
       ("dataDir",base_codec::json_str(o.data)),("accounts",accounts),("nowhere",station_common::json_str_arr(nowhere)),("machines",machines),
       ("connects",match connects_there(db,o.keys,o.here,o.to) { Ok(c) => c; Err(e) => return undo(e,false) }),("described",base_codec::json_arr([])),("stoppedFor",match base_codec::json_parse(o.stopped_for) { Ok(Obj(f)) => base_codec::json_obj(f); _ => base_codec::json_null() }),("bindings",base_codec::json_obj([])),
-      ("runtimeSessions",match runtime_sessions_of(db,o.keys) { Ok(r) => r; Err(e) => return undo(e,false) }),
+      ("runtimeSessions",if o.no_history { base_codec::json_arr([]) } else { match runtime_sessions_of(db,o.keys) { Ok(r) => r; Err(e) => return undo(e,false) } }),
     ]),None) { Ok(b) => b; Err(e) => return undo(e,true) }
     // (the first pass, the chat working: what changes meanwhile is left for the second)
-    let first = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,false,ask,ask_file) { Ok(c) => c; Err(e) => return undo(e,true) }
+    let first = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,false,ask,ask_file,history=!o.no_history) { Ok(c) => c; Err(e) => return undo(e,true) }
     match ask(base_codec::json_obj([("method",base_codec::json_str("handover.place")),("carry",base_codec::json_str(first)),("held",base_codec::json_bool(false))]),None) { Err(e) => return undo(e,true); Ok(_) => () }
     // Held: not in a turn, none starting; its files again, what changed since the first pass.
     for k in o.keys {
@@ -307,7 +339,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     }
     match note_out(w,o,"held",[]) { Err(e) => return undo(e,true); Ok(_) => () }
     match note_out(w,o,"files",[("held",base_codec::json_bool(true))]) { Err(e) => return undo(e,true); Ok(_) => () }
-    let carry = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,true,ask,ask_file) { Ok(c) => c; Err(e) => return undo(e,true) }
+    let carry = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,true,ask,ask_file,history=!o.no_history) { Ok(c) => c; Err(e) => return undo(e,true) }
     match ask(base_codec::json_obj([("method",base_codec::json_str("handover.place")),("carry",base_codec::json_str(carry)),("held",base_codec::json_bool(true))]),None) {
       Ok(placed) => match base_codec::json_get(placed,"missing") {
         Some(Num(n,_)) if n > 0.0 => return undo(why_in(o.lang,"filesMissing",[("n",n.to_int().to_string())]),true)
@@ -441,7 +473,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
     if (!owed && step != "gone" && step != "deciding" && step != "held" && step != "files") || (only != "" && jstr(meta,"to") != only) { continue }
     let update_hold = host_runtime::UpdateHold::acquire()
     let settle_one = fn() -> Unit {
-      let o = HandOut::{data:data,here:here,home:"",id:id,to:jstr(meta,"to"),to_name:jstr(meta,"to"),ws:jstr(meta,"ws"),keys:strs(jget(meta,"keys")),lang:config_lang(w,data),stopped_for:""}
+      let o = HandOut::{data:data,here:here,home:"",id:id,to:jstr(meta,"to"),to_name:jstr(meta,"to"),ws:jstr(meta,"ws"),keys:strs(jget(meta,"keys")),lang:config_lang(w,data),stopped_for:"",no_history:false}
       let ask0 = ask_for(o.to,o.ws)
       let ask = fn(req : base_codec::Json) -> Result[base_codec::Json,String] {
         let fields : Array[(String,base_codec::Json)] = match req { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; c }; _ => [] }

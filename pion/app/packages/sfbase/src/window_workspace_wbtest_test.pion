@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "signals"
 
 // One live view of each workspace at the shells' own level (window_workspace.pion, window_shell.pion): an answer
 // belongs to the life of the shell that asked it, not to a window of the same id after; what is routed to a window
@@ -9,7 +10,7 @@ import "mbt_compat"
 test "an answer asked by a shell is let be once that window closed, even with another window of the same id a shell now" {
   window_shells_reset()
   window_shell_begin(1)
-  let received = mbt_compat::ref_new(0)
+  let received = signals::ref_new(0)
   let answer = shell_answer(fn(n : Int) { received.v = n })
   window_shell_gone(1)
   window_shell_begin(1)
@@ -52,7 +53,7 @@ test "a pinned shell's switch to a workspace another shell shows takes nothing o
   window_shell_begin(2)
   pin_window_workspace("b")
   workspace_window_said("b", 2)
-  let switched = mbt_compat::ref_new(true)
+  let switched = signals::ref_new(true)
   in_shell(1, fn() { switched.v = window_workspace_to("b", fn(_) { }) })
   if switched.v { panic("switched to a workspace another shell shows") }
   if workspace_window_of("b") != Some(2) { panic("the second pinned shell lost its owner mapping") }
@@ -66,6 +67,6 @@ test "a window closed forgets the chat whose notice it took off: another window 
   window_shells_reset()
   notice_cancelled_by.set(3, "ws1/st1/s1")
   window_shell_gone(3)
-  if mbt_compat::ordered_map_get_mapkey(notice_cancelled_by, 3) is Some(_) { panic("kept for a closed window") }
+  if collections::ordered_map_get_mapkey(notice_cancelled_by, 3) is Some(_) { panic("kept for a closed window") }
   window_shells_reset()
 }

@@ -89,6 +89,7 @@ fn mem_cloud_fs() -> station_cloud::CloudFs {
       if station_sys::mkdir_p(path) { Ok(()) } else { Err("cannot create " + path) }
     },
     exists: fn(path : String) -> Bool { station_sys::lstat_raw(path).is_some() },
+    with_lock: Some(fn(path : String, f : () -> Result[Unit, String]) -> Result[Unit, String] { station_ops::with_file_lock(path, f) }),
   }
 }
 

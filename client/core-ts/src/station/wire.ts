@@ -92,6 +92,8 @@ export interface StationWire {
   /// Warms a P2P (iroh) link to a Hub-routed station on demand (e.g. while its detail page is open) so P2P latency is visible.
   warmP2p?(station: StationAddr): Effect.Effect<void, CoreError, Scope.Scope>;
   hubConfigured?(workspace: string): boolean;
+  /// The workspace's Hub link as its own row shows it (hub-wire.ts); null where the workspace has none.
+  hubStatus?(workspace: string): HubStatus | null;
   hubRouted?(station: StationAddr): boolean;
   hubOnline?(station: StationAddr): Effect.Effect<boolean>;
   /// A preview page's WebSocket. Only the mesh carries one.
@@ -106,6 +108,10 @@ export interface StationWire {
   /// stream to the tab's host as it is, both ways (farview.ts). Only the mesh carries one.
   farview?(station: StationAddr, head: RequestHead, screen: string): Effect.Effect<WireSocket, CoreError, Scope.Scope>;
 }
+
+/// A workspace's Hub link: where it is, whether it is up (or on its way back), how many of the workspace's stations it
+/// reaches (their addresses, `<workspace>/<station>`, in order), and its own figures while up.
+export type HubStatus = { host: string; online: boolean; reconnecting: boolean; routedStations: number; routedStationIds: string[]; net: LinkNet | null };
 
 /// What a terminal view asks, as its head line's `terminal` has it (station/src/terminals/terminals.ts `asked`): its
 /// size in cells, whether it types (`control`) and takes it from whoever does (`taken`, 接管), where a new one opens.

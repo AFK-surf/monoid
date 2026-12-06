@@ -140,8 +140,18 @@ struct ChatPut {
   id : String
   archived : Bool
   changed : Bool
+  chat_writes : Int
   before : Option[base_codec::Json]
   after : base_codec::Json
+}
+
+/// Record a tracked `chat` upsert in the active burst: accounts for the SQL `chat` write statement
+/// and notifies `tell_row` only when an unarchived row actually changed in SQLite.
+fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
+  self.rows_told_chat_writes += put.chat_writes.to_int64()
+  if put.changed && !put.archived {
+    self.tell_row(put.id, put.before, Some(put.after))
+  }
 }
 
 /// `#tellChat`: a sidebar row changed, put with what this burst changed already (its first `before`, its last `after`).
@@ -159,6 +169,12 @@ fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[ba
 fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.rows_told.clear()
   self.rows_told_at.clear()
+  self.rows_told_untracked = false
+  self.rows_told_chat_writes = 0L
+  self.rows_told_chat_gen = match self.chat_gen_of {
+    Some(f) => f()
+    None => -1L
+  }
 }
 
 /// A sidebar row as the account's database holds it (`chats.ts` `#chatRow`: its record with `unread` of its column).
@@ -192,11 +208,26 @@ fn StationEvents::tell_rows_gone(self : StationEvents, b : sql::Burst, cond : St
 /// What this burst told of the rows, handed on once it committed (`data.ts` `#chatsChanged`; `first`: the station's
 /// rows read for the first time).
 fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
-  if self.rows_told.length() == 0 {
-    return
+  let gen_before = self.rows_told_chat_gen
+  let untracked = self.rows_told_untracked
+  let tracked_writes = self.rows_told_chat_writes
+  let gen_after = match self.chat_gen_of {
+    Some(f) => f()
+    None => -1L
   }
   let rows = self.rows_told.copy()
   self.rows_told_clear()
+  let observed_writes = gen_after - gen_before
+  // Fail-closed window invariant: only advance search caches incrementally when no untracked write
+  // occurred AND the exact count of SQL `chat` write statements observed during the burst matches
+  // the tracked writes registered through `note_chat_put` / `tell_rows_gone`.
+  if !untracked && gen_before >= 0L && observed_writes > 0L && observed_writes == tracked_writes {
+    let scb = self.on_search_rows_committed
+    scb(self.station, rows, gen_before, gen_after)
+  }
+  if rows.length() == 0 {
+    return
+  }
   let cb = self.on_rows_changed
   cb(self.station, rows, first)
 }
@@ -400,18 +431,22 @@ fn upsert_chat_change_in_burst(
   }
   if same_row {
     let mut changed = false
+    let mut chat_writes = 0
     match existing {
       Some(r) if sql::col_double(r, 0) != ord => {
         match b.run("UPDATE chat SET ord = ? WHERE station = ? AND archived = ? AND id = ?", params=[
           base_codec::json_num(ord), base_codec::json_str(station), base_codec::json_int(archived), base_codec::json_str(cid),
         ]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(n) => changed = n > 0
+          sql::SqlResult::Ok(n) => {
+            changed = n > 0
+            chat_writes = 1
+          }
         }
       }
       _ => ()
     }
-    return sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed, before, after })
+    return sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed, chat_writes, before, after })
   }
   match b.run(sql_chat_upsert(), params=[
     base_codec::json_str(station),
@@ -444,7 +479,7 @@ fn upsert_chat_change_in_burst(
           _ => ()
         }
       }
-      sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed: writes > 0, before, after })
+      sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed: writes > 0, chat_writes: 1, before, after })
     }
   }
 }
@@ -702,9 +737,10 @@ fn set_read_in_burst(
 }
 
 /// Update a boolean field (`hidden` or `muted`) on all `chat` rows of `(station, thread)`.
-fn patch_chats_for_thread_bool_in_burst(
+/// Marks `rows_told_untracked = true` whenever any `chat` row is updated so active search caches fail closed.
+fn StationEvents::patch_chats_for_thread_bool_in_burst(
+  self : StationEvents,
   b : sql::Burst,
-  station : String,
   thread : Int,
   field : String,
   flag_val : Bool,
@@ -715,7 +751,7 @@ fn patch_chats_for_thread_bool_in_burst(
     " AND NOT EXISTS (SELECT 1 FROM shared_sidecar WHERE station = chat.station AND id = chat.id)"
   } else { "" }
   match b.all("SELECT archived, id, json FROM chat WHERE station = ? AND thread = ?" + legacy, params=[
-    base_codec::json_str(station),
+    base_codec::json_str(self.station),
     base_codec::json_int(thread),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -729,12 +765,15 @@ fn patch_chats_for_thread_bool_in_burst(
             let updated = j_set_field(cj, field, base_codec::json_bool(flag_val))
             match b.run("UPDATE chat SET json = ? WHERE station = ? AND archived = ? AND id = ?", params=[
               base_codec::json_str(base_codec::json_stringify(updated)),
-              base_codec::json_str(station),
+              base_codec::json_str(self.station),
               base_codec::json_int(arch),
               base_codec::json_str(cid),
             ]) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => changed.push(cid)
+              sql::SqlResult::Ok(_) => {
+                self.rows_told_untracked = true
+                changed.push(cid)
+              }
             }
           }
           base_codec::JsonParseResult::Err(_) => ()

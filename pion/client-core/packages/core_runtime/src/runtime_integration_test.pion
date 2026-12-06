@@ -106,6 +106,7 @@ struct Harness {
   // (`workspace_pref` rows, by `<workspace>\u{1}<key>`, and stations' overviews, by address)
   prefs : Map[String, String]
   overviews : Map[String, String]
+  station_fits : Map[String, Int]
   // (stations' other documents (`memory\n<key>`), by `<address>\u{1}<kind>`)
   station_docs : Map[String, String]
   // (rows read by a statement whole, by the statement: a chat's entries, its thread, its row)
@@ -314,6 +315,7 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
       None => ()
     }
   }
+  let mut run_changes = 0
   if stmt == "SELECT json FROM account_doc WHERE name = ?" {
     match docs.get(param_text(p, 0)) {
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(j)]))
@@ -356,6 +358,8 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
               _ => ()
             }
             selected
+          } else if stmt.starts_with("SELECT profiled ") {
+            sync::project_overview_profiled(doc)
           } else { doc }
           rows.push(base_codec::json_arr([base_codec::json_int(1), base_codec::json_str(base_codec::json_stringify(part))]))
         }
@@ -375,7 +379,25 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
         None => ()
       }
     }
+  } else if stmt == sync::sql_station_overview_upsert() {
+    let addr = param_text(p, 0)
+    let json = param_text(p, 1)
+    if self.overviews.get(addr) != Some(json) {
+      self.overviews.set(addr, json)
+      run_changes = 1
+    }
+  } else if stmt == "INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)" {
+    self.station_fits.set(param_text(p, 0) + "\u{1}" + param_text(p, 1), sql::col_int(p, 2))
+    run_changes = 1
+  } else if stmt == "SELECT readable FROM station_fit WHERE address = ? AND shapes = ?" {
+    match self.station_fits.get(param_text(p, 0) + "\u{1}" + param_text(p, 1)) {
+      Some(v) => rows.push(base_codec::json_arr([base_codec::json_int(v)]))
+      None => ()
+    }
   } else if stmt == "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, ?, ?, ?)" {
+    if param_text(p, 1) == "overview" {
+      self.overviews.set(param_text(p, 0), param_text(p, 2))
+    }
     self.station_docs.set(param_text(p, 0) + "\u{1}" + param_text(p, 1), param_text(p, 2))
   } else if stmt == "DELETE FROM station WHERE address = ? AND kind = ?" {
     self.station_docs.remove(param_text(p, 0) + "\u{1}" + param_text(p, 1))
@@ -430,7 +452,7 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     }
   }
   if op == "sql.run" {
-    shell::AskResult::Ok(base_codec::json_int(0))
+    shell::AskResult::Ok(base_codec::json_int(run_changes))
   } else {
     shell::AskResult::Ok(base_codec::json_arr(rows))
   }
@@ -498,7 +520,7 @@ fn Harness::new(
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], open_error: Map::new(), fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [] }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], open_error: Map::new(), fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_fits: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [] }
   holder.push(h)
   h
 }

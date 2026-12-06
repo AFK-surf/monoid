@@ -54,6 +54,7 @@ import { SendTrace } from "./station/send-trace.ts";
 import { StationTopics } from "./station/topics.ts";
 import type { StationWire } from "./station/wire.ts";
 import { HubConnectors } from "./station/hub-connectors.ts";
+import { HubShown } from "./station/hub-shown.ts";
 import { type Mesh, readDeviceId } from "./mesh.ts";
 import { credentialsFor, meshWire } from "./station/mesh-wire.ts";
 import type { Iroh } from "./iroh.ts";
@@ -191,6 +192,7 @@ export class Inner {
   cloudSync!: CloudSync;
   stations!: StationsSync;
   hubConnectors!: HubConnectors;
+  hubShown!: HubShown;
   stationTopics!: StationTopics;
   views!: Views;
   /// The iroh this host has, and the mesh over it once up (mesh.ts).
@@ -509,6 +511,8 @@ export class Core {
       inner.hubConnectors = new HubConnectors(inner);
       inner.stationTopics = new StationTopics(inner, inner.stations);
       inner.router.owners.push(inner.stationTopics);
+      inner.hubShown = new HubShown(inner);
+      inner.router.owners.push(inner.hubShown);
       installStationCalls();
       installScreens();
       installTerminals();

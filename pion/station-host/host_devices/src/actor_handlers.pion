@@ -78,6 +78,9 @@ fn handle_command(
     DeviceCommand::SetStationId(sid) => { store.station_id = sid }
     DeviceCommand::TouchPhoneGrant(gid) => { let _ = store.touch_phone_grant(gid, now_ms) }
     DeviceCommand::ThreadChanged(tid) => { notify_phone_title_changes(store, event_subs, tid) }
+    DeviceCommand::SessionArchived(session) => {
+      handle_session_archived_with(store, rig_reqs, session, spawn_rig_outbox_dispatch(s, actor_mailbox))
+    }
     DeviceCommand::ReleaseDoorTunnel(gid, tok) => {
       host_runtime::cancel(tok)
       match doors.get(gid) {
@@ -363,10 +366,13 @@ fn handle_command(
       install_rig_host_bridge(rig_mod, bridge)
     }
     DeviceCommand::RigHeard(ws, rig_id, describe_json) => {
-      handle_rig_heard_and_flush(store, rig_reqs, rig_reqs.outbox, ws, rig_id, describe_json, now_ms)
+      handle_rig_heard_async_with(store, rig_reqs, ws, rig_id, describe_json, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
     DeviceCommand::RigOutboxEnqueue(ws, rig_id, kind, body_json, reply) => {
       handle_rig_outbox_enqueue_and_flush(store, rig_reqs, rig_reqs.outbox, ws, rig_id, kind, body_json, now_ms, reply)
+    }
+    DeviceCommand::RigOutboxAsyncDone(ws, rig_id, deleted, grant_outcomes, had_transient) => {
+      handle_rig_outbox_async_done_with(store, rig_reqs, ws, rig_id, deleted, grant_outcomes, had_transient, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
     DeviceCommand::RigWorkspaceSnapshot(ws, rig_ids, reply) => {
       handle_rig_workspace_snapshot(store, rig_reqs, rig_reqs.outbox, ws, rig_ids, now_ms, reply)

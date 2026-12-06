@@ -79,7 +79,7 @@ const REPO = process.env.STILLFAIL_NATIVE_REPO ?? "AFK-surf/monoid";
 const RELEASE = process.env.STILLFAIL_NATIVE_RELEASE ?? "native-artifacts";
 /// The store of the parts prebuilt on a development machine (`prebuild`): the releases bucket's natives/, served by
 /// still.fail cloud (install.ts releaseType) to anyone, as the release is by GitHub.
-const STORE = process.env.STILLFAIL_NATIVE_STORE ?? "https://app.still.fail/releases/natives";
+const STORE = process.env.STILLFAIL_NATIVE_STORE ?? "https://app.monoid.build/releases/natives";
 /// GitHub and its API, where the release is (others only for scripts/native-download-test.mjs's server of its own).
 const GITHUB = process.env.STILLFAIL_NATIVE_GITHUB ?? "https://github.com";
 const GITHUB_API = process.env.STILLFAIL_NATIVE_GITHUB_API ?? "https://api.github.com";
@@ -88,7 +88,7 @@ const GITHUB_API = process.env.STILLFAIL_NATIVE_GITHUB_API ?? "https://api.githu
 /// original Host and TLS name, and leave GitHub and any other store or redirect to the machine's usual routing.
 export async function fetchNative(at: string, init: RequestInit = {}, redirects = 0): Promise<Response> {
   const url = new URL(at), dns = process.env.STILLFAIL_DIRECT_DNS;
-  if (!dns || url.protocol !== "https:" || url.hostname !== "app.still.fail" || (init.method && init.method !== "GET")) return fetch(at, init);
+  if (!dns || url.protocol !== "https:" || (url.hostname !== "app.monoid.build" && url.hostname !== "app.still.fail") || (init.method && init.method !== "GET")) return fetch(at, init);
   if (redirects > 20) throw new Error("too many native store redirects");
   try {
     const resolver = new Resolver();

@@ -56,7 +56,7 @@ fn policy_base_of(name : String) -> PolicyBase {
   // HOME_LASTING and LASTING (`homeLasting` reads nothing here)
   if name == "chats" || name == "longJobs" || name == "changelog" || name == "workspace" || name == "stations" ||
   name == "profiles" || name == "connects" || name == "stationNet" || name == "archive" || name == "usage" ||
-  name == "stationUpdates" || name == "screens" || name == "terminals" {
+  name == "stationUpdates" || name == "screens" || name == "terminals" || name == "hub" {
     return pb_lasting()
   }
   if name == "chat" {

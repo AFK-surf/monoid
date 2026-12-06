@@ -1,3 +1,4 @@
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -205,7 +206,7 @@ fn hub_slack_setup_node(
   admin : (String, mbt_compat::MbtJson, (mbt_compat::MbtJson) -> Unit) -> Unit, refresh : () -> Unit,
 ) -> Unit {
   let teams = fn() {
-    mbt_compat::arr_filter_map(settings::items(slack.get(), "slackTeams"), fn(row) {
+    collections::arr_filter_map(settings::items(slack.get(), "slackTeams"), fn(row) {
       let id = settings::text(Some(row), "teamId")
       if id == "" { None } else { Some((id, settings::text(Some(row), "name"))) }
     })
@@ -238,7 +239,7 @@ fn hub_slack_setup_node(
     })
   }, disabled=fn() { team.get() == "" || busy.get() }) |> ignore
   sf::field_node(v, fn() { sf::t("web-pages.connect.hub.slackApp") }, fn(f) {
-    sf::select_node(f, fn() { app_id.get() }, fn() { mbt_compat::arr_map(apps(), fn(a) {
+    sf::select_node(f, fn() { app_id.get() }, fn() { collections::arr_map(apps(), fn(a) {
       (settings::text(Some(a), "appId"), settings::text(Some(a), "name"))
     }) }, fn(id) { app_id.set(id) }, label=fn() { sf::t("web-pages.connect.hub.slackApp") })
   })

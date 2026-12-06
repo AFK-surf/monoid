@@ -1186,7 +1186,7 @@ jobs:
             fi
             name="${want%%:*}-${want#*:}-$k.tar.gz"
             # (the store answers GET, ranges too, not HEAD; the release's download a redirect)
-            if curl -fs --max-time 30 -r 0-0 -o /dev/null "https://app.still.fail/releases/natives/$name"; then echo "$name: in the store"
+            if curl -fs --max-time 30 -r 0-0 -o /dev/null "https://app.monoid.build/releases/natives/$name"; then echo "$name: in the store"
             elif curl -fsI --max-time 30 -o /dev/null "https://github.com/$GITHUB_REPOSITORY/releases/download/native-artifacts/$name"; then echo "$name: in the release"
             else echo "$name: in neither, built here"; missing="$missing $want"; fi
           done
@@ -1285,7 +1285,7 @@ jobs:
         if: steps.missing.outputs.list != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           MISSING: ${{ steps.missing.outputs.list }}
         run: |
           r=$(printf '%s\n' $MISSING | grep -c '^reader:' || true)

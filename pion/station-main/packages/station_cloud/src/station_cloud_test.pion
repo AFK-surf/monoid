@@ -34,6 +34,7 @@ fn MemCloudFs::as_fs(self : MemCloudFs) -> CloudFs {
     },
     mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
     exists: fn(p : String) -> Bool { self.files.contains(p) },
+    with_lock: None,
   }
 }
 
@@ -210,6 +211,7 @@ fn sample_cloud_state(ws : String) -> CloudState {
     rig_pending: Map::new(),
     rig_due: [],
     full_pending: Map::new(),
+    home_gen: 0L,
   }
 }
 
@@ -699,6 +701,7 @@ test "R2 #1: fail-closed read_lock and load_key on I/O error" {
     rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
     mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
     exists: fn(_p : String) -> Bool { true },
+    with_lock: None,
   }
   match read_lock("/d", err_fs) {
     Some(kl) => {
@@ -1054,6 +1057,7 @@ test "R2 #5: join_workspace propagates write_state ENOSPC error" {
     rename_file: base_fs.rename_file,
     mkdir_p: base_fs.mkdir_p,
     exists: base_fs.exists,
+    with_lock: None,
   }
   let key = match StationKey::from_seed(must_hex(test_station_seed)) {
     Ok(k) => k
@@ -1359,6 +1363,7 @@ test "R3 #5: home promotion ENOSPC on cloud.json rolls back pending hash and old
     rename_file: base_fs.rename_file,
     mkdir_p: base_fs.mkdir_p,
     exists: base_fs.exists,
+    with_lock: None,
   }
   let key = match StationKey::from_seed(must_hex(test_station_seed)) {
     Ok(k) => k
@@ -1410,6 +1415,7 @@ test "R3 #6: LockBodies::take / take_bodies writes disk before mutating memory (
     rename_file: base_fs.rename_file,
     mkdir_p: base_fs.mkdir_p,
     exists: base_fs.exists,
+    with_lock: None,
   }
   let store = CloudStore::open("/d", flaky_fs)
   let _ = store.take_lock([make_genesis_entry("ws_bod")], Some(1700000010.0))
@@ -1642,6 +1648,7 @@ test "R4 #3: fs.bytes null + fs.lstat non-null fails closed on read_lock and loa
     rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
     mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
     exists: fn(_p : String) -> Bool { true },
+    with_lock: None,
   }
   match read_lock("/d", eacces_cloud_fs) {
     Some(kl) => match kl.state {
@@ -1733,6 +1740,7 @@ test "R5 #2: untraversable parent dir (chmod 0000: bytes=null, lstat(path)=null,
     rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
     mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
     exists: fn(_p : String) -> Bool { false },
+    with_lock: None,
   }
   match (cloud_fs_chmod0.read_text)("/d/mesh/lock.json") {
     Err(msg) => assert_true(msg.contains("cannot read existing file or directory"))

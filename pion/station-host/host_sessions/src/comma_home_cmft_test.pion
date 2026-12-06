@@ -153,6 +153,35 @@ test "comma-home-index: persistent isolation, lone surrogate vs U+FFFD UTF-16LE 
     valid=fn() -> Bool { comma_build_scope_still_valid_ver(dir, "ws-A", ver_a, stopping) },
   ) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(sc_aba == 0 && tc_aba == 0, "A -> B -> A stale build commits 0 changes")
+
+  // 6. Atomic homeGen in cloud.json: real station_cloud::write_state toggles ws-A -> ws-B -> ws-A
+  //    with ZERO intermediate reload on cstore; reading home_workspace_gen BEFORE reload_state_if_changed
+  //    must NOT consume cstore's pending reload!
+  let ver_before_xproc = station_cloud::home_workspace_gen(dir)
+  let fs_wr = cps_cloud_fs()
+  let st_cur = match station_cloud::read_state(dir, fs_wr) {
+    Ok(Some(s)) => s
+    _ => panic("read_state ws-A")
+  }
+  let st_b = station_cloud::CloudState::{ ..st_cur, workspace: "ws-B" }
+  debug_assert(station_cloud::write_state(dir, st_b, fs_wr).is_ok(), "write_state ws-B")
+  let st_a2 = station_cloud::CloudState::{ ..st_b, workspace: "ws-A" }
+  debug_assert(station_cloud::write_state(dir, st_a2, fs_wr).is_ok(), "write_state ws-A again")
+  // Read home_workspace_gen FIRST (before cstore.reload_state_if_changed):
+  let ver_after_xproc = station_cloud::home_workspace_gen(dir)
+  debug_assert(ver_after_xproc >= ver_before_xproc + 2L, "home_workspace_gen sees atomic cloud.json homeGen bump")
+  // cstore.reload_state_if_changed() MUST STILL return true (read-only home_workspace_gen did not swallow it)!
+  debug_assert(cstore.reload_state_if_changed(), "reload_state_if_changed still sees atomic A -> B -> A even after prior home_workspace_gen query")
+  debug_assert(!comma_build_scope_still_valid_ver(dir, "ws-A", ver_before_xproc, stopping), "cross-process A -> B -> A invalidates in-flight build")
+  let (sc_xp, tc_xp) = match comma_apply_rows(
+    jdb,
+    [StationRows::{ station: None, usage: None, chats: [] }],
+    [],
+    "2026-11-01",
+    true,
+    valid=fn() -> Bool { comma_build_scope_still_valid_ver(dir, "ws-A", ver_before_xproc, stopping) },
+  ) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(sc_xp == 0 && tc_xp == 0, "cross-process A -> B -> A stale build commits 0 changes")
   jdb.close()
   age_test_rm(dir)
 }

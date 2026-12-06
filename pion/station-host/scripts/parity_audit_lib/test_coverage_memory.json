@@ -40,7 +40,7 @@
   },
   {
     "ts_file": "station/test/memory-dirs-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_upkeep/src/process_watch_test.pion",
@@ -61,13 +61,17 @@
       {
         "file": "pion/station-host/host_upkeep/src/memory_follow_builder_bounded_parity_test.pion",
         "test": "wave2 memory-runners-bounded & dirs-bounded: set_query_observer 40 vs 400 invariance on production runner_name_sessions & resolve_session_dir_arguments"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_follow_builder_bounded_parity_test.pion",
+        "test": "memory-dirs-bounded parity: live directory takes precedence while old archived answer remains cached across delete/reinsert"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "liveMemory in-memory archived-answer cache retention across delete/reinsert (memory-dirs-bounded.test.ts:54,112)"
+    "bugs_fixed": [
+      "Added bounded ArchivedDirCache and session_at_dir in host_upkeep/src/process_watch_run.pion (1:1 with jobs/memory.ts sessionAt) so live directory matches always beat cached archived answers while archived answers stay cached across delete/reinsert"
     ],
-    "notes": "Production station_store::session_directory_lookup and host_upkeep::resolve_session_dir_arguments are verified with db.set_query_observer 40 vs 400 VM-step/row/query invariance and EXPLAIN QUERY PLAN (zero full-table SCAN sessions); Node liveMemory's in-memory archived-answer cache retention remains partial."
+    "missing_assertions": [],
+    "notes": "Full parity closed: 40 vs 400 VM-step/row/query invariance with EXPLAIN QUERY PLAN (zero full-table SCAN sessions), live-over-archived precedence, unindexed/dirty fallback, and live resolve_session_by_proc_cwd per-data ArchivedDirCache reuse across delete/reinsert."
   },
   {
     "ts_file": "station/test/memory-edit.test.ts",

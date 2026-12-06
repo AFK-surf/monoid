@@ -1,7 +1,10 @@
+import "collections"
+import "dmath"
 import "mbt_compat"
 import "settings"
 import "sf"
 import "ui"
+import "utf16"
 
 // The trackpad's hand beyond a tap (screen_stage.pion): its pointer lifted while a hold holds its left button (u.grab,
 // screen_grab_node), 长按右键's three ways a hold goes (moved, a drag; let go there, a right click; held on, its menu
@@ -97,7 +100,7 @@ test "a trackpad's hold lifts its pointer as the left button goes down, sets it 
     // 长按右键 off: the left button down at its hold, up as it is let go, as it always was
     let ps = r.pointer_since(from)
     { let p = presses_of(ps); if !(p == [("down", btn_primary), ("up", btn_primary)]) { panic("presses at \{fps}: \{p.length()}") } }
-    seen.push(mbt_compat::double_round((lifted.1 - t0) * 1000.0).to_int().to_string())
+    seen.push(dmath::round_half_up((lifted.1 - t0) * 1000.0).to_int().to_string())
     screen_done(r.t)
   }
   // (the same moments at every rate)
@@ -140,7 +143,7 @@ test "长按右键 on: a hold sends nothing yet; moved, it drags from where it p
     { let p = presses_of(ps); if !(p == [("down", btn_primary), ("up", btn_primary)]) { panic("presses at \{fps}") } }
     // (down where it pointed as it was held, the moves with it held, the pointer on to the right)
     { if !close_to(ps[0].2, start.0) { panic("down not where it pointed at \{fps}") } }
-    { if !mbt_compat::arr_iter(ps).all(fn(p) { p.0 != "move" || p.1 == btn_primary }) { panic("a move not held at \{fps}") } }
+    { if !collections::arr_iter(ps).all(fn(p) { p.0 != "move" || p.1 == btn_primary }) { panic("a move not held at \{fps}") } }
     { if !(ps[ps.length() - 1].2 > start.0 + 0.05) { panic("did not drag right at \{fps}") } }
     { if u.grab.untracked().0 { panic("still lifted at \{fps}") } }
     { if r.t.haptics().contains(ui::ContextClick) { panic("a right click felt at \{fps}") } }
@@ -202,7 +205,7 @@ test "长按右键 on: held on, its menu opens there (a whole right click, none 
     r.t.release(px + 60.0, py + 36.0)
     let ps = r.pointer_since(from)
     { let p = presses_of(ps); if !(p == [("down", btn_secondary), ("up", btn_secondary), ("down", btn_primary), ("up", btn_primary)]) { panic("chosen presses at \{fps}") } }
-    { if !mbt_compat::arr_iter(ps).all(fn(p) { p.0 != "move" || p.1 == 0 }) { panic("a move over the menu held at \{fps}") } }
+    { if !collections::arr_iter(ps).all(fn(p) { p.0 != "move" || p.1 == 0 }) { panic("a move over the menu held at \{fps}") } }
     { if !(ps[ps.length() - 1].2 > ps[0].2) { panic("clicked where it was, not where it went, at \{fps}") } }
     { if !none_held(ps) { panic("a button left held at \{fps}") } }
     screen_done(r.t)
@@ -229,7 +232,7 @@ test "长按右键 on: called off or made only looking while held, nothing sent 
   let from = r.inputs().length()
   r.t.press_at(px, py)
   r.t.run_for(screen_hold_ms + 50.0)
-  r.state("live", control=false, others=[], more=mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
   { if r.ui().grab.untracked().0 { panic("only looking, still lifted") } }
   r.t.run_for(screen_menu_hold_ms)
   r.t.release(px, py)
@@ -267,7 +270,7 @@ test "dragging on the trackpad, another finger takes the drag over as the first 
     let ps_mid = r.pointer_since(from)
     { let p = presses_of(ps_mid); if !(p == [("down", btn_primary)]) { panic("let go as fingers changed at \{fps}") } }
     { if !(u.pad.at().0 > at_edge + 0.02 && u.pad.at().0 < 1.0) { panic("did not drag on at \{fps}: \{at_edge} → \{u.pad.at().0}") } }
-    { if !mbt_compat::arr_iter(ps_mid).all(fn(p) { p.0 != "move" || p.1 == btn_primary }) { panic("a move not held at \{fps}") } }
+    { if !collections::arr_iter(ps_mid).all(fn(p) { p.0 != "move" || p.1 == btn_primary }) { panic("a move not held at \{fps}") } }
     // (each move on from the last: none back past where it was)
     let mut last = 0.0
     for p in ps_mid {
@@ -279,7 +282,7 @@ test "dragging on the trackpad, another finger takes the drag over as the first 
     r.t.release(bx + 36.0, by)
     let ps = r.pointer_since(from)
     { let p = presses_of(ps); if !(p == [("down", btn_primary), ("up", btn_primary)]) { panic("presses at \{fps}") } }
-    { if wheels_of(mbt_compat::arr_view(mbt_compat::array_slice_clamp(r.inputs(), from, r.inputs().length()))).length() != 0 { panic("scrolled at \{fps}") } }
+    { if wheels_of(collections::array_slice_clamp(r.inputs(), from, r.inputs().length())).length() != 0 { panic("scrolled at \{fps}") } }
     { if u.zoom.zoomed_at(r.t.time()) != zoom_was { panic("zoomed at \{fps}") } }
     { if u.grab.untracked().0 { panic("still lifted at \{fps}") } }
     screen_done(r.t)
@@ -303,7 +306,7 @@ test "a second finger's quick tap while the first moves the pointer clicks where
     r.t.draw()
     let tapped = r.pointer_since(from)
     { let p = presses_of(tapped); if !(p == [("down", btn_primary), ("up", btn_primary)]) { panic("tap presses at \{fps}") } }
-    { let d = mbt_compat::arr_filter(tapped, fn(p) { p.0 == "down" }); if !close_to(d[0].2, at.0) { panic("not clicked where it pointed at \{fps}") } }
+    { let d = collections::arr_filter(tapped, fn(p) { p.0 == "down" }); if !close_to(d[0].2, at.0) { panic("not clicked where it pointed at \{fps}") } }
     { if !r.t.haptics().contains(ui::KeyboardTap) { panic("no click felt at \{fps}") } }
     // the first moves on, unheld
     for i in 1..=4 {
@@ -313,7 +316,7 @@ test "a second finger's quick tap while the first moves the pointer clicks where
     let ps = r.pointer_since(from)
     { if presses_of(ps).length() != 2 { panic("more pressed after the tap at \{fps}") } }
     { if !(u.pad.at().0 > at.0) { panic("did not move on after the tap at \{fps}") } }
-    { if !mbt_compat::arr_iter(ps).all(fn(p) { p.0 != "move" || p.1 == 0 }) { panic("a move held at \{fps}") } }
+    { if !collections::arr_iter(ps).all(fn(p) { p.0 != "move" || p.1 == 0 }) { panic("a move held at \{fps}") } }
     screen_done(r.t)
   }
 }
@@ -335,8 +338,8 @@ test "a second finger held past a tap's time or moved is no tap: the two fingers
   r.t.run_for(still_before_ms)
   r.t.touch(6, bx, by - 96.0)
   r.t.release(ax + 40.0, ay - 96.0)
-  let ins = mbt_compat::array_slice_clamp(r.inputs(), from, r.inputs().length())
-  { if wheels_of(mbt_compat::arr_view(ins)).length() == 0 { panic("no scroll") } }
+  let ins = collections::array_slice_clamp(r.inputs(), from, r.inputs().length())
+  { if wheels_of(ins).length() == 0 { panic("no scroll") } }
   { if presses_of(r.pointer_since(from)).length() != 0 { panic("clicked") } }
   screen_done(r.t)
 }
@@ -420,10 +423,10 @@ test "长按右键 is kept on this device: chosen, the core told screenHoldMenu 
   open_gestures(r)
   r.tap_label(tr("web-pages.screen.holdMenu"))
   r.t.draw()
-  { let p = mbt_compat::arr_last(r.told("prefs.set")); if settings::text(p, "screenHoldMenu") != "on" { panic("not told on") } }
+  { let p = collections::arr_last(r.told("prefs.set")); if settings::text(p, "screenHoldMenu") != "on" { panic("not told on") } }
   r.tap_label(tr("web-pages.screen.holdMenu"))
   r.t.draw()
-  { let p = mbt_compat::arr_last(r.told("prefs.set")); if !(settings::field(p, "screenHoldMenu") is Some(mbt_compat::MbtJson::Null)) { panic("not told off") } }
+  { let p = collections::arr_last(r.told("prefs.set")); if !(settings::field(p, "screenHoldMenu") is Some(mbt_compat::MbtJson::Null)) { panic("not told off") } }
   shut(r)
   { if r.t.find(tr("web-pages.screen.quick")) is Some(_) { shut(r) } }
   screen_done(r.t)
@@ -437,7 +440,7 @@ test "长按右键 is kept on this device: chosen, the core told screenHoldMenu 
 ///|
 test "only looking, 手势说明 says what moves the picture here alone: the zoom and the map, nothing that drives it" {
   let r = screen_rig()
-  r.state("live", control=false, others=[], more=mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
   r.config()
   r.frame(1000.0)
   r.t.run_for(screen_double_tap_ms)
@@ -596,8 +599,8 @@ test "手势说明 and 控制中心 stand on one words' line, upright in a sheet
     let picture = gesture_words_at(r, tr("web-pages.screen.picture"))
     let row = gesture_words_at(r, tr("web-pages.screen.quality"))
     let look = gesture_words_at(r, tr("android-misc.screen.look"))
-    { let xs = [quick.0, tile.0, picture.0, row.0, look.0]; if !gesture_lined_up(xs) { panic(at + " 控制中心 starts apart: " + mbt_compat::arr_map(xs, fn(x) { x.to_string() }).join(", ")) } }
-    { let xs = [quick.0 + quick.1, picture.0 + picture.1]; if !gesture_lined_up(xs) { panic(at + " 控制中心 ends apart: " + mbt_compat::arr_map(xs, fn(x) { x.to_string() }).join(", ")) } }
+    { let xs = [quick.0, tile.0, picture.0, row.0, look.0]; if !gesture_lined_up(xs) { panic(at + " 控制中心 starts apart: " + collections::arr_map(xs, fn(x) { x.to_string() }).join(", ")) } }
+    { let xs = [quick.0 + quick.1, picture.0 + picture.1]; if !gesture_lined_up(xs) { panic(at + " 控制中心 ends apart: " + collections::arr_map(xs, fn(x) { x.to_string() }).join(", ")) } }
     shut(r)
     screen_done(r.t)
     // 手势说明: 长按右键, its note, 触控板操控, a gesture's row, 指针与拖拽
@@ -605,12 +608,12 @@ test "手势说明 and 控制中心 stand on one words' line, upright in a sheet
     desktop_live(r)
     open_gestures(r)
     let switch = gesture_words_at(r, tr("web-pages.screen.holdMenu"))
-    let note = gesture_words_at(r, mbt_compat::str_exact_view(tr("web-pages.screen.holdMenuNote"), end=4))
+    let note = gesture_words_at(r, utf16::exact_view(tr("web-pages.screen.holdMenuNote"), end=4))
     let head = gesture_words_at(r, tr("web-pages.screen.gestures.pad"))
     let first = gesture_said_at(r, tr("web-pages.screen.gestures.move.title") + ", " + tr("web-pages.screen.gestures.move.note"))
     let drag = gesture_words_at(r, tr("web-pages.screen.gestures.drag"))
-    { let xs = [switch.0, note.0, head.0, first.0, drag.0]; if !gesture_lined_up(xs) { panic(at + " 手势说明 starts apart: " + mbt_compat::arr_map(xs, fn(x) { x.to_string() }).join(", ")) } }
-    { let xs = [note.0 + note.1, head.0 + head.1, first.0 + first.1, drag.0 + drag.1]; if !gesture_lined_up(xs) { panic(at + " 手势说明 ends apart: " + mbt_compat::arr_map(xs, fn(x) { x.to_string() }).join(", ")) } }
+    { let xs = [switch.0, note.0, head.0, first.0, drag.0]; if !gesture_lined_up(xs) { panic(at + " 手势说明 starts apart: " + collections::arr_map(xs, fn(x) { x.to_string() }).join(", ")) } }
+    { let xs = [note.0 + note.1, head.0 + head.1, first.0 + first.1, drag.0 + drag.1]; if !gesture_lined_up(xs) { panic(at + " 手势说明 ends apart: " + collections::arr_map(xs, fn(x) { x.to_string() }).join(", ")) } }
     shut(r)
     { if r.t.find(tr("web-pages.screen.quick")) is Some(_) { shut(r) } }
     screen_done(r.t)
@@ -655,10 +658,10 @@ test "控制中心's rows, upright in a sheet and on its side in a panel: their 
       let (cx, cy) = (x + rw / 2.0, y + rh / 2.0)
       r.t.move_to(cx, cy)
       r.t.run_for(ui::move_most_ms)
-      { let faults = mbt_compat::arr_concat(r.t.audit(), r.t.corner_faults()); if !(faults == []) { panic(at + " lit: " + faults.join("; ")) } }
+      { let faults = collections::arr_concat(r.t.audit(), r.t.corner_faults()); if !(faults == []) { panic(at + " lit: " + faults.join("; ")) } }
       r.t.press_at(cx, cy)
       r.t.run_for(ui::move_most_ms)
-      { let faults = mbt_compat::arr_concat(r.t.audit(), r.t.corner_faults()); if !(faults == []) { panic(at + " pressed: " + faults.join("; ")) } }
+      { let faults = collections::arr_concat(r.t.audit(), r.t.corner_faults()); if !(faults == []) { panic(at + " pressed: " + faults.join("; ")) } }
       // (let go away from it: nothing done)
       r.t.move_to(w / 2.0, 8.0)
       r.t.release(w / 2.0, 8.0)

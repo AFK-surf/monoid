@@ -81,6 +81,7 @@ fn MemFs::as_fs(self : MemFs) -> station_cloud::CloudFs {
     rename_file: fn(from : String, to : String) -> Result[Unit, String] { match self.files.get(from) { Some(v) => { self.files.remove(from); self.files.set(to, v); Ok(()) }; None => Err("ENOENT") } },
     mkdir_p: fn(_ : String) -> Result[Unit, String] { Ok(()) },
     exists: fn(p : String) -> Bool { self.files.contains(p) },
+    with_lock: None,
   }
 }
 

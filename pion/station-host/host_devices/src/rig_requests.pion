@@ -10,6 +10,7 @@ struct RigReqHostState {
   reqs : station_rig::RigRequests
   cards : Map[String, (Int64, Int64, String)]
   outbox : RigOutboxState
+  defer_release_flush : Array[Bool]
 }
 
 fn host_base_to_form(j : base_codec::Json) -> form::Json {
@@ -530,6 +531,7 @@ fn forward_rig_rpc_raw(
 fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_ref : Array[Int64]) -> RigReqHostState {
   let cards : Map[String, (Int64, Int64, String)] = Map::new()
   let outbox = RigOutboxState::new()
+  let defer_release_flush : Array[Bool] = [false]
   let reqs = station_rig::RigRequests::new(station_rig::RequestsDeps::{
     self_station: fn() -> String { store.station_id },
     now_ms: now_ms_fn,
@@ -614,7 +616,9 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
       }
       let body_str = base_codec::json_stringify(base_codec::json_obj(body_fields))
       let _ = rig_outbox_queue(store.db, r.ws, r.rig, kind, body_str)
-      if !rig_outbox_drain_rows(store, r.ws, r.rig) {
+      if defer_release_flush[0] {
+        rig_carry_schedule_later(outbox, r.ws, r.rig, now_ms)
+      } else if !rig_outbox_drain_rows(store, r.ws, r.rig) {
         rig_carry_schedule_later(outbox, r.ws, r.rig, now_ms)
       }
     },
@@ -641,7 +645,7 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
       }
     },
   })
-  let state = RigReqHostState::{ reqs: reqs, cards: cards, outbox: outbox }
+  let state = RigReqHostState::{ reqs: reqs, cards: cards, outbox: outbox, defer_release_flush: defer_release_flush }
   let boot_ms = now_ms_fn()
   hydrate_rig_requests_from_sql(store, state, boot_ms)
   rig_outbox_hydrate_carry(store.db, state.outbox, boot_ms)

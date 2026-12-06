@@ -2,7 +2,7 @@
   "track": "Test-Matrix-H",
   "scope": "station/test/adb*.test.ts (11) + station/test/rig*.test.ts (10) + station/test/accounts*.test.ts (10)",
   "total": 31,
-  "summary": {"partial": 15, "ported_new": 16},
+  "summary": {"partial": 11, "ported_new": 20},
   "entries": [
     {
       "ts_file": "station/test/adb-activity.test.ts",
@@ -232,7 +232,7 @@
     },
     {
       "ts_file": "station/test/rig-requests.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-main/packages/station_rig/src/station_rig_test.pion", "test": "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> archive"},
         {"file": "pion/station-main/packages/station_rig/src/station_rig_test.pion", "test": "RigAdds: security mode vouching against workspace lock and bound personal lock"},
@@ -240,11 +240,12 @@
         {"file": "pion/station-main/packages/station_rig/src/rig_parity_test.pion", "test": "parity(rig-requests): decide/revoke refusals, ended_there, agent release, chat archive, and full add_refusal matrix"},
         {"file": "pion/station-host/host_mesh/src/rig_moved_parity_test.pion", "test": "parity(rig-requests): on a moved lock a rig's add is revoked when bodies demote its owner to viewer without changing root head"},
         {"file": "pion/station-host/host_devices/src/devices_test.pion", "test": "R12b: handle_ask_station_use_for_mcp rejects forged resolved NUL sentinel when resolved=None and never injects rig_requests"},
-        {"file": "pion/station-host/host_devices/src/rig_outbox_test.pion", "test": "R16 P1-3: reconcile_rig_snapshot rejects cross-rig and cross-workspace forged ended"}
+        {"file": "pion/station-host/host_devices/src/rig_outbox_test.pion", "test": "R16 P1-3: reconcile_rig_snapshot rejects cross-rig and cross-workspace forged ended"},
+        {"file": "pion/station-host/host_devices/src/rig_outbox_test.pion", "test": "SessionArchived, RigHeard, and carry tick dispatch rig_outbox via unified async worker without blocking actor"}
       ],
-      "bugs_fixed": [],
-      "missing_assertions": ["lines 189-197: automatic ending of open granted/pending rig requests when a session is archived (RigRequests::on_session_archived)"],
-      "notes": "Rig request state machine, decide/revoke refusals, ended_there, agent release, timeout validation (60s..30d whole minutes), 24h undecided expiry, full add_refusal security-mode matrix, moved-workspace viewer-demotion RigAdds::holds revocation, forged NUL sentinel rejection, and snapshot reconciliation covered; automatic ending of open rig requests on session archive remains partial."
+      "bugs_fixed": ["pion/station-main/packages/station_rig/src/rigs_requests.pion, host_devices/src/{actor,actor_handlers,rig_outbox,rig_requests}.pion, host_sessions/src/{actor,actor_shutdown,members}.pion: implemented RigRequests::on_session_archived (including expired-but-unsettled Granted requests) and wired DevicesService::notify_session_archived into host_sessions drain_archived with non-blocking off-actor rig_outbox flush."],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: full rig request state machine, decide/revoke refusals, ended_there, agent release, automatic ending of granted/pending requests on session archive (RigRequests::on_session_archived wired end-to-end), timeout validation (60s..30d whole minutes), 24h undecided expiry, full add_refusal security-mode matrix, moved-workspace viewer-demotion RigAdds::holds revocation, forged NUL sentinel rejection, and snapshot reconciliation covered."
     },
     {
       "ts_file": "station/test/rig-transport.test.ts",
@@ -288,63 +289,82 @@
     },
     {
       "ts_file": "station/test/accounts-check.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-host/host_sessions/src/profiles_parity_test.pion", "test": "accounts-check / cursor / kimi / grok / devin / agy / kiro parsers"},
         {"file": "pion/station-host/host_sessions/src/profiles_test.pion", "test": "a probe or a check begun before another is older news, never taken over the newer one"},
         {"file": "pion/station-host/host_sessions/src/profiles_test.pion", "test": "a check or probe the pool refused takes nothing from the one taken before it, nor starts a wait"},
-        {"file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion", "test": "accounts-check parity: vertex_account_project, decision-only jev endpoints, and azure-openai endpoint requirement"}
+        {"file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion", "test": "accounts-check parity: vertex_account_project, decision-only jev endpoints, and azure-openai endpoint requirement"},
+        {"file": "pion/station-host/host_sessions/src/accounts_check_parity_test.pion", "test": "parity(accounts-check): jev zero-HTTP, google-vertex zero-HTTP, opencode-go, anthropic-api, custom, :batch, command-code, openrouter"},
+        {"file": "pion/station-host/host_sessions/src/accounts_check_parity_test.pion", "test": "parity(accounts-check): claude_subscription_check_core 401 refresh retry, plan mapping, and User-Agent forwarding"},
+        {"file": "pion/station-host/host_sessions/src/accounts_check_parity_test.pion", "test": "parity(accounts-check): discover_decision_capability_core, resolved_decision_model_fs, and priority ordering"}
       ],
-      "bugs_fixed": [],
-      "missing_assertions": ["lines 16-22, 23-47, 48-125, 126-345: live HTTP mock provider checkProfile tests for decision-only zero-HTTP check, google-vertex service-account JSON check, Command Code chat-completions check, OpenRouter /key check, CLI subscription status/tier/401-refresh/User-Agent checks, and provider chat probe"],
-      "notes": "Runtime/provider check parsers, stale-ticket/pool-refusal guards, google-vertex service-account validation, decision-only jev endpoints, and azure-openai endpoint validation covered across host_sessions and station_drivers."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/decisions_engine.pion: removed erroneous `kind == \"env\"` short-circuit in decision_connection_fs so Codex env profiles with OPENAI_API_KEY/OPENAI_BASE_URL resolve decision capability instead of returning None.",
+        "pion/station-host/host_sessions/src/claude_token.pion: added claude_version User-Agent forwarding (`claude-cli/<ver> (external, cli)`) to claude_models and claude_subscription_check."
+      ],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: jev zero-HTTP, google-vertex zero-HTTP, opencode-go, anthropic-api, custom endpoint, :batch filtering, command-code POST /chat/completions probe, openrouter GET /key probe, Claude subscription 401 refresh retry + Max 20x->ultra plan mapping + User-Agent forwarding, and decision discovery/fingerprint/priority ordering verified through production core entry points."
     },
     {
       "ts_file": "station/test/accounts-config.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-main/packages/station_drivers/src/served_profile_test.pion", "test": "served source: a Portato profile keeps no address or key, runs Claude Code alone, and no session is put on it here"},
         {"file": "pion/station-host/host_sessions/src/profiles_test.pion", "test": "a profile's workspaces and the connects it runs are judged on the one reading of config.json, a copy taken away showing nothing"},
         {"file": "pion/station-host/host_sessions/src/profiles_test.pion", "test": "a profile whose every model is disabled serves no connect bound to none; one with a model left still does"},
-        {"file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion", "test": "accounts-config parity: provider runtime matrix, access_env, codex_overrides, gateways, and opencode-go"}
+        {"file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion", "test": "accounts-config parity: provider runtime matrix, access_env, codex_overrides, gateways, and opencode-go"},
+        {"file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion", "test": "accounts-config parity: check_config refusals, passthrough, pre-providers, machine name stripping, and google-vertex ADC env"},
+        {"file": "pion/station-host/host_main/src/admin_ops_parity_test.pion", "test": "parity(accounts-config): /parts/ask/config.put validates via validate_config_put before writing"},
+        {"file": "pion/station-host/host_sessions/src/accounts_check_parity_test.pion", "test": "parity(accounts-config): profile_view strips legacy machine tags via strip_machine_profile_name"}
       ],
-      "bugs_fixed": [],
-      "missing_assertions": ["lines 29-94, 158-219: full checkConfig validation refusal messages, maxConcurrentTurns stripping, cloudflare access passthrough, pre-providers config load, machine-login name stripping, and google-vertex ADC env checkConfig"],
-      "notes": "Served Portato profile rules, single-snapshot config reading, disabled-model connect gating, and provider runtime/env/gateway/opencode-go matrix covered across station_drivers and host_sessions."
+      "bugs_fixed": [
+        "pion/station-main/packages/station_drivers/src/config_check.pion & pion/station-host/host_main/src/admin_parts.pion: implemented full station_drivers::check_config (1:1 with station/src/accounts/check.ts including runtime effort whitelists, service registry, drive, backup, agentEnv, mcpServers, network, sandboxes) and wired it into POST /parts/ask/config.put validate_config_put.",
+        "pion/station-main/packages/station_drivers/src/config_check.pion & pion/station-host/host_sessions/src/profiles_view.pion: implemented strip_machine_profile_name and wired it into profiles_view.pion."
+      ],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: full check_config validation refusal messages (and /parts/ask/config.put handler regression), maxConcurrentTurns/cloudflare/unknown top-level passthrough, pre-providers config load, machine-login name stripping in profiles_view, google-vertex check_config + billed_per_use + ADC env with overrides, served Portato rules, disabled-model gating, and provider runtime/env/gateway/opencode-go matrix covered."
     },
     {
       "ts_file": "station/test/accounts-console.test.ts",
       "status": "partial",
       "pion_tests": [
-        {"file": "pion/station-host/host_sessions/src/accounts_console_parity_test.pion", "test": "parity(accounts-console): token renewal persists refresh token to home before config update, propagates config errors, and refuses when signed out"},
-        {"file": "pion/station-host/host_sessions/src/accounts_console_parity_test.pion", "test": "parity(accounts-console): manual key given during in-flight renewal is not overwritten"},
-        {"file": "pion/station-host/host_sessions/src/accounts_console_parity_test.pion", "test": "parity(accounts-console): normal profile check recovers persisted token after config write failure without overwriting manual key"}
+        {"file": "pion/station-host/host_sessions/src/accounts_interactive_login_parity_test.pion", "test": "interactive login (console): in-process HTTP device flow, off-actor finish/settle, existing re-login, denied, expired, timeout gate, and cancel"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": ["lines 50-84, 108-117, 137-145: OpenCode Console RFC 8628 device-code OAuth sign-in flow wired into POST /logins and startLogin"],
-      "notes": "Token renewal (persisting single-use refresh token to opencode-console.json before config update, propagating config write errors, normal-check config recovery after failed config write, sign-out refusal, and concurrent manual-key write-race guard) is wired into profile_check.pion and covered; POST /logins device-code OAuth flow remains partial."
+      "missing_assertions": [
+        "line 116: profiles_view.pion does not read opencode-console.json email",
+        "lines 147-311: production token renewal write-race guard and config-write failure recovery against live Accounts HTTP routes"
+      ],
+      "notes": "RFC 8628 OpenCode Console device-code OAuth sign-in wired into POST /logins and startLogin (#10666); email display in profiles_view and renewal write-race/config-failure recovery remain partial."
     },
     {
       "ts_file": "station/test/accounts-cursor.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-host/host_sessions/src/profiles_parity_test.pion", "test": "accounts-check / cursor / kimi / grok / devin / agy / kiro parsers"},
-        {"file": "pion/station-main/packages/station_drivers/src/bridge_test.pion", "test": "bridge: cursor launch spec, env scrubbing, auth key, and wire frames"}
+        {"file": "pion/station-main/packages/station_drivers/src/bridge_test.pion", "test": "bridge: cursor launch spec, env scrubbing, auth key, and wire frames"},
+        {"file": "pion/station-host/host_sessions/src/accounts_interactive_login_parity_test.pion", "test": "interactive login (copilot & cursor): real worker LoginFinish, shared Copilot LoginUpdated, Cursor CSPRNG fail-closed, errors, and cancel"},
+        {"file": "pion/station-host/host_sessions/src/accounts_cursor_kimi_parity_test.pion", "test": "parity(accounts-cursor): check_cursor_subscription_core parses /v1/models items and maps 401 revocation to login"}
       ],
-      "bugs_fixed": [],
-      "missing_assertions": ["lines 38-80, 81-103: live mock Cursor deep-control browser login polling, PKCE verifier/challenge check, CreateUserApiKey minting, and key revocation check"],
-      "notes": "Cursor login JSON parsing and bridge launch/key handling covered; live mock-server Cursor login polling remains partial."
+      "bugs_fixed": ["pion/station-host/host_sessions/src/profile_check.pion: parse_model_ids now parses Cursor /v1/models `items` array in original order (sort_ids=false) in addition to `data` and `models`."],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: live Cursor deep-control browser login + PKCE + CreateUserApiKey minting wired into ProfileLogins (#10666), check_cursor_subscription_core (including original-order /v1/models `items` parsing and 401 revocation -> login), and bridge launch covered."
     },
     {
       "ts_file": "station/test/accounts-kimi.test.ts",
       "status": "partial",
       "pion_tests": [
         {"file": "pion/station-host/host_sessions/src/profiles_parity_test.pion", "test": "accounts-quota: opencode, kimi, minimax, glm, copilot, grok, codex"},
-        {"file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion", "test": "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap"}
+        {"file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion", "test": "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap"},
+        {"file": "pion/station-host/host_sessions/src/accounts_interactive_login_parity_test.pion", "test": "interactive login (kimi) + renewal concurrency CAS guard + off-actor scan + safe logs + win32 os_name"},
+        {"file": "pion/station-host/host_sessions/src/accounts_cursor_kimi_parity_test.pion", "test": "parity(accounts-kimi): Claude Code profile_env, keyFile, and cleared login re-auth check"}
       ],
       "bugs_fixed": [],
-      "missing_assertions": ["lines 51-84, 85-165: live Kimi OAuth device-code sign-in, background token refresh, and 401 re-auth flow against mock HTTP server"],
-      "notes": "Kimi quota window parsing and kimi_due half-life refresh scheduling covered; live mock-HTTP device-code login remains partial."
+      "missing_assertions": [
+        "lines 178-196: live HTTP checkQuota empty/malformed/ok integration against mock Kimi API and full Accounts startLogin/re-auth HTTP route flow"
+      ],
+      "notes": "Kimi RFC 8628 device-code sign-in, background token renewal with CAS guard, 401 re-auth (#10666), Claude Code keyFile env, quota window parsing, and kimi_due scheduling covered; live HTTP checkQuota integration remains partial."
     },
     {
       "ts_file": "station/test/accounts-login.test.ts",

@@ -96,7 +96,7 @@ pub fn StationEvents::apply_marks_to_db(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
-        match patch_chats_for_thread_bool_in_burst(b, self.station, tid, "hidden", false, only_unshared=true) {
+        match self.patch_chats_for_thread_bool_in_burst(b, tid, "hidden", false, only_unshared=true) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(ids) => {
             for ci in 0..<ids.length() {
@@ -104,7 +104,7 @@ pub fn StationEvents::apply_marks_to_db(
             }
           }
         }
-        match patch_chats_for_thread_bool_in_burst(b, self.station, tid, "muted", false, only_unshared=true) {
+        match self.patch_chats_for_thread_bool_in_burst(b, tid, "muted", false, only_unshared=true) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(ids) => {
             for ci in 0..<ids.length() {
@@ -190,7 +190,7 @@ pub fn StationEvents::apply_marks_to_db(
                     sql::SqlResult::Ok(_) => ()
                   }
                   if kind == "hidden" || kind == "muted" {
-                    match patch_chats_for_thread_bool_in_burst(b, self.station, th, kind, true, only_unshared=true) {
+                    match self.patch_chats_for_thread_bool_in_burst(b, th, kind, true, only_unshared=true) {
                       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                       sql::SqlResult::Ok(ids) => {
                         for ci in 0..<ids.length() {
@@ -354,6 +354,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   // (rows told before a station's are listed are where it starts from, as none is told then: `chats.ts` `putChat`)
   let unlisted : Array[Bool] = [false]
   self.rows_told_clear()
+  self.burst_overview_delta = None
   // Advance the SSE cursor for every received event first, and validate JSON + workspace scope
   // BEFORE coalescing so corrupt or other-workspace frames can never overwrite valid events.
   let valid_events : Array[wire::Event] = []
@@ -551,6 +552,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   match res {
     sql::SqlResult::Err(e) => {
       self.burst_rolled_back()
+      self.clear_overview_baselines()
       self.cursor.put_back(cursor_was)
       self.rows_told_clear()
       sql::SqlResult::Err(e)
@@ -610,8 +612,18 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         self.outbox.tell(pending_events[i])
       }
       if overview_written {
+        match self.burst_overview_delta {
+          Some(bd) => {
+            self.pending_overview_delta = match self.pending_overview_delta {
+              Some(prev_d) => Some(prev_d.merge(bd))
+              None => Some(bd)
+            }
+          }
+          None => ()
+        }
         let cb = self.on_overview_written
         cb(self.station, changed, batch_updates)
+        self.burst_overview_delta = None
       }
       for i in 0..<lock_payloads.length() {
         let _ = self.notify_lock_payload_result(lock_payloads[i])

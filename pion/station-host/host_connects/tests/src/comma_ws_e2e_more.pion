@@ -562,5 +562,6 @@ fn test_comma_ws_wave6_parity(w : World, base : String) -> Result[Unit, String] 
   io_println(w, "  ok: w6_comma_ws_restart_reset")
   test_w6_comma_ws_metadata_push_and_unsubscribe(w, base)?
   io_println(w, "  ok: w6_comma_ws_metadata_push_and_unsubscribe")
+  test_comma_ws_wave7_parity(w, base)?
   Ok(())
 }

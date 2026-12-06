@@ -755,40 +755,43 @@ fn ClientCore::choose_lent_now_run(self : ClientCore, station : String) -> Unit 
 /// What a station's overview written brings (`choose-calls.ts`' `data.onChange` of `overview`): a model borrowed for
 /// one of its controls saved as its copy comes, and each of its profiles enabled and never checked since it started
 /// asked to be checked, once a run (a sync task, whatever is shown); and its pages read again.
-pub fn ClientCore::choose_overview_came(self : ClientCore, station : String) -> Unit {
+pub fn ClientCore::choose_overview_came(self : ClientCore, station : String, changed : Option[Array[String]] = None, delta : Option[OverviewDelta] = None) -> Unit {
   self.logins_moved(station)
-  self.arm_station_updates_stale_wake()
+  let cols = match changed { Some(c) => c; None => [] }
+  if changed.is_none() || cols.contains("software") || overview_changes_model(cols, delta=delta) {
+    self.arm_station_updates_stale_wake()
+  }
   self.choose_lent_now_run(station)
-  let overview = match self.choose_overview(station) {
-    Some(o) => o
-    None => {
-      self.choose_changed()
-      return
+  match self.overview_profiled(station) {
+    Some(o) => {
+      let profiles = present::cj_arr(o, "profiles")
+      for i in 0..<profiles.length() {
+        let p = profiles[i]
+        let id = match cj_string(p, "id") {
+          Some(x) => x
+          None => ""
+        }
+        let checked_said = match present::cj_get(p, "check") {
+          None | Some(base_codec::Json::Null) => false
+          _ => true
+        }
+        if id.length() == 0 || present::cj_false(p, "enabled") || checked_said {
+          continue
+        }
+        let key = station + "\u{1}" + id
+        if self.choose.checked.get(key).is_some() {
+          continue
+        }
+        self.choose.checked.set(key, true)
+        // (nobody pressed it: sent without `byPerson`, so it starts no model server)
+        self.choose_perform_k("profile.check", base_codec::json_obj([("station", base_codec::json_str(station)), ("id", base_codec::json_str(id))]), fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit { () }, bare=true)
+      }
     }
+    None => ()
   }
-  let profiles = present::cj_arr(overview, "profiles")
-  for i in 0..<profiles.length() {
-    let p = profiles[i]
-    let id = match cj_string(p, "id") {
-      Some(x) => x
-      None => ""
-    }
-    let checked_said = match present::cj_get(p, "check") {
-      None | Some(base_codec::Json::Null) => false
-      _ => true
-    }
-    if id.length() == 0 || present::cj_false(p, "enabled") || checked_said {
-      continue
-    }
-    let key = station + "\u{1}" + id
-    if self.choose.checked.get(key).is_some() {
-      continue
-    }
-    self.choose.checked.set(key, true)
-    // (nobody pressed it: sent without `byPerson`, so it starts no model server)
-    self.choose_perform_k("profile.check", base_codec::json_obj([("station", base_codec::json_str(station)), ("id", base_codec::json_str(id))]), fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit { () }, bare=true)
+  if changed.is_none() {
+    self.choose_changed()
   }
-  self.choose_changed()
 }
 
 /// Whether `call_name` is one of the choose calls (`core/calls.ts` `kind: "choose"`).

@@ -129,6 +129,8 @@ export const TOPICS = {
   stationMove: { station: S, to: ["string", "def"], module: ["string", "def"], limit: ["u32", "skip"] },
   net: { station: S },
   way: { station: S },
+  // A workspace's Hub link as it is sampled while its row shows (station/hub-shown.ts): the `hub` view's.
+  hubNet: { workspace: S },
   threads: { station: S },
   thread: { station: S, thread: ["u64", "req"] },
   letters: { station: S, thread: ["u64", "req"] },
@@ -193,6 +195,8 @@ export const TOPICS = {
   agentCard: { station: S, key: S },
   stationNet: { station: S },
   stationDiag: { station: S },
+  // The workspace's Monoid Hub as a row of its own on the stations list and its page (HubView), null where it has none.
+  hub: { scope: S },
   status: { workspace: ["string", "skip"] },
   notices: { workspace: ["string", "skip"] },
   connection: { station: S },
@@ -335,7 +339,7 @@ export function sameTopic(a: Topic, b: Topic): boolean {
 }
 
 const STATION_TOPICS = new Set(["link", "overview", "sessions", "host", "hostLive", "net", "way", "threads", "chatRows", "jobs", "archivedRows", "stationUsage", "stationWorkload", "stationRates", "stationResources", "session", "live", "thread", "letters", "slackApp", "jobLog", "drive", "screens", "terminals", "screenCard", "terminalCard", "machineLogins", "machineLogin", "machineLoginScreen", "stationSearch", "memory", "presets", "profilePace", "stationMove", "linkPreview", "filePeek", "messagePeek", "chatPeek"]);
-const VIEWS = new Set(["chats", "chatRow", "chatWatch", "stations", "station", "stationPart", "profiles", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "chatSearch", "search", "archive", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "workspaceMarks", "decisions", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags"]);
+const VIEWS = new Set(["chats", "chatRow", "chatWatch", "stations", "station", "stationPart", "profiles", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "chatSearch", "search", "archive", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "workspaceMarks", "decisions", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags", "hub"]);
 
 /// The station a station topic belongs to; null for the account topics, the core's own and the views.
 export function topicStation(topic: Topic): string | null {

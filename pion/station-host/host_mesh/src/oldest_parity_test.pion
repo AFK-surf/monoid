@@ -73,6 +73,7 @@ test "parity(oldest): development builds (0.1.1) and TestFlight builds (0.1.50) 
     remove_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
     rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
     mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    with_lock: None,
   }
   let store = station_cloud::CloudStore::open("/nonexistent-oldest-test", fs)
   let viewer = Viewer::{

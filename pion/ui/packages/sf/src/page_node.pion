@@ -152,6 +152,13 @@ fn rippled_look(v : view::View, corner : view::Live[Double], press : () -> Unit,
 }
 
 ///|
+/// A row read out by its name and, where it says one, what it is now (`value`; none where ""), in its name: what
+/// every host's reader says of a focused button or link (a value of their own is read by some hosts only).
+fn said_with(name : String, value : String) -> String {
+  if value == "" { name } else { name + ", " + value }
+}
+
+///|
 /// `v` pressed as an old view's box with an id is (Ctx::on_press: a tap, a mouse's click, Enter or Space with the focus,
 /// a screen reader's press): `press` done then; its ripple and sink as `corner` rounds it (press_look); read out as
 /// `role` named `label`, and whether it is the one chosen where `selected` says (None: says nothing of it).
@@ -1221,7 +1228,9 @@ pub fn link_row_opens_node(parent : view::View, title : () -> String, opens : (v
 ///|
 /// link_row_node's and link_row_opens_node's one making: `pressed_by`, what is done as the row (given it) is pressed.
 
-fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::View) -> () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, title_after_baseline? : Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, loc~ : String = "") -> Unit {
+fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::View) -> () -> Unit, value? : () -> String, value_bad? : () -> Bool, value_warn? : () -> Bool, value_dot? : () -> Bool, value_lit? : Bool, note? : () -> String, wide_note? : () -> String, trouble? : () -> String, strong? : Bool, danger? : Bool, lacks? : Bool, lead? : RowLead, face? : Bool, goes? : Bool, chevron? : Bool, out? : Bool, acts? : Bool, below? : (view::View) -> Unit, below_open? : () -> Double, note_cut? : Bool, note_own_width? : Bool, title_after? : (view::View) -> Unit, title_after_shown? : () -> Bool, title_after_baseline? : Bool, folds? : () -> Bool, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, adds? : Bool, wide_title? : () -> ui::TextStyle, title_cut? : Bool, value_cut? : Bool, value_wraps? : Bool, chevron_room? : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, busy? : () -> Bool, said_role? : view::Role, said_value? : Bool, loc~ : String = "") -> Unit {
+  let said_role = said_role.unwrap_or(view::Role::Link)
+  let said_value = said_value.unwrap_or(false)
   let value = match value { Some(v) => v, None => fn() { "" } }
   let value_bad = match value_bad { Some(v) => v, None => fn() { false } }
   let value_warn = match value_warn { Some(v) => v, None => fn() { false } }
@@ -1295,7 +1304,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
     // the control leaves them less, and the row laid out across its middle, as a face's)
     let by_side = control is Some(_) && native_input() is .Finger
     let note_cut = fn() { note_cut || (by_side && under()) }
-    wide_link_row_node(parent, title, pressed_by, value, value_bad, value_dot, note, trouble, strong, danger, value_look, note_look, lead, face || by_side, by_side, lead_ink, goes, ends, mark, acts, below, below_open, note_cut, title_after, title_after_shown, folds, tail, tail_shown, control, wide_title, title_cut, value_cut, chevron_room, lines_from_lead=lines_from_lead, title_masked?=title_masked, title_after_baseline=title_after_baseline, busy=off, loc="src/controls/page_node.mbt:1524:5-1529:6@ui")
+    wide_link_row_node(parent, title, pressed_by, value, value_bad, value_dot, note, trouble, strong, danger, value_look, note_look, lead, face || by_side, by_side, lead_ink, goes, ends, mark, acts, below, below_open, note_cut, title_after, title_after_shown, folds, tail, tail_shown, control, wide_title, title_cut, value_cut, chevron_room, lines_from_lead=lines_from_lead, title_masked?=title_masked, title_after_baseline=title_after_baseline, busy=off, said_role=said_role, said_value=said_value, loc="src/controls/page_node.mbt:1524:5-1529:6@ui")
     return
   }
   let note_cut_now = fn() { note_cut }
@@ -1335,7 +1344,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
       // (busy: pressed none)
       // Install the row's tap and ripple before an opener sets its drag handler.
       let mut pressed = fn() { }
-      pressed_node(r, fn() { if !off() { pressed() } }, .Is(corner), view::Role::Link, title, loc="src/controls/page_node.mbt:1569:7-1569:81@ui")
+      pressed_node(r, fn() { if !off() { pressed() } }, .Is(corner), said_role, fn() { said_with(title(), if said_value { value() } else { "" }) }, loc="src/controls/page_node.mbt:1569:7-1569:81@ui")
       pressed = pressed_by(r)
       // (bound only where it can be busy: every other row's press as pressed_node's, nothing more bound)
       if busy is Some(_) {
