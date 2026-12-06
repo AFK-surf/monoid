@@ -72,20 +72,20 @@ pub fn workspace_window_open(ws : String) -> Bool {
     }
     Option::None => ()
   }
-  // (what this window shows of it, handed over: shell_pages_over_home)
+  // (what this window shows of it, its stack, handed over as it is: history_apply_pages)
   // (asked of another window's rail where the first window shows it: the first's handed)
   let handed : signals::Ref[Array[Page]] = mbt_compat::ref_new([])
   if shell_workspace_now() == ws {
-    handed.v = shell_pages_over_home()
+    handed.v = app.nav.pages()
   } else if shell_in.v != 0 && main_workspace.untracked() == ws {
-    in_shell(0, fn() { handed.v = shell_pages_over_home() })
+    in_shell(0, fn() { handed.v = app.nav.pages() })
   }
   let wid = open_workspace_window(ws)
   guard wid > 0 else { return false }
   workspace_window_said(ws, wid)
-  if !handed.v.is_empty() {
+  if handed.v.length() > 1 || (handed.v.length() == 1 && handed.v[0] != Page::Home) {
     let pages = handed.v
-    workspace_window_waits(wid, fn() { nav_over_home(pages) })
+    workspace_window_waits(wid, fn() { history_apply_pages(pages) })
   }
   true
 }
@@ -103,20 +103,6 @@ fn shell_workspace_now() -> String {
   } else {
     ""
   }
-}
-
-///|
-/// The pages the shell in place shows over its Home (its root too where that is no Home): what goes with a workspace to
-/// another window.
-fn shell_pages_over_home() -> Array[Page] {
-  let pages = app.nav.pages()
-  let out : Array[Page] = []
-  for i in 0..<pages.length() {
-    if !(i == 0 && pages[i] == Page::Home) {
-      out.push(pages[i])
-    }
-  }
-  out
 }
 
 ///|
@@ -239,7 +225,7 @@ pub fn workspace_window_take_back(src : Source, ws : String) -> Bool {
   // (what that window shows of it over its Home, handed back: the first window shows it as that one did)
   let handed : signals::Ref[Array[Page]] = mbt_compat::ref_new([])
   if shells_open.contains(wid) {
-    in_shell(wid, fn() { handed.v = shell_pages_over_home() })
+    in_shell(wid, fn() { handed.v = app.nav.pages() })
   }
   // (the workspace no window's of its own from now on: the first may show it)
   ws_windows.remove(ws)
@@ -249,7 +235,8 @@ pub fn workspace_window_take_back(src : Source, ws : String) -> Bool {
     history_act(fn() {
       if window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) }) {
         board_transient_reset()
-        nav_over_home(handed.v)
+        nav_home()
+        history_apply_pages(handed.v)
       }
     })
   })

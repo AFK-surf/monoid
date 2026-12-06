@@ -604,3 +604,73 @@ test "大屏: back to an entry of a workspace in a window of its own brings it i
   t.run_for(ui::move_most_ms)
   if !ws_seen(t, src, wid).1.contains(page) && !sfbase::history_tops().0.contains(page) { panic("Back consumed its chat destination without opening it in the owning window") }
 }
+
+///|
+test "大屏: back to an entry of a workspace in a window of its own whose root is a place brings that root there, not Home under it, the history here unmoved" {
+  new_run()
+  let src = ws_calls(sffixture::fixture("home"), [])
+  let t = wsw_tester(src, 60.0)
+  let first = ws_seen(t, src, 0).0
+  let other = if first == "ws1" { "ws2" } else { "ws1" }
+  sfbase::go_place("files") |> ignore
+  t.run_for(ui::move_most_ms)
+  let saved = ws_seen(t, src, 0).1
+  if saved != [sfbase::Page::Files] { panic("setup: Files not at root") }
+  sfbase::switch_workspace_to(src, other)
+  t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+  sfbase::workspace_window_open(first) |> ignore
+  t.run_for(ui::move_most_ms)
+  guard sfbase::workspace_window_of(first) is Some(wid) else { panic("setup: no owner") }
+  let previous = sfbase::history_tops()
+  if mbt_compat::arr_last(previous.0) != Some(sfbase::Page::Files) { panic("setup: Files not the back destination") }
+  guard sfbase::history_back_step(src) is Some(back) else { panic("setup: no back") }
+  back()
+  t.run_for(ui::move_most_ms)
+  if sfbase::history_tops() != previous { panic("source cursor moved") }
+  let actual = ws_seen(t, src, wid).1
+  if actual != saved {
+    if actual == [sfbase::Page::Home, sfbase::Page::Files] { panic("saved [Files] restored as [Home, Files]") }
+    panic("owner did not restore the Files root")
+  }
+}
+
+///|
+test "大屏: forward to a workspace in a window of its own reaches it only while its entry is still in the history" {
+  for forget in [false, true] {
+    new_run()
+    let src = ws_calls(sffixture::fixture("home"), [])
+    let t = wsw_tester(src, 60.0)
+    let first = ws_seen(t, src, 0).0
+    let other = if first == "ws1" { "ws2" } else { "ws1" }
+    let chat = sfbase::Page::Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-c1", title: "Review", station_name: "" })
+    sfbase::open_page(chat)
+    t.run_for(ui::move_most_ms)
+    sfbase::switch_workspace_to(src, other)
+    t.run_for(ui::move_most_ms + sfbase::switch_wait_ms)
+    let saved = ws_seen(t, src, 0).1
+    guard sfbase::history_back_step(src) is Some(back) else { panic("setup: missing Back") }
+    back()
+    t.run_for(ui::move_most_ms)
+    if ws_seen(t, src, 0).0 != first { panic("setup: Back did not return to first") }
+    sfbase::workspace_window_open(other) |> ignore
+    t.run_for(ui::move_most_ms)
+    guard sfbase::workspace_window_of(other) is Some(wid) else { panic("setup: missing owner") }
+    t.in_window(wid, fn() { sfbase::open_page(.Settings) })
+    t.run_for(ui::move_most_ms)
+    let prior = ws_seen(t, src, wid).1
+    if saved == prior { panic("setup: peer has not moved") }
+    guard sfbase::history_forward_step(src) is Some(forward) else { panic("setup: missing Forward") }
+    if forget {
+      sfbase::open_page(.Settings)
+      t.run_for(ui::move_most_ms)
+      if sfbase::history_forward_step(src) is Some(_) { panic("setup: forward target still in history") }
+    }
+    let before = sfbase::history_tops()
+    forward()
+    t.run_for(ui::move_most_ms)
+    let after = ws_seen(t, src, wid).1
+    if sfbase::history_tops() != before { panic("source history moved") }
+    if !forget && after != saved { panic("valid Forward did not restore the owner") }
+    if forget && after != prior { panic("released gesture replayed an invalidated Forward entry in the peer") }
+  }
+}
