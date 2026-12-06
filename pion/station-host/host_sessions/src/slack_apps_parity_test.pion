@@ -1,0 +1,164 @@
+// Incremental parity tests for `station/test/slack-apps.test.ts` on production `host_sessions/src/slack_apps.pion`:
+// - Old-app bot_user + app_home messages tab migration on apply_slack_settings
+// - Permission group toggles (unknown scopes/events kept, base cannot be disabled, input immutability)
+// - /sf slash command presence/absence with `commands` scope & Socket Mode off/on
+// - Socket Mode off/on interactivity & event_subscriptions restoration preserving custom events
+// - create_app_url encoding, manifest round-trip, redirect_urls, and top-level key order
+// - upsert_token owner preservation & multi-team insertion
+// - slack_error localized messages (zh/en) across known Slack error codes & details
+
+import "base_codec"
+import "host_upkeep"
+import "station_ops"
+
+fn sap_zh() -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
+}
+
+fn sap_en() -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+}
+
+fn sap_hex_nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { -1 }
+}
+
+fn sap_decode_uri_component(s : String) -> String {
+  let out : Array[Byte] = []
+  let bs = s.to_bytes()
+  let mut i = 0
+  while i < bs.length() {
+    let b = bs[i].to_int() & 255
+    if b == 37 && i + 2 < bs.length() {
+      let hi = sap_hex_nibble(bs[i + 1].to_int() & 255)
+      let lo = sap_hex_nibble(bs[i + 2].to_int() & 255)
+      if hi >= 0 && lo >= 0 {
+        out.push(((hi << 4) | lo) as Byte)
+        i += 3
+        continue
+      }
+    }
+    out.push(b as Byte)
+    i += 1
+  }
+  let buf = Bytes::new(out.length())
+  for j in 0..<out.length() { buf[j] = out[j] }
+  buf.to_string()
+}
+
+fn sap_count_sf(m : base_codec::Json) -> Int {
+  let mut n = 0
+  match at_path(m, ["features", "slash_commands"]) {
+    Arr(cs) => { for c in cs { if field(c, "command") == "/sf" { n += 1 } } }
+    _ => ()
+  }
+  n
+}
+
+test "parity(slack-apps): old-app migration, group toggles, /sf command, socket mode, create_app_url, upsert_token, slack_error" {
+  // 1) New manifest has every permission group on, agent_session_stopped, agent_view, and /sf.
+  let fresh = slack_manifest("ember", None)
+  let settings = slack_settings_of(fresh)
+  debug_assert(field(settings, "name") == "ember", "manifest name")
+  let groups_obj = prop(settings, "groups")
+  let mut group_count = 0
+  for kv in json_fields(groups_obj) {
+    debug_assert(kv.1 is Bool(true), "group on by default: " + kv.0)
+    group_count += 1
+  }
+  debug_assert(group_count == slack_groups().length(), "all groups present")
+  debug_assert(string_items(at_path(fresh, ["settings", "event_subscriptions", "bot_events"])).contains("agent_session_stopped"), "agent_session_stopped included")
+  debug_assert(field(at_path(fresh, ["features", "agent_view"]), "agent_description") != "", "agent_view populated")
+  debug_assert(sap_count_sf(fresh) == 1, "/sf present on new manifest")
+
+  // 2) Turning files off removes its scopes/events, keeps unknown scopes/events, base stays on, input untouched.
+  let with_unknown = with_at(fresh, ["oauth_config", "scopes"], fn(s : base_codec::Json) -> base_codec::Json {
+    let cur = string_items(prop(s, "bot"))
+    cur.push("workflow.steps:execute")
+    with_key(s, "bot", slack_apps_strs(cur))
+  })
+  let next = apply_slack_settings(with_unknown, jp("{\"groups\":{\"files\":false,\"base\":false},\"description\":\"\",\"backgroundColor\":\"#112233\"}"))
+  let next_scopes = string_items(at_path(next, ["oauth_config", "scopes", "bot"]))
+  debug_assert(!next_scopes.contains("files:read") && !next_scopes.contains("files:write"), "files scopes removed")
+  debug_assert(next_scopes.contains("workflow.steps:execute"), "unknown scope preserved")
+  debug_assert(!string_items(at_path(next, ["settings", "event_subscriptions", "bot_events"])).contains("file_shared"), "file_shared removed")
+  debug_assert(prop(at_path(next, ["display_information"]), "description") is Null, "blank description removed")
+  debug_assert(field(at_path(next, ["display_information"]), "background_color") == "#112233", "background_color updated")
+  let next_groups = prop(slack_settings_of(next), "groups")
+  debug_assert(prop(next_groups, "files") is Bool(false), "files off")
+  debug_assert(prop(next_groups, "base") is Bool(true), "base cannot be turned off")
+  debug_assert(prop(next_groups, "reactions") is Bool(true), "reactions stays on")
+  debug_assert(string_items(at_path(with_unknown, ["oauth_config", "scopes", "bot"])).contains("files:read"), "input manifest not mutated")
+  let back = apply_slack_settings(next, jp("{\"groups\":{\"files\":true}}"))
+  debug_assert(prop(prop(slack_settings_of(back), "groups"), "files") is Bool(true), "files re-enabled")
+
+  // 3) Old app migration: gets bot_user and app_home messages tab while preserving home_tab_enabled.
+  let old_app = jp("{\"display_information\":{\"name\":\"old\"},\"features\":{\"app_home\":{\"home_tab_enabled\":true}}}")
+  let migrated = apply_slack_settings(old_app, jp("{\"name\":\" new \"}"))
+  debug_assert(field(at_path(migrated, ["display_information"]), "name") == "new", "name trimmed")
+  let bot_user = at_path(migrated, ["features", "bot_user"])
+  debug_assert(field(bot_user, "display_name") == " new " && prop(bot_user, "always_online") is Bool(true), "bot_user added")
+  let app_home = at_path(migrated, ["features", "app_home"])
+  debug_assert(prop(app_home, "home_tab_enabled") is Bool(true) && prop(app_home, "messages_tab_enabled") is Bool(true) && prop(app_home, "messages_tab_read_only_enabled") is Bool(false), "app_home messages tab enabled")
+
+  // 4) Socket mode off drops event_subscriptions, disables interactivity & /sf; on restores group events & custom events.
+  let custom_m = with_at(next, ["settings", "event_subscriptions"], fn(s : base_codec::Json) -> base_codec::Json {
+    let evs = ["custom_event"]
+    for e in string_items(prop(s, "bot_events")) { evs.push(e) }
+    with_key(s, "bot_events", slack_apps_strs(evs))
+  })
+  let off = with_socket_mode(custom_m, false)
+  debug_assert(prop(at_path(off, ["settings"]), "socket_mode_enabled") is Bool(false), "socket mode off")
+  debug_assert(prop(at_path(off, ["settings"]), "event_subscriptions") is Null, "event_subscriptions dropped")
+  debug_assert(prop(at_path(off, ["settings", "interactivity"]), "is_enabled") is Bool(false), "interactivity off")
+  debug_assert(sap_count_sf(off) == 0, "/sf removed without socket mode")
+  debug_assert(prop(at_path(apply_slack_settings(off, jp("{}")), ["settings", "interactivity"]), "is_enabled") is Bool(false), "apply_slack_settings keeps interactivity off without socket mode")
+  let on = with_socket_mode(custom_m, true)
+  let on_events = string_items(at_path(on, ["settings", "event_subscriptions", "bot_events"]))
+  debug_assert(on_events.length() > 0 && on_events[0] == "custom_event", "custom_event preserved first")
+  debug_assert(on_events.contains("app_mention") && on_events.contains("reaction_added") && !on_events.contains("file_shared"), "on restores enabled groups only")
+  debug_assert(string_items(at_path(with_socket_mode(off, true), ["settings", "event_subscriptions", "bot_events"])).contains("message.im"), "off->on restores base events")
+
+  // 5) create_app_url carries encoded manifest round-tripping to slack_manifest with exact top-level key order & redirect_urls.
+  let url = create_app_url("ember 机器人")
+  let prefix = "https://api.slack.com/apps?new_app=1&manifest_json="
+  debug_assert(url.starts_with(prefix), "create_app_url prefix")
+  let encoded = url.slice(prefix.length(), url.length())
+  debug_assert(!encoded.contains(" ") && !encoded.contains("{") && !encoded.contains("\""), "encoded manifest has no raw spaces/braces/quotes")
+  let decoded_manifest = jp(sap_decode_uri_component(encoded))
+  let expected_manifest = slack_manifest("ember 机器人", None)
+  debug_assert(base_codec::json_eq(decoded_manifest, expected_manifest), "decoded create_app_url manifest matches slack_manifest")
+  debug_assert(prop(at_path(decoded_manifest, ["settings"]), "socket_mode_enabled") is Bool(true), "decoded manifest has socket_mode_enabled")
+  debug_assert(prop(at_path(decoded_manifest, ["settings", "interactivity"]), "is_enabled") is Bool(true), "decoded manifest has interactivity enabled")
+  let decoded_keys : Array[String] = []
+  for kv in json_fields(decoded_manifest) { decoded_keys.push(kv.0) }
+  debug_assert(decoded_keys == ["display_information", "features", "oauth_config", "settings"], "decoded manifest preserves exact top-level key order")
+  let with_redir = slack_manifest("x", Some("https://e/cb"))
+  debug_assert(string_items(at_path(with_redir, ["oauth_config", "redirect_urls"])) == ["https://e/cb"], "redirect_urls set")
+
+  // 6) upsert_token replaces same (by, teamId) keeping owner, and appends distinct teamId.
+  let initial = jp("[{\"by\":\"me\",\"teamId\":\"T1\",\"accessToken\":\"a\",\"refreshToken\":\"r\",\"expiresAt\":1,\"owner\":{\"team\":\"Acme\"}},{\"by\":\"you\",\"teamId\":\"T1\",\"accessToken\":\"b\",\"refreshToken\":\"r\",\"expiresAt\":1}]")
+  let replaced = upsert_token(initial, jp("{\"by\":\"me\",\"teamId\":\"T1\",\"accessToken\":\"c\",\"refreshToken\":\"r\",\"expiresAt\":1}"))
+  match replaced {
+    Arr(xs) => {
+      debug_assert(xs.length() == 2, "replace keeps length 2")
+      debug_assert(field(xs[0], "accessToken") == "c" && field(prop(xs[0], "owner"), "team") == "Acme", "owner preserved on replace")
+      debug_assert(field(xs[1], "by") == "you" && field(xs[1], "accessToken") == "b", "other user untouched")
+    }
+    _ => panic("upsert_token did not return array")
+  }
+  let added = upsert_token(replaced, jp("{\"by\":\"me\",\"teamId\":\"T2\",\"accessToken\":\"d\",\"refreshToken\":\"r\",\"expiresAt\":1}"))
+  match added {
+    Arr(xs) => debug_assert(xs.length() == 3, "new teamId appends to length 3")
+    _ => panic("upsert_token add did not return array")
+  }
+
+  // 7) slack_error formats known codes + details in zh and en.
+  let inv_zh = slack_error(sap_zh(), Said("apps.manifest.validate", "invalid_manifest", jp("[{\"pointer\":\"/display_information/name\",\"message\":\"too long\"}]")))
+  let inv_en = slack_error(sap_en(), Said("apps.manifest.validate", "invalid_manifest", jp("[{\"pointer\":\"/display_information/name\",\"message\":\"too long\"}]")))
+  debug_assert(inv_zh.contains("/display_information/name too long") && inv_zh != inv_en, "localized invalid_manifest with details: " + inv_zh)
+  let no_tok_zh = slack_error(sap_zh(), Words("station.slackApi.noConfigToken"))
+  let no_tok_en = slack_error(sap_en(), Words("station.slackApi.noConfigToken"))
+  debug_assert(no_tok_zh != "" && no_tok_en != "" && no_tok_zh != no_tok_en, "localized Words error")
+  debug_assert(slack_error(sap_en(), Unreached("conn reset")) == "conn reset", "Unreached passes through")
+}

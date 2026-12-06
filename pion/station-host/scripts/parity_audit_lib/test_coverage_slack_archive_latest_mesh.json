@@ -3,8 +3,8 @@
   "scope": "station/test/slack*.test.ts (7) + archive*.test.ts (6) + latest*.test.ts (6) + mesh*.test.ts (6)",
   "total": 25,
   "summary": {
-    "partial": 17,
-    "ported_new": 5,
+    "partial": 12,
+    "ported_new": 10,
     "deferred_gap": 3
   },
   "entries": [
@@ -15,13 +15,17 @@
         {
           "file": "pion/station-host/host_sessions/src/connects_routes_test.pion",
           "test": "Slack manifests as apps.ts makes and edits them"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/slack_apps_parity_test.pion",
+          "test": "parity(slack-apps): old-app migration, group toggles, /sf command, socket mode, create_app_url, upsert_token, slack_error"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Token rotation & config-token refresh edge cases, automatic vs manual manifest merge conflict details, and old-app bot user + messages tab migration"
+        "Live HTTP config-token rotation & concurrent rotation dedup, concurrent automatic vs manual editManifest serialization, and withStopEvent/upgraded/shapeOf helpers"
       ],
-      "notes": "Core Slack manifest generation, permission group toggles, /sf command, and agent feature enablement covered in connects_routes_test.pion; remaining token/merge edge cases remain partial."
+      "notes": "Manifest generation, permission group toggles, unknown scope/event preservation, base-group immutability, old-app bot_user + app_home messages tab migration, /sf command, Socket Mode toggle, create_app_url key order, upsert_token owner preservation, and zh/en slack_error covered; HTTP rotation/merge concurrency and withStopEvent/shapeOf remain partial."
     },
     {
       "ts_file": "station/test/slack-e2e.test.ts",
@@ -171,7 +175,7 @@
     },
     {
       "ts_file": "station/test/archive-mark-index.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/builders_core/src/builders_core_test.pion",
@@ -180,13 +184,19 @@
         {
           "file": "pion/station/packages/builders_stateful/src/builders_stateful_test.pion",
           "test": "archive_last and page_letters trigger definitions are complete and marked"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/archive_mark_index_parity_test.pion",
+          "test": "parity(archive-mark-index): mixed replacements (recursive OFF/ON), rowid aliases, and ignored writes"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/archive_mark_index_parity_test.pion",
+          "test": "parity(archive-mark-index): bounded batches, dual-connection WAL writers, rollback, and wide 64-bit rowids"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Real-SQLite mixed replacements (recursive ON/OFF), rowid alias replacement, ignored writes, bounded batch preparation, failed version/batch rollback, and wide rowids"
-      ],
-      "notes": "builders_core archive_marks helpers and builders_stateful archive_last trigger DDL covered; real-SQLite archive-mark batch/rollback tests remain partial."
+      "missing_assertions": [],
+      "notes": "All 8 tests of archive-mark-index.test.ts ported on real SQLite against production station_store::install_archive_mark_index, builders_core::archive_marks_step, and readops_chats::archive_marks_ready (500-step mixed replacements recursive OFF/ON, rowid/_rowid_/oid aliases, ignored writes, bounded batch preparation, dual-connection WAL writers, mid-tx install rollback, failed batch cursor rollback, and wide 64-bit rowids + version=2 rejection)."
     },
     {
       "ts_file": "station/test/archive-mark-reader.test.ts",
@@ -200,7 +210,7 @@
     },
     {
       "ts_file": "station/test/archive-policy-current-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/archive_latest_parity_test.pion",
@@ -209,13 +219,15 @@
         {
           "file": "pion/station-host/host_sessions/src/review_fixes_test.pion",
           "test": "archive_policy isolates workspaces in SQLite and reads pre-existing rows"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/archive_latest_bounded_parity_test.pion",
+          "test": "parity(archive-policy-current-bounded): archive_policy_by_ws and legacy archive_policy_lookup seek per workspace after ANALYZE"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Bounded single-row lookup via archive_policy_by_ws index (or archive_policy_lookup on legacy DBs) without scanning historical policy rows"
-      ],
-      "notes": "Production dec_read_policy_for_key workspace isolation, latest DESC ordering, and archive_session/unarchive_session post-conditions (pending -> withdrawn, granted -> revoked) verified on real SQLite; archive_policy_by_ws index is not yet in station_store/src/schema.pion."
+      "missing_assertions": [],
+      "notes": "All 3 targets (mine, home/NULL, missing) verified on real SQLite with 40 and 400 other-workspace rows after ANALYZE against production dec_read_policy_for_key, station_store::ARCHIVE_POLICY_SQL (EXPLAIN QUERY PLAN proving archive_policy_by_ws index seek without SCAN/TEMP B-TREE), and legacy archive_policy_lookup (has_legacy_archive_policy==Ok(true), complete==1, observer-verified legacy SQL dispatch)."
     },
     {
       "ts_file": "station/test/archive-policy-index-build.test.ts",
@@ -258,28 +270,34 @@
         {
           "file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion",
           "test": "archive-policy validation and change summary"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/archive_latest_bounded_parity_test.pion",
+          "test": "parity(archive-policy-read): dec_gather_undecided_page returns undecided session"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Review sweep reading each workspace's policy once and checking only existence of undelivered messages/letters"
+        "Production gap in decisions_member.pion:543-549: dec_gather_undecided does not use INDEXED BY deliveries_pending, does not check letter_deliveries (letter_deliveries_pending), and calls dec_read_policy_row per session instead of caching once per workspace per sweep"
       ],
-      "notes": "Archive policy validation and transactional decision_checks/archive_verdicts/archive_suggestions application covered; review sweep query-count assertions remain partial."
+      "notes": "Archive policy validation, transactional decision_checks/archive_verdicts/archive_suggestions application, and production dec_gather_undecided_page covered; deliveries_pending/letter_deliveries existence checks and per-workspace policy caching remain partial due to real production gaps in decisions_member.pion:543-549."
     },
     {
       "ts_file": "station/test/latest-message-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/archive_latest_parity_test.pion",
           "test": "latest-message-bounded & latest-thread-bounded: production readops_chats::last_message and recent_threads joined_at priority"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/archive_latest_bounded_parity_test.pion",
+          "test": "parity(latest-message-bounded): trailing edits, legacy letters, DROP INDEX entries_letters, and EXPLAIN QUERY PLAN"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Production-constant EXPLAIN QUERY PLAN / SQLite authorizer step-count proof for entries_said without TEMP B-TREE, plus legacy letter/edit tie-breaking and original entry order across both live and legacy-letter indexes"
-      ],
-      "notes": "Production readops_chats::last_message (direct latest message and trailing edit merge) verified on real SQLite; query-plan/authorizer step-count bounds and legacy-letter index tie-break cases remain partial."
+      "missing_assertions": [],
+      "notes": "All 3 cases of latest-message-bounded.test.ts verified on real SQLite against production readops_chats::last_message + builders_stateful::Archive: sql_db::Db::set_query_observer VM_STEP invariance across 40->400 trailing edits (no merged scan), EXPLAIN QUERY PLAN on every captured production last_message SQL (SEARCH, no SCAN entries, no TEMP B-TREE), and 7-entry letter/edit/DROP INDEX entries_letters/DELETE sequence matching readops_core::to_message(merged) whole-JSON equality at every step."
     },
     {
       "ts_file": "station/test/latest-read-bounded.test.ts",
@@ -311,13 +329,17 @@
         {
           "file": "pion/station-host/host_sessions/src/archive_latest_parity_test.pion",
           "test": "latest-message-bounded & latest-thread-bounded: production readops_chats::last_message and recent_threads joined_at priority"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/archive_latest_bounded_parity_test.pion",
+          "test": "parity(latest-thread-bounded): station_store::latest_thread ignores orphan memberships and orders by joined_at DESC, rowid DESC"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Delivery-order store.latestThread lookup (deliveries table without prebuilt latest_thread_rows), finding a single joined chat without examining deliveries, finding fallback without loading full membership list, and production-constant EXPLAIN QUERY PLAN proof"
+        "Production gap in station_store/src/session_read_paths.pion:8: LATEST_THREAD_SQL orders only by joined_at DESC, rowid DESC and does not follow deliveries order or implement the single-chat delivery-skip fast path"
       ],
-      "notes": "Production readops_chats::recent_threads verified with inverted rowid vs joined_at fixture (joined_at DESC beats rowid DESC); delivery-order latestThread, single-chat delivery-skip, and query-plan bounds remain partial."
+      "notes": "Production readops_chats::recent_threads and station_store::latest_thread fallback (orphan membership ignored, joined_at DESC, rowid DESC, missing session None) verified on real SQLite; delivery-order latestThread and single-chat delivery-skip remain partial due to production gap in station_store/src/session_read_paths.pion:8."
     },
     {
       "ts_file": "station/test/latest-thread-index.test.ts",
@@ -392,13 +414,25 @@
         {
           "file": "pion/station-host/tests/e2e/mesh-directory.test.ts",
           "test": "the mesh directory brought level between two hosts, a relay revoked through its issuer by the relays tool"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_announcements_parity_test.pion",
+          "test": "parity(mesh-announcements): app.monoid.build and app.still.fail share canonical workspace scope"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_announcements_parity_test.pion",
+          "test": "parity(mesh-announcements): global bootstrap records validate, filter, reject conflicts, and stay out of announcements"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_announcements_parity_test.pion",
+          "test": "parity(mesh-announcements): paged meshScopes.exchange enforces want<=16, membership, and scope removal"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Global bootstrap record separation, paged directory exchange below peer message limit, and app.monoid.build/app.still.fail canonical workspace equivalence"
+        "Remaining multi-hop transit sync, off-thread directory hydration vs live announcement race, and inherited stale-scope reconciliation cases from the 23-test suite"
       ],
-      "notes": "Signed announcement verification, peer sync, backoff on configure refusal, scope eviction on removal, and real-host mesh-directory E2E covered; remaining 23-case edge assertions remain partial."
+      "notes": "Signed announcement verification, peer sync, backoff on configure refusal, scope eviction on removal, global bootstrap record separation, paged meshScopes.exchange, app.monoid.build/app.still.fail canonical scope equivalence, and real-host mesh-directory E2E covered; remaining async hydration and multi-hop edge cases remain partial."
     },
     {
       "ts_file": "station/test/mesh-dscp.test.ts",
@@ -421,7 +455,7 @@
     },
     {
       "ts_file": "station/test/mesh-enrollment.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/mesh_parity_enrollment_test.pion",
@@ -438,14 +472,19 @@
         {
           "file": "pion/station-host/host_mesh/src/mesh_dir_test.pion",
           "test": "P1-2: relay enrollment redeems one-use token once, rejects replay, and supports resume"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_enrollment_parity_test.pion",
+          "test": "parity(mesh-enrollment): cross-language byte-for-byte signature matches libs/mesh-transport fixture"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_enrollment_parity_test.pion",
+          "test": "parity(mesh-enrollment): EnrollmentDoor binds transport peer, resume equals enroll reply, and rejects wrong-peer or revoked resume"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Cross-language byte-for-byte signature match against libs/mesh-transport/tests/fixtures/registration.json",
-        "EnrollmentDoor resume exact-reply equality against original enroll reply, wrong-peer refusal on resume, and revoked-node refusal on resume (mesh_dir_test.pion:352-356 only asserts resume returns Ok)"
-      ],
-      "notes": "Scoped tokens/expiry/digest-only, failed registration rollback & revocation reload, 32-token cap ('too many' error), transport-bound enroll+resume, and relay_take issuer/signature/monotonic generation ported and passing; fixture vector and resume negative cases remain partial."
+      "missing_assertions": [],
+      "notes": "All 6 tests of mesh-enrollment.test.ts ported and passing: scoped tokens/expiry/digest-only, failed registration rollback & revocation reload, 32-token cap, cross-language byte-for-byte Ed25519 signature match against libs/mesh-transport/tests/fixtures/registration.json, EnrollmentDoor transport-bound enroll + exact-reply resume + wrong-peer/revoked-node resume refusal, and relay_take issuer/signature/monotonic generation."
     },
     {
       "ts_file": "station/test/mesh-handover.test.ts",
@@ -480,7 +519,7 @@
     },
     {
       "ts_file": "station/test/mesh-leaf.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/member_test.pion",
@@ -493,13 +532,31 @@
         {
           "file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion",
           "test": "serve endpoint enforces expires_unix=1 at now=1_000_000 and keeps conn open on soft renew error"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/member_leaf_test.pion",
+          "test": "mesh leaf view: empty peers until ready and own descriptor present"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/member_leaf_test.pion",
+          "test": "mesh leaf attach: validates transit/target, rechecks admission on completion, detaches on stale grant or close"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/member_leaf_test.pion",
+          "test": "mesh leaf events: deduplicates identical credential pings and pushes on renewal or scope change"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/member_leaf_test.pion",
+          "test": "P1-1: member hello advertises meshLeaf only when directory and native endpoint are both available"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_leaf_parity_test.pion",
+          "test": "parity(mesh-leaf): target removal, connection close, workspace change withdraw grant; same-credential ping keeps grant"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Leaf admission rechecking membership/scope change after native attachment, ping renewal keeping grant without rewriting view, and removed scope returning zero peers"
-      ],
-      "notes": "Member credential verification, expiry, and viewer-change stream cut covered; async native-attachment leaf grant withdrawal race remains partial."
+      "missing_assertions": [],
+      "notes": "All cases of mesh-leaf.test.ts covered across member_leaf_test.pion and mesh_leaf_parity_test.pion: target/policy/connection/workspace/shorter-credential withdrawal with meshDetachLeaf, identical & renewed ping keeping grant, NDJSON event deduplication on same-credential ping vs push on renewal/scope change, and unready or missing-own-descriptor scope returning zero peers."
     },
     {
       "ts_file": "station/test/mesh-lines.test.ts",
