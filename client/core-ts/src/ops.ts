@@ -149,6 +149,8 @@ export const PARAMS: Record<string, string> = {
   "connect.delete": "id:string",
   "connect.reconnect": "id:string",
   "connect.move": "id:string to:string",
+  "connect.takeover": "id:string origin:string kind:string credentials:json confirmRotate?:boolean bind?:json",
+  "connect.drain": "to:string",
   "connect.hubUpsert": "workspace:string id?:string revision?:number config:json",
   "connect.hubDelete": "workspace:string id:string revision:number",
   "connect.hubVerify": "workspace:string id:string",
@@ -755,6 +757,14 @@ function stationOp(name: string, params: unknown): Request | null {
     // To another station of its workspace (station/src/connects/workspace.ts), which runs it from then on.
     case "connect.move":
       return op("POST", () => `/connects/${p.at("id")}/move`, { station: p.str("to") }, connect("id"));
+    // A connect of a station that is down, taken over by this one (`station`, a full station online): it keeps its
+    // id and origin (`<id>@<origin>`). Refused 409 while its holder answers, 400 for another bot's credentials till
+    // `confirmRotate` (station/src/connects/workspace.ts `takeover`).
+    case "connect.takeover":
+      return op("POST", () => "/connects/takeover", p.pick(["id", "origin", "kind", "credentials", "confirmRotate", "bind"]), OVERVIEW);
+    // Every connect of the workspace on `station` moved to `to` before it goes down for maintenance: `{moved, failed}`.
+    case "connect.drain":
+      return op("POST", () => "/connects/drain", { to: p.str("to") }, OVERVIEW);
     case "connect.bindSession":
       return op("POST", () => `/connects/${p.at("connect")}/session`, p.pick(["session", "title"]), connect("connect"));
     // `from`: the app's settings the form started from; only what differs from them is written (and a new icon).

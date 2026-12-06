@@ -164,6 +164,7 @@ pub struct CloudSync {
   mut on_workspace_fetched : Option[(CloudWorkspace, Int64) -> Unit]
   mut on_workspace_fetched_with_epoch : Option[(CloudWorkspace, Int64, Int64) -> Unit]
   mut on_unauthorized_err : Option[(CloudHttpError) -> Unit]
+  mut on_me_unauthorized : Option[(() -> Unit) -> Unit]
   mut on_workspace_unauthorized : Option[(String, Int64, Int64, Int64, CloudHttpError) -> Unit]
 }
 
@@ -200,6 +201,7 @@ pub fn CloudSync::new(
     on_workspace_fetched: None,
     on_workspace_fetched_with_epoch: None,
     on_unauthorized_err: None,
+    on_me_unauthorized: None,
     on_workspace_unauthorized: None,
   }
   cs.retry_failed_cred_deletes()
@@ -351,6 +353,7 @@ pub fn CloudSync::set_commit_hooks(
   on_me_not_beta : Option[(String, Int64) -> Unit] = None,
   on_workspace_fetched : Option[(CloudWorkspace, Int64) -> Unit] = None,
   on_unauthorized_err : Option[(CloudHttpError) -> Unit] = None,
+  on_me_unauthorized : Option[(() -> Unit) -> Unit] = None,
   on_workspace_fetched_with_epoch : Option[(CloudWorkspace, Int64, Int64) -> Unit] = None,
   on_workspace_unauthorized : Option[(String, Int64, Int64, Int64, CloudHttpError) -> Unit] = None,
 ) -> Unit {
@@ -358,6 +361,7 @@ pub fn CloudSync::set_commit_hooks(
   self.on_me_not_beta = on_me_not_beta
   self.on_workspace_fetched = on_workspace_fetched
   self.on_unauthorized_err = on_unauthorized_err
+  self.on_me_unauthorized = on_me_unauthorized
   self.on_workspace_fetched_with_epoch = on_workspace_fetched_with_epoch
   self.on_workspace_unauthorized = on_workspace_unauthorized
 }
@@ -607,9 +611,12 @@ pub fn CloudSync::bearer_matches(self : CloudSync, gen : Int64, token : String) 
   token != "" && self.token == token && self.current_bearer_gen() == gen
 }
 
-/// Reconcile `/v1/me` through the single atomic commit hook, capturing `(orig_sub, orig_session, orig_gen, req_seq)`
-/// BEFORE async I/O and routing HTTP 401 to `on_unauthorized_err` (never silently dropped).
+/// Reconcile `/v1/me` through the atomic commit hook, retrying once with a refreshed bearer after HTTP 401.
 pub fn CloudSync::trigger_me_reconcile(self : CloudSync) -> Unit {
+  self.me_reconcile_attempt(false)
+}
+
+fn CloudSync::me_reconcile_attempt(self : CloudSync, retried : Bool) -> Unit {
   let req_seq = self.next_req_seq()
   let orig_sub = self.bound_sub
   let orig_session = self.bound_session
@@ -635,10 +642,25 @@ pub fn CloudSync::trigger_me_reconcile(self : CloudSync) -> Unit {
           effect::Exit::Succeeded(Err(herr)) => {
             if herr.status == 403 && herr.code == "not_beta" && self.bearer_matches(bearer_gen,cur_token) {
               match self.on_me_not_beta { Some(cb) => cb(orig_sub, req_seq); None => () }
-            } else if herr.status == 401 {
-              match self.on_unauthorized_err {
-                Some(cb) => cb(herr)
-                None => ()
+            } else if herr.status == 401 && !retried {
+              match self.on_me_unauthorized {
+                Some(refresh) => {
+                  let retry = fn() -> Unit {
+                    if self.context_matches(orig_sub, orig_session, orig_gen) && self.origin == cur_origin &&
+                    self.token.length() > 0 && self.token != cur_token {
+                      self.me_reconcile_attempt(true)
+                    }
+                  }
+                  if self.bearer_matches(bearer_gen, cur_token) {
+                    refresh(retry)
+                  } else {
+                    retry()
+                  }
+                }
+                None => match self.on_unauthorized_err {
+                  Some(cb) => cb(herr)
+                  None => ()
+                }
               }
             }
           }
@@ -652,7 +674,7 @@ pub fn CloudSync::trigger_me_reconcile(self : CloudSync) -> Unit {
 
 /// Start `/v1/events` WebSocket with dynamic `self.origin`/`self.token` reading on every connect/reconnect:
 /// - Initial connect & every reconnect trigger `/v1/me` reconcile.
-/// - WS 401 and `/v1/me` 401 invoke `on_unauthorized_err`.
+/// - WS 401 invokes `on_unauthorized_err`; an account reconcile can refresh its bearer and retry once.
 /// - `WorkspaceChanged` 403/404 triggers `/v1/me` reconcile (NEVER directly calls `drop_workspace`!).
 /// - Every callback verifies `(orig_sub, orig_session, orig_gen)` still matches before mutating state or reporting errors.
 pub fn CloudSync::start_events_ws(

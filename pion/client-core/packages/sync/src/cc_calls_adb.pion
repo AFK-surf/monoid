@@ -755,6 +755,7 @@ fn ClientCore::adb_confirm_step(
 /// `personalNotMine`, `personalNotMineUndo`), each once what is kept beside it was read.
 fn ClientCore::adb_personal_call_k(self : ClientCore, name : String, params : base_codec::Json, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let fence = self.personal_fence()
+  let still = if name == "adb.personalJoin" { self.pair.new_attempt() } else { fn() -> Bool { true } }
   let done = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     match r {
       Ok(_) => k(Ok(base_codec::json_null()))
@@ -771,7 +772,7 @@ fn ClientCore::adb_personal_call_k(self : ClientCore, name : String, params : ba
     }
     match name {
       "adb.personalOpen" => self.personal_open_k(fence, i18n::tr(self.lang, "core-misc.personal.reason.open"), done)
-      "adb.personalJoin" => self.adb_personal_join_k(fence, match base_codec::json_get(params, "elsewhere") { Some(base_codec::Json::Bool(b)) => b; _ => false }, k)
+      "adb.personalJoin" => self.adb_personal_join_k(fence, match base_codec::json_get(params, "elsewhere") { Some(base_codec::Json::Bool(b)) => b; _ => false }, k, still)
       "adb.personalRemove" => {
         let key = adb_text(params, "key")
         if key.length() == 0 {
@@ -806,8 +807,16 @@ fn ClientCore::adb_personal_call_k(self : ClientCore, name : String, params : ba
 /// one code; on its own lock already, it asks to join the one their stations keep beside it, dialling the devices the
 /// read told (`elsewhere`: asked from the notice, where this device is off its own lock now that request ends, and one
 /// told none says so, never its own lock's devices asked instead).
-fn ClientCore::adb_personal_join_k(self : ClientCore, fence : PersonalFence, elsewhere : Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::adb_personal_join_k(self : ClientCore, fence : PersonalFence, elsewhere : Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit, still : () -> Bool) -> Unit {
+  if !still() {
+    k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+    return
+  }
   self.personal_refresh_k(fence, None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+    if !still() {
+      k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+      return
+    }
     let read = match r {
       Ok(x) => x
       Err(e) => {
@@ -823,7 +832,7 @@ fn ClientCore::adb_personal_join_k(self : ClientCore, fence : PersonalFence, els
     if standing == "member" {
       let told = self.personal_elsewhere_devices(read)
       if told.length() > 0 {
-        self.personal_begin_k(Some(told), k)
+        self.personal_begin_k(Some(told), k, still=still)
         return
       }
       if elsewhere {
@@ -831,6 +840,6 @@ fn ClientCore::adb_personal_join_k(self : ClientCore, fence : PersonalFence, els
         return
       }
     }
-    self.personal_begin_k(None, k)
+    self.personal_begin_k(None, k, still=still)
   })
 }

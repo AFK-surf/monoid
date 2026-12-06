@@ -251,6 +251,30 @@ fn lw_core(rt : effect::Runtime, name : String, k : LwKeys, sign_seed : Option[B
   core
 }
 
+test "R2 parity: an unprotected station below the lock build floor shows tooOld" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lw_core(rt, "lw-station-old", k, Some(k.a1_sign), LwStation::new(rt))
+  let workspace = fn(version : String) -> Unit {
+    let raw = "{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"version\":\"0.1.7142\"},{\"id\":\"" + LW_ST2 + "\",\"version\":\"" + version + "\"}]}"
+    lw_must(core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1L)]) is sql::SqlResult::Ok(_), "workspace roster stored")
+  }
+  let row = fn(id : String) -> base_codec::Json {
+    for station in core.safe_mode_view_for(LW_WS).stations_json {
+      if proto_str(station, "id") == Some(id) { return station }
+    }
+    panic("station missing")
+  }
+  workspace("0.1.7142")
+  lw_must(base_codec::json_get(row(LW_ST2), "tooOld") is Some(base_codec::Json::Bool(true)), "old unprotected station needs an update")
+  lw_must(base_codec::json_get(row(LW_ST), "tooOld").is_none(), "protected station has no upgrade block on joining")
+  workspace("0.1.7143")
+  lw_must(base_codec::json_get(row(LW_ST2), "tooOld").is_none(), "station at the floor can join")
+  core.lock_draft_of(LW_WS).probes.set(LW_ST2, "old")
+  lw_must(base_codec::json_get(row(LW_ST2), "tooOld") is Some(base_codec::Json::Bool(true)), "an explicit old probe wins over the roster")
+  core.stop()
+}
+
 fn lw_frames(core : ClientCore) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let _ = core.rt.run_ready()
@@ -430,6 +454,98 @@ test "lock write: a conflict on another subject is held and the entry signed aga
   lw_must(lw_seq(core2) == 1, "what the cloud keeps is held")
 }
 
+test "lock write: an observed web removal can win Cloud CAS without losing a concurrent removal" {
+  for unrelated_boundary in [false, true] {
+    let rt = effect::Runtime::new()
+    let k = lw_keys()
+    let core = lw_core(rt, "lw-cas-removals", k, Some(k.a1_sign), LwStation::new(rt))
+    let cloud = LwCloud::new(rt)
+    cloud.wire(core)
+    let genesis = core.lock_kept_entries()[0]
+    let root = lw_hash(genesis)
+    let other_web = lw_pub_hex(lw_seed(72))
+    let add = lw_entry(k.a2_sign, LW_WS, 1, Some(root), 0.0, "device", form::Json::Obj([
+      ("id", lw_s(other_web)), ("sub", lw_s("u-alice")), ("kind", lw_s("web")), ("label", lw_s("Second web page")),
+      ("exp", form::Json::Num(100.0)), ("own", form::Json::Bool(true)),
+    ]))
+    lw_must(core.apply_lock_chain([genesis, add], root) is Ok(_), "both web pages are on the chain")
+    let fence = core.lock_fence(LW_WS, "u-alice")
+    let result : Array[Bool] = []
+    core.lock_append_k(fence, "device.remove", fn(_ : lock::LockState) -> Result[form::Json, protocol::CoreError] {
+      Ok(form::Json::Obj([("id", lw_s(k.web_id))]))
+    }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { result.push(r is Ok(_)) })
+    lw_must(cloud.asked.length() == 1, "the first removal has been sent")
+    let won = lw_entry(k.a2_sign, LW_WS, 2, Some(lw_hash(add)), 0.0, "device.remove", form::Json::Obj([("id", lw_s(other_web))]))
+    lw_must(core.apply_lock_chain([genesis, add, won], root) is Ok(_), "the winner is observed before the Cloud reply")
+    if unrelated_boundary {
+      let _ = core.auth.bump_workspace(LW_WS)
+    }
+    cloud.reply(409, lw_conflict("lock_does_not_follow", [genesis, add, won]))
+    if unrelated_boundary {
+      lw_must(result == [false] && cloud.asked.length() == 1, "an unrelated authorization boundary still ends the write")
+    } else {
+      lw_must(cloud.asked.length() == 2, "the losing removal is signed again")
+      let retried = lw_posted_entries(cloud.asked[1].3)
+      lw_must(retried.length() == 1 && lock_entry_prev(retried[0]) == Some(lw_hash(won)), "the retry follows the verified winner")
+      cloud.reply(200, base_codec::json_obj([]))
+      rt.advance(LOCK_ASKED_MS)
+      lw_must(result == [true] && lw_seq(core) == 3, "the chain keeps both removals")
+    }
+    core.stop()
+  }
+}
+
+fn lw_observed_web_conflict(renew : Bool, push_first : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lw_core(rt, "lw-observed-web-conflict", k, Some(k.a1_sign), LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let genesis = core.lock_kept_entries()[0]
+  let root = lw_hash(genesis)
+  let other_web = lw_pub_hex(lw_seed(72))
+  let add = lw_entry(k.a2_sign, LW_WS, 1, Some(root), 0.0, "device", form::Json::Obj([
+    ("id", lw_s(other_web)), ("sub", lw_s("u-alice")), ("kind", lw_s("web")), ("label", lw_s("Second web page")),
+    ("exp", form::Json::Num(100.0)), ("own", form::Json::Bool(true)),
+  ]))
+  lw_must(core.apply_lock_chain([genesis, add], root) is Ok(_), "both web pages are on the chain")
+  let call = if renew { "lock.renew" } else { "lock.removeDevice" }
+  let _ = lw_call(core, 1, call, "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
+  lw_must(cloud.asked.length() == 1, "the first write has been sent")
+  let removed = if renew { other_web } else { k.web_id }
+  let won = lw_entry(k.a2_sign, LW_WS, 2, Some(lw_hash(add)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(removed))]))
+  let sent = lw_posted_entries(cloud.asked[0].3)
+  lw_must(sent.length() == 1 && lw_hash(sent[0]) != lw_hash(won), "the peer committed a distinct entry")
+  let kept = [genesis, add, won]
+  if push_first {
+    lw_must(core.apply_lock_chain(kept, root) is Ok(_), "the push installs the winner before the Cloud reply")
+  }
+  cloud.reply(409, lw_conflict("lock_does_not_follow", kept))
+  if renew {
+    lw_must(cloud.asked.length() == 2, "the losing renewal is signed again")
+    let retried = lw_posted_entries(cloud.asked[1].3)
+    lw_must(retried.length() == 1 && lock_entry_prev(retried[0]) == Some(lw_hash(won)), "the renewal follows the verified winner")
+    cloud.reply(200, base_codec::json_obj([]))
+    rt.advance(LOCK_ASKED_MS)
+    lw_must(lw_seq(core) == 3, "the chain keeps the removal and renewal")
+  } else {
+    lw_must(cloud.asked.length() == 1 && lw_seq(core) == 2, "the same removal needs no new write")
+  }
+  let answer = lw_frame(lw_frames(core), 1)
+  lw_must(lw_ok(answer), "the call succeeded in this reply order")
+  core.stop()
+}
+
+test "R3 parity: a web renewal is re-signed after a concurrent removal in either reply order" {
+  lw_observed_web_conflict(true, false)
+  lw_observed_web_conflict(true, true)
+}
+
+test "R3 parity: the same web removal succeeds once in either reply order" {
+  lw_observed_web_conflict(false, false)
+  lw_observed_web_conflict(false, true)
+}
+
 test "lock write: a forged, foreign or rolled-back chain in a conflict is never held, and the write fails closed" {
   let rt = effect::Runtime::new()
   let k = lw_keys()
@@ -579,7 +695,8 @@ test "lock calls: disable asks the person first; addStation checks the code and 
 
   // the station it names reachable and taking it: answered with what it pinned
   let st3 = LwStation::new(rt)
-  let core3 = lw_core(rt, "lw-addstation-ok", k, Some(k.a1_sign), LwStation::new(rt))
+  let first = LwStation::new(rt)
+  let core3 = lw_core(rt, "lw-addstation-ok", k, Some(k.a1_sign), first)
   core3.attach_station_transport(LW_WS + "/" + LW_ST2, st3.transport(), workspace=LW_WS)
   let cloud3 = LwCloud::new(rt)
   cloud3.wire(core3)
@@ -587,9 +704,79 @@ test "lock calls: disable asks the person first; addStation checks the code and 
   let added = lw_posted_entries(cloud3.asked[0].3)[0]
   cloud3.reply(200, base_codec::json_obj([]))
   lw_must(st3.posts() == 1, "brought to the new station")
+  lw_must(first.posts() == 0, "the named station answers before the chain is delivered to the others")
   st3.reply(200, "{\"head\":{\"seq\":1,\"hash\":\"" + lw_hash(added) + "\"}}")
+  lw_must(first.posts() == 1, "the existing station receives the committed entry afterwards")
   let fr = lw_frames(core3)
   lw_must(lw_ok(lw_frame(fr, 23)), "taken by the station it is for")
+}
+
+fn lw_readback_after_lost_reply(timeout : Bool, successor : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let target = LwStation::new(rt)
+  let core = lw_core(rt, "lw-addstation-lost", k, Some(k.a1_sign), LwStation::new(rt))
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, target.transport(), workspace=LW_WS)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = lw_call(core, 24, "lock.addStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST2 + "\",\"code\":\"" + lock_short_code(LW_ST2) + "\"}")
+  let added = lw_posted_entries(cloud.asked[0].3)[0]
+  cloud.reply(200, base_codec::json_obj([]))
+  let mut post = -1
+  for i in 0..<target.seen.length() {
+    if target.seen[i].starts_with("POST /lock ") { post = i }
+  }
+  lw_must(post >= 0, "the named station got the signed chain")
+  if timeout {
+    rt.advance(LOCK_ASKED_MS)
+  } else {
+    target.held[post](effect::Exit::Failed(effect::EffectError::IoError("connection lost")))
+  }
+  let _ = rt.run_ready()
+  let mut read = -1
+  for i in (post + 1)..<target.seen.length() {
+    if target.seen[i].starts_with("GET /lock?after=0 ") { read = i }
+  }
+  lw_must(read >= 0, "the named station is read after a lost update reply")
+  lw_must(lw_frame(lw_frames(core), 24).is_none(), "Cloud acceptance alone does not answer the call")
+  if timeout {
+    target.held[post](effect::Exit::Failed(effect::EffectError::IoError("connection lost")))
+    let _ = rt.run_ready()
+    lw_must(lw_frame(lw_frames(core), 24).is_none(), "a late delivery reply does not finish the readback")
+  }
+  let root = lw_hash(lw_genesis(k, LW_WS))
+  let next = lw_entry(k.a1_sign, LW_WS, 2, Some(lw_hash(added)), 1.0, "station", form::Json::Obj([("key", lw_s(lw_pub_hex(lw_seed(81))))]))
+  let (head, entries) = if successor {
+    (lock_head_json(2, lw_hash(next), root), [form_to_codec(added), form_to_codec(next)])
+  } else {
+    (lock_head_json(1, lw_hash(added), root), [form_to_codec(added)])
+  }
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("head", head),
+    ("entries", base_codec::json_arr(entries)),
+  ]))
+  target.held[read](effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+  let _ = rt.run_ready()
+  lw_must(lw_ok(lw_frame(lw_frames(core), 24)), "one verified readback confirms the exact entry")
+  let mut reads = 0
+  for i in (post + 1)..<target.seen.length() {
+    if target.seen[i].starts_with("GET /lock?after=0 ") { reads += 1 }
+  }
+  lw_must(reads == 1, "the readback is used without another GET")
+  lw_must(target.posts() == 1, "no signed write was repeated")
+  core.stop()
+}
+
+test "R2 parity: addStation reads back after the delivery deadline" {
+  lw_readback_after_lost_reply(true, false)
+}
+
+test "R2 parity: addStation uses the verified tail at a newer head" {
+  lw_readback_after_lost_reply(false, true)
+}
+
+test "addStation reads back its signed entry when the approving station loses the reply" {
+  lw_readback_after_lost_reply(false, false)
 }
 
 test "lock calls: another workspace's lock, a workspace not readable, or a moved one sign nothing" {

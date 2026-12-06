@@ -393,66 +393,66 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
 /// `setSessions`: a station's sessions as its list says them, each summary in its place among the listed (its
 /// detail kept), those it lists no more out of the list.
 pub fn sessions_put(db : sql::Sql, st : String, list : Array[base_codec::Json]) -> Unit {
-  let b = sql::Burst::new(db)
-  let r = b.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    let keys : Array[String] = []
-    for i in 0..<list.length() {
-      let s = list[i]
-      let key = match base_codec::json_get(s, "key") {
-        Some(base_codec::Json::Str(k)) => k
-        _ => continue
-      }
-      keys.push(key)
-      let num = fn(k : String) -> base_codec::Json {
-        match base_codec::json_get(s, k) {
-          Some(base_codec::Json::Num(n, r)) => base_codec::Json::Num(n, r)
-          _ => base_codec::Json::Null
-        }
-      }
-      let text = fn(k : String) -> base_codec::Json {
-        match base_codec::json_get(s, k) {
-          Some(base_codec::Json::Str(v)) => base_codec::json_str(v)
-          _ => base_codec::Json::Null
-        }
-      }
-      match b.run(
-        "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET listed = 1, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary",
-        params=[
-          base_codec::json_str(st),
-          base_codec::json_str(key),
-          base_codec::json_int(i),
-          num("lastActiveAt"),
-          text("process"),
-          text("connect"),
-          num("archivedAt"),
-          num("turns"),
-          base_codec::json_str(base_codec::json_stringify(s)),
-        ],
-      ) {
-        sql::SqlResult::Ok(_) => ()
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    sessions_put_in_burst(b, st, list)
+  })
+}
+
+/// Keep the list and any routing changes it carries in one transaction.
+pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_codec::Json]) -> sql::SqlResult[Unit] {
+  let keys : Array[String] = []
+  for i in 0..<list.length() {
+    let s = list[i]
+    let key = match base_codec::json_get(s, "key") {
+      Some(base_codec::Json::Str(k)) => k
+      _ => continue
+    }
+    keys.push(key)
+    let num = fn(k : String) -> base_codec::Json {
+      match base_codec::json_get(s, k) {
+        Some(base_codec::Json::Num(n, r)) => base_codec::Json::Num(n, r)
+        _ => base_codec::Json::Null
       }
     }
-    match b.all("SELECT key FROM session WHERE station = ? AND listed = 1", params=[base_codec::json_str(st)]) {
-      sql::SqlResult::Ok(rows) => {
-        for row in rows {
-          let k = sql::col_text(row, 0)
-          if !keys.contains(k) {
-            match b.run("UPDATE session SET listed = 0 WHERE station = ? AND key = ?", params=[base_codec::json_str(st), base_codec::json_str(k)]) {
-              sql::SqlResult::Ok(_) => ()
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            }
+    let text = fn(k : String) -> base_codec::Json {
+      match base_codec::json_get(s, k) {
+        Some(base_codec::Json::Str(v)) => base_codec::json_str(v)
+        _ => base_codec::Json::Null
+      }
+    }
+    match b.run(
+      "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET listed = 1, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary",
+      params=[
+        base_codec::json_str(st),
+        base_codec::json_str(key),
+        base_codec::json_int(i),
+        num("lastActiveAt"),
+        text("process"),
+        text("connect"),
+        num("archivedAt"),
+        num("turns"),
+        base_codec::json_str(base_codec::json_stringify(s)),
+      ],
+    ) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  match b.all("SELECT key FROM session WHERE station = ? AND listed = 1", params=[base_codec::json_str(st)]) {
+    sql::SqlResult::Ok(rows) => {
+      for row in rows {
+        let k = sql::col_text(row, 0)
+        if !keys.contains(k) {
+          match b.run("UPDATE session SET listed = 0 WHERE station = ? AND key = ?", params=[base_codec::json_str(st), base_codec::json_str(k)]) {
+            sql::SqlResult::Ok(_) => ()
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           }
         }
       }
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
-    sql::SqlResult::Ok(())
-  })
-  match r {
-    sql::SqlResult::Ok(_) => match b.commit() { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(_) => b.rollback() }
-    sql::SqlResult::Err(_) => b.rollback()
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
+  sql::SqlResult::Ok(())
 }
 
 /// Whether a session's row is kept (one its station took away is not).

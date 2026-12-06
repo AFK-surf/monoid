@@ -1,0 +1,19 @@
+/// Workspaces that admit this person's devices through the lock pinned here (`pair.ts` `boundTo`).
+fn ClientCore::pair_personal_workspaces(self : ClientCore, personal : Option[PairAskPersonal]) -> Array[String] {
+  let listed : Array[String] = []
+  let sub = self.membership.effective_sub()
+  match (personal, self.personal_root()) {
+    (Some(asked), Some(root)) if asked.subs.contains(sub) => {
+      for ws in self.membership.known_workspaces() {
+        if self.choose_ws_held(ws) {
+          match self.held_effective_lock(ws) {
+            Some(ef) if ef.safe_mode && ef.state.persons.get(sub) == Some(root) => listed.push(ws)
+            _ => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  listed
+}

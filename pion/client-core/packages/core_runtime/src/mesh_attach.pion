@@ -28,21 +28,34 @@ fn e2e_move_stopped(status : Int, path : String, body : Bytes) -> Option[base_co
   }
 }
 
-fn e2e_request_observer() -> Option[(String, String, String, Int, Int64, Bytes) -> Unit] {
+fn e2e_lock_head_null(status : Int, path : String, body : Bytes) -> Bool {
+  if status != 200 || !path.starts_with("/lock?after=") {
+    return false
+  }
+  match base_codec::json_parse(bytes_to_str(body)) {
+    base_codec::JsonParseResult::Ok(j) => base_codec::json_get(j, "head") is Some(base_codec::Json::Null)
+    base_codec::JsonParseResult::Err(_) => false
+  }
+}
+
+fn e2e_request_observer(station : String) -> Option[(String, String, sync::HttpReply, Int64) -> Unit] {
   if pion_core_e2e_trace_requests() == 0 {
     return None
   }
-  Some(fn(station : String, method_name : String, path : String, status : Int, ms : Int64, body : Bytes) -> Unit {
+  Some(fn(method_name : String, path : String, reply : sync::HttpReply, ms : Int64) -> Unit {
     let fields : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(station)),
       ("method", base_codec::json_str(method_name)),
       ("path", base_codec::json_str(path)),
-      ("status", base_codec::json_int(status)),
+      ("status", base_codec::json_int(reply.status)),
       ("ms", base_codec::json_int64(ms)),
     ]
-    match e2e_move_stopped(status, path, body) {
+    match e2e_move_stopped(reply.status, path, reply.body) {
       Some(stopped) => fields.push(("stopped", stopped))
       None => ()
+    }
+    if method_name == "GET" && e2e_lock_head_null(reply.status, path, reply.body) {
+      fields.push(("headNull", base_codec::json_bool(true)))
     }
     let line = base_codec::json_stringify(base_codec::json_obj(fields))
     let bs = line.to_bytes()
@@ -309,7 +322,6 @@ fn runtime_attach_mesh_station(
     get_lock_carry=Some(fn() -> sync::MeshLockCarry {
       sync::mesh_lock_carry_for_core(core_ref, workspace=target_ws)
     }),
-    on_request_done=e2e_request_observer(),
     get_cred_epoch=Some(fn() -> Int64 {
       core_ref.membership.cred_epoch_of(target_ws)
     }),
@@ -340,6 +352,7 @@ fn runtime_attach_mesh_station(
     target_st,
     wrapped.transport(),
     workspace=target_ws,
+    on_request_done=e2e_request_observer(peer_id),
     admitted_cred_epoch_getter=Some(fn() -> Int64 { ctrl.live_admitted_cred_epoch() }),
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
     // (a part of a file read as it comes, a view's stream both ways: over the same link)

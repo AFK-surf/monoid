@@ -119,6 +119,52 @@ for (const name of resumed ? [] : ["willow", "mac-mini"]) {
   console.log(`ENROLL ${enrollment.command}`);
 }
 
+// The locks drill controls only its own signed writes, using a file in its fixture directory.
+const lockTestPlan = process.env.LOCK_TEST_PLAN;
+type LockTestPlan = { path: string; kind: string; devices: string[]; mode: "drop" | "race" };
+type LockTestEntry = { kind?: string; prev?: string; body?: { id?: string; key?: string }; sig?: { sig?: string } };
+let lockRace: { tag: string; seen: Set<string>; ready: Promise<void>; release: () => void } | undefined;
+
+async function lockTestWrite(path: string, body: Buffer) {
+  if (!lockTestPlan || (path !== "/v1/me/personal-lock" && !/^\/v1\/workspaces\/[^/]+\/lock$/.test(path))) return;
+  const raw = await readFile(lockTestPlan, "utf8").catch(() => "");
+  if (raw === "") return;
+  const plan = JSON.parse(raw) as LockTestPlan;
+  if (plan.path !== path) return;
+  const request = JSON.parse(body.toString("utf8")) as { cas?: boolean; entries?: LockTestEntry[] };
+  if (request.cas !== true || !Array.isArray(request.entries)) return;
+  const target = (entry: LockTestEntry) => entry.body?.id ?? entry.body?.key ?? "";
+  let entry: LockTestEntry | undefined;
+  for (let i = request.entries.length - 1; i >= 0; i--) {
+    const candidate = request.entries[i];
+    if (candidate?.kind === plan.kind && plan.devices.includes(target(candidate))) {
+      entry = candidate;
+      break;
+    }
+  }
+  if (!entry || typeof entry.sig?.sig !== "string" || !/^[a-f0-9]{64}$/.test(entry.prev ?? "")) return;
+  const id = target(entry);
+  const parent = entry.prev!;
+  const say = (status: number | "attempt") => appendFileSync(lockTestPlan + ".log", `${status} ${id} ${parent}\n`);
+  say("attempt");
+  if (plan.mode === "drop") return { drop: true, say };
+
+  // Both first writes reach the real Worker against the same head. Subsequent writes go straight through.
+  if (lockRace?.tag !== raw) {
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => { release = resolve; });
+    lockRace = { tag: raw, seen: new Set(), ready, release };
+  }
+  const race = lockRace;
+  race.seen.add(id);
+  if (plan.devices.every((device) => race.seen.has(device))) race.release();
+  const timeout = AbortSignal.timeout(10_000);
+  await Promise.race([race.ready, new Promise<never>((_, reject) => {
+    timeout.addEventListener("abort", () => reject(new Error("both lock CAS writes did not reach the barrier")), { once: true });
+  })]);
+  return { drop: false, say };
+}
+
 async function serve(base: string, req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? "/", base);
   // Releases as scripts/release.sh leaves them with RELEASE_DIR=dist/releases (the Worker's bucket is not here).
@@ -164,11 +210,18 @@ async function serve(base: string, req: IncomingMessage, res: ServerResponse) {
   // Everything else is the Worker's, on the host it was asked on.
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk as Buffer);
+  const body = Buffer.concat(chunks);
+  const lockTest = base === origin && req.method === "POST" ? await lockTestWrite(url.pathname, body) : undefined;
+  if (lockTest?.drop) {
+    // The drill freezes Cloud after observing this attempt. This request never reaches the Worker.
+    return;
+  }
   const headers = Object.fromEntries(Object.entries(req.headers).filter(([k, v]) => typeof v === "string" && !["host", "connection"].includes(k))) as Record<string, string>;
   const response = await (base === origin ? h.fetch : base === previewOrigin ? h.fetchPreview : base === betaOrigin ? h.fetchBeta : h.fetchAdmin)(url.pathname + url.search, {
     method: req.method, headers, redirect: "manual",
-    ...(chunks.length ? { body: Buffer.concat(chunks) } : {}),
+    ...(chunks.length ? { body } : {}),
   });
+  lockTest?.say(response.status);
   // (LOG_REQUESTS: each request a line, its time, answer, route and whose sign-in it came with (the token's last
   // characters): what used an account's requests a minute up, as scripts/e2e-local.sh's cloud log keeps it)
   if (process.env.LOG_REQUESTS) console.log(`REQ ${new Date().toISOString().slice(11, 23)} ${response.status} ${req.method} ${url.pathname} ${(headers.authorization ?? "").slice(-6) || "-"} ${whose(headers.authorization?.slice(7))}`);

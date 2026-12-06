@@ -2256,6 +2256,58 @@ test("connects_lists_every_online_stations_connects", async () => {
   assert.deepEqual(mine.value.items.map((i: J) => i.connect.id), ["c1"]);
 });
 
+test("a_down_stations_connects_show_of_the_directory_and_never_a_hub_ones", async () => {
+  const hubRows = signal<J[]>([{ connectId: "hx", kind: "slack", state: "connected", enabled: true, leaseHeld: true, revision: 1, fingerprint: "f", autoStation: false, allowlist: [] }]);
+  const t = setup({ env: () => ({ hubConnectorsOf: () => ({ hubConnectorsAvailable: true, hubCanManage: true, rows: hubRows.get() }) }) });
+  const list = ui(), page = ui();
+  const view = { id: "ws", role: "owner", stations: [
+    { id: "a", name: "alpha-station", last_seen: null, version: null },
+    { id: "b", name: "rig-station", last_seen: null, version: null, mode: "tasks" },
+    { id: "c", name: "beta-station", last_seen: null, version: null },
+  ] };
+  t.subscribe(1, { topic: "connects", scope: "ws" });
+  t.subscribe(2, { topic: "connect", scope: "ws", station: "ws/c", id: "c1" });
+  t.subscribe(3, { topic: "connect", scope: "ws", station: "ws/c", id: "c1@c" });
+  t.set(workspace(), view);
+  const byKey = ui();
+  await t.readAll([[list, 1], [page, 2], [byKey, 3]]);
+  t.set(link("ws/a"), { state: "online" });
+  t.set(link("ws/b"), { state: "online" });
+  t.set(link("ws/c"), { state: "offline" });
+  const claim = (id: string, holder: string, epoch: number, extra: J = {}): J => ({
+    id, origin: "c", local: `${id}@c`, kind: "slack", name: `${id} bot`, botImage: null, team: "Acme", mode: "multi-session", allowlist: null, holder, epoch, ...extra,
+  });
+  // (each told by the station that says it: `local` is Maple's own name of it, never what the page goes by)
+  const dirA = [claim("c1", "c", 3, { name: "Shelly Bot" }), claim("live", "a", 1, { origin: "a", local: "live" }), claim("h1", "hub", 9), claim("hx", "c", 2), claim("hh", "c", 2, { hubHosted: true }), claim("f1", "c", 1, { kind: "group", name: "Group bot" })];
+  t.set(overview("ws/a"), { ...overviewOf([connect("live", "Live bot")], []), connectDirectory: dirA });
+  t.set(overview("ws/b"), { ...overviewOf([], []), connectDirectory: [claim("c1", "c", 2, { name: "Old name", local: "c1@c" }), claim("c2", "c", 3, { origin: "z", local: "c2@z", name: "Other origin" })] });
+  await t.readAll([[list, 1], [page, 2], [byKey, 3]]);
+  // (the same connect by its <id>@<origin>; a group connect a station does not take over; another origin's by its own)
+  assert.equal(byKey.value.directoryId, "c1");
+  const others = list.value.items.filter((i: J) => i.offline && i.connect.id !== "c1").map((i: J) => i.connect.id).sort();
+  assert.deepEqual(others, ["c2@z", "f1"]);
+  const rows = list.value.items.filter((i: J) => !(i.offline && i.connect.id !== "c1"));
+  assert.deepEqual(rows.map((i: J) => [i.station, i.connect.id, i.offline ?? false, i.hubHosted ?? false]), [
+    ["ws/a", "live", false, false], ["hub", "hx", false, true], ["ws/c", "c1", true, false],
+  ]);
+  const off = rows[2];
+  assert.deepEqual([off.stationName, off.connect.name, off.connect.presence], ["beta-station", "Shelly Bot", "offline"]);
+  // its page: the card of the directory, who may take it over and to where (never a tasks-only station)
+  assert.deepEqual({ offline: page.value.offline, origin: page.value.origin, directoryId: page.value.directoryId, epoch: page.value.epoch, canTakeover: page.value.canTakeover, targets: page.value.targets },
+    { offline: true, origin: "c", directoryId: "c1", epoch: 3, canTakeover: true, targets: [{ station: "ws/a", stationName: "alpha-station" }] });
+  // a member may see it but not take it over
+  t.set(workspace(), { ...view, role: "member" });
+  await t.read(page, 2);
+  assert.equal(page.value.canTakeover, undefined);
+  // its station back: its own row again, the directory's gone
+  t.set(link("ws/c"), { state: "online" });
+  t.set(overview("ws/c"), overviewOf([connect("c1", "Shelly Bot")], []));
+  await t.readAll([[list, 1], [page, 2]]);
+  assert.deepEqual(list.value.items.map((i: J) => [i.station, i.connect.id, i.offline ?? false]), [["ws/a", "live", false], ["ws/c", "c1", false], ["hub", "hx", false]]);
+  // (its page, open through it all, is the connect's own again: the id it went by is its holder's)
+  assert.deepEqual([page.value.offline, page.value.connect.id, page.value.stationName], [undefined, "c1", "beta-station"]);
+});
+
 test("Hub status changes update the list and detail without altering Station rows", async () => {
   const hosted = signal({
     connectId: "shared", kind: "lark", state: "connected", enabled: true, leaseHeld: true,

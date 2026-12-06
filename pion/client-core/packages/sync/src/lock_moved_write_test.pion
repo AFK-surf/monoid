@@ -135,6 +135,22 @@ fn MwWorld::call(self : MwWorld, id : Int, name : String, params : String) -> Op
   r
 }
 
+test "the lock page lists a new unprotected station beside its protected stations" {
+  let w = mw_world("b6a2-unprotected-station", [mv_st()], [mv_st(), mv_st2()])
+  let shown = w.core.safe_mode_view_for(LW_WS)
+  let mut protected = false
+  let mut unprotected = false
+  for row in shown.stations_json {
+    if proto_str(row, "id") == Some(mv_st()) {
+      protected = base_codec::json_get(row, "protected") is Some(base_codec::Json::Bool(true))
+    } else if proto_str(row, "id") == Some(mv_st2()) {
+      unprotected = base_codec::json_get(row, "protected") is Some(base_codec::Json::Bool(false))
+    }
+  }
+  mw_must(protected, "the named station is protected")
+  mw_must(unprotected, "the workspace's other station is listed and unprotected")
+}
+
 fn MwWorld::frame(self : MwWorld, id : Int) -> Option[base_codec::Json] {
   lw_frame(lw_frames(self.core), id)
 }
