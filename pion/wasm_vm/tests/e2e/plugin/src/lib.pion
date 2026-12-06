@@ -2,7 +2,7 @@
 ///| plugin-ABI buffers, containers, SHA-256, traps and an endless loop, run by the same
 ///| transcript driver on `pion/wasm_vm` and on `wasmi` (`bench/wasmi_ref`, `e2e` mode).
 ///| Built with:
-///|   pionc build --release --target wasm32 --wasm-plugin pion/wasm_vm/tests/e2e/plugin -o plugin.wasm
+///|   PION_WASM_OPT=<binaryen version_125 wasm-opt> pionc build --release --target wasm32 --wasm-plugin pion/wasm_vm/tests/e2e/plugin -o plugin.wasm
 
 #wasm_import("host", "log")
 extern "C" fn host_log(ptr : Ptr, len : Int) -> Unit

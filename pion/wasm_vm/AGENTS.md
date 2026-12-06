@@ -20,7 +20,7 @@ Pure-Pion WebAssembly interpreter (Core 1.0 + sign-ext + sat-ftoi + bulk-memory)
 ## Fixtures
 
 - `tests/spec/*.bin` come only from `tests/gen/wast2bundle.py` over the upstream commits in `tests/spec/SOURCES.md`; never edit them by hand.
-- `bench/bench.wasm` and `tests/e2e/plugin.wasm` are the builds of their plugin sources (commands in each source's head); CI fails when they differ. `tests/e2e/expected.txt` is `wasmi`'s transcript (`bench/wasmi_ref e2e`) and changes only with the plugin.
+- `bench/bench.wasm` and `tests/e2e/plugin.wasm` are the builds of their plugin sources through binaryen `version_125`'s `wasm-opt` (`PION_WASM_OPT`, commands in each source's head); CI fails when they differ. `tests/e2e/expected.txt` is `wasmi`'s transcript (`bench/wasmi_ref e2e`) and changes only with the plugin.
 - Performance claims come from `bench/compare.py` (interleaved runs, every checksum equal to `wasmi`'s) on an idle machine, never from a loaded one.
 
 ## Verify

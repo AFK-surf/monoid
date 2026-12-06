@@ -57,6 +57,31 @@ jobs:
           restore-keys: |
             pion-wasm-vm-cas-v1-
 
+      # The committed plugins went through binaryen's wasm-opt (pionc runs it when it finds one): the same pinned
+      # binary as pion-ui.yml's web build, from its cache when there, else fetched and checked by SHA-256.
+      - name: Restore wasm-opt
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-web-tools
+          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
+
+      - name: Install wasm-opt (cache miss only)
+        run: |
+          set -eu
+          T="$HOME/.cache/pion-web-tools"
+          if [ ! -x "$T/wasm-opt" ]; then
+            mkdir -p "$T"
+            D="$RUNNER_TEMP/binaryen"
+            mkdir -p "$D"
+            curl -fsSL --retry 3 -o "$D/binaryen.tar.gz" \
+              https://github.com/WebAssembly/binaryen/releases/download/version_125/binaryen-version_125-x86_64-linux.tar.gz
+            echo "7c3bc16599c8274a04d34a504fe4be2047884f900e0e2da2f6fb9cd667183be4  $D/binaryen.tar.gz" | sha256sum -c -
+            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_125/bin/wasm-opt
+            install -m 755 "$D/binaryen-version_125/bin/wasm-opt" "$T/wasm-opt"
+          fi
+          "$T/wasm-opt" --version
+          echo "PION_WASM_OPT=$T/wasm-opt" >> "$GITHUB_ENV"
+
       - name: Format, check, test, and plugin freshness
         run: |
           set -euo pipefail

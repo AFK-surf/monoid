@@ -16,7 +16,7 @@ Workloads: `fib_rec` (`fib(30)`), `sieve_100k`, `sha256_64kb`, `json_filter_1k`
 
 ```sh
 eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"
-pionc build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o pion/wasm_vm/bench/bench.wasm
+PION_WASM_OPT=/path/to/binaryen-version_125/bin/wasm-opt pionc build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o pion/wasm_vm/bench/bench.wasm
 pionc build --release -p wasm_vm_bench -o /tmp/vmbench pion/wasm_vm
 (cd pion/wasm_vm/bench/viz_baseline && pionc build --release -p viz_bench -o /tmp/vizbench .)
 cargo build --release --manifest-path pion/wasm_vm/bench/wasmi_ref/Cargo.toml
