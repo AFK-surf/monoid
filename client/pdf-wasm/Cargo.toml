@@ -8,7 +8,8 @@ license = "MIT"
 publish = false
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+# cdylib only: with an rlib beside it, cargo does not pass the profile's `lto = "fat"` to rustc.
+crate-type = ["cdylib"]
 
 [dependencies]
 hayro = "0.9.0"

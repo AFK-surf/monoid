@@ -2,7 +2,7 @@
 # Builds the browser PDF worker wasm (`pdf-worker.wasm`) into DIR (default out/pdf-wasm).
 # Standalone Cargo workspace (does not touch client/Cargo.lock) using pure safe Rust `hayro`.
 #   build.sh [DIR]
-# binaryen's `wasm-opt -Oz` makes the cargo output smaller (4.44 MiB to 3.20 MiB), so a build that finds no wasm-opt
+# binaryen's `wasm-opt -Oz` makes the cargo output smaller (3.60 MiB to 2.96 MiB), so a build that finds no wasm-opt
 # fails instead of shipping the larger file. PION_WASM_OPT names the binary. Without it the script uses `wasm-opt` or
 # `moon-wasm-opt` on PATH, then ~/.moon/bin. PION_NO_WASM_OPT=1 builds without wasm-opt.
 # CI installs binaryen version_125 (.github/actions/setup-native-linux). Change this line together with that pin, so
