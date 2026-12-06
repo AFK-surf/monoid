@@ -12,8 +12,8 @@ fn hub_test_plane() -> Plane {
   p
 }
 
-fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, priority : Int = 0) -> HubMember {
-  let viewer = Viewer::{ sub: "lin", email: "lin@example.com", role: "owner", device: "device-lin", workspace: "w1", home: true, name: "Lin", lock_base: None, lock_proof: None }
+fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, priority : Int = 0, ws : String = "w1") -> HubMember {
+  let viewer = Viewer::{ sub: "lin", email: "lin@example.com", role: "owner", device: "device-lin", workspace: ws, home: true, name: "Lin", lock_base: None, lock_proof: None }
   let meta = station_mesh::HubOpenMeta::{ method, path: "/ways", headers: [], credential: None, sse: priority != 0 }
   let st = HubMember::{
     id, token: -id, viewer, expires, issued: 1L, sid: "test", priority, meta, credit: station_mesh::HubCredit::new(),
@@ -448,10 +448,10 @@ test "hub_on_change drains all workspace-lock RSTs past 250ms, pauses new output
   let _ = hub_test_member(p, 6L, 9999L, "GET", priority=station_mesh::HUB_SSE)
   debug_assert(p.hub_carries("w1", 100L), "Hub carries w1 before lock")
 
-  // Lock w1: hub_on_change resets both streams (1st RST in-flight, 2nd RST queued in outbox).
+  // Lock w1: hub_on_change resets both w1 streams (1st RST in-flight, 2nd RST queued in outbox).
   let _ = (p.client.store.fs.write_private_text)(station_cloud::pending_lock_path("/hub-reconf-drain"), "{}")
   p.hub_on_change(1000L, 100L)
-  debug_assert(p.hub.streams.length() == 0, "both SSE streams removed on workspace lock")
+  debug_assert(p.hub.streams.length() == 0, "both w1 SSE streams removed on workspace lock")
   debug_assert(p.hub.handle == Some(1), "socket stays open while draining RST outbox")
   debug_assert(p.hub.reconfigure_by == 1000L + HUB_RECONFIGURE_DRAIN_MS, "reconfigure_by uses HUB_RECONFIGURE_DRAIN_MS")
   let first = p.hub.sending
@@ -460,11 +460,15 @@ test "hub_on_change drains all workspace-lock RSTs past 250ms, pauses new output
   let queued_rst = hub_test_last(p)
   debug_assert((queued_rst.id == 2L || queued_rst.id == 6L) && queued_rst.flags == station_mesh::HUB_SSE && match queued_rst.payload { Reset(code, _) => code == station_mesh::HUB_WORKSPACE_LOCKED; _ => false }, "queued outbox frame is the second workspace-lock RST")
 
-  // New streaming output and peer RPCs pause while draining for reconfigure.
+  // New streaming output for a live stream (99) and peer RPCs stay paused while draining.
   p.hub.workspaces.push("w2")
   debug_assert(!p.hub_carries("w2", 100L), "hub_carries returns false while reconfigure drain is active")
+  let _ = hub_test_member(p, 99L, 9999L, "GET", priority=station_mesh::HUB_SSE, ws="w2")
+  debug_assert(p.hub.streams.contains(99L), "live stream 99 exists in hub.streams")
   p.hub_queue_output(EventChunk([99L], "late".to_bytes()), 4)
-  debug_assert(p.hub.outbox.length() - p.hub.out_at == 1, "hub_output_next stays paused while draining")
+  debug_assert(p.hub.output.length() - p.hub.output_at == 1, "event chunk remains queued in output while draining")
+  debug_assert(p.hub.outbox.length() - p.hub.out_at == 1, "live stream output is not flushed into outbox while draining")
+  p.hub_remove_member(99L)
 
   // Past the old 250ms cutoff (t=1300ms): socket stays open and second RST is preserved.
   p.hub_tick(1300L, 100L)
@@ -475,6 +479,7 @@ test "hub_on_change drains all workspace-lock RSTs past 250ms, pauses new output
   let second = p.hub.sending
   debug_assert(p.hub.handle == Some(1) && second != 0L && second != first, "second RST now in flight")
   debug_assert(p.hub.out_at == p.hub.outbox.length(), "outbox empty once second RST starts sending")
+  debug_assert(p.hub.output.length() - p.hub.output_at == 1, "hub_completed keeps queued output paused while draining")
 
   // Completing second ws.send disconnects immediately and applies the new Hub config.
   debug_assert(p.hub_completed(host_shim::ShellDone::{ id: second, error: "", json: "{}", bytes: None }, 1351L, 100L), "second ws.send completion handled")
@@ -496,4 +501,48 @@ test "hub_on_change drains all workspace-lock RSTs past 250ms, pauses new output
   debug_assert(stalled.hub.handle == Some(1), "stays open right before drain deadline")
   stalled.hub_tick(1000L + HUB_RECONFIGURE_DRAIN_MS, 100L)
   debug_assert(stalled.hub.handle.is_none() && stalled.hub.reconfigure_by == 0L, "fail-open disconnect fires at HUB_RECONFIGURE_DRAIN_MS")
+
+  // Part 3: slow lock_reloaded / config-read I/O exceeding HUB_RECONFIGURE_DRAIN_MS still gets
+  // a full drain window when reconfigure_by is armed, so same-iteration hub_tick never drops the 2nd RST.
+  let slow0 = stream_test_plane("/hub-reconf-slow-reload", "st-peer", true)
+  let base_fs = slow0.client.store.fs
+  let clock : Array[Int64] = [1000L]
+  let stall_reads : Array[Bool] = [false]
+  let slow_fs = station_cloud::CloudFs::{
+    ..base_fs,
+    read_text: fn(path : String) -> Result[Option[String], String] {
+      if stall_reads[0] && path == "/hub-reconf-slow-reload/config.json" {
+        clock[0] = clock[0] + HUB_RECONFIGURE_DRAIN_MS + 500L
+      }
+      (base_fs.read_text)(path)
+    },
+  }
+  let slow = Plane::{ ..slow0, hub: HubRuntime::new("/hub-reconf-slow-reload", "/hub-reconf-slow-reload/config.json", "wss://hub.example/v1/hub/ws", slow_fs, 0L, clock_ms=Some(fn() -> Int64 { clock[0] })) }
+  slow.hub_on_change(0L, 100L)
+  slow.hub.handle = Some(1)
+  slow.hub.machine.connected(1000L)
+  slow.hub.machine.welcomed = true
+  slow.hub.announced = ["w1"]
+  let _ = hub_test_member(slow, 2L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  let _ = hub_test_member(slow, 6L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  let _ = (base_fs.write_private_text)(station_cloud::pending_lock_path("/hub-reconf-slow-reload"), "{}")
+  stall_reads[0] = true
+  // Pass stale entry timestamp 1000L; read_text advances clock[0] past 1000L + HUB_RECONFIGURE_DRAIN_MS.
+  slow.lock_reloaded(1000L, 100L)
+  stall_reads[0] = false
+  let armed_at = clock[0]
+  debug_assert(armed_at == 1000L + HUB_RECONFIGURE_DRAIN_MS + 500L, "clock advanced past drain cap during lock_reloaded")
+  debug_assert(slow.hub.handle == Some(1), "socket stays open after slow lock_reloaded")
+  debug_assert(slow.hub.outbox.length() - slow.hub.out_at == 1, "second RST preserved after slow lock_reloaded")
+  debug_assert(slow.hub.reconfigure_by == armed_at + HUB_RECONFIGURE_DRAIN_MS, "reconfigure_by armed from post-reload monotonic clock")
+  // Same-iteration hub_tick before recv_timeout sees full drain window remaining.
+  slow.hub_tick(armed_at, 100L)
+  debug_assert(slow.hub.handle == Some(1) && slow.hub.outbox.length() - slow.hub.out_at == 1, "same-iteration hub_tick preserves second RST")
+  // Just before armed_at + HUB_RECONFIGURE_DRAIN_MS stays open; at deadline fails open.
+  clock[0] = armed_at + HUB_RECONFIGURE_DRAIN_MS - 1L
+  slow.hub_tick(clock[0], 100L)
+  debug_assert(slow.hub.handle == Some(1), "full drain window honored before deadline")
+  clock[0] = armed_at + HUB_RECONFIGURE_DRAIN_MS
+  slow.hub_tick(clock[0], 100L)
+  debug_assert(slow.hub.handle.is_none() && slow.hub.reconfigure_by == 0L, "fail-open fires once full post-reload drain window elapses")
 }
