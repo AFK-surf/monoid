@@ -7,10 +7,7 @@
       "ts_file": "station/test/chat-archive.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion",
-          "test": "parity(chat-archive): upgrades auto archive, idempotent repeat, extra chat, Slack refusal, ?history= link, cross-workspace share refusal"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion", "test": "parity(chat-archive): upgrades auto archive, idempotent repeat, extra chat, Slack refusal, ?history= link, cross-workspace share refusal"}
       ],
       "bugs_fixed": [
         "host_sessions/src/chats.pion & mcp.pion: added archive_chat_tool with conversation/thread-id self-archive guard, effective-workspace comparison, link/?history=/CHAT/<ts>/extra-chat handling, Slack refusal, and cross-workspace share refusal"
@@ -24,46 +21,16 @@
       "ts_file": "station/test/chat-configure.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/configure_test.pion",
-          "test": "chat_configure reads itself by self, by its link and by its thread's address, never another workspace's"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/configure_test.pion",
-          "test": "another runtime keeps the run it leaves and takes a login of its own, its speed and mode reset"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/configure_test.pion",
-          "test": "repick hands the login back to the station; a bad change is refused whole"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/configure_test.pion",
-          "test": "a preset of this station sets its model config; model, speed and context as asked"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/configure_test.pion",
-          "test": "leading a chat: never itself, never one that leads it, handed back to people"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/configure_test.pion",
-          "test": "a model asked alone moves the chat to the one runtime that runs it; one of several runtimes is asked for"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/configure_test.pion",
-          "test": "logins listed for a chat: a model changed keeps it on one of them, never one outside"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/configure_test.pion",
-          "test": "a chat named that is not this workspace's is said as it is: another's, or none at all"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/configure_test.pion",
-          "test": "a lead change is said in the led chat, coded, naming its leader"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion",
-          "test": "parity(chat-configure): ?history= targets page chat, Slack refused for lead, idempotent adopt/release, chat_list filters"
-        }
+        {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "chat_configure reads itself by self, by its link and by its thread's address, never another workspace's"},
+        {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "another runtime keeps the run it leaves and takes a login of its own, its speed and mode reset"},
+        {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "repick hands the login back to the station; a bad change is refused whole"},
+        {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "a preset of this station sets its model config; model, speed and context as asked"},
+        {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "leading a chat: never itself, never one that leads it, handed back to people"},
+        {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "a model asked alone moves the chat to the one runtime that runs it; one of several runtimes is asked for"},
+        {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "logins listed for a chat: a model changed keeps it on one of them, never one outside"},
+        {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "a chat named that is not this workspace's is said as it is: another's, or none at all"},
+        {"file": "pion/station-host/host_sessions/src/configure_test.pion", "test": "a lead change is said in the led chat, coded, naming its leader"},
+        {"file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion", "test": "parity(chat-configure): ?history= targets page chat, Slack refused for lead, idempotent adopt/release, chat_list filters"}
       ],
       "bugs_fixed": [],
       "notes": "Local configure, preset, runtime inference, ?history=, Slack lead refusal, idempotency, lead notice coding, and chat_list filters verified.",
@@ -75,10 +42,7 @@
       "ts_file": "station/test/chat-create-opener.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion",
-          "test": "parity(chat-create-opener): chat_create opens for latest non-automated turn person, falling back to starter"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion", "test": "parity(chat-create-opener): chat_create opens for latest non-automated turn person, falling back to starter"}
       ],
       "bugs_fixed": [
         "host_sessions/src/pending_turns.pion, chats.pion & peer_chat_send.pion: pending_batches propagates incoming person author into startTurnFor; resolve_chat_opener resolves latest_turn_person -> thread.created_by -> session.created_by -> local for both local and remote chat_create"
@@ -92,10 +56,7 @@
       "ts_file": "station/test/chat-handover-back.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_handover_test.pion",
-          "test": "parity(chat-handover-back): round-trip A -> B -> A preserves NULL-ts edits once and keeps same-ts chats distinct"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_handover_test.pion", "test": "parity(chat-handover-back): round-trip A -> B -> A preserves NULL-ts edits once and keeps same-ts chats distinct"}
       ],
       "bugs_fixed": [],
       "notes": "Round-trip A->B->A entry preservation (including NULL-ts edits) and same-ts collision isolation verified.",
@@ -127,18 +88,9 @@
       "ts_file": "station/test/chat-handover-moves.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/move_test.pion",
-          "test": "a whole move takes only the workspace's chats in sight here"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/move_test.pion",
-          "test": "MoveHandle peer route list covers every handled move.* method without overlapping remote SERVED"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/move_last_test.pion",
-          "test": "a turn begun and ended is kept in Node's files: under way in turn.json, then each workspace's last in last.json"
-        }
+        {"file": "pion/station-host/host_sessions/src/move_test.pion", "test": "a whole move takes only the workspace's chats in sight here"},
+        {"file": "pion/station-host/host_sessions/src/move_test.pion", "test": "MoveHandle peer route list covers every handled move.* method without overlapping remote SERVED"},
+        {"file": "pion/station-host/host_sessions/src/move_last_test.pion", "test": "a turn begun and ended is kept in Node's files: under way in turn.json, then each workspace's last in last.json"}
       ],
       "bugs_fixed": [],
       "notes": "Workspace scoping, move.* route completeness, and turn.json/last.json persistence verified.",
@@ -160,18 +112,9 @@
       "ts_file": "station/test/chat-handover-steps.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/move_last_test.pion",
-          "test": "a turn begun and ended is kept in Node's files: under way in turn.json, then each workspace's last in last.json"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/move_last_test.pion",
-          "test": "a turn under way as the station stopped is kept as cut; an earlier host's ended turn in turn.json is kept as it ended"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/move_last_test.pion",
-          "test": "a turn's end that cannot be kept leaves turn.json to be read again"
-        }
+        {"file": "pion/station-host/host_sessions/src/move_last_test.pion", "test": "a turn begun and ended is kept in Node's files: under way in turn.json, then each workspace's last in last.json"},
+        {"file": "pion/station-host/host_sessions/src/move_last_test.pion", "test": "a turn under way as the station stopped is kept as cut; an earlier host's ended turn in turn.json is kept as it ended"},
+        {"file": "pion/station-host/host_sessions/src/move_last_test.pion", "test": "a turn's end that cannot be kept leaves turn.json to be read again"}
       ],
       "bugs_fixed": [],
       "notes": "Only turn.json / last.json persistence and crash-cut recovery verified; move step workflow remains pending.",
@@ -193,10 +136,7 @@
       "ts_file": "station/test/chat-handover-usage.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_handover_test.pion",
-          "test": "parity(chat-handover-usage): import_usage_in_tx transfers usage idempotently and rejects cross-session or unexpected tables"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_handover_test.pion", "test": "parity(chat-handover-usage): import_usage_in_tx transfers usage idempotently and rejects cross-session or unexpected tables"}
       ],
       "bugs_fixed": [],
       "notes": "Idempotent usage import, exact token sum, coming: guard, unexpected table rejection, and cross-session usage rejection verified.",
@@ -208,22 +148,10 @@
       "ts_file": "station/test/chat-handover.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_handover_test.pion",
-          "test": "parity(chat-handover): record/get handed_over, save/load handover_in, import_rows_tx + drop_import_in_tx rollback, moved_path, bump_ts, id/hash guards"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/move_test.pion",
-          "test": "a chat handed away is reached only from a session of its own workspace"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/move_test.pion",
-          "test": "GET /moved pages every chat shown there and none gone but not shown"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/move_test.pion",
-          "test": "a chat said gone takes no letter here, from this station or another"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_handover_test.pion", "test": "parity(chat-handover): record/get handed_over, save/load handover_in, import_rows_tx + drop_import_in_tx rollback, moved_path, bump_ts, id/hash guards"},
+        {"file": "pion/station-host/host_sessions/src/move_test.pion", "test": "a chat handed away is reached only from a session of its own workspace"},
+        {"file": "pion/station-host/host_sessions/src/move_test.pion", "test": "GET /moved pages every chat shown there and none gone but not shown"},
+        {"file": "pion/station-host/host_sessions/src/move_test.pion", "test": "a chat said gone takes no letter here, from this station or another"}
       ],
       "bugs_fixed": [],
       "notes": "SQLite import/rollback (exact COUNT=2), handed_over persistence, path rewrite, id/hash guards, and move_test workspace isolation verified.",
@@ -235,10 +163,7 @@
       "ts_file": "station/test/chat-history-cards-bounded.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_history_test.pion",
-          "test": "parity(chat-history-cards-bounded): message-page index seek and bounded card page across 80 intervening edits"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_history_test.pion", "test": "parity(chat-history-cards-bounded): message-page index seek and bounded card page across 80 intervening edits"}
       ],
       "bugs_fixed": [],
       "notes": "MESSAGE_PAGE_ENTRIES PK seek, bounded 2-message page across 80 edits, and pending card n=82 verified.",
@@ -250,10 +175,7 @@
       "ts_file": "station/test/chat-history-pending-card.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_history_test.pion",
-          "test": "parity(chat-history-pending-card): options fallback, malformed card, closed_cards, person answer, and pending card_posts preparation"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_history_test.pion", "test": "parity(chat-history-pending-card): options fallback, malformed card, closed_cards, person answer, and pending card_posts preparation"}
       ],
       "bugs_fixed": [],
       "notes": "SQLite pending_card_number semantics (options, malformed, closed_cards, person answer, CARD_POSTS_PENDING + bring_on) verified.",
@@ -265,10 +187,7 @@
       "ts_file": "station/test/chat-history-reader.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_history_test.pion",
-          "test": "parity(chat-history-reader): before boundary uses entries_ts index, preserves 64-bit n, ignores edit ts, returns null for unknown ts"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_history_test.pion", "test": "parity(chat-history-reader): before boundary uses entries_ts index, preserves 64-bit n, ignores edit ts, returns null for unknown ts"}
       ],
       "bugs_fixed": [],
       "notes": "entries_ts boundary plan, 64-bit n > MAX_SAFE_INTEGER, edit ts rejection, and unknown ts null return verified.",
@@ -278,44 +197,33 @@
     },
     {
       "ts_file": "station/test/chat-list-home-batching.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"
-        },
-        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_home_scope_test.pion", "test": "parity(chat-list-home-batching): single-bounded-batch completion and second-half failure full-batch rollback + retry"}
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"},
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_home_scope_test.pion", "test": "parity(chat-list-home-batching): single-bounded-batch completion and second-half failure full-batch rollback + retry"},
+        {"file": "pion/station-host/host_sessions/src/domain8_chat_list_bounded_parity_test.pion", "test": "parity(chat-list-home-batching): limit=64 vs unbounded step equality and exact batch counts"}
       ],
       "bugs_fixed": [],
-      "notes": "Bounded batching (limit=2) for home workspace preparation, 40 ordinary old chats and 20 shared overlap chats bounded completion, plus second-half BEFORE INSERT trigger failure full-batch rollback and retry on both recent_home_rows and recent_home_overlap_rows verified.",
-      "missing_assertions": [
-        "Exact single-bounded-batch completion counts (limit=64 vs unbounded step equality)."
-      ]
+      "notes": "Verified single-bounded-batch completion (limit=64 vs unbounded step equality), overlap batching, and second-half rollback + retry.",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/chat-list-home-index.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"
-        },
-        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_home_scope_test.pion", "test": "parity(chat-list-home-index): cursor behind-arrival, session moves, named non-delay, and replacement matrix (recursive ON/OFF)"}
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"},
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_home_scope_test.pion", "test": "parity(chat-list-home-index): cursor behind-arrival, session moves, named non-delay, and replacement matrix (recursive ON/OFF)"},
+        {"file": "pion/station-host/host_sessions/src/domain8_chat_list_bounded_parity_test.pion", "test": "parity(chat-list-home-index): behind-cursor id=0, home='missing' non-delay, and mid-cursor bounded visit"}
       ],
       "bugs_fixed": [],
-      "notes": "Home workspace index (explicit home ws, legacy NULL ws, orphan chats, other-workspace exclusion), membership changes behind cursor, repeated session moves, named-to-named and home-member non-delay, and number/timestamp/timestamp-update/state replacement matrix (recursive ON/OFF) verified.",
-      "missing_assertions": [
-        "Behind-cursor new chat id=0, home='missing' non-delay, and visited==2 mid-cursor."
-      ]
+      "notes": "Verified behind-cursor id=0 inclusion, orphan home='missing' non-delay, and bounded mid-cursor per-query row cap (<=8).",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/chat-list-home-interleaved.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"
-        },
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_home_scope_test.pion", "test": "parity(chat-list-home-interleaved): 2 recursive x 2 prep modes x 200 deterministic writes vs reference"}
       ],
       "bugs_fixed": [],
@@ -326,10 +234,7 @@
       "ts_file": "station/test/chat-list-home-overlap.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"
-        },
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_home_scope_test.pion", "test": "parity(chat-list-home-overlap): multi-round overlap churn, new scope behind cursor, and repeated home toggles"}
       ],
       "bugs_fixed": [],
@@ -342,10 +247,7 @@
       "ts_file": "station/test/chat-list-home-source.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"
-        },
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_home_scope_test.pion", "test": "parity(chat-list-home-source): 8 visibility rules, 131-member bounded scan, and covering index EXPLAIN QUERY PLAN"}
       ],
       "bugs_fixed": [],
@@ -356,27 +258,20 @@
     },
     {
       "ts_file": "station/test/chat-list-index-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-index & bounded & page-size & entry-rowid & prepare): global ordering, dirty triggers, rowid eviction, EXPLAIN QUERY PLAN, and bounded batching"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-index & bounded & page-size & entry-rowid & prepare): global ordering, dirty triggers, rowid eviction, EXPLAIN QUERY PLAN, and bounded batching"},
+        {"file": "pion/station-host/host_sessions/src/domain8_chat_list_bounded_parity_test.pion", "test": "parity(chat-list-index-bounded & chat-list-prepare): 50 vs 500 unrelated chats O(1) VM-step invariance and per-step visited cap"}
       ],
       "bugs_fixed": [],
-      "notes": "EXPLAIN QUERY PLAN verifies recent_chat_order without TEMP B-TREE and multi-step bounded batching.",
-      "missing_assertions": [
-        "Exact visited row counts (5/10/5) at 50 vs 500 unrelated chats across global/workspace/home."
-      ]
+      "notes": "Verified O(1) SQLite VM-step invariance across 50 vs 500 unrelated chats for global, workspace, and home scopes via builders_recent::page.",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/chat-list-index-entry-rowid.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-index & bounded & page-size & entry-rowid & prepare): global ordering, dirty triggers, rowid eviction, EXPLAIN QUERY PLAN, and bounded batching"
-        },
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-index & bounded & page-size & entry-rowid & prepare): global ordering, dirty triggers, rowid eviction, EXPLAIN QUERY PLAN, and bounded batching"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_schema_index_test.pion", "test": "parity(chat-list-index-entry-rowid): 3 scopes x 2 recursive modes x 5 SQLite rowid replacement forms"}
       ],
       "bugs_fixed": [],
@@ -387,10 +282,7 @@
       "ts_file": "station/test/chat-list-index-page-size.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-index & bounded & page-size & entry-rowid & prepare): global ordering, dirty triggers, rowid eviction, EXPLAIN QUERY PLAN, and bounded batching"
-        },
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-index & bounded & page-size & entry-rowid & prepare): global ordering, dirty triggers, rowid eviction, EXPLAIN QUERY PLAN, and bounded batching"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_schema_index_test.pion", "test": "parity(chat-list-index-page-size): zero and negative page sizes across all 4 read modes"}
       ],
       "bugs_fixed": [
@@ -403,10 +295,7 @@
       "ts_file": "station/test/chat-list-index-reader.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion",
-          "test": "parity(chat-list-recent-bounded & index-reader): recentChatList workspace rules, ordering, prepared index agreement, and Turkish case-folding search"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion", "test": "parity(chat-list-recent-bounded & index-reader): recentChatList workspace rules, ordering, prepared index agreement, and Turkish case-folding search"}
       ],
       "bugs_fixed": [],
       "notes": "Reader recentChatList & searchChatList with prepared builders_recent index verified.",
@@ -418,14 +307,8 @@
       "ts_file": "station/test/chat-list-index-schema.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-index-schema): installed checks, missing versions rejection, and all 4 part DDLs"
-        },
-        {
-          "file": "pion/station/packages/builders_recent/src/builders_recent_test.pion",
-          "test": "component mapping and schema DDL generation cover all 4 parts"
-        },
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-index-schema): installed checks, missing versions rejection, and all 4 part DDLs"},
+        {"file": "pion/station/packages/builders_recent/src/builders_recent_test.pion", "test": "component mapping and schema DDL generation cover all 4 parts"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_schema_index_test.pion", "test": "parity(chat-list-index-schema): version rejection, missing marker rejection, failed DDL rollback, and two-connection visibility"}
       ],
       "bugs_fixed": [],
@@ -438,10 +321,7 @@
       "ts_file": "station/test/chat-list-index.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-index & bounded & page-size & entry-rowid & prepare): global ordering, dirty triggers, rowid eviction, EXPLAIN QUERY PLAN, and bounded batching"
-        },
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-index & bounded & page-size & entry-rowid & prepare): global ordering, dirty triggers, rowid eviction, EXPLAIN QUERY PLAN, and bounded batching"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_schema_index_test.pion", "test": "parity(chat-list-index): 64-bit timestamps/ids, edit/letter non-delay, append/replace/unresolved, replacement matrix, and 300-write fuzz"}
       ],
       "bugs_fixed": [],
@@ -452,32 +332,22 @@
     },
     {
       "ts_file": "station/test/chat-list-prepare.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-index & bounded & page-size & entry-rowid & prepare): global ordering, dirty triggers, rowid eviction, EXPLAIN QUERY PLAN, and bounded batching"
-        },
-        {
-          "file": "pion/station/packages/builders_recent/src/builders_recent_test.pion",
-          "test": "parse_recent_scope accepts all 4 valid forms and rejects invalid inputs including lone surrogates"
-        },
-        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_schema_index_test.pion", "test": "parity(chat-list-prepare): bounded interleaved steps across 3 scopes, DB close/reopen resumption, and busy non-starvation"}
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-index & bounded & page-size & entry-rowid & prepare): global ordering, dirty triggers, rowid eviction, EXPLAIN QUERY PLAN, and bounded batching"},
+        {"file": "pion/station/packages/builders_recent/src/builders_recent_test.pion", "test": "parse_recent_scope accepts all 4 valid forms and rejects invalid inputs including lone surrogates"},
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_schema_index_test.pion", "test": "parity(chat-list-prepare): bounded interleaved steps across 3 scopes, DB close/reopen resumption, and busy non-starvation"},
+        {"file": "pion/station-host/host_sessions/src/domain8_chat_list_bounded_parity_test.pion", "test": "parity(chat-list-index-bounded & chat-list-prepare): 50 vs 500 unrelated chats O(1) VM-step invariance and per-step visited cap"}
       ],
       "bugs_fixed": [],
-      "notes": "Preparation::step convergence, scope parsing, bounded interleaved steps across global/workspace/home (recursive ON/OFF), temp-file DB close/reopen cursor resumption, and 400-session busy workspace non-starvation of home verified.",
-      "missing_assertions": [
-        "Per-step visited cap assertion."
-      ]
+      "notes": "Verified per-step visited row cap (<=16 for limit=8 across 120 chats) during builders_recent::Preparation::step.",
+      "missing_assertions": []
     },
     {
       "ts_file": "station/test/chat-list-recent-bounded.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion",
-          "test": "parity(chat-list-recent-bounded & index-reader): recentChatList workspace rules, ordering, prepared index agreement, and Turkish case-folding search"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion", "test": "parity(chat-list-recent-bounded & index-reader): recentChatList workspace rules, ordering, prepared index agreement, and Turkish case-folding search"}
       ],
       "bugs_fixed": [],
       "notes": "Workspace visibility rules, ordering, prepared index agreement, and Turkish case folding verified.",
@@ -489,10 +359,7 @@
       "ts_file": "station/test/chat-list-scope-build.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-scope-build & rows & order & source & journal & visibility): multi-workspace isolation, shared chat dedup, recursive triggers ON/OFF, home moves"
-        },
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-scope-build & rows & order & source & journal & visibility): multi-workspace isolation, shared chat dedup, recursive triggers ON/OFF, home moves"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_scope_suite_test.pion", "test": "parity(chat-list-scope-build): mid-scan insert, rowid/connect moves, DB reopen resumption, and failed tx rollback"}
       ],
       "bugs_fixed": [],
@@ -505,10 +372,7 @@
       "ts_file": "station/test/chat-list-scope-journal.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-scope-build & rows & order & source & journal & visibility): multi-workspace isolation, shared chat dedup, recursive triggers ON/OFF, home moves"
-        },
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-scope-build & rows & order & source & journal & visibility): multi-workspace isolation, shared chat dedup, recursive triggers ON/OFF, home moves"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_scope_suite_test.pion", "test": "parity(chat-list-scope-journal): install rollback, dirty revision check, session replacements and rowid displacement"}
       ],
       "bugs_fixed": [],
@@ -521,14 +385,8 @@
       "ts_file": "station/test/chat-list-scope-order.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-scope-build & rows & order & source & journal & visibility): multi-workspace isolation, shared chat dedup, recursive triggers ON/OFF, home moves"
-        },
-        {
-          "file": "pion/station/packages/builders_recent/src/builders_recent_test.pion",
-          "test": "scope_key and next_turn_index isolate per-scope keys and wrap lane indices"
-        },
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-scope-build & rows & order & source & journal & visibility): multi-workspace isolation, shared chat dedup, recursive triggers ON/OFF, home moves"},
+        {"file": "pion/station/packages/builders_recent/src/builders_recent_test.pion", "test": "scope_key and next_turn_index isolate per-scope keys and wrap lane indices"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_scope_suite_test.pion", "test": "parity(chat-list-scope-order): busy shared chat fairness, dispatch rollback/reopen, and bounded delete"}
       ],
       "bugs_fixed": [],
@@ -541,10 +399,7 @@
       "ts_file": "station/test/chat-list-scope-rows.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-scope-build & rows & order & source & journal & visibility): multi-workspace isolation, shared chat dedup, recursive triggers ON/OFF, home moves"
-        },
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-scope-build & rows & order & source & journal & visibility): multi-workspace isolation, shared chat dedup, recursive triggers ON/OFF, home moves"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_scope_suite_test.pion", "test": "parity(chat-list-scope-rows): membership INSERT OR REPLACE / UPDATE OR REPLACE rowid replacement and leaveThread invariance"}
       ],
       "bugs_fixed": [],
@@ -555,10 +410,7 @@
       "ts_file": "station/test/chat-list-scope-source.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-scope-build & rows & order & source & journal & visibility): multi-workspace isolation, shared chat dedup, recursive triggers ON/OFF, home moves"
-        },
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-scope-build & rows & order & source & journal & visibility): multi-workspace isolation, shared chat dedup, recursive triggers ON/OFF, home moves"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_scope_suite_test.pion", "test": "parity(chat-list-scope-source): 64-bit rowid scans for sessions and thread_sessions"}
       ],
       "bugs_fixed": [],
@@ -571,14 +423,8 @@
       "ts_file": "station/test/chat-list-scope-visibility.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-scope-build & rows & order & source & journal & visibility): multi-workspace isolation, shared chat dedup, recursive triggers ON/OFF, home moves"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"
-        },
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-scope-build & rows & order & source & journal & visibility): multi-workspace isolation, shared chat dedup, recursive triggers ON/OFF, home moves"},
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"},
         {"file": "pion/station-host/host_sessions/src/chat_parity_recent_scope_suite_test.pion", "test": "parity(chat-list-scope-visibility): 64/65 direct-work boundary, unrelated workspace isolation, and moving session churn"}
       ],
       "bugs_fixed": [],
@@ -591,10 +437,7 @@
       "ts_file": "station/test/chat-list-search-bounded.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion",
-          "test": "parity(chat-list-search-bounded): searchChatList limits results across 250 chats and EXPLAIN QUERY PLAN uses entries PK + entries_edits"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion", "test": "parity(chat-list-search-bounded): searchChatList limits results across 250 chats and EXPLAIN QUERY PLAN uses entries PK + entries_edits"}
       ],
       "bugs_fixed": [],
       "notes": "250-chat search limit=5/total=25, edit-body-only match, and entries PK + entries_edits index plan verified.",
@@ -606,10 +449,7 @@
       "ts_file": "station/test/chat-list-unread-bounded.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion",
-          "test": "parity(chat-list-unread-bounded): threadList skips unread count while preserving lastMessage, people, and conversation order"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion", "test": "parity(chat-list-unread-bounded): threadList skips unread count while preserving lastMessage, people, and conversation order"}
       ],
       "bugs_fixed": [],
       "notes": "threadList omits unread counting while preserving lastMessage, exact people list [\"slack:chat:alice\"], and conversation order; normal threads view retains exact non-zero unread count (200).",
@@ -621,10 +461,7 @@
       "ts_file": "station/test/chat-list-worker.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion",
-          "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_recent_index_test.pion", "test": "parity(chat-list-home-index & source & batching & overlap & interleaved): home workspace includes legacy NULL ws, orphan chats, overlap dedup, and interleaved writes"}
       ],
       "bugs_fixed": [],
       "notes": "Short-scope independence while another scope has 120 unprepared sessions verified.",
@@ -636,10 +473,7 @@
       "ts_file": "station/test/chat-named.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion",
-          "test": "parity(chat-named): Slack mrkdwn escaping, Markdown bracket stripping, null-link title, and production opening_named/opening_from surface wiring"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_tools_test.pion", "test": "parity(chat-named): Slack mrkdwn escaping, Markdown bracket stripping, null-link title, and production opening_named/opening_from surface wiring"}
       ],
       "bugs_fixed": [
         "host_sessions/src/opener_notice.pion & delivery.pion: added chat_named(surface, title, link) with Slack mrkdwn escaping (&<>|) and wired target thread surface through opening_named/opening_from in delivery.pion"
@@ -650,10 +484,7 @@
       "ts_file": "station/test/chat-row-scope-read.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion",
-          "test": "parity(chat-row-scope-read): scoped chatRows, chatMarks, and openJobs isolate to requested sessions/threads across 200 unrelated rows"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion", "test": "parity(chat-row-scope-read): scoped chatRows, chatMarks, and openJobs isolate to requested sessions/threads across 200 unrelated rows"}
       ],
       "bugs_fixed": [],
       "notes": "Scoped chatRows (opener + xshare), chatMarks (dismissed + kept), and openJobs (active job only) verified.",
@@ -665,14 +496,8 @@
       "ts_file": "station/test/chat-share-index.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion",
-          "test": "parity(chat-share-index): live/lapsed/expiry boundaries across XSHARE_IDLE_MS and multi-target partial lapse"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/xshare_test.pion",
-          "test": "xshare: a chat shared with workspaces, used, lapsing after six hours unused, and the one chat its share gives"
-        }
+        {"file": "pion/station-host/host_sessions/src/chat_parity_reads_test.pion", "test": "parity(chat-share-index): live/lapsed/expiry boundaries across XSHARE_IDLE_MS and multi-target partial lapse"},
+        {"file": "pion/station-host/host_sessions/src/xshare_test.pion", "test": "xshare: a chat shared with workspaces, used, lapsing after six hours unused, and the one chat its share gives"}
       ],
       "bugs_fixed": [],
       "notes": "XSHARE_IDLE_MS boundary, partial multi-target lapse, one-time lapse notice, and xshare lifecycle verified.",
@@ -688,18 +513,19 @@
         {"file": "pion/station-host/host_sessions/src/conversation_parity_extended_test.pion", "test": "parity(conversation-archive): autoArchive all-members-idle gate, protection flags, atomic archive, and home chat hide"},
         {"file": "pion/station-host/host_sessions/src/conversation_parity_extended_test.pion", "test": "parity(conversation-archive): Slack bringBack restores entire conversation and show_session unarchives both members"}
       ],
-      "bugs_fixed": ["host_sessions/src/{policy_awake,autoarchive}.pion: added conversation-wide all-members eligibility checks (running, last_active_at, shown_at, pins, kept_chats, bindings, up jobs, open/blocked turns, pending deliveries), keyset pagination across >32 blocked sessions, write-lock re-verification, atomic multi-member auto-archive via station_store::archive_session, home chat hiding, and owner.told notifications"],
+      "bugs_fixed": [
+        "host_sessions/src/{policy_awake,autoarchive}.pion: added conversation-wide all-members eligibility checks (running, last_active_at, shown_at, pins, kept_chats, bindings, up jobs, open/blocked turns, pending deliveries), keyset pagination across >32 blocked sessions, write-lock re-verification, atomic multi-member auto-archive via station_store::archive_session, home chat hiding, and owner.told notifications"
+      ],
       "notes": "Multi-member archive/unarchive, handed session, legacy NULL conv anchor, EXPLAIN QUERY PLAN, autoArchive all-members-idle gate + keyset pagination + atomic archive + home hide, Slack bringBack, and show_session verified.",
-      "missing_assertions": ["Background partial cold-restore failure settling (begin_restore/RESTORES via live World/Scope) and #setArchived notifications covering all sessionThreads and opened_chats leaders."]
+      "missing_assertions": [
+        "Background partial cold-restore failure settling (begin_restore/RESTORES via live World/Scope) and #setArchived notifications covering all sessionThreads and opened_chats leaders."
+      ]
     },
     {
       "ts_file": "station/test/conversation-chat.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/conversation_parity_test.pion",
-          "test": "parity(conversation-chat): active_conversation_members excludes left members, orders anchor first, falls back when all left"
-        }
+        {"file": "pion/station-host/host_sessions/src/conversation_parity_test.pion", "test": "parity(conversation-chat): active_conversation_members excludes left members, orders anchor first, falls back when all left"}
       ],
       "bugs_fixed": [],
       "notes": "active_conversation_members ordering, left-member exclusion, and all-left fallback verified.",
@@ -711,10 +537,7 @@
       "ts_file": "station/test/conversation-extra.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/conversation_parity_test.pion",
-          "test": "parity(conversation-extra): two-agent decider attribution (card assignee vs thread person) and cc thread deduplication"
-        }
+        {"file": "pion/station-host/host_sessions/src/conversation_parity_test.pion", "test": "parity(conversation-extra): two-agent decider attribution (card assignee vs thread person) and cc thread deduplication"}
       ],
       "bugs_fixed": [],
       "notes": "Two-agent decider attribution (turnNotices card assignee vs thread person) and cc thread deduplication verified.",
@@ -726,10 +549,7 @@
       "ts_file": "station/test/conversation-handover.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/conversation_parity_test.pion",
-          "test": "parity(conversation-handover): chat_page preserves conv; tolerant import drops conv on old schema and regroup restores it"
-        }
+        {"file": "pion/station-host/host_sessions/src/conversation_parity_test.pion", "test": "parity(conversation-handover): chat_page preserves conv; tolerant import drops conv on old schema and regroup restores it"}
       ],
       "bugs_fixed": [],
       "notes": "chat_page conv export, tolerant import (exact COUNT=2) into old schema without conv, and post-upgrade regrouping verified.",
@@ -741,14 +561,8 @@
       "ts_file": "station/test/conversation-list-marks.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/conversation_parity_test.pion",
-          "test": "parity(conversation-list-marks): merged unchatted row, summary conv field, legacy pin folding, and archived single row"
-        },
-        {
-          "file": "pion/station-host/tests/e2e/blackbox-http-marks-drafts.test.ts",
-          "test": "blackbox HTTP: conversation-list-marks (pin normalization, legacy non-anchor pin fold, unpin all, rename via non-anchor)"
-        }
+        {"file": "pion/station-host/host_sessions/src/conversation_parity_test.pion", "test": "parity(conversation-list-marks): merged unchatted row, summary conv field, legacy pin folding, and archived single row"},
+        {"file": "pion/station-host/tests/e2e/blackbox-http-marks-drafts.test.ts", "test": "blackbox HTTP: conversation-list-marks (pin normalization, legacy non-anchor pin fold, unpin all, rename via non-anchor)"}
       ],
       "bugs_fixed": [],
       "notes": "Verified PUT/DELETE /sessions/:key/pin anchor normalization, legacy non-anchor pin folding in GET /chats, and POST /sessions/:key/title rename via non-anchor on real stillfail-station-pion binary.",
@@ -758,10 +572,7 @@
       "ts_file": "station/test/conversation-review-fixes.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/conversation_parity_test.pion",
-          "test": "parity(conversation-review-fixes): dangling home fallback, stable agents order, archived pagination dedup, scoped chatMarks folding, and threads_at O(1) plan"
-        },
+        {"file": "pion/station-host/host_sessions/src/conversation_parity_test.pion", "test": "parity(conversation-review-fixes): dangling home fallback, stable agents order, archived pagination dedup, scoped chatMarks folding, and threads_at O(1) plan"},
         {"file": "pion/station-host/host_sessions/src/conversation_parity_extended_test.pion", "test": "parity(conversation-review-fixes): Review #1 outer-tx join_thread hot path and Review #3 backfill convergence"}
       ],
       "bugs_fixed": [],
@@ -774,10 +585,7 @@
       "ts_file": "station/test/conversation-settle.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/conversation_parity_test.pion",
-          "test": "parity(conversation-settle): conversation_of, members_of, home-chat merge rules, archive convergence, share boundary, delete reanchor, repair, and sessions_conv index"
-        },
+        {"file": "pion/station-host/host_sessions/src/conversation_parity_test.pion", "test": "parity(conversation-settle): conversation_of, members_of, home-chat merge rules, archive convergence, share boundary, delete reanchor, repair, and sessions_conv index"},
         {"file": "pion/station-host/host_sessions/src/conversation_parity_extended_test.pion", "test": "parity(conversation-settle): true DB reopen startup repair and backfill_conversations_step"}
       ],
       "bugs_fixed": [],

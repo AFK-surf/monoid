@@ -91,7 +91,10 @@ test "parity(archive-policy-current-bounded): archive_policy_by_ws and legacy ar
       debug_assert(plan.contains("archive_policy_by_ws"), label + " (" + other_changes.to_string() + ") must seek archive_policy_by_ws: " + plan)
       debug_assert(!plan.contains("SCAN archive_policy"), label + " must not SCAN archive_policy: " + plan)
       debug_assert(!plan.contains("USE TEMP B-TREE"), label + " must not use TEMP B-TREE: " + plan)
-      let (id, pol, meta) = dec_read_policy_for_key(db, target)
+      let (id, pol, meta) = match dec_read_policy_for_key(db, target) {
+        Ok(r) => r
+        Err(e) => panic(label + " dec_read_policy_for_key failed: " + e)
+      }
       if has_mine {
         debug_assert(id == 1L && pol.policy == "mine-rule", label + " returned expected policy")
         match meta {
@@ -131,7 +134,10 @@ test "parity(archive-policy-current-bounded): archive_policy_by_ws and legacy ar
           if sql.contains("archive_policy_lookup") { saw_legacy_sql = true }
           if sql == station_store::ARCHIVE_POLICY_SQL { saw_plain_sql = true }
         }))
-        let (lid, lpol, lmeta) = dec_read_policy_for_key(db, target)
+        let (lid, lpol, lmeta) = match dec_read_policy_for_key(db, target) {
+          Ok(r) => r
+          Err(e) => panic(label + " legacy dec_read_policy_for_key failed: " + e)
+        }
         db.set_query_observer(None)
         debug_assert(saw_legacy_sql && !saw_plain_sql, label + " dec_read_policy_for_key must execute legacy archive_policy_lookup query")
         if has_mine {
