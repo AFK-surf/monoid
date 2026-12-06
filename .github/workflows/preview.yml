@@ -80,8 +80,7 @@ jobs:
       win_arm64: ${{ steps.what.outputs.win_arm64 }}
       linux: ${{ steps.what.outputs.linux }}
       ios: ${{ steps.what.outputs.ios }}
-      updater_key: ${{ steps.updater-key.outputs.key }}
-      updater_cached: ${{ steps.updater-bin-probe.outputs.cache-hit }}
+      updater_ready: ${{ steps.updater-ready.outputs.ready }}
     steps:
       # (the history's commits and trees, the files' contents only for beta.sh: what changed is told by the trees)
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again: 44991143294)
@@ -112,28 +111,38 @@ jobs:
             echo "${p/-/_}=$v" >> "$GITHUB_OUTPUT"
             echo "$p: $v"
           done
-      - id: updater-key
+      - id: updater-cache
         if: steps.what.outputs.linux == 'yes' || steps.what.outputs.win == 'yes' || steps.what.outputs.win_arm64 == 'yes'
-        env:
-          UPDATER_HASH: ${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
-        run: |
-          test -n "$UPDATER_HASH"
-          echo "key=mbui-preview-updater-bin-v1-$UPDATER_HASH" >> "$GITHUB_OUTPUT"
-      - id: updater-bin-probe
-        if: steps.updater-key.outputs.key != ''
         uses: actions/cache/restore@v4
         with:
-          path: out/preview-updater
-          key: ${{ steps.updater-key.outputs.key }}
-          lookup-only: true
-          enableCrossOsArchive: true
+          path: |
+            out/preview-updater
+            ~/.cache/pion-station-toolchain
+          key: mbui-preview-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+      - id: updater-ready
+        if: steps.updater-cache.outputs.cache-hit == 'true'
+        run: |
+          if [ -x out/preview-updater/stillfail-updater-linux-x64 ] && \
+             [ -x out/preview-updater/stillfail-updater-linux-arm64 ] && \
+             [ -s out/preview-updater/stillfail-updater-win32-x64.exe ] && \
+             [ -s out/preview-updater/stillfail-updater-win32-arm64.exe ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload cached preview updater binaries
+        if: steps.updater-ready.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-updater-${{ github.sha }}
+          path: out/preview-updater/
+          if-no-files-found: error
+          retention-days: 1
 
-  # Cross-build `stillfail-updater` for Linux x64, Linux arm64, Windows x64, and Windows arm64 when the binary-only
-  # cache (`mbui-preview-updater-bin-v1-<hash>`) misses. On cache hit (~99% of pushes), `what` skips this job so
-  # `linux`, `windows`, and `windows-arm64` launch immediately without an extra Ubuntu VM queue hop.
+  # Cross-build `stillfail-updater` for Linux x64, Linux arm64, Windows x64, and Windows arm64 when `what` did not hit
+  # the exact `mbui-preview-updater-v2-<hash>` cache. On cache hit (~99% of pushes), `what` uploads
+  # `preview-updater-<sha>` directly and skips this job, eliminating an extra Ubuntu VM queue hop.
   updater-cross:
     needs: what
-    if: github.repository_owner == 'AFK-surf' && (needs.what.outputs.linux == 'yes' || needs.what.outputs.win == 'yes' || needs.what.outputs.win_arm64 == 'yes') && needs.what.outputs.updater_cached != 'true'
+    if: github.repository_owner == 'AFK-surf' && (needs.what.outputs.linux == 'yes' || needs.what.outputs.win == 'yes' || needs.what.outputs.win_arm64 == 'yes') && needs.what.outputs.updater_ready != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -195,14 +204,6 @@ jobs:
           test -x out/preview-updater/stillfail-updater-linux-arm64
           test -s out/preview-updater/stillfail-updater-win32-x64.exe
           test -s out/preview-updater/stillfail-updater-win32-arm64.exe
-      - name: Save preview updater binaries cache
-        if: needs.what.outputs.updater_key != ''
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: out/preview-updater
-          key: ${{ needs.what.outputs.updater_key }}
-          enableCrossOsArchive: true
       - uses: actions/upload-artifact@v4
         with:
           name: preview-updater-${{ github.sha }}
@@ -215,7 +216,7 @@ jobs:
   # it; on main tarred with its installer and put, each on its machine's feed (beta.sh linux: the part linux, linux-arm64).
   linux:
     needs: [what, updater-cross]
-    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.what.result == 'success' && needs.what.outputs.linux == 'yes' && (needs.updater-cross.result == 'success' || (needs.updater-cross.result == 'skipped' && needs.what.outputs.updater_cached == 'true')) }}
+    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.what.result == 'success' && needs.what.outputs.linux == 'yes' && (needs.updater-cross.result == 'success' || (needs.updater-cross.result == 'skipped' && needs.what.outputs.updater_ready == 'true')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -361,26 +362,10 @@ jobs:
         with:
           path: .ci/hbc
           key: ${{ env.HBC_KEY }}
-      - if: needs.updater-cross.result == 'success'
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: preview-updater-${{ github.sha }}
           path: ${{ runner.temp }}/updater
-      - name: Restore preview updater binaries from cache
-        if: needs.updater-cross.result == 'skipped'
-        uses: actions/cache/restore@v4
-        with:
-          path: out/preview-updater
-          key: ${{ needs.what.outputs.updater_key }}
-          fail-on-cache-miss: true
-          enableCrossOsArchive: true
-      - name: Stage cached preview updater binary
-        if: needs.updater-cross.result == 'skipped'
-        run: |
-          mkdir -p "$RUNNER_TEMP/updater"
-          mv out/preview-updater/* "$RUNNER_TEMP/updater/"
-          rmdir out/preview-updater
-          test -s "$RUNNER_TEMP/updater/stillfail-updater-linux-${{ matrix.arch }}"
       - name: Tarred with its installer
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -668,7 +653,7 @@ jobs:
 
   windows:
     needs: [what, updater-cross]
-    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.what.result == 'success' && needs.what.outputs.win == 'yes' && (needs.updater-cross.result == 'success' || (needs.updater-cross.result == 'skipped' && needs.what.outputs.updater_cached == 'true')) }}
+    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.what.result == 'success' && needs.what.outputs.win == 'yes' && (needs.updater-cross.result == 'success' || (needs.updater-cross.result == 'skipped' && needs.what.outputs.updater_ready == 'true')) }}
     runs-on: windows-2025
     environment: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'production' || '' }}
     timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
@@ -734,27 +719,10 @@ jobs:
       - if: steps.node.outputs.kept != 'true'
         uses: actions/setup-node@v5
         with: { node-version-file: .node-version, package-manager-cache: false }
-      - if: needs.updater-cross.result == 'success'
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: preview-updater-${{ github.sha }}
           path: ${{ runner.temp }}/updater
-      - name: Restore preview updater binaries from cache
-        if: needs.updater-cross.result == 'skipped'
-        uses: actions/cache/restore@v4
-        with:
-          path: out/preview-updater
-          key: ${{ needs.what.outputs.updater_key }}
-          fail-on-cache-miss: true
-          enableCrossOsArchive: true
-      - name: Stage cached preview updater binary
-        if: needs.updater-cross.result == 'skipped'
-        run: |
-          UPDATER_DST="$(cygpath -u "$RUNNER_TEMP")/updater"
-          mkdir -p "$UPDATER_DST"
-          mv out/preview-updater/* "$UPDATER_DST/"
-          rmdir out/preview-updater
-          test -s "$UPDATER_DST/stillfail-updater-win32-x64.exe"
       - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe" >> "$GITHUB_ENV"
       - uses: ./.github/actions/msvc
       # (the Windows engine and shell, which win.sh links, in the native cache, as a run before fetched them, as
@@ -999,7 +967,7 @@ jobs:
   # /releases/latest/win-arm64-mbui).
   windows-arm64:
     needs: [what, updater-cross]
-    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.what.result == 'success' && needs.what.outputs.win_arm64 == 'yes' && (needs.updater-cross.result == 'success' || (needs.updater-cross.result == 'skipped' && needs.what.outputs.updater_cached == 'true')) }}
+    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.what.result == 'success' && needs.what.outputs.win_arm64 == 'yes' && (needs.updater-cross.result == 'success' || (needs.updater-cross.result == 'skipped' && needs.what.outputs.updater_ready == 'true')) }}
     runs-on: windows-2025
     environment: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'production' || '' }}
     timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
@@ -1082,27 +1050,10 @@ jobs:
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
           { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
           test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-      - if: needs.updater-cross.result == 'success'
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: preview-updater-${{ github.sha }}
           path: ${{ runner.temp }}/updater
-      - name: Restore preview updater binaries from cache
-        if: needs.updater-cross.result == 'skipped'
-        uses: actions/cache/restore@v4
-        with:
-          path: out/preview-updater
-          key: ${{ needs.what.outputs.updater_key }}
-          fail-on-cache-miss: true
-          enableCrossOsArchive: true
-      - name: Stage cached preview updater binary
-        if: needs.updater-cross.result == 'skipped'
-        run: |
-          UPDATER_DST="$(cygpath -u "$RUNNER_TEMP")/updater"
-          mkdir -p "$UPDATER_DST"
-          mv out/preview-updater/* "$UPDATER_DST/"
-          rmdir out/preview-updater
-          test -s "$UPDATER_DST/stillfail-updater-win32-arm64.exe"
       - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
       # (in the background, as the windows job's: the core's bytecode made beside it)
       - name: Build (the Windows app, ARM64), started
