@@ -705,7 +705,7 @@ pub fn drag_ghost_node(v : view::View) -> Unit {
     |> ignore
     g.box(fn(chip) {
       sf::style_node(chip, fn() { fdrag_ghost_chip }, loc="src/sfpages/files_drag.mbt:789:7-789:54@stillfail")
-      chip.max_width(.Is(Some(260.0))) |> ignore
+      chip.max_width(.Is(Some(fdrag_ghost_max_w)), loc="src/sfpages/files_drag.pion:ghost_max_w@stillfail") |> ignore
       sf::glass_capsule_node(chip, sharing=false, panel=true) |> ignore
       sf::icon_node(chip, "", drag_icon, .By(fn() { sf::theme().p.muted }), name_now=fn() {
         match item() {

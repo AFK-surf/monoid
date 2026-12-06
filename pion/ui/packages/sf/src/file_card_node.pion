@@ -142,8 +142,9 @@ pub fn card_presses_node(v : view::View, press : () -> Unit, on : () -> Bool) ->
 }
 
 ///|
-/// A file's name on one line in `parent` (file_name's): what is cut short the middle of it, never its extension (7 at
-/// most, its dot with it).
+/// A file's name on one line in `parent`, middle-truncated via Invar `View::cut_middle` when wider than its row:
+/// keeps the prefix, distinguishing trailing stem, and extension (found within the last 12 graphemes), falling back
+/// to balanced middle truncation when even the extension cannot fit.
 
 pub fn file_name_node(parent : view::View, name : () -> String, loc~ : String = "") -> Unit {
   words_node(parent, name, fn() { card_name_cut }, loc=loc)
@@ -176,12 +177,6 @@ pub fn card_end_node(parent : view::View, tips : TipLayer, icon : String, label 
   }, loc="src/controls/file_card_node.mbt:198:3-215:5@ui")
   |> ignore
 }
-
-///|
-/// A file's name's stem as a node: as wide as it is, giving way to the extension after it where its row is short of
-/// room (as the old view's name_stem comes out, laid out by the old view: a node's `Hug` gives no way).
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: name_stem_cut
 
 ///|
 // kept across runs: a value (no field of it changes)

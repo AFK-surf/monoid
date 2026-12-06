@@ -66,6 +66,7 @@ pub fn band_row_node(parent : view::View, on : () -> Bool, label : () -> String,
 /// A row's words in a sidebar as a node (nav_words'): a list's title's look, cut short where the row has not the room.
 
 /// `faint`: drawn muted while it says so (a place of a station away).
+/// `cut_middle`: middle-truncate file/folder names (leave false for chat titles and prose).
 pub fn nav_words_node(parent : view::View, words : () -> String, faint? : () -> Bool, cut_middle? : Bool, loc~ : String = "") -> Unit {
   let faint = match faint { Some(v) => v, None => fn() { false } }
   let cut_middle = match cut_middle { Some(v) => v, None => false }

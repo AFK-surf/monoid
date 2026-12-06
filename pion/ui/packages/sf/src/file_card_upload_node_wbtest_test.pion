@@ -106,7 +106,6 @@ test "a file's card with nothing to open: its ↻ and ✕ at its end still press
   if !(pressed.length() == 2 && pressed[0] is .Retry && pressed[1] is .Remove) { panic("assertion failed at file_card_upload_node_wbtest.mbt:131: \{pressed.length()}") }
 }
 
-
 ///|
 test "file_name_node: versioned long file names middle-truncate distinctly preserving suffix + extension, plus extensionless and CJK" {
   let names = [
@@ -137,7 +136,33 @@ test "file_name_node: versioned long file names middle-truncate distinctly prese
   for i in 0..<shown.length() {
     for j in (i + 1)..<shown.length() {
       if shown[i] == shown[j] {
-        panic("versioned file names collided under middle truncation: " + shown[i])
+        panic("versioned file names collided at 110pt: " + shown[i])
+      }
+    }
+  }
+  let shown_narrow : Array[String] = []
+  for name in names {
+    let t = ui::Tester::new(fn(_) { }, w=160.0, h=80.0, loc="src/controls/file_card_upload_node_wbtest.pion:cut_middle_narrow")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(ui_theme_now)
+      root.box(fn(box) {
+        box.width(.Is(Some(70.0))) |> ignore
+        file_name_node(box, fn() { name })
+      }) |> ignore
+    })
+    t.draw()
+    let runs = t.text_runs()
+    if !(runs.length() == 1) { panic("expected single text run at 70pt for " + name) }
+    let s = runs[0].text
+    if !(s.contains("…") && s.starts_with("Q") && s.ends_with(".pdf")) {
+      panic("expected prefix + … + .pdf at 70pt for " + name + ", got: " + s)
+    }
+    shown_narrow.push(s)
+  }
+  for i in 0..<shown_narrow.length() {
+    for j in (i + 1)..<shown_narrow.length() {
+      if shown_narrow[i] == shown_narrow[j] {
+        panic("versioned file names collided at 70pt: " + shown_narrow[i])
       }
     }
   }
