@@ -173,7 +173,7 @@ pub fn ClientCore::commit_cloud_me(
           self.purge_workspace_memory(wid, sts)
           let _ = self.membership.bump_cred_epoch(wid)
           self.membership.clear_role(wid)
-          let _ = self.auth.bump_workspace_and_vault(wid)
+          let _ = self.auth.bump_workspace_and_vault(wid, dependent_workspaces=self.vault_dependents(wid))
           latched_events.push((wid, sts))
         }
         for i in 0..<rejoin_pending.length() {
@@ -182,7 +182,7 @@ pub fn ClientCore::commit_cloud_me(
           self.purge_workspace_memory(wid, sts)
           let _ = self.membership.bump_cred_epoch(wid)
           self.membership.clear_role(wid)
-          let _ = self.auth.bump_workspace_and_vault(wid)
+          let _ = self.auth.bump_workspace_and_vault(wid, dependent_workspaces=self.vault_dependents(wid))
           latched_events.push((wid, sts))
         }
         if latched_events.length() > 0 {
@@ -281,7 +281,7 @@ pub fn ClientCore::commit_cloud_me(
         self.purge_workspace_memory(wid, sts)
         let _ = self.membership.bump_cred_epoch(wid)
         self.membership.clear_role(wid)
-        let _ = self.auth.bump_workspace_and_vault(wid)
+        let _ = self.auth.bump_workspace_and_vault(wid, dependent_workspaces=self.vault_dependents(wid))
       }
       if drop_op_gens.length() > 0 {
         let _ = self.membership.persist_pending_purges_sqlite(self.db)
@@ -311,7 +311,7 @@ pub fn ClientCore::commit_cloud_me(
     let _ = self.membership.bump_cred_epoch(wid)
     self.membership.clear_role(wid)
     self.membership.clear_pending_auth_confirm(wid)
-    let _ = self.auth.bump_workspace_and_vault(wid)
+    let _ = self.auth.bump_workspace_and_vault(wid, dependent_workspaces=self.vault_dependents(wid))
     dropped_events.push((wid, sts))
   }
   for i in 0..<rejoin_pending.length() {
@@ -327,7 +327,7 @@ pub fn ClientCore::commit_cloud_me(
     let wid = rejoined[i]
     self.membership.clear_pending_auth_confirm(wid)
     let _ = self.membership.bump_cred_epoch(wid)
-    let _ = self.auth.bump_workspace_and_vault(wid)
+    let _ = self.auth.bump_workspace_and_vault(wid, dependent_workspaces=self.vault_dependents(wid))
     push_unique_str_cc(cred_refresh_ws, wid)
   }
 
@@ -368,7 +368,7 @@ pub fn ClientCore::commit_cloud_me(
               self.membership.clear_pending_auth_confirm(wref.id)
               push_unique_str_cc(resumed_ws, wref.id)
             }
-            let _ = self.auth.bump_workspace(wref.id)
+            let _ = self.auth.bump_workspace(wref.id, dependent_workspaces=self.vault_dependents(wref.id))
             push_unique_str_cc(cred_refresh_ws, wref.id)
           } else if is_valid_workspace_role(wref.role) {
             self.membership.set_role(wref.id, wref.role)
@@ -711,18 +711,18 @@ pub fn ClientCore::commit_cloud_workspace(
     if !preconfirm {
       re_fetch_ws_after = true
     }
-    let _ = self.auth.bump_workspace(ws.id)
+    let _ = self.auth.bump_workspace(ws.id, dependent_workspaces=self.vault_dependents(ws.id))
     role_changed = true
     pause_streams_after = true
   } else if upgraded {
     self.membership.clear_pending_auth_confirm(ws.id)
     let _ = self.membership.bump_cred_epoch(ws.id)
-    let _ = self.auth.bump_workspace(ws.id)
+    let _ = self.auth.bump_workspace(ws.id, dependent_workspaces=self.vault_dependents(ws.id))
     resume_streams_after = true
   } else if exit_safe_cloud {
     let next_ag = (self.auth.workspace_auth_gen(ws.id) + 1).to_int64()
     let keep_pending = self.membership.exit_safe_mode_pending_auth(ws.id, next_ag)
-    let _ = self.auth.bump_workspace(ws.id)
+    let _ = self.auth.bump_workspace(ws.id, dependent_workspaces=self.vault_dependents(ws.id))
     if keep_pending {
       re_fetch_ws_after = true
     } else {
@@ -730,7 +730,7 @@ pub fn ClientCore::commit_cloud_workspace(
     }
   } else if role_changed {
     let _ = self.membership.bump_cred_epoch(ws.id)
-    let _ = self.auth.bump_workspace(ws.id)
+    let _ = self.auth.bump_workspace(ws.id, dependent_workspaces=self.vault_dependents(ws.id))
   } else if self.membership.has_pending_auth_confirm(ws.id) {
     confirm_cloud_after = true
   }

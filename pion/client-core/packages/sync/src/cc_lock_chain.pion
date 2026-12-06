@@ -740,9 +740,9 @@ fn ClientCore::lock_auth_moved(
   }
   let gen_from = self.auth.workspace_auth_gen(ws)
   if sec_changed {
-    let _ = self.auth.bump_workspace_and_vault(ws)
+    let _ = self.auth.bump_workspace_and_vault(ws, dependent_workspaces=self.vault_dependents(ws))
   } else {
-    let _ = self.auth.bump_workspace(ws)
+    let _ = self.auth.bump_workspace(ws, dependent_workspaces=self.vault_dependents(ws))
   }
   self.note_lock_gen_move(ws, gen_from, self.auth.workspace_auth_gen(ws), enter_safe, newly, person_only=person_only)
   if enter_safe {

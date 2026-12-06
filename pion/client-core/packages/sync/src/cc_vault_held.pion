@@ -70,6 +70,7 @@ struct VaultMem {
   settled : Array[String]
   /// The workspaces a cross-workspace browse has scheduled for a background refresh this account run.
   browse_read : Map[String, Bool]
+  came_read : Map[String, Bool]
   mut host : Option[VaultHost]
   /// The spreads waiting on a station's (`scheduler.enqueue` of `<address> vault-spread`): one at a time a station,
   /// a background one already waiting not queued again.
@@ -137,7 +138,7 @@ struct VaultMem {
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new() }
+  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new() }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
@@ -532,7 +533,7 @@ fn ClientCore::vault_keep_key(self : ClientCore, ws : String, v : base_codec::Js
             }
             self.vault.keys.remove(sl)
           }
-          let _ = self.auth.bump_vault(ws, vault_id=id)
+          let _ = self.auth.bump_vault(ws, vault_id=id, dependent_workspaces=self.vault_dependents(ws))
         }
         self.vault_touched(ws)
       }
@@ -594,6 +595,7 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault.refused.clear()
   self.vault.settled.clear()
   self.vault.browse_read.clear()
+  self.vault.came_read.clear()
   self.vault.dismiss_cursors.clear()
   self.vault.cancelled_cursors.clear()
   self.vault.decided.clear()
@@ -638,6 +640,7 @@ fn ClientCore::vault_let_go_workspace(self : ClientCore, ws : String) -> Unit {
     }
   }
   self.vault.browse_read.remove(ws)
+  self.vault.came_read.remove(ws)
   self.vault.auto_boxing.remove(ws)
   let snaps : Array[VaultTofuSnap] = []
   for sn in self.vault.tofu_snaps {
@@ -747,7 +750,12 @@ fn ClientCore::vault_box_next(self : ClientCore) -> Unit {
         Ok(_) =>
         host.storage_set(VAULT_BOX_PUB, pub_key.to_bytes(), fn(w : Result[Unit, String]) -> Unit {
           match w {
-            Ok(_) => done(Ok(pub_key))
+            Ok(_) => {
+              if dead.is_some() {
+                self.vault.prereg.sent.clear()
+              }
+              done(Ok(pub_key))
+            }
             Err(e) => done(Err(vault_err("vault_refused", e)))
           }
         })

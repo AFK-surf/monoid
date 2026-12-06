@@ -58,6 +58,7 @@ pub enum AuthBoundaryEvent {
   VaultWorkspace(String, Int)
   WorkspaceAndVault(String, Int, Int)
   VaultAll(Int)
+  WithVaultDependents(AuthBoundaryEvent, Array[String])
 }
 
 struct BoundaryListener {
@@ -357,13 +358,30 @@ fn AuthGenTracker::notify(self : AuthGenTracker, ev : AuthBoundaryEvent) -> Unit
   }
 }
 
+/// The source of an authorization change. Other workspaces only invalidate their aggregate vault page.
+fn AuthBoundaryEvent::source(self : AuthBoundaryEvent) -> AuthBoundaryEvent {
+  match self {
+    AuthBoundaryEvent::WithVaultDependents(source, _) => source
+    _ => self
+  }
+}
+
+fn AuthGenTracker::notify_with_vault_dependents(self : AuthGenTracker, source : AuthBoundaryEvent, dependents : Array[String]) -> Unit {
+  if dependents.length() > 0 {
+    self.notify(AuthBoundaryEvent::WithVaultDependents(source, dependents))
+  } else {
+    self.notify(source)
+  }
+}
+
 /// Advance `authGen` for one workspace and `aggregateAuthGen`, notifying `on_boundary` listeners.
-pub fn AuthGenTracker::bump_workspace(self : AuthGenTracker, ws : String) -> Int {
+pub fn AuthGenTracker::bump_workspace(self : AuthGenTracker, ws : String, dependent_workspaces : Array[String] = []) -> Int {
   let next = self.workspace_auth_gen(ws) + 1
   self.ws_gens.set(ws, next)
   let next_agg = self.aggregate_auth_gen() + 1
   self.aggregate_auth_gen = if next > next_agg { next } else { next_agg }
-  self.notify(AuthBoundaryEvent::Workspace(ws, next))
+  self.bump_dependent_vault_workspaces(ws, dependent_workspaces)
+  self.notify_with_vault_dependents(AuthBoundaryEvent::Workspace(ws, next), dependent_workspaces)
   next
 }
 
@@ -374,9 +392,20 @@ pub fn AuthGenTracker::bump_aggregate(self : AuthGenTracker) -> Int {
   next
 }
 
+/// Invalidate the dependent vaults pages while preserving their individual vault capabilities.
+fn AuthGenTracker::bump_dependent_vault_workspaces(self : AuthGenTracker, source : String, workspaces : Array[String]) -> Unit {
+  let advanced : Array[String] = []
+  for ws in workspaces {
+    if ws != source && !advanced.contains(ws) {
+      self.vault_ws_gens.set(ws, self.vault_workspace_gen(ws) + 1)
+      advanced.push(ws)
+    }
+  }
+}
+
 /// Advance `vaultGen` for all vaults of workspace `ws`.
-pub fn AuthGenTracker::bump_vault_workspace(self : AuthGenTracker, ws : String) -> Int {
-  self.bump_vault(ws)
+pub fn AuthGenTracker::bump_vault_workspace(self : AuthGenTracker, ws : String, dependent_workspaces : Array[String] = []) -> Int {
+  self.bump_vault(ws, dependent_workspaces=dependent_workspaces)
 }
 
 /// Advance `vaultGen` for one vault (`ws/vault_id`) or all vaults of `ws` without bumping
@@ -386,16 +415,26 @@ pub fn AuthGenTracker::bump_vault(
   self : AuthGenTracker,
   ws : String,
   vault_id : String = "",
+  dependent_workspaces : Array[String] = [],
 ) -> Int {
   if vault_id.length() > 0 {
     let key = ws + "/" + vault_id
     let cur_item = self.vault_gen(ws, vault_id)
     let cur_ws = self.vault_workspace_gen(ws)
-    let max_seen = if cur_item > cur_ws { cur_item } else { cur_ws }
+    let mut max_seen = if cur_item > cur_ws { cur_item } else { cur_ws }
+    for dep in dependent_workspaces {
+      let dep_gen = self.vault_workspace_gen(dep)
+      if dep_gen > max_seen {
+        max_seen = dep_gen
+      }
+    }
     let next = max_seen + 1
     self.vault_item_gens.set(key, next)
     self.vault_ws_gens.set(ws, next)
-    self.notify(AuthBoundaryEvent::Vault(ws, vault_id, next))
+    for dep in dependent_workspaces {
+      self.vault_ws_gens.set(dep, next)
+    }
+    self.notify_with_vault_dependents(AuthBoundaryEvent::Vault(ws, vault_id, next), dependent_workspaces)
     next
   } else {
     let mut max_g = self.vault_workspace_gen(ws)
@@ -417,7 +456,8 @@ pub fn AuthGenTracker::bump_vault(
         self.vault_item_gens.set(ks[i], next)
       }
     }
-    self.notify(AuthBoundaryEvent::VaultWorkspace(ws, next))
+    self.bump_dependent_vault_workspaces(ws, dependent_workspaces)
+    self.notify_with_vault_dependents(AuthBoundaryEvent::VaultWorkspace(ws, next), dependent_workspaces)
     next
   }
 }
@@ -430,6 +470,7 @@ pub fn AuthGenTracker::bump_workspace_and_vault(
   self : AuthGenTracker,
   ws : String,
   emit : Bool = true,
+  dependent_workspaces : Array[String] = [],
 ) -> (Int, Int) {
   let next_ag = self.workspace_auth_gen(ws) + 1
   self.ws_gens.set(ws, next_ag)
@@ -455,8 +496,9 @@ pub fn AuthGenTracker::bump_workspace_and_vault(
       self.vault_item_gens.set(vks[i], next_vg)
     }
   }
+  self.bump_dependent_vault_workspaces(ws, dependent_workspaces)
   if emit {
-    self.notify(AuthBoundaryEvent::WorkspaceAndVault(ws, next_ag, next_vg))
+    self.notify_with_vault_dependents(AuthBoundaryEvent::WorkspaceAndVault(ws, next_ag, next_vg), dependent_workspaces)
   }
   (next_ag, next_vg)
 }
@@ -652,11 +694,19 @@ pub fn AuthGenTracker::matches_topic(
   topic : protocol::Topic,
   event : AuthBoundaryEvent,
 ) -> Bool {
-  let _ = self
   if is_device_global_topic(topic.name) {
     return false
   }
   match event {
+    AuthBoundaryEvent::WithVaultDependents(source, dependents) => {
+      if topic.name == "vaults" {
+        match self.resolve_topic_workspace(topic) {
+          Some(ws) => if dependents.contains(ws) { return true }
+          None => ()
+        }
+      }
+      self.matches_topic(topic, source)
+    }
     AuthBoundaryEvent::Global(_, _) => true
     AuthBoundaryEvent::VaultAll(_) => is_vault_topic(topic.name)
     AuthBoundaryEvent::Workspace(ws, _) | AuthBoundaryEvent::WorkspaceAndVault(ws, _, _) => {

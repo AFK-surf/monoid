@@ -419,3 +419,132 @@ test "vault B6b-3b: a browse cannot approve an unreadable source vault record" {
     _ => panic("source preference was removed")
   }
 }
+
+test "vault B6b-3b R2: box renewal reads an unopened workspace and republishes its certificate" {
+  let rt = effect::Runtime::new()
+  let dest = VtStation::new()
+  let seed = w2_core(rt, "b6b3b-r2-seed-cold")
+  b6b3b_dest(seed.core, dest)
+  let _ = vt_ok(b6b3b_call(seed.core, 1, "vault.setup", B6B3B_DEST))
+  seed.core.stop()
+
+  let w = w2_core(rt, "b6b3b-r2-renew-cold")
+  let setup = vt_ok(b6b3b_call(w.core, 1, "vault.setup", LW_WS))
+  let vid = vj_text(setup, "made")
+  let item = vs_item(w.core, vid, "example-token")
+  let _ = vt_ok(b6b3b_call(w.core, 2, "vault.lock", LW_WS))
+  let reads = dest.count("GET /vault/vaults")
+  let writes = dest.count("PUT /vault/boxes")
+  b6b3b_dest(w.core, dest)
+  match store::get_workspace_pref(w.core.db, B6B3B_DEST, "vault") {
+    sql::SqlResult::Ok(None) => ()
+    _ => panic("the second workspace must start without a vault cache")
+  }
+  w.h.refuse = Some("key_invalidated")
+  let open = b6b3b_call(w.core, 3, "vault.open", LW_WS, ",\"vault\":\"" + vid + "\",\"item\":\"" + item + "\"")
+  w.h.refuse = None
+  vt_must(vt_code(open) == "key_invalidated", "the source key was invalidated")
+  let _ = rt.run_ready()
+  vt_must(dest.count("GET /vault/vaults") > reads && dest.count("PUT /vault/boxes") > writes, "the unopened workspace is read and receives a fresh certificate")
+  let renewed = vj_text(vs_body(w.st, "PUT /vault/boxes"), "box")
+  vt_must(renewed != vt_box_pub() && vj_text(vs_body(dest, "PUT /vault/boxes"), "box") == renewed, "the cold workspace receives the renewed box key")
+}
+
+test "vault B6b-3b R2: box renewal republishes TOFU preregistration in an unlocked workspace" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "b6b3b-r2-renew-prereg", st, h)
+  let ph = PlHost::new(lw_seed(956))
+  ph.base_seed = Some(lw_keys().a1_base)
+  core.set_personal_host(tf_personal_host(ph, h))
+  let dest = VtStation::new()
+  dest.routes.set("PUT /lock/device-keys", (200, "{}"))
+  b6b3b_dest(core, dest)
+  let _ = b6b3b_sub_dest(core, 1)
+  let _ = rt.run_ready()
+  core.prereg_serves(B6B3B_DEST, B6B3B_DEST_ST, true)
+  let _ = rt.run_ready()
+  vt_must(dest.count("PUT /lock/device-keys") == 1, "the unlocked workspace receives the original preregistration")
+  let original = tb_body(dest, "PUT /lock/device-keys")
+  let _ = vt_topic(core, 2, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let iid = vs_item(core, vid, "example-token")
+  let _ = vt_ok(b6b3b_call(core, 3, "vault.lock", LW_WS))
+  let address = B6B3B_DEST + "/" + B6B3B_DEST_ST
+  vt_must(core.vault.prereg.sent.contains(address), "the acknowledged original preregistration is cached")
+  dest.hold_request = Some("PUT /lock/device-keys")
+  h.refuse = Some("key_invalidated")
+  let opened = b6b3b_call(core, 4, "vault.open", LW_WS, ",\"vault\":\"" + vid + "\",\"item\":\"" + iid + "\"")
+  h.refuse = None
+  vt_must(vt_code(opened) == "key_invalidated", "the safe-mode workspace renews the device-wide box key")
+  let _ = rt.run_ready()
+  vt_must(dest.count("PUT /lock/device-keys") == 2, "renewal republishes the preregistration in the unlocked workspace")
+  vt_must(!core.vault.prereg.sent.contains(address), "the dead-key acknowledgment is forgotten before the replacement is acknowledged")
+  dest.hold_request = None
+  vr_release(rt, dest.held)
+  let sent = tb_body(dest, "PUT /lock/device-keys")
+  match vault_core::prereg_of(sent, B6B3B_DEST, W2_SUB, rt.now() / 1000L) {
+    Some(new) => {
+      let renewed = vj_text(vs_body(st, "PUT /vault/boxes"), "box")
+      vt_must(vj_text(original, "key") == new.key && new.box_key == renewed && renewed != vt_box_pub(), "the same preregistration key signs the renewed box")
+    }
+    None => panic("the renewed preregistration must verify")
+  }
+}
+
+test "vault B6b-3b R2: source unlock expiry rejects the destination's old vaultGen at the wire" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "b6b3b-r2-destination-auth")
+  let dest = VtStation::new()
+  b6b3b_dest(w.core, dest)
+  let setup = vt_ok(b6b3b_call(w.core, 1, "vault.setup", LW_WS))
+  let vid = vj_text(setup, "made")
+  let iid = vs_item(w.core, vid, "example-token")
+  dest.requests.push(b6b3b_cross_request("r_r2_stale", vid, iid))
+  let _ = b6b3b_sub_dest(w.core, 2)
+  let _ = rt.run_ready()
+  let _ = b6b3b_request_row(b6b3b_destination_view(w.core, 3), "r_r2_stale")
+  let _ = w.core.handle_wire("{\"id\":4,\"call\":\"client.syncAuth\",\"params\":{}}")
+  vt_must(w.core.call_auth_enforced(), "the connection enforces call authorization")
+  let dest_auth = w.core.auth.workspace_auth_gen(B6B3B_DEST)
+  let old_vault_gen = w.core.auth.vault_workspace_gen(B6B3B_DEST)
+  let item_gen = w.core.auth.vault_gen(B6B3B_DEST, "unrelated")
+  let asked = w.h.asked.length()
+  let reads = dest.count("GET /vault/requests")
+  rt.advance(VAULT_UNLOCK_MS.to_int())
+  let _ = rt.run_ready()
+  let auth = "{\"conn\":" + w.core.auth.conn_seq().to_string() + ",\"workspace\":\"" + B6B3B_DEST + "\",\"authGen\":" + dest_auth.to_string() + ",\"vaultGen\":" + old_vault_gen.to_string() + "}"
+  let params = "{\"workspace\":\"" + B6B3B_DEST + "\",\"request\":\"r_r2_stale\",\"scope\":\"once\"}"
+  let rejected = vg_call_auth(w.core, 5, "vault.approve", params, auth)
+  vt_must(vt_code(rejected) == "auth_stale" && dest.count("GET /vault/requests") == reads, "the wire rejects the old destination vaultGen before looking up the request")
+  vt_must(w.core.auth.vault_workspace_gen(B6B3B_DEST) > old_vault_gen, "source expiry advances the destination aggregate generation")
+  vt_must(w.h.asked.length() == asked && dest.count("POST /vault/grants") == 0, "the stale request neither prompts nor grants")
+  vt_must(w.core.auth.workspace_auth_gen(B6B3B_DEST) == dest_auth && w.core.auth.vault_gen(B6B3B_DEST, "unrelated") == item_gen, "individual destination vault generations and workspace permissions stay valid")
+}
+
+test "auth_cap: source boundaries invalidate dependent vaults pages and preserve individual vault capabilities" {
+  let t = AuthGenTracker::new()
+  let seen : Array[AuthBoundaryEvent] = []
+  let _ = t.on_boundary(fn(ev : AuthBoundaryEvent) -> Unit { seen.push(ev) })
+  let dest_page = protocol::Topic::{ name: "vaults", params: [("workspace", base_codec::json_str("dest"))] }
+  let dest_items = protocol::Topic::{ name: "vaultItems", params: [("workspace", base_codec::json_str("dest")), ("vault", base_codec::json_str("v-dest"))] }
+  let other_page = protocol::Topic::{ name: "vaults", params: [("workspace", base_codec::json_str("unrelated"))] }
+  let dest_item = t.capture_vault("dest", "v-dest")
+  let dest_ws = t.capture_workspace("dest")
+  let start = t.vault_workspace_gen("dest")
+
+  let _ = t.bump_workspace("source", dependent_workspaces=["dest", "dest"])
+  auth_cap_must(t.vault_workspace_gen("dest") == start + 1, "source permission change advances each dependent once")
+  let _ = t.bump_workspace_and_vault("source", dependent_workspaces=["dest"])
+  auth_cap_must(t.vault_workspace_gen("dest") == start + 2, "source security-mode change advances the dependent")
+  let end = t.bump_vault("source", vault_id="v-source", dependent_workspaces=["dest"])
+  auth_cap_must(end == start + 3 && t.vault_workspace_gen("dest") == end, "the single-vault boundary advances past the newest dependent generation")
+  auth_cap_must(seen.length() == 3, "each change emits a single boundary")
+  for event in seen {
+    auth_cap_must(t.matches_topic(dest_page, event), "the dependent vaults page is invalidated")
+    auth_cap_must(!t.matches_topic(dest_items, event) && !t.matches_topic(other_page, event), "unrelated pages retain their cache")
+  }
+  auth_cap_must(dest_ws.is_valid(t) && dest_item.is_valid(t), "individual destination capabilities remain valid")
+}
