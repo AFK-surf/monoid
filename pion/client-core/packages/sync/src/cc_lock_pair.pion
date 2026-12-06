@@ -871,7 +871,7 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
       return with_field(v, "me", Some(base_codec::json_obj(fields)))
     }
   }
-  let confirmed_outside = locked && pair_jtrue(base_codec::json_obj(me), "confirmed") &&
+  let confirmed_outside = locked && self.pair_workspace_binding(ws).is_none() && pair_jtrue(base_codec::json_obj(me), "confirmed") &&
   pair_jtrue(v, "signs") && self.pair_confirmed_outside(ws)
   if confirmed_outside || (self.lock_outside_own(ws) && !self.lock_station_waiting(ws)) {
     let fields = me.copy()

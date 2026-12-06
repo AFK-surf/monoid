@@ -143,10 +143,13 @@ fn b6b2b_pair_moved_web(lose_reply : Bool) -> Unit {
   lw_must(roster.contains("u-alice") && roster.contains("r2") && roster.contains("r3"), "the admitted browser reads the verified member list")
 }
 
-// lock-pair-modes-faults.test.ts:106 and :119, bound personal-lock branches.
+// lock-pair-modes-faults.test.ts:106 and :119, and lock-left-out.test.ts:358.
 test "b6b2b pair modes: a bound workspace sees approval on the personal lock even after reply loss" {
-  for mode in ["reply arrives", "station readback", "cloud readback"] {
-    let w = ad_setup("b6b2b-bound-personal-" + mode)
+  for mode in ["reply arrives", "station readback", "cloud readback", "member joins"] {
+    let member = mode == "member joins"
+    let role = if member { "member" } else { "owner" }
+    let lose_reply = mode == "station readback" || mode == "cloud readback"
+    let w = ad_setup("b6b2b-bound-personal-" + mode, root_alice=member, mine_role=role)
     let rt = w.rt
     let station = MvStation::new(rt)
     let base = lw_pub_hex(lw_seed(888))
@@ -156,10 +159,10 @@ test "b6b2b pair modes: a bound workspace sees approval on the personal lock eve
     let db = mv_db(rt, "b6b2b-bound-fresh-" + mode)
     let fresh = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, db, station.transport(), fn() -> Unit {})
     let _ = fresh.set_db_account_sub("u-alice")
-    fresh.set_viewer("alice@example.com", sub="u-alice", role="owner")
-    fresh.membership.set_role(LW_WS, "owner")
+    fresh.set_viewer("alice@example.com", sub="u-alice", role=role)
+    fresh.membership.set_role(LW_WS, role)
     b6b1_r2_confirm_workspace(fresh, [mv_st()])
-    let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"Team\",\"role\":\"owner\"}]}"
+    let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"Team\",\"role\":\"" + role + "\"}]}"
     let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
     let _ = fresh.set_device_identity(base, Some(ed25519_key_id(signer)))
     fresh.set_lock_signer(Some(b6b1_signer(signer)))
@@ -178,10 +181,14 @@ test "b6b2b pair modes: a bound workspace sees approval on the personal lock eve
     cloud.wire(fresh)
     let before = pr_chains([person])
     station.routes.set("GET /lock/person", (200, before))
+    let initial = b6b1_me(fresh)
+    lw_must(!pair_jtrue(initial, "confirmed") && pair_jtrue(initial, "waiting"), "the second app begins outside the workspace")
     let discarded = [false]
+    let dials : Array[String] = []
     fresh.set_pair_host(PairHost::new(
       fn(_, _) -> Unit { panic("approval on the personal lock needs no workspace credential") },
       fn(id, _, reply) -> Unit {
+        dials.push(id)
         lw_must(id == w.me_id, "the bound personal lock names the approver")
         let (_, _, here, trusted) = pt_link(rt, 1)
         w.core.pair_serve(base, PairDuplex::new(fn(j) -> Unit {
@@ -192,7 +199,7 @@ test "b6b2b pair modes: a bound workspace sees approval on the personal lock eve
             } else {
               station.routes.set("GET /lock/person", (200, pr_chains([w.core.personal_pinned()])))
             }
-            if mode != "reply arrives" {
+            if lose_reply {
               discarded[0] = true
               trusted.close()
               return
@@ -221,12 +228,23 @@ test "b6b2b pair modes: a bound workspace sees approval on the personal lock eve
       pt_settle(rt)
       answer = pt_answer(fresh, 994)
     }
-    lw_must(discarded[0] == (mode != "reply arrives"), mode + ": inject the expected reply outcome")
+    lw_must(discarded[0] == lose_reply, mode + ": inject the expected reply outcome")
     lw_must(pt_ok(answer) && rt.now() - at < PAIR_SIGNED_MS.to_int64(), mode + ": reports success without waiting out the recovery deadline: " + pt_err(answer))
     lw_must(fresh.personal_standing() == "member" && !fresh.personal_signer_unsaid(), mode + ": preserves the approved signer and lock")
     let view = pt_topic(fresh, "lock", LW_WS)
     let me = base_codec::json_get(view, "me").unwrap_or(base_codec::json_null())
     lw_must(pair_jtrue(me, "confirmed") && pair_jtrue(view, "signs") && pt_pair_state(fresh, LW_WS) != "failed", mode + ": Security reports the device as trusted in the workspace")
+    lw_must(dials == [w.me_id], mode + ": only the person's trusted app is asked")
+    if member {
+      let members = vj_arr(base_codec::json_get(view, "members"))
+      let mine : Array[String] = []
+      for row in members {
+        if pair_jstr(row, "sub") == Some("u-alice") {
+          mine.push(pair_jstr(row, "role").unwrap_or(""))
+        }
+      }
+      lw_must(mine == ["member"], "the second app joins without changing the workspace's member role")
+    }
   }
 }
 

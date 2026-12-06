@@ -270,6 +270,7 @@ fn ClientCore::personal_begin_as_k(
         oversized: false,
         on_signed: None,
         personal: Some(p),
+        bound_personal: None,
         adopt: None,
       }
       self.pair.trying = Some(y)
@@ -432,6 +433,23 @@ fn ClientCore::personal_approved_now_k(
     return
   }
   let fence = self.personal_fence()
+  match y.bound_personal {
+    Some((ws, root)) => {
+      self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+        if !self.pair_current(y) || !self.pair_bound_root_stands(ws, root) || personal_root_of(chain) != root {
+          done()
+          k(Err(self.personal_outside_err()))
+          return
+        }
+        self.personal_joined_in_turn_k(fence, chain, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+          done()
+          k(r)
+        })
+      })
+      return
+    }
+    None => ()
+  }
   let unverified = match y.personal {
     Some(p) => p.elsewhere == Some(sub) || p.unverified.contains(sub) || self.personal_approvers_unverified()
     None => self.personal_approvers_unverified()
@@ -678,6 +696,10 @@ fn ClientCore::personal_gone_roots(self : ClientCore, y : PairTry, results : Arr
         match m.roots {
           Some(rs) => match base_codec::json_get(rs, sub) {
             Some(base_codec::Json::Str(root)) => {
+              match y.bound_personal {
+                Some((_, bound)) => if root != bound { continue }
+                None => ()
+              }
               if !roots.contains(root) {
                 roots.push(root)
               }
@@ -709,7 +731,12 @@ fn ClientCore::personal_signed_look_k(
   taking : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   // (only while that try is the one going and still waits for it: a look landing after its wait ended pins nothing)
-  let still = fn() -> Bool { waited() && self.pair_current(y) }
+  let still = fn() -> Bool {
+    waited() && self.pair_current(y) && match y.bound_personal {
+      Some((ws, root)) => self.pair_bound_root_stands(ws, root)
+      None => true
+    }
+  }
   if roots.length() == 0 || chain[0].is_some() || !still() {
     k()
     return

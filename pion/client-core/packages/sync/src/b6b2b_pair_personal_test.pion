@@ -280,3 +280,149 @@ test "b6b2b pair find: a workspace approval keeps the existing personal pin" {
   lw_must(sent.length() == 1 && pt_ok(pt_answer(w.fresh, 990)) && pt_signed_in(w).is_some(), "the workspace approval succeeds alongside a different signed personal chain")
   lw_must(w.fresh.personal_root() == Some(lw_hash(pinned)) && w.fresh.personal_standing() == "member" && fresh_host.kv.get(personal_left_key("u-alice")).is_none(), "the original personal pin and standing remain intact")
 }
+
+// lock-pair-find.test.ts:627 and :678. The workspace binds a particular personal root.
+test "b6b2b pair find: a workspace's bound personal root determines its approval path" {
+  for mode in ["read", "pinned", "replaced"] {
+    let replaced = mode == "replaced"
+    let keys = pt_keys()
+    let trusted_seed = lw_seed(971)
+    let fresh_seed = lw_seed(972)
+    let their = pp_genesis(trusted_seed, keys.a1_base, keys.a1_sign)
+    let own = pp_genesis(fresh_seed, keys.n_base, keys.n_sign)
+    let device_id = lw_pub_hex(keys.n_base)
+    let (w, _, fresh_host) = pp_world("b6b2b-binding-" + mode, [their], trusted_seed, fresh_seed)
+    fresh_host.id = Some(ed25519_key_id(fresh_seed))
+    if mode == "read" {
+      w.fresh.personal_refresh_k(w.fresh.personal_fence(), None, fn(_) -> Unit {})
+      pp_cloud_says(w, [their])
+      lw_must(w.fresh.personal_root().is_none() && w.fresh.personal_standing() == "outside", "reading the bound log does not pin it before approval")
+    } else {
+      pl_pin(w.fresh, if replaced { [own] } else { [their] })
+    }
+    let initial = w.fresh.lock_kept_entries()
+    let genesis = initial[0]
+    let bind = lw_entry(keys.a1_sign, PT_WS, 1, Some(lw_hash(genesis)), 1.0, "person", form::Json::Obj([
+      ("sub", lw_s("u-alice")), ("person", lw_s(lw_hash(their))),
+    ]))
+    let in_workspace = lw_entry(keys.a1_sign, PT_WS, 2, Some(lw_hash(bind)), 2.0, "device", form::Json::Obj([
+      ("id", lw_s(device_id)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Phone")),
+      ("sign_key", lw_s(ed25519_key_id(keys.n_sign))),
+    ]))
+    let held = if replaced { [bind, in_workspace] } else { [bind] }
+    match w.fresh.apply_lock_chain(held, lw_hash(genesis)) {
+      Ok(_) => ()
+      Err(e) => panic(e)
+    }
+    let view = fn(ws : String) -> base_codec::Json {
+      base_codec::json_get(pt_topic(w.fresh, "lock", ws), "me").unwrap_or(base_codec::json_null())
+    }
+    let before = view(PT_WS)
+    lw_must(!pair_jtrue(before, "confirmed") && pair_jtrue(before, "waiting"), "the workspace bound to another root waits")
+    if replaced {
+      let note = pair_jstr(before, "reboundText")
+      let owner_words = i18n::tr_branded(w.fresh.lang, "core-misc.lock.reboundOwner", w.fresh.cloud_origin)
+      lw_must(note == Some(owner_words) && base_codec::json_get(before, "pair").is_none(), "the rebound text is offered without a pairing code")
+      pt_call(w.fresh, 992, "lock.pair", pt_ws_param(PT_WS))
+      pt_settle(w.rt)
+      let answer = pt_answer(w.fresh, 992)
+      let details = base_codec::json_get(pt_or_null(answer), "error").unwrap_or(base_codec::json_null())
+      lw_must(pt_err(answer) == "lock_rebound" && pair_jstr(details, "message") == note && w.dials.length() == 0, "the refused public call uses the same rebound advice and dials nobody")
+    } else {
+      let second = pt_genesis(keys, PT_WS2, [], named_station=false)
+      match w.trusted.apply_lock_chain([bind], lw_hash(genesis)) {
+        Ok(_) => ()
+        Err(e) => panic(e)
+      }
+      for core in [w.fresh, w.trusted] {
+        core.membership.set_role(PT_WS2, "owner")
+        match core.apply_lock_chain_for_workspace(PT_WS2, [second], lw_hash(second)) {
+          Ok(_) => ()
+          Err(e) => panic(e)
+        }
+      }
+      let workspace_peer = lw_pub_hex(keys.a2_base)
+      let workspace_hellos : Array[base_codec::Json] = []
+      let pair_host = match w.fresh.pair.host { Some(h) => h; None => panic("no pairing host") }
+      w.fresh.set_pair_host(PairHost::new(pair_host.credential_k, fn(id, relays, reply) -> Unit {
+        if id != workspace_peer {
+          (pair_host.dial_k)(id, relays, reply)
+          return
+        }
+        let (_, _, here, there) = pt_link(w.rt, 1)
+        there.listen(fn(frame : Option[base_codec::Json]) -> Unit {
+          match frame {
+            Some(h) if pair_jstr(h, "t") == Some("hello") => {
+              workspace_hellos.push(h)
+              there.close()
+            }
+            _ => ()
+          }
+        })
+        reply(Ok(here))
+      }))
+      let there = view(PT_WS2)
+      lw_must(pair_jtrue(before, "ownLock") && pair_jtrue(there, "waiting") && !pair_jtrue(there, "ownLock"), "only the bound workspace asks to join the personal lock")
+      pt_call(w.fresh, 993, "lock.pair", pt_ws_param(PT_WS2))
+      pt_settle(w.rt)
+      lw_must(pt_ok(pt_answer(w.fresh, 993)) && w.ends.length() == 1, "the unbound workspace opens a pairing connection")
+      let ordinary = b6b1_json_line(w.ends[0].0.sent[0])
+      lw_must(pair_hello_workspace_ids(ordinary) == [PT_WS2] && base_codec::json_get(ordinary, "personal").is_none(), "the unbound workspace requests only its own approval")
+      pt_call(w.fresh, 994, "lock.pair", pt_ws_param(PT_WS))
+      pt_settle(w.rt)
+      lw_must(pt_ok(pt_answer(w.fresh, 994)) && w.ends.length() == 2, "the bound workspace opens its own pairing connection")
+      let combined = b6b1_json_line(w.ends[1].0.sent[0])
+      let personal = base_codec::json_get(combined, "personal").unwrap_or(base_codec::json_null())
+      lw_must(pair_hello_workspace_ids(combined) == [PT_WS2] && pt_js(personal, "subs") == "[\"u-alice\"]" && pt_pair_state(w.fresh, PT_WS) == "code", "the bound workspace asks for personal approval on the same code as the unbound workspace: " + pair_hello_workspace_ids(combined).join(", ") + " / " + pt_js(personal, "subs") + " / " + pt_pair_state(w.fresh, PT_WS))
+      lw_must(workspace_hellos.length() == 2 && pair_hello_workspace_ids(workspace_hellos[1]) == [PT_WS2] && base_codec::json_get(workspace_hellos[1], "personal").is_none(), "a peer trusted only for the unbound workspace sees no personal request")
+      match w.fresh.apply_lock_chain([in_workspace], lw_hash(genesis)) {
+        Ok(_) => ()
+        Err(e) => panic(e)
+      }
+      let after = view(PT_WS)
+      lw_must(!pair_jtrue(after, "confirmed") && pair_jtrue(after, "waiting") && pair_jtrue(after, "ownLock"), "a workspace-only approval still waits for the bound personal lock")
+      let cold = pt_core(w.rt, "b6b2b-binding-cold-" + mode, "u-alice", "alice@example.com", "owner", [genesis, bind, in_workspace], keys.n_base, Some(keys.n_sign), LwStation::new(w.rt))
+      let cold_me = base_codec::json_get(pt_topic(cold, "lock", PT_WS), "me").unwrap_or(base_codec::json_null())
+      lw_must(pair_jtrue(cold_me, "confirmed") && !pair_jtrue(cold_me, "waiting"), "until the personal lock is read, the verified workspace signature stands")
+      match w.trusted.apply_lock_chain([in_workspace], lw_hash(genesis)) {
+        Ok(_) => ()
+        Err(e) => panic(e)
+      }
+      pt_call(w.fresh, 995, "lock.pairCode", pt_code_param(PT_WS, pt_code(w.trusted)))
+      pt_settle(w.rt)
+      let posts : Array[String] = []
+      let deadline = w.rt.now() + 10000L
+      let mut answer : Option[base_codec::Json] = None
+      while answer.is_none() && w.rt.now() < deadline {
+        if w.t_cloud.waiting() > 0 {
+          let ask = w.t_cloud.asked[w.t_cloud.next]
+          if ask.1 == "POST" {
+            posts.push(ask.2)
+          }
+          w.t_cloud.reply(200, base_codec::json_obj([]))
+          pt_settle(w.rt)
+          if ask.1 == "POST" && ask.2 == workspace_lock_path(PT_WS) {
+            let entry = lw_posted_entries(ask.3)[0]
+            w.t_station.reply(200, "{\"head\":{\"seq\":" + lock_entry_seq(entry).to_string() + ",\"hash\":\"" + lw_hash(entry) + "\"}}")
+            pt_settle(w.rt)
+          }
+        }
+        if w.n_cloud.waiting() > 0 {
+          let ask = w.n_cloud.asked[w.n_cloud.next]
+          let chain = if ask.2 == PERSONAL_LOCK_PATH {
+            w.trusted.personal_pinned()
+          } else if ask.2 == workspace_lock_path(PT_WS2) {
+            w.trusted.lock_kept_entries_for(PT_WS2)
+          } else {
+            w.trusted.lock_kept_entries()
+          }
+          w.n_cloud.reply(200, lw_chain_json(chain))
+        }
+        pt_settle(w.rt)
+        answer = pt_answer(w.fresh, 995)
+      }
+      lw_must(posts.contains(PERSONAL_LOCK_PATH) && posts.contains(workspace_lock_path(PT_WS2)), "one entered code signs both the personal lock and the unbound workspace: " + posts.join(", ") + "; station " + w.t_station.seen.join(" | ") + "; reply " + pt_err(answer))
+      lw_must(pt_ok(answer) && w.fresh.personal_standing() == "member", "the public code call pins the verified personal approval")
+    }
+  }
+}

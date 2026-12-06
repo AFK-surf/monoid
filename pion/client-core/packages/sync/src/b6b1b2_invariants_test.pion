@@ -1,6 +1,7 @@
 import "base_codec"
 import "effect"
 import "form"
+import "i18n"
 import "views"
 
 fn b6b1b2_view(core : ClientCore, id : Int, topic : String) -> base_codec::Json {
@@ -143,12 +144,17 @@ test "b6b1b2 lock-state-invariants: a replaced personal lock cannot offer signer
     "the station must show a different root while the pinned signer is still unsaid: " + core.personal_standing())
   b6b1b2_assert_law_c(core, 90, false, false, false)
   let me = base_codec::json_get(hf_lock_view(core), "me").unwrap_or(base_codec::json_null())
-  b6b1b2_cloud_must(proto_str(me, "forgetText").is_some(), "the replaced device must be offered a way to rejoin: " + base_codec::json_stringify(me))
+  b6b1b2_cloud_must(!pair_jtrue(me, "confirmed") && pair_jtrue(me, "waiting") && base_codec::json_get(me, "pair").is_none(), "Security shows that the device waits before acknowledging the replacement")
+  b6b1b2_cloud_must(proto_str(me, "replacedTitleText") == Some(i18n::tr(core.lang, "android-misc.personal.replaced")) &&
+    proto_str(me, "replacedNoteText") == Some(i18n::tr(core.lang, "android-misc.personal.replaced.note")) &&
+    proto_str(me, "forgetText") == Some(i18n::tr(core.lang, "android-misc.personal.forget")), "the replaced device explains the change and offers a way to rejoin")
   core.set_lock_ask_person(fn(_ : String, reply : (Result[Unit, String]) -> Unit) -> Unit { reply(Ok(())) })
   core.set_on_person_lock_pinned(fn(_ : String, _ : Array[base_codec::Json], reply : (Bool) -> Unit) -> Unit { reply(true) })
   let forgot = hf_call_done(rt, core, 92, "lock.forgetOwn", "{\"workspace\":\"" + LW_WS + "\"}")
   b6b1b2_cloud_must(lw_ok(Some(forgot)) && core.person_lock_root().length() == 0 && core.personal_standing() == "outside",
     "accepting the replacement should leave the old pin and offer approval on the new one")
+  let after_forget = base_codec::json_get(hf_lock_view(core), "me").unwrap_or(base_codec::json_null())
+  b6b1b2_cloud_must(proto_str(after_forget, "forgetText").is_none() && pair_jtrue(after_forget, "ownLock"), "Security offers approval on the new lock after forgetting the old root")
   let final_cloud = CrowdCloud::{ chain: station.chain.copy(), person_chain: fixture.root_log.copy(), cas_posts: 0, fail_personal: false }
   final_cloud.wire(core)
   let approver = ClientCore::new(LW_WS, LW_WS + "/" + station.id, rt, mv_db(rt, "b6b1b2-replacement-approver"), station.transport(), fn() -> Unit {})
@@ -217,7 +223,7 @@ test "b6b1b2 lock-state-invariants: after no trusted device answers, restarting 
     w.rt.advance(PAIR_DIAL_MS + PAIR_REDIAL_MS)
   }
   let before = base_codec::json_get(b6b1b2_view(core, 103, "lock"), "me").unwrap_or(base_codec::json_null())
-  b6b1b2_cloud_must(tried.length() == PAIR_DIAL_TRIES && proto_str(before, "restartText").is_some(),
+  b6b1b2_cloud_must(tried.length() == PAIR_DIAL_TRIES && proto_str(before, "restartText") == Some(i18n::tr(core.lang, "android-misc.personal.restart")),
     "exhausting the trusted devices must offer a restart: " + base_codec::json_stringify(before))
   let cloud = LwCloud::new(w.rt)
   cloud.wire(core)
@@ -235,7 +241,8 @@ test "b6b1b2 lock-state-invariants: after no trusted device answers, restarting 
   let _ = core.commit_cloud_workspace(w.view, req_seq=50L, captured_cred_epoch=core.membership.cred_epoch_of(LW_WS))
   b6b1b2_assert_law_c(core, 105, false, false, false)
   let after = base_codec::json_get(b6b1b2_view(core, 107, "lock"), "me").unwrap_or(base_codec::json_null())
-  b6b1b2_cloud_must(proto_str(after, "reboundText").is_some(), "the workspace must ask to re-admit the member before approving")
+  let owner_words = i18n::tr_branded(core.lang, "core-misc.lock.reboundOwner", core.cloud_origin)
+  b6b1b2_cloud_must(proto_str(after, "reboundText") == Some(owner_words) && base_codec::json_get(after, "pair").is_none(), "Security gives the owner re-admission or reset instructions before another pairing")
   core.stop()
 }
 

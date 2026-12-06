@@ -13,7 +13,7 @@ struct PairCheckedAdmission {
 struct PairHelloParts {
   got : Map[String, String]
   sign_key : Option[String]
-  carried_key : Option[String]
+  personal_key : Option[String]
 }
 
 /// Retry previously refusing stations on the explicit ask before deciding who can approve (`pair.ts` `begin`).
@@ -151,6 +151,10 @@ fn ClientCore::pair_begin_as_k(
   }
   self.pair.moved_hook = None
   self.pair.runs += 1
+  let bound_personal = if was_first_mode { None } else { self.pair_bound_personal(requested) }
+  if bound_personal.is_some() {
+    workspaces.push(lock::person_ws(self.membership.effective_sub()))
+  }
   let y = PairTry::{
     run: self.pair.runs,
     begin_seq: seq,
@@ -182,6 +186,7 @@ fn ClientCore::pair_begin_as_k(
     oversized: false,
     on_signed: None,
     personal: None,
+    bound_personal: bound_personal,
     adopt: None,
   }
   self.pair.trying = Some(y)
@@ -216,7 +221,16 @@ fn ClientCore::pair_begin_as_k(
       }
       match r {
         Err(e) => self.pair_fail(y, e.message)
-        Ok(carried_key) => self.pair_start_credentials(y, host, sign_key, carried_key)
+        Ok(carried_key) => if y.bound_personal.is_some() {
+          self.pair_make_personal_key_k(y, fn(key : Result[Option[String], protocol::CoreError]) -> Unit {
+            match key {
+              Ok(personal_key) => self.pair_start_credentials(y, host, sign_key, personal_key)
+              Err(e) => self.pair_fail(y, e.message)
+            }
+          })
+        } else {
+          self.pair_start_credentials(y, host, sign_key, carried_key)
+        }
       }
     })
   }
@@ -237,7 +251,8 @@ fn ClientCore::pair_start_credentials(self : ClientCore, y : PairTry, host : Pai
     return
   }
   if self.device_kind == "app" && self.vault_able() {
-    self.vault_pair_box_certs_k(y.base, [], y.workspaces, fn(b : Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit {
+    let subs = if y.bound_personal.is_some() { [y.sub] } else { [] }
+    self.vault_pair_box_certs_k(y.base, subs, pair_credential_workspaces(y), fn(b : Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit {
       match b {
         Ok(x) => y.boxed = Some(x)
         Err(_) => ()
@@ -251,12 +266,60 @@ fn ClientCore::pair_start_credentials(self : ClientCore, y : PairTry, host : Pai
   }
 }
 
+/// The verified personal root that admits this person in the workspace they asked from.
+fn ClientCore::pair_bound_personal(self : ClientCore, ws : String) -> Option[(String, String)] {
+  match self.pair_workspace_binding(ws) {
+    Some(root) if self.lock_outside_own(ws) && self.pair_bound_root_stands(ws, root) => Some((ws, root))
+    _ => None
+  }
+}
+
+fn ClientCore::pair_workspace_binding(self : ClientCore, ws : String) -> Option[String] {
+  match self.held_effective_lock(ws) {
+    Some(e) if e.safe_mode => e.state.persons.get(self.membership.effective_sub())
+    _ => None
+  }
+}
+
+/// Keep the approval on the workspace's verified root. A new device may have read that chain before pinning it.
+fn ClientCore::pair_bound_root_stands(self : ClientCore, ws : String, root : String) -> Bool {
+  if !self.can_read_workspace(ws) || self.pair_workspace_binding(ws) != Some(root) {
+    return false
+  }
+  match self.personal_root() {
+    Some(pinned) => pinned == root
+    None => {
+      let st = self.lock_writes.personal
+      st.seen.length() > 0 && !st.read.not_mine.contains(root) &&
+      personal_root_of([codec_to_form(st.seen[0])]) == root && !self.personal_approvers_unverified()
+    }
+  }
+}
+
+fn pair_credential_workspaces(y : PairTry) -> Array[String] {
+  if y.bound_personal.is_none() {
+    return y.workspaces
+  }
+  let workspaces : Array[String] = []
+  let person = lock::person_ws(y.sub)
+  for ws in y.workspaces {
+    if ws != person {
+      workspaces.push(ws)
+    }
+  }
+  workspaces
+}
+
 /// A prepared workspace hello stays valid only while each workspace's admission mode and access still match.
 fn ClientCore::pair_admission_matches(self : ClientCore, y : PairTry) -> Bool {
   if y.adopt.is_some() || y.personal.is_some() {
     return true
   }
-  for ws in y.workspaces {
+  match y.bound_personal {
+    Some((ws, root)) => if self.pair_bound_personal(ws) != Some((ws, root)) { return false }
+    None => ()
+  }
+  for ws in pair_credential_workspaces(y) {
     if !self.can_read_workspace(ws) || self.lock_left_first(ws) != y.hello.is_some() || self.lock_outside_own(ws) {
       return false
     }
@@ -293,6 +356,24 @@ fn ClientCore::pair_admission_current(self : ClientCore, y : PairTry) -> Bool {
 
 fn ClientCore::pair_sync_approvers(self : ClientCore, y : PairTry) -> Map[String, Array[String]] {
   let (_, now_approvers) = self.pair_waiting_in(y.base)
+  if y.bound_personal.is_some() {
+    let ids : Array[String] = []
+    let devices = if self.personal_root().is_some() {
+      match self.personal_pin_view().devices {
+        Some(d) => d.values()
+        None => []
+      }
+    } else {
+      self.personal_approvers()
+    }
+    let my_key = self.personal_key()
+    for d in devices {
+      if d.id != y.base && Some(d.key) != my_key && !ids.contains(d.id) {
+        ids.push(d.id)
+      }
+    }
+    now_approvers.set(lock::person_ws(y.sub), ids)
+  }
   for ws in y.workspaces {
     match now_approvers.get(ws) {
       Some(ids) => y.approvers.set(ws, ids)
@@ -380,10 +461,11 @@ fn ClientCore::pair_hello_live_eligible(self : ClientCore, y : PairTry, id : Str
   if y.adopt.is_some() || y.personal.is_some() {
     return self.pair_peer_live_eligible(y, id, [])
   }
-  match pair_hello_workspaces(hello) {
-    Some(wss) => self.pair_peer_live_eligible(y, id, wss)
-    None => false
+  let workspaces = pair_hello_workspaces(hello).unwrap_or([])
+  if y.bound_personal.is_some() && base_codec::json_get(hello, "personal").is_some() {
+    workspaces.push(lock::person_ws(y.sub))
   }
+  self.pair_peer_live_eligible(y, id, workspaces)
 }
 
 /// Live eligibility check for a `"code"` reply's `wss`, folding the account's workspace locks at most once.
@@ -410,10 +492,7 @@ fn ClientCore::pair_code_live_eligible(
     return self.pair_peer_live_eligible(y, id, [])
   }
   let now_approvers = self.pair_sync_approvers(y)
-  let hello_wss = match pair_hello_workspaces(hello) {
-    Some(xs) => xs
-    None => return false
-  }
+  let hello_wss = pair_hello_workspaces(hello).unwrap_or([])
   let allows_ws = fn(ws : String) -> Bool {
     if !hello_wss.contains(ws) || !y.workspaces.contains(ws) || !y.credentialed.contains(ws) {
       return false
@@ -441,6 +520,12 @@ fn ClientCore::pair_code_live_eligible(
   let person = lock::person_ws(y.sub)
   for w in wss {
     if has_personal && w == person {
+      if y.bound_personal.is_some() {
+        if !now_approvers.get(person).unwrap_or([]).contains(id) {
+          return false
+        }
+        continue
+      }
       let mut any_moved = false
       for hw in hello_wss {
         if self.moved_held(hw).is_some() && allows_ws(hw) {
@@ -479,7 +564,7 @@ fn pair_personal_requested(y : PairTry) -> Bool {
     return true
   }
   match y.hello_parts {
-    Some(parts) => parts.carried_key.is_some()
+    Some(parts) => parts.personal_key.is_some()
     None => false
   }
 }
@@ -713,7 +798,7 @@ fn ClientCore::pair_narrow_hello(self : ClientCore, y : PairTry, id : String) ->
   let now_approvers = self.pair_sync_approvers(y)
   let mut any_eligible = false
   for ws in y.workspaces {
-    if y.credentialed.contains(ws) {
+    if y.credentialed.contains(ws) || (y.bound_personal.is_some() && ws == lock::person_ws(y.sub)) {
       match now_approvers.get(ws) {
         Some(ids) => if ids.contains(id) { any_eligible = true }
         None => ()
@@ -796,28 +881,7 @@ fn ClientCore::pair_prepare_admission_k(self : ClientCore, y : PairTry, k : (Res
       }
     }
     if all_carried && y.hello.is_none() {
-      let host = match self.lock_writes.personal_host {
-        Some(h) => h
-        None => {
-          k(Err(self.personal_no_key_err()))
-          return
-        }
-      }
-      self.personal_make_k(None, fn(made : Result[(String, Option[Int]), String]) -> Unit {
-        match made {
-          Ok((key, opened)) => {
-            match opened {
-              Some(handle) => (host.release)(handle)
-              None => ()
-            }
-            if !self.pair_current(y) {
-              return
-            }
-            k(Ok(Some(key)))
-          }
-          Err(e) => if self.pair_current(y) { k(Err(self.personal_key_refused(e))) }
-        }
-      })
+      self.pair_make_personal_key_k(y, k)
       return
     }
     if !self.personal_heard_none(true, read) {
@@ -856,6 +920,31 @@ fn ClientCore::pair_prepare_admission_k(self : ClientCore, y : PairTry, k : (Res
         }
       }
     }, still=still)
+  })
+}
+
+fn ClientCore::pair_make_personal_key_k(self : ClientCore, y : PairTry, k : (Result[Option[String], protocol::CoreError]) -> Unit) -> Unit {
+  let host = match self.lock_writes.personal_host {
+    Some(h) => h
+    None => {
+      k(Err(self.personal_no_key_err()))
+      return
+    }
+  }
+  self.personal_make_k(None, fn(made : Result[(String, Option[Int]), String]) -> Unit {
+    match made {
+      Ok((key, opened)) => {
+        match opened {
+          Some(handle) => (host.release)(handle)
+          None => ()
+        }
+        if !self.pair_current(y) {
+          return
+        }
+        k(Ok(Some(key)))
+      }
+      Err(e) => if self.pair_current(y) { k(Err(self.personal_key_refused(e))) }
+    }
   })
 }
 
@@ -945,7 +1034,11 @@ fn ClientCore::pair_build_hello_for_try(
       None => ()
     }
   }
-  if all_creds.length() == 0 {
+  let bound_here = y.bound_personal.is_some() && match only {
+    Some(id) => y.approvers.get(lock::person_ws(y.sub)).unwrap_or([]).contains(id)
+    None => false
+  }
+  if all_creds.length() == 0 && !bound_here {
     return None
   }
   let build = if self.device_build.length() > 0 { self.device_build } else { "0.1.0" }
@@ -958,14 +1051,15 @@ fn ClientCore::pair_build_hello_for_try(
     ("sign_key", match parts.sign_key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
     ("build", base_codec::json_str(build)),
   ])
-  let personal = match parts.carried_key {
-    Some(key) => Some(base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(y.sub)])), ("key", base_codec::json_str(key))]))
-    None => None
+  let personal = match parts.personal_key {
+    Some(key) if y.bound_personal.is_none() || bound_here => Some(base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(y.sub)])), ("key", base_codec::json_str(key))]))
+    _ => None
   }
   let hello1 = with_field(hello0, "personal", personal)
   let base_hello = self.vault_hello_boxed(hello1, y.boxed, fn(ws : String) -> Bool {
-    parts.got.get(ws).is_some() && y.approvers.contains(ws) && !self.lock_left_first(ws) &&
+    let ordinary = parts.got.get(ws).is_some() && y.approvers.contains(ws) && !self.lock_left_first(ws) &&
     (match only { Some(id) => match y.approvers.get(ws) { Some(ids) => ids.contains(id); None => false }; None => true })
+    ordinary || (bound_here && self.can_read_workspace(ws) && self.workspace_owner(ws) == Some(y.sub))
   })
   let all_logs : Option[Array[(String, Array[base_codec::Json])]] = match self.pair_admission_log(y, all_wss) {
     Some(base_codec::Json::Arr(xs)) => Some([(y.sub, xs)])
@@ -976,12 +1070,12 @@ fn ClientCore::pair_build_hello_for_try(
   }
   match only {
     Some(_) => {
-      if peer_wss.length() == 0 {
+      if peer_wss.length() == 0 && !bound_here {
         return None
       }
       match build_pair_hello_for_peer(base_hello, all_creds, all_logs, None, peer_wss, moved_owner_of) {
         Some(built) => match base_codec::json_get(built, "workspaces") {
-          Some(base_codec::Json::Arr(ws_kept)) => if ws_kept.length() > 0 { Some(built) } else { None }
+          Some(base_codec::Json::Arr(ws_kept)) => if ws_kept.length() > 0 || bound_here { Some(built) } else { None }
           _ => None
         }
         None => None
