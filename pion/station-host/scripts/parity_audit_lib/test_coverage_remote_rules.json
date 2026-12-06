@@ -246,16 +246,29 @@
       {
         "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
         "test": "remote-username-resilience parity: card choices and author helper fall back to raw author id when userName lookup fails"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
+        "test": "remote-username-resilience parity: live WaitPool async userName plane lookup off sessions actor"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
+        "test": "remote-username-resilience parity: pending_turns batch with two untold choices by same viewer does not loop on PeerGone, checks route gen, and never blocks full mailbox"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
+        "test": "remote-username-resilience parity: live deliver_pending_with resolves migrated non-@ connect via WaitPool and delivers resolved prompt"
       }
     ],
     "bugs_fixed": [
       "Added outbound RemoteMetaSurface metadata lookup cache (userName/userEmail/userOf/channelName) with NameBook pre-check, bounded FIFO cache, PeerGone degradation without negative caching, cache invalidation on connect learn/forget, and safe author ID fallback in choices",
-      "pion/station-host/host_sessions/src/pending_turns.pion: InputBatch::add_delivery now formats person from=\"<author>\" fallback and agent from=\"<author>\" bot attributes without failing delivery on unresolved names"
+      "pion/station-host/host_sessions/src/pending_turns.pion: InputBatch::add_delivery now formats person from=\"<author>\" fallback and agent from=\"<author>\" bot attributes without failing delivery on unresolved names",
+      "Wired off-actor WaitPool async userName plane lookup (Job::RemoteMetaLookup + remote_meta_prepare_choices + thread-safe cache) into pending_turns.pion and actor.pion without blocking the sessions actor or negatively caching PeerGone"
     ],
     "missing_assertions": [
-      "live WaitPool async userName plane lookup off sessions actor (station/test/remote-username-resilience.test.ts:127-155)"
+      "cross-call in-memory surface cache for userEmail/userOf/channelName (userName WaitPool cache closed; station/test/remote-username-resilience.test.ts:55-100)"
     ],
-    "notes": "RemoteMetaSurface NameBook zero-RPC hits, PeerGone degradation without negative caching, case-insensitive userOf cache, non-negative-cached flaky channelName recovery, card-choice fallback, and InputBatch::add_delivery person/agent+bot from formatting all verified."
+    "notes": "Off-actor WaitPool async userName lookup wired through deliver_pending -> prepare_and_format_choices with zero actor disk I/O, in-memory route set (including non-@ migrated connects), remote_connect_moved_locked generation invalidation, batch-level settled consumption (no duplicate-viewer offline loop), and full-mailbox redeliver latch; cross-call in-memory surface cache for userEmail/userOf/channelName (:55-100) remains partial."
   },
   {
     "ts_file": "station/test/remote-windows-paths.test.ts",

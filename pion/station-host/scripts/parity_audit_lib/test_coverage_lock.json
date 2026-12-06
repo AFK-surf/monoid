@@ -107,13 +107,17 @@
       {
         "file": "pion/station-host/host_mesh/src/lock_forks_head_aside_parity_test.pion",
         "test": "lock-forks: head-only device/plane intake, parted plane lock.put keep dedup, and aside preservation on head advance"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_forks_head_aside_parity_test.pion",
+        "test": "lock-forks: independent keeper model batched delivery full-chain comparison across seeded worlds"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "independent keeper model batched delivery full-chain comparison (station/test/lock-forks.test.ts:273-308)"
+      "independent keeper model (separate from CloudStore::keep_lock) batched delivery full-chain comparison (station/test/lock-forks.test.ts:273-308)"
     ],
-    "notes": "Owner-over-admin & equal-weight removal-beats-add branch switch, restart persistence, GET /lock?after=N, ASIDE_MOST (256) cap eviction, owner disable fork race, 20-seed two-station fork-exchange convergence, head-only device/plane intake (409 not on the head, nothing kept aside), parted control-plane lock.put keep dedup with exact ordered entry hashes, and aside preservation across memory/lock.json/lock.kept on head advance are covered; independent keeper model batched delivery full-chain comparison (:273-308) remains partial."
+    "notes": "Owner-over-admin & equal-weight removal-beats-add branch switch, restart persistence, GET /lock?after=N, ASIDE_MOST (256) cap eviction, owner disable fork race, 20-seed two-station fork-exchange convergence, head-only intake, parted plane lock.put keep dedup, aside preservation on head advance, and 12-seed topological batched delivery self-consistency are covered; independent non-CloudStore reference keeper model comparison (:273-308) remains partial."
   },
   {
     "ts_file": "station/test/lock-heads.test.ts",

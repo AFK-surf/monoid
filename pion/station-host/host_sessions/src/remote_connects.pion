@@ -65,8 +65,13 @@ fn remote_connect_learn_locked(data : String, local : String, station : String, 
     None => ()
   }
   match kept { Obj(fs) => base_codec::json_obj_set(fs, local, next); _ => () }
-  remote_meta_invalidate(local)
-  if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) { Ok(()) } else { Err("the remote connect was not kept") }
+  if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) {
+    remote_meta_note_route(data, local)
+    remote_meta_invalidate(local)
+    Ok(())
+  } else {
+    Err("the remote connect was not kept")
+  }
 }
 
 /// `RemoteConnects.moved` to this station: one of another station's taken over here is this station's own now.
@@ -83,8 +88,13 @@ fn remote_connect_forget_locked(data : String, local : String) -> Result[Unit, S
   let mut had = false
   match kept { Obj(fs) => { for kv in fs { if kv.0 == local { had = true } else { rest.push(kv) } } }; _ => () }
   if !had { return Ok(()) }
-  remote_meta_invalidate(local)
-  if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(base_codec::json_obj(rest)) + "\n").to_bytes(), mode=384) { Ok(()) } else { Err("the remote connect was not let go") }
+  if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(base_codec::json_obj(rest)) + "\n").to_bytes(), mode=384) {
+    remote_meta_drop_route(data, local)
+    remote_meta_invalidate(local)
+    Ok(())
+  } else {
+    Err("the remote connect was not let go")
+  }
 }
 
 fn remote_hub_alias(data : String, ws : String, id : String) -> Option[String] {
@@ -105,7 +115,10 @@ fn remote_hub_forget(data : String, id : String) -> Result[Unit, String] {
   let rows : Array[(String, base_codec::Json)] = []
   match kept { Obj(rs) => { for row in rs { if row.0 != id || field(row.1, "station") != station_mesh::HUB_PEER { rows.push(row) } } }; _ => () }
   let saved = station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(base_codec::json_obj(rows)) + "\n").to_bytes(), mode=384)
-  if saved { remote_meta_invalidate(id) }
+  if saved {
+    remote_meta_drop_route(data, id)
+    remote_meta_invalidate(id)
+  }
   REMOTE_CONNECTS_LOCK.unlock()
   if saved { Ok(()) } else { Err("The Hub connector alias could not be removed") }
 }
@@ -149,11 +162,23 @@ fn remote_connect_moved_locked(data : String, local : String, workspace : String
         let next_fs : Array[(String, base_codec::Json)] = []
         for kv in fs { if kv.0 != local { next_fs.push(kv) } }
         let out = base_codec::json_obj(next_fs)
-        if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(out) + "\n").to_bytes(), mode=384) { Ok(()) } else { Err("the remote connect was not updated") }
+        if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(out) + "\n").to_bytes(), mode=384) {
+          remote_meta_drop_route(data, local)
+          remote_meta_invalidate(local)
+          Ok(())
+        } else {
+          Err("the remote connect was not updated")
+        }
       } else {
         let updated = base_codec::json_obj([("station", base_codec::json_str(station)), ("described", prop(had, "described"))])
         base_codec::json_obj_set(fs, local, updated)
-        if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) { Ok(()) } else { Err("the remote connect was not updated") }
+        if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) {
+          remote_meta_note_route(data, local)
+          remote_meta_invalidate(local)
+          Ok(())
+        } else {
+          Err("the remote connect was not updated")
+        }
       }
     }
     _ => Ok(())
