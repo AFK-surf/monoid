@@ -392,3 +392,23 @@ test "personal elsewhere: two dismissal presses survive restart and the earlier 
   pe_read(restarted, both)
   pr_must(restarted.core.personal_elsewhere_roots() == [root_b], "only the latest press has been undone")
 }
+
+test "personal elsewhere: another station read reuses the folded chain for an unchanged root and head" {
+  let world = pe_world("elsewhere-fold-reuse")
+  let seed = lw_seed(243)
+  let other = pp_genesis(seed, lw_seed(244), lw_seed(245))
+  pe_read(world, [[other]])
+  let current = world.core.personal_elsewhere(None)
+  let before = match current { Some(chains) => chains[0]; None => panic("the verified root is offered") }
+  let shown = pt_topic(world.core, "vaults", LW_WS)
+  let requests = world.s2.count("GET /lock/person")
+  pe_read(world, [[other]])
+  let after = match world.core.personal_elsewhere(None) { Some(chains) => chains[0]; None => panic("the same root is still offered") }
+  pr_must(world.s2.count("GET /lock/person") == requests + 1, "a new response was parsed rather than skipped")
+  pr_must(physical_equal(before, after), "the unchanged root reuses the folded chain's identity")
+  pr_must(base_codec::json_eq(shown, pt_topic(world.core, "vaults", LW_WS)), "the new read does not change the public notice")
+  let carried = pr_device(seed, "u-alice", 1, lw_hash(other), lw_seed(246), 247)
+  pe_read(world, [[other, carried]])
+  let moved = match world.core.personal_elsewhere(None) { Some(chains) => chains[0]; None => panic("the current root must remain offered") }
+  pr_must(!physical_equal(moved, before) && moved.length() == 2 && lw_hash(moved[1]) == lw_hash(carried), "a verified head change replaces the folded chain")
+}

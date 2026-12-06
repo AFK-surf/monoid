@@ -591,9 +591,8 @@ test "personal call: silent stations do not hold up signed removals and catch up
   }
 }
 
-test "personal call: device removal and later removal of its silent station both complete through Cloud CAS" {
-  let w = b6b1b2_cloud_world("personal-remove-device-and-station", 0)
-  let ops = b6b1b2_roster_ops(w)
+fn pc_bound_removal_world(name : String) -> (B6b1b2CloudWorld, PlHost, form::Json, form::Json, Bytes) {
+  let w = b6b1b2_cloud_world(name, 0)
   let seed = lw_seed(144)
   let peer_key = lw_seed(145)
   let host = PlHost::new(seed)
@@ -614,6 +613,12 @@ test "personal call: device removal and later removal of its silent station both
     Ok(_) => ()
     Err(e) => panic(e)
   }
+  (w, host, peer, bound, peer_key)
+}
+
+test "personal call: device removal and later removal of its silent station both complete through Cloud CAS" {
+  let (w, host, peer, bound, peer_key) = pc_bound_removal_world("personal-remove-device-and-station")
+  let ops = b6b1b2_roster_ops(w)
   let removed = b6b1b2_personal_cloud_remove(w, 753, peer_key)
   pr_must(lock_entry_prev(removed) == Some(lw_hash(peer)), "the personal removal extends the verified chain")
   w.cloud.reply(200, base_codec::json_obj([]))
@@ -865,4 +870,166 @@ test "personal call: an open halted by a competing station root while the signin
   pr_must(lw_err(lw_frame(lw_frames(w.core), 791)) == "personal_begun", "the open ends when the station evidence moves")
   pr_must(w.cloud.asked.length() == 0 && w.s1.count("POST /lock/person") == 0 && w.s2.count("POST /lock/person") == 0, "nothing is published by the interrupted begin")
   pr_must(w.core.personal_root().is_none() && w.core.personal_standing() == "outside" && w.core.personal_approvers()[0].id == lw_pub_hex(lw_seed(224)), "the other lock remains eligible to join")
+}
+
+test "personal call: a quiet begin can proceed past a silent station but refuses an invalid chain" {
+  for broken in [false, true] {
+    let w = pr_world(if broken { "personal-quiet-invalid-chain" } else { "personal-quiet-silent-station" }, lw_seed(226), true)
+    w.h.id = None
+    if broken {
+      let foreign = lw_person_genesis(lw_seed(227), "other@example.com")
+      w.s1.routes.set("GET /lock/person", (200, pr_chains([[foreign]])))
+    }
+    w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+    w.s2.routes.set("POST /lock/person", (200, "{}"))
+    w.core.personal_read_soon(None, join=false)
+    let _ = w.rt.run_ready()
+    w.rt.advance(LOCK_ASKED_MS)
+    let answers : Array[Result[Bool, protocol::CoreError]] = []
+    w.core.personal_begin_quietly_k(w.core.personal_fence(), true, None, fn(r : Result[Bool, protocol::CoreError]) -> Unit { answers.push(r) })
+    let _ = w.rt.run_ready()
+    if !broken {
+      pr_must(w.cloud.asked.length() == 1 && w.cloud.asked[0].1 == "POST", "an empty answering station lets the quiet begin send its genesis")
+      w.cloud.reply(200, base_codec::json_obj([]))
+      pr_must(w.core.personal_standing() == "member", "the quiet begin takes the confirmed root")
+    } else {
+      pr_must(w.cloud.asked.length() == 0 && w.core.personal_root().is_none(), "a station's unverified chain blocks the quiet begin")
+    }
+    pr_must(answers.length() == 1 && (match answers[0] { Ok(value) => value == !broken; Err(_) => false }), "the quiet begin reports exactly whether it took place")
+    pr_must(w.h.asked.length() == 0, "the quiet action never prompts")
+  }
+}
+
+test "personal call: a restart committed while stations were offline is brought on their next read" {
+  let prior_seed = lw_seed(228)
+  let w = pr_world("personal-restart-then-station-reconnect", lw_seed(229), true)
+  let prior = pl_genesis(prior_seed, None)
+  pl_pin(w.core, [prior])
+  pr_must(w.core.personal_standing() == "outside", "the explicit restart begins from a previous root")
+  w.rt.advance(60000)
+  let _ = lw_call(w.core, 792, "adb.personalRestart", "{\"sub\":\"u-alice\"}")
+  let _ = w.rt.run_ready()
+  let pending = pl_last_post(w.cloud)
+  pr_must(proto_str(ad_json(w.cloud.asked[0].3), "replace") == Some(lw_hash(prior)), "the CAS names the exact old root")
+  w.cloud.reply(200, base_codec::json_obj([]))
+  w.rt.advance(LOCK_ASKED_MS)
+  pr_must(lw_ok(lw_frame(lw_frames(w.core), 792)) && w.core.personal_root() == Some(lw_hash(pending[0])), "the restart commits while both stations stay silent")
+  let before = w.s1.seen.length()
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w.s1.routes.set("POST /lock/person", (200, "{}"))
+  personal_station_read(w, join=true)
+  let mut received = false
+  for i in before..<w.s1.seen.length() {
+    let line = w.s1.seen[i]
+    if line.starts_with("POST /lock/person ") {
+      let body = ad_json(line.slice("POST /lock/person ".length(), line.length()))
+      received = base_codec::json_stringify(ad_j(base_codec::json_get(body, "chain"))) == base_codec::json_stringify(lw_codec(pending))
+    }
+  }
+  pr_must(received && w.core.personal_standing() == "member", "the recovered station receives the exact verified new root")
+}
+
+test "personal begin: an existing Cloud chain wins over a first vault's unaccepted batch" {
+  let (rt, station, disk, host) = tf_new()
+  let w = tf_world("personal-vault-cas-existing", rt, station, disk, host)
+  tf_begin(w, 794)
+  let batches = tf_posted(w)
+  pr_must(batches.length() == 1 && batches[0].length() == 2, "the setup signs one batch for its new lock and selected device")
+  let remote = pp_genesis(lw_seed(232), lw_seed(233), lw_seed(234))
+  w.cloud.reply(409, lw_conflict("lock_exists", [remote]))
+  pr_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.next].1 == "GET", "the refused batch leads to a Cloud read")
+  w.cloud.reply(200, lw_chain_json([remote]))
+  pr_must(lw_err(Some(tf_rec(vr_answer(w.core, 794)))) == "personal_begun", "the setup reports the competing lock")
+  pr_must(w.core.personal_root().is_none() && w.core.personal_standing() == "outside", "no competing root is pinned")
+  let peers = w.core.personal_approvers()
+  pr_must(peers.length() == 1 && peers[0].id == lw_pub_hex(lw_seed(233)), "only the device from the verified Cloud chain can be asked")
+  pr_must(station.count("POST /lock/person") == 0 && tf_wal(w).is_none(), "the refused batch is never delivered and its journal is dropped")
+}
+
+test "personal begin: a full station leaves the accepted vault batch ready to resume" {
+  let (rt, station, disk, host) = tf_new()
+  let w = tf_world("personal-vault-station-full", rt, station, disk, host)
+  station.routes.set("POST /lock/person", (409, "{\"code\":\"person_full\",\"error\":\"capacity\"}"))
+  tf_begin(w, 796)
+  let batch = tf_posted(w)[0]
+  w.cloud.reply(200, base_codec::json_obj([]))
+  pr_must(lw_err(Some(tf_rec(vr_answer(w.core, 796)))) == "person_full", "the station refuses the accepted Cloud batch")
+  let wal = ad_j(tf_wal(w))
+  pr_must(proto_str(wal, "stage") == Some("publishing") && proto_str(wal, "root") == Some(lw_hash(batch[0])), "the exact batch remains in the journal")
+  pr_must(w.core.personal_root().is_none() && station.count("POST /lock/person") == 1, "nothing is pinned while the station refuses")
+  rt.advance(5000)
+  station.routes.set("POST /lock/person", (200, "{}"))
+  let restored = w.call(797, "vault.setup", "")
+  pr_must(lw_ok(Some(restored)) && w.core.personal_root() == Some(lw_hash(batch[0])), "the setup can complete the original Cloud root")
+  let retried = tf_posted(w)
+  pr_must(retried.length() >= 2 && lock_same_hash_seq(retried[1], batch, native_lock_crypto()), "the second setup posts the exact saved batch")
+  for i in 2..<retried.length() {
+    pr_must(retried[i].length() > 0 && lock_entry_seq(retried[i][0]) > 0, "later vault setup writes do not start another root")
+  }
+}
+
+test "personal call: workspace removal of an own device commits both chains with one workspace entry" {
+  for station_answers in [true, false] {
+    let name = if station_answers { "personal-workspace-removal-available" } else { "personal-workspace-removal-silent" }
+    let (w, host, peer, bound, _peer_key) = pc_bound_removal_world(name)
+    let device = lw_pub_hex(lw_seed(29))
+    let started = w.rt.now()
+    let _ = b6b1b2_cloud_call(w, 802, "lock.removeDevice", device=device)
+    let first = pl_last_post(w.cloud)
+    pr_must(w.cloud.asked.length() == 1 && w.cloud.asked[0].2 == PERSONAL_LOCK_PATH && first.length() == 1, "the call starts one personal CAS")
+    pr_must(lock_entry_prev(first[0]) == Some(lw_hash(peer)) && form_str(first[0], "kind") == Some("device.remove"), "the personal removal extends the member's verified head")
+    w.cloud.reply(200, base_codec::json_obj([]))
+    if station_answers {
+      let _ = rg_answer(w.station, "POST /lock/person ", 200, "{}")
+    } else {
+      w.rt.advance(LOCK_ASKED_MS)
+    }
+    pr_must(w.cloud.asked.length() == 2 && w.cloud.asked[1].2 == "/v1/workspaces/" + LW_WS + "/lock", "the workspace removal starts once the personal phase completes")
+    let second = lw_posted_entries(w.cloud.asked[1].3)
+    pr_must(second.length() == 1 && lock_entry_prev(second[0]) == Some(lw_hash(bound)) && form_str(second[0], "kind") == Some("device.remove"), "one workspace removal follows the binding")
+    w.cloud.reply(200, base_codec::json_obj([]))
+    if station_answers {
+      let sent = rg_answer(w.station, "POST /lock ", 200, base_codec::json_stringify(lw_chain_json([w.chain[0], bound, second[0]])))
+      let entries = vj_arr(base_codec::json_get(ad_json(sent.slice("POST /lock ".length(), sent.length())), "entries"))
+      pr_must(entries.length() > 0 && lw_hash(codec_to_form(entries[entries.length() - 1])) == lw_hash(second[0]), "the available station takes the same removal the Cloud accepted")
+    } else {
+      w.rt.advance(LOCK_ASKED_MS)
+    }
+    pr_must(lw_ok(b6b1b2_cloud_result(w, 802)) && w.rt.now() - started <= 2L * LOCK_ASKED_MS.to_int64(), "both phases finish within their station waits")
+    let own = w.core.personal_pinned()
+    pr_must(own.length() == 3 && lw_hash(own[2]) == lw_hash(first[0]) && host.kv.get("personal-chain").is_some(), "the personal chain pins the committed removal")
+    match w.core.current_lock() {
+      Some(workspace) => pr_must(workspace.head == lw_hash(second[0]) && !workspace.devices.contains(device), "the device is out of the workspace at the answer")
+      None => panic("the workspace lock must remain")
+    }
+    w.rt.advance(30000)
+    pr_must(rg_posts(w.cloud) == 2, "only one write per chain reaches the Cloud: " + name + " " + rg_posts(w.cloud).to_string())
+    pr_must(w.station.posts() + (if station_answers { 1 } else { 0 }) == 1, "only one workspace removal reaches the station: " + name)
+    pr_must(w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0, "the workspace removal leaves no pending row: " + name)
+  }
+}
+
+test "personal begin: a station refusal after Cloud commit keeps the same signed open for a retry" {
+  let w = pr_world("personal-open-station-refusal-then-retry", lw_seed(248), true)
+  let params = "{\"sub\":\"u-alice\"}"
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock/person", (200, pr_chains([])))
+    station.routes.set("POST /lock/person", (409, "{\"code\":\"lock_refused\",\"error\":\"station busy\"}"))
+  }
+  let _ = lw_call(w.core, 803, "adb.personalOpen", params)
+  let _ = w.rt.run_ready()
+  let genesis = pl_last_post(w.cloud)
+  w.cloud.reply(200, base_codec::json_obj([]))
+  let _ = w.rt.run_ready()
+  pr_must(lw_err(lw_frame(lw_frames(w.core), 803)) == "lock_refused" && w.core.personal_root().is_none(), "the first station refusal leaves the Cloud genesis unpinned")
+  pr_must(w.h.kv.get(personal_genesis_key("u-alice")).is_some(), "the signed genesis is retained for recovery")
+  w.rt.advance(5000)
+  for station in [w.s1, w.s2] {
+    station.routes.set("POST /lock/person", (200, "{}"))
+  }
+  let _ = lw_call(w.core, 804, "adb.personalOpen", params)
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 2 && lock_same_hash_seq(pl_last_post(w.cloud), genesis, native_lock_crypto()), "the retry resubmits exactly the previous Cloud genesis")
+  w.cloud.reply(200, base_codec::json_obj([]))
+  pr_must(lw_ok(lw_frame(lw_frames(w.core), 804)) && w.core.personal_root() == Some(lw_hash(genesis[0])), "the confirmed retry pins that same root")
 }

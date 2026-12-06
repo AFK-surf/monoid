@@ -167,3 +167,46 @@ test "personal lock: direct and recovered approvals pin only the root of the dev
     }
   }
 }
+
+test "personal lock: Cloud discovery survives an empty pairing read and restart uses the shown target" {
+  let w = pr_world("personal-cloud-discovery-and-restart", lw_seed(235), true)
+  let a = pp_genesis(lw_seed(236), lw_seed(237), lw_seed(238))
+  let c = pp_genesis(lw_seed(239), lw_seed(240), lw_seed(241))
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock/person", (200, pr_chains([])))
+  }
+  let params = "{\"sub\":\"u-alice\"}"
+  let _ = lw_call(w.core, 798, "adb.personalOpen", params)
+  let _ = w.rt.run_ready()
+  w.cloud.reply(409, lw_conflict("lock_exists", [a]))
+  w.cloud.reply(200, lw_chain_json([a]))
+  pr_must(lw_err(lw_frame(lw_frames(w.core), 798)) == "personal_begun" && w.core.personal_standing() == "outside", "the refused open reveals the verified existing lock")
+  let dials = pe_dials(w)
+  let _ = lw_call(w.core, 799, "adb.personalJoin", params)
+  pt_settle(w.rt)
+  pr_must(dials == [lw_pub_hex(lw_seed(237))], "an empty station read still dials the previously verified approver")
+  let _ = lw_call(w.core, 800, "adb.personalCancel", "{}")
+  w.h.hold_unseal = true
+  let _ = lw_call(w.core, 801, "adb.personalRestart", params)
+  let _ = w.rt.run_ready()
+  pr_must(w.h.unseal_held.length() == 1, "the former root is the one shown while the user is being asked")
+  personal_keeper_refusal(w, LW_ST, [c])
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[c]])))
+  let resume = w.h.unseal_held[0]
+  w.h.unseal_held.clear()
+  resume()
+  let _ = w.rt.run_ready()
+  let request = w.cloud.asked[w.cloud.asked.length() - 1]
+  pr_must(request.1 == "POST" && proto_str(ad_json(request.3), "replace") == Some(lw_hash(a)), "the signed restart uses the root shown before the prompt")
+  w.cloud.reply(409, lw_conflict("lock_exists", [c]))
+  w.rt.advance(LOCK_ASKED_MS)
+  while w.cloud.waiting() > 0 {
+    pr_must(w.cloud.asked[w.cloud.next].1 == "GET", "the stale restart never retries with a different target")
+    w.cloud.reply(200, lw_chain_json([c]))
+  }
+  let why = lw_err(lw_frame(lw_frames(w.core), 801))
+  pr_must(why == "personal_begun", "the changed target requires a new decision: " + why)
+  let peers = w.core.personal_approvers()
+  pr_must(peers.length() == 1 && peers[0].id == lw_pub_hex(lw_seed(240)), "the core offers the new verified approver")
+  pr_must(w.s1.count("POST /lock/person") == 0 && w.core.personal_root().is_none(), "the refused restart publishes and pins nothing")
+}
