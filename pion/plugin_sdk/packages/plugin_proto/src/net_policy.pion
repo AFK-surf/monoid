@@ -349,10 +349,9 @@ fn v4_private(v : Int64) -> Bool {
   in4(v, v4_of(100, 64, 0, 0), 10) || in4(v, v4_of(198, 18, 0, 0), 15)
 }
 
-/// The IPv4 addresses an IPv6 address may carry: mapped `::ffff:0:0/96`, SIIT `::ffff:0:0:0/96`,
-/// compatible `::/96`, NAT64 `64:ff9b::/96`, local-use NAT64 `64:ff9b:1::/48` (read both as a
-/// /48 and as a /96 inside it, since its operator picks the length), and 6to4 `2002::/16`. An
-/// address is judged by every IPv4 it may carry, so the strictest reading wins.
+/// The IPv4 addresses an IPv6 address carries in a fixed layout: mapped `::ffff:0:0/96`, SIIT
+/// `::ffff:0:0:0/96`, compatible `::/96`, well-known NAT64 `64:ff9b::/96`, and 6to4 `2002::/16`.
+/// (Local-use NAT64 `64:ff9b:1::/48` has no fixed layout and is always blocked instead.)
 pub fn embedded_v4s(g : Array[Int]) -> Array[Int64] {
   let tail = (g[6].to_int64() << 16L) | g[7].to_int64()
   if g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && (g[5] == 0xFFFF || g[5] == 0) {
@@ -367,11 +366,6 @@ pub fn embedded_v4s(g : Array[Int]) -> Array[Int64] {
   if g[0] == 0x64 && g[1] == 0xFF9B && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 {
     return [tail]
   }
-  if g[0] == 0x64 && g[1] == 0xFF9B && g[2] == 1 {
-    // RFC 6052 /48: the IPv4 sits in bits 48..63 and 72..87, around the `u` octet.
-    let p48 = (g[3].to_int64() << 16L) | ((g[4] & 0xFF).to_int64() << 8L) | ((g[5] >> 8) & 0xFF).to_int64()
-    return [p48, tail]
-  }
   if g[0] == 0x2002 {
     return [(g[1].to_int64() << 16L) | g[2].to_int64()]
   }
@@ -379,11 +373,15 @@ pub fn embedded_v4s(g : Array[Int]) -> Array[Int64] {
 }
 
 /// Never reachable by any plugin: loopback, unspecified, link-local, multicast, documentation,
-/// reserved, Teredo; and any IPv6 form that may carry such an IPv4.
+/// reserved, Teredo, local-use NAT64 (RFC 8215: its operator picks where the IPv4 sits, so none
+/// can be checked); and any IPv6 form carrying such an IPv4.
 pub fn is_always_blocked_ip(ip : IpAddr) -> Bool {
   match ip {
     IpAddr::V4(v) => v4_always_blocked(v)
     IpAddr::V6(g) => {
+      if g[0] == 0x64 && g[1] == 0xFF9B && g[2] == 1 {
+        return true
+      }
       let vs = embedded_v4s(g)
       if vs.length() > 0 {
         for v in vs {
@@ -736,7 +734,7 @@ pub fn check_outbound(m : Manifest, kind : NetKind, url : String) -> Result[Pars
       Err(_) => ()
     }
   }
-  Err(policy_err("not_allowed", u.scheme + "://" + u.host + u.path + " is outside the manifest's outbound list"))
+  Err(policy_err("not_allowed", u.scheme + "://" + u.host + " is outside the manifest's outbound list"))
 }
 
 /// Checks an address the host resolved for an allowed URL, right before connecting.

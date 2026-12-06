@@ -1,7 +1,8 @@
 // Static audit of a plugin's `.wasm` before anything instantiates it.
 //
-// This is the install- and pack-time check of structure and permissions; it does not validate
-// instructions (the VM's validator does that before it runs anything).
+// This is a structural and capability pre-audit for install and pack time. It does not validate
+// instructions: the full Wasm 1.0 validation of the code is `pion/wasm_vm`'s, as it loads the
+// module.
 //
 // Reads only the module's structure (types, imports, functions, memory, exports), never runs it,
 // and refuses a module that:
@@ -250,6 +251,9 @@ pub fn parse_wasm_module(b : Bytes) -> Result[WasmModule, String] {
   let export_names : Map[String, Bool] = Map([])
   let mut local_funcs = 0
   let mut code_bodies = 0
+  let mut tables = 0
+  let mut mems = 0
+  let mut globals = 0
   let mut mem_min = 0L
   let mut mem_max = -1L
   let mut has_memory = false
@@ -314,11 +318,14 @@ pub fn parse_wasm_module(b : Bytes) -> Result[WasmModule, String] {
         } else if kind == 1 {
           let _ = rbyte(r, end)
           let _ = rlimits(r, end)
+          tables = tables + 1
         } else if kind == 2 {
           let _ = rlimits(r, end)
+          mems = mems + 1
         } else if kind == 3 {
           let _ = rbyte(r, end)
           let _ = rbyte(r, end)
+          globals = globals + 1
         } else {
           rfail(r, "unknown import kind")
           break
@@ -341,12 +348,22 @@ pub fn parse_wasm_module(b : Bytes) -> Result[WasmModule, String] {
       if count > 1 {
         return Err("more than one memory")
       }
+      mems = mems + count
       if count == 1 {
         let (lo, hi) = rlimits(r, end)
         mem_min = lo
         mem_max = hi
         has_memory = true
       }
+    } else if id == 4 || id == 6 {
+      // Tables and globals: only how many there are matters here (exports name them by index).
+      let count = rlen(r, end)
+      if id == 4 {
+        tables = tables + count
+      } else {
+        globals = globals + count
+      }
+      r.pos = end
     } else if id == 7 {
       let count = rlen(r, end)
       for _ in 0..<count {
@@ -363,6 +380,25 @@ pub fn parse_wasm_module(b : Bytes) -> Result[WasmModule, String] {
         export_names.set(name, true)
         let mut params = ""
         let mut results = ""
+        let limit = if kind == 0 {
+          func_types.length()
+        } else if kind == 1 {
+          tables
+        } else if kind == 2 {
+          mems
+        } else if kind == 3 {
+          globals
+        } else {
+          -1
+        }
+        if limit < 0 {
+          rfail(r, "unknown export kind")
+          break
+        }
+        if index < 0 || index >= limit {
+          rfail(r, "export `" + name + "` names an undefined item")
+          break
+        }
         if kind == 0 {
           if index < 0 || index >= func_types.length() {
             rfail(r, "export names an unknown function")

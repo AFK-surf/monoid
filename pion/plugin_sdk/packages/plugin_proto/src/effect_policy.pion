@@ -205,3 +205,70 @@ pub fn check_effect(m : Manifest, c : OpClass, e : Effect) -> Result[Unit, Polic
     _ => Ok(())
   }
 }
+
+// ---- secrets never cross into the plugin ----
+
+/// Shortest secret a host stores or injects: a shorter one could not be told apart from
+/// ordinary text when a host checks what it hands the plugin.
+pub let MIN_SECRET_BYTES : Int = 4
+
+/// Checks a secret value before a host keeps or injects it.
+pub fn check_secret_value(v : String) -> Result[Unit, PolicyError] {
+  if v.length() < MIN_SECRET_BYTES {
+    return Err(policy_err("secret_too_short", "secrets are at least " + MIN_SECRET_BYTES.to_string() + " bytes"))
+  }
+  for i in 0..<v.length() {
+    let b = v.code_unit_at(i) & 0xFF
+    if b == 10 || b == 13 || b == 0 {
+      return Err(policy_err("secret_invalid", "secrets may not hold CR, LF or NUL"))
+    }
+  }
+  Ok(())
+}
+
+/// Whether `s` holds the plaintext of any of `secrets` (every non-empty one is checked).
+pub fn echoes_secret(secrets : Array[String], s : String) -> Bool {
+  for v in secrets {
+    if v.length() > 0 && s.contains(v) {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether any text of result `r` (status line, headers, body, payload, error) holds a secret.
+pub fn result_echoes_secret(secrets : Array[String], r : AsyncResult) -> Bool {
+  match r {
+    AsyncResult::HttpResponse(_, _, hs, body) => {
+      if echoes_secret(secrets, body) {
+        return true
+      }
+      for h in hs {
+        if echoes_secret(secrets, h.name) || echoes_secret(secrets, h.value) {
+          return true
+        }
+      }
+      false
+    }
+    AsyncResult::KvValue(_, v) => echoes_secret(secrets, v.unwrap_or(""))
+    AsyncResult::RpcReply(_, p) => echoes_secret(secrets, json_text(p))
+    AsyncResult::Failed(_, code, msg) => echoes_secret(secrets, code) || echoes_secret(secrets, msg)
+    _ => false
+  }
+}
+
+/// The results a host may hand the plugin: any that would carry a secret is replaced by a
+/// `secret_echo_blocked` failure. Also answers how many were withheld.
+pub fn withhold_secret_echoes(secrets : Array[String], results : Array[AsyncResult]) -> (Array[AsyncResult], Int) {
+  let out : Array[AsyncResult] = []
+  let mut n = 0
+  for r in results {
+    if result_echoes_secret(secrets, r) {
+      n = n + 1
+      out.push(AsyncResult::Failed(async_result_id(r), "secret_echo_blocked", "the result carried a secret and was withheld"))
+    } else {
+      out.push(r)
+    }
+  }
+  (out, n)
+}

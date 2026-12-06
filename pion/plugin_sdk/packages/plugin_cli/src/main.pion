@@ -1,8 +1,9 @@
 // `monoid-plugin`: checks a plugin package before anyone installs it.
 //
 //   monoid-plugin verify [--json] <manifest.json> <plugin.wasm>
-//       Manifest validation, SHA-256 of the module against `wasm.sha256`, static import/export
-//       audit against the manifest, risk tier and permission summary. Exit 0 accepted, 1 refused,
+//       Manifest validation, SHA-256 of the module against `wasm.sha256`, a structural and
+//       capability pre-audit of imports and exports (full code validation is `pion/wasm_vm`'s, at
+//       load), risk tier and permission summary. Exit 0 accepted, 1 refused,
 //       2 usage or I/O error. `--json` prints one object for agents and CI.
 //   monoid-plugin stamp <manifest.json> <plugin.wasm>
 //       Writes the module's SHA-256 into the manifest's `wasm.sha256` (in place, nothing else
@@ -84,6 +85,7 @@ pub fn verify(manifest_text : String, wasm : Bytes) -> Verdict {
         ("sha256Match", proto::Json::Bool(audit.sha256_match)),
       ]),
     ),
+    ("auditScope", proto::js("structural + capability pre-audit; full Wasm 1.0 code validation runs when pion/wasm_vm loads the module")),
     ("pionRtImports", proto::ji(pion_rt.to_int64())),
     ("imports", proto::Json::Arr(imports)),
     ("exports", proto::Json::Arr(exports)),
@@ -93,6 +95,7 @@ pub fn verify(manifest_text : String, wasm : Bytes) -> Verdict {
   ])
   lines.push((if audit.ok { "OK" } else { "REFUSED" }) + "  " + m.id + " " + m.version + "  " + proto::tier_name(tier))
   lines.push("  wasm: " + m.wasm.file + "  " + wasm.length().to_string() + " bytes  sha256 " + sha + (if audit.sha256_match { " (matches)" } else { " (MISMATCH)" }))
+  lines.push("  audit: structural + capability pre-audit (full code validation runs when pion/wasm_vm loads it)")
   match audit.module {
     Some(md) => {
       if md.imports.length() == 0 {
@@ -115,7 +118,7 @@ pub fn verify(manifest_text : String, wasm : Bytes) -> Verdict {
 
 /// The manifest text with `wasm.sha256` replaced by `sha` (only that value changes).
 pub fn stamp(manifest_text : String, sha : String) -> Result[String, String] {
-  let j = proto::parse_json(manifest_text)?
+  let j = proto::parse_json_limited(manifest_text, proto::JSON_MAX_NODES)?
   let old = match proto::jget(j, "wasm") {
     Some(w) =>
     match proto::jstr(w, "sha256") {

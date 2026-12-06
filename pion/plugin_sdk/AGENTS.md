@@ -29,6 +29,8 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   refusals, never normalised into something else. Report every manifest problem, not only the first.
 - A change to what a host enforces lands in `plugin_proto` (`net_policy`, `effect_policy`, `wasm_audit`) with
   adversarial tests, and the harness enforces it through the same functions; never a second copy of a rule.
+- A host hands a plugin nothing that `echoes_secret` (results through `withhold_secret_echoes`, every request text
+  at the last gate), and parses what a plugin hands it with `parse_json_limited`; guests use `parse_json`.
 - A host serving a `monoid` import calls `import_allowed_in` with the class of the op being served: the static audit
   can refuse impure imports only for plugins that schedule and do nothing else.
 

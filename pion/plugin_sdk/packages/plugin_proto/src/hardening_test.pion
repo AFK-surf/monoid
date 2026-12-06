@@ -117,30 +117,22 @@ test "hardening: Wasm value types, code bodies and memory limits" {
   ck(mal(to_bytes([0, 0x61, 0x73, 0x6D, 1, 0, 0, 0, 1, 5, 1, 0x60, 1, 0x7B, 0])), "v128 param")
   ck(mal(to_bytes([0, 0x61, 0x73, 0x6D, 1, 0, 0, 0, 1, 5, 1, 0x60, 0, 1, 0x70])), "funcref result")
   // Functions declared with no code section, or bodies that do not match.
-  let ok = assemble(plugin_module([]))
-  // The assembler's code section is the last 18 bytes: id, size, count 5, five 3-byte bodies.
-  ck(audit_codes(m, ok, SHA).length() == 0, "with bodies")
-  let no_code = Bytes::new(ok.length() - 18)
-  for i in 0..<no_code.length() {
-    no_code[i] = ok[i]
-  }
-  ck(mal(no_code), "declared functions without bodies")
-  let four : Array[Int] = []
-  for i in 0..<no_code.length() {
-    four.push(no_code[i].to_int())
-  }
-  for b in [10, 13, 4, 2, 0, 0x0B, 2, 0, 0x0B, 2, 0, 0x0B, 2, 0, 0x0B] {
-    four.push(b)
-  }
-  ck(mal(to_bytes(four)), "four bodies for five functions")
-  let zero : Array[Int] = []
-  for i in 0..<no_code.length() {
-    zero.push(no_code[i].to_int())
-  }
-  for b in [10, 2, 1, 0] {
-    zero.push(b)
-  }
-  ck(mal(to_bytes(zero)), "an empty body")
+  ck(audit_codes(m, assemble(plugin_module([])), SHA).length() == 0, "with bodies")
+  ck(mal(assemble(ModSpec::{ ..plugin_module([]), bodies: -2 })), "declared functions without bodies")
+  ck(mal(assemble(ModSpec::{ ..plugin_module([]), bodies: 4 })), "four bodies for five functions")
+  ck(mal(assemble(ModSpec::{ ..plugin_module([]), bodies: 6 })), "six bodies for five functions")
+  // Exports must name defined items, of every kind.
+  ck(mal(assemble(ModSpec::{ ..plugin_module([]), globals: 0 })), "exported global not defined")
+  let spec0 = plugin_module([])
+  let ex0 = spec0.exports.copy()
+  ex0.push(("table", 1, 0))
+  ck(mal(assemble(ModSpec::{ ..spec0, exports: ex0 })), "exported table not defined")
+  let ex1 = spec0.exports.copy()
+  ex1.push(("f9", 0, 9))
+  ck(mal(assemble(ModSpec::{ ..spec0, exports: ex1 })), "exported function out of range")
+  let ex2 = spec0.exports.copy()
+  ex2.push(("weird", 4, 0))
+  ck(mal(assemble(ModSpec::{ ..spec0, exports: ex2 })), "unknown export kind")
   // Memory: export index must be 0, limits sane.
   let spec = plugin_module([])
   let ex : Array[(String, Int, Int)] = []
@@ -151,7 +143,7 @@ test "hardening: Wasm value types, code bodies and memory limits" {
       ex.push(e)
     }
   }
-  expect_code(m, ModSpec::{ ..spec, exports: ex }, "export_signature")
+  ck(mal(assemble(ModSpec::{ ..spec, exports: ex })), "memory export naming an undefined memory")
   ck(mal(to_bytes([0, 0x61, 0x73, 0x6D, 1, 0, 0, 0, 5, 4, 1, 1, 5, 2])), "max below min")
   ck(mal(to_bytes([0, 0x61, 0x73, 0x6D, 1, 0, 0, 0, 5, 5, 1, 0, 0x81, 0x80, 0x04])), "min above 65536 pages")
 }
@@ -173,7 +165,23 @@ test "hardening: oversized answers and JSON bombs are refused in linear time" {
     wide.write_string("0")
   }
   wide.write_string("]")
-  ck(parse_json(wide.to_string()).is_err(), "too many values")
+  // Hosts bound what a plugin hands them; a guest reading a large upstream response is not.
+  ck(parse_json_limited(wide.to_string(), JSON_MAX_NODES).is_err(), "too many values for a host")
+  ck(parse_result("{\"status\":\"done\",\"data\":" + wide.to_string() + "}").is_err(), "answer with too many values")
+  ck(parse_manifest("{\"schema\":1,\"name\":" + wide.to_string() + "}").is_err(), "manifest with too many values")
+  let upstream = StringBuilder::new()
+  upstream.write_string("{\"items\":[")
+  for i in 0..<20001 {
+    if i > 0 {
+      upstream.write_string(",")
+    }
+    upstream.write_string(i.to_string())
+  }
+  upstream.write_string("]}")
+  match parse_json(upstream.to_string()) {
+    Ok(j) => ck(jarr(j, "items").length() == 20001, "all values read")
+    Err(e) => ck(false, "a guest parses a 20,001-value response: " + e)
+  }
   // Many distinct keys parse (map-checked), a late duplicate is still caught.
   let keys = StringBuilder::new()
   keys.write_string("{")
@@ -201,15 +209,61 @@ test "hardening: Int64 bounds round trip exactly" {
   }
 }
 
-test "hardening: SIIT and local-use NAT64 carry IPv4 too; wildcards never cover shared suffixes" {
-  for s in ["::ffff:0:7f00:1", "::ffff:0:a9fe:a9fe", "64:ff9b:1:7f00:0:100::", "64:ff9b:1::7f00:1", "64:ff9b:1:a9fe:a9:fe00::"] {
+test "hardening: SIIT carries IPv4, local-use NAT64 is always blocked, wildcards never cover shared suffixes" {
+  for s in ["::ffff:0:7f00:1", "::ffff:0:a9fe:a9fe", "::ffff:0:127.0.0.1", "64:ff9b::127.0.0.1", "64:ff9b::7f00:1"] {
     ck(is_always_blocked_ip(ip_of(s)), s + " blocked")
   }
-  ck(is_private_ip(ip_of("::ffff:0:a00:1")) && is_private_ip(ip_of("64:ff9b:1:a00:0:100::")), "private forms")
+  // RFC 8215 local-use NAT64: blocked whatever follows the prefix, public addresses too.
+  for s in ["64:ff9b:1::", "64:ff9b:1::8.8.8.8", "64:ff9b:1::1.1.1.1", "64:ff9b:1:808:8:800::", "64:ff9b:1:ffff:ffff:ffff:ffff:ffff"] {
+    ck(is_always_blocked_ip(ip_of(s)) && ip_blocked(ip_of(s), true), s + " always blocked")
+  }
+  ck(!ip_blocked(ip_of("64:ff9b::1.1.1.1"), false), "well-known NAT64 to a public address passes")
+  ck(is_private_ip(ip_of("::ffff:0:a00:1")) && is_private_ip(ip_of("64:ff9b::10.0.0.1")), "private forms")
   ck(!ip_blocked(ip_of("::ffff:0:808:808"), false), "public SIIT")
   for suffix in ["co.uk", "com.cn", "github.io", "pages.dev", "workers.dev", "amazonaws.com", "googleusercontent.com", "s3.us-east-1.amazonaws.com"] {
     ck(parse_template("https://*." + suffix + "/*").is_err(), "*." + suffix + " refused")
   }
   ck(parse_template("https://*.acme.co.uk/*").is_ok(), "a registrable domain under a shared suffix is fine")
   ck(parse_template("https://acme.github.io/*").is_ok(), "an exact host under a shared suffix is fine")
+}
+
+test "hardening: long or repetitive manifests stay linear and report a bounded number of issues" {
+  // 5,000 duplicate scopes (under the 64 KiB cap): one too_many, the rest never looked at.
+  let dup = StringBuilder::new()
+  for i in 0..<5000 {
+    if i > 0 {
+      dup.write_string(",")
+    }
+    dup.write_string("\"projects\"")
+  }
+  match parse_manifest(mut_full("\"workspaceRead\":[\"projects\",\"chats.meta\"]", "\"workspaceRead\":[" + dup.to_string() + "]")) {
+    Err(xs) => {
+      ck(xs.length() <= MAX_DIAGNOSTICS + 1, "bounded: " + xs.length().to_string())
+      let mut too_many = false
+      for x in xs {
+        too_many = too_many || x.code == "too_many"
+      }
+      ck(too_many, "the excess is reported once: " + xs[0].path + " " + xs[0].code + " " + xs.length().to_string())
+    }
+    Ok(_) => ck(false, "refused")
+  }
+  // 1,200 broken tools: the first 64 are read, issues stop at the cap.
+  let tools = StringBuilder::new()
+  for i in 0..<1200 {
+    if i > 0 {
+      tools.write_string(",")
+    }
+    tools.write_string("{\"name\":\"T\",\"description\":\"\",\"x\":1}")
+  }
+  let many = mut_full(
+    "[{\"name\":\"linear_get_issue\",\"description\":\"Read an issue\",\"inputSchema\":{\"type\":\"object\"}}]",
+    "[" + tools.to_string() + "]",
+  )
+  match parse_manifest(many) {
+    Err(xs) => {
+      ck(xs.length() == MAX_DIAGNOSTICS + 1, "capped at " + xs.length().to_string())
+      ck(xs[MAX_DIAGNOSTICS].code == "too_many_issues", "the cap says so")
+    }
+    Ok(_) => ck(false, "refused")
+  }
 }

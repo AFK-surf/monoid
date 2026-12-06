@@ -363,7 +363,7 @@ pub fn parse_result(text : String) -> Result[InvokeResult, String] {
   if text.length() > MAX_RESULT_BYTES {
     return Err("an answer is at most " + MAX_RESULT_BYTES.to_string() + " bytes")
   }
-  let j = parse_json(text)?
+  let j = parse_json_limited(text, JSON_MAX_NODES)?
   let status = match jstr(j, "status") {
     Some(s) => s
     None => return Err("result has no status")
@@ -407,6 +407,17 @@ pub fn parse_result(text : String) -> Result[InvokeResult, String] {
     return Ok(InvokeResult::Pending(effects, state))
   }
   Err("unknown status `" + status + "`")
+}
+
+pub fn async_result_id(r : AsyncResult) -> Int64 {
+  match r {
+    AsyncResult::HttpResponse(id, _, _, _) => id
+    AsyncResult::WsOpened(id, _) => id
+    AsyncResult::KvValue(id, _) => id
+    AsyncResult::Ack(id) => id
+    AsyncResult::RpcReply(id, _) => id
+    AsyncResult::Failed(id, _, _) => id
+  }
 }
 
 pub fn async_result_json(r : AsyncResult) -> Json {

@@ -1,4 +1,5 @@
-// Synthetic modules: just the sections the audit reads, assembled byte by byte.
+// Synthetic modules, assembled byte by byte. The canonical one is a valid Wasm 1.0 module: every
+// function body returns a constant of its result type, and the exported global is defined.
 
 struct ModSpec {
   types : Array[(String, String)]
@@ -6,6 +7,8 @@ struct ModSpec {
   funcs : Array[Int]
   mem_min : Int // -1: no memory section
   exports : Array[(String, Int, Int)] // name, kind, index
+  globals : Int // immutable i32 globals defined
+  bodies : Int // -1: a valid body per function; -2: no code section; n: n bare `end` bodies
 }
 
 fn leb(out : Array[Int], v : Int) -> Unit {
@@ -90,6 +93,16 @@ fn assemble(m : ModSpec) -> Bytes {
     leb(mem, m.mem_min)
     put_section(out, 5, mem)
   }
+  if m.globals > 0 {
+    let gs : Array[Int] = []
+    leb(gs, m.globals)
+    for _ in 0..<m.globals {
+      for b in [0x7F, 0, 0x41, 0, 0x0B] {
+        gs.push(b)
+      }
+    }
+    put_section(out, 6, gs)
+  }
   let ex : Array[Int] = []
   leb(ex, m.exports.length())
   for e in m.exports {
@@ -98,13 +111,36 @@ fn assemble(m : ModSpec) -> Bytes {
     leb(ex, e.2)
   }
   put_section(out, 7, ex)
-  // One minimal body per declared function: no locals, `end`.
+  if m.bodies == -2 {
+    return to_bytes(out)
+  }
   let code : Array[Int] = []
-  leb(code, m.funcs.length())
-  for _ in m.funcs {
-    code.push(2)
-    code.push(0)
-    code.push(0x0B)
+  if m.bodies >= 0 {
+    leb(code, m.bodies)
+    for _ in 0..<m.bodies {
+      for b in [2, 0, 0x0B] {
+        code.push(b)
+      }
+    }
+  } else {
+    leb(code, m.funcs.length())
+    for f in m.funcs {
+      // No locals, then a constant of the result type (if any), then `end`.
+      let res = m.types[f].1
+      if res == "i" {
+        for b in [4, 0, 0x41, 0, 0x0B] {
+          code.push(b)
+        }
+      } else if res == "I" {
+        for b in [4, 0, 0x42, 0, 0x0B] {
+          code.push(b)
+        }
+      } else {
+        for b in [2, 0, 0x0B] {
+          code.push(b)
+        }
+      }
+    }
   }
   put_section(out, 10, code)
   to_bytes(out)
@@ -136,6 +172,8 @@ fn plugin_module(imports : Array[(String, String, Int)]) -> ModSpec {
       ("memory", 2, 0), ("pion_plugin_alloc", 0, n), ("pion_plugin_free", 0, n + 1), ("monoid_plugin_abi", 0, n + 2),
       ("monoid_plugin_init", 0, n + 3), ("monoid_plugin_invoke", 0, n + 4), ("__heap_base", 3, 0),
     ],
+    globals: 1,
+    bodies: -1,
   }
 }
 
@@ -248,7 +286,14 @@ test "wasm audit: hash, memory limit and missing memory" {
   let cs = audit_codes(m, b, other)
   ck(cs.length() == 1 && cs[0] == "sha256_mismatch", "one flipped hex digit refused")
   expect_code(m, ModSpec::{ ..plugin_module([]), mem_min: 5 }, "memory_limit")
-  expect_code(m, ModSpec::{ ..plugin_module([]), mem_min: -1 }, "no_memory")
+  let nm = plugin_module([])
+  let nm_ex : Array[(String, Int, Int)] = []
+  for e in nm.exports {
+    if e.0 != "memory" {
+      nm_ex.push(e)
+    }
+  }
+  expect_code(m, ModSpec::{ ..nm, mem_min: -1, exports: nm_ex }, "no_memory")
 }
 
 test "wasm audit: malformed binaries are refused, never half-read" {

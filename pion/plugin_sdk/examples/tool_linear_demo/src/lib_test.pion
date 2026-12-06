@@ -54,7 +54,7 @@ let TOKEN : String = "lin_api_9f8e7d6c5b4a"
 
 fn h() -> harness::Harness {
   let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
-  hh.set_secret("api_token", TOKEN)
+  ck(hh.set_secret("api_token", TOKEN).is_ok(), "secret stored")
   hh.route("GET", API + "ENG-1", 200, "{\"title\":\"Fix login\",\"state\":\"In Progress\",\"assignee\":\"x\"}")
   hh
 }

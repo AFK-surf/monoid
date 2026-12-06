@@ -131,8 +131,31 @@ struct V {
   issues : Array[Issue]
 }
 
+/// Most issues one validation reports; the rest are summed up in one last issue, so a hostile
+/// manifest cannot make the validator allocate without bound.
+pub let MAX_DIAGNOSTICS : Int = 64
+
 fn V::add(self : V, path : String, code : String, message : String) -> Unit {
-  self.issues.push(Issue::{ path, code, message })
+  let n = self.issues.length()
+  if n < MAX_DIAGNOSTICS {
+    self.issues.push(Issue::{ path, code, message })
+  } else if n == MAX_DIAGNOSTICS {
+    self.issues.push(Issue::{ path: "", code: "too_many_issues", message: "more problems than " + MAX_DIAGNOSTICS.to_string() + "; fix these first" })
+  }
+}
+
+/// The first `max` items of a list, reporting one `too_many` when there are more; later items
+/// are never looked at.
+fn capped[T](v : V, xs : Array[T], path : String, max : Int) -> Array[T] {
+  if xs.length() <= max {
+    return xs
+  }
+  v.add(path, "too_many", "at most " + max.to_string() + " entries")
+  let out : Array[T] = []
+  for i in 0..<max {
+    out.push(xs[i])
+  }
+  out
 }
 
 pub fn issue_json(i : Issue) -> Json {
@@ -238,16 +261,14 @@ fn opt_str_list(v : V, j : Json, key : String, path : String, max : Int) -> Arra
     None => []
     Some(x) =>
     match str_list(x) {
-      Some(xs) => {
-        if xs.length() > max {
-          v.add(jp(path, key), "too_many", "at most " + max.to_string() + " entries")
-        }
+      Some(all) => {
+        let xs = capped(v, all, jp(path, key), max)
+        let seen : Map[String, Bool] = Map([])
         for i, a in xs {
-          for k in 0..<i {
-            if xs[k] == a {
-              v.add(jp(path, key) + "[" + i.to_string() + "]", "duplicate", "duplicate `" + a + "`")
-            }
+          if seen.get(a).is_some() {
+            v.add(jp(path, key) + "[" + i.to_string() + "]", "duplicate", "duplicate `" + a + "`")
           }
+          seen.set(a, true)
         }
         xs
       }
@@ -542,10 +563,9 @@ fn parse_contributes(v : V, j : Json) -> Contributes {
   }
   let views : Array[ViewContrib] = []
   match jget(j, "views") {
-    Some(Json::Arr(xs)) => {
-      if xs.length() > 16 {
-        v.add("contributes.views", "too_many", "at most 16 views")
-      }
+    Some(Json::Arr(all)) => {
+      let xs = capped(v, all, "contributes.views", 16)
+      let ids : Map[String, Bool] = Map([])
       for i, x in xs {
         let p = "contributes.views[" + i.to_string() + "]"
         if check_keys(v, x, p, ["slot", "id", "title", "mime"]) {
@@ -559,10 +579,11 @@ fn parse_contributes(v : V, j : Json) -> Contributes {
           } else if id.length() > 0 && !is_ident(id) {
             v.add(p + ".id", "invalid", "must match [a-z][a-z0-9_]{0,63}")
           }
-          for w in views {
-            if id.length() > 0 && w.id == id {
+          if id.length() > 0 {
+            if ids.get(id).is_some() {
               v.add(p + ".id", "duplicate", "duplicate view `" + id + "`")
             }
+            ids.set(id, true)
           }
           let title = opt_str(v, x, "title", p, "")
           let mime = opt_str(v, x, "mime", p, "")
@@ -584,10 +605,9 @@ fn parse_contributes(v : V, j : Json) -> Contributes {
   }
   let tools : Array[ToolContrib] = []
   match jget(j, "tools") {
-    Some(Json::Arr(xs)) => {
-      if xs.length() > 64 {
-        v.add("contributes.tools", "too_many", "at most 64 tools")
-      }
+    Some(Json::Arr(all)) => {
+      let xs = capped(v, all, "contributes.tools", 64)
+      let names : Map[String, Bool] = Map([])
       for i, x in xs {
         let p = "contributes.tools[" + i.to_string() + "]"
         if check_keys(v, x, p, ["name", "description", "inputSchema"]) {
@@ -595,11 +615,10 @@ fn parse_contributes(v : V, j : Json) -> Contributes {
           if name.length() > 0 && !is_ident(name) {
             v.add(p + ".name", "invalid", "must match [a-z][a-z0-9_]{0,63}")
           }
-          for t in tools {
-            if t.name == name {
-              v.add(p + ".name", "duplicate", "duplicate tool `" + name + "`")
-            }
+          if names.get(name).is_some() {
+            v.add(p + ".name", "duplicate", "duplicate tool `" + name + "`")
           }
+          names.set(name, true)
           let description = req_str(v, x, "description", p)
           if !is_printable_text(description, 1024) {
             v.add(p + ".description", "invalid", "at most 1024 bytes of printable text")
@@ -780,10 +799,9 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
   }
   let secrets : Array[SecretDecl] = []
   match jget(c, "secrets") {
-    Some(Json::Arr(xs)) => {
-      if xs.length() > 16 {
-        v.add("capabilities.secrets", "too_many", "at most 16 secrets")
-      }
+    Some(Json::Arr(all)) => {
+      let xs = capped(v, all, "capabilities.secrets", 16)
+      let keys : Map[String, Bool] = Map([])
       for i, x in xs {
         let p = "capabilities.secrets[" + i.to_string() + "]"
         if !check_keys(v, x, p, ["key", "label", "mode", "inject"]) {
@@ -793,11 +811,10 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
         if key.length() > 0 && !is_ident(key) {
           v.add(p + ".key", "invalid", "must match [a-z][a-z0-9_]{0,63}")
         }
-        for s in secrets {
-          if s.key == key {
-            v.add(p + ".key", "duplicate", "duplicate secret `" + key + "`")
-          }
+        if keys.get(key).is_some() {
+          v.add(p + ".key", "duplicate", "duplicate secret `" + key + "`")
         }
+        keys.set(key, true)
         let label = req_str(v, x, "label", p)
         if !is_printable_text(label, 64) {
           v.add(p + ".label", "invalid", "at most 64 bytes of printable text")
@@ -919,7 +936,7 @@ pub fn parse_manifest(text : String) -> Result[Manifest, Array[Issue]] {
     v.add("", "too_large", "a manifest is at most 64 KiB")
     return Err(v.issues)
   }
-  let j = match parse_json(text) {
+  let j = match parse_json_limited(text, JSON_MAX_NODES) {
     Ok(j) => j
     Err(e) => {
       v.add("", "json", e)

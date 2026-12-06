@@ -102,7 +102,7 @@ pub let MAX_TIMER_CALLBACKS : Int = 1024
 
 pub struct Harness {
   pub manifest : proto::Manifest
-  driver : (Int, String) -> String
+  mut driver : (Int, String) -> String
   pub config : proto::Json
   mut now : Int64
   routes : Array[HttpRoute]
@@ -127,6 +127,8 @@ pub struct Harness {
   pub crossed : Array[String]
   mut calls : Int
   mut stopped : Bool
+  /// The class of the op being served (`Unknown` between calls), for synchronous host imports.
+  mut serving : proto::OpClass
 }
 
 pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String) -> Harness {
@@ -157,6 +159,7 @@ pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String
     crossed: [],
     calls: 0,
     stopped: false,
+    serving: proto::OpClass::Unknown,
   }
 }
 
@@ -206,8 +209,25 @@ pub fn Harness::resolve(self : Harness, host : String, ips : Array[String]) -> U
   self.dns.set(host, ips)
 }
 
-pub fn Harness::set_secret(self : Harness, key : String, value : String) -> Unit {
+/// Stores a secret's value; a value shorter than `MIN_SECRET_BYTES` (or holding CR, LF, NUL)
+/// is refused, as a real host refuses it.
+pub fn Harness::set_secret(self : Harness, key : String, value : String) -> Result[Unit, proto::PolicyError] {
+  proto::check_secret_value(value)?
   self.secrets.set(key, value)
+  Ok(())
+}
+
+fn Harness::secret_values(self : Harness) -> Array[String] {
+  let out : Array[String] = []
+  for k in self.secrets.keys() {
+    out.push(self.secrets.get(k).unwrap_or(""))
+  }
+  out
+}
+
+/// Replaces the plugin (a test whose driver calls `host_import` builds the harness first).
+pub fn Harness::set_driver(self : Harness, driver : (Int, String) -> String) -> Unit {
+  self.driver = driver
 }
 
 pub fn Harness::refuse_ws(self : Harness, url : String) -> Unit {
@@ -291,6 +311,12 @@ fn with_fields(req : proto::Json, extra : Array[(String, proto::Json)]) -> proto
 
 fn Harness::invoke_raw(self : Harness, op : Int, req : proto::Json) -> String {
   let text = proto::json_text(req)
+  // The last gate before the plugin: nothing holding a secret is handed to it, whatever path it
+  // came by.
+  if proto::echoes_secret(self.secret_values(), text) {
+    self.violate("secret_echo_blocked", "a request carrying a secret was not delivered")
+    return proto::result_text(proto::InvokeResult::Err("secret_echo_blocked", "request withheld"))
+  }
   self.crossed.push(text)
   self.calls = self.calls + 1
   let answer = (self.driver)(op, text)
@@ -336,6 +362,14 @@ pub fn Harness::call(self : Harness, op : Int, req : proto::Json) -> Outcome {
 }
 
 fn Harness::run(self : Harness, cls : proto::OpClass, op : Int, req : proto::Json) -> Outcome {
+  let outer = self.serving
+  self.serving = cls
+  let out = self.run_loop(cls, op, req)
+  self.serving = outer
+  out
+}
+
+fn Harness::run_loop(self : Harness, cls : proto::OpClass, op : Int, req : proto::Json) -> Outcome {
   let mut answer = self.invoke_raw(op, self.envelope(op, req))
   let mut steps = 0
   while true {
@@ -354,7 +388,10 @@ fn Harness::run(self : Harness, cls : proto::OpClass, op : Int, req : proto::Jso
       self.violate("sched_effects", "a schedule hook answered with effects")
       return Outcome::{ result: proto::InvokeResult::Err("sched_effects", "schedule hooks are pure"), steps }
     }
-    let results = self.perform_all(cls, effects)
+    let (results, withheld) = proto::withhold_secret_echoes(self.secret_values(), self.perform_all(cls, effects))
+    if withheld > 0 {
+      self.violate("secret_echo_blocked", withheld.to_string() + " result(s) carried a secret and were withheld")
+    }
     if state.length() == 0 {
       return Outcome::{ result: proto::InvokeResult::Done(proto::Json::Null), steps }
     }
@@ -413,7 +450,7 @@ pub fn Harness::advance(self : Harness, ms : Int64) -> Array[Outcome] {
 
 /// A frame from the remote WebSocket server on connection `conn`.
 pub fn Harness::server_frame(self : Harness, conn : Int64, frame : String) -> Outcome {
-  if self.echoes_secret(frame) {
+  if proto::echoes_secret(self.secret_values(), frame) {
     self.violate("secret_echo_blocked", "a frame carrying a secret was not delivered")
     return Outcome::{ result: proto::InvokeResult::Err("secret_echo_blocked", "frame withheld"), steps: 0 }
   }
@@ -489,6 +526,7 @@ fn Harness::inject(self : Harness, secret_ref : String, u : proto::ParsedUrl, he
   let plan = proto::plan_secret(self.manifest, secret_ref, u)?
   match self.secrets.get(plan.secret_key) {
     Some(v) => {
+      proto::check_secret_value(v)?
       headers.push(proto::Header::{ name: plan.header, value: plan.prefix + v })
       Ok(())
     }
@@ -565,15 +603,6 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
             body = ""
           }
           continue
-        }
-        let mut echoed = self.echoes_secret(route.body)
-        for h in route.headers {
-          echoed = echoed || self.echoes_secret(h.name) || self.echoes_secret(h.value)
-        }
-        if echoed {
-          let pe = proto::policy_err("secret_echo_blocked", "the response carried a secret and was not delivered")
-          self.violate(pe.code, pe.message)
-          return fail(id, pe)
         }
         return proto::AsyncResult::HttpResponse(id, st, route.headers, route.body)
       }
@@ -682,15 +711,48 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
   }
 }
 
-/// Whether `s` holds any secret's plaintext (secrets under 4 bytes are not scanned for).
-fn Harness::echoes_secret(self : Harness, s : String) -> Bool {
-  for k in self.secrets.keys() {
-    let v = self.secrets.get(k).unwrap_or("")
-    if v.length() >= 4 && s.contains(v) {
-      return true
-    }
+// ---- synchronous host imports ----
+
+/// Serves a synchronous `monoid` host import the way a host does while running a plugin: only
+/// during an op, and only as `import_allowed_in` allows for that op's class, so a schedule hook
+/// never reads the clock, randomness or KV, even in a plugin whose tools may. Answers the
+/// import's result as text (`now_ms`: the clock; `random_bytes`: deterministic bytes as hex;
+/// `kv_get`: the value or `""`; others: `"0"`).
+pub fn Harness::host_import(self : Harness, name : String, args : Array[String]) -> Result[String, proto::PolicyError] {
+  if self.serving == proto::OpClass::Unknown {
+    return Err(proto::policy_err("no_op", "host imports are served only during an op"))
   }
-  false
+  match proto::import_allowed_in(self.manifest, self.serving, name) {
+    Err(pe) => {
+      self.violate(pe.code, name + ": " + pe.message)
+      return Err(pe)
+    }
+    Ok(_) => ()
+  }
+  let arg = fn(i : Int) -> String { if i < args.length() { args[i] } else { "" } }
+  if name == "now_ms" {
+    return Ok(self.now.to_string())
+  }
+  if name == "random_bytes" {
+    let sb = StringBuilder::new()
+    for i in 0..<(arg(0).to_int().unwrap_or(0)) {
+      sb.write_string(((i * 37 + 11) & 0xFF).to_string(radix=16))
+    }
+    return Ok(sb.to_string())
+  }
+  if name == "kv_get" {
+    return Ok(self.kv.get(arg(0)).unwrap_or(""))
+  }
+  if name == "kv_put" {
+    proto::check_kv_op(self.manifest, self.kv_bytes(arg(0)), arg(0), arg(1).length())?
+    self.kv.set(arg(0), arg(1))
+    return Ok("0")
+  }
+  if name == "kv_del" {
+    self.kv.remove(arg(0))
+    return Ok("0")
+  }
+  Ok("0")
 }
 
 // ---- assertions ----
@@ -700,9 +762,6 @@ fn Harness::echoes_secret(self : Harness, s : String) -> Bool {
 pub fn Harness::assert_no_secret_leak(self : Harness) -> Result[Unit, String] {
   for k in self.secrets.keys() {
     let v = self.secrets.get(k).unwrap_or("")
-    if v.length() < 4 {
-      continue
-    }
     for i, s in self.crossed {
       if s.contains(v) {
         return Err("secret `" + k + "` crossed the plugin boundary (message " + i.to_string() + ")")

@@ -7,8 +7,10 @@
 //
 // Parsing fails closed: invalid UTF-8, control characters in strings, lone surrogates in `\u`
 // escapes, duplicate object keys (two `sha256` fields must never be read two ways), trailing
-// bytes, nesting beyond `JSON_MAX_DEPTH` and more than `JSON_MAX_NODES` values are errors. Object
-// keys are checked for duplicates through a map, so no input costs quadratic time.
+// bytes and nesting beyond `JSON_MAX_DEPTH` are errors. Object keys are checked for duplicates
+// through a map, so no input costs quadratic time. Hosts parse what a plugin hands them with
+// `parse_json_limited` (at most `JSON_MAX_NODES` values); a guest parsing an upstream response uses
+// `parse_json`, bounded by its own fuel and memory instead.
 
 pub let JSON_MAX_DEPTH : Int = 64
 pub let JSON_MAX_NODES : Int = 16384
@@ -28,6 +30,7 @@ struct JsonParser {
   mut pos : Int
   mut err : String
   mut nodes : Int
+  max_nodes : Int // -1: unbounded
 }
 
 fn jp_fail(p : JsonParser, msg : String) -> Unit {
@@ -345,8 +348,8 @@ fn jp_value(p : JsonParser, depth : Int) -> Json {
     return Json::Null
   }
   p.nodes = p.nodes + 1
-  if p.nodes > JSON_MAX_NODES {
-    jp_fail(p, "more than " + JSON_MAX_NODES.to_string() + " values")
+  if p.max_nodes >= 0 && p.nodes > p.max_nodes {
+    jp_fail(p, "more than " + p.max_nodes.to_string() + " values")
     return Json::Null
   }
   jp_ws(p)
@@ -445,9 +448,14 @@ fn jp_value(p : JsonParser, depth : Int) -> Json {
   Json::Null
 }
 
-/// Parses exactly one JSON document.
+/// Parses exactly one JSON document (nesting bounded, size not).
 pub fn parse_json(text : String) -> Result[Json, String] {
-  let p = JsonParser::{ src: text, pos: 0, err: "", nodes: 0 }
+  parse_json_limited(text, -1)
+}
+
+/// Parses exactly one JSON document of at most `max_nodes` values (`-1`: unbounded).
+pub fn parse_json_limited(text : String, max_nodes : Int) -> Result[Json, String] {
+  let p = JsonParser::{ src: text, pos: 0, err: "", nodes: 0, max_nodes }
   let v = jp_value(p, 0)
   if p.err.length() == 0 {
     jp_ws(p)

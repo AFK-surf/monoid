@@ -36,7 +36,7 @@ let BOT : String = "bot-7Hq2xLm9Zp"
 
 fn started() -> harness::Harness {
   let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
-  hh.set_secret("bot_token", BOT)
+  ck(hh.set_secret("bot_token", BOT).is_ok(), "secret stored")
   let o = hh.call(proto::OP_CONNECT_START, proto::obj([]))
   ck(o.is_done() && o.steps == 1, "dialled and greeted")
   hh
@@ -94,7 +94,7 @@ test "connect_echo_demo: external users post as plugin:<id>:<uid>, members' repl
 
 test "connect_echo_demo: redials after a drop or a refused dial, and stops cleanly" {
   let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
-  hh.set_secret("bot_token", BOT)
+  ck(hh.set_secret("bot_token", BOT).is_ok(), "secret stored")
   hh.refuse_ws(SOCKET)
   let _ = hh.call(proto::OP_CONNECT_START, proto::obj([]))
   ck(hh.open_conns().length() == 0 && hh.pending_timers() == 1, "refused: redial armed")
@@ -103,7 +103,7 @@ test "connect_echo_demo: redials after a drop or a refused dial, and stops clean
   let _ = hh.advance(5000L)
   ck(hh.open_conns().length() == 0 && hh.pending_timers() == 1, "still down")
   let cleared = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
-  cleared.set_secret("bot_token", BOT)
+  ck(cleared.set_secret("bot_token", BOT).is_ok(), "secret stored")
   let _ = cleared.call(proto::OP_CONNECT_START, proto::obj([]))
   // The server drops the link; the next heartbeat finds no connection and redials.
   cleared.drop_conn(1L)
