@@ -530,6 +530,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         1.0
       }
     }
+    let same_page_morph : signals::Signal[Bool] = signals::signal(false)
     let float_way = motion::NodeWay::new(match in_place {
       Some(stood) => {
         let wh = signals::untracked(full_win_h)
@@ -570,12 +571,16 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           collections::ordered_map_get_mapkey(page_floats, pg.n).unwrap_or(sheet_declared_float_t(pg))
         }
       }
+      let was_resolved = collections::ordered_map_contains_mapkey(page_resolved, pg.n)
+      let prev_float = collections::ordered_map_get_mapkey(page_floats, pg.n).unwrap_or(target)
       page_resolved.set(pg.n, true)
       page_floats.set(pg.n, target)
       let cur = float_way.value_at(layer.cause_at())
       if animate_ms > 0.0 && (cur - target).abs() > 0.001 {
+        same_page_morph.set(was_resolved && ((prev_float - target).abs() > 0.001 || same_page_morph.untracked()))
         float_way.go_ms(layer, target, animate_ms, loc="src/controls/sheet_node.mbt:577:11-577:53@ui")
       } else if (cur - target).abs() > 0.001 || float_way.target() != target {
+        same_page_morph.set(false)
         float_way.put(target, loc="src/controls/sheet_node.mbt:579:11-579:32@ui")
       }
     }
@@ -766,6 +771,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         float_way.put(sheet_drag_float_t(cur_h, wh), loc="src/controls/sheet_node.mbt:766:11-766:55@ui")
       }
       page_floats.set(showed, float_way.value_at(at))
+      same_page_morph.set(false)
       drag_band.v = (sheet_morph_lo, sheet_morph_hi)
       sized.set(false)
       tall_held.set(Option::None)
@@ -1325,7 +1331,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     0.0
                   } else if !shows() {
                     collections::ordered_map_get_mapkey(page_floats, k).unwrap_or(sheet_declared_float_t(pg))
-                  } else if tall_held.get() is Some(_) || sized.get() {
+                  } else if tall_held.get() is Some(_) || sized.get() || same_page_morph.get() {
                     sheet_float_t(page)
                   } else {
                     float_way.target()
@@ -1338,7 +1344,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                   (inset, sheet_stack_over, inset, 0.0)
                 }), loc="src/controls/sheet_node.mbt:1352:19-1357:22@ui")
                 .offset(.By(fn() {
-                  if !bare && shows() && tall_held.get() is Option::None && !sized.get() {
+                  if !bare && shows() && tall_held.get() is Option::None && !sized.get() && !same_page_morph.get() {
                     (sheet_float_inset * (sheet_float_t(page) - float_way.target()), 0.0)
                   } else {
                     (0.0, 0.0)
@@ -1596,7 +1602,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                         // (across, where the glass rests or is going: the foot's buttons wrap to its width, and a width
                         // that went with the glass a frame at a time wrapped them onto another line mid-morph, the
                         // sheet's height jumping a line; down, with the glass as it goes)
-                        let ft_x = if tall_held.get() is Some(_) || sized.get() || !shows() {
+                        let ft_x = if tall_held.get() is Some(_) || sized.get() || same_page_morph.get() || !shows() {
                           ft
                         } else {
                           float_way.target()

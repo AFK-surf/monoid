@@ -777,10 +777,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   })
   v.box(fn(l) {
     // (as high as its lines come to at the system's size of words, `most` at most; else the room it is given)
-    l
-    .grow(.By(fn() { if most() is Option::None { 1.0 } else { 0.0 } }), loc="src/sfpages/switcher.mbt:818:5-819:63@stillfail")
-    .min_height(.Is(Some(0.0)), loc="src/sfpages/switcher.mbt:818:5-820:31@stillfail")
-    .height(.By(fn() {
+    let calc_h = fn() -> Option[Double] {
       match most() {
         Some(m) => {
           let f = theme().found
@@ -789,6 +786,44 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
           let est = collections::arr_fold(lines.get(), foot_in, fn(h, line) { h + finder_line_h(line, f, grown, narrow) })
           Some(sf::dmin(m, est))
         }
+        Option::None => Option::None
+      }
+    }
+    let init_h = signals::untracked(calc_h).unwrap_or(0.0)
+    let height_way = motion::NodeWay::new(init_h)
+    let height_ready = signals::ref_new(signals::untracked(most) is Some(_))
+    let last_most = signals::ref_new(signals::untracked(most))
+    l.reacts(at_start=false, fn() { (most(), calc_h()) }, fn(pair) {
+      let (m_opt, h_opt) = pair
+      match h_opt {
+        Some(h) => {
+          let was_ready = height_ready.v
+          let most_changed = last_most.v != m_opt
+          height_ready.v = true
+          last_most.v = m_opt
+          if !was_ready || most_changed {
+            height_way.put(h, loc="src/sfpages/switcher.pion:list_h_put")
+          } else {
+            let cur = height_way.value_at(l.cause_at())
+            if (h - cur).abs() > 0.5 {
+              height_way.go(l, h, motion::moved(points=(h - cur).abs()), loc="src/sfpages/switcher.pion:list_h_go")
+            } else {
+              height_way.put(h, loc="src/sfpages/switcher.pion:list_h_put_snap")
+            }
+          }
+        }
+        Option::None => {
+          height_ready.v = false
+          last_most.v = Option::None
+        }
+      }
+    })
+    l
+    .grow(.By(fn() { if most() is Option::None { 1.0 } else { 0.0 } }), loc="src/sfpages/switcher.mbt:818:5-819:63@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfpages/switcher.mbt:818:5-820:31@stillfail")
+    .height(.By(fn() {
+      match most() {
+        Some(_) => Some(height_way.shown(l))
         Option::None => Option::None
       }
     }), loc="src/sfpages/switcher.mbt:818:5-832:8@stillfail")
