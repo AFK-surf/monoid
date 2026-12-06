@@ -400,6 +400,7 @@ pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect
       }
     }
     self.outbox.tell(CoreEvent::OverlayApplied(item.station, item.chat_id, "pending_resolved"))
+    (self.on_pending_made)(item.station, item.client_key)
     if added_any {
       push_pump(item.station, item.thread)
     }
@@ -1108,9 +1109,13 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
     Some(m) => m
     None => return Ok(())
   }
-  match self.in_flight_threads.get(thread_flight_key(station, thread)) {
+  match self.delivering_threads.get(thread_flight_key(station, thread)) {
     Some(ck) => if ck == m.client_key { return Err("discard_sending") }
     None => ()
+  }
+  let was_in_flight = match self.in_flight_threads.get(thread_flight_key(station, thread)) {
+    Some(ck) => ck == m.client_key
+    None => false
   }
   // (failed as its POST got no answer: the station may have it)
   if m.state == "failed" && m.unreached && !m.final_failed && m.error == Some("network_error") {
@@ -1138,6 +1143,9 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
       return Err(OUTBOX_STORAGE + e.message)
     }
     sql::SqlResult::Ok(_) => ()
+  }
+  if was_in_flight {
+    self.in_flight_threads.remove(thread_flight_key(station, thread))
   }
   // (its files let go of with it: `chatDiscard`'s `release`)
   (self.on_uploads_sent)(upload_ids_of(m.raw_json))

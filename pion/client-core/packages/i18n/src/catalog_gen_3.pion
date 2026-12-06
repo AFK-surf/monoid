@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.signin.keepReason" => Some(LangEntries::{ zh: CatalogEntry::Plain("登录 {site} 后保存，下次 agent 申请使用就不用再登录"), zh_tw: CatalogEntry::Plain("登入 {site} 後儲存，下次 agent 申請使用就不用再登入"), en: CatalogEntry::Plain("Saved after signing in to {site}, so the agent need not sign in again next time"), ja: CatalogEntry::Plain("{site} にログインした後に保存し、次回 agent が使うときに再ログインが不要になります"), ko: CatalogEntry::Plain("{site}에 로그인한 뒤 저장하여, 다음에 agent가 사용할 때 다시 로그인하지 않아도 됩니다") })
+    "station.slack.answerUnconfirmed" => Some(LangEntries::{ zh: CatalogEntry::Plain("回答未能确认，请检查后重试"), zh_tw: CatalogEntry::Plain("回答未能確認，請檢查後重試"), en: CatalogEntry::Plain("Could not confirm your answer. Please check and try again."), ja: CatalogEntry::Plain("回答を確認できませんでした。内容を確認してもう一度お試しください。"), ko: CatalogEntry::Plain("응답을 확인하지 못했습니다. 확인 후 다시 시도하세요.") })
     "station.slack.chooseFirst" => Some(LangEntries::{ zh: CatalogEntry::Plain("请先选一个选项"), zh_tw: CatalogEntry::Plain("請先選擇一個選項"), en: CatalogEntry::Plain("Choose an option first"), ja: CatalogEntry::Plain("先に選択肢を選んでください"), ko: CatalogEntry::Plain("먼저 옵션을 선택하세요") })
     "station.slack.confirm" => Some(LangEntries::{ zh: CatalogEntry::Plain("提交"), zh_tw: CatalogEntry::Plain("送出"), en: CatalogEntry::Plain("Submit"), ja: CatalogEntry::Plain("送信"), ko: CatalogEntry::Plain("제출") })
     "station.slack.fileNotFetched" => Some(LangEntries::{ zh: CatalogEntry::Plain("[无法获取文件 {name}：{error}]"), zh_tw: CatalogEntry::Plain("[無法取得檔案 {name}：{error}]"), en: CatalogEntry::Plain("[Couldn't fetch file {name}: {error}]"), ja: CatalogEntry::Plain("[ファイル {name} を取得できませんでした: {error}]"), ko: CatalogEntry::Plain("[파일 {name}을(를) 가져올 수 없음: {error}]") })
