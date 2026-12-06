@@ -60,7 +60,7 @@ fn wire_live_cloud_sync(
       }
       match sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=req_seq, now_ms=pion_core_wall_now_ms()) {
         Ok(true) => {
-          emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
+          emit_me_changes(sess)
           let _ = reconcile_station_autodial(sess)
           read_linked_workspaces(sess)
           login_sessions_me_came(sess)
@@ -535,6 +535,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
               "member"
             }
             sess.core.set_viewer(me.email, sub=me.sub, role=viewer_role)
+            emit_me_changes(sess)
             let ws_target : Option[String] = match want_ws {
               Some(w) => if w.length() > 0 { Some(w) } else if me.workspaces.length() > 0 { Some(me.workspaces[0].id) } else { None }
               None => if me.workspaces.length() > 0 { Some(me.workspaces[0].id) } else { None }
@@ -692,7 +693,7 @@ fn attach_loopback_transport(sess : RuntimeSession) -> Bool {
 fn runtime_not_beta(sess : RuntimeSession, sub : String, seq : Int64) -> Unit {
   match sess.core.accept_account_me(sync::empty_account_me(sub), session_now(sess, sub).unwrap_or(""), req_seq=seq, now_ms=pion_core_wall_now_ms(), tombstone=true) {
     Ok(true) => {
-      emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
+      emit_me_changes(sess)
       let _ = reconcile_station_autodial(sess)
       login_sessions_me_came(sess)
     }

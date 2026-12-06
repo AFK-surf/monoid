@@ -114,6 +114,7 @@ pub struct LocalOutbox {
   pub mut uploads_k : (String, Array[(String, String)], (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit
   pub mut station_down : (String) -> Bool
   pub mut on_uploads_sent : (Array[String]) -> Unit
+  pub mut on_archive_changed : (String) -> Unit
   pub mut on_pending_made : (String, String) -> Unit
 }
 
@@ -191,6 +192,7 @@ pub fn LocalOutbox::new(
     station_down: fn(_st : String) -> Bool { false },
     on_uploads_sent: fn(_ids : Array[String]) -> Unit {},
     send_reports: None,
+    on_archive_changed: fn(_st : String) -> Unit {},
     on_pending_made: fn(_st : String, _ckey : String) -> Unit {},
   }
   let _ = ob.load_from_db()
@@ -1192,6 +1194,9 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, ov : ChangingOverlay, r
       }
     })
     self.outbox.tell(CoreEvent::ChatsChanged(ov.station, [ov.chat_id]))
+    if ov.op_kind == "chat.archive" || ov.op_kind == "session.delete" {
+      self.on_archive_changed(ov.station)
+    }
     // (a move or a move back asked, taken: what it stands at read again where shown, `afterWrite`'s `move`)
     if ov.op_kind.starts_with("move.") {
       self.outbox.tell(CoreEvent::OverlayApplied(ov.station, ov.chat_id, "move"))

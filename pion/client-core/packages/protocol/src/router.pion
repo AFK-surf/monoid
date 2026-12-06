@@ -11,6 +11,7 @@ pub struct ActiveSub {
   pub keyed : Bool
   pub mut last_value : Option[base_codec::Json]
   mut reads_chats : Bool
+  mut projected_at : Int64
   walks : DiffWork
   mut last_source : Option[base_codec::Json]
   mut last_error : Option[CoreError]
@@ -87,6 +88,7 @@ fn Slice1Router::note_sent(self : Slice1Router, sub : ActiveSub, value : Option[
   sub.kept_token = None
   sub.walks.clear()
   sub.last_source = value
+  sub.projected_at = self.db.write_generation()
   let (ag, vg) = self.gens(sub.topic)
   sub.auth_gen = ag
   sub.vault_gen = vg
@@ -662,6 +664,37 @@ fn Slice1Router::evaluate_read(self : Slice1Router, id : Int64, topic : Topic, r
   (value, read[0])
 }
 
+/// A pending refresh leaves each subscriber's diff base intact, but it cannot answer a new subscriber.
+pub fn Slice1Router::invalidate_first_reads(self : Slice1Router, include : (Topic) -> Bool) -> Unit {
+  for id in self.sub_ids {
+    match self.subs.get(id) {
+      Some(sub) if include(sub.topic) => sub.projected_at = -1L
+      _ => ()
+    }
+  }
+}
+
+/// Reuse a displayed heavy projection for the first frame of a second subscriber.
+fn Slice1Router::first_read(self : Slice1Router, id : Int64, topic : Topic, key : String) -> (CoreEvent, Bool) {
+  if evaluate_topic_policy(topic).lazy_when_idle {
+    let (ag, vg) = self.gens(topic)
+    let generation = self.db.write_generation()
+    for sid in self.sub_ids {
+      if sid == id { continue }
+      match self.subs.get(sid) {
+        Some(sub) if sub.topic_key == key && sub.auth_gen == ag && sub.vault_gen == vg && sub.projected_at == generation => {
+          match sub.last_source {
+            Some(source) => return (CoreEvent::Value(id, source, None), sub.reads_chats)
+            None => ()
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  self.evaluate_read(id, topic)
+}
+
 /// A commit to chat also invalidates subscriptions that read through other projections.
 /// The router compares the new answer with the one delivered to each subscriber.
 pub fn Slice1Router::refresh_chat_reads(self : Slice1Router, covered : Array[String]) -> Array[(Topic, CoreEvent)] {
@@ -687,8 +720,14 @@ pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64, read_value : O
     Some(s) => s
     None => return None
   }
-  let (value, reads_chats) = self.evaluate_read(id, sub.topic, read_value=read_value)
+  self.refresh_sub_read(sub, self.evaluate_read(id, sub.topic, read_value=read_value))
+}
+
+fn Slice1Router::refresh_sub_read(self : Slice1Router, sub : ActiveSub, read : (CoreEvent, Bool)) -> Option[CoreEvent] {
+  let id = sub.id
+  let (value, reads_chats) = read
   sub.reads_chats = sub.reads_chats || reads_chats
+  sub.projected_at = self.db.write_generation()
   match value {
     CoreEvent::Value(_, next_val, bytes) => {
       sub.last_error = None
@@ -751,49 +790,84 @@ pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64, read_value : O
       self.clear_active_kept_tokens(sub.topic)
       Some(CoreEvent::Err(id, err))
     }
-    _ => None
+    _ => { sub.projected_at = -1L; None }
   }
 }
 
 /// Refresh all active subscriptions whose topic name matches `topic_name`.
 pub fn Slice1Router::refresh_topic_name(self : Slice1Router, topic_name : String) -> Array[CoreEvent] {
   let out : Array[CoreEvent] = []
-  for i in 0..<self.sub_ids.length() {
-    let sid = self.sub_ids[i]
-    match self.subs.get(sid) {
-      Some(sub) => {
-        if sub.topic.name == topic_name {
-          match self.refresh_sub(sid) {
-            Some(ev) => out.push(ev)
+  for event in self.refresh_topic_with_topics(topic_name) {
+    out.push(event.1)
+  }
+  out
+}
+
+/// Read each shared projection once per refresh, then make the wire change for each subscriber.
+pub struct RefreshTiming {
+  pub now : () -> Int64
+  pub mut compute : Int64
+  pub mut diff : Int64
+  pub mut topics : Int
+  pub mut slowest : String
+  pub mut slowest_ms : Int64
+}
+
+fn refresh_tick(timing : Option[RefreshTiming]) -> Int64 {
+  match timing { Some(t) => (t.now)(); None => 0L }
+}
+
+pub fn Slice1Router::refresh_topics_matching(
+  self : Slice1Router,
+  include : (Topic) -> Bool,
+  timing : Option[RefreshTiming] = None,
+) -> Array[(Topic, CoreEvent)] {
+  let projected : Map[String, (CoreEvent, Bool)] = Map::new()
+  let out : Array[(Topic, CoreEvent)] = []
+  for sid in self.sub_ids {
+    let sub = match self.subs.get(sid) { Some(s) => s; None => continue }
+    if !include(sub.topic) { continue }
+    // These projections have no subscription-local window or byte payload.
+    let result = if evaluate_topic_policy(sub.topic).lazy_when_idle {
+      let read = match projected.get(sub.topic_key) {
+        Some(was) => was
+        None => {
+          let start = refresh_tick(timing)
+          let made = self.evaluate_read(sid, sub.topic)
+          match timing {
+            Some(t) => {
+              let spent = (t.now)() - start
+              t.compute += spent
+              t.topics += 1
+              if spent >= t.slowest_ms {
+                t.slowest = sub.topic.name
+                t.slowest_ms = spent
+              }
+            }
             None => ()
           }
+          projected.set(sub.topic_key, made)
+          made
         }
       }
+      let start = refresh_tick(timing)
+      let update = self.refresh_sub_read(sub, read)
+      match timing { Some(t) => t.diff += (t.now)() - start; None => () }
+      update
+    } else {
+      self.refresh_sub(sid)
+    }
+    match result {
+      Some(ev) => out.push((sub.topic, ev))
       None => ()
     }
   }
   out
 }
 
-/// Refresh all active subscriptions matching `topic_name`, returning `(Topic, CoreEvent)` pairs
-/// so callers can stamp exact `WireOutGen` envelopes on every outbound frame.
+/// Refresh all active subscriptions matching `topic_name`, returning pairs for the wire generations.
 pub fn Slice1Router::refresh_topic_with_topics(self : Slice1Router, topic_name : String, include : (Topic) -> Bool = fn(_topic) { true }) -> Array[(Topic, CoreEvent)] {
-  let out : Array[(Topic, CoreEvent)] = []
-  for i in 0..<self.sub_ids.length() {
-    let sid = self.sub_ids[i]
-    match self.subs.get(sid) {
-      Some(sub) => {
-        if sub.topic.name == topic_name && include(sub.topic) {
-          match self.refresh_sub(sid) {
-            Some(ev) => out.push((sub.topic, ev))
-            None => ()
-          }
-        }
-      }
-      None => ()
-    }
-  }
-  out
+  self.refresh_topics_matching(fn(t : Topic) -> Bool { t.name == topic_name && include(t) })
 }
 
 /// Force re-evaluation of an active subscription (clearing cached `last_value`/`last_source` first),
@@ -1239,13 +1313,14 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
     }
     CoreRequest::Subscribe(id, topic, keyed, from_id, have, _) => {
       let tk = topic_key(topic)
-      let (ev, reads_chats) = self.evaluate_read(id, topic)
+      let (ev, reads_chats) = self.first_read(id, topic, tk)
       if self.subs.get(id).is_none() {
         self.sub_ids.push(id)
       }
       let (ag, vg) = self.gens(topic)
       let sub = ActiveSub::{
         reads_chats,
+        projected_at: self.db.write_generation(),
         id: id,
         topic: topic,
         topic_key: tk,

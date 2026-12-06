@@ -1,0 +1,120 @@
+import "effect"
+
+let ARCHIVE_TEST_NOW : Int64 = 1790000000000L
+let ARCHIVE_TEST_DAY : Int64 = 86400000L
+
+fn archive_test_sub(core : ClientCore, id : Int, name : String) -> Unit {
+  let params = if name == "chatSubchats" {
+    ",\"station\":\"" + OPS_WS + "/st1\",\"thread\":42,\"q\":\"\""
+  } else {
+    ",\"scope\":\"" + OPS_WS + "\""
+  }
+  let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"" + name + "\"" + params + "}}")
+}
+
+fn archive_test_assert(condition : Bool, message : String) -> Unit {
+  if !condition { panic("archive: " + message) }
+}
+
+fn archive_test_page(next : Option[String]) -> String {
+  let tail = match next { Some(n) => "\"" + n + "\""; None => "null" }
+  "{\"rows\":[],\"next\":" + tail + "}"
+}
+
+fn archive_test_wire(st : HeldStation, cuts : Array[String], hold : Array[Bool]) -> StationTransport {
+  StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if !p.starts_with("/chats?archived=1&page=") {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+        return
+      }
+      st.seen.push(m + " " + p)
+      st.held.push((p, k))
+      if p.ends_with("%3Ap1") && hold[0] {
+        // Test the wire's cancellation separately from dropping its late callback.
+        effect::sleep_k(60000, fn(ex : effect::Exit[Unit]) -> Unit {
+          if ex is effect::Exit::Interrupted { cuts.push(p) }
+        })
+      }
+    },
+    stream_k: st.transport().stream_k,
+  }
+}
+
+test "archive paging: dropping the final viewer cuts the second request and reopening completes once" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, db, st)
+  let cuts : Array[String] = []
+  let hold = [true]
+  core.attach_station_transport(OPS_WS + "/st1", archive_test_wire(st, cuts, hold))
+  archive_test_sub(core, 1, "archive")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 1, "first page requested")
+  let cursor = ARCHIVE_TEST_NOW.to_string() + ":p1"
+  st.answer(200, archive_test_page(Some(cursor)))
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 2, "second page requested")
+  ss_unsub(core, 1)
+  let _ = rt.run_ready()
+  archive_test_assert(cuts.length() == 1, "second request interrupted immediately")
+  let second_cursor = (ARCHIVE_TEST_NOW - 1000L).to_string() + ":p2"
+  st.answer(200, archive_test_page(Some(second_cursor)))
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 2, "late reply cannot ask for another page")
+
+  hold[0] = false
+  archive_test_sub(core, 2, "archive")
+  let _ = rt.run_ready()
+  st.answer(200, archive_test_page(Some(cursor)))
+  let _ = rt.run_ready()
+  st.answer(200, archive_test_page(Some(second_cursor)))
+  let _ = rt.run_ready()
+  st.answer(200, archive_test_page(None))
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 5, "only one sweep after reopening")
+  ss_unsub(core, 2)
+  archive_test_sub(core, 3, "archive")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 5, "completed sweep stays current")
+
+}
+
+test "archive paging: fleet stops at the eight-day floor, a subchats viewer upgrades to whole" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, db, st)
+  core.set_choose_host(fn(_st : String) -> Bool { true }, fn() -> Int64 { ARCHIVE_TEST_NOW })
+  core.attach_station_transport(OPS_WS + "/st1", archive_test_wire(st, [], [false]))
+  archive_test_sub(core, 1, "fleet")
+  let _ = rt.run_ready()
+  let floor = ARCHIVE_TEST_NOW - ARCHIVE_TEST_NOW % ARCHIVE_TEST_DAY - 8L * ARCHIVE_TEST_DAY
+  let old = ARCHIVE_TEST_NOW - 10L * ARCHIVE_TEST_DAY
+  let first = archive_test_page(Some(floor.to_string() + ":p1"))
+  let second = archive_test_page(Some(old.to_string() + ":p2"))
+  st.answer(200, first)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 2, "the exact floor is still in the fleet window")
+  st.answer(200, second)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 2, "stop at first page across floor")
+  ss_unsub(core, 1)
+  archive_test_sub(core, 2, "fleet")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 2, "still covers reopened fleet")
+  archive_test_sub(core, 3, "chatSubchats")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 3, "chatSubchats starts a whole sweep")
+  st.answer(200, first)
+  let _ = rt.run_ready()
+  st.answer(200, second)
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 5 && st.seen[4].ends_with("%3Ap2"), "whole sweep crosses old floor")
+  st.answer(200, archive_test_page(None))
+  let _ = rt.run_ready()
+  archive_test_sub(core, 4, "archive")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 5, "archive shares completed whole sweep")
+}

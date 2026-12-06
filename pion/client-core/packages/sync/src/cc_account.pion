@@ -99,6 +99,11 @@ pub fn ClientCore::set_db_account_sub(
 /// `lock_pairing_prompts`, `vault_key_asks`, `rows_memo`, `sub_cache`, `chat_sub_snapshots`,
 /// `chat_row_dest_ws`, `doing`, `md_store`, etc.) and advance `account_epoch`.
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
+  self.view_refresh.clear()
+  self.choose.records_by_topic.clear()
+  self.choose.record_refreshes.clear()
+  self.archive_forget_where(fn(_st : String) -> Bool { true })
+  self.archives_unconfirmed.clear()
   // (what waited behind the workspace in view was the account's)
   self.in_view_waits_let_go()
   // (approving face to face is the account's: its try given up, the new devices showing its code let go)

@@ -13,6 +13,8 @@ pub enum RefreshCause {
   CloudCommit
   /// `/v1/me` read again after a cloud operation: the accounts signed in here besides.
   MeReread
+  /// The account fields of `/v1/me` changed. Workspace summary changes refresh separately.
+  AccountRecordChanged
   /// An account mounted, switched to or signed out: everything shown of it.
   AccountSwitch
   /// still.fail cloud said a release is out, or an events socket opened again (`cc_releases.pion`).
@@ -52,6 +54,7 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
       out.push("terminals")
       out
     }
+    AccountRecordChanged => ["accounts", "workspaceWays", "stations", "station", "stationPart", "way", "host"]
     MeReread => {
       let out = ["accounts"]
       push_new(out, topics_for_refresh(CloudCommit))

@@ -437,6 +437,14 @@ test "b6e3 usage-part & usage-app [E2E]: ClientCore subscribe usage fetches whol
   b6e3_up_must(sub30.contains("4.25"), "updated part cost $4.25 reflected in usage view: " + sub30)
 }
 
+fn bp_usage_requests(st : CarryStation) -> Array[String] {
+  let requests : Array[String] = []
+  for req in st.seen {
+    if req.starts_with("GET /usage?") { requests.push(req) }
+  }
+  requests
+}
+
 test "b6e3 R2 station_usage hardening: 2-Core isolation, on_drop inflight recovery, 4xx doc delete & error, 5xx backoff retry, and fleet consumer" {
   let rt = effect::Runtime::new()
   rt.advance(1793640600)
@@ -451,7 +459,7 @@ test "b6e3 R2 station_usage hardening: 2-Core isolation, on_drop inflight recove
   // 1. 2-Core isolation + `on_drop` recovery when `auth.bump_workspace` drops an in-flight `GET /usage`:
   let _ = core_a.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":7}}")
   let _ = rt.run_ready()
-  b6e3_up_must(st_a.seen.length() == 1 && st_b.seen.length() == 0, "Core A fetch isolated from Core B")
+  b6e3_up_must(st_a.seen.length() == 1 && bp_usage_requests(st_b).length() == 0, "Core A fetch isolated from Core B")
   let dropped_req = st_a.seen[0]
   // Bump workspace auth BEFORE station replies -> `on_drop` clears `inflight_seq` so next fetch does NOT hang!
   let _ = core_a.auth.bump_workspace(OPS_WS)
@@ -479,15 +487,15 @@ test "b6e3 R2 station_usage hardening: 2-Core isolation, on_drop inflight recove
   // 3. 503 transient failure backs off (`1000ms`) and retries automatically while `fleet` (without `usage`!) is subscribed!
   let _ = core_b.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + OPS_WS + "\"}}")
   let _ = rt.run_ready()
-  b6e3_up_must(st_b.seen.length() == 1 && st_b.seen[0].starts_with("GET /usage?from="), "fleet subscription alone triggers GET /usage: " + st_b.seen.join(" | "))
-  st_b.answer(st_b.seen[0], 503, "{\"error\":\"busy\"}")
+  b6e3_up_must(bp_usage_requests(st_b).length() == 1 && bp_usage_requests(st_b)[0].starts_with("GET /usage?from="), "fleet subscription alone triggers GET /usage: " + bp_usage_requests(st_b).join(" | "))
+  st_b.answer(bp_usage_requests(st_b)[0], 503, "{\"error\":\"busy\"}")
   let _ = rt.run_ready()
   rt.advance(999)
   let _ = rt.run_ready()
-  b6e3_up_must(st_b.seen.length() == 1, "still backing off at 999ms")
+  b6e3_up_must(bp_usage_requests(st_b).length() == 1, "still backing off at 999ms")
   rt.advance(1)
   let _ = rt.run_ready()
-  b6e3_up_must(st_b.seen.length() == 2, "retried GET /usage at 1000ms backoff: " + st_b.seen.join(" | "))
+  b6e3_up_must(bp_usage_requests(st_b).length() == 2, "retried GET /usage at 1000ms backoff: " + bp_usage_requests(st_b).join(" | "))
 
   let (today_day, today_from) = usage_day_of(rt.now(), core_b.utc_offset_min)
   let from_ms = today_from - 59L * USAGE_DAY_MS
@@ -512,7 +520,7 @@ test "b6e3 R2 station_usage hardening: 2-Core isolation, on_drop inflight recove
     ("history", base_codec::json_obj([("days", base_codec::json_arr([])), ("cards", base_codec::json_int(0))])),
   ]))
   let _ = core_b.drain_pending_wire_events()
-  st_b.answer(st_b.seen[1], 200, ok_body)
+  st_b.answer(bp_usage_requests(st_b)[1], 200, ok_body)
   let _ = rt.run_ready()
   let fleet_evs = core_b.drain_pending_wire_events()
   let mut fleet_pushed = false
@@ -526,7 +534,7 @@ test "b6e3 R2 station_usage hardening: 2-Core isolation, on_drop inflight recove
   // SSE `event: usage` while ONLY `fleet` is subscribed also triggers incremental `GET /usage`!
   core_b.station_memory_told(st_addr, "usage", base_codec::json_obj([("from", base_codec::json_int64(today_from))]))
   let _ = rt.run_ready()
-  b6e3_up_must(st_b.seen.length() == 3 && !st_b.seen[2].contains("history=1"), "SSE usage refreshed incremental part for fleet subscriber")
+  b6e3_up_must(bp_usage_requests(st_b).length() == 3 && !bp_usage_requests(st_b)[2].contains("history=1"), "SSE usage refreshed incremental part for fleet subscriber")
 }
 
 test "b6e3 R3 P1-2..P1-5 & P2-5: monotonic usage next_req_id across clear/drop_workspace, shown_again_on_confirm, 200 invalid JSON guard, overview quota push, and stationUpdates timer dedup" {
@@ -540,24 +548,24 @@ test "b6e3 R3 P1-2..P1-5 & P2-5: monotonic usage next_req_id across clear/drop_w
   // 1. [P1-2] 503 retry -> `drop_workspace()` & `clear()` -> new GET /usage -> old timer & stale 200 response MUST NOT clobber new slot or fire 3rd GET!
   let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":7}}")
   let _ = rt.run_ready()
-  b6e3_up_must(st.seen.length() == 1, "req #1 sent")
-  st.answer(st.seen[0], 503, "{\"error\":\"overloaded\"}")
+  b6e3_up_must(bp_usage_requests(st).length() == 1, "req #1 sent")
+  st.answer(bp_usage_requests(st)[0], 503, "{\"error\":\"overloaded\"}")
   let _ = rt.run_ready()
   // Drop workspace slot (note: `retry_gen` is NOT bumped by `drop_workspace`, only `req_id` protects the recreated slot!)
   core.station_usage.drop_workspace(OPS_WS, [st_addr])
   // Start new read #2 on the same station:
   core.fetch_station_usage(st_addr)
   let _ = rt.run_ready()
-  b6e3_up_must(st.seen.length() == 2, "req #2 sent on recreated slot")
+  b6e3_up_must(bp_usage_requests(st).length() == 2, "req #2 sent on recreated slot")
   // Advance 1000ms so old retry timer from req #1 fires while req #2 is still in flight!
   rt.advance(1000)
   let _ = rt.run_ready()
-  b6e3_up_must(st.seen.length() == 2, "old retry timer from req #1 did NOT clear req #2 inflight guard or fire 3rd GET: " + st.seen.length().to_string())
+  b6e3_up_must(bp_usage_requests(st).length() == 2, "old retry timer from req #1 did NOT clear req #2 inflight guard or fire 3rd GET: " + bp_usage_requests(st).length().to_string())
   // Also test stale late 200 response from req #2 arriving AFTER `clear()` + fresh req #3!
   core.station_usage.clear()
   core.fetch_station_usage(st_addr)
   let _ = rt.run_ready()
-  b6e3_up_must(st.seen.length() == 3, "req #3 sent after clear()")
+  b6e3_up_must(bp_usage_requests(st).length() == 3, "req #3 sent after clear()")
   let (today_day, today_from) = usage_day_of(rt.now(), core.utc_offset_min)
   let from_ms = today_from - 59L * USAGE_DAY_MS
   let valid_usage = base_codec::json_stringify(base_codec::json_obj([
@@ -581,14 +589,14 @@ test "b6e3 R3 P1-2..P1-5 & P2-5: monotonic usage next_req_id across clear/drop_w
     ("history", base_codec::json_obj([("days", base_codec::json_arr([base_codec::json_obj([("day", base_codec::json_str(today_day)), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5")), ("tokens", base_codec::json_int(750)), ("calls", base_codec::json_int(5))])])), ("cards", base_codec::json_int(3))])),
   ]))
   // Note: CarryStation.answer answers the first matching unanswered path; answer req #2 FIRST with poisoned body, then req #3 with valid_usage!
-  st.answer(st.seen[1], 200, "{\"from\":1,\"rows\":[]}")
+  st.answer(bp_usage_requests(st)[1], 200, "{\"from\":1,\"rows\":[]}")
   let _ = rt.run_ready()
   let after_stale = match store::get_station_doc(core.db, st_addr, kind="usage") {
     sql::SqlResult::Ok(opt) => opt
     sql::SqlResult::Err(_) => None
   }
   b6e3_up_must(after_stale.is_none(), "stale 200 from req #2 before clear() was ignored and did NOT write SQLite")
-  st.answer(st.seen[2], 200, valid_usage)
+  st.answer(bp_usage_requests(st)[2], 200, valid_usage)
   let _ = rt.run_ready()
 
   // 2. [P1-4] Valid `rows`/`history` already cached -> next full `GET /usage` returns 200 + empty `""` or truncated JSON `"{\"rows\":[1"` -> cached doc preserved & exponential backoff scheduled!
@@ -601,8 +609,8 @@ test "b6e3 R3 P1-2..P1-5 & P2-5: monotonic usage next_req_id across clear/drop_w
   }
   core.fetch_station_usage(st_addr)
   let _ = rt.run_ready()
-  b6e3_up_must(st.seen.length() == 4, "req #4 sent")
-  st.answer(st.seen[3], 200, "")
+  b6e3_up_must(bp_usage_requests(st).length() == 4, "req #4 sent")
+  st.answer(bp_usage_requests(st)[3], 200, "")
   let _ = rt.run_ready()
   let held_after_empty = match store::get_station_doc(core.db, st_addr, kind="usage") {
     sql::SqlResult::Ok(Some(r)) => r.json
@@ -611,8 +619,8 @@ test "b6e3 R3 P1-2..P1-5 & P2-5: monotonic usage next_req_id across clear/drop_w
   b6e3_up_must(held_after_empty.contains("s-keep") && held_after_empty.contains("\"cards\":3"), "200 empty body preserved existing rows & history: " + held_after_empty)
   rt.advance(1000)
   let _ = rt.run_ready()
-  b6e3_up_must(st.seen.length() == 5, "200 empty body scheduled 1000ms backoff retry #5")
-  st.answer(st.seen[4], 200, "{\"rows\":[1,2")
+  b6e3_up_must(bp_usage_requests(st).length() == 5, "200 empty body scheduled 1000ms backoff retry #5")
+  st.answer(bp_usage_requests(st)[4], 200, "{\"rows\":[1,2")
   let _ = rt.run_ready()
   let held_after_trunc = match store::get_station_doc(core.db, st_addr, kind="usage") {
     sql::SqlResult::Ok(Some(r)) => r.json
@@ -621,8 +629,8 @@ test "b6e3 R3 P1-2..P1-5 & P2-5: monotonic usage next_req_id across clear/drop_w
   b6e3_up_must(held_after_trunc.contains("s-keep") && held_after_trunc.contains("\"cards\":3"), "200 truncated JSON preserved existing rows & history")
   rt.advance(2000)
   let _ = rt.run_ready()
-  b6e3_up_must(st.seen.length() == 6, "200 truncated JSON scheduled 2000ms backoff retry #6")
-  st.answer(st.seen[5], 200, valid_usage)
+  b6e3_up_must(bp_usage_requests(st).length() == 6, "200 truncated JSON scheduled 2000ms backoff retry #6")
+  st.answer(bp_usage_requests(st)[5], 200, valid_usage)
   let _ = rt.run_ready()
 
   // 3. [P1-5] `overview` quota update alone (`20 -> 70`) pushes `usage` subscription (`id: 1`) with updated `accounts[0].quota`!
@@ -651,12 +659,12 @@ test "b6e3 R3 P1-2..P1-5 & P2-5: monotonic usage next_req_id across clear/drop_w
   let _ = core_conf.handle_wire("{\"id\":20,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":7}}")
   let _ = core_conf.handle_wire("{\"id\":21,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + OPS_WS + "\"}}")
   let _ = rt.run_ready()
-  b6e3_up_must(st_conf.seen.length() == 0, "no GET /usage while PendingAuthConfirm unconfirmed")
+  b6e3_up_must(bp_usage_requests(st_conf).length() == 0, "no GET /usage while PendingAuthConfirm unconfirmed")
   let _ = core_conf.confirm_cloud_auth_key(OPS_WS, "workspace:" + OPS_WS, cgen, captured_cred_epoch=2L)
   let _ = core_conf.confirm_cloud_auth_key(OPS_WS, "stations:" + OPS_WS, cgen, captured_cred_epoch=2L)
   let _ = core_conf.confirm_station_auth_key(OPS_WS, "chats:" + st_addr, cgen, 2L)
   let _ = rt.run_ready()
-  b6e3_up_must(st_conf.seen.length() == 1 && st_conf.seen[0].starts_with("GET /usage?from="), "confirm_station_auth_key(chats:<st>) automatically triggered first GET /usage: " + st_conf.seen.join(" | "))
+  b6e3_up_must(bp_usage_requests(st_conf).length() == 1 && bp_usage_requests(st_conf)[0].starts_with("GET /usage?from="), "confirm_station_auth_key(chats:<st>) automatically triggered first GET /usage: " + bp_usage_requests(st_conf).join(" | "))
 
   // 5. [P2-5] `stationUpdates` timer deduplication: repeated `overview` updates with identical `builtAt` keep `updates_wake_gen` unchanged!
   let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"Ops\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Studio\"}]}")
@@ -680,36 +688,36 @@ test "b6e3 R4 P1-2, P1-3, P1-4, P2-1, P2-2: authGen retry release, 200 {} empty-
   core1.note_station_link(addr1, ConnectionState::Connected)
   let _ = core1.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + OPS_WS + "\"}}")
   let _ = rt1.run_ready()
-  b6e3_up_must(st1.seen.length() == 1, "first GET")
-  st1.answer(st1.seen[0], 503, "{\"error\":\"busy\"}")
+  b6e3_up_must(bp_usage_requests(st1).length() == 1, "first GET")
+  st1.answer(bp_usage_requests(st1)[0], 503, "{\"error\":\"busy\"}")
   let _ = rt1.run_ready()
   let _ = core1.auth.bump_workspace(OPS_WS)
   // Even BEFORE the old backoff timer fires, an SSE `usage` event in the new `authGen` preempts the stale backoff slot immediately!
   core1.usage_event_told(addr1, base_codec::json_obj([]))
   let _ = rt1.run_ready()
   b6e3_up_must(
-    st1.seen.length() == 2 && core1.usage_slot(addr1).inflight_req_id != 0L && core1.usage_slot(addr1).inflight_gen == core1.station_gen(addr1),
+    bp_usage_requests(st1).length() == 2 && core1.usage_slot(addr1).inflight_req_id != 0L && core1.usage_slot(addr1).inflight_gen == core1.station_gen(addr1),
     "usage event in new authGen immediately preempted stale backoff slot and dispatched fresh GET",
   )
 
   // Also verify in-flight HTTP callback across `bump_workspace` never commits stale 200 to SQLite `usage`, and immediately re-fetches for active subscriber!
   let _ = core1.auth.bump_workspace(OPS_WS)
-  st1.answer(st1.seen[1], 200, "{\"rows\":[{\"day\":\"2026-10-08\",\"user\":\"alice@example.com\",\"tokens\":99}]}")
+  st1.answer(bp_usage_requests(st1)[1], 200, "{\"rows\":[{\"day\":\"2026-10-08\",\"user\":\"alice@example.com\",\"tokens\":99}]}")
   let _ = rt1.run_ready()
   let stale_doc = match store::get_station_doc(core1.db, addr1, kind="usage") {
     sql::SqlResult::Ok(Some(_)) => true
     _ => false
   }
   b6e3_up_must(
-    !stale_doc && st1.seen.length() == 3 && core1.usage_slot(addr1).inflight_gen == core1.station_gen(addr1),
+    !stale_doc && bp_usage_requests(st1).length() == 3 && core1.usage_slot(addr1).inflight_gen == core1.station_gen(addr1),
     "stale 200 rejected without writing SQLite usage and new authGen fetch issued immediately",
   )
   // When unsubscribed, stale HTTP callback releases `inflight_req_id = 0L` without issuing another fetch:
   let _ = core1.handle_wire("{\"id\":10,\"unsubscribe\":true}")
   let _ = core1.auth.bump_workspace(OPS_WS)
-  st1.answer(st1.seen[2], 200, "{\"rows\":[]}")
+  st1.answer(bp_usage_requests(st1)[2], 200, "{\"rows\":[]}")
   let _ = rt1.run_ready()
-  b6e3_up_must(core1.usage_slot(addr1).inflight_req_id == 0L && st1.seen.length() == 3, "unsubscribed stale callback released inflight_req_id == 0L")
+  b6e3_up_must(core1.usage_slot(addr1).inflight_req_id == 0L && bp_usage_requests(st1).length() == 3, "unsubscribed stale callback released inflight_req_id == 0L")
 
   // 2. [P1-3 · Sol P1-3] HTTP 200 `{}` empty object is rejected (preserving held usage doc & backing off), while `200 {"rows":[]}` succeeds!
   let rt2 = effect::Runtime::new()
@@ -862,8 +870,8 @@ test "b6e3 R5 P1-3, P2-1, P2-3: Astra #3 inflight_gen preemption on auth confirm
   core.note_station_link(addr, ConnectionState::Connected)
   let _ = core.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + OPS_WS + "\"}}")
   let _ = rt.run_ready()
-  b6e3_up_must(st.seen.length() == 1, "first GET /usage sent")
-  st.answer(st.seen[0], 503, "{\"error\":\"busy\"}")
+  b6e3_up_must(bp_usage_requests(st).length() == 1, "first GET /usage sent")
+  st.answer(bp_usage_requests(st)[0], 503, "{\"error\":\"busy\"}")
   let _ = rt.run_ready()
 
   let expected = core.auth.workspace_auth_gen(OPS_WS).to_int64() + 1L
@@ -874,13 +882,13 @@ test "b6e3 R5 P1-3, P2-1, P2-3: Astra #3 inflight_gen preemption on auth confirm
   let _ = core.confirm_station_auth_key(OPS_WS, "chats:" + addr, expected, 2L)
   let _ = rt.run_ready()
   b6e3_up_must(
-    st.seen.length() == 2 && core.usage_slot(addr).inflight_gen == core.station_gen(addr),
-    "confirming new authGen immediately preempted old backoff slot and issued 2nd GET /usage: " + st.seen.join(","),
+    bp_usage_requests(st).length() == 2 && core.usage_slot(addr).inflight_gen == core.station_gen(addr),
+    "confirming new authGen immediately preempted old backoff slot and issued 2nd GET /usage: " + bp_usage_requests(st).join(","),
   )
   // Advancing past old 1000ms backoff timer must NOT clobber req #2 or fire a duplicate 3rd request!
   rt.advance(60000)
   let _ = rt.run_ready()
-  b6e3_up_must(st.seen.length() == 2 && core.usage_slot(addr).inflight_req_id != 0L, "old backoff timer exited with 0 side effects")
+  b6e3_up_must(bp_usage_requests(st).length() == 2 && core.usage_slot(addr).inflight_req_id != 0L, "old backoff timer exited with 0 side effects")
 
   // 2. [Astra R4 Probe #4 · Sol P2-1] One-row snapshot on single station runs fleet SQL queries ONCE (3 queries, NOT 6)!
   let rt_f = effect::Runtime::new()

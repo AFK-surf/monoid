@@ -207,9 +207,11 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
 /// A topic subscribed to (`topics.ts` `resume`): what its station is asked as it is shown.
 fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.station_topic_shown(topic)
+  if archive_topic(topic.name) { self.archive_topics_moved(topic) }
   self.host_topics_moved(topic)
   self.transcript_topic_shown(topic)
   if topic_has_minute_words(topic) { self.topic_clock_follow(showing=true) }
+  if topic.name == "profilesOverview" { self.view_refresh.cancel_profiles_eviction(self.profiles_overview_scope(topic)) }
   if topic.name == "profilePace" || topic.name == "profilesOverview" || topic.name == "modelCache" {
     self.profile_pace_shown(topic)
   }
@@ -298,6 +300,7 @@ fn ClientCore::station_stream_opened(
 ) -> Unit {
   self.station_contact(st).heard(self.choose_now(), self.rt, self.station_contact_due)
   self.downloads_station_back(st)
+  if resumed { self.archive_tune(st) } else { self.archive_changed(st) }
   self.fill_station_back(st)
   self.read_profile_pace_if_shown(st)
   if !resumed {
@@ -502,6 +505,10 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
 
 /// A topic no longer subscribed to (`topics.ts` `stop`), the core's own or a runtime's: what was read for it let go.
 pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
+  if archive_topic(topic.name) { self.archive_topics_moved(topic) }
+  let key = protocol::topic_key(topic)
+  if !self.topic_held_now(key) { self.choose.records_by_topic.remove(key) }
+  if topic.name == "profilesOverview" { self.profiles_overview_hidden(topic) }
   self.host_topics_moved(topic)
   self.transcripts_hidden(topic)
   if topic_has_minute_words(topic) || topic.name == "profiles" { self.topic_clock_follow() }

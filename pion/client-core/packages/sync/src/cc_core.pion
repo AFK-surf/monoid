@@ -82,6 +82,10 @@ pub struct ClientCore {
   chat_peeks : ChatPeekStore
   // what searches shown found on each station (`stationSearch`, cc_station_search.pion)
   station_searches : StationSearches
+  mut cloud_me_changes : CloudMeChanges
+  archives : Map[String, ArchiveSlot]
+  view_refresh : ViewRefresh
+  archives_unconfirmed : Map[String, Bool]
   // what each station said of the transfers into its drive (`driveTransfers`, cc_drive_transfers.pion)
   drive_transfers : DriveTransfersStore
   // what each station said of its screens and terminals (`screens`, `terminals`, cc_station_screens.pion)
@@ -436,6 +440,10 @@ pub fn ClientCore::new(
     inflight_confirm_refresh: Map::new(),
     chat_peeks: ChatPeekStore::new(),
     station_searches: StationSearches::new(on_frame_wake),
+    cloud_me_changes: CloudMeChanges::{ account: false, workspaces: [] },
+    archives: Map::new(),
+    view_refresh: ViewRefresh::new(),
+    archives_unconfirmed: Map::new(),
     drive_transfers: DriveTransfersStore::new(),
     screens: ScreensStore::new(),
     rigs_devices: RigsDevicesStore::new(),
@@ -678,6 +686,7 @@ pub fn ClientCore::new(
 }
 
 fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
+  self.local_outbox.on_archive_changed = fn(st : String) -> Unit { self.archive_changed(st) }
   self.local_outbox.on_pending_made = fn(st : String, ckey : String) -> Unit {
     let want_sess = if ckey.starts_with("new:") { ckey } else { "new:" + ckey }
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {

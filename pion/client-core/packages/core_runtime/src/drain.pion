@@ -376,6 +376,16 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     // (a wizard's model control changed: where its bot was made by scanning, the connect is added, `hooks.ready`)
     sess.core.forms_station_changed("")
   }
+  let choices = sess.core.take_choice_record_refreshes()
+  if !choose_touched {
+    let names : Map[String, Bool] = Map::new()
+    for key in choices.keys() {
+      match choices.get(key) { Some(name) => names.set(name, true); None => () }
+    }
+    for name in names.keys() {
+      emit_topic_refresh(sess, name, only=fn(topic) { choices.contains(protocol::topic_key(topic)) })
+    }
+  }
   // a form changed, or what it reads did (its station's overview, the model control of the connect being added)
   if sess.core.take_forms_touched() || choose_touched {
     emit_form_topics_refresh(sess)

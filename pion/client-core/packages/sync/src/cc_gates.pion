@@ -86,6 +86,7 @@ fn ClientCore::refresh_subs_for_confirmed_key(
     let st = resource_key.slice(6, resource_key.length())
     if st.length() > 0 {
       self.refresh_active_station_topic_keys(st)
+      self.archive_tune(st)
     }
   }
   match self.on_auth_key_confirmed {

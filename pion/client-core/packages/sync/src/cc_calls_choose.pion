@@ -526,7 +526,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     }
     self.choose_keep_choice(scope_ws, id, final_next)
   }
-  self.choose_changed()
+  if any_field { self.choose_changed() }
   Ok(())
 }
 
@@ -817,7 +817,6 @@ fn ClientCore::choose_migrate(self : ClientCore, params : base_codec::Json) -> U
 /// `setDefaultTui` (`pick.defaultTui`): the device's preference; a chat or preset with a model keeps its own.
 fn ClientCore::choose_set_default_tui(self : ClientCore, on : Bool) -> Unit {
   self.choose_put("defaultTui", Some(base_codec::json_bool(on)))
-  self.choose_changed()
 }
 
 /// What starring a model in `scope` tells (`views/presets.ts` `carryAll(…, "stars")`), where its host carries them.

@@ -343,27 +343,29 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
       }
       let arch_from = if synthetic_clock { 1L } else { today_from - 8L * 86400000L }
       let off_ms = offset.to_int64() * 60000L
-      match self.db.all(
-        views::sql_fleet_archived_days(),
-        params=[base_codec::json_str(st), base_codec::json_int64(off_ms), base_codec::json_int64(86400000L), base_codec::json_int64(arch_from)],
-      ) {
-        sql::SqlResult::Ok(arows) => {
-          for r_i in 0..<arows.length() {
-            let row = arows[r_i]
-            match sql::col_opt_int64(row, 0) {
-              Some(day_idx) => {
-                let cnt = sql::col_int(row, 1)
-                if cnt > 0 {
-                  let raw_at = day_idx * 86400000L - off_ms + 43200000L
-                  let eff_at = if synthetic_clock && raw_at < 946684800000L { now_ms } else { raw_at }
-                  archived_days.push((eff_at, cnt))
+      if self.archive_rows_confirmed(st) {
+        match self.db.all(
+          views::sql_fleet_archived_days(),
+          params=[base_codec::json_str(st), base_codec::json_int64(off_ms), base_codec::json_int64(86400000L), base_codec::json_int64(arch_from)],
+        ) {
+          sql::SqlResult::Ok(arows) => {
+            for r_i in 0..<arows.length() {
+              let row = arows[r_i]
+              match sql::col_opt_int64(row, 0) {
+                Some(day_idx) => {
+                  let cnt = sql::col_int(row, 1)
+                  if cnt > 0 {
+                    let raw_at = day_idx * 86400000L - off_ms + 43200000L
+                    let eff_at = if synthetic_clock && raw_at < 946684800000L { now_ms } else { raw_at }
+                    archived_days.push((eff_at, cnt))
+                  }
                 }
+                None => ()
               }
-              None => ()
             }
           }
+          _ => ()
         }
-        _ => ()
       }
     }
     let (st_jobs, _) = if st_ok { self.jobs_for_station(st) } else { ([], false) }

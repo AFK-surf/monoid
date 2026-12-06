@@ -41,6 +41,25 @@ fn emit_refresh_for(
   }
 }
 
+/// Reconcile only pages that can read an effective /v1/me change. Aggregate topics read every owned workspace.
+fn emit_me_changes(sess : RuntimeSession) -> Unit {
+  let changes = sess.core.take_cloud_me_changes()
+  if changes.account {
+    emit_refresh_for(sess, sync::RefreshCause::AccountRecordChanged)
+  }
+  if changes.workspaces.length() == 0 { return }
+  for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {
+    emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
+      if topic.name == "joinable" || topic.name == "workspaces" { return true }
+      match protocol::topic_scope_of(topic) {
+        protocol::TopicScope::Workspace(ws) | protocol::TopicScope::VaultWorkspace(ws) | protocol::TopicScope::Vault(ws, _) =>
+        changes.workspaces.contains(ws)
+        _ => true
+      }
+    })
+  }
+}
+
 fn runtime_former_history_turn(sess : RuntimeSession) -> Bool {
   former_history_turn(sess.pool, changed=fn(sub : String, table : String, owners : Map[String,Bool]) -> Unit {
     if sess.core.db_account_sub != Some(sub) { return }
@@ -82,6 +101,10 @@ fn emit_topic_refresh(
         owners.contains(opt_str_param(params,"station").unwrap_or("") + "\u{01}" + opt_str_param(params,"key").unwrap_or(""))
       }
     }
+  }
+  if protocol::evaluate_topic_policy(protocol::Topic::{ name: topic_name, params: [] }).lazy_when_idle {
+    sess.core.queue_view_refresh(fn(t : protocol::Topic) -> Bool { t.name == topic_name && include(t) })
+    return
   }
   let deltas = if header_only && topic_name == "chats" { sess.core.refresh_chats_headers() } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
   for i in 0..<deltas.length() {

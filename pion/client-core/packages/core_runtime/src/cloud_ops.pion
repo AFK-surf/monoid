@@ -347,7 +347,7 @@ fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
         effect::Exit::Succeeded(Ok(me)) =>
         match sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=me_seq, now_ms=pion_core_wall_now_ms()) {
           Ok(true) => {
-            emit_refresh_for(sess, sync::RefreshCause::MeReread)
+            emit_me_changes(sess)
             let _ = reconcile_station_autodial(sess)
             read_linked_workspaces(sess)
             login_sessions_me_came(sess)
