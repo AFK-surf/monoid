@@ -25,6 +25,7 @@ pub struct ReadRecoveryState {
   in_flight : Map[String, (Int64, Int)]
   /// Monotonic generation counter across all `PUT /threads/:id/read` calls (never reset, so dropped/re-added stations reject stale callbacks).
   mut next_put_gen : Int64
+  summary_due : Map[String, Int64]
   /// Coalesced target queued while a `PUT /threads/:id/read` is in flight (`Option` via presence, `0` valid).
   queued_target : Map[String, Int]
   /// Last `upTo` auto-sent by `attend` while focused on `(station, thread)` (`attend.ts` `#reads`).
@@ -44,6 +45,7 @@ pub fn ReadRecoveryState::new() -> ReadRecoveryState {
     held_reads: Map::new(),
     in_flight: Map::new(),
     next_put_gen: 1L,
+    summary_due: Map::new(),
     queued_target: Map::new(),
     attend_sent: Map::new(),
     attend_failed: Map::new(),
@@ -70,6 +72,7 @@ pub fn ReadRecoveryState::clear(self : ReadRecoveryState) -> Unit {
   self.confirmed_reads.clear()
   self.held_reads.clear()
   self.in_flight.clear()
+  self.summary_due.clear()
   self.queued_target.clear()
   self.attend_sent.clear()
   self.attend_failed.clear()
@@ -101,6 +104,9 @@ pub fn ReadRecoveryState::drop_stations(self : ReadRecoveryState, stations : Arr
     let rk_pref = st + "\u{01}"
     drop_pref(self.held_reads, rk_pref)
     drop_pref_inflight(self.in_flight, rk_pref)
+    for key in self.summary_due.keys() {
+      if key.starts_with(rk_pref) { self.summary_due.remove(key) }
+    }
     drop_pref(self.queued_target, rk_pref)
     drop_pref(self.attend_sent, rk_pref)
     drop_pref(self.attend_failed, rk_pref)
@@ -173,6 +179,103 @@ pub fn ClientCore::drop_read_recovery_workspace(self : ClientCore, ws : String) 
         }
       }
     }
+  }
+}
+
+/// Purge all read-recovery and open-chat slot state for stations belonging to removed workspace `ws`.
+pub fn ClientCore::purge_read_recovery_workspace(self : ClientCore, ws : String) -> Unit {
+  self.drop_read_recovery_workspace(ws)
+  let mks = self.read_recovery.marks_loaded.keys()
+  for i in 0..<mks.length() {
+    let st = mks[i]
+    if self.membership.station_workspace(st, fallback_ws=self.workspace) == ws {
+      self.read_recovery.marks_loaded.remove(st)
+    }
+  }
+  let cks = self.read_recovery.confirmed_reads.keys()
+  for i in 0..<cks.length() {
+    let k = cks[i]
+    let sep = k.index_of(":")
+    if sep > 0 {
+      let st = k.slice(0, sep)
+      if self.membership.station_workspace(st, fallback_ws=self.workspace) == ws {
+        self.read_recovery.confirmed_reads.remove(k)
+      }
+    }
+  }
+  let sks = self.chat_open_sync.slots.keys()
+  for i in 0..<sks.length() {
+    let k = sks[i]
+    let sep = k.index_of("\u{01}")
+    if sep > 0 {
+      let st = k.slice(0, sep)
+      if self.membership.station_workspace(st, fallback_ws=self.workspace) == ws {
+        match self.chat_open_sync.slots.get(k) {
+          Some(s) => s.cancel_all()
+          None => ()
+        }
+        self.chat_open_sync.slots.remove(k)
+      }
+    }
+  }
+  let mkg = self.chat_open_sync.making.keys()
+  for i in 0..<mkg.length() {
+    let k = mkg[i]
+    let sep = k.index_of("\u{01}")
+    if sep > 0 {
+      let st = k.slice(0, sep)
+      if self.membership.station_workspace(st, fallback_ws=self.workspace) == ws {
+        self.chat_open_sync.making.remove(k)
+      }
+    }
+  }
+}
+
+/// Roll back any unconfirmed optimistic `held_reads` from `viewer_marks.reads` when `ClientCore::stop()` runs.
+pub fn ClientCore::rollback_unconfirmed_held_reads_on_stop(self : ClientCore) -> Unit {
+  let hks = self.read_recovery.held_reads.keys()
+  for i in 0..<hks.length() {
+    let rk = hks[i]
+    let sep = rk.index_of("\u{01}")
+    if sep > 0 {
+      let st = rk.slice(0, sep)
+      match base_codec::parse_int64_str(rk.slice(sep + 1, rk.length())) {
+        Some(th_i64) => {
+          let mk = rr_mark_key(st, th_i64.to_int())
+          match self.read_recovery.confirmed_reads.get(mk) {
+            Some(c) => self.viewer_marks.reads.set(mk, c)
+            None => self.viewer_marks.reads.remove(mk)
+          }
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+/// Clear `attend_failed` when a fresh wire `subscribe` opens a `chat` topic (`review10434 3/11`).
+pub fn ClientCore::note_fresh_chat_subscribe(self : ClientCore, topic : protocol::Topic) -> Unit {
+  if topic.name != "chat" {
+    return
+  }
+  let raw_st = topic_text(topic, "station")
+  let st = if raw_st.length() > 0 { raw_st } else { self.station }
+  let st_c = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  let th_opt : Option[Int] = match topic.param("thread") {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => {
+      let s0 = topic_text(topic, "session")
+      let sk = if s0.length() > 0 { s0 } else { topic_text(topic, "key") }
+      if sk.length() > 0 && !sk.starts_with("new:") {
+        self.lookup_thread_for_session(st_c, sk)
+      } else {
+        None
+      }
+    }
+  }
+  match th_opt {
+    Some(th) => self.clear_attend_failed_thread(st_c, th)
+    None => ()
   }
 }
 
@@ -410,7 +513,7 @@ pub fn ClientCore::read_thread_reconciled(
         }
         match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok((eff_read, eff_unread)) => {
+          sql::SqlResult::Ok((eff_read, eff_unread, _)) => {
             self.mark_thread_rows_dirty(st, thread)
             self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, eff_read, eff_unread))
             return sql::SqlResult::Ok(())
@@ -425,7 +528,7 @@ pub fn ClientCore::read_thread_reconciled(
   let tr = match tr_opt {
     Some(t) => t
     None => {
-      let (eff_read, eff_unread) = match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
+      let (eff_read, eff_unread, _) = match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(pair) => pair
       }
@@ -492,7 +595,7 @@ pub fn ClientCore::read_thread_reconciled(
   if self.read_recovery.in_flight.get(rk).is_some() {
     return sql::SqlResult::Ok(())
   }
-  self.pump_read_thread_k(st, thread, tr, from_attend)
+  self.pump_read_thread_k(st, thread, tr, from_attend, defer=from_attend)
   sql::SqlResult::Ok(())
 }
 
@@ -502,6 +605,7 @@ fn ClientCore::pump_read_thread_k(
   thread : Int,
   tr : StationTransport,
   from_attend : Bool,
+  defer : Bool = false,
 ) -> Unit {
   let rk = rr_thread_key(st, thread)
   let target = match self.read_recovery.queued_target.get(rk) {
@@ -527,7 +631,15 @@ fn ClientCore::pump_read_thread_k(
     None => Bytes::new(0)
   }
   let req_fn = tr.request_k
-  let _ = self.rt.fork_quiet_named("chat-read:" + st + ":" + thread.to_string(), fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let send_put = fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let still_ok = match self.read_recovery.in_flight.get(rk) {
+      Some((g, _)) => g == my_gen
+      None => false
+    }
+    if self.account_epoch != epoch || self.auth.workspace_auth_gen(ws) != gen || !still_ok || !self.can_read_station(st) {
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
     req_fn(req.method, req.path, [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       // Strictly verify `(account_epoch, authGen, my_gen)` (`P1-5`): if `st` was dropped and re-added at the same
       // address under the same `authGen`, `in_flight` no longer holds `my_gen`, so this stale callback is inert!
@@ -572,7 +684,8 @@ fn ClientCore::pump_read_thread_k(
           // and monotonic `shared_mark` in a single `Burst` tx (`store::update_thread_read`, `R5 P1-1/P1-2/P2-1`),
           // verifying `SqlResult::Ok` BEFORE advancing `confirmed_reads` or settling waiters.
           match store::update_thread_read(self.db, st, thread, target_conf, 0) {
-            sql::SqlResult::Ok((eff_read, eff_unread)) => {
+            sql::SqlResult::Ok((eff_read, eff_unread, needs_summary)) => {
+              if needs_summary { self.schedule_read_summary(st, thread, my_gen) }
               let conf_now = if eff_read > target_conf { eff_read } else { target_conf }
               self.read_recovery.confirmed_reads.set(mk, conf_now)
               self.read_recovery.attend_failed.remove(rk)
@@ -660,12 +773,25 @@ fn ClientCore::pump_read_thread_k(
         }
       }
       if self.read_recovery.queued_target.get(rk).is_some() {
-        self.pump_read_thread_k(st, thread, tr, from_attend)
+        self.pump_read_thread_k(st, thread, tr, from_attend, defer=false)
       } else {
         self.read_recovery.in_flight.remove(rk)
       }
       fk(effect::Exit::Succeeded(()))
     })
+  }
+  let _ = self.rt.fork_quiet_named("chat-read:" + st + ":" + thread.to_string(), fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if defer {
+      // timer: coalesce synchronous attend auto-read and abort cleanly if core stops or drops workspace in the same turn
+      effect::sleep_k(1, fn(sex : effect::Exit[Unit]) -> Unit {
+        match sex {
+          effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+          _ => send_put(fk)
+        }
+      })
+    } else {
+      send_put(fk)
+    }
   })
 }
 
@@ -694,10 +820,6 @@ pub fn ClientCore::attend_check_due_read(
   if up_to <= 0 {
     return
   }
-  let pos = self.effective_read_position(station, thread).unwrap_or(0)
-  if pos >= up_to {
-    return
-  }
   let rk = rr_thread_key(station, thread)
   if self.read_recovery.attend_sent.get(rk).unwrap_or(0) >= up_to {
     return
@@ -705,6 +827,10 @@ pub fn ClientCore::attend_check_due_read(
   match self.read_recovery.attend_failed.get(rk) {
     Some(failed_n) if up_to <= failed_n => return
     _ => ()
+  }
+  let pos = self.effective_read_position(station, thread).unwrap_or(0)
+  if pos >= up_to {
+    return
   }
   let _ = self.read_thread_reconciled(station, thread, up_to, unread_count=0, from_attend=true)
 }

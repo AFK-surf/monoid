@@ -192,3 +192,101 @@ pub fn share_account_signals(
     max_sessions_fn: base.max_sessions_fn,
   }
 }
+
+let SPENT_FOR_MS : Int64 = 300000L
+
+fn profile_signs_in(h : ProfileHealth) -> Bool {
+  match h.check {
+    Some(c) => c.state != "login" && c.state != "failed"
+    None => true
+  }
+}
+
+fn profile_can_run_now(h : ProfileHealth, model : Option[String], now_ms : Int64) -> Bool {
+  if !profile_signs_in(h) || quota_unavailable(h) {
+    return false
+  }
+  let eff_quota = quota_for_model(h.quota, model)
+  quota_used_max(eff_quota, now_ms) < 100
+}
+
+/// When profile `id`, unable to run `model` now, is expected to refill (`accounts.ts` `refillOf`).
+fn refill_of_profile(h : ProfileHealth, model : Option[String], now_ms : Int64, since_ms : Int64) -> Int64 {
+  let eff_quota = quota_for_model(h.quota, model)
+  let mut latest_reset : Option[Int64] = None
+  match eff_quota {
+    Some(q) => {
+      if !quota_overage_credits(eff_quota) {
+        for w in q.windows {
+          if w.used_percent >= 100 {
+            match w.resets_at {
+              Some(ra) if ra > now_ms => match latest_reset {
+                Some(cur) => if ra > cur { latest_reset = Some(ra) }
+                None => latest_reset = Some(ra)
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  match latest_reset {
+    Some(ra) => ra
+    None => {
+      let base = if since_ms > 0L { since_ms } else { now_ms }
+      base + SPENT_FOR_MS
+    }
+  }
+}
+
+/// Eligibility-aware `refillsAt` (`accounts.ts:1148`): computes earliest refill time across `own`,
+/// same-runtime `same`, and cross-runtime `across` candidates while skipping session-capped,
+/// disabled-runtime, and `tools_out` profiles so it never returns `now_ms` and triggers a 0ms spin.
+pub fn refills_at_for_candidates(
+  own_health : ProfileHealth,
+  own_runtime : String,
+  model : Option[String],
+  now_ms : Int64,
+  since_ms : Int64,
+  same : Array[Profile],
+  across : Array[Profile],
+  signals : PoolSignals,
+  disabled_runtimes : Array[String],
+  tools_out : (String, String) -> Bool,
+  runtimes_of : (Profile) -> Array[String],
+) -> Int64 {
+  let mut best = refill_of_profile(own_health, model, now_ms, since_ms)
+  let is_disabled = fn(rt : String) -> Bool {
+    for d in disabled_runtimes {
+      if d == rt { return true }
+    }
+    false
+  }
+  let is_capped = fn(p : Profile) -> Bool {
+    is_session_capped(p, (signals.max_sessions_fn)(p.id), (signals.load_fn)(p.id))
+  }
+  for p in same {
+    let h = (signals.health_fn)(p.id)
+    if !profile_signs_in(h) { continue }
+    let can_now = !is_disabled(own_runtime) && profile_can_run_now(h, model, now_ms) && !tools_out(p.id, own_runtime) && !is_capped(p)
+    let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms) }
+    if cand < best { best = cand }
+  }
+  for p in across {
+    let h = (signals.health_fn)(p.id)
+    if !profile_signs_in(h) { continue }
+    let mut has_rt = false
+    for r in runtimes_of(p) {
+      if r != own_runtime && !is_disabled(r) && !tools_out(p.id, r) {
+        has_rt = true
+        break
+      }
+    }
+    let can_now = profile_can_run_now(h, model, now_ms) && has_rt && !is_capped(p)
+    let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms) }
+    if cand < best { best = cand }
+  }
+  best
+}

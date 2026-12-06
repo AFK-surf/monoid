@@ -1,0 +1,446 @@
+// Parity tests for `wave4_p1` partial upgrades:
+// - `station/test/people-at-unused.test.ts`
+// - `station/test/policy-checks-bounded.test.ts`
+// - `station/test/pending-handed-bounded.test.ts`
+// - `station/test/pending-existence.test.ts`
+// - `station/test/policy-decisions-bounded.test.ts`
+
+import "base_codec"
+import "nodepath"
+import "readops_core"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+test "parity(people-at-unused): reopening older store never rebuilds unused indexes while existing stores preserve them" {
+  let sep = peer_path_sep()
+  for kind in ["entries_people_at", "closed_cards_at"] {
+    for size in [40, 400] {
+      let dir = nodepath::join(sep, [station_sys::tmpdir(), "pau-" + kind + "-" + size.to_string() + "-" + clock_monotonic_us().to_string()])
+      debug_assert(station_sys::mkdir_p(dir), "mkdir")
+      let path = nodepath::join(sep, [dir, "station.db"])
+      let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+      debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+      debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','p',1)").is_ok(), "thread")
+      debug_assert(
+        db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+          for n in 1..<(size + 1) {
+            if kind == "entries_people_at" {
+              let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,at) VALUES(1,?1,'message','person','p',?1)", [base_codec::json_int(n)])?
+            } else {
+              let _ = t.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,?1,'p',?1)", [base_codec::json_int(n)])?
+            }
+          }
+          Ok(())
+        }).is_ok(),
+        "seed rows",
+      )
+      debug_assert(db.exec("DROP INDEX IF EXISTS " + kind).is_ok(), "drop unused idx")
+      let _ = db.close()
+
+      let reopened = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+      let mut rebuilt_count = 0
+      reopened.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _changes : Int) -> Unit {
+        if sql.contains("CREATE INDEX") && sql.contains(kind) { rebuilt_count = rebuilt_count + 1 }
+      }))
+      debug_assert(station_store::init_schema(reopened, 1).is_ok(), "reopen init_schema")
+      reopened.set_query_observer(None)
+      debug_assert(rebuilt_count == 0, kind + " must never be rebuilt on reopen")
+      let has_idx = match reopened.has_schema("index", kind) { Ok(b) => b; Err(e) => panic(e.message) }
+      debug_assert(!has_idx, kind + " remains absent on reopen")
+      let _ = reopened.close()
+      let _ = station_sys::unlink(path)
+      let _ = station_sys::rmdir(dir)
+    }
+  }
+
+  // Existing store with both indexes keeps them usable by concurrent connections after reopen.
+  let dir = nodepath::join(sep, [station_sys::tmpdir(), "pau-keep-" + clock_monotonic_us().to_string()])
+  debug_assert(station_sys::mkdir_p(dir), "mkdir keep")
+  let path = nodepath::join(sep, [dir, "station.db"])
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+  debug_assert(!match db.has_schema("index", "entries_people_at") { Ok(b) => b; Err(e) => panic(e.message) }, "fresh omits entries_people_at")
+  debug_assert(!match db.has_schema("index", "closed_cards_at") { Ok(b) => b; Err(e) => panic(e.message) }, "fresh omits closed_cards_at")
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','old-writer',1);" +
+      "CREATE INDEX IF NOT EXISTS entries_people_at ON entries (at) WHERE author_kind = 'person' AND kind = 'message';" +
+      "CREATE INDEX IF NOT EXISTS closed_cards_at ON closed_cards (at);",
+    ).is_ok(),
+    "create legacy indexes",
+  )
+  let _ = db.close()
+
+  let old = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let reopened = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(reopened, 1).is_ok(), "reopen")
+  debug_assert(match reopened.has_schema("index", "entries_people_at") { Ok(b) => b; Err(e) => panic(e.message) }, "existing keeps entries_people_at")
+  debug_assert(match reopened.has_schema("index", "closed_cards_at") { Ok(b) => b; Err(e) => panic(e.message) }, "existing keeps closed_cards_at")
+  debug_assert(old.exec("INSERT INTO entries(thread,n,kind,author_kind,author,at) VALUES(1,1,'message','person','p',1)").is_ok(), "old insert entry")
+  debug_assert(old.exec("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,1,'p',1)").is_ok(), "old insert closed")
+  debug_assert(
+    match old.first("SELECT n FROM entries INDEXED BY entries_people_at WHERE author_kind='person' AND kind='message' AND at>=0", []) {
+      Ok(Some(r)) => int_column(r, "n") == 1L
+      _ => false
+    },
+    "old connection queries entries_people_at",
+  )
+  debug_assert(
+    match old.first("SELECT n FROM closed_cards INDEXED BY closed_cards_at WHERE at>=0", []) {
+      Ok(Some(r)) => int_column(r, "n") == 1L
+      _ => false
+    },
+    "old connection queries closed_cards_at",
+  )
+  let _ = old.close()
+  let _ = reopened.close()
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::rmdir(dir)
+}
+
+test "parity(policy-checks-bounded): 100 vs 1000 chats caps each option at 20 chats and keeps payload size bounded (< 400B delta)" {
+  let sizes : Array[Int] = []
+  let now = 1700000000000L
+  let since = now - 7L * 86400000L
+  for chats in [100, 1000] {
+    let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+    debug_assert(
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in 0..<chats {
+          let ws = if i % 3 == 0 { "elsewhere" } else { "mine" }
+          let key = "s" + i.to_string()
+          let _ = t.run(
+            "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc','/w',?1,1,1,?2)",
+            [base_codec::json_str(key), base_codec::json_str(ws)],
+          )?
+          let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES(?1,?2,?3)", [
+            base_codec::json_str(key),
+            sql_db::int64_to_json(now - 3L * 86400000L),
+            base_codec::json_str("{\"result\":{\"selected\":\"agent_work\"}}"),
+          ])?
+          let latest_res = if i % 5 == 0 {
+            "{\"error\":\"unreachable\"}"
+          } else {
+            let sel = if i % 2 == 0 { "complete" } else { "human_needed" }
+            let acc = if i % 4 == 0 { "true" } else { "false" }
+            "{\"result\":{\"selected\":\"" + sel + "\"},\"accepted\":" + acc + "}"
+          }
+          let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES(?1,?2,?3)", [
+            base_codec::json_str(key),
+            sql_db::int64_to_json(now - 86400000L + i.to_int64()),
+            base_codec::json_str(latest_res),
+          ])?
+          let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES(?1,?2,?3)", [
+            base_codec::json_str(key),
+            sql_db::int64_to_json(now - 30L * 86400000L),
+            base_codec::json_str("{\"result\":{\"selected\":\"uncertain\"}}"),
+          ])?
+        }
+        Ok(())
+      }).is_ok(),
+      "seed chats",
+    )
+    for is_home in [false, true] {
+      let args = base_codec::json_obj([
+        ("since", sql_db::int64_to_json(since)),
+        ("viewer", base_codec::json_obj([("workspace", base_codec::json_str("mine")), ("home", base_codec::json_bool(is_home))])),
+      ])
+      let raw = match readops_core::policy_checks_json_str(db, args) {
+        Ok(s) => s
+        Err(_) => panic("policy_checks_json_str failed")
+      }
+      let parsed = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+      match base_codec::json_get(parsed, "options") {
+        Some(Obj(opts)) => {
+          for pair in opts {
+            let (_, opt_val) = pair
+            match base_codec::json_get(opt_val, "chats") {
+              Some(Arr(cs)) => debug_assert(cs.length() <= 20, "option chats capped at 20")
+              _ => panic("expected chats array")
+            }
+          }
+        }
+        _ => panic("expected options object: " + raw)
+      }
+      if !is_home {
+        sizes.push(raw.length())
+      }
+    }
+    let _ = db.close()
+  }
+  debug_assert(sizes.length() == 2 && sizes[1] - sizes[0] < 400, "payload size growth must be < 400 bytes: " + sizes[0].to_string() + " -> " + sizes[1].to_string())
+}
+
+test "parity(pending-handed-bounded): 40 vs 4000 backlog vm_steps invariance and combined message+letter timestamp merge ordering" {
+  let sep = peer_path_sep()
+  let msg_steps : Array[Int] = []
+  let let_steps : Array[Int] = []
+  for size in [40, 4000] {
+    let dir = nodepath::join(sep, [station_sys::tmpdir(), "phb-" + size.to_string() + "-" + clock_monotonic_us().to_string()])
+    debug_assert(station_sys::mkdir_p(dir), "mkdir")
+    let path = nodepath::join(sep, [dir, "store.db"])
+    let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+    debug_assert(
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.exec(
+          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','ember','thread','claude','cc','/w','s1',1,1),('other','ember','thread','claude','cc','/w','other',1,1);" +
+          "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','c1',1),(2,'chat','CHAT','c2',1);" +
+          "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1),(2,'other','ember',1);",
+        )?
+        for i in 1..<(size + 1) {
+          let idx_s = i.to_string()
+          let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'person','p','hi',?1)", [base_codec::json_int(i), base_codec::json_str("d." + idx_s)])?
+          let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,?1,'s1',?1)", [base_codec::json_int(i)])?
+          let _ = t.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,?1,?2,'agent','a','note',?1,'{}')", [base_codec::json_int(i), base_codec::json_str("ld." + idx_s)])?
+          let _ = t.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,?1,'s1',?1)", [base_codec::json_int(i)])?
+          let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,?1,'message',?2,'person','p','hi',?1)", [base_codec::json_int(i), base_codec::json_str("o." + idx_s)])?
+          let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(2,?1,'other',NULL)", [base_codec::json_int(i)])?
+          let _ = t.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(2,?1,?2,'agent','a','note',?1,'{}')", [base_codec::json_int(i), base_codec::json_str("lo." + idx_s)])?
+          let _ = t.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(2,?1,'other',NULL)", [base_codec::json_int(i)])?
+          let n = size + i
+          let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'person','p','hi',?1)", [base_codec::json_int(n), base_codec::json_str("p." + idx_s)])?
+          let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,?1,'s1',NULL)", [base_codec::json_int(n)])?
+          let _ = t.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,?1,?2,'agent','a','note',?1,'{}')", [base_codec::json_int(n), base_codec::json_str("lp." + idx_s)])?
+          let _ = t.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,?1,'s1',NULL)", [base_codec::json_int(n)])?
+        }
+        Ok(())
+      }).is_ok(),
+      "seed backlog",
+    )
+    let _ = db.close()
+    let (fs_m, vm_m) = d4_measure_steps(path, station_store::PENDING_HANDED_MESSAGES_SQL, fn(s : Ptr) -> Unit {
+      let _ = sqlite3_bind_text(s, 1, "s1".as_cstr(), -1, ptr_null())
+      let _ = sqlite3_bind_int64(s, 2, 5L)
+    })
+    let (fs_l, vm_l) = d4_measure_steps(path, station_store::PENDING_HANDED_LETTERS_SQL, fn(s : Ptr) -> Unit {
+      let _ = sqlite3_bind_text(s, 1, "s1".as_cstr(), -1, ptr_null())
+      let _ = sqlite3_bind_int64(s, 2, 5L)
+    })
+    debug_assert(fs_m == 0 && fs_l == 0, "zero fullscan steps")
+    msg_steps.push(vm_m)
+    let_steps.push(vm_l)
+    let _ = station_sys::unlink(path)
+    let _ = station_sys::rmdir(dir)
+  }
+  debug_assert(msg_steps[1] <= msg_steps[0] + 64, "msg vm_steps bounded across 40 vs 4000: " + msg_steps[0].to_string() + " vs " + msg_steps[1].to_string())
+  debug_assert(let_steps[1] <= let_steps[0] + 64, "letter vm_steps bounded across 40 vs 4000: " + let_steps[0].to_string() + " vs " + let_steps[1].to_string())
+
+  // Combined message+letter timestamp merge ordering, orphan/delivered exclusion, and limit 3 & 0.
+  let mdb = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(mdb, 1).is_ok(), "init merge db")
+  debug_assert(
+    mdb.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','ember','thread','claude','cc','/w','s1',1,1);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','c1',1),(2,'chat','CHAT','unjoined',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','person','p','a',10),(1,2,'message','2.1','person','p','b',30),(1,3,'message','3.1','person','p','done',5),(2,1,'message','u.1','person','p','orphan',1);" +
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL),(1,2,'s1',NULL),(1,3,'s1',5),(2,1,'s1',NULL);" +
+      "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,1,'l.1','agent','a','L1',20,'{}'),(1,2,'l.2','agent','a','L2',30,'{}'),(1,3,'l.3','agent','a','L3',40,'{}');" +
+      "INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL),(1,2,'s1',NULL),(1,3,'s1',NULL);",
+    ).is_ok(),
+    "seed merge rows",
+  )
+  let msgs = match mdb.all(station_store::PENDING_HANDED_MESSAGES_SQL, [base_codec::json_str("s1"), base_codec::json_int(10)]) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  let lets = match mdb.all(station_store::PENDING_HANDED_LETTERS_SQL, [base_codec::json_str("s1"), base_codec::json_int(10)]) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  // Merge by (at, apart) ascending (messages before letters on ties, matching Store.pendingHanded).
+  let merged : Array[(Int64, Int64, Bool)] = []
+  let mut mi = 0
+  let mut li = 0
+  while mi < msgs.length() || li < lets.length() {
+    let take_msg = if mi >= msgs.length() { false } else if li >= lets.length() { true } else { int_column(msgs[mi], "at") <= int_column(lets[li], "at") }
+    if take_msg {
+      merged.push((int_column(msgs[mi], "thread"), int_column(msgs[mi], "n"), false))
+      mi = mi + 1
+    } else {
+      merged.push((int_column(lets[li], "thread"), int_column(lets[li], "n"), true))
+      li = li + 1
+    }
+  }
+  debug_assert(
+    merged == [(1L, 1L, false), (1L, 1L, true), (1L, 2L, false), (1L, 2L, true), (1L, 3L, true)],
+    "merged order matches Store.pendingHanded",
+  )
+  // Limit=0 returns empty for both production queries.
+  let lim0_m = match mdb.all(station_store::PENDING_HANDED_MESSAGES_SQL, [base_codec::json_str("s1"), base_codec::json_int(0)]) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  let lim0_l = match mdb.all(station_store::PENDING_HANDED_LETTERS_SQL, [base_codec::json_str("s1"), base_codec::json_int(0)]) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  debug_assert(lim0_m.length() == 0 && lim0_l.length() == 0, "limit=0 returns empty")
+  let _ = mdb.close()
+}
+
+test "parity(pending-existence): 2000 pending messages stops after 1 row, never reads body columns, and merges multi-session pending order" {
+  let sep = peer_path_sep()
+  let dir = nodepath::join(sep, [station_sys::tmpdir(), "pe-" + clock_monotonic_us().to_string()])
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let path = nodepath::join(sep, [dir, "store.db"])
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s','ember','thread','claude','cc','/w','s',1,1);" +
+        "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','ember','chat',1);" +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s','ember',1);",
+      )?
+      for n in 1..<2001 {
+        let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,?1,'message','person','a','body',?1)", [base_codec::json_int(n)])?
+        let _ = t.run("INSERT INTO deliveries(thread,n,session) VALUES(1,?1,'s')", [base_codec::json_int(n)])?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 2000",
+  )
+
+  // Verify HAS_PENDING_MESSAGE_SQL and HAS_PENDING_LETTER_SQL never select body columns.
+  for col in ["text", "attachments", "quotes"] {
+    debug_assert(!station_store::HAS_PENDING_MESSAGE_SQL.contains(col), "HAS_PENDING_MESSAGE_SQL must not read " + col)
+    debug_assert(!station_store::HAS_PENDING_LETTER_SQL.contains(col), "HAS_PENDING_LETTER_SQL must not read " + col)
+  }
+  let _ = db.close()
+
+  // Verify O(1) stop after 1 row on 2000 pending messages via sqlite3_stmt_status.
+  let (fs, vm) = d4_measure_steps(path, station_store::HAS_PENDING_MESSAGE_SQL, fn(s : Ptr) -> Unit {
+    let _ = sqlite3_bind_text(s, 1, "s".as_cstr(), -1, ptr_null())
+  })
+  debug_assert(fs == 0 && vm < 120, "O(1) existence check on 2000 rows: fs=" + fs.to_string() + " vm=" + vm.to_string())
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::rmdir(dir)
+
+  // Multi-session pending enumeration merges messages and letters in sorted order, once each.
+  let mdb = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(mdb, 1).is_ok(), "init mdb")
+  debug_assert(
+    mdb.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','ember','c',1);" +
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s',NULL),(1,2,'z',NULL),(1,3,'hidden',1);" +
+      "INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,1,'s',NULL),(1,2,'a',NULL),(1,3,'delivered',1);",
+    ).is_ok(),
+    "seed multi-session",
+  )
+  let pending_sql = "WITH RECURSIVE next_pending(session) AS (" +
+  " VALUES ((SELECT MIN(session) FROM (" +
+  "   SELECT session FROM (SELECT session FROM deliveries INDEXED BY deliveries_pending WHERE delivered_at IS NULL ORDER BY session LIMIT 1)" +
+  "   UNION ALL" +
+  "   SELECT session FROM (SELECT session FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE delivered_at IS NULL ORDER BY session LIMIT 1)" +
+  " )))" +
+  " UNION ALL" +
+  " SELECT (SELECT MIN(session) FROM (" +
+  "   SELECT session FROM (SELECT session FROM deliveries INDEXED BY deliveries_pending WHERE delivered_at IS NULL AND session > next_pending.session ORDER BY session LIMIT 1)" +
+  "   UNION ALL" +
+  "   SELECT session FROM (SELECT session FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE delivered_at IS NULL AND session > next_pending.session ORDER BY session LIMIT 1)" +
+  " )) FROM next_pending WHERE session IS NOT NULL" +
+  ") SELECT session FROM next_pending WHERE session IS NOT NULL"
+  let rows = match mdb.all(pending_sql, []) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  debug_assert(rows.length() == 3 && text_column(rows[0], "session") == "a" && text_column(rows[1], "session") == "s" && text_column(rows[2], "session") == "z", "merged sorted unique sessions")
+  let plan = sn_eqp(mdb, pending_sql, [])
+  debug_assert(plan.contains("deliveries_pending (session>?)") && plan.contains("letter_deliveries_pending (session>?)"), "seeks both pending indexes: " + plan)
+  let _ = mdb.close()
+}
+
+test "parity(policy-decisions-bounded): 100 vs 1000 unrelated checks stays O(1) via decision_checks_session, mode before global scan, and 64-bit id isolation" {
+  let sep = peer_path_sep()
+  let steps : Array[Int] = []
+  let fullscans : Array[Int] = []
+  for other_checks in [100, 1000] {
+    let dir = nodepath::join(sep, [station_sys::tmpdir(), "pdb-" + other_checks.to_string() + "-" + clock_monotonic_us().to_string()])
+    debug_assert(station_sys::mkdir_p(dir), "mkdir")
+    let path = nodepath::join(sep, [dir, "store.db"])
+    let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
+    debug_assert(
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.exec(
+          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('mine','ember','thread','claude','cc','/w','tm',1,1,'mine'),('other','ember','thread','claude','cc','/w','to',1,1,'elsewhere');",
+        )?
+        for _ in 0..<other_checks {
+          let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('other',100,'{}')", [])?
+        }
+        let _ = t.exec(
+          "INSERT INTO decision_checks(session,created_at,result) VALUES('mine',100,'{\"result\":{\"selected\":\"earlier\"}}');" +
+          "INSERT INTO decision_checks(session,created_at,result) VALUES('mine',90,'{\"result\":{\"selected\":\"latest\"}}');" +
+          "INSERT INTO decision_checks(session,created_at,result) VALUES('mine',10,'{\"result\":{\"selected\":\"old\"}}');" +
+          "INSERT INTO decision_checks(id,session,created_at,result) VALUES(9223372036854775806,'other',100,'{}');",
+        )?
+        Ok(())
+      }).is_ok(),
+      "seed checks",
+    )
+    let plan = sn_eqp(db, readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(50), base_codec::json_str("mine"), base_codec::json_int(0)])
+    debug_assert(plan.contains("sessions_by_connect"), "uses sessions_by_connect: " + plan)
+    debug_assert(plan.contains("decision_checks_session"), "uses decision_checks_session: " + plan)
+    let rows = match db.all(readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(50), base_codec::json_str("mine"), base_codec::json_int(0)]) {
+      Ok(xs) => xs
+      Err(e) => panic(e.message)
+    }
+    debug_assert(rows.length() == 1 && text_column(rows[0], "session") == "mine" && text_column(rows[0], "result").contains("latest"), "exact mine latest row (64-bit other id ignored)")
+    let _ = db.close()
+
+    let (fs, vm) = d4_measure_steps(path, readops_core::LATEST_DECISIONS_SCOPED_SQL, fn(s : Ptr) -> Unit {
+      let _ = sqlite3_bind_int64(s, 1, 50L)
+      let _ = sqlite3_bind_text(s, 2, "mine".as_cstr(), -1, ptr_null())
+      let _ = sqlite3_bind_int64(s, 3, 0L)
+    })
+    fullscans.push(fs)
+    steps.push(vm)
+    let _ = station_sys::unlink(path)
+    let _ = station_sys::rmdir(dir)
+  }
+  debug_assert(fullscans[1] == fullscans[0], "fullscan steps must stay invariant across 100 vs 1000 other checks: " + fullscans[0].to_string() + " vs " + fullscans[1].to_string())
+  debug_assert(steps[1] <= steps[0] + 128, "scoped decision vm_steps bounded across 100 vs 1000 other checks: " + steps[0].to_string() + " vs " + steps[1].to_string())
+
+  // Boundary scenarios (short window, 64/65 out-of-order, 64/65 sessions, 64/65 connects) match global LATEST_DECISIONS.
+  let scenarios : Array[(Int, Int, Int, Int)] = [
+    (1, 1, 4, 0),
+    (1, 1, 100, 64),
+    (1, 1, 100, 65),
+    (64, 1, 100, 0),
+    (65, 1, 100, 0),
+    (1, 64, 100, 0),
+    (1, 65, 100, 0),
+  ]
+  for sc in scenarios {
+    let (own, connects, other_c, old_after) = sc
+    let sdb = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(station_store::init_schema(sdb, 1).is_ok(), "init scenario")
+    debug_assert(
+      sdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in 0..<own {
+          let k = "mine-" + i.to_string()
+          let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'connect-0','thread','claude','cc','/w',?1,1,1,'mine')", [base_codec::json_str(k)])?
+        }
+        for i in 0..<connects {
+          let k = "other-" + i.to_string()
+          let c = "connect-" + i.to_string()
+          let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,'thread','claude','cc','/w',?1,1,1,'elsewhere')", [base_codec::json_str(k), base_codec::json_str(c)])?
+        }
+        for _ in 0..<other_c {
+          let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('other-0',100,'{}')", [])?
+        }
+        for i in 0..<own {
+          let k = "mine-" + i.to_string()
+          let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES(?1,?2,?3)", [base_codec::json_str(k), base_codec::json_int(100 + i), base_codec::json_str("{\"selected\":" + i.to_string() + "}")])?
+        }
+        for _ in 0..<old_after {
+          let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('mine-0',10,'{}')", [])?
+        }
+        Ok(())
+      }).is_ok(),
+      "seed scenario",
+    )
+    let scoped = match sdb.all(readops_core::LATEST_DECISIONS_SCOPED_SQL, [base_codec::json_int(50), base_codec::json_str("mine"), base_codec::json_int(0)]) {
+      Ok(xs) => xs
+      Err(e) => panic(e.message)
+    }
+    let fallback = match sdb.all(readops_core::LATEST_DECISIONS_SCOPED_FALLBACK_SQL, [base_codec::json_int(50), base_codec::json_str("mine"), base_codec::json_int(0)]) {
+      Ok(xs) => xs
+      Err(e) => panic(e.message)
+    }
+    debug_assert(scoped.length() == own && scoped.length() == fallback.length(), "scoped matches fallback across boundary scenario")
+    for idx in 0..<scoped.length() {
+      debug_assert(text_column(scoped[idx], "session") == text_column(fallback[idx], "session") && int_column(scoped[idx], "id") == int_column(fallback[idx], "id"), "row parity")
+    }
+    let _ = sdb.close()
+  }
+}

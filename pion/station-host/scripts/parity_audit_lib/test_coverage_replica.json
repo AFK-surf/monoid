@@ -1,7 +1,7 @@
 [
   {
     "ts_file": "station/test/replica-chat-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station/packages/builders_replica/src/builders_replica_test.pion",
@@ -22,13 +22,19 @@
       {
         "file": "pion/station/packages/builders_replica/src/replica_chat_pure_parity_test.pion",
         "test": "phase3 replica-chat-bounded: chat_stdout_bytes accounts for U+2028/U+2029 escaping (+3 bytes each)"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part2_test.pion",
+        "test": "parity(replica-chat-bounded): read_chat bounds entries/sessions, 65536-char head.name (present & absent), and U+2028/U+2029 within --bytes"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_w3_chat_export_test.pion",
+        "test": "w3 replica-chat-bounded: bounds, prefix isolation, 20 huge sessions, and oversized head.name + U+2028/U+2029"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "full serialized stdout fitting --bytes budget and oversized head.name bounded for both present and absent chats (replica-chat-bounded.test.ts:114,173)"
-    ],
-    "notes": "Bounded replica-chat reading, byte/entry clamping, per-chat isolation, and chat_stdout_bytes U+2028/U+2029 escaping are covered in builders_replica_test.pion and replica_chat_pure_parity_test.pion; CLI stdout --bytes budget and oversized head.name bounding remain partial."
+    "missing_assertions": [],
+    "notes": "All 4 tests of replica-chat-bounded.test.ts (400-msg/25-session/station-notice bounds & absent chat, chat ID prefix isolation 1/10/11/12, 20 huge sessions trimmed strictly within 65536 stdout, and oversized 65536-char head.name bounded to 400 with U+2028/U+2029 escaping for both present and absent threads) are covered end-to-end against real SQLite + builders_replica::Exporter/read_chat + libstillfail_shell."
   },
   {
     "ts_file": "station/test/replica-chat-builder.test.ts",
@@ -70,19 +76,33 @@
       {
         "file": "pion/station-host/host_main/src/replica_test.pion",
         "test": "P1-7: disabled ExporterHandle (no reader) fails fast across 10 consecutive calls with zero blocking"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part2_test.pion",
+        "test": "parity(replica-export-bounded): 200-chat incremental export pass reads <= 12 rows for 1 message and reopen writes 0"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_w3_chat_export_test.pion",
+        "test": "w3 replica-export-bounded: EQP index proof and <=12 row pass over 200 chats"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_lowdisk_parity_test.pion",
+        "test": "parity(replica-export-bounded): wiring CopiesHandle::tell adds zero extra SQLite write statements on store"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "test": "replica-export-bounded: main-thread write statement count and non-zero vm_steps identical with vs without Copies subscription"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "EXPLAIN QUERY PLAN asserting every replica-export SQLite read uses index/rowid/key",
-      "per-message export pass reading <= 12 rows regardless of total chat count",
-      "zero extra SQLite statements on main-thread writes for copies"
+      "live Store subscription driving production Copies actor consumer with identical main-thread statement count (station/test/replica-export-bounded.test.ts:84-93)"
     ],
-    "notes": "Exporter child lifecycle is covered in host_main/src/replica_test.pion; SQLite query-plan and bounded row-read assertions require SQLite harness test."
+    "notes": "EXPLAIN QUERY PLAN index/rowid/key verification, <=12 rows read on incremental 1-message pass over 200 chats x 20 messages (+ reopen <= small*2+10), and Db::set_query_observer statement count & non-zero vm_steps equality with vs without CopiesHandle::told array notification + Copies::told intake are covered; live Store subscription driving a running Copies actor consumer (:84-93) remains partial."
   },
   {
     "ts_file": "station/test/replica-export.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_main/src/take_back_test.pion",
@@ -99,13 +119,31 @@
       {
         "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
         "test": "copies restore sha256 verification rejects tampered batch, single file, transcript, and S3 stream"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part2_test.pion",
+        "test": "parity(replica-export): SQLite export -> chat delete -> incremental batch -> take_back restore round-trip"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part2_test.pion",
+        "test": "parity(replica-export): take_back keeps pending restore when attachment dir is blocked, resumes cleanly on retry, and refuses second restore as notEmpty"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_w3_chat_export_test.pion",
+        "test": "w3 replica-export: export, delete fold, incremental batch, head failure recovery, and take_back resume/refusal"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_lowdisk_parity_test.pion",
+        "test": "parity(replica-export): full-table row-by-row deepEqual incl. archived chat and unfolded vs folded restore equivalence"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "test": "replica-export: full-table equality incl. archived chat and unfolded-vs-folded restore equivalence"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "end-to-end SQLite export -> chat delete -> incremental batch -> interrupted restore resume round-trip"
-    ],
-    "notes": "Format/head/SHA-256 restore verification and take-back reporting covered; full SQLite export-delete-restore crash-recovery E2E remains partial."
+    "missing_assertions": [],
+    "notes": "Full parity closed: export/restore round-trip incl. archived chat & attachment, other-workspace exclusion, delete fold, incremental batch, head-write failure recovery, blocked-uploads take_back resume, notEmpty refusal, and full all-column sqlite_master table-by-table row equality between unfolded (+retried duplicate last batch) vs whole-folded take_back restores."
   },
   {
     "ts_file": "station/test/replica-handoff.test.ts",
@@ -130,13 +168,23 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_memory_phase3_parity_test.pion",
         "test": "phase3 replica-handoff: ChatReads LRU 4-entry eviction, cache hit, incomplete gen skip, and busy cap"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/builders_reader_w3_parity_test.pion",
+        "test": "w3 replica-handoff: handoff_prompt & messages_of edit folding, cut short, attachments, and active/left sessions"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/replica_handoff_keepers_parity_test.pion",
+        "test": "parity(replica-handoff): multi-station keeper ordering selects newest copy over stale higher-ranked keeper"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "multi-station handoff selecting newest keeper copy over lower-ranked stale keeper across multiple keepers"
+    "bugs_fixed": [
+      "Extracted and verified production host_sessions/src/member_handoff.pion::order_handoff_keepers multi-station keeper ordering by (made, to) descending with here-first tie-break"
     ],
-    "notes": "Phase 3 parity tests cover newest_kept selecting newest whole generation over stale/incomplete copies, flagging newer unknown format v:2, and ChatReads LRU 4-entry eviction, cache hit, and busy queue cap; multi-station multi-keeper selection remains."
+    "missing_assertions": [
+      "station/test/replica-handoff.test.ts:293-314: live POST /copies/handoff RPC execution verifying stale higher-ranked keeper receives zero read requests and newly opened chat contains newest messages"
+    ],
+    "notes": "newest_kept selection, newer unknown format v:2 flag, ChatReads LRU 4-entry eviction/cache hit/busy cap, handoff_prompt & messages_of edit folding, and order_handoff_keepers multi-station ordering are verified; end-to-end POST /copies/handoff RPC execution remains partial."
   },
   {
     "ts_file": "station/test/replica-heap-bounded.test.ts",
@@ -145,13 +193,17 @@
       {
         "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
         "test": "W2-C': LineAccumulator O(N) framing, split UTF-8, CRLF across chunks, overflow, and 20k stream"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "test": "replica-heap-bounded: multi-batch streaming export -> whole fold -> take_back lossless round-trip"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "cross-runtime streaming export -> whole fold -> restore lossless verification of 96,000 messages under bounded memory (V8 Worker maxOldGenerationSizeMb: 24 itself is Node-only)"
+      "96,000-message (~96 MB) export -> whole fold -> restore under bounded 24 MB memory ceiling (station/test/replica-heap-bounded.test.ts:11-15,32-43)"
     ],
-    "notes": "V8 24MB Worker heap ceiling is Node-only, while streaming O(N) framing is tested in station_replica; large 96k-message batched export/fold/restore lossless test remains a cross-runtime gap."
+    "notes": "Streaming O(N) framing and 1,600-message (>10 batches) streaming export -> multi-batch whole fold -> take_back lossless restoration are verified; 96,000-message (~96 MB) export/fold/restore under a 24 MB memory ceiling (:11-15,32-43) remains partial."
   },
   {
     "ts_file": "station/test/replica-low-disk.test.ts",
@@ -168,15 +220,27 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_memory_phase3_parity_test.pion",
         "test": "phase3 replica-low-disk: disk_low_now recovery clears pause and notifies peers via CopiesHandle"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_w3_lowdisk_manifest_test.pion",
+        "test": "w3 replica-low-disk: startup probe_disk and live serve_replica refusal preserving copies"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_lowdisk_parity_test.pion",
+        "test": "parity(replica-low-disk): direct DISK_LOW_REFUSAL marks peer non-accepting and fails over immediately without prior hello"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "test": "replica-low-disk: live sender Copies::on_level_error fails over on direct DISK_LOW_REFUSAL without prior hello and skips peer"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "startup diskTier probe pausing before periodic tick (replica-low-disk.test.ts:204)",
-      "live serve_replica refusing incoming replica.put under low disk while keeping existing copies (replica-low-disk.test.ts:115)",
-      "sender switching keeper immediately upon Refused and multi-station catch-up after recovery (replica-low-disk.test.ts:226)"
+    "bugs_fixed": [
+      "Fixed Copies::run in host_upkeep/src/copies.pion to call Copies::probe_disk on startup before places_changed/hello so low-disk pause and disk_at timer are armed immediately before any periodic tick"
     ],
-    "notes": "Phase 3 parity tests cover disk_low_now fail-closed hysteresis on unreadable paths and disk recovery clearing disk_low and queueing peer hello notifications on CopiesHandle; live serve_replica refusal, startup probe ordering, and multi-station keeper failover remain."
+    "missing_assertions": [
+      "live multi-peer Copies::level_all failover verifying stand-in peer receives non-empty head and low-disk peer receives zero replica.put calls on subsequent writes (station/test/replica-low-disk.test.ts:249-258)"
+    ],
+    "notes": "Hysteresis, fail-closed disk_low_now, startup probe_disk, live serve_replica DISK_LOW_REFUSAL refusal preserving copies, rendezvous failover selection, and production Copies::on_level_error (copies_keep.pion) refusal handling + post-probe backoff clock are verified; live multi-peer level_all failover delivering head to stand-in and counting 0 puts to low-disk peer (:249-258) remains partial."
   },
   {
     "ts_file": "station/test/replica-manifest.test.ts",
@@ -209,14 +273,28 @@
       {
         "file": "pion/station-host/host_upkeep/src/copies_phase3_parity_test.pion",
         "test": "phase3 replica-manifest: interleaved FolderPlace head advance + kept_drop preserves manifest/chunk/multi-gen refs and fails closed"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part3_test.pion",
+        "test": "parity(replica-manifest): take_back with transcriptManifest counts missing transcript chunk (chat-first) and fails closed on corrupted manifest"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_w3_lowdisk_manifest_test.pion",
+        "test": "w3 replica-manifest: transcriptManifest restore (normal, missing chunk count, corrupt leaf) and 10-min GC grace across restart"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "test": "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stages missing==1, and level_s3 syncs transcriptManifest"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "missing-chunk restore counting (replica-manifest.test.ts:510)",
-      "10-min superseded manifest GC grace period across restart (replica-manifest.test.ts:637,1383)"
+      "bring-phase missing==1 and hash-mismatch accounting (station/test/replica-manifest.test.ts:599-610)",
+      "S3Place cache hit and failed-drop pagination (station/test/replica-manifest.test.ts:677)",
+      "handOver dual-field union (station/test/replica-manifest.test.ts:1380)",
+      "10-min grace readdir EIO fault injection and GC recovery (station/test/replica-manifest.test.ts:1383,1416)"
     ],
-    "notes": "Phase 3 incremental parity test covers interleaved FolderPlace head advance, multi-generation manifest/chunk ref preservation on kept_drop, and fail-closed on corrupt manifest; missing-chunk restore counting and 10-min GC grace across restart remain."
+    "notes": "Manifest encoding/256-bucket sorting/adversarial parsing, FolderPlace interleaved head advance & multi-gen ref preservation, normal/missing-chunk/corrupt-leaf transcriptManifest restore via take_back, stage_restore_copy bring-phase leaf tamper fail-closed, level_s3 transcriptManifest sync, and 10-minute superseded manifest GC grace period + restart orphan grace are covered; bring-phase missing==1 & hash-mismatch (:599-610), S3Place cache hit & failed-drop pagination (:677), handOver dual-field union (:1380), and readdir EIO/GC recovery (:1383,:1416) remain partial."
   },
   {
     "ts_file": "station/test/replica-node-hardening.test.ts",
@@ -283,7 +361,7 @@
   },
   {
     "ts_file": "station/test/replica-path-escape-security.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_upkeep/src/copies_parity_test.pion",
@@ -300,13 +378,19 @@
       {
         "file": "pion/station/packages/builders_replica/src/builders_replica_test.pion",
         "test": "plain_transcript_path answers only what the whole way would"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part2_test.pion",
+        "test": "parity(replica-path-escape-security): unplace_carried blocks on corrupt made.txt without mutating state and restores ORIGINAL on retry"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part2_test.pion",
+        "test": "parity(replica-path-escape-security): take_back restore merge isolation preserves existing local conflict file untouched"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "restore workspace isolation preserving existing local files and idempotent handover #dropIn rollback (replica-path-escape-security.test.ts:177,463,549)"
-    ],
-    "notes": "FolderPlace symlink escape detection (no_link_along & kept_read), ws/origin/gen/name traversal rejection, own_file_location Unix/Windows/NUL guards, and remove_tree_under_root guards covered; restore workspace isolation and #dropIn rollback remain partial."
+    "missing_assertions": [],
+    "notes": "Verified authorized_transcripts victim filtering, corrupt made.txt non-mutating rollback + retry restoration of ORIGINAL, and real take_back restore merge isolation preserving local conflict files untouched."
   },
   {
     "ts_file": "station/test/replica-retire.test.ts",
@@ -440,12 +524,16 @@
       {
         "file": "pion/station-host/host_upkeep/src/copies_s3_test.pion",
         "test": "S3 publishes a head with unavailable attachments but requires transcript chunks"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_export_lowdisk_parity_test.pion",
+        "test": "parity(replica-transcript): exponential backoff under concurrent told() arrival and stop cancellation"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "Copies.close() force-kill grace window and exponential backoff under concurrent told() arrival"
+      "station/test/replica-transcript.test.ts:834,859,1078: production Copies transcript sweep retry backoff scheduler and in-flight pass cancellation on stop"
     ],
-    "notes": "Transcript chunk dedup, tr_del throttling, chunk_fate GC safety, carriedTo path remapping, and S3 transcript chunk gating covered; Copies shutdown/backoff actor concurrency remains partial."
+    "notes": "Transcript chunk dedup, tr_del throttling, chunk_fate GC safety, carriedTo path remapping, and S3 transcript chunk gating are verified; production Copies transcript retry backoff scheduler and in-flight pass cancellation on stop remain partial."
   }
 ]

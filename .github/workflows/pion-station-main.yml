@@ -118,7 +118,8 @@ jobs:
           fi
           export PATH="$(dirname "$compiler"):$PATH"
           set -euo pipefail
-          # Phase 1: fmt + codecgen checks in parallel with workspace unit tests (which typecheck all packages & warm CAS).
+          # Phase 1: fmt + codecgen checks in parallel with non-host_sessions workspace unit tests
+          # (Linux host_sessions unit tests run in pipeline.yml's gate-blocking station-host-sessions shard).
           export CODECGEN="$RUNNER_TEMP/host-codecgen"
           (
             PIONC="$compiler" python3 pion/station-host/host_sessions/codecs.py check
@@ -128,7 +129,7 @@ jobs:
             sh pion/station-host/host_upkeep/codecs.sh check
           ) & p_codec=$!
           pionc fmt --check pion/station-host & p_fmt=$!
-          pionc test --json pion/station-host & p_test=$!
+          pionc test --json --exclude host_sessions pion/station-host & p_test=$!
           rc=0
           wait "$p_codec" || rc=1
           wait "$p_fmt" || rc=1
@@ -222,6 +223,77 @@ jobs:
         run: |
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host took ${elapsed}s"; fi
+
+  # Linux host_sessions unit tests for schedule/workflow_dispatch runs of this workflow (push runs execute in
+  # pipeline.yml's gate-blocking station-host-sessions job without duplication).
+  station-host-sessions:
+    needs: [pion-main-unit, wait-shell]
+    if: ${{ always() && !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.pion-main-unit.outputs.host_unit == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/node
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: station-host-sessions, seed: station-host }
+      - name: Restore pinned host compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - name: Acquire natives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
+          wait "$p_other" || { cat "$RUNNER_TEMP/acq-other.log"; exit 1; }
+          export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
+          mkdir -p "$STILLFAIL_NATIVE_INBOX"
+          for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
+            [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
+          done
+          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
+          RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
+          echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
+          echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
+      - name: Run host_sessions unit tests
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
+          python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
+          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          if [ -n "${PION_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
+            export GIT_CONFIG_VALUE_0
+          fi
+          export PATH="$(dirname "$compiler"):$PATH"
+          set -euo pipefail
+          pionc test --json --package host_sessions pion/station-host
+      - if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: station-host-sessions, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
+          if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-sessions took ${elapsed}s"; fi
 
   # The host's release build (pion/station-host/scripts/build.sh): zig's glibc 2.28, SQLite, HTTP and TLS from the static
   # shell; the script refuses a binary that needs any library glibc does not ship, or a symbol newer than GLIBC_2.28.
@@ -323,8 +395,8 @@ jobs:
   # rig_tunnel.mjs), host integration contract suites (host_connects/tests, host_devices/tests/integration,
   # host_mesh/integration, host_vault/tests rebox), and black-box HTTP/member-door suites (run-node-http-blackbox.mjs),
   # apart from station-host's build, unit tests and CLI cases, which with them ran up to its 3 minutes (a slow runner's
-  # setting up alone took 111 s). Split in seven shards (replica faults, moves, copy handoffs, live handover/regressions +
-  # peers/rig_tunnel, integration contracts, and blackbox-0/1), each building the host on its own CAS slot (seeded from
+  # setting up alone took 111 s). Split in eleven shards (faults-0/1, moves, copy handoffs, live handover/regressions +
+  # peers/rig_tunnel, integration contracts, and blackbox-0/1/2/3/4), each building the host on its own CAS slot (seeded from
   # station-host-engines', which builds the same host, until main has saved it). What the host does not do yet is named
   # and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
@@ -336,16 +408,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: faults
-            pass: 27
+          - shard: faults-0
+            pass: 11
             files: >-
-              pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts pion/station-host/tests/e2e/drive-transfers-stations.test.ts
-              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/ways-told.test.ts pion/station-host/tests/e2e/hub-streams.test.ts
-              pion/station-host/tests/e2e/managed-mcp.test.ts pion/station-host/tests/e2e/vault-plain.test.ts pion/station-host/tests/e2e/memory-sync.test.ts
-              pion/station-host/tests/e2e/xshare-workspaces.test.ts
-              pion/station-host/tests/e2e/hub-fanout-sleep.test.ts pion/station-host/tests/e2e/mesh-directory.test.ts pion/station-host/tests/e2e/rescue.test.ts pion/station-host/tests/e2e/cmft-dispatch.test.ts
-              pion/station-host/tests/e2e/cmft-auto-tiers.test.ts
+              pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
+              pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/managed-mcp.test.ts
+              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/cmft-auto-tiers.test.ts
+              pion/station-host/tests/e2e/ways-told.test.ts pion/station-host/tests/e2e/hub-streams.test.ts
+              pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/vault-plain.test.ts
+          - shard: faults-1
+            pass: 16
+            files: >-
               station/test/mb-fault-lock-and-mesh.test.ts station/test/mb-fault-net-and-backpressure.test.ts
+              pion/station-host/tests/e2e/mesh-directory.test.ts pion/station-host/tests/e2e/memory-sync.test.ts
+              pion/station-host/tests/e2e/fault-replica-retire.test.ts pion/station-host/tests/e2e/hub-fanout-sleep.test.ts
+              pion/station-host/tests/e2e/drive-transfers-stations.test.ts pion/station-host/tests/e2e/rescue.test.ts
           - shard: moves
             pass: 33
             files: >-
@@ -365,18 +442,33 @@ jobs:
               pion/station-host/tests/r2-regressions.test.ts
           - shard: contracts
             mode: contracts
-          # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 2.
-          # Recompute suites/pass by counting top-level test() per file or running both shards locally.
+          # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 5.
+          # Recompute suites/pass by counting top-level test() per file or running all shards locally.
           - shard: blackbox-0
             mode: blackbox
-            blackbox_shard: "0/2"
+            blackbox_shard: "0/5"
             suites: 25
-            pass: 41
+            pass: 36
           - shard: blackbox-1
             mode: blackbox
-            blackbox_shard: "1/2"
+            blackbox_shard: "1/5"
             suites: 25
-            pass: 45
+            pass: 37
+          - shard: blackbox-2
+            mode: blackbox
+            blackbox_shard: "2/5"
+            suites: 25
+            pass: 29
+          - shard: blackbox-3
+            mode: blackbox
+            blackbox_shard: "3/5"
+            suites: 25
+            pass: 27
+          - shard: blackbox-4
+            mode: blackbox
+            blackbox_shard: "4/5"
+            suites: 25
+            pass: 32
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time

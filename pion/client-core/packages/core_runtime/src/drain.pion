@@ -27,11 +27,12 @@ fn push_unique_chat_key(
 fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   let captured_epoch = sess.core.account_epoch
   // the shell's answers and `secure.*`'s (src/secure.pion), each taken as it comes
-  let next_due = sess.sh.turn_taking(fn() -> Bool {
+  let shell_due = sess.sh.turn_taking(fn() -> Bool {
     let shell_took = sess.sh.pump(0L)
     let secure_took = secure_drain()
     shell_took || secure_took
   })
+  let next_due = client_telemetry_turn(sess, shell_due)
   if sess.core.account_epoch != captured_epoch || sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
     sess.core.outbox.clear()
     return next_due
@@ -43,12 +44,16 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let evs = sess.core.drain_frame()
     let mut refresh_chat = false
     let mut refresh_chat_all = false
+    let mut has_non_row_chat_touch = false
+    let mut subchats_unscoped = false
+    let chats_changed_scopes : Array[sync::ChatsChangedScope] = []
     let touched_chat_threads : Map[String, Bool] = Map::new()
     let seen_entry_threads : Map[String, Bool] = Map::new()
     let search_entry_stations : Map[String, Bool] = Map::new()
     let mut chat_commit = false
     let mut refresh_chats = false
     let mut refresh_stations = false
+    let mut refresh_station_list = false
     let mut refresh_marks = false
     let mut refresh_lock = false
     let mut refresh_jobs = false
@@ -87,6 +92,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_chat = true
           refresh_chat_all = true
           refresh_stations = true
+          refresh_station_list = true
           refresh_marks = true
           // (the cards of a station's screens and terminals say whether it is reached: `topics.ts` `LINKED`)
           refresh_cards = true
@@ -105,6 +111,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
             // (a thread caught up on whose latest came, by a page shown or its stream: one less left to bring)
             sess.core.history_caught_up(st, th, false)
             refresh_chat = true
+            has_non_row_chat_touch = true
+            subchats_unscoped = true
             touched_chat_threads.set(tk, true)
             refresh_chats = true
             refresh_marks = true
@@ -117,6 +125,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::OverviewChanged(_, changed) => {
           refresh_stations = true
           for col in changed {
+            if col == "row" || col == "part" || col == "fit" || col == "software" { refresh_station_list = true }
             if col == "formerly" || col == "chat" || col == "profiles" || col == "profiled" || col == "part" {
               refresh_chat = true
               refresh_chat_all = true
@@ -128,19 +137,29 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::ChatsChanged(st, ids) => {
           search_entry_stations.set(st, true)
           chat_commit = true
-          sess.core.forget_drawn_chats(st, ids)
+          let sc = sess.core.take_chats_changed_scope(st, ids)
           sess.core.workspace_marks_changed(st, ids)
-          // (what was classified from here and is done: shown as the station says it from now on)
+          // (what was classified from here and is done: shown as the station says it from now on;
+          // `local_outbox.settle_rows_changed` advances exclusively in `StationEvents`'s authoritative row-commit hook)
           sess.core.classify_rows_changed(st)
           refresh_chats = true
           refresh_chat_rows_meta = true
           // (a chat's page says what its row's agents' last turns offer on the notices they name)
           refresh_chat = true
-          refresh_chat_all = true
           refresh_marks = true
-          if ids.length() == 0 {
+          if sc.all_dirty {
+            refresh_chat_all = true
+            subchats_unscoped = true
             all_chats_dirty = true
           } else {
+            chats_changed_scopes.push(sc)
+            for pk in sc.drawn_pages.keys() {
+              touched_chat_threads.set(pk, true)
+            }
+            for th in sc.batch_threads.keys() {
+              touched_chat_threads.set(thread_touch_key(sc.canon_st, th), true)
+              touched_chat_threads.set(thread_touch_key(st, th), true)
+            }
             for k in 0..<ids.length() {
               push_unique_chat_key(changed_chat_keys, seen_chat_keys, st, ids[k])
             }
@@ -148,6 +167,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         }
         sync::CoreEvent::ThreadReadChanged(st, th, _, _) => {
           refresh_chats = true
+          subchats_unscoped = true
           refresh_marks = true
           match store::get_chat_by_thread(sess.db, st, th) {
             sql::SqlResult::Ok(Some(rec)) => {
@@ -161,6 +181,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::OverlayApplied(at, target, kind) =>
         if kind == "chat_window" {
           refresh_chat = true
+          has_non_row_chat_touch = true
           match base_codec::parse_int64_str(target) {
             Some(th_i64) => touched_chat_threads.set(thread_touch_key(at, th_i64.to_int()), true)
             None => { refresh_chat_all = true }
@@ -182,6 +203,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           emit_topic_refresh(sess, "composer")
         } else if kind == "overview" {
           refresh_stations = true
+          refresh_station_list = true
           // (a history reads its station's overview: its connect's bot, the Slack people, the workspaces)
           refresh_live = true
           // (a chat's notices are said with its station's overview: `feedback`, `continueFailed`, `updates`)
@@ -204,9 +226,14 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           // went, `uploadChanged`)
           refresh_chat = true
           refresh_chat_all = true
+        } else if kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" {
+          refresh_chats = true
+          all_chats_dirty = true
+          refresh_chat = true
+          refresh_chat_all = true
         }
         sync::CoreEvent::OverlayRolledBack(_, _, kind, _, _) =>
-        if kind == "session.new" {
+        if kind == "session.new" || kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" {
           refresh_chats = true
           all_chats_dirty = true
           refresh_chat = true
@@ -233,9 +260,56 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     }
     sess.core.search_entries_changed(search_stations)
     if refresh_chat {
+      let mut unresolved_filter : Option[Map[Int64, Bool]] = None
+      if !refresh_chat_all && chats_changed_scopes.length() > 0 {
+        let umap : Map[Int64, Bool] = Map::new()
+        for sub in sess.runtime_subs {
+          if sub.topic.name != "chat" {
+            continue
+          }
+          match sess.core.chat_sub_resolved_target(sub.id) {
+            Some((res_st, Some(res_th))) => {
+              let tk = thread_touch_key(res_st, res_th)
+              if touched_chat_threads.get(tk).is_none() {
+                for sc in chats_changed_scopes {
+                  if sc.has_unfound_ids && sess.core.chat_sub_matches_changed_scope(sub.id, sub.topic, sc) {
+                    touched_chat_threads.set(tk, true)
+                    break
+                  }
+                }
+              }
+            }
+            _ => if !has_non_row_chat_touch {
+              for sc in chats_changed_scopes {
+                if sess.core.chat_sub_matches_changed_scope(sub.id, sub.topic, sc) {
+                  umap.set(sub.id, true)
+                  break
+                }
+              }
+            }
+          }
+        }
+        if !has_non_row_chat_touch {
+          unresolved_filter = Some(umap)
+        }
+      }
       let filter_threads : Option[Map[String, Bool]] = if refresh_chat_all { None } else { Some(touched_chat_threads) }
-      emit_topic_refresh(sess, "chat", touched_threads=filter_threads)
-      emit_page_topics_refresh(sess)
+      emit_topic_refresh(sess, "chat", touched_threads=filter_threads, unresolved_chat_ids=unresolved_filter)
+      match filter_threads {
+        None => emit_page_topics_refresh(sess)
+        Some(tmap) => emit_page_topics_refresh(sess, only=fn(topic) {
+          let params = base_codec::json_obj(topic.params)
+          let st = opt_str_param(params, "station").unwrap_or("")
+          let th = match base_codec::json_get(params, "thread") {
+            Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+            _ => None
+          }
+          match sess.core.resolve_consistent_chat_target(st, th, opt_str_param(params, "session")) {
+            Ok((resolved, Some(rth), _)) => tmap.get(thread_touch_key(resolved, rth)).is_some()
+            _ => true
+          }
+        })
+      }
     }
     if refresh_cards {
       emit_topic_refresh(sess, "screenCard")
@@ -255,12 +329,25 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       }
       emit_topic_refresh(sess, "chats", changed_keys=ck_opt)
       // (a chat's sub-chats are of its rows: `views.ts` `#chatSubchats`' sources; so are where a shared thing goes)
-      emit_topic_refresh(sess, "chatSubchats")
+      if subchats_unscoped || all_chats_dirty {
+        emit_topic_refresh(sess, "chatSubchats")
+      } else if chats_changed_scopes.length() > 0 {
+        emit_topic_refresh(sess, "chatSubchats", only=fn(topic) {
+          for sc in chats_changed_scopes {
+            if sess.core.subchats_topic_matches_changed_scope(topic, sc) {
+              return true
+            }
+          }
+          false
+        })
+      }
       emit_topic_refresh(sess, "shareIn")
       // (what the chats are filed under and tagged with, counted from them)
       emit_topic_refresh(sess, "projects")
       emit_topic_refresh(sess, "project")
       emit_topic_refresh(sess, "tags")
+      emit_topic_refresh(sess, "chatSearch")
+      emit_topic_refresh(sess, "search")
     }
     if refresh_pending_made {
       emit_topic_refresh(sess, "chatRow")
@@ -278,7 +365,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if chat_commit {
       let covered = [
         "chats", "chat", "chatSubchats", "shareIn", "projects", "project", "tags",
-        "agentCard", "pick", "workspaceMarks",
+        "agentCard", "pick", "workspaceMarks", "chatOutline", "chatLetters", "chatThings", "imageNear",
       ]
       if refresh_jobs {
         covered.push("fleet")
@@ -300,8 +387,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if refresh_chats || refresh_stations {
       emit_topic_refresh(sess, "agentCard")
     }
-    if refresh_stations {
+    if refresh_station_list || refresh_lock {
       emit_topic_refresh(sess, "stations")
+    }
+    if refresh_stations {
       emit_topic_refresh(sess, "settings")
       // (a shared thing's sheet lists the stations up: `share-in.ts` `#stations`)
       emit_topic_refresh(sess, "shareIn")
@@ -348,6 +437,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if refresh_lock {
       emit_topic_refresh(sess, "lock")
       emit_topic_refresh(sess, "vaults")
+      // (this device may have come to approve others: its pairing endpoint up then)
+      keep_pair_mesh(sess)
       sess.core.adb_lock_changed()
       // (whether a workspace is in security mode, and where this device stands on its person's own lock: `rigs.ts`
       // `touched`, the rigs' `locked`, `vouched` and `personal`)
@@ -376,6 +467,18 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     // (a wizard's model control changed: where its bot was made by scanning, the connect is added, `hooks.ready`)
     sess.core.forms_station_changed("")
   }
+  let choices = sess.core.take_choice_record_refreshes()
+  let names : Map[String, Bool] = Map::new()
+  for key in choices.keys() {
+    match choices.get(key) {
+      Some(name) if !choose_touched || (name != "newChat" && name != "pick" && name != "preset" && name != "shareIn") =>
+      names.set(name, true)
+      _ => ()
+    }
+  }
+  for name in names.keys() {
+    emit_topic_refresh(sess, name, only=fn(topic) { choices.contains(protocol::topic_key(topic)) })
+  }
   // a form changed, or what it reads did (its station's overview, the model control of the connect being added)
   if sess.core.take_forms_touched() || choose_touched {
     emit_form_topics_refresh(sess)
@@ -384,6 +487,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   // went into (`cc_fonts.pion`, `cc_files_place.pion`, `cc_share_in.pion`)
   for name in sess.core.take_device_touched() {
     emit_topic_refresh(sess, name)
+  }
+  let focus_targets = sess.core.take_focus_chats_touched()
+  if focus_targets.length() > 0 {
+    emit_topic_refresh(sess, "chat", focus_targets=Some(focus_targets))
   }
   // what changed in still.fail read, or what the device said or saw of it (`cc_changelog.pion`)
   if sess.core.take_changelog_touched() {
@@ -500,5 +607,5 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   // Draining notifications can enqueue fibers (including the contact commit timer).
   // Report their wake after the drain, even when the shell's turn found no timer.
   let _ = sess.sh.rt.run_ready()
-  sess.sh.rt.next_timer()
+  client_telemetry_turn(sess, sess.sh.rt.next_timer())
 }

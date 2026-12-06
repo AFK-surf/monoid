@@ -62,12 +62,44 @@ fn worktree_remote(dir : String) -> Option[(String,String)] {
   if !said.starts_with("gitdir:") { return None }
   let gitdir = said.slice(7,said.length()).trim()
   if gitdir == "" || (!gitdir.starts_with("/") && !(gitdir.length() >= 3 && gitdir.code_unit_at(1) == 58)) { return None }
+  match station_sys::lstat_raw(gitdir) {
+    Some(st) if st.starts_with("dir|") => ()
+    _ => return None
+  }
   let common = path_parent(path_parent(gitdir))
   let config = match station_sys::read_file_strict(common + "/config") { Ok(b) => b.to_string(); Err(_) => "" }
   let url = parse_origin_url(config)
   if url == "" { return None }
   let repo = if path_base(common) == ".git" { path_parent(common) } else { common }
   Some((repo,url))
+}
+
+fn workspace_repo_needs(wd : String) -> Array[String] {
+  let out : Array[String] = []
+  if wd == "" { return out }
+  match station_sys::lstat_raw(wd) {
+    Some(st) if st.starts_with("dir|") => ()
+    _ => return out
+  }
+  let add = fn(dir : String) -> Unit {
+    match worktree_remote(dir) {
+      Some((_, url)) => {
+        let id = "repo:" + url
+        if !out.contains(id) { out.push(id) }
+      }
+      None => ()
+    }
+  }
+  add(wd)
+  for e in station_sys::read_dir(wd).unwrap_or([]) {
+    if e == "" || e.starts_with(".") { continue }
+    let sub = wd + "/" + e
+    match station_sys::lstat_raw(sub) {
+      Some(st) if st.starts_with("dir|") => add(sub)
+      _ => ()
+    }
+  }
+  out
 }
 
 // All linked worktrees hanging off non-archived, non-handed sessions in workspace `ws` (Node `repos.ts:85-94,172-183`).
@@ -178,6 +210,14 @@ fn chat_items(db : sql_db::Db, home : String, ws : String, to : String, moving :
         _ => ()
       }
       for n in page_needs.get(key).unwrap_or([]) { needs.push(base_codec::json_str(n)) }
+      if station == "" {
+        match sql_db::row_val(r,"workspace") {
+          Str(wd) if wd != "" => {
+            for rn in workspace_repo_needs(wd) { needs.push(base_codec::json_str(rn)) }
+          }
+          _ => ()
+        }
+      }
       fields.push(("needs",base_codec::json_arr(needs)))
       out.push(base_codec::json_obj(fields))
     }
@@ -223,14 +263,123 @@ fn vault_items(data : String, db : sql_db::Db, ws : String) -> Result[Array[base
   Ok(out)
 }
 
-fn connect_items(w : World, data : String, here : String, home : String, ws : String, to : String, last : base_codec::Json) -> Result[Array[base_codec::Json],String] {
+fn connect_chat_needs(db : sql_db::Db, home : String, ws : String, connect_id : String) -> Result[Array[base_codec::Json],String] {
+  let out : Array[base_codec::Json] = []
+  let seen : Map[String,Bool] = Map::new()
+  let home_too = if ws == home && ws != "" { 1 } else { 0 }
+  let handed_ws = "handed:" + ws
+  let mut after = ""
+  while true {
+    let keys = match station_store::sessions_of_connect(db, connect_id, PLAN_PAGE, after=after) { Ok(ks) => ks; Err(e) => return Err(e.message) }
+    if keys.length() == 0 { break }
+    after = keys[keys.length() - 1]
+    let keys_json : Array[base_codec::Json] = []
+    for k in keys { keys_json.push(base_codec::json_str(k)) }
+    let keys_str = base_codec::json_stringify(base_codec::json_arr(keys_json))
+    // Keep only sessions belonging to the current workspace (ws, handed:ws, or NULL/'' when ws is home).
+    let ws_rows = match db.all(
+      "SELECT key FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND (COALESCE(ws,'')=?2 OR ws=?3 OR (?4=1 AND COALESCE(ws,'')=''))",
+      [base_codec::json_str(keys_str), base_codec::json_str(ws), base_codec::json_str(handed_ws), base_codec::json_int(home_too)],
+    ) { Ok(r) => r; Err(e) => return Err(e.message) }
+    if ws_rows.length() > 0 {
+      let in_ws : Array[String] = []
+      let in_ws_json : Array[base_codec::Json] = []
+      for r in ws_rows {
+        match sql_db::row_val(r, "key") {
+          Str(k) if k != "" => { in_ws.push(k); in_ws_json.push(base_codec::json_str(k)) }
+          _ => ()
+        }
+      }
+      // Align 1:1 with Node `store.ts` `stillfailHomes` + `handover.ts` `together`:
+      // resolve first home thread (`t.home = COALESCE(NULLIF(s.conv,''), s.key)`) requiring `surface = 'chat'`,
+      // plus `sessions.conv` group peers, strictly filtering every candidate member to the current workspace.
+      let ws_member_cond = "(COALESCE(ms.ws,'')=?3 OR ms.ws=?4 OR (?5=1 AND COALESCE(ms.ws,'')=''))"
+      let ws_p_cond = "(COALESCE(p.ws,'')=?3 OR p.ws=?4 OR (?5=1 AND COALESCE(p.ws,'')=''))"
+      let owned_p = "(p.ws IS NULL OR (p.ws NOT LIKE 'handed:%' AND p.ws NOT LIKE 'coming:%'))"
+      let homes_sql =
+      "SELECT kind, id, k, surface, member, in_ws FROM (" +
+      "SELECT 0 AS kind, t.id AS id, j.value AS k, t.surface AS surface, m.session AS member, " +
+      "CASE WHEN ms.key IS NOT NULL AND " + ws_member_cond + " THEN 1 ELSE 0 END AS in_ws, " +
+      "m.joined_at AS j, m.rowid AS r " +
+      "FROM json_each(?1) j " +
+      "JOIN sessions s ON s.key = j.value " +
+      "JOIN threads t ON t.home = COALESCE(NULLIF(s.conv, ''), s.key) " +
+      "LEFT JOIN thread_sessions m ON m.thread = t.id " +
+      "LEFT JOIN sessions ms ON ms.key = m.session " +
+      "UNION ALL " +
+      "SELECT 1 AS kind, 0 AS id, j.value AS k, 'chat' AS surface, p.key AS member, " +
+      "CASE WHEN " + ws_p_cond + " THEN 1 ELSE 0 END AS in_ws, " +
+      "0 AS j, 0 AS r " +
+      "FROM json_each(?1) j " +
+      "JOIN sessions s ON s.key = j.value " +
+      "JOIN sessions p ON p.conv IS NOT NULL AND p.conv != p.key " +
+      "AND p.conv = COALESCE(NULLIF(s.conv, ''), s.key) AND " + owned_p + " " +
+      "UNION ALL " +
+      "SELECT 1 AS kind, 0 AS id, s.key AS k, 'chat' AS surface, s.conv AS member, " +
+      "CASE WHEN ms.key IS NOT NULL AND " + ws_member_cond + " THEN 1 ELSE 0 END AS in_ws, " +
+      "0 AS j, 0 AS r " +
+      "FROM sessions s " +
+      "LEFT JOIN sessions ms ON ms.key = s.conv " +
+      "WHERE s.key IN (SELECT value FROM json_each(?1)) " +
+      "AND s.conv IS NOT NULL AND s.conv != '' AND s.conv != s.key" +
+      ") ORDER BY kind, id, j, r LIMIT ?2"
+      let member_rows = match db.all(
+        homes_sql,
+        [
+          base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(in_ws_json))),
+          base_codec::json_int(in_ws.length() * 64),
+          base_codec::json_str(ws),
+          base_codec::json_str(handed_ws),
+          base_codec::json_int(home_too),
+        ],
+      ) { Ok(r) => r; Err(e) => return Err(e.message) }
+      let first_thread : Map[String,Int64] = Map::new()
+      let primary_by_key : Map[String,String] = Map::new()
+      for r in member_rows {
+        let k = match sql_db::row_val(r, "k") { Str(s) => s; _ => "" }
+        if k == "" { continue }
+        let kind = match sql_db::row_val(r, "kind") { Num(n, _) => n.to_int(); _ => -1 }
+        if kind == 0 {
+          let tid = match sql_db::row_val(r, "id") { Num(n, _) => n.to_int64(); _ => -1L }
+          let first_id = match first_thread.get(k) {
+            Some(fid) => fid
+            None => { first_thread.set(k, tid); tid }
+          }
+          let surf = match sql_db::row_val(r, "surface") { Str(s) => s; _ => "" }
+          if tid != first_id || surf != "chat" { continue }
+        }
+        let ok_ws = match sql_db::row_val(r, "in_ws") { Num(n, _) => n.to_int() == 1; _ => false }
+        if !ok_ws { continue }
+        let mem = match sql_db::row_val(r, "member") { Str(s) => s; _ => "" }
+        if mem != "" {
+          let cur = primary_by_key.get(k).unwrap_or(k)
+          if mem < cur { primary_by_key.set(k, mem) } else if !primary_by_key.contains(k) { primary_by_key.set(k, cur) }
+        }
+      }
+      for k in in_ws {
+        let primary = primary_by_key.get(k).unwrap_or(k)
+        if !seen.contains(primary) {
+          seen.set(primary, true)
+          out.push(base_codec::json_str("chats " + primary))
+        }
+      }
+    }
+    if keys.length() < PLAN_PAGE { break }
+  }
+  Ok(out)
+}
+
+fn connect_items_of(db : sql_db::Db, here : String, home : String, ws : String, to : String, last : base_codec::Json, connects : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
   let out : Array[base_codec::Json] = []
   let seen : Array[String] = []
-  for c in connects_in(w,data,home,ws)? {
+  for c in connects {
     let id = jstr(c,"id")
     let item = if id.contains("@") { id } else { id + "@" + here }
     seen.push(item)
-    out.push(base_codec::json_obj([("id",base_codec::json_str(item)),("label",base_codec::json_str(jstr(c,"name"))),("state",base_codec::json_str("here")),("needs",base_codec::json_arr([]))]))
+    // Only routed connects (Slack/Feishu non-single-session) depend on their chats; non-routed connects go first.
+    let routed = match jget(c,"routed") { Bool(b) => b; _ => false }
+    let needs = if routed { connect_chat_needs(db, home, ws, id)? } else { [] }
+    out.push(base_codec::json_obj([("id",base_codec::json_str(item)),("label",base_codec::json_str(jstr(c,"name"))),("state",base_codec::json_str("here")),("needs",base_codec::json_arr(needs))]))
   }
   if jstr(last,"station") == to && jstr(last,"ws") == ws {
     match jget(last,"done") {
@@ -250,6 +399,10 @@ fn connect_items(w : World, data : String, here : String, home : String, ws : St
     }
   }
   Ok(out)
+}
+
+fn connect_items(w : World, data : String, db : sql_db::Db, here : String, home : String, ws : String, to : String, last : base_codec::Json) -> Result[Array[base_codec::Json],String] {
+  connect_items_of(db, here, home, ws, to, last, connects_in(w, data, home, ws)?)
 }
 
 fn repo_items(w : World, data : String, db : sql_db::Db, home : String, ws : String, to : String) -> Result[Array[base_codec::Json],String] {
@@ -289,7 +442,33 @@ fn job_items(data : String, db : sql_db::Db, home : String, ws : String, to : St
     }
     if rows.length() < 200 { break }
   }
-  for kv in move_jobs_load(data) {
+  let loaded_jobs = move_jobs_load(data)
+  let job_ws_map : Map[String,String] = Map::new()
+  let job_keys : Array[base_codec::Json] = []
+  let job_key_seen : Map[String,Bool] = Map::new()
+  for kv in loaded_jobs {
+    let (_,entry) = kv
+    let j = match jget(entry,"moved") { Obj(_) => jget(entry,"moved"); _ => jget(entry,"kept") }
+    let skey = jstr(j,"session")
+    if skey != "" && !job_key_seen.contains(skey) {
+      job_key_seen.set(skey,true)
+      job_keys.push(base_codec::json_str(skey))
+    }
+  }
+  if job_keys.length() > 0 {
+    match db.all("SELECT key, ws FROM sessions WHERE key IN (SELECT value FROM json_each(?1))",[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(job_keys)))]) {
+      Ok(rows) => {
+        for r in rows {
+          let k = match sql_db::row_val(r,"key") { Str(s) => s; _ => continue }
+          let rws = match sql_db::row_val(r,"ws") { Str(s) => s; _ => home }
+          let shown = if rws.starts_with("handed:") { rws.slice(7,rws.length()) } else { rws }
+          job_ws_map.set(k,shown)
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  for kv in loaded_jobs {
     let (item_id,entry) = kv
     if seen.contains(item_id) { continue }
     let (j,state,at) = match jget(entry,"moved") {
@@ -297,17 +476,7 @@ fn job_items(data : String, db : sql_db::Db, home : String, ws : String, to : St
       _ => match jget(entry,"kept") { Obj(_) => (jget(entry,"kept"),"stopped",""); _ => continue }
     }
     let skey = jstr(j,"session")
-    if skey == "" { continue }
-    // (check that session belongs to `ws`, either live or handed)
-    let in_ws = match db.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(skey)]) {
-      Ok(Some(r)) => {
-        let rws = match sql_db::row_val(r,"ws") { Str(s) => s; _ => home }
-        let shown = if rws.starts_with("handed:") { rws.slice(7,rws.length()) } else { rws }
-        shown == ws
-      }
-      _ => false
-    }
-    if !in_ws { continue }
+    if skey == "" || job_ws_map.get(skey) != Some(ws) { continue }
     seen.push(item_id)
     let nm = jstr(j,"name")
     let cmd = jstr(j,"command")
@@ -382,7 +551,7 @@ fn build_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here 
   let mapped = if to != "" { mapped_of(w,data,ws,to).unwrap_or(Map::new()) } else { Map::new() }
   for pid in mapped.keys() { if !used.contains(pid) { used.push(pid) } }
   let logins = account_items(lang,here,to,profiles,used,lent_load(w,data)?,mapped,chats_by_profile,name)
-  let connects = connect_items(w,data,here,home,ws,to,last)?
+  let connects = connect_items(w,data,db,here,home,ws,to,last)?
   let repos = repo_items(w,data,db,home,ws,to)?
   let jobs = job_items(data,db,home,ws,to)?
   let vaults = vault_items(data,db,ws)?
@@ -391,7 +560,7 @@ fn build_snapshot(w : World, data : String, db : sql_db::Db, lang : Words, here 
     to:to,
     modules:[
       MoveModule::{id:"accounts",needs:[],items:logins},
-      MoveModule::{id:"chats",needs:["accounts","connects","vault"],items:chats},
+      MoveModule::{id:"chats",needs:["accounts","connects","repos","vault"],items:chats},
       MoveModule::{id:"connects",needs:["chats"],items:connects},
       MoveModule::{id:"repos",needs:[],items:repos},
       MoveModule::{id:"jobs",needs:["chats"],items:jobs},

@@ -1,0 +1,141 @@
+// Edge-case parity tests for `station/test/cold-archive.test.ts`:
+// 1. Corrupt & truncated transcript archive refusal keeping only the good copy (cold-archive.test.ts:123-154)
+// 2. Corrupt workspace archive refusal preserving archive and new files (cold-archive.test.ts:156-166)
+// 3. Interrupted `workspace.retiring` overlay (cold-archive.test.ts:168-176)
+// 4. Read-only Go module cache dirs (0555) overlaid via production `overlay_dir` with mode preservation
+//    and cleaned via `remove_tree_under_root` (cold-archive.test.ts:178-204, Unix-guarded).
+
+import "base_codec"
+import "builders_core"
+import "host_native"
+import "host_runtime"
+import "station_sys"
+
+fn cae_tmp_root() -> String {
+  let raw = station_sys::tmpdir()
+  real(raw).unwrap_or(raw)
+}
+
+fn cae_tmp(tag : String) -> String {
+  let base = cae_tmp_root() + "/sf-cae-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(base), "mkdir_p " + base)
+  real(base).unwrap_or(base)
+}
+
+fn cae_read(path : String) -> String {
+  cc_read_bytes(path).to_string()
+}
+
+test "parity(cold-archive): corrupt and truncated transcript & workspace archives are refused without data loss" {
+  let root = cae_tmp("corrupt")
+  let shell_dir = root + "/shell"
+  debug_assert(station_sys::mkdir_p(shell_dir), "mkdir shell")
+  debug_assert(host_native::acquire_shell(shell_dir), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+
+  // 1) Transcript pack + corrupt archive refusal.
+  let hist = root + "/history.jsonl"
+  let hist_zst = hist + ".zst"
+  let b = StringBuilder()
+  for i in 0..<2000 { b.write_string("{\"n\":" + i.to_string() + "}\n") }
+  cold_test_write(hist, b.to_string())
+  let pack_res = client.shell_call_wait(
+    "zstd.segments",
+    base_codec::json_obj([
+      ("path", base_codec::json_str(hist)),
+      ("out", base_codec::json_str(hist_zst)),
+      ("unzstd", base_codec::json_bool(false)),
+      ("segment", base_codec::json_int(262144)),
+    ]),
+    None,
+  )
+  debug_assert(pack_res.is_ok(), "zstd.segments pack ok")
+  debug_assert(client.shell_call_wait("zstd.check", base_codec::json_obj([("path", base_codec::json_str(hist_zst))]), None).is_ok(), "valid zst checks ok")
+  debug_assert(station_sys::unlink(hist), "remove plain hist")
+
+  // Corrupt bytes -> zstd.check refuses, plain hist not created, corrupt archive preserved.
+  cold_test_write(hist_zst, "broken archive")
+  debug_assert(client.shell_call_wait("zstd.check", base_codec::json_obj([("path", base_codec::json_str(hist_zst))]), None).is_err(), "corrupt transcript zst refused")
+  debug_assert(stat(hist).kind == 0 && stat(hist_zst).kind == 2, "only archive remains after corrupt refusal")
+
+  // 2) Truncated transcript archive (-7 bytes) -> refused, never restored short.
+  let hist2 = root + "/history2.jsonl"
+  let hist2_zst = hist2 + ".zst"
+  cold_test_write(hist2, b.to_string())
+  debug_assert(
+    client.shell_call_wait(
+      "zstd.segments",
+      base_codec::json_obj([
+        ("path", base_codec::json_str(hist2)),
+        ("out", base_codec::json_str(hist2_zst)),
+        ("unzstd", base_codec::json_bool(false)),
+        ("segment", base_codec::json_int(262144)),
+      ]),
+      None,
+    ).is_ok(),
+    "pack hist2",
+  )
+  debug_assert(station_sys::unlink(hist2), "remove plain hist2")
+  let whole = cc_read_bytes(hist2_zst)
+  debug_assert(whole.length() > 16, "non-trivial zst")
+  let cut = whole.slice(0, whole.length() - 7)
+  debug_assert(fs_write_atomic_bytes(hist2_zst, cut).is_ok(), "write truncated zst")
+  debug_assert(client.shell_call_wait("zstd.check", base_codec::json_obj([("path", base_codec::json_str(hist2_zst))]), None).is_err(), "truncated transcript zst refused")
+  debug_assert(stat(hist2).kind == 0, "truncated transcript not restored short")
+
+  // 3) Corrupt workspace.tar.zst refusal preserves workspace/new.txt and archive.
+  let room = root + "/room"
+  let ws = room + "/workspace"
+  let arch = room + "/workspace.tar.zst"
+  cold_test_write(ws + "/new.txt", "new")
+  cold_test_write(arch, "broken archive")
+  debug_assert(client.shell_call_wait("zstd.check", base_codec::json_obj([("path", base_codec::json_str(arch))]), None).is_err(), "corrupt workspace archive refused")
+  debug_assert(cae_read(ws + "/new.txt") == "new", "new file preserved on failed workspace restore")
+  debug_assert(stat(arch).kind == 2, "workspace archive preserved on failed restore")
+
+  host_native::release_shell()
+  debug_assert(remove_tree_under_root(cae_tmp_root(), root).is_ok(), "cleanup corrupt fixture")
+}
+
+test "parity(cold-archive): interrupted workspace.retiring overlay and read-only Go module cache dirs" {
+  let root = cae_tmp("overlay")
+  let room = root + "/room"
+  let stage = room + "/workspace.restoring"
+  let retiring = room + "/workspace.retiring"
+  let tok = host_runtime::CancelToken::new()
+  let refused : Map[String, String] = Map::new()
+
+  // 1) Interrupted workspace.retiring overlays newer original over unpacked snapshot.
+  cold_test_write(stage + "/source.rs", "snapshot")
+  cold_test_write(retiring + "/source.rs", "latest surviving original")
+  debug_assert(overlay_dir(tok, retiring, stage, refused).is_ok(), "overlay_dir succeeds")
+  debug_assert(cae_read(stage + "/source.rs") == "latest surviving original", "retiring overlaid snapshot")
+
+  // 2) Read-only Go module cache dirs (0555): overlaid without EACCES, mode 0555 preserved, and removed cleanly.
+  if station_sys::os_name() != "win32" {
+    let cache = stage + "/gopath/mod/example.com/m@v1.0.0"
+    let wf = cache + "/.github/workflows"
+    cold_test_write(wf + "/build.yml", "on: push")
+    cold_test_write(cache + "/go.mod", "module example.com/m")
+    debug_assert(station_sys::chmod(wf, 365), "chmod 0555 workflows")
+    debug_assert(station_sys::chmod(cache + "/.github", 365), "chmod 0555 .github")
+    debug_assert(station_sys::chmod(cache, 365), "chmod 0555 cache")
+
+    let ret_cache = retiring + "/gopath/mod/example.com/m@v1.0.0"
+    cold_test_write(ret_cache + "/go.mod", "module example.com/m // edited")
+    debug_assert(station_sys::chmod(ret_cache, 365), "chmod 0555 retiring cache")
+
+    debug_assert(overlay_dir(tok, retiring, stage, refused).is_ok(), "overlay_dir handles read-only 0555 dirs")
+    debug_assert(cae_read(wf + "/build.yml") == "on: push", "workflow file preserved")
+    debug_assert(cae_read(cache + "/go.mod") == "module example.com/m // edited", "edited go.mod overlaid into 0555 dir")
+    let cache_mode = match lstat_fields(cache) { Some(f) => mode_of(f) & 511; None => 0 }
+    let wf_mode = match lstat_fields(wf) { Some(f) => mode_of(f) & 511; None => 0 }
+    debug_assert(cache_mode == 365 && wf_mode == 365, "0555 mode preserved after overlay")
+
+    debug_assert(remove_tree_under_root(root, retiring).is_ok(), "remove_tree_under_root clears 0555 retiring")
+    debug_assert(stat(retiring).kind == 0, "retiring removed")
+  }
+
+  debug_assert(remove_tree_under_root(cae_tmp_root(), root).is_ok(), "cleanup root including 0555 dirs")
+  debug_assert(stat(root).kind == 0, "root removed")
+}

@@ -9,6 +9,7 @@ in the station updates the golden by itself rather than failing it."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import tempfile
 from pathlib import Path
@@ -101,7 +102,48 @@ fn call_devices(name : String, args : Json) -> Option[Json] {
     _check(mcp._headless_stub('text_result("screen control unavailable on headless host", true)'), "recognizes the legacy headless screen reply", failures)
     _check(mcp._headless_stub('let _ = args\ntext_result("This station is not a Mac; macOS Helper permissions do not apply.", false)'), "recognizes the unconditional legacy permissions reply", failures)
     _check(not mcp._headless_stub('if os != "darwin" { return text_result("This station is not a Mac; macOS Helper permissions do not apply.", false) }\nhelper.report()'), "runtime platform refusal precedes a live permissions handler", failures)
-    n += 7
+    # Pool/actor/codecgen reachability stays per-tool, package/receiver-scoped, and requires real consumption.
+    st_body = 'if self.name == "relays" { return relays_tool(params) }\nif self.name == "feedback_reply" { return feedback_reply_tool(params) }\n'
+    _check("relays_tool" in mcp._station_tool_branch(st_body, "relays") and "feedback_reply_tool" not in mcp._station_tool_branch(st_body, "relays"),
+           "StationTool::run branch extraction isolates per-tool dispatch", failures)
+    fake_hidx = {
+        "free_by_pkg": {
+            ("host_sessions", "relays_tool"): [("host_sessions", "", "relays_tool", 'let _ = field(p, "node")', [("p", "Json")])],
+            ("host_sessions", "handle_browser_json"): [("host_sessions", "", "handle_browser_json", 'self.browser.try_send(BrowserCmd::HandleBrowser(raw, ch))', [("raw", "String")])],
+            ("host_sessions", "handle_browser_tool"): [("host_sessions", "", "handle_browser_tool", 'let _ = req.engine\nlet _ = other.tab', [("req", "BrowserToolRequest"), ("other", "OtherObj")])],
+        },
+        "meth_by_pkg": {},
+        "meth_global": {},
+        "qidx": {
+            "StationTool::run": ("host_sessions", "StationTool", 'let params = base_codec::json_parse(self.args)\n' + st_body, [("self", "StationTool")]),
+            "BrowserCall::run": ("host_sessions", "BrowserCall", 'handle_browser_json(self.raw)', [("self", "BrowserCall")]),
+            "RemoteCtx::tool_k": ("host_sessions", "RemoteCtx", 'if tool == "station_task" { let _ = field(args, "screen") }\nlet _ = field(args, "path")', [("self", "RemoteCtx"), ("args", "Json")]),
+        },
+        "struct_fields": {},
+        "enum_variants": {},
+        "pool_arms": {},
+        "actor_arms": {("BrowserCmd", "HandleBrowser"): [("host_sessions", "HandleBrowser(raw, ch)", 'let r = BrowserToolRequest::from_json(raw)\nhandle_browser_tool(r)')]},
+        "codec_fields": {"BrowserToolRequest": {"engine", "tab"}},
+    }
+    h_rel, p_rel = mcp._reach("relays", ['let call = StationTool::{args: coerced}\nwaits.submit(Tool(call))'], fake_hidx)
+    _check("node" in p_rel, f"WaitPool Tool(call) reaches relays_tool via actual-to-formal taint, got {p_rel}", failures)
+    _h_empty, p_empty = mcp._reach("relays", ['relays_tool(base_codec::json_obj([]))'], fake_hidx)
+    _check("node" not in p_empty, f"passing empty json to relays_tool must not prove node, got {p_empty}", failures)
+    h_unsub, _ = mcp._reach("relays", ['let _unused = Tool(call)'], fake_hidx)
+    _check('"node"' not in h_unsub, "unsubmitted Tool(call) local binding does not reach relays_tool", failures)
+    h_fb, p_fb = mcp._reach("feedback_reply", ['let call = StationTool::{args: coerced}\nwaits.submit(Tool(call))'], fake_hidx)
+    _check("node" not in p_fb, "WaitPool Tool(call) does not leak relays params into feedback_reply", failures)
+    _h_br, dec_br = mcp._reach("browser", ['let x = BrowserCall::{raw: args}\nconnect_pool.submit(BrowserCall(x))'], fake_hidx)
+    _check("engine" in dec_br and "tab" not in dec_br, f"codecgen proof requires receiver-bound decoded-type .field access (not arbitrary other.tab), got {dec_br}", failures)
+    _h_sf, p_sf = mcp._reach("station_file", ['h.remote.tool("station_file", args)'], fake_hidx)
+    _check("path" in p_sf and "screen" not in p_sf, f"RemoteCtx::tool_k slicing isolates station_task params from station_file, got {p_sf}", failures)
+    # Explicit read-only reader list rejects write helpers (`with_field`) and non-input objects (`request`/`spec_obj`).
+    wf_reads = mcp._reads_from_inputs(
+        'spec_obj = with_field(spec_obj, "screen", jbool(true))\nlet _ = with_field(args, "screen", jbool(true))\nlet _ = field(request, "path")',
+        {"args"},
+    )
+    _check("screen" not in wf_reads and "path" not in wf_reads, f"with_field and non-input reads must not prove params, got {wf_reads}", failures)
+    n += 15
 
     # Part D: a method a library only turns into an enum variant nobody matches on is not served; `terminal_hub.pion`
     # is no hub protocol file.
@@ -399,6 +441,237 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
                "ledger accepts station/side/pion-scale-gate.test.ts as Pion evidence", failures)
         n += 27
 
+    # Part B: optional blackbox-suites.json manifest overlay validation and merge semantics.
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        (tmp / "station" / "test").mkdir(parents=True)
+        (tmp / "pion" / "t").mkdir(parents=True)
+        e2e_bb = tmp / "pion" / "station-host" / "tests" / "e2e"
+        e2e_bb.mkdir(parents=True)
+        (tmp / "pion" / "station-host" / "e2e").mkdir(parents=True)
+        for nm in ("p.test.ts", "dg.test.ts", "keep_partial.test.ts", "pn.test.ts", "ce.test.ts", "no.test.ts", "unm.test.ts"):
+            (tmp / "station" / "test" / nm).write_text('test("x", () => {});\n', encoding="utf-8")
+        (tmp / "pion" / "t" / "real_test.pion").write_text('test "real case" { () }\n', encoding="utf-8")
+        suite_rel = "pion/station-host/tests/e2e/blackbox-http-demo.test.ts"
+        (tmp / suite_rel).write_text(
+            'import { test } from "node:test";\n'
+            'const skip = false;\n'
+            '// test("commented only", () => {});\n'
+            'const fake = \'test("string only", () => {})\';\n'
+            'test.skip("skipped case", () => {});\n'
+            'test("bb: upgrade partial", { skip }, async () => {});\n'
+            'test("bb: upgrade deferred", { skip }, async () => {});\n'
+            'test("bb: still partial", { skip }, async () => {});\n'
+            'test("bb: extra evidence", { skip }, async () => {});\n'
+            'test("bb: unmapped via suite_name", { skip }, async () => {});\n',
+            encoding="utf-8",
+        )
+        (e2e_bb / "not-blackbox.test.ts").write_text('test("other", () => {});\n', encoding="utf-8")
+        (tmp / "pion" / "station-host" / "e2e" / "blackbox-http-orphan.test.ts").write_text('test("orphan", () => {});\n', encoding="utf-8")
+
+        base_led = tmp / "pion" / "station-host" / "scripts" / "parity_audit_lib" / "test_coverage_base.json"
+        base_led.parent.mkdir(parents=True)
+        base_led.write_text(json.dumps([
+            {"ts_file": "station/test/p.test.ts", "status": "partial", "pion_tests": [{"file": "pion/t/real_test.pion", "test": "real case"}]},
+            {"ts_file": "station/test/dg.test.ts", "status": "deferred_gap", "pion_tests": []},
+            {"ts_file": "station/test/keep_partial.test.ts", "status": "partial", "pion_tests": []},
+            {"ts_file": "station/test/pn.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/t/real_test.pion", "test": "real case"}]},
+            {"ts_file": "station/test/ce.test.ts", "status": "covered_existing", "pion_tests": [{"file": "pion/t/real_test.pion", "test": "real case"}]},
+            {"ts_file": "station/test/no.test.ts", "status": "node_only", "pion_tests": []},
+        ]), encoding="utf-8")
+        valid_set = {f"station/test/{nm}" for nm in ("p.test.ts", "dg.test.ts", "keep_partial.test.ts", "pn.test.ts", "ce.test.ts", "no.test.ts", "unm.test.ts")}
+        mf_dir = tmp / "pion" / "station-host" / "e2e"
+
+        # 1. Empty manifest: zero errors and unchanged baseline.
+        mf_empty = mf_dir / "blackbox-suites-empty.json"
+        mf_empty.write_text(json.dumps({"schema_version": 1, "suites": []}), encoding="utf-8")
+        v0 = part_b.validate_ledgers(tmp, valid_set, [base_led], blackbox_manifest=mf_empty)
+        _check(v0["errors"] == [] and v0["by_status"]["ported_new"] == 1 and v0["by_status"]["partial"] == 2,
+               f"empty blackbox manifest preserves baseline: {v0}", failures)
+
+        # 2. Valid overlay (at canonical path): upgrades partial & deferred_gap, appends partial evidence,
+        #    preserves ported_new/covered_existing/node_only, adds unmapped via suite_name.
+        mf_ok = mf_dir / "blackbox-suites.json"
+        mf_ok.write_text(json.dumps({"schema_version": 1, "suites": [
+            {"ts_file": "station/test/p.test.ts", "suite_file": suite_rel, "test_names": ["bb: upgrade partial"], "status": "ported_new"},
+            {"ts_file": "dg.test.ts", "suite_file": suite_rel, "test_names": ["bb: upgrade deferred"], "status": "ported_new"},
+            {"ts_file": "station/test/keep_partial.test.ts", "suite_file": suite_rel, "test_names": ["bb: still partial"], "status": "partial", "missing_assertions": ["disconnect cancel"]},
+            {"ts_file": "station/test/pn.test.ts", "suite_file": suite_rel, "test_names": ["bb: extra evidence"], "status": "ported_new"},
+            {"ts_file": "station/test/ce.test.ts", "suite_file": suite_rel, "test_names": ["bb: extra evidence"], "status": "ported_new"},
+            {"ts_file": "station/test/no.test.ts", "suite_file": suite_rel, "test_names": ["bb: extra evidence"], "status": "ported_new"},
+            {"ts_file": "station/test/unm.test.ts", "suite_file": suite_rel, "suite_name": "bb: unmapped via suite_name", "status": "ported_new"},
+        ]}), encoding="utf-8")
+        v_ok = part_b.validate_ledgers(tmp, valid_set, [base_led], blackbox_manifest=mf_ok)
+        et = v_ok["entries_by_test"]
+        _check(v_ok["errors"] == [], f"valid blackbox manifest has zero errors: {v_ok['errors']}", failures)
+        _check(et["station/test/p.test.ts"]["status"] == "ported_new" and suite_rel in et["station/test/p.test.ts"].get("blackbox_suites", []),
+               f"manifest upgrades partial -> ported_new: {et['station/test/p.test.ts']}", failures)
+        _check(et["station/test/dg.test.ts"]["status"] == "ported_new" and v_ok["blackbox_manifest"]["upgraded"] == 2,
+               f"manifest upgrades deferred_gap -> ported_new: {v_ok}", failures)
+        _check(et["station/test/keep_partial.test.ts"]["status"] == "partial"
+               and suite_rel in et["station/test/keep_partial.test.ts"].get("blackbox_suites", [])
+               and et["station/test/keep_partial.test.ts"].get("missing_assertions") == ["disconnect cancel"],
+               f"manifest partial appends suite_file and keeps missing_assertions: {et['station/test/keep_partial.test.ts']}", failures)
+        _check(et["station/test/pn.test.ts"]["status"] == "ported_new"
+               and et["station/test/ce.test.ts"]["status"] == "covered_existing"
+               and et["station/test/no.test.ts"]["status"] == "node_only"
+               and suite_rel in et["station/test/pn.test.ts"].get("blackbox_suites", []),
+               f"manifest preserves ported_new/covered_existing/node_only with extra evidence: {et}", failures)
+        _check(et["station/test/unm.test.ts"]["status"] == "ported_new" and v_ok["by_status"]["ported_new"] == 4,
+               f"manifest adds unmapped entry via suite_name and updates by_status: {v_ok['by_status']}", failures)
+
+        # End-to-end audit_station_tests reflects canonical blackbox-suites.json in burndown.
+        rep_b = part_b.audit_station_tests(tmp)
+        _check(rep_b["ledger"]["errors"] == [] and rep_b["burndown"]["ported_new"]["count"] == 4
+               and rep_b["burndown"]["partial"]["count"] == 1 and rep_b["burndown"]["deferred_gap"]["count"] == 0,
+               f"audit_station_tests reflects blackbox manifest in burndown: {rep_b['burndown']}", failures)
+
+        # 3. Downgrade conflict rejected without downgrading preserved statuses.
+        mf_down = mf_dir / "blackbox-suites-down.json"
+        mf_down.write_text(json.dumps({"suites": [
+            {"ts_file": "station/test/pn.test.ts", "suite_file": suite_rel, "test_names": ["bb: extra evidence"], "status": "partial", "missing_assertions": ["x"]},
+            {"ts_file": "station/test/ce.test.ts", "suite_file": suite_rel, "test_names": ["bb: extra evidence"], "status": "partial", "missing_assertions": ["x"]},
+            {"ts_file": "station/test/no.test.ts", "suite_file": suite_rel, "test_names": ["bb: extra evidence"], "status": "partial", "missing_assertions": ["x"]},
+        ]}), encoding="utf-8")
+        v_down = part_b.validate_ledgers(tmp, valid_set, [base_led], blackbox_manifest=mf_down)
+        _check(len(v_down["errors"]) == 2 and all("cannot downgrade" in e for e in v_down["errors"])
+               and v_down["entries_by_test"]["station/test/pn.test.ts"]["status"] == "ported_new"
+               and suite_rel in v_down["entries_by_test"]["station/test/pn.test.ts"].get("blackbox_suites", [])
+               and v_down["entries_by_test"]["station/test/ce.test.ts"]["status"] == "covered_existing"
+               and v_down["entries_by_test"]["station/test/no.test.ts"]["status"] == "node_only",
+               f"manifest keeps ported_new additive and rejects downgrade of ce/no: {v_down}", failures)
+
+        # 4. Negative cases: duplicate ts_file, missing ts_file, missing suite_file, non-runner suite_file, traversal,
+        #    ghost/commented/string/skipped test_name, partial missing missing_assertions.
+        mf_bad = mf_dir / "blackbox-suites-bad.json"
+        mf_bad.write_text(json.dumps({"suites": [
+            {"ts_file": "station/test/p.test.ts", "suite_file": suite_rel, "test_names": ["bb: upgrade partial"], "status": "ported_new"},
+            {"ts_file": "p.test.ts", "suite_file": suite_rel, "test_names": ["bb: upgrade partial"], "status": "ported_new"},
+            {"ts_file": "station/test/ghost.test.ts", "suite_file": suite_rel, "test_names": ["bb: upgrade partial"], "status": "ported_new"},
+            {"ts_file": "station/test/dg.test.ts", "suite_file": "pion/station-host/tests/e2e/blackbox-http-missing.test.ts", "test_names": ["x"], "status": "ported_new"},
+            {"ts_file": "station/test/keep_partial.test.ts", "suite_file": "pion/station-host/tests/e2e/not-blackbox.test.ts", "test_names": ["other"], "status": "ported_new"},
+            {"ts_file": "station/test/pn.test.ts", "suite_file": "pion/station-host/e2e/blackbox-http-orphan.test.ts", "test_names": ["orphan"], "status": "ported_new"},
+            {"ts_file": "station/test/ce.test.ts", "suite_file": "pion/station-host/tests/e2e/../e2e/blackbox-http-demo.test.ts", "test_names": ["bb: extra evidence"], "status": "ported_new"},
+            {"ts_file": "station/test/no.test.ts", "suite_file": suite_rel, "test_names": ["commented only", "string only", "skipped case", "nonexistent"], "status": "ported_new"},
+            {"ts_file": "station/test/unm.test.ts", "suite_file": suite_rel, "test_names": ["bb: unmapped via suite_name"], "status": "partial"},
+        ]}), encoding="utf-8")
+        v_bad = part_b.validate_ledgers(tmp, valid_set, [base_led], blackbox_manifest=mf_bad)
+        bad_txt = "\n".join(v_bad["errors"])
+        _check("duplicate ts_file" in bad_txt, f"manifest catches duplicate ts_file: {v_bad['errors']}", failures)
+        _check("does not exist in station/test" in bad_txt, f"manifest catches missing ts_file: {v_bad['errors']}", failures)
+        _check("missing suite_file" in bad_txt, f"manifest catches missing suite_file: {v_bad['errors']}", failures)
+        _check(any("not-blackbox.test.ts" in e and "not executed by run-node-http-blackbox.mjs" in e for e in v_bad["errors"]),
+               f"manifest rejects non-blackbox filename in tests/e2e: {v_bad['errors']}", failures)
+        _check(any("blackbox-http-orphan.test.ts" in e and "not executed by run-node-http-blackbox.mjs" in e for e in v_bad["errors"]),
+               f"manifest rejects orphan suite outside tests/e2e: {v_bad['errors']}", failures)
+        _check("non-canonical suite_file" in bad_txt, f"manifest catches .. traversal in suite_file: {v_bad['errors']}", failures)
+        _check(all(f"missing test {nm!r}" in bad_txt for nm in ("commented only", "string only", "skipped case", "nonexistent")),
+               f"manifest rejects commented/string/skipped/missing test_names: {v_bad['errors']}", failures)
+        _check("missing_assertions" in bad_txt, f"manifest rejects partial without missing_assertions: {v_bad['errors']}", failures)
+        _check(v_bad["entries_by_test"]["station/test/dg.test.ts"]["status"] == "deferred_gap"
+               and v_bad["entries_by_test"]["station/test/keep_partial.test.ts"]["status"] == "partial",
+               f"failed manifest rows never upgrade status: {v_bad['entries_by_test']}", failures)
+
+        # 5. Invalid status, ported_new with non-empty missing_assertions, missing suite_name/test_names.
+        mf_bad2 = mf_dir / "blackbox-suites-bad2.json"
+        mf_bad2.write_text(json.dumps({"suites": [
+            {"ts_file": "station/test/p.test.ts", "suite_file": suite_rel, "test_names": ["bb: upgrade partial"], "status": "covered_existing"},
+            {"ts_file": "station/test/dg.test.ts", "suite_file": suite_rel, "test_names": ["bb: upgrade deferred"], "status": "ported_new", "missing_assertions": ["leftover"]},
+            {"ts_file": "station/test/unm.test.ts", "suite_file": suite_rel, "status": "ported_new"},
+        ]}), encoding="utf-8")
+        v_bad2 = part_b.validate_ledgers(tmp, valid_set, [base_led], blackbox_manifest=mf_bad2)
+        bad2_txt = "\n".join(v_bad2["errors"])
+        _check("invalid status" in bad2_txt, f"manifest rejects non-allowed status: {v_bad2['errors']}", failures)
+        _check("cannot have non-empty missing_assertions" in bad2_txt, f"manifest rejects ported_new with missing_assertions: {v_bad2['errors']}", failures)
+        _check("must declare suite_name and/or test_names" in bad2_txt, f"manifest rejects missing suite_name/test_names: {v_bad2['errors']}", failures)
+
+        # 6. Symlink suite_file pointing back to station/test must be rejected and never upgrade status.
+        sym_suite = e2e_bb / "blackbox-http-symlink.test.ts"
+        os.symlink(tmp / "station" / "test" / "dg.test.ts", sym_suite)
+        mf_sym = mf_dir / "blackbox-suites-sym.json"
+        mf_sym.write_text(json.dumps({"suites": [
+            {"ts_file": "station/test/dg.test.ts", "suite_file": "pion/station-host/tests/e2e/blackbox-http-symlink.test.ts", "test_names": ["x"], "status": "ported_new"},
+        ]}), encoding="utf-8")
+        v_sym = part_b.validate_ledgers(tmp, valid_set, [base_led], blackbox_manifest=mf_sym)
+        _check(any("symlinked suite_file" in e for e in v_sym["errors"])
+               and v_sym["entries_by_test"]["station/test/dg.test.ts"]["status"] == "deferred_gap",
+               f"manifest rejects symlinked suite_file back to station/test: {v_sym}", failures)
+
+        # 7. Auto-classified covered_existing test (not in any test_coverage_*.json) is protected from downgrade.
+        (tmp / "station" / "test" / "auto_cov.test.ts").write_text(
+            'const bin = process.env.STILLFAIL_MB_STATION_BIN;\nspawn(bin!, ["run"]);\n',
+            encoding="utf-8",
+        )
+        valid_with_auto = valid_set | {"station/test/auto_cov.test.ts"}
+        mf_auto_down = mf_dir / "blackbox-suites-auto-down.json"
+        mf_auto_down.write_text(json.dumps({"suites": [
+            {"ts_file": "station/test/auto_cov.test.ts", "suite_file": suite_rel, "test_names": ["bb: extra evidence"], "status": "partial", "missing_assertions": ["x"]},
+        ]}), encoding="utf-8")
+        v_auto_down = part_b.validate_ledgers(
+            tmp, valid_with_auto, [base_led], blackbox_manifest=mf_auto_down,
+            auto_preserved_statuses={"station/test/auto_cov.test.ts": "covered_existing"},
+        )
+        _check(any("cannot downgrade auto-classified status 'covered_existing'" in e for e in v_auto_down["errors"])
+               and "station/test/auto_cov.test.ts" not in v_auto_down["entries_by_test"],
+               f"manifest rejects downgrading auto-classified covered_existing: {v_auto_down}", failures)
+        mf_auto_ok = mf_dir / "blackbox-suites-auto-ok.json"
+        mf_auto_ok.write_text(json.dumps({"suites": [
+            {"ts_file": "station/test/auto_cov.test.ts", "suite_file": suite_rel, "test_names": ["bb: extra evidence"], "status": "ported_new"},
+        ]}), encoding="utf-8")
+        v_auto_ok = part_b.validate_ledgers(
+            tmp, valid_with_auto, [base_led], blackbox_manifest=mf_auto_ok,
+            auto_preserved_statuses={"station/test/auto_cov.test.ts": "covered_existing"},
+        )
+        _check(v_auto_ok["errors"] == []
+               and v_auto_ok["entries_by_test"]["station/test/auto_cov.test.ts"]["status"] == "covered_existing"
+               and suite_rel in v_auto_ok["entries_by_test"]["station/test/auto_cov.test.ts"]["blackbox_suites"],
+               f"manifest preserves auto-classified covered_existing with extra evidence: {v_auto_ok}", failures)
+
+        # 8. Partial blackbox overlay must never silently erase base ledger missing_assertions,
+        #    and ported_new entries must not project stale residual missing_assertions.
+        base_ma_led = tmp / "pion" / "station-host" / "scripts" / "parity_audit_lib" / "test_coverage_base_ma.json"
+        base_ma_led.write_text(json.dumps([
+            {"ts_file": "station/test/keep_partial.test.ts", "status": "partial", "pion_tests": [],
+             "missing_assertions": ["base gap A", "shared gap"]},
+            {"ts_file": "station/test/pn.test.ts", "status": "ported_new",
+             "pion_tests": [{"file": "pion/t/real_test.pion", "test": "real case"}],
+             "missing_assertions": ["stale residual gap"]},
+        ]), encoding="utf-8")
+        mf_merge = mf_dir / "blackbox-suites-merge.json"
+        mf_merge.write_text(json.dumps({"suites": [
+            {"ts_file": "station/test/keep_partial.test.ts", "suite_file": suite_rel,
+             "test_names": ["bb: still partial"], "status": "partial",
+             "missing_assertions": ["shared gap", "blackbox gap B"]},
+        ]}), encoding="utf-8")
+        v_merge = part_b.validate_ledgers(tmp, valid_set, [base_ma_led], blackbox_manifest=mf_merge)
+        _check(v_merge["errors"] == []
+               and v_merge["entries_by_test"]["station/test/keep_partial.test.ts"]["missing_assertions"] == ["base gap A", "shared gap", "blackbox gap B"]
+               and "missing_assertions" not in v_merge["entries_by_test"]["station/test/pn.test.ts"],
+               f"partial blackbox overlay preserves base missing_assertions union and omits stale ported_new missing_assertions: {v_merge}", failures)
+        mf_resolve = mf_dir / "blackbox-suites-resolve.json"
+        mf_resolve.write_text(json.dumps({"suites": [
+            {"ts_file": "station/test/keep_partial.test.ts", "suite_file": suite_rel,
+             "test_names": ["bb: still partial"], "status": "partial",
+             "resolved_missing_assertions": ["base gap A"],
+             "missing_assertions": ["blackbox gap B"]},
+        ]}), encoding="utf-8")
+        v_resolve = part_b.validate_ledgers(tmp, valid_set, [base_ma_led], blackbox_manifest=mf_resolve)
+        _check(v_resolve["errors"] == []
+               and v_resolve["entries_by_test"]["station/test/keep_partial.test.ts"]["missing_assertions"] == ["shared gap", "blackbox gap B"],
+               f"partial blackbox overlay removes only explicitly resolved base missing_assertions: {v_resolve}", failures)
+        mf_resolve_bad = mf_dir / "blackbox-suites-resolve-bad.json"
+        mf_resolve_bad.write_text(json.dumps({"suites": [
+            {"ts_file": "station/test/keep_partial.test.ts", "suite_file": suite_rel,
+             "test_names": ["bb: still partial"], "status": "partial",
+             "resolved_missing_assertions": ["nonexistent base gap"],
+             "missing_assertions": ["blackbox gap B"]},
+        ]}), encoding="utf-8")
+        v_resolve_bad = part_b.validate_ledgers(tmp, valid_set, [base_ma_led], blackbox_manifest=mf_resolve_bad)
+        _check(any("absent from base ledger" in e for e in v_resolve_bad["errors"])
+               and v_resolve_bad["entries_by_test"]["station/test/keep_partial.test.ts"]["missing_assertions"] == ["base gap A", "shared gap"],
+               f"unknown resolved_missing_assertions rejected without erasing base missing_assertions: {v_resolve_bad}", failures)
+        n += 27
+
     file = "pion/station-host/host_sessions/src/mounted_fixture.pion"
     mounted = '''fn decide(action : String) -> host_http::Reply {
   if denied() { return said(403,"no") }
@@ -536,6 +809,149 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
         _check(not chk["absent"], f"every counterpart named for {sub} exists: {chk['absent']}", failures)
     _check(a["status_counts"].get("missing", 0) == 0, f"Part A station/src has zero missing modules: {a['status_counts']}", failures)
     n += 3
+
+    # E mutation checks: dropping real input-parameter reads (even while keeping output JSON keys) must turn unproven.
+    rel_relays = "pion/station-host/host_sessions/src/relays_tool.pion"
+    orig_relays = read_text(repo / rel_relays)
+    mut_relays = orig_relays.replace('field(params, "node")', 'field(params, "removed_node")')
+    res_mut_relays = mcp.audit_mcp_tools(repo, overrides={rel_relays: mut_relays}, only_tools={"relays"})
+    relays_row = mcp.tool_row(res_mut_relays, "relays")
+    _check(
+        relays_row is not None and relays_row["status"] == "params_unproven" and "node" in relays_row["params_named_only_elsewhere"],
+        f"removing relays node read must turn relays params_unproven, got {relays_row}",
+        failures,
+    )
+    rel_remote = "pion/station-host/host_sessions/src/remote.pion"
+    orig_remote = read_text(repo / rel_remote)
+    job_block = (
+        '  match validate_forward_job(self.jobs, session, args) {\n'
+        '    Err(e) => { done(Err(e)); return }\n'
+        '    Ok(Some(job)) => fields.push(("job", base_codec::json_str(job)))\n'
+        '    Ok(None) => ()\n'
+        '  }'
+    )
+    # Keep output key `"job"` in `fields.push` while skipping input validation: must STILL turn unproven!
+    mut_remote = orig_remote.replace(job_block, '  fields.push(("job", base_codec::json_str("")))')
+    res_mut_remote = mcp.audit_mcp_tools(repo, overrides={rel_remote: mut_remote}, only_tools={"peer_forward"})
+    pf_row = mcp.tool_row(res_mut_remote, "peer_forward")
+    _check(
+        pf_row is not None and pf_row["status"] == "params_unproven" and "job" in pf_row["params_named_only_elsewhere"],
+        f"skipping peer_forward job read while keeping output key must turn peer_forward params_unproven, got {pf_row}",
+        failures,
+    )
+    rel_rports = "pion/station-host/host_sessions/src/remote_ports.pion"
+    orig_rports = read_text(repo / rel_rports)
+    path_line = 'base_codec::json_obj_set(fields,"path",base_codec::json_get(args,"path").unwrap_or(base_codec::json_null()))'
+    # Keep output key `"path"` in `json_obj_set` while dropping input `json_get(args,"path")`: must STILL turn unproven!
+    mut_rports = orig_rports.replace(path_line, 'base_codec::json_obj_set(fields,"path",base_codec::json_null())')
+    res_mut_rports = mcp.audit_mcp_tools(repo, overrides={rel_rports: mut_rports}, only_tools={"station_file"})
+    sf_row = mcp.tool_row(res_mut_rports, "station_file")
+    _check(
+        sf_row is not None and sf_row["status"] == "params_unproven" and "path" in sf_row["params_named_only_elsewhere"],
+        f"dropping station_file path read while keeping output key must turn station_file params_unproven, got {sf_row}",
+        failures,
+    )
+    # Reading `"path"` from non-input `request` instead of `args` must ALSO turn unproven!
+    mut_rports_req = orig_rports.replace(path_line, 'base_codec::json_obj_set(fields,"path",base_codec::json_get(request,"path").unwrap_or(base_codec::json_null()))')
+    res_mut_rports_req = mcp.audit_mcp_tools(repo, overrides={rel_rports: mut_rports_req}, only_tools={"station_file"})
+    sf_req_row = mcp.tool_row(res_mut_rports_req, "station_file")
+    _check(
+        sf_req_row is not None and sf_req_row["status"] == "params_unproven" and "path" in sf_req_row["params_named_only_elsewhere"],
+        f"reading station_file path from non-input request must turn station_file params_unproven, got {sf_req_row}",
+        failures,
+    )
+    # Call-site taint check 1: passing empty JSON or wrapped/constant objects into `validate_forward_job` must turn `peer_forward.job` unproven!
+    for label, repl in (
+        ("empty json", "base_codec::json_obj([])"),
+        ("wrapped payload object", 'base_codec::json_obj([("payload", args)])'),
+        ("constant object mentioning args key", 'base_codec::json_obj([("args", base_codec::Json::Bool(true))])'),
+    ):
+        mut_remote_bad = orig_remote.replace("validate_forward_job(self.jobs, session, args)", f"validate_forward_job(self.jobs, session, {repl})")
+        res_mut_bad = mcp.audit_mcp_tools(repo, overrides={rel_remote: mut_remote_bad}, only_tools={"peer_forward"})
+        pf_bad_row = mcp.tool_row(res_mut_bad, "peer_forward")
+        _check(
+            pf_bad_row is not None and pf_bad_row["status"] == "params_unproven" and "job" in pf_bad_row["params_named_only_elsewhere"],
+            f"passing {label} to validate_forward_job must turn peer_forward params_unproven, got {pf_bad_row}",
+            failures,
+        )
+    # Call-site taint check 2: passing `req_obj` instead of `args` in `stationFile` must turn `station_file.path` unproven!
+    rel_rsrc = "pion/station/packages/sessions_remote/src/remote_source.pion"
+    orig_rsrc = read_text(repo / rel_rsrc)
+    mut_rsrc = orig_rsrc.replace("[sessions_core::jstr(station), req_obj, args, root]", "[sessions_core::jstr(station), req_obj, req_obj, root]")
+    res_mut_rsrc = mcp.audit_mcp_tools(repo, overrides={rel_rsrc: mut_rsrc}, only_tools={"station_file"})
+    sf_rsrc_row = mcp.tool_row(res_mut_rsrc, "station_file")
+    _check(
+        sf_rsrc_row is not None and sf_rsrc_row["status"] == "params_unproven" and "path" in sf_rsrc_row["params_named_only_elsewhere"],
+        f"passing req_obj instead of args to stationFile must turn station_file params_unproven, got {sf_rsrc_row}",
+        failures,
+    )
+    # Match arm return check: mutating `Ok(v) => v` in `StationTool::run`'s `json_parse(self.args)` to `Ok(_) => base_codec::json_null()` must turn `relays.node` unproven!
+    rel_pool = "pion/station-host/host_sessions/src/pool.pion"
+    orig_pool = read_text(repo / rel_pool)
+    mut_pool = orig_pool.replace(
+        "match base_codec::json_parse(self.args) { Ok(v) => v; Err(_) => base_codec::json_null() }",
+        "match base_codec::json_parse(self.args) { Ok(_) => base_codec::json_null(); Err(_) => base_codec::json_null() }",
+    )
+    res_mut_pool = mcp.audit_mcp_tools(repo, overrides={rel_pool: mut_pool}, only_tools={"relays"})
+    relays_pool_row = mcp.tool_row(res_mut_pool, "relays")
+    _check(
+        relays_pool_row is not None and relays_pool_row["status"] == "params_unproven" and "node" in relays_pool_row["params_named_only_elsewhere"],
+        f"dropping Ok(v) return in StationTool::run json_parse match must turn relays params_unproven, got {relays_pool_row}",
+        failures,
+    )
+    # Helper body return check: mutating `browser_arguments` to pass empty `[]` into `force_session_field` must turn `browser` (`engine`/`tab`/`url`) unproven!
+    rel_bcall = "pion/station-host/host_sessions/src/browser_call.pion"
+    orig_bcall = read_text(repo / rel_bcall)
+    mut_bcall = orig_bcall.replace(
+        "force_session_field(base_codec::json_obj(fields),session)",
+        "force_session_field(base_codec::json_obj([]),session)",
+    )
+    res_mut_bcall = mcp.audit_mcp_tools(repo, overrides={rel_bcall: mut_bcall}, only_tools={"browser"})
+    browser_row = mcp.tool_row(res_mut_bcall, "browser")
+    _check(
+        browser_row is not None
+        and browser_row["status"] == "params_unproven"
+        and {"engine", "tab", "url"} <= set(browser_row["params_named_only_elsewhere"]),
+        f"dropping fields in browser_arguments -> force_session_field must turn browser params_unproven, got {browser_row}",
+        failures,
+    )
+    # Copy-loop filter checks (fail-closed):
+    # 1. Filtering `"url"` alongside `"session"` in `force_session_field` must exclude `"url"` so `browser` turns `params_unproven` with `"url"`.
+    rel_devc = "pion/station-host/host_sessions/src/mcp_devices_connects.pion"
+    orig_devc = read_text(repo / rel_devc)
+    mut_devc_url = orig_devc.replace(
+        'if pair.0 != "session" { next.push(pair) }',
+        'if pair.0 != "session" && pair.0 != "url" { next.push(pair) }',
+    )
+    res_mut_devc_url = mcp.audit_mcp_tools(repo, overrides={rel_devc: mut_devc_url}, only_tools={"browser"})
+    browser_url_row = mcp.tool_row(res_mut_devc_url, "browser")
+    _check(
+        browser_url_row is not None
+        and browser_url_row["status"] == "params_unproven"
+        and "url" in browser_url_row["params_named_only_elsewhere"],
+        f"filtering out url in force_session_field must turn browser params_unproven with url, got {browser_url_row}",
+        failures,
+    )
+    # 2. Unknown filter condition `if keep(pair.0) { next.push(pair) }` must fail-closed and propagate zero taint.
+    mut_devc_unk = orig_devc.replace(
+        'if pair.0 != "session" { next.push(pair) }',
+        'if keep(pair.0) { next.push(pair) }',
+    )
+    res_mut_devc_unk = mcp.audit_mcp_tools(repo, overrides={rel_devc: mut_devc_unk}, only_tools={"browser"})
+    browser_unk_row = mcp.tool_row(res_mut_devc_unk, "browser")
+    _check(
+        browser_unk_row is not None
+        and browser_unk_row["status"] == "params_unproven"
+        and {"engine", "tab", "url"} <= set(browser_unk_row["params_named_only_elsewhere"]),
+        f"unknown filter condition if keep(pair.0) must fail-closed and turn browser params_unproven, got {browser_unk_row}",
+        failures,
+    )
+    _check(
+        e["missing_count"] == 0 and e["exposed_not_dispatched_count"] == 0,
+        f"Part E must have zero missing and zero exposed_not_dispatched tools, got missing={e['missing_count']} exposed_not_dispatched={e['exposed_not_dispatched_count']}",
+        failures,
+    )
+    n += 13
 
     # F: all three Pion roots scanned; the known dirsync stub in pion/station/packages is found.
     _check(f["scanned_roots"] == ["pion/station-host", "pion/station-main/packages", "pion/station/packages"], "Part F scans all three Pion roots", failures)

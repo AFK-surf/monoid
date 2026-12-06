@@ -31,7 +31,7 @@ fn Mesh::dial_main_raced_k(
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
   fresh : Bool,
   k : (effect::Exit[Link]) -> Unit,
-  traceparent : String = "",
+  traceparent : () -> Option[String] = fn() -> Option[String] { None },
   round : Option[DialRound] = None,
 ) -> Unit {
   self.dialling_main += 1
@@ -91,7 +91,7 @@ fn Mesh::dial_pinned_k(
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
   fresh : Bool,
   k : (effect::Exit[Link]) -> Unit,
-  traceparent : String = "",
+  traceparent : () -> Option[String] = fn() -> Option[String] { None },
   round : Option[DialRound] = None,
 ) -> Unit {
   let generation = self.network_generation
@@ -280,7 +280,7 @@ fn Mesh::dial_at(
   kind : String,
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
   fresh : Bool,
-  traceparent : String = "",
+  traceparent : () -> Option[String] = fn() -> Option[String] { None },
   round : Option[DialRound] = None,
 ) -> Option[((effect::Exit[Link]) -> Unit) -> Unit] {
   let at = self.said_at(place, kind)
@@ -366,7 +366,7 @@ fn Mesh::dial_all_k(
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
   fresh : Bool,
   k : (effect::Exit[Link]) -> Unit,
-  traceparent : String = "",
+  traceparent : () -> Option[String] = fn() -> Option[String] { None },
   wake : Bool = false,
   suspect : Option[Suspect] = None,
   existing_round : Option[DialRound] = None,

@@ -541,15 +541,107 @@ fn StationEvents::wants_moved(self : StationEvents, rt : effect::Runtime) -> Uni
   self.start(rt)
 }
 
-/// Upsert a single thread summary (`GET /threads/:id` or test fixture) preserving its existing `listed` flag
-/// (`sessions-threads.ts` `putThread`) without unlisting other threads.
-pub fn StationEvents::put_thread_one(self : StationEvents, view : base_codec::Json, listed : Option[Int] = None) -> Bool {
+/// Upsert one thread summary without unlisting other threads. Confirm its read cursor only
+/// when the caller has a current station reply.
+pub fn StationEvents::put_thread_one(
+  self : StationEvents,
+  view : base_codec::Json,
+  listed : Option[Int] = None,
+  confirmed : Bool = false,
+) -> Bool {
+  match self.write_thread_one(view, listed, confirmed) {
+    Some((_, affected)) => {
+      if confirmed { self.publish_changed_rows(affected, false) }
+      true
+    }
+    None => false
+  }
+}
+
+fn StationEvents::write_thread_one(
+  self : StationEvents,
+  view : base_codec::Json,
+  listed : Option[Int],
+  confirmed : Bool,
+) -> Option[(Option[Int], Array[String])] {
+  let affected : Array[String] = []
+  if confirmed { self.rows_told_clear() }
   let burst = sql::Burst::new(self.db)
-  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    put_thread_in_burst(b, self.station, view, listed)
-  }) {
-    sql::SqlResult::Ok(_) => true
-    sql::SqlResult::Err(_) => false
+  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[Int]] {
+    let (id, n) = (j_opt_u64(view, "id"), j_opt_u64(view, "read"))
+    if confirmed && id.is_some() && n.is_some() {
+      let thread = id.unwrap_or(0L).to_int()
+      let reported = n.unwrap_or(0L).to_int()
+      let kept = match store::confirm_thread_read_mark(b, self.station, thread, reported) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(read) => read
+      }
+      let summary = if kept > reported {
+        match summary_with_confirmed_read(b, self.station, thread, view, kept) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(summary) => summary
+        }
+      } else { view }
+      match put_thread_in_burst(b, self.station, summary, listed) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match self.reproject_shared_thread_in_burst(b, thread, affected) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match store::clear_thread_chat_unread(b, self.station, thread, kept) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(count) if count > 0 => {
+          match b.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[
+            base_codec::json_str(self.station), base_codec::json_int(thread),
+          ]) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(rows) => {
+              for row in rows {
+                let key = sql::col_text(row, 0)
+                if !affected.contains(key) { affected.push(key) }
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+      return sql::SqlResult::Ok(Some(kept))
+    }
+    match put_thread_in_burst(b, self.station, view, listed) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
+    }
+  })
+  match res {
+    sql::SqlResult::Ok(read) => Some((read, affected))
+    sql::SqlResult::Err(_) => {
+      if confirmed { self.rows_told_clear() }
+      None
+    }
+  }
+}
+
+// A late summary still holds its thread and member fields. Its unread count
+// is only authoritative for the read cursor with which the station sent it.
+fn summary_with_confirmed_read(
+  b : sql::Burst,
+  station : String,
+  thread : Int,
+  view : base_codec::Json,
+  read : Int,
+) -> sql::SqlResult[base_codec::Json] {
+  let summary = j_set_field(view, "read", base_codec::json_int(read))
+  match j_opt_u64(view, "last") {
+    Some(last) if read.to_int64() >= last => return sql::SqlResult::Ok(j_set_field(summary, "unread", base_codec::json_int(0)))
+    _ => ()
+  }
+  match b.all("SELECT unread FROM thread WHERE station = ? AND id = ?", params=[
+    base_codec::json_str(station), base_codec::json_int(thread),
+  ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.length() > 0 { j_set_field(summary, "unread", rows[0][0]) } else { summary })
   }
 }
 

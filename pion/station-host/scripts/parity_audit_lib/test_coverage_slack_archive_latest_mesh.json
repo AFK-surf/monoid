@@ -3,9 +3,9 @@
   "scope": "station/test/slack*.test.ts (7) + archive*.test.ts (6) + latest*.test.ts (6) + mesh*.test.ts (6)",
   "total": 25,
   "summary": {
-    "partial": 12,
-    "ported_new": 10,
-    "deferred_gap": 3
+    "ported_new": 14,
+    "partial": 11,
+    "deferred_gap": 0
   },
   "entries": [
     {
@@ -130,13 +130,18 @@
     },
     {
       "ts_file": "station/test/slack-subscription.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/slack_subscription_parity_test.pion",
+          "test": "parity(slack-subscription): with_stop_event adds agent_session_stopped and agent_view while preserving custom events and display name"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Turn racing an app upgrade retrying its status once agent feature is enabled, and app not modified after connect is handed to another owner"
+        "lines 44-75, 77-107: async Slack app manifest upgrade triggered on reconcile/working turn, agents.sessions.setStatus not_authorized retry after upgrade in host_connects/src/net_api_slack_ops.pion, and mid-export createdBy ownership-handoff guard"
       ],
-      "notes": "Async Slack app upgrade race and ownership-handoff guard are not yet tested in Pion."
+      "notes": "Manifest transform with_stop_event is wired in connects_calls.pion and tested; async reconcile/working-turn upgrade, setStatus retry in host_connects, and mid-export ownership-handoff guard remain partial."
     },
     {
       "ts_file": "station/test/slack.test.ts",
@@ -200,13 +205,28 @@
     },
     {
       "ts_file": "station/test/archive-mark-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Archive mark reader waiting for handover, sharing preparation with cancellation, abandoned check not starting after handover, and stopped worker resuming"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/archive_mark_reader_parity_test.pion",
+          "test": "parity(archive-mark-reader): requests wait for handover, share preparation, and allow one to cancel"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/archive_mark_reader_parity_test.pion",
+          "test": "parity(archive-mark-reader): abandoned check does not start preparing marks after handover"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/archive_mark_reader_parity_test.pion",
+          "test": "parity(archive-mark-reader): stopped archive mark worker resumes its pending request"
+        }
       ],
-      "notes": "Archive mark reader handover/cancellation orchestration is not yet tested in Pion."
+      "bugs_fixed": [
+        "host_sessions/src/{read_index_builder,read_index_helpers,policy_awake,actor}.pion: added ReadIndexWork::ArchiveMarks, prepare_archive_marks, enqueue_archive_marks_with_cancel, and handover gating in AutoArchiveTimer / autoarchive_pass_core (zero synchronous DB writes while handover is closed)"
+      ],
+      "missing_assertions": [
+        "Single in-flight prepareArchiveMarks/readyIndex promise resuming automatically across worker process exit/respawn (archive-mark-reader.test.ts:54-65)"
+      ],
+      "notes": "Handover gate deferral (including zero synchronous DB writes in autoarchive_pass_core before handover releases), shared waiter coalescing with single-waiter cancel, abandoned-check no-op after handover, and stopped-worker station-stopping error + new-builder recovery are ported on real SQLite; single-promise auto-resume across worker subprocess respawn remains partial."
     },
     {
       "ts_file": "station/test/archive-policy-current-bounded.test.ts",
@@ -261,7 +281,7 @@
     },
     {
       "ts_file": "station/test/archive-policy-read.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/decisions_test.pion",
@@ -274,13 +294,17 @@
         {
           "file": "pion/station-host/host_sessions/src/archive_latest_bounded_parity_test.pion",
           "test": "parity(archive-policy-read): dec_gather_undecided_page returns undecided session"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_policy_projects_parity_test.pion",
+          "test": "parity(archive-policy-read): dec_gather_undecided caches policy once per workspace and uses indexed single-row delivery/letter checks"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Production gap in decisions_member.pion:543-549: dec_gather_undecided does not use INDEXED BY deliveries_pending, does not check letter_deliveries (letter_deliveries_pending), and calls dec_read_policy_row per session instead of caching once per workspace per sweep"
+      "bugs_fixed": [
+        "host_sessions/src/decisions_member.pion: dec_read_policy_for_key & dec_read_policy_row now return Result so SQL errors propagate instead of silently falling back to default policy"
       ],
-      "notes": "Archive policy validation, transactional decision_checks/archive_verdicts/archive_suggestions application, and production dec_gather_undecided_page covered; deliveries_pending/letter_deliveries existence checks and per-workspace policy caching remain partial due to real production gaps in decisions_member.pion:543-549."
+      "missing_assertions": [],
+      "notes": "Verified workspace-cached archive_policy reads (2 reads across 60 sessions, re-read on policy update), INDEXED BY deliveries_pending (2,000 pending rows -> 1 row examined, O(1) VM steps), INDEXED BY letter_deliveries_pending, and SQL error propagation."
     },
     {
       "ts_file": "station/test/latest-message-bounded.test.ts",
@@ -301,7 +325,7 @@
     },
     {
       "ts_file": "station/test/latest-read-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/latest_read_bounded_parity_test.pion",
@@ -317,14 +341,12 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "SQLite visit_read visit-count bounds (<=3 / <=2 / <=2048) proving bounded row visits on high-cardinality read tables"
-      ],
-      "notes": "Real-SQLite parity tests driving production station_store::LAST_READ_N_SQL across all viewers, negative values, deletes/updates, arbitrary 64-bit rowids, rowid end-seek EXPLAIN QUERY PLAN, and 40x1000/300x200 matrices (note: Pion LAST_READ_N_SQL selects column n whereas Node TS queries at); visit_read visit-count bounds remain partial."
+      "missing_assertions": [],
+      "notes": "Verified LAST_READ_N_SQL across multi-viewer deletes/updates, 64-bit sparse rowids, EXPLAIN QUERY PLAN end-seek, high-cardinality matrices, and O(1) SQLite VM-step + <=3 row-visit bounds across 50 vs 500 unrelated chats."
     },
     {
       "ts_file": "station/test/latest-thread-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/archive_latest_parity_test.pion",
@@ -333,13 +355,15 @@
         {
           "file": "pion/station-host/host_sessions/src/archive_latest_bounded_parity_test.pion",
           "test": "parity(latest-thread-bounded): station_store::latest_thread ignores orphan memberships and orders by joined_at DESC, rowid DESC"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/latest_thread_bounded_reader_parity_test.pion",
+          "test": "parity(latest-thread-bounded): delivery order, pending deliveries, orphan ignore, single-chat zero-delivery-query observer, and fallback"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Production gap in station_store/src/session_read_paths.pion:8: LATEST_THREAD_SQL orders only by joined_at DESC, rowid DESC and does not follow deliveries order or implement the single-chat delivery-skip fast path"
-      ],
-      "notes": "Production readops_chats::recent_threads and station_store::latest_thread fallback (orphan membership ignored, joined_at DESC, rowid DESC, missing session None) verified on real SQLite; delivery-order latestThread and single-chat delivery-skip remain partial due to production gap in station_store/src/session_read_paths.pion:8."
+      "missing_assertions": [],
+      "notes": "All 3 tests of latest-thread-bounded.test.ts verified against production station_store::latest_thread: delivery order including pending deliveries, orphan ignore, joined_at DESC/rowid DESC fallback, Db::set_query_observer proving 0 deliveries queries across 5,000 deliveries for single joined chat, and missing session None."
     },
     {
       "ts_file": "station/test/latest-thread-index.test.ts",
@@ -379,13 +403,18 @@
     },
     {
       "ts_file": "station/test/latest-thread-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Store read requesting latest order once and using it after handover, and closing a follower without removing a newer request handler"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/latest_thread_bounded_reader_parity_test.pion",
+          "test": "parity(latest-thread-reader): store read requests latest order once, handover gate waits then prepares, and closing follower keeps newer handler"
+        }
       ],
-      "notes": "Requires reader pool handover/follower lifecycle test."
+      "bugs_fixed": [
+        "station_store/src/session_read_paths.pion + host_sessions/src/{read_index_builder,read_index_helpers,chats}.pion: added latest_thread_with_request, wired ReadIndexWork::LatestThread + follow_latest_thread_requests into ReadIndexBuilder and caller_thread_id"
+      ],
+      "missing_assertions": [],
+      "notes": "Both tests of latest-thread-reader.test.ts ported against production caller_thread_id -> latest_thread_with_request + ReadIndexBuilder(handover_open=false): single preparation request on repeat reads, handover gate deferral until release_handover(), subsequent indexed updates without re-request, and generation-guarded follower close preserving newer handler."
     },
     {
       "ts_file": "station/test/mesh-announcements.test.ts",

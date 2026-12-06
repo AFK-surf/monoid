@@ -49,6 +49,9 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         }
         None => ()
       }
+      if base_codec::json_get(params, "reports") is Some(base_codec::Json::Str("off")) {
+        self.stop_client_reporting()
+      }
       // (what is brought after everything else goes by these two: looked at again only as they change)
       match (base_codec::json_get(params, "fillOff"), base_codec::json_get(params, "fillMax")) {
         (None, None) => ()
@@ -67,7 +70,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         self.history_focus_moved()
       }
       self.device_touch("prefs")
-      self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "prefs" })
+      self.push_topic_changes("prefs")
       if base_codec::json_get(params, "badgeKinds").is_some() || base_codec::json_get(params, "badge").is_some() ||
       base_codec::json_get(params, "failsGone").is_some() {
         self.push_topic_changes("workspaceMarks")
@@ -133,7 +136,7 @@ fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec:
     }
   }
   self.device_touch("prefs")
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "prefs" })
+  self.push_topic_changes("prefs")
   let moved_j : Array[base_codec::Json] = []
   for m in moved {
     moved_j.push(base_codec::json_str(m))
@@ -142,6 +145,14 @@ fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec:
     ("moved", base_codec::json_arr(moved_j)),
     ("said", match words { Some(w) => base_codec::json_str(w); None => base_codec::Json::Null }),
   ]), None))
+}
+
+/// Update the host's offset used to project days and usage windows.
+pub fn ClientCore::set_utc_offset(self : ClientCore, offset : Int) -> Unit {
+  if self.utc_offset_min == offset { return }
+  self.utc_offset_min = offset
+  self.queue_view_refresh(fn(_t) { true })
+  self.archive_topics_moved(protocol::Topic::{ name: "fleet", params: [] })
 }
 
 /// `client.device`.
@@ -209,6 +220,19 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   }
   let app_changed = self.device_app != app
   self.device_app = app
+  self.device_os = if app == "web" {
+    "browser"
+  } else if app == "ios" || app == "android" {
+    app
+  } else {
+    match os_s {
+      "macOS" => "macos"
+      "Windows" => "windows"
+      "Linux" => "linux"
+      _ => self.device_os
+    }
+  }
+  self.adb_sync()
   self.device_build = build
   self.build_said.build = build
   self.moved_by_self_soon("")
@@ -239,7 +263,12 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
     }
   }
   self.set_row_language(eff_lang)
-  let brand = if client_name.length() > 0 { client_name } else { "still.fail" }
+  let product = i18n::product_of(self.cloud_origin)
+  let brand = match client_name {
+    "" => brand_name(product, cloud_channel_is_beta(), true)
+    "still.fail mbui" => product.name
+    _ => client_name
+  }
   let more_str = fn(s : String) -> String { if s.length() == 0 { "" } else { " · " + s } }
   // which machine it is where it says (the person's several Macs, their phone as they named it), else what kind
   let dev_name = if app == "android" {
@@ -434,6 +463,13 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
     ("muted", base_codec::json_arr(muted_j)),
   ])
   let _ = store::put_account_doc(self.db, "notify", base_codec::json_stringify(persist_j))
+  match self.save_device_notify {
+    Some(save) => {
+      self.device_notify = Some(persist_j)
+      save(persist_j)
+    }
+    None => ()
+  }
   // (`attend.ts` `set`: turned off, nothing shown; else nothing shown of a workspace not heard of now)
   self.notify_set_shown()
   // (turned off: the push registration the host keeps let go before it is answered; what it shows changed: given

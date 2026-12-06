@@ -1,0 +1,19 @@
+test "B6c-2e hidden client coalesces changed prefs until visible but still receives notifications" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  wire_places_and_prefs(sess.core, h.sh, sess.prefs, sess.device_writes, StorageRead::Absent)
+  send(h, sess, "{\"id\":51,\"subscribe\":{\"topic\":\"prefs\"}}")
+  send(h, sess, "{\"id\":52,\"subscribe\":{\"topic\":\"notify\"}}")
+  send(h, sess, "{\"id\":53,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
+  let before = emitted_view(51L)
+  pion_rt_test_emitted_clear()
+  for appearance in ["light", "system", "dark"] {
+    send(h, sess, "{\"id\":54,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"" + appearance + "\"}}")
+  }
+  rcw_must(emitted("\"id\":51") == 0 && emitted("\"id\":54,\"ok\"") == 3, "only call answers go while hidden: ")
+  send(h, sess, "{\"id\":55,\"call\":\"notify.set\",\"params\":{\"on\":false}}")
+  rcw_must(emitted("\"id\":52") == 1, "notify still goes while hidden")
+  send(h, sess, "{\"id\":56,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true}}")
+  let value = emitted_view(51L, before)
+  rcw_must(emitted("\"id\":51") == 1 && emitted("\"id\":51,\"delta\"") == 1 && opt_str_param(value, "appearance") == Some("dark"), "one delta brings the subscriber up to date")
+}

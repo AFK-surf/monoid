@@ -13,7 +13,7 @@ let FOLLOW_RETRY_MS : Int64 = 5000L
 let FOLLOW_RETRY_MOST_MS : Int64 = 600000L
 
 extern "C" fn hu_memory_watch(path : Ptr) -> Int
-extern "C" fn hu_memory_clear(fd : Int) -> Unit
+extern "C" fn hu_memory_clear(fd : Int) -> Int
 extern "C" fn hu_memory_unwatch(fd : Int) -> Unit
 
 // Bounded exponential backoff for failed directory watches (share/memory.ts `#refollow`: RETRY_MS doubling to RETRY_MOST_MS).
@@ -62,23 +62,33 @@ fn memory_agent_home(w : World, data : String) -> String {
   if agent.starts_with("/") { agent } else { data + "/" + agent }
 }
 
-// The directories followed under `root`, by where they are in it ("" the home itself).
-fn followed_dirs(root : String) -> Array[String] {
+// The directories followed under `root`, by where they are in it ("" the home itself), up to `most`.
+// Second return value is `true` when more matching directories exist than `most` (`ops/follow.ts` `over`).
+fn followed_dirs_bounded(root : String, most : Int) -> (Array[String], Bool) {
+  if most <= 0 { return ([], true) }
   let out : Array[String] = [""]
   let stack : Array[String] = [""]
-  while stack.length() > 0 && out.length() < FOLLOW_MOST {
+  let mut over = false
+  while stack.length() > 0 {
     let rel = match stack.pop() { Some(r) => r; None => break }
     let names = match station_sys::read_dir(if rel == "" { root } else { root + "/" + rel }) { Some(n) => n; None => continue }
     for n in names {
       let sub = if rel == "" { n } else { rel + "/" + n }
       if !memory_followed(sub) { continue }
       match mem_stat(root + "/" + sub) {
-        Some(st) if st.kind == "dir" => { if out.length() < FOLLOW_MOST { out.push(sub); stack.push(sub) } }
+        Some(st) if st.kind == "dir" => {
+          if out.length() < most {
+            out.push(sub)
+            stack.push(sub)
+          } else {
+            over = true
+          }
+        }
         _ => ()
       }
     }
   }
-  out
+  (out, over)
 }
 
 // Which directory is at `path` now (its device and inode): one removed and made again under its name is another.
@@ -86,9 +96,15 @@ fn dir_identity(path : String) -> String {
   match station_sys::lstat_raw(path) { Some(raw) => { let p = raw.split("|"); if p.length() >= 6 { p[4] + ":" + p[5] } else { "" } }; None => "" }
 }
 
-// Reconciles `watched`/`identity` against `followed_dirs(root)`.
-// Returns `true` when every existing directory is watched; returns `false` if a watch failed on a still-existing
+struct RefollowResult {
+  ok : Bool
+  over : Bool
+}
+
+// Reconciles `watched`/`identity` against `followed_dirs_bounded(root, most)`.
+// Returns `ok: true` when every existing directory is watched; returns `ok: false` if a watch failed on a still-existing
 // directory (e.g. ENOSPC / EMFILE) so the caller arms bounded exponential backoff instead of silently dropping it.
+// `over: true` when more matching directories exist than `most` (`ops/follow.ts` `FOLLOW_MOST`).
 fn refollow_dirs(
   root : String,
   watched : Map[String, Int],
@@ -97,8 +113,9 @@ fn refollow_dirs(
   add_watch : (Int, String) -> Bool,
   remove_watch : (Int) -> Unit,
   unwatch : (Int) -> Unit,
-) -> Bool {
-  let dirs = followed_dirs(root)
+  most : Int = FOLLOW_MOST,
+) -> RefollowResult {
+  let (dirs, over) = followed_dirs_bounded(root, most)
   let at = fn(rel : String) -> String { if rel == "" { root } else { root + "/" + rel } }
   let mut failed = false
   for rel in dirs {
@@ -141,7 +158,7 @@ fn refollow_dirs(
       }
     }
   }
-  !failed
+  RefollowResult::{ ok: !failed, over: over }
 }
 
 fn run_memory_watch(w : World, data : String, input : Channel[MemoryMsg], stop : host_runtime::CancelToken) -> Unit {
@@ -151,8 +168,9 @@ fn run_memory_watch(w : World, data : String, input : Channel[MemoryMsg], stop :
   let watched : Map[String, Int] = Map::new()
   let identity : Map[String, String] = Map::new()
   let root = memory_agent_home(w, data)
+  let mut warned_over = false
   let refollow = fn() -> Bool {
-    refollow_dirs(
+    let res = refollow_dirs(
       root,
       watched,
       identity,
@@ -161,6 +179,13 @@ fn run_memory_watch(w : World, data : String, input : Channel[MemoryMsg], stop :
       fn(fd : Int) -> Unit { r.remove(w, fd) },
       fn(fd : Int) -> Unit { hu_memory_unwatch(fd) },
     )
+    if res.over && !warned_over {
+      warned_over = true
+      log_memory(w, "too many directories in the agents' home to watch all of them (" + FOLLOW_MOST.to_string() + " at most)")
+    } else if !res.over {
+      warned_over = false
+    }
+    res.ok
   }
   let backoff = FollowBackoff::new()
   if !refollow() { let _ = backoff.on_fail(clock_now_ms(w)) }
@@ -173,7 +198,7 @@ fn run_memory_watch(w : World, data : String, input : Channel[MemoryMsg], stop :
     for ev in ready {
       match ev {
         Source(rel, _) => {
-          match watched.get(rel) { Some(fd) => hu_memory_clear(fd); None => () }
+          match watched.get(rel) { Some(fd) => { let _ = hu_memory_clear(fd) }; None => () }
           if !input.send(MemoryMsg::Changed(rel)) { closed = true; break }
           again = true
         }

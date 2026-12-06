@@ -222,6 +222,7 @@ test "parity(search-history-candidates): 128-row bounded paging, overlapping tem
   // 2. Dual-connection full ordered row-by-row parity (key/workspace/cwd/title) + PRAGMA query_only=ON full ordered parity.
   let db_path = dir + "/candidates.db"
   let writer = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = writer.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(writer, 1).is_ok(), "init writer")
   debug_assert(
     writer.tx_err(
@@ -532,6 +533,7 @@ test "parity(search-history-sources-bounded): 129-probe + 128-paged history_runt
   //    and delivered_at stays 123 (never cleared by recover_handed), while next Search sees 0 temp tables.
   let qonly_path = dir + "/qonly-close.db"
   let db_seed = match sql_db::Db::create(qonly_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db_seed.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(db_seed, 1).is_ok(), "qonly init")
   debug_assert(
     db_seed.tx_err(

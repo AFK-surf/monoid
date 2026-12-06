@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync, zstdCompressSync } from "node:zlib";
 import { registerRestartTests } from "./live-contract-restart.mjs";
 import { registerBatchTest } from "./live-contract-batch.mjs";
+import { registerArchiveTest } from "./live-contract-archive.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -91,6 +92,9 @@ const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "c
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
 // rather than passing against a contract of the past.
 const SAID = [
+  ["cloud/src/api.ts", apiTs, ['path === "/v1/telemetry/traces" && method === "POST"', "receiveTraces(request, env, claims?.sub ?? null, ctx)"]],
+  ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), ['request.headers.get("content-type")?.split(";")[0] !== "application/json"', "if (!Array.isArray(value.resourceSpans))"]],
+
   ["station/src/api/routes/hub.ts", hubRoutes, ['param(r, "after")', 'param(r, "limit") ?? 200', '({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })', "complete: moved.length < limit"]],
   ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
   ["station/src/api/routes/accounts.ts", paceRoutes, ['param(r, "v"), sinceRev: param(r, "sinceRev")']],
@@ -551,6 +555,21 @@ class Loopback {
     if (this.expired.has(token)) return this.#json(res, 401, { error: "token_expired" });
     // (the cloud down: chats go on over the stations all the same, the root AGENTS.md)
     if (this.cloudDown) return this.#json(res, 503, { error: "unavailable" });
+    if (method === "POST" && p === "/v1/telemetry/traces") {
+      if (Buffer.byteLength(raw, "utf8") > 524_288) {
+        return this.#refuse(res, "/v1/telemetry/traces exceeds 512 KiB", 413, "too_large");
+      }
+      let body;
+      try {
+        body = this.#readJson(req, raw);
+      } catch (error) {
+        return this.#refuse(res, `/v1/telemetry/traces body refused: ${error.message}`, 400, "invalid_request");
+      }
+      if (!Array.isArray(body?.resourceSpans)) {
+        return this.#refuse(res, "/v1/telemetry/traces: no OTLP resources", 400, "invalid_request");
+      }
+      return this.#json(res, 200, { accepted: true });
+    }
     // the account deleted (`api.ts` `DELETE /v1/me`): every session of it ended (`erase`)
     if (method === "DELETE" && p === "/v1/me") {
       for (const [, a] of [...this.sessions]) if (a.sub === account.sub) this.revoke(a.sid);
@@ -657,6 +676,13 @@ class Loopback {
     }
     if (method === "GET" && p === "/overview") return this.#json(res, 200, { id: STATION_ID, name: "Contract Station", online: true }, headers);
     if (method === "GET" && p === "/chats") {
+      if (url.searchParams.get("archived") === "1" && this.archive) {
+        this.archive(url.searchParams.get("page") ?? "").then(
+          page => this.#json(res, 200, page, headers),
+          err => res.destroy(err),
+        );
+        return;
+      }
       const kind = url.searchParams.get("shared") === "1" ? "shared"
         : url.searchParams.get("marks") === "1" && url.searchParams.get("own") === "1" ? "marks" : null;
       if (kind) {
@@ -838,6 +864,15 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(old.status, 401);
     const refreshed = await core.call(6, "auth.refresh", {});
     assert.ok(refreshed.ok !== undefined, JSON.stringify(refreshed));
+    state.step = "client trace batch";
+    await core.call(61, "client.reports", { on: true });
+    await core.call(62, "client.wake", { away: 1 });
+    const telemetry = await cloud.heard((e) => e.path === "/v1/telemetry/traces"
+      && JSON.parse(e.raw).resourceSpans.some((r) => r.scopeSpans.some((s) => s.spans.some((span) => span.name === "client.wake"))));
+    assert.equal(telemetry.headers["content-type"], "application/json");
+    assert.equal(telemetry.headers.traceparent, undefined);
+    assert.equal(cloud.sessions.get(bearerOf(telemetry))?.kind, "access");
+    await core.call(63, "client.reports", { on: false });
     state.step = "a refresh token two rotations back";
     // the cloud keeps the last rotation alone to answer again: the refresh token signed in with, two rotations back,
     // is reuse (`refresh_reused`), and its session ends whole (asked of the live session, the core idle meanwhile)
@@ -892,6 +927,110 @@ function signedIn(dataDir, server) {
   server.current.set(account.sid, refresh);
   fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "u-live", email: "lin@example.com", name: "Lin", picture: "", access, refresh, access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }]));
 }
+
+test("live contract: a two-account startup reports only the mounted account's completed local reads", { timeout: 60_000 }, async (t) => {
+  const cloud = await new Loopback().listen();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-startup-trace-"));
+  signedIn(dataDir, cloud);
+  const file = path.join(dataDir, "accounts");
+  const accounts = JSON.parse(fs.readFileSync(file, "utf8"));
+  accounts.push({ ...accounts[0], sub: "u-standby", email: "standby@example.com", name: "Standby" });
+  fs.writeFileSync(file, JSON.stringify(accounts));
+  const core = new Core(dataDir, cloud.origin);
+  const state = { step: "startup telemetry" };
+  onAbort(t, core, cloud, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    const accountDbs = fs.readdirSync(path.join(dataDir, "databases"))
+      .filter((name) => name.startsWith("account-") && name.endsWith(".db"));
+    assert.deepEqual(accountDbs, ["account-u-live.db"], "the cold-start handshake only opens the mounted account");
+    const reports = await core.call(1, "client.reports", { on: true });
+    assert.ok(reports.ok !== undefined, JSON.stringify(reports));
+    const startupSpans = (e) => JSON.parse(e.raw).resourceSpans.flatMap((r) =>
+      r.scopeSpans.flatMap((s) => s.spans.filter((span) => span.name === "core.start")));
+    const report = await cloud.heard((e) => e.path === "/v1/telemetry/traces" && startupSpans(e).length > 0);
+    const spans = startupSpans(report);
+    assert.equal(spans.length, 1);
+    const span = spans[0];
+    assert.equal(span.parentSpanId, undefined);
+    const attrs = Object.fromEntries(span.attributes.map(({ key, value }) => [key, Object.values(value)[0]]));
+    assert.equal(attrs["stillfail.own_lock_read"], true);
+    assert.equal(Number(attrs["stillfail.accounts"]), 2);
+    for (const key of ["ms.accounts", "ms.db", "ms.install", "ms.attend", "ms.rest", "own_lock_ms", "signer_ms", "box_ms", "start_ms"]) {
+      assert.ok(Number(attrs[`stillfail.${key}`]) >= 0, key);
+    }
+    assert.ok(!JSON.stringify(span).includes("lin@example.com"));
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await cloud.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: device reporting opt-out wins over a populated account prefs doc", { timeout: 60_000 }, async (t) => {
+  const cloud = await new Loopback().listen();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-trace-consent-"));
+  signedIn(dataDir, cloud);
+  let core = new Core(dataDir, cloud.origin);
+  core.signal = t.signal;
+  const state = { step: "cold-start reporting opt-out" };
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    const saved = await core.call(1, "prefs.set", { language: "en" });
+    assert.ok(saved.ok !== undefined, JSON.stringify(saved));
+    await core.stop();
+    fs.writeFileSync(path.join(dataDir, "device%2Fprefs"), JSON.stringify({ device: { reports: "off" } }));
+    core = new Core(dataDir, cloud.origin);
+    onAbort(t, core, cloud, state);
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    await core.call(2, "client.error", { source: "test", message: "before opt-in" });
+    await core.call(3, "client.reports", { on: true });
+    await core.call(4, "client.wake", { away: 1 });
+    const spans = (e) => JSON.parse(e.raw).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans));
+    const report = await cloud.heard((e) => e.path === "/v1/telemetry/traces" && spans(e).some((s) => s.name === "client.wake"));
+    const names = spans(report).map((s) => s.name);
+    assert.ok(!names.includes("core.start") && !names.includes("client.error"), "cold startup and errors before opt-in stayed out of telemetry");
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await cloud.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: telemetry splits UTF-8 request bodies before the Cloud limit", { timeout: 60_000 }, async (t) => {
+  const cloud = await new Loopback().listen();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-trace-batches-"));
+  signedIn(dataDir, cloud);
+  const core = new Core(dataDir, cloud.origin);
+  const state = { step: "bounded telemetry export" };
+  onAbort(t, core, cloud, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    const reports = await core.call(1, "client.reports", { on: true });
+    assert.ok(reports.ok !== undefined, JSON.stringify(reports));
+    const count = 240;
+    const payload = "观测".repeat(250);
+    await Promise.all(Array.from({ length: count }, (_, i) => core.call(10 + i, "client.error", {
+      source: "batch-test", message: `${i}:${payload}`,
+    })));
+    const traceBatches = () => cloud.seen.filter((e) => e.path === "/v1/telemetry/traces");
+    const spans = (e) => JSON.parse(e.raw).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans));
+    const errors = () => traceBatches().flatMap(spans).filter((s) => s.name === "client.error");
+    await cloud.heard((e) => e.path === "/v1/telemetry/traces" && errors().length >= count);
+    assert.ok(traceBatches().length > 1);
+    assert.ok(traceBatches().every((e) => Buffer.byteLength(e.raw, "utf8") <= 524_288 && spans(e).length <= 1000));
+    assert.deepEqual(errors().map((s) => Number(s.attributes.find((a) => a.key === "exception.message")
+      .value.stringValue.split(":")[0])), Array.from({ length: count }, (_, i) => i));
+    assert.equal(new Set(errors().map((s) => s.spanId)).size, count);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await cloud.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
 
 test("live contract: a station's stream, chats, lock and a message sent, each saying the build both ways", { timeout: 60_000 }, async (t) => {
   const station = await new Loopback().listen();
@@ -1493,3 +1632,4 @@ for (const refused of [false, true]) {
 
 registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, untilFile, WS, STATION_ID, BUILD });
 registerBatchTest({ Loopback, Core, signedIn, onAbort, readAccountDb, STATION_ID, WS, BUILD });
+registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD });

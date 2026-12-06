@@ -50,6 +50,16 @@ fn adb_text(params : base_codec::Json, field : String) -> String {
   }
 }
 
+fn adb_ports(params : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([
+    ("connect", adb_port(params, "connect")),
+    ("pair", adb_port(params, "pair")),
+    ("device", base_codec::json_str(adb_text(params, "device"))),
+    ("android", base_codec::json_str(adb_text(params, "android"))),
+    ("package", base_codec::json_str(adb_text(params, "package"))),
+  ])
+}
+
 /// One `adb.*` call: answered at once (`Some`) or later (`reply_later`, `None`).
 fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let ok = fn() -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None)) }
@@ -62,15 +72,13 @@ fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : b
   }
   match name {
     "adb.share" => {
-      if adb_ws_of(adb_text(params, "station")).is_none() {
-        return err(self.adb_missing("station"))
-      }
-      // (this core lends nowhere: `cc_adb.pion`)
-      err(self.adb_unsupported())
+      let st = adb_text(params, "station")
+      if adb_ws_of(st).is_none() { return err(self.adb_missing("station")) }
+      match self.adb_manual_share(st, params) { Ok(_) => ok(); Err(e) => err(e) }
     }
-    // (nothing offered from here to stop: what shows it said again)
     "adb.stop" => {
-      self.adb.touched = true
+      self.adb_stop_manual()
+      self.adb_sync()
       ok()
     }
     "adb.on" =>
@@ -89,18 +97,18 @@ fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : b
     }
     // (taken whatever the app said it is so far: what lends waits for it to say it is a phone)
     "adb.ports" => {
-      self.adb.ports = Some(base_codec::json_obj([
-        ("connect", adb_port(params, "connect")),
-        ("pair", adb_port(params, "pair")),
-        ("device", base_codec::json_str(adb_text(params, "device"))),
-        ("android", base_codec::json_str(adb_text(params, "android"))),
-        ("package", base_codec::json_str(adb_text(params, "package"))),
-      ]))
+      self.adb.ports = Some(adb_ports(params))
       self.adb_sync()
       ok()
     }
-    // (no lending of this core's to pair or to grant on, and no adb of its own: `Lend.run`'s `not_sharing`)
-    "adb.pair" | "adb.grant" => err(invalid_params(i18n::tr(self.lang, "core-misc.adb.not_sharing")))
+    "adb.pair" => {
+      self.adb_pair_here_k(adb_text(params, "code"), later)
+      None
+    }
+    "adb.grant" => {
+      self.adb_grant_lent_k(adb_text(params, "station"), later)
+      None
+    }
     "adb.decide" | "adb.revoke" => {
       let st = adb_text(params, "station")
       if adb_ws_of(st).is_none() {
@@ -332,16 +340,24 @@ fn adb_grant_body(st : String, request : String, g : base_codec::Json, sc : Stri
 }
 
 /// What this device signs to allow a chat a phone (`#signed`): the grant read first where it is not known here.
-fn ClientCore::adb_signed_grant_k(self : ClientCore, st : String, request : String, sc : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-  if self.adb_owner_at(st).is_none() {
-    k(Err(self.adb_no_account()))
-    return
-  }
+fn ClientCore::adb_signed_grant_k(
+  self : ClientCore,
+  st : String,
+  cap : (String, Int64),
+  request : String,
+  sc : String,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
   if self.adb.old.contains(st) {
     k(Err(personal_err("personal_old_station", i18n::tr(self.lang, "core-misc.personal.oldStation"))))
     return
   }
+  let may = fn() -> Option[protocol::CoreError] { self.adb_cap_error(st, cap) }
   let go = fn() -> Unit {
+    match may() {
+      Some(e) => { k(Err(e)); return }
+      None => ()
+    }
     let g = match self.adb_grant_of(st, request) {
       Some(g) => g
       None => {
@@ -358,7 +374,7 @@ fn ClientCore::adb_signed_grant_k(self : ClientCore, st : String, request : Stri
     }
     let secs = match adb_scope_seconds(sc) { Some(s) => s; None => 0L }
     let exp = self.rt.now() / 1000L + secs
-    self.adb_sign_k(ADB_GRANT_TAG, [adb_grant_body(st, request, g, sc, exp)], i18n::tr(self.lang, "core-misc.personal.reason.grant"), fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    self.adb_sign_k(ADB_GRANT_TAG, [adb_grant_body(st, request, g, sc, exp)], i18n::tr(self.lang, "core-misc.personal.reason.grant"), may=may, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
       match r {
         Ok(list) => k(Ok(list[0]))
         Err(e) => k(Err(e))
@@ -407,7 +423,7 @@ fn ClientCore::adb_decide_k(self : ClientCore, st : String, request : String, sc
   match sc {
     None => send(None)
     Some(s) =>
-    self.adb_signed_grant_k(st, request, s, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    self.adb_signed_grant_k(st, cap, request, s, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match r {
         Ok(signed) => send(Some(signed))
         Err(e) => k(Err(e))
@@ -472,9 +488,9 @@ fn ClientCore::adb_revoke_k(self : ClientCore, st : String, request : String, k 
   let signs = live.length() > 0 && self.lock_writes.personal_host.is_some() && self.personal_standing() == "member" &&
   !self.adb.old.contains(st)
   let after = fn(signed : Array[base_codec::Json]) -> Unit {
-    if !self.adb_cap_valid(st, cap) {
-      k(Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
-      return
+    match self.adb_cap_error(st, cap) {
+      Some(e) => { k(Err(e)); return }
+      None => ()
     }
     // Off this phone at once, whatever the station answers or goes on saying.
     for i in 0..<ids.length() {
@@ -505,7 +521,7 @@ fn ClientCore::adb_revoke_k(self : ClientCore, st : String, request : String, k 
       ("exp", base_codec::json_int64(ends(live[i]))),
     ])
   }
-  self.adb_sign_k(ADB_REVOKE_TAG, bodies, i18n::tr(self.lang, "core-misc.personal.reason.revoke"), fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+  self.adb_sign_k(ADB_REVOKE_TAG, bodies, i18n::tr(self.lang, "core-misc.personal.reason.revoke"), may=fn() -> Option[protocol::CoreError] { self.adb_cap_error(st, cap) }, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
     match r {
       Ok(list) => after(list)
       Err(e) => k(Err(e))
@@ -702,7 +718,17 @@ fn ClientCore::adb_confirm_k(self : ClientCore, k : (Result[Unit, protocol::Core
     let exp = match adb_int(g, "exp") { Some(e) => e; None => 0L }
     bodies.push(adb_grant_body(st, match adb_str(g, "id") { Some(x) => x; None => "" }, g, sc, exp))
   }
-  self.adb_sign_k(ADB_GRANT_TAG, bodies, i18n::tr(self.lang, "core-misc.personal.reason.confirm"), fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+  let may = fn() -> Option[protocol::CoreError] {
+    for item in items {
+      let (grant, cap) = item
+      let station = adb_str(grant, "station").unwrap_or("")
+      if !self.adb_cap_valid(station, cap) || !self.adb_to_confirm(grant) {
+        return Some(self.auth_stale_err())
+      }
+    }
+    None
+  }
+  self.adb_sign_k(ADB_GRANT_TAG, bodies, i18n::tr(self.lang, "core-misc.personal.reason.confirm"), may=may, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
     let signed = match r {
       Ok(list) => list
       Err(e) => {

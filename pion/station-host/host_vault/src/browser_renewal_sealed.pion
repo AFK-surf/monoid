@@ -47,6 +47,8 @@ fn VaultActor::keep_sealed_browser_renewal(self : VaultActor, use : BrowserUse, 
       g.sign_key == use.use.sign_key && g.device == use.use.device => g
       _ => return Ok(())
     }
+    // Never re-seal or persist renewals for cross-workspace browser leases into the destination workspace.
+    if grant.cross_ws != "" { return Ok(()) }
     db.tx_err(fn(tx : sql_db::Db) -> Result[Unit,GrantError] {
       if authenticate(tx,use.caller,use.home)? != grant.session { return Ok(()) }
       let item = current_listing(tx,ws,grant)?

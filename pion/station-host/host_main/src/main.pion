@@ -88,12 +88,56 @@ pub fn main(w : World) -> Int {
       let _ = host_local_mode()
       let env = collect_full_env()
       let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), env.get("HOME").unwrap_or(""), sep="/")
+      let app = opt(args, "--app").unwrap_or(".")
+      let reports = host_upkeep::ErrorReports::new(
+        host_upkeep::built_key_for_app(app),
+        fn() -> Bool {
+          match station_sys::read_file_strict(data + "/config.json") {
+            Ok(b) => match base_codec::json_parse(b.to_string()) {
+              Ok(doc) => match base_codec::json_get(doc, "telemetry") {
+                Some(t) => base_codec::json_get(t, "errors") is Some(Bool(true))
+                None => false
+              }
+              Err(_) => false
+            }
+            Err(_) => false
+          }
+        },
+        fn() -> Option[String] {
+          match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+            Ok(b) => match base_codec::json_parse(b.to_string()) {
+              Ok(doc) => match base_codec::json_get(doc, "station") {
+                Some(Str(id)) if id != "" => Some(id)
+                _ => None
+              }
+              Err(_) => None
+            }
+            Err(_) => None
+          }
+        },
+        env.get("HOME").unwrap_or(""),
+        fn() -> Int64 { clock_now_ms(w) },
+        on_warn=fn(msg : String) -> Unit { io_eprintln(w, msg) },
+      )
       let dir = data + "/run"
-      if !fs_mkdir_p(w, dir) { return error(w, "cannot create run directory") }
-      match run(w, args, data, dir) {
-        Ok(code) => code
-        Err(e) => error(w, e)
+      if !fs_mkdir_p(w, dir) {
+        reports.report("cannot create run directory", None)
+        reports.shutdown()
+        return error(w, "cannot create run directory")
       }
+      let code = match run(w, args, data, dir) {
+        Ok(c) => c
+        Err(e) => {
+          record_node_crash(
+            data,
+            NodeCrash::{ origin: "stationExit", error: e, version: version(w, args), pid: None, at: None },
+          )
+          reports.report("station run failed", Some(e))
+          error(w, e)
+        }
+      }
+      reports.shutdown()
+      code
     }
     Some(cmd) if is_cli_command(cmd) => run_station_cli(w, args, cmd, cli_args)
     _ => {
@@ -143,19 +187,36 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
       }
       (None, None) => ()
     }
-    mcp = tcp_listen(w, "127.0.0.1", 0)
+    if pipe != None || ctrl_opt != None {
+      // Launcher-proxied entrance (Windows named pipe or control fd): bind any ephemeral local port.
+      mcp = tcp_listen(w, "127.0.0.1", 0)
+    } else {
+      // Standalone station (no launcher): match station/src/sessions/agents.ts:1227-1246.
+      let home_dir = env_get(w, "HOME").unwrap_or("")
+      let mcp_ports = standalone_mcp_ports(data, home_dir)?
+      for cand in mcp_ports {
+        let fd = tcp_listen(w, "127.0.0.1", cand)
+        if fd >= 0 { mcp = fd; break }
+      }
+    }
     api = tcp_listen(w, "127.0.0.1", 0)
   }
   // (the station's listeners and its launcher's channel, never held by an agent it starts)
   for fd in [mcp, api, control] { let _ = host_runtime::keep_from_children(fd) }
   let signals = host_signal_fd()
   let watch = host_watch_dir(dir.as_cstr())
-  let channel = Launcher::{fd:control, ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None, updates:None}
+  let channel = Launcher::{fd:control, sleep_capable:args.contains("--launcher-sleep"), sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None, updates:None}
   let ver = version(w,args)
   let result = if mcp < 0 || api < 0 || signals < 0 || watch < 0 { Err("cannot open station listeners") } else {
     let lock = acquire(w,dir,ver,channel,signals,watch)
     match lock {
       Ok(fd) if fd >= 0 => {
+        let _ = report_launcher_events(data, fn(level : String, kind : String, fields : base_codec::Json) -> Unit {
+          io_eprintln(w, "launcher[" + level + "] " + kind + " " + base_codec::json_stringify(fields))
+        })
+        let _ = report_node_crash(data, fn(fields : base_codec::Json) -> Unit {
+          io_eprintln(w, "station[error] previous process ended with fatal error " + base_codec::json_stringify(fields))
+        })
         let path = dir + "/status.sock"
         let status = host_status_listener(path.as_cstr())
         let status_id = if status >= 0 { file_id(path) } else { -1L }
@@ -171,7 +232,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
         if status >= 0 { tcp_close(w,status) }
         leave_run(dir,getpid().to_int64(),channel,status_id)
         tcp_close(w,fd)
-        match served { Ok(_) => Ok(0); Err(e) => Err(e) }
+        match served { Ok(_) => Ok(channel.sleep_exit.load()); Err(e) => Err(e) }
       }
       Ok(-2) => { io_eprintln(w,"station data directory is in use"); Ok(3) }
       Ok(_) => Ok(0)
@@ -355,8 +416,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     control.attach_passwords(w, passwords)
     let agents_port = shown_port(tcp_local_port(w,mcp),control.shown_mcp)
     let launcher_control_fd = control.fd
+    let status_procs = host_sessions::StatusProcesses::new()
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -396,7 +458,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       spawn(owners, fn() -> Unit { run_member_duplex_dispatcher(w, data, app, station_id, move duplex_devices, move duplex_connects, duplex_queue, plane) })
       let yield_on_became_rig = env_get(w, "STILLFAIL_PION_WHOLE_DAEMON") != Some("1")
       spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token, yield_on_became_rig=yield_on_became_rig) })
-      spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane) })
+      let sleep_host = host_mesh::hub_sleep_host(control.fd, control.sleep_capable, token, control.sleep_exit)
+      spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane,sleep_host=sleep_host) })
+      spawn(owners, fn() -> Unit { run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd) })
       scope(w, fn(s : Scope) -> Unit {
         for i in 0..<3 {
           let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } else if i == 1 { (api, host_http::Door::Admin) } else { (status, host_http::Door::LocalStatus) }
@@ -409,7 +473,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           let shown = if i == 0 { control.shown_mcp } else if i == 1 { control.shown_admin } else { -1 }
           spawn(s, fn() -> Unit {
             let report = fn() -> String {
-              station_status(w,db,data,ver)
+              station_status(w,db,data,ver,procs=status_procs.snapshot())
             }
             let routes = host_http::Routes::new()
             if i == 0 {
@@ -417,7 +481,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
               if local_admin { register_backup_settings(w, routes, data, copies); register_mcp_servers(w, routes, data, managed_mcp) }
-              register_host_routes(w,routes,data,local_admin,parts,resources,plane)
+              register_host_routes(w,s,routes,data,local_admin,parts,resources,plane)
               register_updates_check(routes,app,admin_pool,local_admin,updates)
               register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,plane,share=Some(share))
               register_copilot_door(routes,data,share)
@@ -497,4 +561,35 @@ extern "C" fn host_rss_bytes() -> Int64
 
 fn health(w : World, pid : String, ver : String) -> String {
   "{\"version\":\"" + ver + "\",\"pid\":" + pid + ",\"updatedAt\":" + clock_now_ms(w).to_string() + ",\"openFds\":" + host_open_fds().to_string() + ",\"rssBytes\":" + host_rss_bytes().to_string() + ",\"relayConflict\":false}"
+}
+
+fn standalone_mcp_ports(data : String, home_dir : String) -> Result[Array[Int], String] {
+  let named_mcp = match station_sys::read_file_strict(data + "/config.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(j) => match base_codec::json_get(j, "http") {
+        Some(h) => match base_codec::json_get(h, "port") {
+          Some(base_codec::Json::Null) | None => None
+          Some(_) => match station_common::json_int_field(h, "port") {
+            Some(p) if p >= 0 && p < 65536 => Some(p)
+            _ => return Err("invalid http.port in config.json")
+          }
+        }
+        None => None
+      }
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+  let remembered_mcp = match station_sys::read_file_strict(station_ops::mcp_port_file(data)) {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(j) => match station_common::json_int_field(j, "port") {
+        Some(p) if p > 0 && p < 65536 => Some(p)
+        _ => None
+      }
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+  let is_own = home_dir != "" && station_ops::own_data(data, home_dir)
+  Ok(station_ops::ports_to_try(named_mcp, remembered_mcp, 4750, is_own))
 }

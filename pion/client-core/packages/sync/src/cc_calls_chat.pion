@@ -19,6 +19,7 @@ fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest,
   // follows the workspaces in view, a push is shown only while no window is, a notice of a chat a window in front shows
   // is not: `cc_focus_windows.pion`, `cc_history_focus.pion`)
   self.history_focus(params)
+  self.remember_focus_place(params)
   // (the stations the pages show looked at again: one shown now active at once, `sync.ts` `focusMoved`)
   self.station_shown_now(None)
   // (the chat the sync raises: the call's own `thread` fetched as before; else that of the windows still in view, so a
@@ -32,6 +33,7 @@ fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest,
     Some(th) => if closed { self.sync.focus_thread(self.focus_sync_thread()) } else { self.focus_chat(th) }
     None => self.sync.focus_thread(self.focus_sync_thread())
   }
+  self.composers.flush_draft_saves()
   Some(protocol::CoreEvent::Ok(id, base_codec::json_bool(true), None))
 }
 
@@ -56,7 +58,7 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
   }
   let raw_th = match proto_int(params, "thread") {
     Some(t) => t
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
+    None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread")))
   }
   let (resolved_st, th) = match store::resolve_chat_now_by_thread(self.db, src_st, raw_th) {
     sql::SqlResult::Ok(Some(loc)) => match loc.thread {
@@ -88,6 +90,7 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing text" }))
   }
+  let text = self.expand_chat_refs(target_st, text)
   // (its files still going up: the message waits for them, `core/calls.ts` `uploads`)
   let uploads = match views::uploads_param(params) {
     Ok(u) => self.uploads_now(u)
@@ -95,7 +98,7 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
   }
   let attachments = base_codec::json_get(params, "attachments")
   let quotes = base_codec::json_get(params, "quotes")
-  let client_opt = base_codec::json_get(params, "client")
+  let client_opt = self.message_client(proto_str(params, "client"))
   // (copied to the chat's threads ticked, `chat.cc`: `send`'s `message.cc`, whatever the page says)
   let cc_opt = self.cc_of_send(target_st, th)
   // (to an Antigravity chat its words go as a file, `#asFile`, after the composer's files)
@@ -113,11 +116,10 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     client=client_opt,
     cc=cc_opt,
     extra=as_file,
+    restore=self.local_outbox.restore_target(target_st, Some(th), proto_str(params, "session")),
     on_kept=fn() -> Unit { self.start_send_trace(target_st, ck, Some(th), proto_str(params, "session")) },
   ) {
-    sql::SqlResult::Ok(_) => {
-      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("station", base_codec::json_str(target_st)), ("queued", base_codec::json_bool(true)), ("clientKey", base_codec::json_str(ck)), ("idem", base_codec::json_str(ck))]), None))
-    }
+    sql::SqlResult::Ok(_) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(ck)), ("station", base_codec::json_str(target_st)), ("thread", base_codec::json_int(th)), ("queued", base_codec::json_bool(true)), ("clientKey", base_codec::json_str(ck)), ("idem", base_codec::json_str(ck))]), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -198,7 +200,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
   }
   let seq = match proto_int(params, "seq") {
     Some(s) => s
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing seq" }))
+    None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "seq")))
   }
   let option = match proto_str(params, "option") {
     Some(o) => o
@@ -207,7 +209,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
   // (`core/calls.ts` `decision.answer`: the option trimmed, none refused)
   let option = option.trim()
   if option.length() == 0 {
-    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "empty_option", message: i18n::tr(self.lang, "core-misc.params.empty_option") }))
+    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
   }
   // The card the chat's row asks at `seq` decides the answer, and nothing else does (`views/calls.ts`
   // `#pendingCard`, `decisions.ts` `asked`): a row that asks none there (answered, cleared, another `seq`, a chat
@@ -261,7 +263,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Some(q) => q
     None => return Some(protocol::CoreEvent::Err(id, no_option))
   }
-  let option = picked.shown_label
+  let option = self.expand_chat_refs(target_st, picked.shown_label)
   let quotes_opt = Some(base_codec::json_arr([quote]))
   let ck = match proto_str(params, "idem") {
     Some(s) => s
@@ -278,6 +280,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     self.rt.now(),
     station=Some(target_st),
     quotes=quotes_opt,
+    client=self.message_client(None),
     extra=as_file,
     on_kept=fn() -> Unit { self.start_send_trace(target_st, ck, Some(th), None) },
   ) {

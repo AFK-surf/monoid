@@ -180,10 +180,7 @@ fn Mesh::hedge(self : Mesh, place : Place, opening : Opening, wake : Bool = fals
       let fail = sp.fail_fn
       let end = sp.end_fn
       own("relay", SpanValue::Str(self.relay_status(self.endpoint)))
-      let tp = match sp.traceparent {
-        Some(s) => s
-        None => ""
-      }
+      let tp = sp.traceparent_at_send
       self.dial_all_k(
         place,
         opening.credentials,

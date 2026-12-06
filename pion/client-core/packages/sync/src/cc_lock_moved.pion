@@ -848,7 +848,7 @@ fn lock_trusts_in(st : Option[lock::LockState], eff : Option[views::EffectiveLoc
 /// The state in force of `ws` made again of what is kept now (the logs or bodies kept changed, `inForceOf` made anew):
 /// put on its slot, the authorization moved as the lock's holding moves it where what it gives changed, and the `lock`
 /// topic told. Nothing for a workspace whose lock is not held here.
-fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String, from_refusal : Bool = false) -> Unit {
+fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String, from_refusal : Bool = false, view_changed : Bool = false) -> Unit {
   let primary = ws == self.workspace
   let slot_opt = if primary { None } else { self.extra_locks.get(ws) }
   let (st, entries, prev) = if primary {
@@ -894,6 +894,9 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String, from_refu
       }
     }
     self.moved_install(ws, made)
+    if view_changed {
+      self.tell_lock_view_changed(ws)
+    }
     return
   }
   // (what the TypeScript core keeps of it let go of first: where that cannot be done, nothing here is changed)
@@ -935,6 +938,7 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String, from_refu
       me.length() == 0 || lock_trusts_in(st, next, me),
       sec_changed,
       [],
+      vault_roster=vault_moved_roster_change(prev, next, me),
     )
   }
   self.outbox.tell(CoreEvent::LockUpdated(ws, state.head, state.seq, match next {

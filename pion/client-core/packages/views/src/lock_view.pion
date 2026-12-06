@@ -952,6 +952,7 @@ pub struct SafeModeView {
   pub root_text : Option[String]
   pub on_again_text : Option[String]
   pub members_json : Array[base_codec::Json]
+  pub renew_json : Array[base_codec::Json]
   pub stations_json : Array[base_codec::Json]
 }
 
@@ -1009,7 +1010,9 @@ pub fn project_safe_mode(
   station_needs_app : Bool = false,
   removed_out_text : Option[String] = None,
   now_secs : Double = 0.0,
+  metadata : Option[Array[base_codec::Json]] = None,
   station_too_old : (String) -> Bool = fn(_ : String) -> Bool { false },
+  station_keeps : (String) -> Bool = fn(_ : String) -> Bool { true },
 ) -> SafeModeView {
   let is_app = inp.device_kind == "app"
   let is_owner = inp.viewer_role == "owner"
@@ -1049,6 +1052,7 @@ pub fn project_safe_mode(
       root_text: None,
       on_again_text: None,
       members_json: [],
+      renew_json: [],
       stations_json: [],
     }
   }
@@ -1096,6 +1100,7 @@ pub fn project_safe_mode(
         root_text: None,
         on_again_text: None,
         members_json: [],
+        renew_json: [],
         stations_json: [],
       }
     }
@@ -1120,7 +1125,8 @@ pub fn project_safe_mode(
         }
       }
       let admitted = match dev_opt {
-        Some(d) => d.sub == inp.viewer_sub && (inp.personal_unbound || inp.personal_standing != "replaced")
+        Some(d) => d.sub == inp.viewer_sub && d.exp.unwrap_or(now_secs + 1.0) > now_secs &&
+        (inp.personal_unbound || inp.personal_standing != "replaced")
         None => false
       }
       let confirmed = if locked { !waiting_for_settings && !reopened && admitted && inp.personal_standing != "rebound" } else { !waiting_for_settings }
@@ -1175,9 +1181,9 @@ pub fn project_safe_mode(
       let mut rebound_text : Option[String] = None
 
       if locked && !confirmed && !waiting_for_settings {
-        // (where the workspace binds no person's own lock, a device not let in here waits as any does: `lock.ts`
-        // `replaced` is a bound lock's (`own`) or a device trusted here)
-        if inp.personal_standing == "replaced" && !inp.personal_unbound {
+        // A moved workspace may no longer name the old device once its person is bound to a newer lock.
+        // First let it leave that old lock before it asks the devices on the newer one.
+        if inp.personal_standing == "replaced" && (!inp.personal_unbound || (is_app && ef.moved && !(dev_opt is Some(d) && d.sub == inp.viewer_sub))) {
           waiting = inp.device_id.length() > 0
           replaced_title_text = Some(i18n::tr(lang, "android-misc.personal.replaced"))
           replaced_note_text = Some(i18n::tr(lang, "android-misc.personal.replaced.note"))
@@ -1250,6 +1256,7 @@ pub fn project_safe_mode(
       // Build station list & pending rows
       let station_keys = st.stations.keys()
       let stations_json : Array[base_codec::Json] = []
+      let mut protected_count = 0
       let waiting_station_names : Array[String] = []
       for i in 0..<station_keys.length() {
         let sk = station_keys[i]
@@ -1262,11 +1269,13 @@ pub fn project_safe_mode(
         }
         waiting_station_names.push(sname)
         let is_online = inp.online_stations.get(sk).is_some()
+        let protected = station_keeps(sk)
+        if protected { protected_count += 1 }
         stations_json.push(base_codec::json_obj([
           ("id", base_codec::json_str(sk)),
           ("name", base_codec::json_str(sname)),
           ("online", base_codec::json_bool(is_online)),
-          ("protected", base_codec::json_bool(true)),
+          ("protected", base_codec::json_bool(protected)),
         ]))
       }
       for sk in inp.station_names.keys() {
@@ -1313,81 +1322,7 @@ pub fn project_safe_mode(
         }
       }
 
-      // Build members list with grouped devices (`lockDevices` / `groups`)
-      let members_json : Array[base_codec::Json] = []
-      let ms = st.members.values()
-      let ds_all = st.devices.values()
-      for i in 0..<ms.length() {
-        let m = ms[i]
-        let apps : Array[base_codec::Json] = []
-        let webs : Array[base_codec::Json] = []
-        for j in 0..<ds_all.length() {
-          let d = ds_all[j]
-          if d.sub != m.sub {
-            continue
-          }
-          let mine = d.id == inp.device_id
-          let renew_soon = match d.exp {
-            Some(ex) => now_secs > 0.0 && ex - now_secs < 432000.0
-            None => false
-          }
-          let dev_fields : Array[(String, base_codec::Json)] = [
-            ("id", base_codec::json_str(d.id)),
-            ("sub", base_codec::json_str(d.sub)),
-            ("kind", base_codec::json_str(d.kind)),
-            ("label", base_codec::json_str(d.label)),
-            ("signs", base_codec::json_bool(d.sign_key.is_some())),
-            ("older", base_codec::json_bool(false)),
-            ("mine", base_codec::json_bool(mine)),
-            ("renewSoon", base_codec::json_bool(renew_soon)),
-            ("recent", base_codec::json_bool(false)),
-            ("removable", base_codec::json_bool(signs && !mine && d.sub == inp.viewer_sub)),
-            ("nameText", base_codec::json_str(d.label)),
-            ("fullText", base_codec::json_str(d.label)),
-            ("metaText", base_codec::json_str("")),
-            ("own", base_codec::json_bool(d.own)),
-          ]
-          match d.sign_key {
-            Some(sk) => dev_fields.push(("signKey", base_codec::json_str(sk)))
-            None => ()
-          }
-          match d.exp {
-            Some(ex) => dev_fields.push(("exp", base_codec::json_num(ex)))
-            None => ()
-          }
-          let dj = base_codec::json_obj(dev_fields)
-          if d.kind == "app" {
-            apps.push(dj)
-          } else {
-            webs.push(dj)
-          }
-        }
-        let groups : Array[base_codec::Json] = []
-        if apps.length() > 0 {
-          groups.push(base_codec::json_obj([
-            ("appText", base_codec::json_str("app")),
-            ("kind", base_codec::json_str("app")),
-            ("devices", base_codec::json_arr(apps)),
-          ]))
-        }
-        if webs.length() > 0 {
-          groups.push(base_codec::json_obj([
-            ("appText", base_codec::json_str("web")),
-            ("kind", base_codec::json_str("web")),
-            ("devices", base_codec::json_arr(webs)),
-          ]))
-        }
-        members_json.push(base_codec::json_obj([
-          ("sub", base_codec::json_str(m.sub)),
-          ("email", base_codec::json_str(m.email)),
-          ("name", base_codec::json_str(m.email)),
-          ("role", base_codec::json_str(m.role)),
-          ("you", base_codec::json_bool(m.sub == inp.viewer_sub)),
-          ("nameText", base_codec::json_str(m.email)),
-          ("roleText", base_codec::json_str(m.role)),
-          ("groups", base_codec::json_arr(groups)),
-        ]))
-      }
+      let (members_json, renew_json) = lock_members_view(st, inp, signs, now_secs, lang, cloud_origin, metadata)
 
       SafeModeView::{
         available: inp.available,
@@ -1416,12 +1351,13 @@ pub fn project_safe_mode(
           rebound_text: rebound_text,
         },
         signers: if waiting_for_settings { 0 } else { signers_cnt },
-        protected_stations: if waiting_for_settings { 0 } else { station_keys.length() },
+        protected_stations: if waiting_for_settings { 0 } else { protected_count },
         pending_rows: pending_rows,
         pending_text: if pending_rows.length() > 0 { Some(i18n::tr(lang, "core-misc.lock.pending.header")) } else { None },
         root_text: root_text,
         on_again_text: on_again_text,
         members_json: if waiting_for_settings { [] } else { members_json },
+        renew_json: if waiting_for_settings { [] } else { renew_json },
         stations_json: if waiting_for_settings { [] } else { stations_json },
       }
     }
@@ -1464,8 +1400,8 @@ pub fn SafeModeView::to_json(self : SafeModeView) -> base_codec::Json {
     ("members", base_codec::json_arr(self.members_json)),
     ("stations", base_codec::json_arr(self.stations_json)),
     ("protected", base_codec::json_int(self.protected_stations)),
-    ("renew", base_codec::json_arr([])),
-    ("attention", base_codec::json_int(self.pending_rows.length())),
+    ("renew", base_codec::json_arr(self.renew_json)),
+    ("attention", base_codec::json_int(self.renew_json.length())),
     ("pending", base_codec::json_arr(self.pending_rows)),
   ]
   push_opt_str(out, "pendingText", self.pending_text)

@@ -79,6 +79,31 @@ fn chat_title(t : base_codec::Json) -> String {
 }
 
 // handoff.ts `handoffPrompt`: the first message of the chat a handoff opens.
+fn order_handoff_keepers(
+  here : String,
+  ws : String,
+  origin : String,
+  roster_ids : Array[String],
+  newest_of : (String) -> Option[(Int64, Int64)],
+) -> Array[(String, Int64, Int64, Int)] {
+  let stations = [here]
+  for s in station_replica::ranked(ws, origin, roster_ids) { if s != here { stations.push(s) } }
+  // (the newest copy read first, then by how far it goes, then in that order; one that says nothing last)
+  let order : Array[(String, Int64, Int64, Int)] = []
+  for i in 0..<stations.length() {
+    let (made, to) = match newest_of(stations[i]) { Some(m) => m; None => (-1L, -1L) }
+    let mut at = order.length()
+    for j in 0..<order.length() {
+      let o = order[j]
+      if at == order.length() && (made > o.1 || (made == o.1 && to > o.2)) { at = j }
+    }
+    order.push((stations[i], made, to, i))
+    let mut k = order.length() - 1
+    while k > at { let t = order[k]; order[k] = order[k - 1]; order[k - 1] = t; k -= 1 }
+  }
+  order
+}
+
 fn handoff_prompt(chat : base_codec::Json, origin_name : String, here_name : String, kept_by : String) -> String {
   let t = prop(chat, "thread")
   let title = chat_title(t)
@@ -166,21 +191,9 @@ fn MemberCopies::handoff(self : MemberCopies, w : World) -> host_http::Reply {
   if on_roster && self.copies.answering(w, self.data, plane, ws, origin) { return handoff_err(409, lang.tr("station.copies.handoff.up", [("name", name_of(origin))])) }
   let ids : Array[String] = []
   for r in roster { ids.push(r.0) }
-  let stations = [here]
-  for s in station_replica::ranked(ws, origin, ids) { if s != here { stations.push(s) } }
-  // (the newest copy read first, then by how far it goes, then in that order; one that says nothing last)
-  let order : Array[(String, Int64, Int64, Int)] = []
-  for i in 0..<stations.length() {
-    let (made, to) = match self.copies.newest_kept(self.data, plane, here, ws, stations[i], origin) { Some(m) => m; None => (-1L, -1L) }
-    let mut at = order.length()
-    for j in 0..<order.length() {
-      let o = order[j]
-      if at == order.length() && (made > o.1 || (made == o.1 && to > o.2)) { at = j }
-    }
-    order.push((stations[i], made, to, i))
-    let mut k = order.length() - 1
-    while k > at { let t = order[k]; order[k] = order[k - 1]; order[k - 1] = t; k -= 1 }
-  }
+  let order = order_handoff_keepers(here, ws, origin, ids, fn(st : String) -> Option[(Int64, Int64)] {
+    self.copies.newest_kept(self.data, plane, here, ws, st, origin)
+  })
   let mut kept = false
   let mut unreached = false
   let mut newer = ""

@@ -1,0 +1,353 @@
+// Parity tests for state-question-reader, card-posts-builder (multi-thread + snapshot), and actor-card-state-reader (snapshot).
+
+import "base_codec"
+import "builders_core"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn sq_open_mem() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("sq_open_mem: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_card_post_index(db).is_ok(), "install_card_post_index")
+  db
+}
+
+fn sq_call(db : sql_db::Db, key : String, threads : Array[Int], ts : String) -> Result[base_codec::Json, readops_core::ReadError] {
+  let tids : Array[base_codec::Json] = []
+  for t in threads { tids.push(base_codec::json_int(t)) }
+  readops_core::state_question(
+    db,
+    base_codec::json_obj([
+      ("key", base_codec::json_str(key)),
+      ("threads", base_codec::json_arr(tids)),
+      ("ts", base_codec::json_str(ts)),
+    ]),
+  )
+}
+
+fn sq_kind(v : base_codec::Json) -> String {
+  match base_codec::json_get(v, "kind") {
+    Some(Str(s)) => s
+    _ => ""
+  }
+}
+
+test "parity(state-question-reader): missing entries_cards or entries_options triggers 503 and resolves after card_posts_step" {
+  let indexes = ["entries_cards", "entries_options"]
+  for idx in indexes {
+    let db = sq_open_mem()
+    debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','old',1)").is_ok(), "thread")
+    if idx == "entries_cards" {
+      debug_assert(
+        db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,options,at) VALUES(1,1,'message','ask','agent','worker','ask','{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}',NULL,1)").is_ok(),
+        "insert card",
+      )
+    } else {
+      debug_assert(
+        db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,options,at) VALUES(1,1,'message','ask','agent','worker','ask',NULL,'[{\"label\":\"yes\"}]',1)").is_ok(),
+        "insert options",
+      )
+    }
+    debug_assert(db.exec("DELETE FROM card_post_scopes WHERE thread=1").is_ok(), "unprepare")
+    debug_assert(db.exec("DROP INDEX " + idx).is_ok(), "drop " + idx)
+
+    match sq_call(db, "worker", [1], "ask") {
+      Err(readops_core::ReadError::Refused(code, msg)) => {
+        debug_assert(code == 503 && msg.starts_with(readops_core::CARD_POSTS_PENDING), "503 pending for " + idx + ": " + msg)
+      }
+      _ => panic("expected 503 card posts pending for " + idx)
+    }
+
+    let mut done = false
+    let mut steps = 0
+    while !done && steps < 10 {
+      done = match builders_core::card_posts_step(db, 1L, limit=64) { Ok(d) => d; Err(_) => panic("card_posts_step") }
+      steps = steps + 1
+    }
+    debug_assert(done, "card_posts_step done")
+
+    match sq_call(db, "worker", [1], "ask") {
+      Ok(v) => {
+        debug_assert(sq_kind(v) == "found", "found after step for " + idx)
+        let about = match base_codec::json_get(v, "about") { Some(Arr(a)) => a; _ => [] }
+        debug_assert(about.length() == 3, "about triple")
+        debug_assert(base_codec::json_eq(about[0], base_codec::json_num(1.0)), "thread=1")
+        debug_assert(base_codec::json_eq(about[1], base_codec::json_num(1.0)), "n=1")
+        debug_assert(base_codec::json_eq(about[2], base_codec::json_str("ask")), "ts=ask")
+      }
+      Err(e) => panic("unexpected err after step: " + readops_core::read_error_message(e))
+    }
+    db.close()
+  }
+}
+
+test "parity(state-question-reader): visibility, blank-edit, person-reply, superseded/withdrawn card, and proposal rules" {
+  let db = sq_open_mem()
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','t1',1)").is_ok(), "thread")
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','p1','person','ada@x.com','please do this',1)").is_ok(), "p1")
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','q1','agent','worker','May I continue?',2)").is_ok(), "q1")
+
+  // Missing ts -> missing.
+  match sq_call(db, "worker", [1], "missing") {
+    Ok(v) => debug_assert(sq_kind(v) == "missing", "missing ts")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  // Person message ts -> invalid.
+  match sq_call(db, "worker", [1], "p1") {
+    Ok(v) => debug_assert(sq_kind(v) == "invalid", "person msg invalid")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  // Other agent message ts -> invalid.
+  match sq_call(db, "other-worker", [1], "q1") {
+    Ok(v) => debug_assert(sq_kind(v) == "invalid", "other agent invalid")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  // Blank edit -> invalid; non-blank edit -> found.
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,3,'edit',2,'agent','worker','   ',3)").is_ok(), "blank edit")
+  match sq_call(db, "worker", [1], "q1") {
+    Ok(v) => debug_assert(sq_kind(v) == "invalid", "blank edit invalid")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,4,'edit',2,'agent','worker','May I continue?',4)").is_ok(), "restore edit")
+  match sq_call(db, "worker", [1], "q1") {
+    Ok(v) => debug_assert(sq_kind(v) == "found", "restored question found")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  // Person replies after q1 -> answered.
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,5,'message','p2','person','ada@x.com','yes',5)").is_ok(), "p2")
+  match sq_call(db, "worker", [1], "q1") {
+    Ok(v) => debug_assert(sq_kind(v) == "answered", "answered after person reply")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  // Card superseded by newer card: first -> answered, latest -> found; withdrawing latest -> answered.
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,6,'message','c1','agent','worker','First card?','{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}',6)").is_ok(), "c1")
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,7,'message','c2','agent','worker','New card?','{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}',7)").is_ok(), "c2")
+  match sq_call(db, "worker", [1], "c1") {
+    Ok(v) => debug_assert(sq_kind(v) == "answered", "superseded card answered")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  match sq_call(db, "worker", [1], "c2") {
+    Ok(v) => debug_assert(sq_kind(v) == "found", "latest card found")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  debug_assert(db.exec("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,7,'worker',8)").is_ok(), "withdraw c2")
+  match sq_call(db, "worker", [1], "c2") {
+    Ok(v) => debug_assert(sq_kind(v) == "answered", "withdrawn card answered")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  // Proposal entry -> proposal.
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,8,'message','pr1','agent','worker','Propose project',9)").is_ok(), "pr1")
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS entry_proposals (thread INTEGER NOT NULL, n INTEGER NOT NULL, proposal TEXT NOT NULL, PRIMARY KEY (thread, n))").is_ok(), "entry_proposals")
+  debug_assert(db.exec("INSERT INTO entry_proposals(thread,n,proposal) VALUES(1,8,'{\"id\":\"p-1\"}')").is_ok(), "insert prop")
+  match sq_call(db, "worker", [1], "pr1") {
+    Ok(v) => debug_assert(sq_kind(v) == "proposal", "proposal kind")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  db.close()
+}
+
+test "parity(card-posts-builder): multi-thread card_posts_step and single-snapshot isolation" {
+  let dir = station_sys::tmpdir() + "/sq-cpb-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
+  debug_assert(station_sys::mkdir_mode(dir, 448) is Ok, "mkdir")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_card_post_index(db).is_ok(), "install_card_post_index")
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','long',1),(2,'chat','CHAT','short',1)").is_ok(), "threads")
+  debug_assert(db.exec("DELETE FROM card_post_scopes WHERE thread IN (1,2)").is_ok(), "unprepare")
+  let _ = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','1.1','agent','a','ask',1,'{}')", [])?
+      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(2,1,'message','2.1','agent','a','ask',1,'{}')", [])?
+      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1000,'message','1.1000','person','p','yes',100)", [])?
+      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,1000,'message','2.1000','person','p','yes',100)", [])?
+      Ok(())
+    },
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+  )
+  // Asking for both unprepared threads returns 503 with both thread IDs.
+  match readops_chats::answers_since(db, base_codec::json_int(100), [base_codec::json_int(1), base_codec::json_int(2)]) {
+    Err(readops_core::ReadError::Refused(code, msg)) => {
+      debug_assert(code == 503 && msg == readops_core::CARD_POSTS_PENDING + "[1,2]", "pending [1,2]: " + msg)
+    }
+    _ => panic("expected 503 pending [1,2]")
+  }
+  for tid in [1L, 2L] {
+    let mut done = false
+    let mut steps = 0
+    while !done && steps < 10 {
+      done = match builders_core::card_posts_step(db, tid, limit=64) { Ok(d) => d; Err(_) => panic("step") }
+      steps = steps + 1
+    }
+    debug_assert(done, "step done")
+  }
+  let ans = match readops_chats::answers_since(db, base_codec::json_int(100), [base_codec::json_int(1), base_codec::json_int(2)]) {
+    Ok(a) => a
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  debug_assert(ans.length() == 2, "2 answers")
+  debug_assert(base_codec::json_eq(prop(ans[0].answer, "n"), base_codec::json_num(1000.0)), "a0 n=1000")
+  debug_assert(base_codec::json_eq(prop(ans[1].answer, "n"), base_codec::json_num(1000.0)), "a1 n=1000")
+  match readops_core::pending_card_number(db, base_codec::json_int(1)) {
+    Ok(v) => debug_assert(base_codec::json_eq(v, base_codec::json_null()), "pending null")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+
+  // Single-snapshot isolation: a concurrent writer inserts a new card+answer while a reader holds a deferred read tx.
+  let ro = match sql_db::Db::attach(path, 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let snap_ok = ro.deferred_tx_err(
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+    fn() -> Result[Int, sql_db::SqlError] {
+      // Establish read snapshot via a read before writer commits.
+      let before = match readops_chats::answers_since(ro, base_codec::json_int(200), [base_codec::json_int(2)]) {
+        Ok(a) => a.length()
+        Err(_) => -1
+      }
+      debug_assert(before == 0, "before=0")
+      // Writer commits new card + person reply on separate connection.
+      debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(2,1001,'message','2.1001','agent','a','ask2',201,'{}')").is_ok(), "w card")
+      debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,1002,'message','2.1002','person','p','yes2',202)").is_ok(), "w ans")
+      // Same read snapshot still sees 0 answers >= 200.
+      let during = match readops_chats::answers_since(ro, base_codec::json_int(200), [base_codec::json_int(2)]) {
+        Ok(a) => a.length()
+        Err(_) => -1
+      }
+      Ok(during)
+    },
+  )
+  debug_assert(snap_ok is Ok(0), "snapshot hides concurrent write")
+  // After read tx ends, fresh read sees the committed [1001, 1002] answer.
+  let after = match readops_chats::answers_since(ro, base_codec::json_int(200), [base_codec::json_int(2)]) {
+    Ok(a) => a
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  debug_assert(after.length() == 1, "after sees committed answer")
+  debug_assert(base_codec::json_eq(prop(after[0].question, "n"), base_codec::json_num(1001.0)), "q=1001")
+  debug_assert(base_codec::json_eq(prop(after[0].answer, "n"), base_codec::json_num(1002.0)), "a=1002")
+
+  // delivery_card_state single-snapshot isolation against concurrent writer.
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(2,1003,'message','2.1003','agent','worker','next',203,'{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}')").is_ok(), "card 1003")
+  let dcs_snap = ro.deferred_tx_err(
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+    fn() -> Result[String, sql_db::SqlError] {
+      let s1 = match readops_core::delivery_card_state(ro, base_codec::json_obj([("thread", base_codec::json_int(2)), ("n", base_codec::json_int(1002))])) {
+        Ok(v) => field(prop(v, "current"), "ts")
+        Err(_) => ""
+      }
+      debug_assert(s1 == "2.1003", "sees 2.1003 before write")
+      debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,1004,'message','2.1004','person','p','done',204)").is_ok(), "w ans 1004")
+      let s2 = match readops_core::delivery_card_state(ro, base_codec::json_obj([("thread", base_codec::json_int(2)), ("n", base_codec::json_int(1002))])) {
+        Ok(v) => field(prop(v, "current"), "ts")
+        Err(_) => ""
+      }
+      Ok(s2)
+    },
+  )
+  debug_assert(dcs_snap is Ok("2.1003"), "delivery_card_state snapshot keeps 2.1003")
+  let dcs_after = match readops_core::delivery_card_state(ro, base_codec::json_obj([("thread", base_codec::json_int(2)), ("n", base_codec::json_int(1002))])) {
+    Ok(v) => prop(v, "current")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  debug_assert(base_codec::json_eq(dcs_after, base_codec::json_null()), "after snapshot current is null")
+
+  ro.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "parity(kept-viewer-bounded): conv_read chats uses covering index on kept_chats with bounded vm_steps across 500 vs 5000 rows" {
+  let vm_mine : Array[Int] = []
+  let vm_absent : Array[Int] = []
+  for other_count in [500, 5000] {
+    let store = match station_store::Store::open(":memory:") {
+      Ok(s) => s
+      Err(e) => panic("open store: " + e.message)
+    }
+    let db = store.db
+    debug_assert(read_indexes(db).is_ok(), "read_indexes")
+    let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for tid in 1..<4 {
+        let sk = "ks-" + tid.to_string()
+        let ts = "1." + tid.to_string()
+        let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES(?1,'chat','all','claude','cc','/w',?1,0,1,1)", [base_codec::json_str(sk)])?
+        let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','CHAT',?2,'T',1,?3)", [sql_db::int64_to_json(tid.to_int64()), base_codec::json_str(ts), base_codec::json_str(sk)])?
+        let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)", [sql_db::int64_to_json(tid.to_int64()), base_codec::json_str(sk)])?
+        let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'person','mine@x.com','hi',100)", [sql_db::int64_to_json(tid.to_int64()), base_codec::json_str(ts)])?
+        let _ = t.run("INSERT OR REPLACE INTO thread_state(thread,last_n,said_n,person_n,letters) VALUES(?1,1,1,1,0)", [sql_db::int64_to_json(tid.to_int64())])?
+      }
+      for n in 10..<(other_count + 10) {
+        let _ = t.run(
+          "INSERT INTO kept_chats(viewer, thread) VALUES (?1, ?2)",
+          [base_codec::json_str("other@x.com"), sql_db::int64_to_json(n.to_int64())],
+        )?
+      }
+      let _ = t.run("INSERT INTO kept_chats(viewer, thread) VALUES ('mine@x.com', 1)", [])?
+      let _ = t.run("INSERT INTO kept_chats(viewer, thread) VALUES ('mine@x.com', 3)", [])?
+      Ok(())
+    })
+
+    // 1. EXPLAIN QUERY PLAN on production KEPT_CHATS_BY_VIEWER_SQL uses covering index on viewer (never SCAN)
+    let plan_rows = match db.all("EXPLAIN QUERY PLAN " + readops_chats::KEPT_CHATS_BY_VIEWER_SQL, [base_codec::json_str("mine@x.com")]) {
+      Ok(r) => r
+      Err(e) => panic("explain: " + e.message)
+    }
+    let mut plan = ""
+    for r in plan_rows {
+      match r.get("detail") {
+        Some(Str(d)) => plan = plan + d + " | "
+        _ => ()
+      }
+    }
+    debug_assert(plan.contains("SEARCH kept_chats USING COVERING INDEX") && plan.contains("(viewer=?)"), "expected covering index seek, got: " + plan)
+    debug_assert(!plan.contains("SCAN kept_chats"), "must not scan kept_chats: " + plan)
+
+    // 2. Real production conv_read("chats") path observed for ALL kept_chats SQL queries
+    let mut obs_vm = 0
+    let mut obs_calls = 0
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+      if sql.contains("kept_chats") {
+        obs_calls += 1
+        obs_vm += vm
+      }
+    }))
+    let mine_viewer = base_codec::json_obj([("email", base_codec::json_str("mine@x.com")), ("workspace", base_codec::json_null())])
+    let mine_res = conv_read(db, "chats", [("viewer", mine_viewer), ("limit", base_codec::json_int(20))], now=10000L)
+    let mine_rows = values(mine_res)
+    debug_assert(mine_rows.length() == 3, "mine sees 3 chats")
+    let mut kept_1 = false
+    let mut kept_2 = false
+    let mut kept_3 = false
+    for r in mine_rows {
+      let id = field(r, "id")
+      let is_kept = prop(r, "archiveReminderDismissed") is Bool(true)
+      if id == "ks-1" { kept_1 = is_kept }
+      if id == "ks-2" { kept_2 = is_kept }
+      if id == "ks-3" { kept_3 = is_kept }
+    }
+    debug_assert(kept_1 && !kept_2 && kept_3, "mine marks ks-1 and ks-3 kept, ks-2 unkept")
+    debug_assert(obs_calls >= 1 && obs_vm > 0 && obs_vm <= 256, "mine kept_chats vm_steps out of (0,256]: " + obs_vm.to_string())
+    vm_mine.push(obs_vm)
+
+    obs_vm = 0
+    obs_calls = 0
+    let absent_viewer = base_codec::json_obj([("email", base_codec::json_str("absent@x.com")), ("workspace", base_codec::json_null())])
+    let absent_res = conv_read(db, "chats", [("viewer", absent_viewer), ("limit", base_codec::json_int(20))], now=10000L)
+    for r in values(absent_res) {
+      debug_assert(!(prop(r, "archiveReminderDismissed") is Bool(true)), "absent viewer has no kept chats")
+    }
+    debug_assert(obs_calls >= 1 && obs_vm > 0 && obs_vm <= 128, "absent kept_chats vm_steps out of (0,128]: " + obs_vm.to_string())
+    vm_absent.push(obs_vm)
+    db.set_query_observer(None)
+
+    let _ = store.close()
+  }
+  debug_assert(vm_mine.length() == 2 && vm_mine[0] == vm_mine[1], "mine vm_steps must stay invariant across 10x unrelated rows: " + vm_mine[0].to_string() + " vs " + vm_mine[1].to_string())
+  debug_assert(vm_absent.length() == 2 && vm_absent[0] == vm_absent[1], "absent vm_steps must stay invariant across 10x unrelated rows")
+}

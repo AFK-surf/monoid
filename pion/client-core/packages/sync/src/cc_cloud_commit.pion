@@ -1,10 +1,23 @@
 // Committing cloud `/v1/me` and `/v1/workspaces/<ws>`, refreshed tokens and session invalidation.
 
 import "base_codec"
+import "present"
 import "protocol"
 import "sql"
 import "store"
 import "views"
+
+/// Only committed SQLite values reach this refresh. Sequence numbers and confirmation timestamps do not change a view.
+pub struct CloudMeChanges {
+  pub account : Bool
+  pub workspaces : Array[String]
+}
+
+pub fn ClientCore::take_cloud_me_changes(self : ClientCore) -> CloudMeChanges {
+  let changes = self.cloud_me_changes
+  self.cloud_me_changes = CloudMeChanges::{ account: false, workspaces: [] }
+  changes
+}
 
 /// Single non-reentrant atomic Cloud `/v1/me` commit point:
 /// - Validates non-empty `me.sub` matches immutable `db_account_sub` BEFORE any mutation.
@@ -23,6 +36,7 @@ pub fn ClientCore::commit_cloud_me(
   now_ms : Int64 = 0L,
   tombstone : Bool = false,
   previous_workspaces : Option[Array[String]] = None,
+  patch_workspace : Option[String] = None,
 ) -> Result[Bool, String] {
   if me.sub.length() == 0 {
     return Err("account_sub_mismatch: empty /v1/me sub")
@@ -48,6 +62,13 @@ pub fn ClientCore::commit_cloud_me(
     Ok(_) => ()
   }
 
+  // A pushed list entry only has authority over its own workspace.
+  let applies = fn(ws : String) -> Bool {
+    match patch_workspace {
+      Some(id) => ws == id
+      None => self.membership.should_apply_me_workspace(ws, req_seq)
+    }
+  }
   let raw_me_ws_ids : Map[String, CloudWorkspaceRef] = Map::new()
   for i in 0..<me.workspaces.length() {
     raw_me_ws_ids.set(me.workspaces[i].id, me.workspaces[i])
@@ -114,7 +135,7 @@ pub fn ClientCore::commit_cloud_me(
   let to_drop : Array[(String, Array[String])] = []
   for i in 0..<existing_ws.length() {
     let wid = existing_ws[i]
-    if raw_me_ws_ids.get(wid).is_none() && self.membership.should_apply_me_workspace(wid, req_seq) {
+    if raw_me_ws_ids.get(wid).is_none() && applies(wid) {
       to_drop.push((wid, self.collect_stations_to_purge(wid)))
     }
   }
@@ -122,7 +143,7 @@ pub fn ClientCore::commit_cloud_me(
   let rejoined : Array[String] = []
   for i in 0..<me.workspaces.length() {
     let wid = me.workspaces[i].id
-    if !self.membership.should_apply_me_workspace(wid, req_seq) {
+    if !applies(wid) {
       continue
     }
     let was_pending = self.membership.has_pending_purge(wid)
@@ -137,16 +158,27 @@ pub fn ClientCore::commit_cloud_me(
 
   // Synthesize merged effective `account_doc("me")` BEFORE mutating `workspace` rows so surviving
   // newer detail workspaces (`ws_commit_seq[ws] >= req_seq`) retain their newer role/summary!
-  let effective_me_json = build_merged_effective_me_json(self.db, me, self.membership, req_seq)
+  let prior_me = match store::get_account_doc(self.db, "me") {
+    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      _ => None
+    }
+    _ => None
+  }
+  let effective_me_json = if patch_workspace.is_some() { me.raw } else {
+    build_merged_effective_me_json(self.db, me, self.membership, req_seq)
+  }
   let raw_json = base_codec::json_stringify(effective_me_json)
   let eff_now = if now_ms > 0L { now_ms } else { self.rt.now() }
 
   // Prepare `workspace` table summary upserts for workspaces where `should_apply_me_workspace(wid, req_seq)`
   // so fresh DBs immediately show all workspaces after first `/v1/me` without overwriting newer details.
+  let changed_ws : Array[String] = []
+  for dropped in to_drop { changed_ws.push(dropped.0) }
   let ws_upserts : Array[(String, String)] = []
   for i in 0..<me.workspaces.length() {
     let wid = me.workspaces[i].id
-    if !self.membership.should_apply_me_workspace(wid, req_seq) {
+    if !applies(wid) {
       continue
     }
     match raw_me_ws_items.get(wid) {
@@ -154,6 +186,12 @@ pub fn ClientCore::commit_cloud_me(
         let existing_opt = if contains_str_ma(rejoined, wid) { None } else { existing_ws_rows.get(wid) }
         let merged_row = merge_me_summary_into_workspace_row(existing_opt, me_item)
         ws_upserts.push((wid, base_codec::json_stringify(merged_row)))
+        let unchanged = match existing_opt {
+          Some(old) => present::cj_eq(old, merged_row)
+          None => false
+        }
+        if !unchanged { push_unique_str_cc(changed_ws, wid) }
+
       }
       None => ()
     }
@@ -303,6 +341,12 @@ pub fn ClientCore::commit_cloud_me(
     sql::SqlResult::Ok(_) => ()
   }
 
+  let account_changed = match prior_me {
+    Some(old) => !present::cj_eq(present::cj_without(old, "workspaces"), present::cj_without(effective_me_json, "workspaces"))
+    None => true
+  }
+  self.cloud_me_changes = CloudMeChanges::{ account: account_changed, workspaces: changed_ws }
+
   // SQLite transaction committed atomically! Now update in-memory caches, cred/auth gens, and roles.
   let dropped_events : Array[(String, Array[String])] = []
   for i in 0..<to_drop.length() {
@@ -342,7 +386,7 @@ pub fn ClientCore::commit_cloud_me(
   let resumed_ws : Array[String] = []
   for i in 0..<me.workspaces.length() {
     let wref = me.workspaces[i]
-    if !self.membership.should_apply_me_workspace(wref.id, req_seq) {
+    if !applies(wref.id) {
       continue
     }
     let was_rejoined = contains_str_ma(rejoined, wref.id)
@@ -381,20 +425,20 @@ pub fn ClientCore::commit_cloud_me(
     }
   }
 
-  // Advance `cloud_commit_seq` and per-workspace `ws_commit_seq` monotonically (never regressing newer ws commits!).
-  self.membership.advance_cloud_me_seq(req_seq)
-  for i in 0..<me.workspaces.length() {
-    self.membership.advance_workspace_seq(me.workspaces[i].id, req_seq)
-  }
-  for i in 0..<existing_ws.length() {
-    self.membership.advance_workspace_seq(existing_ws[i], req_seq)
+  match patch_workspace {
+    Some(ws) => self.membership.advance_workspace_write_seq(ws, self.membership.next_cloud_seq())
+    None => {
+      self.membership.advance_cloud_me_seq(req_seq)
+      for wref in me.workspaces { self.membership.advance_workspace_seq(wref.id, req_seq) }
+      for ws in existing_ws { self.membership.advance_workspace_seq(ws, req_seq) }
+    }
   }
   // [Codex P1-3] Any workspace still in `PendingAuthConfirm` with unconfirmed Cloud keys must
   // trigger a fresh `/v1/workspaces/<ws>` fetch AFTER advancing `ws_commit_seq` so an earlier
   // in-flight detail response rejected by the newer seq never strands Cloud confirmation.
   for i in 0..<me.workspaces.length() {
     let wid = me.workspaces[i].id
-    if self.membership.has_pending_auth_confirm(wid) &&
+    if (patch_workspace.is_none() || patch_workspace == Some(wid)) && self.membership.has_pending_auth_confirm(wid) &&
     (!self.can_read_confirmed_key(wid, "workspace:" + wid) ||
       !self.can_read_confirmed_key(wid, "stations:" + wid)) {
       push_unique_str_cc(ws_refresh_ws, wid)
@@ -733,6 +777,9 @@ pub fn ClientCore::commit_cloud_workspace(
     let _ = self.auth.bump_workspace(ws.id, dependent_workspaces=self.vault_dependents(ws.id))
   } else if self.membership.has_pending_auth_confirm(ws.id) {
     confirm_cloud_after = true
+  }
+  if full_read {
+    self.membership.workspace_event_base.set(ws.id, (self.membership.effective_sub(), self.auth.workspace_auth_gen(ws.id)))
   }
   self.membership.leave_commit_guard()
   let search_parents = if gone_stations.length() == 0 { [] } else { self.forget_station_memory(gone_stations) }

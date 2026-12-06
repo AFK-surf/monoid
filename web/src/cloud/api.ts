@@ -8,9 +8,9 @@ import { core } from "../core/react.ts";
 import { prefs, setPrefs } from "../prefs.ts";
 import { t } from "../i18n.ts";
 import type {  } from "./accounts.ts";
-import type { AddedView, AdminHubConfig, AdminHubMode, AdminHubReportToken, AdminKeyView, AdminUser, AdminWorkspace, Admission, FeedbackStatus, InvitationView, InviteCodeView, MeView, MemberView, PendingInvitation, Role, UserView, WayView, WorkspaceSummary, WorkspaceView } from "../../../cloud/src/types.ts";
+import type { AddedView, AdminHubConfig, AdminHubMode, AdminKeyView, AdminUser, AdminWorkspace, Admission, FeedbackStatus, InvitationView, InviteCodeView, MeView, MemberView, PendingInvitation, Role, UserView, WayView, WorkspaceSummary, WorkspaceView } from "../../../cloud/src/types.ts";
 
-export type { AddedView, AdminHubConfig, AdminHubMode, AdminHubReportToken, AdminKeyView, AdminUser, AdminWorkspace, Admission, FeedbackStatus, InvitationView, InviteCodeView, MeView, MemberView, PendingInvitation, Role, UserView, WayView, WorkspaceSummary, WorkspaceView };
+export type { AddedView, AdminHubConfig, AdminHubMode, AdminKeyView, AdminUser, AdminWorkspace, Admission, FeedbackStatus, InvitationView, InviteCodeView, MeView, MemberView, PendingInvitation, Role, UserView, WayView, WorkspaceSummary, WorkspaceView };
 
 /** Has the core do `name` (client/core-ts/src/ops.ts) on still.fail cloud as the account `sub`, with `params`. */
 const operations = (account: string) => bindCloudOperations((name, params) => core().call(name, { ...params, account }));
@@ -110,7 +110,6 @@ export const admin = {
   hubSet: (sub: string, input: { url?: string; mode?: AdminHubMode }) => operations(sub).adminHubSet<AdminHubConfig>(input),
   /** Rotates the dynamically generated ML-DSA-87 signing seed (previous public key kept 24 h grace). */
   hubRotateKey: (sub: string) => operations(sub).adminHubRotateKey<AdminHubConfig>({}),
-  hubRotateReportToken: (sub: string) => operations(sub).adminHubRotateReportToken<AdminHubReportToken>({}),
   /** Enables or disables Monoid Hub for a workspace on the allowlist. */
   workspaceSetHub: (sub: string, workspace: string, enabled: boolean) =>
     operations(sub).adminWorkspaceSetHub<{ id: string; hub_enabled: boolean }>({ workspace, enabled }),

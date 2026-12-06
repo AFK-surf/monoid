@@ -75,7 +75,7 @@ fn ClientCore::call_chat_find(self : ClientCore, id : Int64, params : base_codec
   let query = param_str(p, "query")
   let done = fn() -> protocol::CoreEvent { self.found_event(id, st, th, query, outline) }
   match p.get("bring") {
-    Some(base_codec::Json::Bool(true)) => self.bring_step(id, st, th, self.account_epoch, ws, self.auth.workspace_auth_gen(ws), done)
+    Some(base_codec::Json::Bool(true)) => self.bring_step(id, st, th, self.account_epoch, ws, self.auth.workspace_auth_gen(ws), fn() -> Option[protocol::CoreEvent] { Some(done()) })
     _ => Some(done())
   }
 }

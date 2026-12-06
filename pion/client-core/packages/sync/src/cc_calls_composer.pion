@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "i18n"
+import "present"
 import "protocol"
 import "store"
 import "views"
@@ -125,6 +126,31 @@ fn ClientCore::chat_window_grow(self : ClientCore, key : String, rows : Int) -> 
   self.chat_windows.set(key, rows)
 }
 
+/// `draft` topic (`core.ts:480-481` `inner.composers.readDraft(station, chat)` through `DraftView` shape).
+fn ClientCore::evaluate_draft_topic_view(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  match self.evaluate_draft_topic(id, topic) {
+    Some(gated) => return Some(gated)
+    None => ()
+  }
+  let raw_st = match topic.param("station") {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
+    _ => self.station
+  }
+  let ch = match topic.param("chat") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let target_st = if ch == "new" || (ch.starts_with("board:") && !raw_st.contains("/")) {
+    raw_st
+  } else {
+    let canon = self.membership.canonicalize(raw_st, fallback_ws=self.workspace)
+    if canon.length() > 0 { canon } else { raw_st }
+  }
+  let raw_draft = self.composers.read_draft(target_st, ch)
+  let shaped = present::as_shaped("DraftView", raw_draft)
+  Some(protocol::CoreEvent::Value(id, shaped, None))
+}
+
 /// `draft.get`.
 fn ClientCore::call_draft_get(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   // 1:1 with `client/core-ts/src/core/calls.ts:901-913`: accepts `{ key }` OR `{ station, chat }`.
@@ -152,7 +178,7 @@ fn ClientCore::call_draft_get(self : ClientCore, req : protocol::CoreRequest, id
   if !self.can_read_draft_target(key_param, raw_st, chat) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
-  let target_st = if chat == "new" {
+  let target_st = if chat == "new" || (chat.starts_with("board:") && !raw_st.contains("/")) {
     raw_st
   } else {
     let canon = self.membership.canonicalize(raw_st, fallback_ws=self.workspace)
@@ -189,19 +215,19 @@ fn ClientCore::call_draft_put(self : ClientCore, req : protocol::CoreRequest, id
   if !self.can_read_draft_target(key_param, raw_st, chat) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
-  let target_st = if chat == "new" {
+  let target_st = if chat == "new" || (chat.starts_with("board:") && !raw_st.contains("/")) {
     raw_st
   } else {
     let canon = self.membership.canonicalize(raw_st, fallback_ws=self.workspace)
     if canon.length() > 0 { canon } else { raw_st }
   }
-  let draft_val = match base_codec::json_get(params, "value") {
-    Some(v) => v
-    None => params
+  let (draft_val, defer) = match base_codec::json_get(params, "value") {
+    Some(v) => (v, None)
+    None => (params, Some(self.rt))
   }
   // (what the draft held let go of as another takes its place: `putDraft`'s `release`)
   let was = self.composer_file_ids(draft_key_for(target_st, chat))
-  let put = self.composers.put_draft(target_st, chat, draft_val)
+  let put = self.composers.put_draft(target_st, chat, draft_val, defer=defer)
   self.composer_release(was)
   return Some(protocol::CoreEvent::Ok(id, put, None))
   self.router.handle(req)
@@ -372,6 +398,10 @@ fn ClientCore::composer_add_now(
   let wait = self.composer_waits_for(key, st)
   let sources : Array[(String, UploadSource, String)] = []
   let held : Array[(String, UploadSource, String)] = []
+  let pkeys = picked.keys()
+  for i in 0..<pkeys.length() {
+    self.composer_uploads.probe_ids.set(pkeys[i], true)
+  }
   let out = match self.composers.add(key, st, files, bytes=bytes, wait=wait, sources=sources, lang=self.lang, picked=picked, held=held) {
     Ok(v) => {
       // (named by its path with its content: held, so switched to a file it goes up, `#held`)
@@ -430,6 +460,27 @@ fn ClientCore::call_composer_mode(self : ClientCore, req : protocol::CoreRequest
       // (to a file: one of its station's drive staged there, once: one staged before keeps what came of it; or waiting
       // with the draft, composer_stage.pion)
       if mode == "file" {
+        let eff_st = match proto_str(params, "station") {
+          Some(_) => st
+          None => {
+            let mut from_ref = ""
+            match self.composers.file_of(fid) {
+              Some(cf) => match cf.ref_ {
+                Some(cr) if cr.held_station.length() > 0 => from_ref = cr.held_station
+                _ => ()
+              }
+              None => ()
+            }
+            if from_ref.length() > 0 {
+              from_ref
+            } else {
+              match draft_at_key(key) {
+                Some((kst, _)) if !is_fresh_key(key) => kst
+                _ => st
+              }
+            }
+          }
+        }
         match self.composer_uploads.uploads.get(fid) {
           Some(u) => match u.done {
             Some(done) => self.composer_told(self.composers.patch_file(fid, fn(f : ComposerFile) -> ComposerFile { file_with(f, Some(f.size), Some(done), None, false) }))
@@ -438,7 +489,7 @@ fn ClientCore::call_composer_mode(self : ClientCore, req : protocol::CoreRequest
           None => if held {
             self.composer_held_go(key, fid)
           } else {
-            self.composer_stage_due(key, st, self.composer_waits_for(key, st))
+            self.composer_stage_due(key, eff_st, self.composer_waits_for(key, eff_st))
           }
         }
       }

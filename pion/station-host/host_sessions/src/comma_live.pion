@@ -435,7 +435,7 @@ fn comma_pending_count(db : sql_db::Db, key : String) -> Int {
   }
 }
 
-fn handle_comma_status(
+pub fn handle_comma_status(
   w : World,
   db : sql_db::Db,
   data : String,

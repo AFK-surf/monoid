@@ -222,7 +222,7 @@ fn ch_pref(core : ClientCore, name : String) -> String {
   }
 }
 
-test "newChat: answered by the core: the station first up, what it runs there, its control and the station picked kept" {
+test "core-flows: newChat offers the first station up and keeps a chosen station while it is down" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
@@ -251,6 +251,10 @@ test "newChat: answered by the core: the station first up, what it runs there, i
   core.set_choose_host(fn(a : String) -> Bool { a != ch_st("st2") }, fn() -> Int64 { 1000000L })
   let down = ch_new_chat(core, 6)
   ch_must(ch_s(down, "down") == "true" && ch_text(down, ["station", "id"]) == "st2", "down, kept: " + base_codec::json_stringify(down))
+  ch_must(ch_s(down, "stations").contains("\"id\":\"st1\""), "the online choice is still in the list")
+  let _ = ch_ok(core, 7, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"effort\":\"high\"}")
+  ch_must(ch_pref(core, "choice:station:st2").contains("\"effort\":\"high\"") &&
+    ch_pref(core, "choice:station:st1") == "none", "saving while offline keeps the choice on the selected station")
 }
 
 test "newChat: automatic assignment takes the least busy allowlisted station, never one off the list, and refuses to start where it is gone" {

@@ -70,6 +70,8 @@ pub enum Request {
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
   PostProgress(String, Bool)
   PublishOverview
+  CatalogRepriced(String)
+  CatalogNewModels(String)
   DeleteConnectFinish(host_http::Pending)
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)
   RigDowngrade(String, String, Bool, String, Channel[Result[Unit, String]])
@@ -86,6 +88,8 @@ pub enum Request {
   RemoteJobNotice(String,String)
   // Live in-memory running session keys on the actor (\n-joined, used by workspace disk-limit sweep).
   RunningSessions(Channel[String])
+  // Evict all idle warm session runners on the actor under memory pressure, returning evicted count.
+  EvictAllIdle(Channel[Int])
   // Per-key live in-memory running check on the actor (avoids copying active map per room recheck).
   IsSessionRunning(String,Channel[Bool])
   // Station rejoined workspace `ws` (hub.ts `backIn`): recover running sessions and kick pending deliveries.

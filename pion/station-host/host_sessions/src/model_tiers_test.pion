@@ -120,7 +120,7 @@ test "a new session of a connect's automatic run is made on medium, said made, a
   mt_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
   let ev = host_connects::ConnectInboundEvent::{
     kind: "slack", connect_id: "sl", workspace: "", surface: "slack:T1", channel: "C1", thread_ts: "1700.001", message_ts: "1700.001",
-    author: "U1", text: "design it all", is_mention: true, bind_runtime: "claude", bind_profile: "", attachments: None, ack: None, files_json: "",
+    author: "U1", text: "design it all", is_mention: true, bind_runtime: "claude", bind_profile: "", attachments: None, explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
   }
   let made : Array[String] = []
   mt_check(handle_connect_inbound_in_db(db, data, None, 1700001000000L, ev, auto=connect_auto(cfg, "sl", false), made=made) == Ok(true), "taken")
@@ -131,7 +131,7 @@ test "a new session of a connect's automatic run is made on medium, said made, a
   let made2 : Array[String] = []
   let _ = handle_connect_inbound_in_db(db, data, None, 1700001000100L, host_connects::ConnectInboundEvent::{
     kind: "slack", connect_id: "sl", workspace: "", surface: "slack:T1", channel: "C1", thread_ts: "1700.001", message_ts: "1700.002",
-    author: "U1", text: "and more", is_mention: true, bind_runtime: "claude", bind_profile: "", attachments: None, ack: None, files_json: "",
+    author: "U1", text: "and more", is_mention: true, bind_runtime: "claude", bind_profile: "", attachments: None, explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
   }, auto=connect_auto(cfg, "sl", false), made=made2)
   mt_check(made2.length() == 0, "asked once")
   mt_check(tier_apply_connect(db, row, tier_run(data, mt_tier(cfg, "low"))), "put on its tier")
@@ -231,7 +231,7 @@ test "a tier's session keeps its whole pool of accounts, pinned only where it ke
   mt_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
   let ev = host_connects::ConnectInboundEvent::{
     kind: "slack", connect_id: "sl", workspace: "", surface: "slack:T1", channel: "C1", thread_ts: "1700.001", message_ts: "1700.001",
-    author: "U1", text: "a quick fix", is_mention: true, bind_runtime: "claude", bind_profile: "", attachments: None, ack: None, files_json: "",
+    author: "U1", text: "a quick fix", is_mention: true, bind_runtime: "claude", bind_profile: "", attachments: None, explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
   }
   mt_check(handle_connect_inbound_in_db(db, data, None, 1700001000000L, ev, auto=connect_auto(cfg, "sl", false)) == Ok(true), "taken")
   let read = fn() -> Map[String, base_codec::Json] { match db.first("SELECT * FROM sessions WHERE key='sl:C1:1700.001'", []) { Ok(Some(r)) => r; _ => panic("session") } }
@@ -260,4 +260,128 @@ test "a dispatch's tier is kept only where its session runs that tier's model no
   mt_check(cmft_tier_landed(db, "ck", high), "on high's model: high")
   mt_check(!cmft_tier_landed(db, "gone", high), "no session: nothing")
   db.close()
+}
+
+test "workspace-withheld, failed, and over-quota decision profiles are isolated from other workspaces" {
+  let data = station_sys::tmpdir() + "/host-sessions-tier-ws-" + host_shim::pid().to_string()
+  mt_check(station_sys::mkdir_p(data), "mkdir")
+  let cfg_text = "{\"profiles\":[" +
+  "{\"id\":\"p-home\",\"runtime\":\"claude\",\"home\":\"h1\",\"withheld\":[\"ws-other\"]}," +
+  "{\"id\":\"p-borrowed\",\"runtime\":\"claude\",\"home\":\"h5\",\"share\":{\"borrowed\":true,\"workspaces\":[\"ws-home\"]}}," +
+  "{\"id\":\"p-all\",\"runtime\":\"claude\",\"home\":\"h2\"}," +
+  "{\"id\":\"p-fail\",\"runtime\":\"claude\",\"home\":\"h3\"}," +
+  "{\"id\":\"p-spent\",\"runtime\":\"claude\",\"home\":\"h4\"}" +
+  "]}"
+  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(_) => panic("cfg") }
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  mt_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  mt_check(db.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('p-fail','{\"state\":\"failed\"}',NULL),('p-spent','{\"state\":\"ok\"}','{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":9999999999999}]}')", []).is_ok(), "statuses")
+  let ps = values(prop(cfg, "profiles"))
+  mt_check(dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[0], Some(Some("ws-home")), 1000L), "p-home usable in ws-home")
+  mt_check(!dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[0], Some(Some("ws-other")), 1000L), "p-home withheld from ws-other")
+  mt_check(dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[1], Some(Some("ws-home")), 1000L), "p-borrowed usable in ws-home")
+  mt_check(!dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[1], Some(Some("ws-other")), 1000L), "p-borrowed excluded from ws-other")
+  mt_check(dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[2], Some(Some("ws-other")), 1000L), "p-all usable in ws-other")
+  mt_check(!dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[3], Some(Some("ws-home")), 1000L), "failed profile excluded")
+  mt_check(!dec_profile_usable_in(cfg, Some("ws-home"), db, data, ps[4], Some(Some("ws-home")), 1000L), "spent profile excluded")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect inbound explicit_runtime and explicit_model bypass automatic tier decision" {
+  let data = station_sys::tmpdir() + "/host-sessions-tier-explicit-" + host_shim::pid().to_string()
+  mt_check(station_sys::mkdir_p(data), "mkdir")
+  let cfg_text = "{\"profiles\":[{\"id\":\"a\",\"runtime\":\"claude\"},{\"id\":\"cx\",\"runtime\":\"codex\"}],\"connects\":[{\"id\":\"sl\",\"bind\":{\"runtime\":\"claude\",\"model\":\"sonnet\",\"profiles\":[\"a\"],\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"claude\",\"model\":\"haiku\"},\"medium\":{\"runtime\":\"claude\",\"model\":\"sonnet\"},\"high\":{\"runtime\":\"claude\",\"model\":\"opus\"}}}}}]}"
+  mt_check(station_sys::write_file_atomic(data + "/config.json", cfg_text.to_bytes()), "config")
+  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(_) => panic("cfg") }
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  mt_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  let ev_rt = host_connects::ConnectInboundEvent::{
+    kind: "slack", connect_id: "sl", workspace: "", surface: "slack:T1", channel: "C1", thread_ts: "1700.098", message_ts: "1700.098",
+    author: "U1", text: "design it", is_mention: true, bind_runtime: "claude", bind_profile: "a", attachments: None,
+    explicit_runtime: "codex", explicit_model: "", ack: None, files_json: "",
+  }
+  let made_rt : Array[String] = []
+  // Even if connect_auto is present, explicit_runtime wins in inbound_run and skips TierWaits.
+  mt_check(handle_connect_inbound_in_db(db, data, None, 1700001000000L, ev_rt, auto=connect_auto(cfg, "sl", false), made=made_rt) == Ok(true), "taken with explicit runtime")
+  let row_rt = match db.first("SELECT runtime, profile, model FROM sessions WHERE key='sl:C1:1700.098'", []) { Ok(Some(r)) => r; _ => panic("session") }
+  mt_check(text_column(row_rt, "runtime") == "codex" && text_column(row_rt, "profile") == "cx", "explicit codex runtime wins over automatic claude/sonnet")
+  let ev_m = host_connects::ConnectInboundEvent::{
+    kind: "slack", connect_id: "sl", workspace: "", surface: "slack:T1", channel: "C1", thread_ts: "1700.099", message_ts: "1700.099",
+    author: "U1", text: "explicit model request", is_mention: true, bind_runtime: "claude", bind_profile: "a", attachments: None,
+    explicit_runtime: "claude", explicit_model: "claude-opus-5-5", ack: None, files_json: "",
+  }
+  let made_m : Array[String] = []
+  mt_check(handle_connect_inbound_in_db(db, data, None, 1700001000100L, ev_m, auto=connect_auto(cfg, "sl", false), made=made_m) == Ok(true), "taken with explicit model")
+  let row_m = match db.first("SELECT runtime, profile, model FROM sessions WHERE key='sl:C1:1700.099'", []) { Ok(Some(r)) => r; _ => panic("session") }
+  mt_check(text_column(row_m, "runtime") == "claude" && text_column(row_m, "model") == "claude-opus-5-5", "explicit model wins over medium sonnet")
+  let owner = wt_test_owner(data)
+  mt_check(!owner.tiers.holds("sl:C1:1700.098") && !owner.tiers.holds("sl:C1:1700.099"), "explicit model sessions are not held for tier decision")
+  // Also verify build_forward_connect_event -> remote_inbound roundtrip preserves explicit model end-to-end.
+  let cfg_live = host_connects::LiveConnectConfig::{
+    id: "sl",
+    name: "Slack",
+    kind: "slack",
+    workspace: "ws1",
+    enabled: true,
+    hub_transfer_pending: false,
+    mode: "multi-session",
+    require_mention: true,
+    bind_runtime: "claude",
+    bind_profile: "a",
+    bind_json: base_codec::json_obj([]),
+    slack_bot_token: "",
+    slack_app_token: "",
+    feishu_app_id: "",
+    feishu_app_secret: "",
+    feishu_domain: "",
+    feishu_threads: false,
+    feishu_direct_threads: false,
+    feishu_bot_open_id: "",
+    comma_server: "",
+    comma_token: "",
+    comma_product: "",
+    comma_tenant_name: "",
+    comma_group_name: "",
+    group_server: "",
+    group_relays: [],
+    group_ips: [],
+    group_key: "",
+    group_code: "",
+    group_bound: "",
+    group_member_id: "",
+    group_name: "",
+    group_bot_name: "",
+    weixin_bot_token: "",
+    weixin_bot_id: "",
+    weixin_user_id: "",
+    weixin_base_url: "",
+    weixin_cdn_base_url: "",
+    weixin_route_tag: "",
+    weixin_bot_name: "",
+    weixin_binding_id: "",
+    owner_email: "",
+    starts_on: None,
+    starts_on_stations: None,
+    starts_on_auto: false,
+  }
+  let fwd_req = build_forward_connect_event("st1", "ws1", cfg_live, "UBOT", ev_m)
+  match remote_inbound("sl@st1", "ws1", "slack:T1", "slack", true, "claude", "a", prop(fwd_req, "event")) {
+    Ok(Some(rev)) => {
+      mt_check(rev.explicit_runtime == "claude" && rev.explicit_model == "claude-opus-5-5", "forward -> remote_inbound preserves explicit model")
+    }
+    _ => panic("remote_inbound should decode forwarded explicit model")
+  }
+  // And without explicit model, connect_auto stays active (medium run).
+  let ev_auto = host_connects::ConnectInboundEvent::{
+    kind: "slack", connect_id: "sl", workspace: "", surface: "slack:T1", channel: "C1", thread_ts: "1700.101", message_ts: "1700.101",
+    author: "U1", text: "ordinary task", is_mention: true, bind_runtime: "claude", bind_profile: "a", attachments: None,
+    explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
+  }
+  let made_auto : Array[String] = []
+  mt_check(handle_connect_inbound_in_db(db, data, None, 1700001000200L, ev_auto, auto=connect_auto(cfg, "sl", false), made=made_auto) == Ok(true), "non-explicit uses auto")
+  let row_auto = match db.first("SELECT runtime, model FROM sessions WHERE key='sl:C1:1700.101'", []) { Ok(Some(r)) => r; _ => panic("auto session") }
+  mt_check(text_column(row_auto, "runtime") == "claude" && text_column(row_auto, "model") == "sonnet", "non-explicit starts on medium sonnet for automatic tiering")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

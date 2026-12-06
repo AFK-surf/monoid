@@ -18,9 +18,11 @@ let MAX_ROUTER_CONNECTS : Int = 32
 
 let MAX_PARTICIPANT_TEXT : Int = 200
 
-let PARTICIPANTS_SQL : String = "SELECT author FROM thread_people WHERE thread = ? LIMIT 64"
+pub let PARTICIPANTS_SQL : String = "SELECT author FROM thread_people WHERE thread = ? LIMIT 64"
 
-let ROUTER_WROTE_SQL : String = "SELECT author FROM thread_people WHERE thread = ? AND author >= 'slack:' AND author < 'slack;' LIMIT 64"
+pub let ROUTER_WROTE_SQL : String = "SELECT author FROM thread_people WHERE thread = ? AND author >= 'slack:' AND author < 'slack;' LIMIT 64"
+
+pub let OUTFLOW_CHAT_PAGE_SQL : String = "SELECT thread, at FROM outflow_chat_order INDEXED BY outflow_chat_scope_order\n  WHERE scope = ?1 AND dirty = 0 AND at >= ?2 AND (at, thread) < (?3, ?4) ORDER BY at DESC, thread DESC LIMIT ?5"
 
 let ROUTER_CONNECTS_SQL : String = "SELECT connect FROM comma_router_connects WHERE thread = ? ORDER BY connect LIMIT 64"
 
@@ -870,7 +872,7 @@ pub fn outflow_chats(
     let rows = match cursor {
       Some((at, t)) => {
         match db.all(
-          "SELECT thread, at FROM outflow_chat_order INDEXED BY outflow_chat_scope_order\n  WHERE scope = ?1 AND dirty = 0 AND at >= ?2 AND (at, thread) < (?3, ?4) ORDER BY at DESC, thread DESC LIMIT ?5",
+          OUTFLOW_CHAT_PAGE_SQL,
           [sc, since, base_codec::json_num(at), base_codec::json_num(t), limit_json],
         ) {
           Ok(rs) => rs

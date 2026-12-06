@@ -638,12 +638,22 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin)
   }
 }
 
-// Returns `(handled, changed)`.
-fn ProfileLogins::on_sys(self : ProfileLogins, w : World, event_id : Int64, bytes : Bytes) -> (Bool, Bool) {
-  if event_id < PROFILE_LOGIN_EVENTS || event_id >= PROFILE_LOGIN_EVENTS + 4294967296L { return (false, false) }
-  let id = match self.events.get(event_id) { Some(i) => i; None => return (true, false) }
-  let p = match self.pending.get(id) { Some(x) => x; None => return (true, false) }
+// Returns `(handled, changed, signed_in_profile_id)`.
+fn ProfileLogins::on_sys(self : ProfileLogins, w : World, event_id : Int64, bytes : Bytes) -> (Bool, Bool, Option[String]) {
+  self.on_sys_with(fn(p : ProfileLogin) -> Unit { self.settle_done(w, p) }, event_id, bytes)
+}
+
+fn ProfileLogins::on_sys_with(
+  self : ProfileLogins,
+  settle : (ProfileLogin) -> Unit,
+  event_id : Int64,
+  bytes : Bytes,
+) -> (Bool, Bool, Option[String]) {
+  if event_id < PROFILE_LOGIN_EVENTS || event_id >= PROFILE_LOGIN_EVENTS + 4294967296L { return (false, false, None) }
+  let id = match self.events.get(event_id) { Some(i) => i; None => return (true, false, None) }
+  let p = match self.pending.get(id) { Some(x) => x; None => return (true, false, None) }
   let mut changed = false
+  let mut signed_in : Option[String] = None
   match station_sys::decode_sys_event(bytes) {
     Some(ProcStdout(b)) | Some(ProcStderr(b)) => {
       p.output = tail_utf8_bytes(p.output + b.to_string(), PROFILE_LOGIN_OUTPUT_MAX)
@@ -686,7 +696,8 @@ fn ProfileLogins::on_sys(self : ProfileLogins, w : World, event_id : Int64, byte
     if p.state != "cancelled" {
       if p.exit_code == Some(0) {
         p.state = "done"
-        self.settle_done(w, p)
+        settle(p)
+        signed_in = if p.fresh { p.created } else { Some(p.id) }
         let home = if p.fresh {
           match p.created { Some(id) => self.data+"/homes/"+id; None => "" }
         } else { p.home }
@@ -700,7 +711,7 @@ fn ProfileLogins::on_sys(self : ProfileLogins, w : World, event_id : Int64, byte
       changed = true
     }
   }
-  (true, changed)
+  (true, changed, signed_in)
 }
 
 fn ProfileLogins::close(self : ProfileLogins) -> Unit {

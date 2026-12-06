@@ -86,6 +86,7 @@ fn ClientCore::refresh_subs_for_confirmed_key(
     let st = resource_key.slice(6, resource_key.length())
     if st.length() > 0 {
       self.refresh_active_station_topic_keys(st)
+      self.archive_tune(st)
     }
   }
   match self.on_auth_key_confirmed {
@@ -191,23 +192,7 @@ fn ClientCore::lookup_session_for_thread(self : ClientCore, station : String, th
 }
 
 fn ClientCore::lookup_thread_for_session(self : ClientCore, station : String, sk : String) -> Option[Int] {
-  if sk.length() == 0 {
-    return None
-  }
-  let rec_opt = match store::get_chat_by_session(self.db, station, sk) {
-    sql::SqlResult::Ok(Some(r)) => Some(r)
-    _ => match store::get_chat_by_key(self.db, station, 0, sk) {
-      sql::SqlResult::Ok(Some(r)) => Some(r)
-      _ => None
-    }
-  }
-  match rec_opt {
-    Some(rec) => match base_codec::json_parse(rec.json) {
-      base_codec::JsonParseResult::Ok(cj) => proto_int(cj, "thread")
-      base_codec::JsonParseResult::Err(_) => None
-    }
-    None => None
-  }
+  views::bound_thread_for_session(self.db, station, sk)
 }
 
 /// Resolve moved chat destination via `store::resolve_chat_now` / `resolve_chat_now_by_thread`
@@ -271,8 +256,10 @@ pub fn ClientCore::can_read_draft_target(
   match key_opt {
     Some(k) => {
       if k.starts_with("new:") {
-        let ws = k.slice(4, k.length())
-        return ws.length() > 0 && self.can_read_workspace(ws)
+        return match draft_at_key(k) {
+          Some((ws, _)) => ws.length() > 0 && self.can_read_workspace(ws)
+          None => false
+        }
       }
       match draft_at_key(k) {
         Some((st, ch)) => {

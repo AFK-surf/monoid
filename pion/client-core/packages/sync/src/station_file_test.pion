@@ -183,6 +183,22 @@ test "station.file: where the station made no preview its part is the image's ow
   sx_must(kept.kept_bytes(chat_kept_id(DL_ST, "chat:c-1", SF_NAME)) == total, "kept as the chat's file")
 }
 
+test "station.file: its preview alone (previewOnly) where the station made none: its part kept as the chat's, refused no_preview, the image not read on" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  let total = 20000000L
+  let _ = sf_ask(core, 1, sf_params(",\"keep\":true,\"size\":20000000,\"preview\":true,\"previewOnly\":true"))
+  let _ = rt.run_ready()
+  let body = dl_bytes(0L, 4194304L)
+  st.reply(200, [("content-type", "image/png"), ("stillfail-total", total.to_string()), ("stillfail-preview", "0")], body)
+  let _ = rt.run_ready()
+  let (a, _) = sf_last(sf_said(core, 1))
+  sx_must(a.contains("\"code\":\"no_preview\""), "refused: " + a)
+  sx_must(st.seen.length() == 1, "nothing more asked: " + st.seen.join(" | "))
+}
+
 test "station.file: a station with no parts answers the preview whole each time; one from before preview parts, from then on" {
   let rt = effect::Runtime::new()
   let st = FileStation::new()

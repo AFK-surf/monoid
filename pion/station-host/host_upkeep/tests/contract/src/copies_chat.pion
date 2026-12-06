@@ -67,8 +67,8 @@ fn copies_chat(w : World, root : String) -> Result[Unit, String] {
   let (t0, said0) = cc_answer(plane)?
   cc_want(t0 == -1L && said0.contains("\"kept\":false"), "nothing kept, nothing read: " + said0)?
   let head = station_replica::Head::{ v: 1, origin: CC_ORIGIN, workspace: "w1", gen: CC_GEN, name: "alpha", data_dir: "/d", made: 5L, to: 5L, batches: [CC_BATCH], files: Map::new(), transcript_files: None, transcript_manifest: None, partial: false, chats: 1, messages: 1, bytes: 0L, runs: [] }
-  host_upkeep::kept_put(w, kept, "w1", CC_ORIGIN, CC_GEN, "batch", CC_BATCH, "rows".to_bytes())?
-  host_upkeep::kept_put(w, kept, "w1", CC_ORIGIN, CC_GEN, "head", "head.json", station_replica::head_to_bytes(head))?
+  host_upkeep::kept_put(kept, "w1", CC_ORIGIN, CC_GEN, "batch", CC_BATCH, "rows".to_bytes())?
+  host_upkeep::kept_put(kept, "w1", CC_ORIGIN, CC_GEN, "head", "head.json", station_replica::head_to_bytes(head))?
   let errors : Channel[String] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit { reads.serve(w, data) })

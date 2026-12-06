@@ -1,0 +1,54 @@
+/// Lock-protected snapshot of live session process states (`(session_key, "running" | "warm")`)
+/// updated by the sessions actor and read off-actor by the local `status.sock` door without blocking.
+pub struct StatusProcesses {
+  inner : Mutex[Array[(String, String)]]
+}
+
+pub fn StatusProcesses::new() -> StatusProcesses {
+  StatusProcesses::{ inner: Mutex::new([]) }
+}
+
+pub fn StatusProcesses::snapshot(self : StatusProcesses) -> Array[(String, String)] {
+  let cur = self.inner.lock()
+  let out : Array[(String, String)] = []
+  for item in cur {
+    out.push(item)
+  }
+  self.inner.unlock()
+  out
+}
+
+fn StatusProcesses::sync(
+  self : StatusProcesses,
+  active : Map[String, Running],
+  warm : Map[String, WarmRunner],
+) -> Bool {
+  let next_map : Map[String, String] = Map::new()
+  for k in active.keys() {
+    next_map.set(k, "running")
+  }
+  for k in warm.keys() {
+    if !active.contains(k) {
+      next_map.set(k, "warm")
+    }
+  }
+  let cur = self.inner.lock()
+  let mut changed = cur.length() != next_map.length()
+  if !changed {
+    for item in cur {
+      let (k, st) = item
+      if next_map.get(k) != Some(st) {
+        changed = true
+        break
+      }
+    }
+  }
+  if changed {
+    cur.clear()
+    for k in next_map.keys() {
+      cur.push((k, next_map[k]))
+    }
+  }
+  self.inner.unlock()
+  changed
+}

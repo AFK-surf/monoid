@@ -308,13 +308,14 @@ fn reask_in(db : sql_db::Db, caller : host_vault::Caller, home : String, id : St
   }
 }
 
-// secret_use's card (`#post`): the item, why, the command and how it is given, a choice of how long, the longest the
-// item allows recommended, or a refusal.
-fn VaultRuns::use_card(self : VaultRuns, w : World, caller : host_vault::Caller, asked : host_vault::UseAsked) -> Result[String, String] {
-  let words = host_upkeep::config_lang(w, self.door.data)
+fn vault_use_card_payload(words : host_upkeep::Words, asked : host_vault::UseAsked) -> (String, base_codec::Json) {
   let how_key = match asked.mode { "proxy" => "proxy"; "ssh" => "ssh"; "file" => "file"; "browser" => "browser"; _ => "env" }
   let how = words.tr("station.vault.how." + how_key, [("hosts", asked.hosts.join(", "))])
-  let lines = [words.tr("station.vault.card.requestTitle", [("name", asked.name), ("workspace", ""), ("reason", asked.reason)])]
+  let title = match asked.cross {
+    Some((_, cws_name, _)) => words.tr("station.vault.card.requestTitleCross", [("name", asked.name), ("workspace", cws_name), ("reason", asked.reason)])
+    None => words.tr("station.vault.card.requestTitle", [("name", asked.name), ("workspace", ""), ("reason", asked.reason)])
+  }
+  let lines = [title]
   if asked.command != "" { lines.push(words.tr("station.vault.card.command", [("command", asked.command.replace("`", "'"))])) }
   lines.push(words.tr("station.vault.card.how", [("how", how)]))
   let options : Array[base_codec::Json] = []
@@ -328,18 +329,41 @@ fn VaultRuns::use_card(self : VaultRuns, w : World, caller : host_vault::Caller,
   let vault : Array[(String, base_codec::Json)] = [("request", base_codec::json_str(asked.request)), ("name", base_codec::json_str(asked.name)), ("reason", base_codec::json_str(asked.reason))]
   if asked.command != "" { vault.push(("command", base_codec::json_str(asked.command))) }
   vault.push(("mode", base_codec::json_str(asked.mode)))
+  vault.push(("timeout", host_vault::timeout_json(asked.timeout)))
   let hs : Array[base_codec::Json] = []
   for h in asked.hosts { hs.push(base_codec::json_str(h)) }
   vault.push(("hosts", base_codec::json_arr(hs)))
+  match asked.cross {
+    Some((cws, cws_name, cvault_name)) => {
+      vault.push(("cross", base_codec::json_obj([
+        ("workspace", base_codec::json_str(cws)),
+        ("workspaceName", base_codec::json_str(cws_name)),
+        ("vaultName", base_codec::json_str(cvault_name)),
+      ])))
+    }
+    None => ()
+  }
   let card : Array[(String, base_codec::Json)] = [("type", base_codec::json_str("options")), ("options", base_codec::json_arr(options))]
   if asked.owner != "" { card.push(("assignee", base_codec::json_str(asked.owner))) }
   card.push(("vault", base_codec::json_obj(vault)))
-  let db = match sql_db::Db::attach(self.door.data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
+  (lines.join("\n\n"), base_codec::json_obj(card))
+}
+
+// secret_use's card (`#post`): the item, why, the command and how it is given, a choice of how long, the longest the
+// item allows recommended, or a refusal.
+fn post_vault_use_card(w : World, door : host_vault::VaultDoor, box : host_runtime::Mailbox[Request], caller : host_vault::Caller, asked : host_vault::UseAsked) -> Result[String, String] {
+  let words = host_upkeep::config_lang(w, door.data)
+  let (text, card) = vault_use_card_payload(words, asked)
+  let db = match sql_db::Db::attach(door.data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
   let session = match db.first("SELECT session FROM vault_requests WHERE ws=?1 AND id=?2", [base_codec::json_str(caller.workspace), base_codec::json_str(asked.request)]) { Ok(Some(r)) => text_column(r, "session"); _ => "" }
-  let posted = if session == "" { Err("unknown chat") } else { post_request_card(w, db, session, caller.workspace, asked.request, lines.join("\n\n"), base_codec::json_stringify(base_codec::json_obj(card)), box=Some(self.box)) }
+  let posted = if session == "" { Err("unknown chat") } else { post_request_card(w, db, session, caller.workspace, asked.request, text, base_codec::json_stringify(card), box=Some(box)) }
   db.close()
   let _ = posted?
   Ok(asked.reply)
+}
+
+fn VaultRuns::use_card(self : VaultRuns, w : World, caller : host_vault::Caller, asked : host_vault::UseAsked) -> Result[String, String] {
+  post_vault_use_card(w, self.door, self.box, caller, asked)
 }
 
 // A request decided by a member's app (a route of `/vault/...` that decides one): its card no longer waits, and its

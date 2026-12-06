@@ -8,11 +8,12 @@ import "views"
 /// Enforces the single unified `MembershipAuthority` O(1) read gate on ALL direct-read and mutation RPCs.
 pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest) -> Option[protocol::CoreEvent] {
   match req {
-    protocol::CoreRequest::Call(id, call_name, params, bytes) => self.handle_call(req, id, call_name, params, bytes)
+    protocol::CoreRequest::Call(id, call_name, params, bytes) => self.trace_call(req, id, call_name, params, bytes)
     protocol::CoreRequest::Subscribe(id, topic, keyed, _from, _have, gen) => {
       // Rule 4: subscribing NEVER starts a network request; only reads local SQLite.
       // If subscribing to a specific chat thread, only raises priority without opening a new fetch.
       self.drop_chat_sub_snapshot(id)
+      self.chat_page_reads.drop_sub(id)
       if topic.name == "chat" {
         match topic.param("thread") {
           Some(base_codec::Json::Num(n, _)) => self.sync.focus_thread(Some(n.to_int()))
@@ -26,6 +27,7 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
         protocol::CoreRequest::Subscribe(id, topic, keyed, None, None, gen)
       }
       let previous = self.router.active_sub_topic(id)
+      if topic.name == "archive" { self.archive_topics_moved(topic, opening=true) }
       let ev = self.router.handle(asked)
       match previous {
         Some(was) if protocol::topic_key(was) != protocol::topic_key(topic) => self.topic_hidden(was)
@@ -38,6 +40,7 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       let was = self.router.active_sub_topic(id)
       let ev = self.router.handle(req)
       self.close_chat_sub_snapshot(id)
+      self.chat_page_reads.drop_sub(id)
       match was {
         Some(topic) => {
           self.chat_windows_let_go(topic)
@@ -62,6 +65,7 @@ pub fn ClientCore::drop_router_sub(self : ClientCore, id : Int64) -> Unit {
     Some(topic) => {
       let _ = self.router.handle(protocol::CoreRequest::Unsubscribe(id, true, false))
       self.close_chat_sub_snapshot(id)
+      self.chat_page_reads.drop_sub(id)
       self.chat_windows_let_go(topic)
       self.topic_hidden(topic)
     }
@@ -327,13 +331,25 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
   }
   // (people added are mailed in the language of the one who added them: `ops.ts` `lang: current()`)
   let with_lang = if call_name == "workspace.addMembers" { j_set_field(enriched, "lang", base_codec::json_str(self.lang)) } else { enriched }
+  if call_name == "chat.archive" {
+    match self.archive_local_chat(id, with_lang) {
+      Some(answer) => return Some(Some(answer))
+      None => ()
+    }
+  }
   let op_probe = ops_request(call_name, with_lang)
   match op_probe {
-    OpResult::Invalid(msg) =>
-    return Some(Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg })))
+    OpResult::Invalid(msg) => {
+      let error = if msg.starts_with("missing ") {
+        chat_param_missing(self.lang, msg.slice(8, msg.length()))
+      } else {
+        invalid_params(msg)
+      }
+      return Some(Some(protocol::CoreEvent::Err(id, error)))
+    }
     OpResult::Ok(req) => {
       match req.target {
-        OpTarget::Cloud(acc) => return Some(self.call_cloud_op(id, call_name, req, acc))
+        OpTarget::Cloud(acc) => return Some(self.call_cloud_op(id, call_name, req, acc, params))
         OpTarget::Station(st_target) => {
           if st_target.length() == 0 {
             return Some(Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station"))))

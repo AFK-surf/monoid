@@ -48,7 +48,7 @@ Narrower rules:
 - Relays: kept on stations, added by agents without approval after a probe; disabled ones apply to stations too (`station/src/mesh/AGENTS.md`).
 - Rigs run tasks only under owner-signed grants; a whole station becomes a rig by its adder or a workspace owner/admin, who then owns it, and only that owner makes it whole again (`station/src/rig/AGENTS.md`).
 - Pinned locks are released only by `disable` or the local CLI, follow fork choice, enforce moved-workspace build floors (`station/src/cloud/AGENTS.md`).
-- Heavy work goes to l4es `sandboxes` via `station_task`; no station or agent runs in one (`station/src/agents/AGENTS.md`).
+- Heavy work goes to L4ES task sandboxes via `station_task`; no station or agent runs in a task sandbox (`station/src/agents/AGENTS.md`).
 - Active browser sign-ins (`station/src/browser/browsers.ts`, `farview.ts`, `station/src/vault/secrets.ts`): `contexts.json` is written durably before injection and fails closed if unreadable; crash-lost encrypted grants stripped during startup reconciliation intentionally suppress `onTakenOut` cookie renewal writeback because `vault_requests` does not record the approving device signer to prove it was not revoked while offline.
 
 ## Screens

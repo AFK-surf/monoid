@@ -334,7 +334,7 @@ pub fn ClientCore::sent_elsewhere_of(
     let key = match present::hw_str(session, "key") { Some(k) => k; None => continue }
     all.push((st, key))
     let detail = store::session_detail(self.db, st, key)
-    if detail.is_none() && self.transcripts.detail_refused.get(st + "\n" + key).is_none() {
+    if detail.is_none() && self.transcripts.detail_refused.get(st + "\n" + key).is_none() && self.transcripts.detail_turns.get(tk(st, key)).is_none() {
       self.session_detail_read(st, key)
     }
     if own.is_some() && !self.heard_elsewhere(st, key, detail) {

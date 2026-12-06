@@ -121,6 +121,7 @@ fn BrowseHeld::live_places(self : BrowseHeld) -> Array[String] {
 /// workspace's stations with a drive, the clock, the count in words.
 pub struct BrowseDevice {
   pub views : base_codec::Json
+  pub collate : (Array[String]) -> Option[Array[Int]]
   pub entries : (String, String, String) -> Option[Array[BrowseEntry]]
   pub stations : (String) -> Array[BrowseNamed]
   pub now : Double
@@ -230,7 +231,7 @@ fn BrowseHeld::place_of(self : BrowseHeld, at : BrowseAt, a : Arrangement, d : B
     let v = match (d.entries)(at.station, at.root, folder) {
       Some(held) => {
         total.set(folder, held.length())
-        Some(browse_arrange(held, a))
+        Some(browse_arrange(held, a, d.collate))
       }
       None => None
     }

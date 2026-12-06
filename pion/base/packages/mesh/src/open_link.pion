@@ -12,7 +12,7 @@ fn Mesh::open_k(
   fresh : Bool,
   k : (effect::Exit[Link]) -> Unit,
   on : Option[(String, base_codec::Json)] = None,
-  traceparent : String = "",
+  traceparent : () -> Option[String] = fn() -> Option[String] { None },
   dial_started : Option[effect::Deferred[Unit]] = None,
   round : Option[DialRound] = None,
 ) -> Unit {
@@ -44,7 +44,7 @@ fn Mesh::open_prepared_k(
   fresh : Bool,
   k : (effect::Exit[Link]) -> Unit,
   on : Option[(String, base_codec::Json)],
-  traceparent : String,
+  traceparent : () -> Option[String],
   dial_started : Option[effect::Deferred[Unit]],
   round : Option[DialRound],
 ) -> Unit {
@@ -100,7 +100,7 @@ fn Mesh::open_in_k(
   fresh : Bool,
   k : (effect::Exit[Link]) -> Unit,
   on : Option[(String, base_codec::Json)],
-  traceparent : String,
+  traceparent : () -> Option[String],
   mesh_scope : Option[String],
   dial_started : Option[effect::Deferred[Unit]],
   round : Option[DialRound],
@@ -309,13 +309,15 @@ fn Mesh::open_in_k(
                                     accepting: Accepting::new(),
                                     opened_at: began,
                                     endpoint: endpoint,
+                                    streams: 0,
+                                    streamed: self.streamed,
                                   }
                                   rk(effect::Exit::Succeeded(link))
                                 }
                               }
                             },
                             also=presented.also,
-                            traceparent=traceparent,
+                            traceparent=traceparent().unwrap_or(""),
                           )
                         }
                       }

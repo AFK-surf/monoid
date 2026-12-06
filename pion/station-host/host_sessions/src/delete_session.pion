@@ -221,6 +221,29 @@ fn remove_if_inside_data(w : World, path : String, real_data : String, is_dir : 
   }
 }
 
+fn collect_subagent_jsonl_files(dir : String, real_data : String, out : Array[String]) -> Unit {
+  match station_sys::read_dir(dir) {
+    Some(names) => {
+      for name in names {
+        let child = dir + "/" + name
+        match station_sys::lstat_raw(child) {
+          Some(raw) if raw.starts_with("dir|") => collect_subagent_jsonl_files(child, real_data, out)
+          Some(_) if name.ends_with(".jsonl") => {
+            if station_sys::lstat_raw(child + ".zst").is_none() {
+              match station_sys::realpath(child) {
+                Some(rp) if del_within(rp, real_data) => out.push(rp)
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+}
+
 fn pack_session_history_paths(db : sql_db::Db, data : String, key : String) -> Result[Array[String], String] {
   let row = match db.first("SELECT runtime, profile, workspace, cwd FROM sessions WHERE key=?", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
@@ -258,6 +281,7 @@ fn pack_session_history_paths(db : sql_db::Db, data : String, key : String) -> R
             _ => ()
           }
         }
+        collect_subagent_jsonl_files(proj_dir + "/" + sid + "/subagents", real_data, out)
       }
     }
   }
@@ -313,12 +337,11 @@ fn delete_local_session(
 }
 
 fn delete_session(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, key : String) -> Result[String, String] {
-  if owner.rooms.held(key) { return Err("workspace maintenance in progress") }
-  if !owner.rooms.start(key, true) {
+  if !owner.rooms.try_begin_close(key) {
     return Err("workspace maintenance in progress")
   }
   let res = delete_session_locked(w, db, jobs, owner, key)
-  owner.rooms.end(key)
+  owner.rooms.finish_close(key)
   res
 }
 
@@ -375,7 +398,7 @@ fn delete_session_locked(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
     }
   }
 
-  let st = station_store::Store::{ db: db, path: owner.data + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new() }
+  let st = station_store::Store::{ db: db, path: owner.data + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: db.has_schema("index", "sessions_efforts").unwrap_or(false) }
   match st.delete_session(key) {
     Ok(_) => ()
     Err(e) => return Err(e.message)

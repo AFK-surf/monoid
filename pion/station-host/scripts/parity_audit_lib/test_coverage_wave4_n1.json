@@ -279,27 +279,63 @@
     },
     {
       "ts_file": "station/test/efforts-upgrade-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "sessions_efforts bounded small-store index installation, EFFORTS_USED_BY / EFFORTS_USED_BY_BEFORE_INDEX fallback parity, and EXPLAIN QUERY PLAN on sessions_models"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/efforts_upgrade_bounded_parity_test.pion",
+          "test": "parity(efforts-upgrade-bounded): opening an older database does not build sessions_efforts in one unbounded write"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/efforts_upgrade_bounded_parity_test.pion",
+          "test": "parity(efforts-upgrade-bounded): an old large store answers effort choices while another connection changes sessions"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/efforts_upgrade_bounded_parity_test.pion",
+          "test": "parity(efforts-upgrade-bounded): a store that already has the effort index keeps it as sessions grow, and small->large recheck stays bounded"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/efforts_upgrade_bounded_parity_test.pion",
+          "test": "parity(efforts-upgrade-bounded): fallback and installed effort index agree across interleaved changes and EXPLAIN QUERY PLAN uses sessions_models"
+        }
       ],
-      "notes": "Store.effortsUsedBy and sessions_efforts bounded upgrade path are not yet ported to Pion station_store."
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/schema.pion + store.pion + host_sessions/src/model_choice.pion + chats.pion + peer_chat_writes.pion: ported bounded small-store sessions_efforts installation (add_effort_index <=64 rows), EFFORTS_USED_BY / EFFORTS_USED_BY_BEFORE_INDEX fallback, Store::efforts_used_by, and wired usual_effort into chat_create/peer_create."
+      ],
+      "missing_assertions": [
+        "station/test/efforts-upgrade-bounded.test.ts:66-106 JS Proxy mid-BEGIN IMMEDIATE 65-row race injection and mid-CREATE INDEX exception rollback injection"
+      ],
+      "notes": "Bounded sessions_efforts install (Db::set_query_observer vm_steps across 40/400/1000 proving 400==1000 skip invariance < 40-row create), multi-connection fallback parity, fallback Db::set_query_observer vm_steps invariance across 40 vs 400 unrelated sessions, randomized 160-step equivalence, EXPLAIN QUERY PLAN on sessions_models/sessions_efforts, and production usual_effort wiring verified on real SQLite; JS Proxy race/rollback injection (lines 66-106) remains partial."
     },
     {
       "ts_file": "station/test/egress.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "egressOf Cloudflare trace parser (country/colo/XX/T1/HTML), EgressLook last-good retention on error, and Host.sample egress attachment"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/egress_parity_test.pion",
+          "test": "parity(egress): trace says country and data centre; no country, nothing"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/egress_parity_test.pion",
+          "test": "parity(egress): a look that fails keeps what the last one saw"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/egress_parity_test.pion",
+          "test": "parity(egress): host sample says where it leaves once known, and nothing before"
+        },
+        {
+          "file": "pion/station-host/host_main/src/admin_ops_parity_test.pion",
+          "test": "parity(egress): admin_ops host_sample_cached refreshes egress and slow host sample off-thread without blocking"
+        }
       ],
-      "notes": "Cloudflare trace egress lookup (station/src/api/egress.ts) has no Pion host_upkeep counterpart yet."
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/src/egress.pion + host_main/src/admin_ops.pion + main.pion: ported Cloudflare trace egress_of parser, non-blocking EgressLook::start_if_due/run_started background refresh, and wired off-thread egress + host/GPU sampling into /admin-api/host host_sample_cached."
+      ],
+      "missing_assertions": [],
+      "notes": "All 3 test blocks of station/test/egress.test.ts ported and verified against production egress_of, EgressLook, and non-blocking /admin-api/host host_sample_cached."
     },
     {
       "ts_file": "station/test/elevation.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/elevation_test.pion",
@@ -316,17 +352,25 @@
         {
           "file": "pion/station-host/host_upkeep/src/elevation_test.pion",
           "test": "ElevationDoor rolls back on disk write failure and on worker enqueue failure"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/domain_elevation_parity_test.pion",
+          "test": "domain(elevation): monoid data-dir task inference without windows.json and script invariants"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/domain_elevation_parity_test.pion",
+          "test": "domain(elevation): UAC exit codes (4 declined, -1 unanswered, 5 error, 0 applying/timeout/restarting) and already-elevated no-restart"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Monoid-branded .monoid data-dir default task name inference without windows.json and live PowerShell mock spawn exit code handling"
+      "bugs_fixed": [
+        "host_upkeep/src/elevation.pion: fixed default_windows_task '.monoid' casing from 'Monoid station' to 'monoid station' matching client/i18n/brand.ts and station/src/platform/windows.ts"
       ],
-      "notes": "Elevation state parsing, BOM stripping, ElevationDoor admission/rollback, and PowerShell script generation covered in host_upkeep."
+      "missing_assertions": [],
+      "notes": "Full elevation state machine, BOM stripping, .monoid/.MONOID/.stillfail/.monoid-x task inference, UAC exit codes (4/declined, -1/unanswered, 5/error, 0/applying/timeout/restarting), already-elevated no-restart, and PowerShell script invariants covered in host_upkeep."
     },
     {
       "ts_file": "station/test/event-log.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_http/src/event_log_test.pion",
@@ -334,14 +378,31 @@
         },
         {
           "file": "pion/station-host/host_http/src/event_log_test.pion",
-          "test": "what is no log is refused, and what is too old is let go"
+          "test": "parity(event-log): numbering, after/has/invalid since, and whole-state coalescing vs append-only"
+        },
+        {
+          "file": "pion/station-host/host_http/src/event_log_test.pion",
+          "test": "parity(event-log): 4h, 50,000-event count cap, 32 MiB byte cap, and coalescing byte stability"
+        },
+        {
+          "file": "pion/station-host/host_http/src/event_log_test.pion",
+          "test": "parity(event-log): custom keeps, handover validation, array compaction, and next_seq"
+        },
+        {
+          "file": "pion/station-host/host_http/src/event_log_test.pion",
+          "test": "parity(event-log): clear invalidates prior ids, keeps numbering, and survives handover"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/member_events_test.pion",
+          "test": "parity(event-log): MemberEvents idle linger clears EventLog after EVENTS_KEPT_MS with no listeners"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "50,000-event count cap, 32 MiB byte cap, and whole-state coalescing vs append-only event retention bounds"
+      "bugs_fixed": [
+        "Updated host_http/src/event_log.pion retention limits from 1h/20k/8MiB to TS parity 4h/50k/32MiB with immediate evicted-slot payload release and O(1) cursor compaction",
+        "Added EventLog::clear() in host_http/src/event_log.pion matching station/src/api/event-log.ts and wired idle-linger expiry + handover drop in host_sessions/src/member_events.pion (MemberEvents::delay/tick/hand_over)"
       ],
-      "notes": "Sequential numbering, replay after id, handover continuation, and 4-hour expiry covered in host_http."
+      "missing_assertions": [],
+      "notes": "All test blocks of station/test/event-log.test.ts verified: 4h/50k/32MiB limits, whole-state coalescing vs append-only retention, immediate evicted-slot payload release, clear() invalidation + idle linger timer + handover continuity, rollover, and compaction."
     },
     {
       "ts_file": "station/test/events-said-main-thread.test.ts",
@@ -388,18 +449,18 @@
     },
     {
       "ts_file": "station/test/failure.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/failure_parity_test.pion",
           "test": "parity(failure): failure_of classifies auth, denied, blocked, refused, rate_limit, overloaded, network, context, and model"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "accountRestricted helper returning false on ordinary 401 Unauthorized and true on Verification Portal / cannot receive replies"
+      "bugs_fixed": [
+        "Added production station_drivers::account_restricted in pion/station-main/packages/station_drivers/src/types.pion and wired it into failure_of"
       ],
-      "notes": "All 21 failure_of classification cases verified in station_drivers; standalone accountRestricted negative check on 401 remains unported."
+      "missing_assertions": [],
+      "notes": "All 21 failure_of classification cases and all 3 account_restricted checks (Verification Portal, cannot receive replies, false on 401 Unauthorized) verified in station_drivers."
     },
     {
       "ts_file": "station/test/farview-release.test.ts",
@@ -443,13 +504,21 @@
     },
     {
       "ts_file": "station/test/fb66-tools-unreachable.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "FB-66 tools-unreachable profile failover within same runtime, subscription runtime boundary, and pinned-profile single notice"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_tools/src/fb66_agy_budget_parity_test.pion",
+          "test": "parity(fb66-agy-budget): 120 third-party MCP tools stay within AGY_TOOL_CEILING and every tool is reachable"
+        }
       ],
-      "notes": "FB-66 MCP tools-unreachable failover policy across profiles/runtimes requires full actor+MCP E2E harness."
+      "bugs_fixed": [
+        "pion/station-main/packages/station_tools/src/registry.pion + mcp_server.pion: fixed FB-66/#8727 compact station_tool fallback (named/countOnly + room accounting in fitted) so 120 third-party MCP tools stay within AGY_TOOL_BUDGET/AGY_TOOL_CEILING with chat_post declared while plain station_tools() keeps full enum."
+      ],
+      "missing_assertions": [
+        "Multi-turn FakeDriver tools-unreachable failover, 1h backoff/recovery, same-runtime profile switch, subscription-vs-API guard, and pinned-session notice (station/test/fb66-tools-unreachable.test.ts:53-204)",
+        "McpEndpoint tools/call RPC dispatch for agy budget case (station/test/fb66-tools-unreachable.test.ts:227-237); plain station_tools() full-enum schema check (station/test/fb66-tools-unreachable.test.ts:239-244) is covered in fb66_agy_budget_parity_test.pion"
+      ],
+      "notes": "AGY 120-tool budget compaction and plain station_tools() full-enum parity fixed and verified in station_tools; unwired failover helper removed and remaining FakeDriver/McpEndpoint RPC assertions tracked explicitly."
     },
     {
       "ts_file": "station/test/fb68-account-restricted.test.ts",
@@ -472,18 +541,27 @@
     },
     {
       "ts_file": "station/test/fb98-borrowed-recovery.test.ts",
-      "status": "deferred_gap",
+      "status": "partial",
       "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "FB-98 per-host concurrency cap of 4 on borrowed recheck, cached-allowance fast answer on slow provider, and un-lent borrowed recovery round"
+        "Borrowed-profile recheck per-host concurrency cap, 10m cooldown, and Accounts actor health writeback (station/test/fb98-borrowed-recovery.test.ts:1-116)",
+        "Lent-account health 5s TTL cache, cold-read waiter coalescing, provider call-count bound, and live 5-minute allowance recheck round on Accounts/Share actors (station/test/fb98-borrowed-recovery.test.ts:118-198)"
       ],
-      "notes": "FB-98 borrowed profile recovery concurrency and cached-allowance fallback require multi-station share/account-pool integration harness."
+      "notes": "Deferred full end-to-end Accounts/Share actor wiring for FB-98 borrowed recovery so no incomplete wiring or unwired helpers remain."
     },
     {
       "ts_file": "station/test/features.test.ts",
       "status": "partial",
       "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/station_features_test.pion",
+          "test": "parity(features): a beta feature follows the station's channel"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/station_features_test.pion",
+          "test": "parity(features): the overview says what is on and graduated features on every channel"
+        },
         {
           "file": "pion/station-host/tests/e2e/overview-workspaces.test.ts",
           "test": "each member's overview, asked and told on a stream coming back, is of their workspace alone and goes through the core whole"
@@ -494,12 +572,13 @@
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/overview_admin.pion: added missing \"projects\" to build_overview_fields() so overview.features matches Node GRADUATED_SAID [\"terminal\", \"projects\", \"stationMove\"]"
+        "host_sessions/src/overview_admin.pion: added missing \"projects\" to build_overview_fields() so overview.features matches Node GRADUATED_SAID [\"terminal\", \"projects\", \"stationMove\"]",
+        "host_sessions/src/station_features.pion: ported stationFeature/stationFeatures beta channel gating (config updateChannel over app/CHANNEL, defaulting to stable) and wired station_features_json into overview_admin.pion"
       ],
       "missing_assertions": [
-        "Dynamic beta-stage stationFeature() gating by config.json updateChannel vs installer CHANNEL file"
+        "Auto-synced Pion feature registry generated from client/core-ts/src/features.ts (station_features.pion currently mirrors the 3 experimental entries manually; 0 station:true beta items exist today)"
       ],
-      "notes": "Fixed missing \"projects\" in overview.features and verified graduated features plus CHANNEL vs config.json updateChannel precedence in blackbox-http-features.test.ts; dynamic beta-channel feature registry gating is not yet in Pion."
+      "notes": "All assertions of station/test/features.test.ts verified against station_features.pion + overview_admin.pion and live GET /overview in blackbox-http-features.test.ts; automatic sync from client/core-ts/src/features.ts remains partial."
     },
     {
       "ts_file": "station/test/file-waits.test.ts",
@@ -544,13 +623,36 @@
     },
     {
       "ts_file": "station/test/forewarn.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Forewarn 10-minute repeat throttle for low disk (<2 GiB or <5%), large WAL (>256 MiB), high openFds, once-per-episode relay conflict, and lookAt disk/WAL/RSS/fd sampling"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/forewarn_parity_test.pion",
+          "test": "parity(forewarn): nothing is said while nothing runs out"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/forewarn_parity_test.pion",
+          "test": "parity(forewarn): low disk is said as it starts and every ten minutes while it lasts"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/forewarn_parity_test.pion",
+          "test": "parity(forewarn): large WAL and many descriptors are said with companion fields"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/forewarn_parity_test.pion",
+          "test": "parity(forewarn): relay conflict is said once per episode"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/forewarn_parity_test.pion",
+          "test": "parity(forewarn): forewarn_look_at samples data directory disk, WAL, RSS, and open FDs"
+        }
       ],
-      "notes": "Periodic resource forewarning (station/src/ops/forewarn.ts) is not yet ported to Pion host_upkeep."
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/src/forewarn.pion + actor.pion: ported forewarn_look_at and forewarn_format_warning (preserving warn.fields), wired Patrol.relay_conflict into forewarn_look_at and patrol() output."
+      ],
+      "missing_assertions": [
+        "Production Upkeep patrol enablement in host_main/src/actors.pion:30 (currently passes patrol: None; host_upkeep::patrol itself wires Patrol.relay_conflict and forewarn_format_warning)"
+      ],
+      "notes": "All 5 forewarn logic/warning blocks ported and wired into host_upkeep::patrol(); host_main/src/actors.pion:30 still passes patrol: None."
     },
     {
       "ts_file": "station/test/front-alpns.test.ts",

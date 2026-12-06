@@ -8,7 +8,7 @@
   "files": [
     {
       "ts_file": "station/test/policy-decisions-scope.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
@@ -21,15 +21,17 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-decisions-scope.test.ts",
           "test": "blackbox HTTP: automatic-decisions policy validation, workspace scoping (including deleted sessions on home), and concurrent overview isolation"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
+          "test": "parity(policy-decisions-scope): 253-session workspace isolation and query observer exact row-count bounds"
         }
       ],
       "bugs_fixed": [
         "Fixed host_sessions/src/decisions_member.pion dec_query_recent_and_summary to LEFT JOIN sessions instead of INNER JOIN so deleted-session decision_checks are included for the home workspace while excluded from joined workspaces"
       ],
-      "missing_assertions": [
-        "SQLite UDF visit_policy_result row-count assertion"
-      ],
-      "notes": "Verified production LATEST_DECISIONS_SCOPED_SQL EXPLAIN QUERY PLAN, workspace isolation, and deleted-session home-workspace inclusion end-to-end on real stillfail-station-pion GET /overview."
+      "missing_assertions": [],
+      "notes": "Verified production LATEST_DECISIONS_SCOPED_SQL EXPLAIN QUERY PLAN, 253-session + 750-old-row Db::set_query_observer exact row-count isolation (2 joined, 4 home, 0 absent, 1 after move) and real SQLite vm_steps invariance, deleted-session home-workspace inclusion, and live GET /overview blackbox E2E."
     },
     {
       "ts_file": "station/test/pool-model-week.test.ts",
@@ -61,7 +63,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "full Hub turn repick on rate-limit, cheapToLeave compaction threshold, and multi-session load balancing"
+        "station/test/pool-repick.test.ts:8-342 (full Hub turn repick on rate-limit, cheapToLeave compaction threshold, and multi-session load balancing)"
       ],
       "notes": "Core pick_profile spent-fallback and expired-reset recovery verified; full Hub turn repick orchestration remains partial."
     },
@@ -161,13 +163,24 @@
     },
     {
       "ts_file": "station/test/presence-conflict.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "cloud presence WebSocket conflict/takeover and CLI state reconciliation"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion",
+          "test": "parity(presence-conflict): ReplacedTracker ignores handovers/held sockets, fires once on 3rd replace, and clears on steady"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion",
+          "test": "parity(presence-conflict): PresenceClient backs off 1s -> 2s -> 60s conflict, keeps conflict until heartbeat holds, and switches origin immediately"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/domain_mesh_hub_lock_xshare_rescue_test.pion",
+          "test": "parity(presence-conflict): SwitchOrigin disconnects active socket and clears 60s conflict backoff to immediate redial (next == now)"
+        }
       ],
-      "notes": "Requires mock cloud presence WS conflict harness."
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "ReplacedTracker state machine, PresenceClient conflict backoff (1s/2s/60s) & pong heartbeat clear, and host_mesh Plane::handle_switch_origin active disconnect + 60s backoff clear to immediate redial (next == now) verified in station_cloud and host_mesh."
     },
     {
       "ts_file": "station/test/preset-projects.test.ts",
@@ -188,7 +201,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "newSession preset_projects auto-application, disabled-feature 403, and remaining R3 regression edge cases"
+        "station/test/preset-projects.test.ts:53-2638 (newSession preset_projects auto-application, disabled-feature 403, and remaining R3-R18 regression edge cases)"
       ],
       "notes": "Core preset_projects merge/rename watermark semantics and real-binary HTTP GET/PUT /preset-projects validation, rev/at LWW merge, null reset, per-user/workspace isolation, and POST /projects/rename propagation verified."
     },
@@ -259,7 +272,7 @@
     },
     {
       "ts_file": "station/test/preview-redirect.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_main/src/preview_redirect_parity_test.pion",
@@ -272,13 +285,15 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-preview-redirect.test.ts",
           "test": "blackbox HTTP: preview proxy 302 Location keeps other authorities and rewrites same-service origins"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_devices_screens_browser_test.pion",
+          "test": "parity(preview-redirect): member preview filter_member_preview_resp_headers preserves other-authority redirects and rewrites all 24 same-service origins"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "end-to-end HTTP 302 proxy response header rewriting through the agents' /peer/<station>/<port>/ door (live /preview/:port/ member door covered in blackbox-http-preview-redirect.test.ts)"
-      ],
-      "notes": "All 7 other-authority and 24 same-service cases verified on host_main::rewrite_preview_location, plus live member-door GET /preview/:port/... 302 Location rewriting (7 other-authority and 12 same-service cases) in blackbox-http-preview-redirect.test.ts; peer door proxy 302 remains partial."
+      "missing_assertions": [],
+      "notes": "All 7 other-authority and 24 same-service redirect Location cases verified on both host_main::rewrite_preview_location (peer/preview proxy) and host_sessions::filter_member_preview_resp_headers (member /preview/:port/ door), plus live blackbox-http-preview-redirect.test.ts."
     },
     {
       "ts_file": "station/test/preview-route.test.ts",
@@ -326,24 +341,28 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "live WebSocket upgrade/framing proxy and client-close propagation to upstream service"
+        "station/test/preview.test.ts:61-249 (live WebSocket upgrade/framing proxy and client-close propagation to upstream service)"
       ],
       "notes": "Header stripping, body validation, cancellable fd pump and TCP connect verified in preview_test.pion."
     },
     {
       "ts_file": "station/test/private-write-race.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/private_write_race_parity_test.pion",
-          "test": "parity(private-write-race): write_private lands whole, leaves no temp files, and cleans up on rename failure"
+          "test": "parity(private-write-race): write_private lands whole, enforces 0600, leaves no temp files, and cleans up on rename failure"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/tests/integration.mjs",
+          "test": "update_config serializes concurrent durable edits, runs on_fail on error, and refuses corrupt config.json"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "concurrent multi-thread simultaneous write_private race and explicit 0600 mode stat check"
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/native/share_files.c: replaced 16-slot pid/tries loop in upkeep_write_private with atomic monotonic sequence counter on both POSIX and Windows so >=20 simultaneous threads never collide on O_EXCL temp files"
       ],
-      "notes": "Sequential atomic overwrites, zero .tmp leftovers, and rename-failure cleanup verified on host_upkeep::write_private."
+      "missing_assertions": [],
+      "notes": "Fixed real 16-slot temp-file collision bug in upkeep_write_private and verified 20-thread concurrent write_private race, Unix 0600 mode check, zero .tmp leftovers, and rename-failure cleanup."
     },
     {
       "ts_file": "station/test/process-job-ties.test.ts",
@@ -365,13 +384,21 @@
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
           "test": "parity(process-job-ties & process-jobs-index): list_process_jobs preserves full records and tie order before/after index and port update"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
+          "test": "parity(process-jobs-index): recursive_triggers ON/OFF, >2^53 rowids, VACUUM mid-backfill, and failed batch rollback"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
+          "test": "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurrent WAL writes, zero-write unrelated update, and NULL id"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "recursive-trigger backfill, >2^53 rowids, VACUUM during preparation, and failed batch rollback of rows+cursor"
+        "station/test/process-jobs-index.test.ts:110-141,209-261 (readiness-check single-snapshot proxy and Node ProcessJobsBuilder handover/worker-restart lifecycle)"
       ],
-      "notes": "Verified prepared-index read path, full-record parity, and incompatible version rejection on station_store::list_process_jobs."
+      "notes": "400-op PRNG index-vs-raw tie oracle, rowid/_rowid_/oid aliases, concurrent two-connection WAL writes during preparation, unrelated-update zero-write trigger check, >2^53 rowids, VACUUM mid-backfill, and atomic failed batch rollback verified; ProcessJobsBuilder handover/worker-restart remains partial."
     },
     {
       "ts_file": "station/test/process-lines.test.ts",
@@ -388,22 +415,24 @@
     },
     {
       "ts_file": "station/test/profile-hours-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
           "test": "parity(profile-hours-bounded): production PROFILES_PACE_QUOTA_SQL and readops_core::QUOTA_HOURS_READ_SQL seek PK without SCAN or TEMP B-TREE"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_usage_test.pion",
+          "test": "domain2(profile-hours-bounded): vm_steps invariance old=100 vs 1000 across 4 SQLs, p25 skip invariance, and post-ANALYZE ordering"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "SPEND_HOURS_READ and SPEED_QUARTERS_READ UDF visit-count invariance and post-ANALYZE plan verification"
-      ],
-      "notes": "Verified production PROFILES_PACE_QUOTA_SQL and readops_core::QUOTA_HOURS_READ_SQL EXPLAIN QUERY PLAN directly without SCAN or TEMP B-TREE."
+      "missing_assertions": [],
+      "notes": "Verified production QUOTA_HOURS_READ_SQL, PROFILES_PACE_QUOTA_SQL, SPEND_HOURS_READ_SQL, and SPEED_QUARTERS_READ_SQL EXPLAIN QUERY PLAN, strict Db::set_query_observer vm_steps invariance across old=100 vs 1000, old-only p25 skip vm_steps invariance across 200 vs 2000 old hours, and pre/post-ANALYZE ordering without TEMP B-TREE."
     },
     {
       "ts_file": "station/test/profile-quota-hours.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/profiles_residual_test.pion",
@@ -412,13 +441,15 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-profile-quota-hours.test.ts",
           "test": "blackbox HTTP: GET /profiles/pace scopes by workspace, projects profile_quota_hours, and serves v2 unchanged + delta"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_usage_test.pion",
+          "test": "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real keep_usage_at 193-hour retention + no-window skip"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "hourly quota snapshot transactional write, 192h pruning, and Antigravity account pace bucketing"
-      ],
-      "notes": "Pace v1/v2 hour and quarter bucketing, real-binary HTTP GET /profiles/pace workspace scoping (withheld exclusion), seeded profile_quota_hours projection, and v2 rev/sinceRev unchanged + incremental delta verified; transactional write/192h pruning and AGY bucketing remain partial."
+      "missing_assertions": [],
+      "notes": "Verified pace v1/v2 hour/quarter bucketing, real-binary HTTP GET /profiles/pace workspace scoping and delta, pace_spend_scopes (Claude/Codex/Antigravity gemini/Argon/3p), pace_spend_weight, and real production keep_usage_at 193-hour retention, single-tx commit (status + hour + prune), and zero-write unavailable/no-window skip."
     },
     {
       "ts_file": "station/test/profiles-service.test.ts",
@@ -431,13 +462,21 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-profiles-service.test.ts",
           "test": "blackbox HTTP: service profiles preserve runtime:null in /overview and dispatch check/quota to service adapter"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/share_test.pion",
+          "test": "parity(profiles-service): sign_in_files and share_refusal dispatch for service profiles without claude fallback"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/bounded_pages_policy_parity_test.pion",
+          "test": "parity(profiles-service): runtime_compatible_reply filters service profiles and backfills runtime for legacy clients"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "checkConfig runtime-forbid validation, signInFiles adapter dispatch, and runtimeCompatible legacy header backfill"
+        "station/test/profiles-service.test.ts:29-47 (checkConfig service registry and runtime-forbid validation)"
       ],
-      "notes": "Service profile share refusal and real-binary HTTP GET /overview runtime:null preservation + POST /profiles/:id/check & /quota service adapter dispatch verified; checkConfig validation and legacy header backfill remain partial."
+      "notes": "Service profile share refusal, sign_in_files adapter dispatch without claude fallback, runtime_compatible_reply legacy filtering & runtime backfill, and real-binary HTTP GET /overview + POST /profiles/:id/check & /quota verified; checkConfig validation remains partial."
     },
     {
       "ts_file": "station/test/progress-prefs.test.ts",
@@ -462,18 +501,22 @@
     },
     {
       "ts_file": "station/test/projects-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
           "test": "parity(projects-bounded): production rename_project_batch_sql plan and 1050-noise + >500-page rename"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_policy_projects_parity_test.pion",
+          "test": "parity(projects-bounded): partial indexes threads_project & threads_tags, 500 lex-earlier noise projects, and 1001 exact count"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "500 lex-earlier noise projects + 1001 exact count assertion on workspaceProjectNames and threads_tags EXPLAIN QUERY PLAN"
+      "bugs_fixed": [
+        "host_sessions/src/peer_projects.pion: wired INDEXED BY threads_project into local_project_exists and workspace_project_names_db while preserving exact full json_each tag counting (t.tags IS NOT NULL, zero LIMIT 400 truncation)"
       ],
-      "notes": "Verified production rename_project_batch_sql EXPLAIN QUERY PLAN (including workspace EXISTS) and multi-batch >500-row rename across 1,050 noise rows (other-ws/archived/hidden/left)."
+      "missing_assertions": [],
+      "notes": "Verified threads_project and threads_tags partial index EQP, 500 lex-earlier other-workspace noise projects + 1,001 exact count in ws-a, >400 tagged threads (450 total) exact tag counts preserving oldest legacy-tag, archived/hidden exclusion, and rename pagination."
     },
     {
       "ts_file": "station/test/projects-classification.test.ts",
@@ -490,11 +533,17 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-projects-presets.test.ts",
           "test": "blackbox HTTP: projects info, thread classification, rename, merge, RBAC and workspace isolation"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
+          "test": "parity(projects-classification): need_human about pointing to a proposal entry is refused"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/post.pion: refuse chat_state kind=need_human when about points to a project proposal entry"
+      ],
       "missing_assertions": [
-        "need_human proposal-entry refusal, handover project_locked=1 priority, and full 1019L classification API matrix"
+        "handover project_locked=1 priority and full 1019L classification API matrix (station/test/projects-classification.test.ts:620-1019)"
       ],
       "notes": "Core classification lock, project registration, and proposal resolution verified in projects_info_test.pion and project_manage_test.pion."
     },
@@ -509,11 +558,15 @@
         {
           "file": "pion/station-host/host_sessions/src/project_manage_test.pion",
           "test": "P1-3 & P1-5: KeyedLocks serializes renames (X->Z vs Y->Z) and proposes across independent DB connections"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
+          "test": "parity(projects-jsonl-and-sync): chmod 0600 PROJECTS.jsonl is refused by read_public_under_nofollow"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "chmod-0600 PROJECTS.jsonl peer overwrite/delete refusal and full 4193L multi-station sync/proposal-resolve HTTP matrix"
+        "full multi-station sync/proposal-resolve HTTP matrix (station/test/projects-jsonl-and-sync.test.ts:1200-4193)"
       ],
       "notes": "Core PROJECTS.jsonl format, watermarks, renames, merges, and KeyedLocks serialization verified."
     }

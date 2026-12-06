@@ -94,5 +94,45 @@ test "parity(adb-grant-title): unnamed surface chat uses first words only when i
   // Session with no threads and no session title -> returns None.
   debug_assert(store.grant_chat_title(make_title_req("s-empty", "C/missing")) is None, "no threads -> None")
 
+  // Bounded lookup assertions (adb-grant-title-bounded.test.ts):
+  // 1) Named chat skips latest_session_thread_row across 40 and 400 extra slack threads (calls == 0).
+  let mut latest_calls = 0
+  let count_latest = fn() -> Option[(Int64, String, String, Option[String], Option[String])] {
+    latest_calls += 1
+    latest_session_thread_row(store.db, "s1")
+  }
+  for n in 0..<400 {
+    let tid = 100 + n
+    let sql = "INSERT INTO threads (id, surface, channel, thread_ts, title, auto_title) VALUES (" +
+    tid.to_string() + ", 'slack', 'C', 'bulk-" + n.to_string() + "', NULL, NULL);" +
+    "INSERT INTO thread_sessions (thread, session, joined_at, left_at) VALUES (" +
+    tid.to_string() + ", 's1', " + (1000 + n).to_string() + ", NULL);"
+    debug_assert(store.db.exec(sql).is_ok(), "insert bulk thread")
+  }
+  debug_assert(store.grant_chat_title_with(make_title_req("s1", "C/named"), count_latest) == Some("A given title"), "named chat returns Own title")
+  debug_assert(latest_calls == 0, "known title must skip latest_session_thread_row lookup")
+
+  // 2) Stillfail own chat (`CHAT/own`) skips latest lookup (calls == 0).
+  debug_assert(store.grant_chat_title_with(make_title_req("s1", "CHAT/own"), count_latest) is None, "unnamed own chat")
+  debug_assert(latest_calls == 0, "stillfail chat must skip latest lookup")
+
+  // 3) Unnamed slack chat with NO first words or mention-only `<@U123>` skips latest lookup (calls == 0).
+  debug_assert(store.grant_chat_title_with(make_title_req("s1", "C/unnamed"), count_latest) == Some("C"), "unnamed without entries")
+  debug_assert(latest_calls == 0, "unnamed without first words must skip latest lookup")
+  debug_assert(
+    store.db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES (3, 1, 'message', '3m', 'person', 'lin', '<@U123>', 1000, NULL);").is_ok(),
+    "insert mention-only entry",
+  )
+  debug_assert(store.grant_chat_title_with(make_title_req("s1", "C/unnamed"), count_latest) == Some("C"), "mention-only stripped to empty -> channel")
+  debug_assert(latest_calls == 0, "mention-only unnamed chat must skip latest lookup")
+
+  // 4) Unnamed slack chat WITH real first words calls latest lookup exactly once.
+  debug_assert(
+    store.db.exec("UPDATE entries SET text = 'first words' WHERE thread = 3 AND n = 1;").is_ok(),
+    "update to real first words",
+  )
+  let _ = store.grant_chat_title_with(make_title_req("s1", "C/unnamed"), count_latest)
+  debug_assert(latest_calls == 1, "unnamed slack with first words queries latest once")
+
   store.close()
 }

@@ -317,3 +317,68 @@ test "parity(rig-moved): rig brought level by station syncs logs and bodies, cle
   }
   rm_cleanup_dir(t.s0_dir)
 }
+
+test "parity(rig-requests): on a moved lock a rig's add is revoked when bodies demote its owner to viewer without changing root head" {
+  let ws = "ws-rig-req-moved-demote"
+  let (store, _plane, _alice_s, bob_s, carol_s, _a_gen, b_gen, ab3, _st0, _st1, _st2) = lrp_setup_moved_world(ws, [], [])
+  let rig_id = lp_pub_hex(lp_seed(291))
+  let (head_before, c_root) = match store.locked(RM_SECS.to_double()) {
+    Some(eff) => match eff.state {
+      Some(st) => match st.persons.get("carol") { Some(g) => (st.head, g); None => panic("missing carol person") }
+      None => panic("missing moved state")
+    }
+    None => panic("missing moved lock")
+  }
+
+  // Carol (member) vouches her rig -> accepted and holds.
+  let add_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str("carol")),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)),
+    ("at", form::Json::Num((RM_SECS - 10L).to_double())),
+  ])
+  let signed_add = rvp_sign_add(add_body, carol_s)
+  let adds = make_mesh_rig_adds(store, RM_SECS)
+  debug_assert(adds.take(ws, rig_id, "carol", signed_add) is None, "carol vouches rig")
+  debug_assert(adds.holds(ws, rig_id, "carol"), "carol's rig holds as member")
+
+  // Bob (admin) cancels carol's member admit and re-admits her as viewer:
+  // root head and carol's person binding stay unchanged, while effective role becomes viewer -> holds flips false.
+  let ab3_h = station_rules_bridge::body_hash(ab3).unwrap_or("")
+  let (be1, bb1) = lp_person_say("bob", bob_s, b_gen, b_gen, 1L, ws, "member.remove", [
+    ("sub", form::Json::Str("carol")),
+    ("cancels", form::Json::Arr([form::Json::Str(ab3_h)])),
+  ], None, "11111111111111111111111111111111")
+  let bb1_h = station_rules_bridge::body_hash(bb1).unwrap_or("")
+  let (be2, bb2) = lp_person_say("bob", bob_s, b_gen, be1, 2L, ws, "member", [
+    ("sub", form::Json::Str("carol")),
+    ("email", form::Json::Str("carol@x")),
+    ("lock", form::Json::Str(c_root)),
+    ("role", form::Json::Str("viewer")),
+  ], Some(bb1_h), "12121212121212121212121212121212")
+  match take_person_chain(store, "bob", ws, [b_gen, be1, be2], true, RM_SECS.to_double()) {
+    Ok(_) => ()
+    Err((_, why)) => panic("take bob demotion chain: " + why)
+  }
+  match take_peer_bodies(store, ws, [station_rules_bridge::form_to_base(bb1), station_rules_bridge::form_to_base(bb2)], RM_SECS) {
+    Ok(_) => ()
+    Err(why) => panic("take bob demotion bodies: " + why)
+  }
+
+  match store.locked(RM_SECS.to_double()) {
+    Some(eff) => match eff.state {
+      Some(st_after) => {
+        debug_assert(st_after.head == head_before, "root head unchanged")
+        debug_assert(st_after.persons.get("carol") == Some(c_root), "carol person binding unchanged")
+        match st_after.members.get("carol") {
+          Some(m) => debug_assert(m.role == "viewer", "carol demoted to viewer")
+          None => panic("missing carol after demotion")
+        }
+      }
+      None => panic("missing state after demotion")
+    }
+    None => panic("missing lock after demotion")
+  }
+  debug_assert(!adds.holds(ws, rig_id, "carol"), "a viewer's rig is not held")
+}

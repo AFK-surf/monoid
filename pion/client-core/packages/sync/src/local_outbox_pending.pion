@@ -400,6 +400,7 @@ pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect
       }
     }
     self.outbox.tell(CoreEvent::OverlayApplied(item.station, item.chat_id, "pending_resolved"))
+    (self.on_pending_made)(item.station, item.client_key)
     if added_any {
       push_pump(item.station, item.thread)
     }
@@ -662,7 +663,7 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
   if op.made.is_some() || !op.making {
     return
   }
-  if (self.station_down)(op.station) {
+  if self.wait_for_station(op.station) {
     return
   }
   let pk = station_item_key(op.station, op.client_key)
@@ -687,7 +688,7 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
       return
     }
   }
-  self.in_flight_pending.set(pk, true)
+  self.in_flight_pending.set(pk, 0)
   let req_fn = transport.request_k
   let send_epoch = self.station_epoch(op.station)
   let body_json = match op.ask {
@@ -931,6 +932,13 @@ pub fn LocalOutbox::message_key_used(self : LocalOutbox, key : String) -> Bool {
       }
     }
   }
+  for first_key in self.first_sends.keys() {
+    if self.first_sends.get(first_key) is Some(first) {
+      for message in first.queue {
+        if j_str(message, "idem") == key { return true }
+      }
+    }
+  }
   false
 }
 
@@ -1032,6 +1040,7 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
       client=base_codec::json_get(m, "client"),
       cc=base_codec::json_get(m, "cc"),
       extra=inline_upload_fields(m),
+      restore=proto_str(m, "restore"),
     ) {
       // (kept with the pending chat: tried again as its station is next reached)
       sql::SqlResult::Err(_) => {
@@ -1077,7 +1086,14 @@ pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, stat
     None => ()
   }
   // (written first; what it was put back where the write fails)
-  let (was_state, was_unreached, was_error) = (m.state, m.unreached, m.error)
+  let (was_state, was_unreached, was_error, was_raw) = (m.state, m.unreached, m.error, m.raw_json)
+  m.raw_json = j_without_keys(m.raw_json, ["restoreFailed"])
+  if proto_str(m.raw_json, "restore").is_none() {
+    match self.restore_target(station, Some(thread), None) {
+      Some(session) => m.raw_json = j_set_field(m.raw_json, "restore", base_codec::json_str(session))
+      None => ()
+    }
+  }
   m.state = "sending"
   m.unreached = false
   m.error = None
@@ -1089,6 +1105,7 @@ pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, stat
       m.state = was_state
       m.unreached = was_unreached
       m.error = was_error
+      m.raw_json = was_raw
       return Err(OUTBOX_STORAGE + e.message)
     }
     sql::SqlResult::Ok(_) => ()
@@ -1108,9 +1125,13 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
     Some(m) => m
     None => return Ok(())
   }
-  match self.in_flight_threads.get(thread_flight_key(station, thread)) {
+  match self.delivering_threads.get(thread_flight_key(station, thread)) {
     Some(ck) => if ck == m.client_key { return Err("discard_sending") }
     None => ()
+  }
+  let was_in_flight = match self.in_flight_threads.get(thread_flight_key(station, thread)) {
+    Some(ck) => ck == m.client_key
+    None => false
   }
   // (failed as its POST got no answer: the station may have it)
   if m.state == "failed" && m.unreached && !m.final_failed && m.error == Some("network_error") {
@@ -1138,6 +1159,9 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
       return Err(OUTBOX_STORAGE + e.message)
     }
     sql::SqlResult::Ok(_) => ()
+  }
+  if was_in_flight {
+    self.in_flight_threads.remove(thread_flight_key(station, thread))
   }
   // (its files let go of with it: `chatDiscard`'s `release`)
   (self.on_uploads_sent)(upload_ids_of(m.raw_json))
@@ -1227,4 +1251,21 @@ fn is_legacy_credential_change(kind : String, path : String, body : Option[base_
     return false
   }
   is_credential_changing_op(kind) || is_credential_changing_path(path)
+}
+
+fn LocalOutbox::give_up_pending(self : LocalOutbox, op : PendingChatOp) -> sql::SqlResult[Unit] {
+  let burst = sql::Burst::new(self.db)
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run(sql_pending_delete(), params=[base_codec::json_str(op.client_key), base_codec::json_str(op.station)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let _ = self.remove_queued_pending(op.station, op.client_key)
+  for m in op.queue { (self.on_uploads_sent)(upload_ids_of(m)) }
+  self.outbox.tell(CoreEvent::OverlayRolledBack(op.station, op.client_key, "session.new", "pending_gone", ""))
+  sql::SqlResult::Ok(())
 }

@@ -245,6 +245,7 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
       self.front_ask(serial,front_op,[("args",base_codec::json_obj(args))])
     }
     "iroh.keep" => self.front_ask(serial,"keep",[("args",base_codec::json_obj([("urls",base_codec::json_get(call.args,"urls").unwrap_or(base_codec::json_arr([])))]))])
+    "iroh.disabledRelays" => self.front_ask(serial,"disabledRelays",[("args",base_codec::json_obj([("peer",base_codec::json_get(call.args,"peer").unwrap_or(base_codec::json_str(""))),("relays",base_codec::json_get(call.args,"relays").unwrap_or(base_codec::json_arr([]))),("public",base_codec::json_get(call.args,"public").unwrap_or(base_codec::json_bool(false)))]))])
     "iroh.connect" => self.front_ask(serial,"connect",[("addr",base_codec::json_get(call.args,"addr").unwrap_or(base_codec::json_null())),("alpn",base_codec::json_str(hex_bytes(call.bytes.unwrap_or(Bytes::new(0))))),("additional",base_codec::json_get(call.args,"additional").unwrap_or(base_codec::json_arr([])))])
     "conn.openBi" => self.front_ask(serial,"openBi",[("conn",base_codec::json_int64(id))])
     "conn.close" => {
@@ -291,6 +292,7 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
         self.link_issue(LinkFinish(id,serial),"tcp.write",[("id",base_codec::json_int64(s.handle))],Some(be32(END)))
       }
     }
+    "istream.stopped" => self.front_ask(serial,"stopped",[("stream",base_codec::json_int64(id))])
     "istream.reset" => {
       self.front_ask(serial,"reset",[("stream",base_codec::json_int64(id)),("code",base_codec::json_get(call.args,"code").unwrap_or(base_codec::json_int(0)))])
       self.sock_close(id)

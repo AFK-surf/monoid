@@ -72,7 +72,7 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
       Option::None => ["waiting"]
       w => {
         let l = lock()
-        ws_block_keys(people().0, manager() || settings::strings(w, "relays").length() > 0 || settings::number(ways(), "off") > 0.0, auto_chats=settings::items(w, "stations").length() > 0, switch_monoid=settings::flag(l, "locked") && settings::text(l, "legacyOrigin") != "", git_identity=settings::text(w, "role") != "viewer")
+        ws_block_keys(people().0, manager() || settings::strings(w, "relays").length() > 0 || settings::number(ways(), "off") > 0.0, auto_chats=settings::items(w, "stations").length() > 0, switch_monoid=settings::flag(l, "locked") && settings::text(l, "legacyOrigin") != "", git_identity=settings::text(w, "role") != "viewer", l4es=manager())
       }
     }
   }, fn(b, key) {
@@ -206,6 +206,17 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
     }, loc="src/sfpages/workspace_page.mbt:251:7-264:9@stillfail")
     // switch a workspace bound to a legacy still.fail origin over to monoid (`lock.switchToMonoid`), root owner only
     // switch a workspace bound to a legacy still.fail origin over to monoid (`lock.switchToMonoid`), root owner only
+    "l4es" =>
+    sf::group_node(b, fn(g) {
+      g.box(fn(row) {
+        sf::link_row_node(row, fn() { sf::t("web-pages.settings.l4es.title") }, fn() {
+          ws_l4es_panel(core, signals::untracked(here), .Node(row))
+        }, value_wraps=true, value=fn() {
+          let name = settings::text(settings::field(view(), "l4es"), "org_name")
+          if name == "" { sf::t("web-pages.settings.l4es.unbound") } else { name }
+        })
+      }) |> ignore
+    })
     "switch-monoid" => switch_monoid_node(b, core, ws, name, here, lock)
     // leaving or deleting it, in red at the foot, asked first
     // leaving or deleting it, in red at the foot, asked first
@@ -237,7 +248,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
 ///|
 /// The workspace's blocks (`people`: its people each by who they are, ws_people's; `ways`: its 中继 row shown): its
 /// name, its people's heading and each of them ("p/<who>"), its 中继, switching to monoid where legacy, leaving it.
-fn ws_block_keys(people : Array[(String, mbt_compat::MbtJson)], ways : Bool, auto_chats? : Bool, switch_monoid? : Bool, git_identity? : Bool) -> Array[String] {
+fn ws_block_keys(people : Array[(String, mbt_compat::MbtJson)], ways : Bool, auto_chats? : Bool, switch_monoid? : Bool, git_identity? : Bool, l4es : Bool = false) -> Array[String] {
   let auto_chats = match auto_chats { Some(__mbt_v) => __mbt_v, None => false }
   let switch_monoid = match switch_monoid { Some(__mbt_v) => __mbt_v, None => false }
   let git_identity = match git_identity { Some(__mbt_v) => __mbt_v, None => true }
@@ -249,6 +260,7 @@ fn ws_block_keys(people : Array[(String, mbt_compat::MbtJson)], ways : Bool, aut
   if git_identity {
     out.push("gitIdentity")
   }
+  if l4es { out.push("l4es") }
   out.push("people")
   for p in people {
     out.push("p/" + p.0)

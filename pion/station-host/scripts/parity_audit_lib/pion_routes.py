@@ -77,7 +77,7 @@ MOUNTS: list[dict[str, Any]] = [
             'if path.starts_with("/browser/sign-ins/")', "site_signin_member(w,db,owner,pool,connects,ask,path)"]),
         "chain": [("pion/station-host/host_sessions/src/site_signin_member.pion", [
             'if ask.method != "POST" || parts.length() != 5',
-            "site_signin_member_action(w,db,owner,pool,connects,id,parts[4],"])],
+            "db,owner,id,parts[4],ask.viewer.email,ask.viewer.workspace,"])],
     },
     {
         "fn": "DevicePairActor::route",
@@ -170,7 +170,7 @@ def _wiring(files: list[tuple[str, str]]) -> tuple[dict[str, set[str]], dict[str
             doors = re.findall(r"host_http::Door::(\w+)", dm.group(1)) if dm else []
             if len(doors) != n:
                 raise SystemExit(f"parity_audit: {f} serves {n} doors but names {doors}")
-            for im in re.finditer(r"(?m)^[ \t]*if\s+(.+?)\s*\{\s*$", loop):
+            for im in re.finditer(r"(?m)^[ \t]*if\s+([^{}\n]+?)\s*\{", loop):
                 cond = im.group(1)
                 if not re.search(r"\bi\s*==", cond):
                     continue

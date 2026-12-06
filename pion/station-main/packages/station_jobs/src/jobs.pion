@@ -872,34 +872,32 @@ fn count_newlines(b : Bytes) -> Int {
   n
 }
 
-/// Reads only from the tail of a validated non-symlink log file via `fs.read_range`, avoiding
-/// full-file loads on multi-GB logs.
-pub fn JobManager::read_log_file(
+fn JobManager::read_single_log_tail(
   self : JobManager,
-  log_path : String,
-  lines : Int = JOB_LOG_LINES_DEFAULT,
-) -> Result[String, String] {
+  path : String,
+  lines : Int,
+) -> Result[Array[String], String] {
   if lines <= 0 {
-    return Ok("")
+    return Ok([])
   }
-  let lst = match (self.fs.lstat)(log_path) {
+  let lst = match (self.fs.lstat)(path) {
     Some(s) => s
-    None => return Ok("")
+    None => return Ok([])
   }
   if lst.is_symlink() || !lst.is_file() {
     return Err("refusing non-regular log file")
   }
   if lst.size <= 0.to_int64() {
-    return Ok("")
+    return Ok([])
   }
   let mut window = TAIL_INIT_CHUNK
   let mut text = ""
   while true {
     let clamped = if window > lst.size { lst.size } else { window }
     let off = lst.size - clamped
-    let chunk = match (self.fs.read_range)(log_path, off, clamped) {
+    let chunk = match (self.fs.read_range)(path, off, clamped) {
       Some(b) => b
-      None => return Ok("")
+      None => return Ok([])
     }
     let nl = count_newlines(chunk)
     text = (chunk).to_string()
@@ -911,7 +909,41 @@ pub fn JobManager::read_log_file(
       window = TAIL_MAX_SCAN
     }
   }
-  Ok(tail_text_lines(text, lines))
+  let tailed = tail_text_lines(text, lines)
+  if tailed == "" {
+    Ok([])
+  } else {
+    Ok(tailed.split("\n"))
+  }
+}
+
+/// Reads only from the tail of a validated non-symlink log file via `fs.read_range`, avoiding
+/// full-file loads on multi-GB logs, and continues into `<log_path>.1` when the current log
+/// has fewer than `lines` lines (matching `station/src/jobs/jobs.ts` `tail`).
+pub fn JobManager::read_log_file(
+  self : JobManager,
+  log_path : String,
+  lines : Int = JOB_LOG_LINES_DEFAULT,
+) -> Result[String, String] {
+  if lines <= 0 {
+    return Ok("")
+  }
+  let current = self.read_single_log_tail(log_path, lines)?
+  if current.length() >= lines {
+    return Ok(current.join("\n"))
+  }
+  let need = lines - current.length()
+  let rotated = match self.read_single_log_tail(log_path + ".1", need) {
+    Ok(xs) => xs
+    Err(_) => []
+  }
+  if rotated.length() == 0 {
+    return Ok(current.join("\n"))
+  }
+  let combined : Array[String] = []
+  for l in rotated { combined.push(l) }
+  for l in current { combined.push(l) }
+  Ok(combined.join("\n"))
 }
 
 /// Reads only from the tail of the job's log file via `fs.read_range`, avoiding full-file loads

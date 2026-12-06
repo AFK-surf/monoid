@@ -473,7 +473,10 @@ test "vault B6b-3b R2: box renewal republishes TOFU preregistration in an unlock
   let iid = vs_item(core, vid, "example-token")
   let _ = vt_ok(b6b3b_call(core, 3, "vault.lock", LW_WS))
   let address = B6B3B_DEST + "/" + B6B3B_DEST_ST
-  vt_must(core.vault.prereg.sent.contains(address), "the acknowledged original preregistration is cached")
+  let first_fp = match vt_prereg_sent(h).get(address) {
+    Some((fp, _)) => fp
+    None => panic("the acknowledged original preregistration is kept on the device")
+  }
   dest.hold_request = Some("PUT /lock/device-keys")
   h.refuse = Some("key_invalidated")
   let opened = b6b3b_call(core, 4, "vault.open", LW_WS, ",\"vault\":\"" + vid + "\",\"item\":\"" + iid + "\"")
@@ -481,9 +484,13 @@ test "vault B6b-3b R2: box renewal republishes TOFU preregistration in an unlock
   vt_must(vt_code(opened) == "key_invalidated", "the safe-mode workspace renews the device-wide box key")
   let _ = rt.run_ready()
   vt_must(dest.count("PUT /lock/device-keys") == 2, "renewal republishes the preregistration in the unlocked workspace")
-  vt_must(!core.vault.prereg.sent.contains(address), "the dead-key acknowledgment is forgotten before the replacement is acknowledged")
+  // (sent again though kept as sent: the dead key's tuple stands for no other, and the replacement is kept only as it
+  // is acknowledged)
+  vt_must(match vt_prereg_sent(h).get(address) { Some((fp, _)) => fp == first_fp; None => false }, "the replacement is not kept before it is acknowledged")
   dest.hold_request = None
   vr_release(rt, dest.held)
+  let _ = rt.run_ready()
+  vt_must(match vt_prereg_sent(h).get(address) { Some((fp, _)) => fp != first_fp; None => false }, "the acknowledged replacement is kept in its place")
   let sent = tb_body(dest, "PUT /lock/device-keys")
   match vault_core::prereg_of(sent, B6B3B_DEST, W2_SUB, rt.now() / 1000L) {
     Some(new) => {

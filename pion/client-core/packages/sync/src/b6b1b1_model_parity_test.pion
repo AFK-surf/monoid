@@ -8,6 +8,7 @@ import "effect"
 import "form"
 import "lock"
 import "store"
+import "vault_core"
 import "views"
 
 fn b6mp_must(cond : Bool, msg : String) -> Unit {
@@ -24,6 +25,7 @@ struct RmStood {
 }
 
 struct RmParityOut {
+  person_crypto : lock::Crypto
   mut worlds : Int
   mut keepers : Int
   differ : Array[String]
@@ -43,6 +45,8 @@ struct RmParityOut {
 
 fn RmParityOut::new() -> RmParityOut {
   RmParityOut::{
+    // Check each distinct signature once across checkpoints. The model has its own cache.
+    person_crypto: vault_core::person_lock_crypto(cache=Some(vault_core::VerifiedCache::new())),
     worlds: 0,
     keepers: 0,
     differ: [],
@@ -332,7 +336,7 @@ fn rm_compare_keeper(
     Ok(st) => match st.moved {
       Some(r_moved) => {
         let moved_val = lock::moved_of(chain, w.cc.person_c)
-        views::moved_effective_state(ws, r_moved, moved_val, person_chains, body_list, now_secs)
+        views::moved_effective_state(ws, r_moved, moved_val, person_chains, body_list, now_secs, c=o.person_crypto)
       }
       None => views::EffectiveLockState::{
         ws: ws,

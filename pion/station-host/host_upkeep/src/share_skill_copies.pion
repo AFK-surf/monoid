@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_mesh"
 import "station_common"
+import "station_ops"
 import "station_replica"
 
 // Copies of other stations' skills (station/src/share/index.ts, a copy of a skill's half of `Sharing`): fetched into
@@ -121,7 +122,10 @@ fn Sharing::link_skills(self : Sharing, w : World) -> Unit {
     match entry_kind(at) {
       "" => {
         let _ = station_sys::mkdir_p(self.skills_root(w,copy_workspace(had)))
-        if !station_sys::symlink(target,at,is_dir=true) { io_eprintln(w,"share: a shared skill could not be linked: " + id + " " + at); continue }
+        match station_ops::link_os(target, at, station_ops::StandIns::junction_only()) {
+          Ok(station_ops::Made::Link) | Ok(station_ops::Made::Junction) => ()
+          _ => { io_eprintln(w, "share: a shared skill could not be linked: " + id + " " + at); continue }
+        }
         if self.checked.contains(id) { let _ = self.checked.remove(id); self.pass(w) }
       }
       "link" => if station_sys::readlink(at) != Some(target) { continue }

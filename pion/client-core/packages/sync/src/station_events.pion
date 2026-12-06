@@ -106,7 +106,7 @@ pub struct StationEventStream {
 }
 
 /// Build a `StationEventStream` on top of a live `mesh::Link`, forwarding response headers on `2xx`.
-pub fn StationEventStream::from_link(link : mesh::Link) -> StationEventStream {
+pub fn StationEventStream::from_link(link : mesh::Link, trace : Option[(String) -> String] = None) -> StationEventStream {
   StationEventStream::{
     open_live_k: None,
     open_k: fn(
@@ -152,6 +152,7 @@ pub fn StationEventStream::from_link(link : mesh::Link) -> StationEventStream {
           }
         },
         headers=headers,
+        headers_at_send=station_headers_at_send(headers, trace),
       )
     },
   }
@@ -208,7 +209,7 @@ pub fn admin_api_path(path : String) -> String {
 
 /// Build a `StationTransport` directly on top of a live `mesh::Link`: every route goes to the member
 /// door under `/admin/api` (`admin_api_path`).
-pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
+pub fn StationTransport::from_link(link : mesh::Link, trace : Option[(String) -> String] = None, may : () -> Bool = fn() -> Bool { true }) -> StationTransport {
   StationTransport::{
     request_k: fn(
       method_name : String,
@@ -217,6 +218,12 @@ pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
       body : Bytes,
       k : (effect::Exit[HttpReply]) -> Unit,
     ) -> Unit {
+      let adb = if path == "/adb" && method_name == "POST" {
+        match base_codec::json_parse(bytes_to_str(body)) {
+          base_codec::JsonParseResult::Ok(j) => base_codec::json_get(j, "adb")
+          _ => None
+        }
+      } else { None }
       link.request_k(
         method_name,
         admin_api_path(path),
@@ -246,7 +253,10 @@ pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
           }
         },
         headers=headers,
-        body=body,
+        headers_at_send=station_headers_at_send(headers, trace),
+        may_send=may,
+        body=if adb.is_some() { Bytes::new(0) } else { body },
+        more=match adb { Some(ask) => [("adb", ask)]; None => [] },
       )
     },
     stream_k: fn(
@@ -291,6 +301,7 @@ pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
           }
         },
         headers=headers,
+        headers_at_send=station_headers_at_send(headers, trace),
       )
     },
   }
@@ -705,8 +716,8 @@ pub struct StationEvents {
   mut paused_for_admission : Bool
   // an `overview-patch` came with no overview held to patch: read whole once the batch is in (`sync.ts` `#held`)
   mut overview_unread : Bool
-  // the stream (`stream_epoch`) whose `GET /overview` is out
-  mut overview_fetch : Option[Int64]
+  // Changes to replay over the active GET /overview.
+  mut overview_fetch : Option[OverviewRead]
   /// Why its overview's read was refused (its status and what it said), while none came since: what the `connects`
   /// list says of it (`views.ts` `connectsPartOf`'s `err`).
   pub mut overview_refused : Option[(Int, Bytes)]
@@ -719,6 +730,8 @@ pub struct StationEvents {
   // the sessions whose live events the stream asks for alone (`spare=1&open=…`: `station/topics.ts` `#wanted`'s
   // `open`); none: every session's (`spare` null, while a station's rates are shown)
   mut wants_open : Option[Array[String]]
+  mut live_rates_supported : Bool
+  live_rates : Map[String, Double]
   // the logins whose terminals the stream asks for (`login=…`: `station/topics.ts` `#wanted`'s `logins`)
   mut wants_logins : Array[String]
   // the jobs' logs the stream asks for (`job=…&lines=…`: `#wanted`'s `logs`)
@@ -830,6 +843,8 @@ pub fn StationEvents::new(
     active_cancel: None,
     wants_host: false,
     wants_open: Some([]),
+    live_rates_supported: false,
+    live_rates: Map::new(),
     wants_logins: [],
     wants_logs: [],
     handing_over: false,
@@ -1286,8 +1301,13 @@ pub fn StationEvents::set_hooks(
   self.on_lock_apply = None
 }
 
-pub fn StationEvents::set_event_stream(self : StationEvents, stream : Option[StationEventStream]) -> Unit {
+pub fn StationEvents::set_event_stream(
+  self : StationEvents,
+  stream : Option[StationEventStream],
+  mesh_lock_retry_at : Option[() -> Option[Int64]] = None,
+) -> Unit {
   self.event_stream = stream
+  self.woke.mesh_lock_retry_at = mesh_lock_retry_at
 }
 
 pub fn StationEvents::last_stream_resumed(self : StationEvents) -> Bool {

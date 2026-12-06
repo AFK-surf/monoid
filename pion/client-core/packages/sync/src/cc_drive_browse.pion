@@ -82,10 +82,15 @@ fn ClientCore::browse_stations(self : ClientCore, ws : String) -> Array[present:
   out
 }
 
+pub fn ClientCore::set_browse_collation(self : ClientCore, collate : (Array[String]) -> Option[Array[Int]]) -> Unit {
+  self.browse_collate = collate
+}
+
 fn ClientCore::browse_device(self : ClientCore) -> present::BrowseDevice {
   let lang = self.lang
   present::BrowseDevice::{
     views: self.browse_views(),
+    collate: self.browse_collate,
     entries: fn(st : String, root : String, path : String) -> Option[Array[present::BrowseEntry]] { self.browse_entries(st, root, path) },
     stations: fn(ws : String) -> Array[present::BrowseNamed] { self.browse_stations(ws) },
     now: self.rt.now().to_double(),

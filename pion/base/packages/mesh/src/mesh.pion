@@ -69,6 +69,9 @@ pub struct Options {
   pub hot_relays : Int
   pub idle_hot_relays : Int
   pub idle : Option[(String) -> Bool]
+  // how long an idle on-demand place keeps its link in the foreground and the background (`lease.pion`)
+  pub idle_fg_ms : Int
+  pub idle_bg_ms : Int
 }
 
 pub fn Options::new(
@@ -83,6 +86,8 @@ pub fn Options::new(
   hot_relays : Int = 0,
   idle_hot_relays : Int = 0,
   idle : Option[(String) -> Bool] = None,
+  idle_fg_ms : Int = on_demand_idle_fg_ms,
+  idle_bg_ms : Int = on_demand_idle_bg_ms,
 ) -> Options {
   Options::{
     alpn: alpn,
@@ -96,6 +101,8 @@ pub fn Options::new(
     hot_relays: hot_relays,
     idle_hot_relays: idle_hot_relays,
     idle: idle,
+    idle_fg_ms: idle_fg_ms,
+    idle_bg_ms: idle_bg_ms,
   }
 }
 
@@ -238,6 +245,11 @@ pub struct Mesh {
   linked_ended : Map[Int, effect::Deferred[Unit]]
   // hot relays (`hot.pion`)
   hot : Hot
+  // on-demand places, their holds and idle timers (`lease.pion`), and whether the program is in the background
+  leases : Map[String, Lease]
+  mut background : Bool
+  // what each link tells as its streams move (`Link.streamed`), emptied as it closes
+  streamed : Array[Option[(Link) -> Unit]]
 }
 
 pub fn Mesh::make_k(
@@ -354,77 +366,78 @@ pub fn Mesh::make_k(
                     Some(c) => c
                     None => WallClock::of(sh.rt)
                   }
-                  k(
-                    effect::Exit::Succeeded(
-                      Mesh::{
-                        sh: sh,
-                        options: options,
-                        endpoint: endpoint,
-                        id: id,
-                        secret: secret,
-                        relays: relays,
-                        relays_ver: 0,
-                        entries: entries,
-                        entries_ver: 0,
-                        binding: binding,
-                        retuned: false,
-                        tuning: effect::Semaphore::new(1),
-                        taking: effect::Semaphore::new(1),
-                        coming: None,
-                        incomings: [],
-                        outgoings: [],
-                        stuck: false,
-                        rebound_at: None,
-                        rebinding: false,
-                        held: [],
-                        fibers: sh.rt.new_scope(),
-                        links: Map::new(),
-                        live: [],
-                        change: effect::Deferred::new(),
-                        racing: Map::new(),
-                        health: Map::new(),
-                        window: HealthWindow::new(sh.rt.now()),
-                        health_waits: [],
-                        store: store,
-                        addresses: addresses,
-                        said: said_map,
-                        keeping: effect::Semaphore::new(1),
-                        known: [],
-                        unanswered_at: Map::new(),
-                        ways_of: Map::new(),
-                        dead_relays: Map::new(),
-                        relay_timeouts: Map::new(),
-                        network_generation: 0,
-                        pinned: Map::new(),
-                        fences: Map::new(),
-                        dialing: 0,
-                        retiring: [],
-                        dialling_main: 0,
-                        pinned_prefix: pp,
-                        clock: clk,
-                        speeds: speeds_map,
-                        speeds_key: speeds_key_v,
-                        came_by: Map::new(),
-                        days: days_map,
-                        days_key: days_key_v,
-                        days_changed: false,
-                        tallying: false,
-                        trace: trace,
-                        recorder: recorder,
-                        speed_said: Map::new(),
-                        dials_n: 0,
-                        dht_kept: false,
-                        dht_at: 0.to_int64(),
-                        rebound_for: Map::new(),
-                        woke: Woke::new(),
-                        closed: false,
-                        relay_token: kept_token,
-                        relay_token_expires: kept_expires,
-                        linked_ended: Map::new(),
-                        hot: Hot::new(),
-                      },
-                    ),
-                  )
+                  let made = Mesh::{
+                    sh: sh,
+                    options: options,
+                    endpoint: endpoint,
+                    id: id,
+                    secret: secret,
+                    relays: relays,
+                    relays_ver: 0,
+                    entries: entries,
+                    entries_ver: 0,
+                    binding: binding,
+                    retuned: false,
+                    tuning: effect::Semaphore::new(1),
+                    taking: effect::Semaphore::new(1),
+                    coming: None,
+                    incomings: [],
+                    outgoings: [],
+                    stuck: false,
+                    rebound_at: None,
+                    rebinding: false,
+                    held: [],
+                    fibers: sh.rt.new_scope(),
+                    links: Map::new(),
+                    live: [],
+                    change: effect::Deferred::new(),
+                    racing: Map::new(),
+                    health: Map::new(),
+                    window: HealthWindow::new(sh.rt.now()),
+                    health_waits: [],
+                    store: store,
+                    addresses: addresses,
+                    said: said_map,
+                    keeping: effect::Semaphore::new(1),
+                    known: [],
+                    unanswered_at: Map::new(),
+                    ways_of: Map::new(),
+                    dead_relays: Map::new(),
+                    relay_timeouts: Map::new(),
+                    network_generation: 0,
+                    pinned: Map::new(),
+                    fences: Map::new(),
+                    dialing: 0,
+                    retiring: [],
+                    dialling_main: 0,
+                    pinned_prefix: pp,
+                    clock: clk,
+                    speeds: speeds_map,
+                    speeds_key: speeds_key_v,
+                    came_by: Map::new(),
+                    days: days_map,
+                    days_key: days_key_v,
+                    days_changed: false,
+                    tallying: false,
+                    trace: trace,
+                    recorder: recorder,
+                    speed_said: Map::new(),
+                    dials_n: 0,
+                    dht_kept: false,
+                    dht_at: 0.to_int64(),
+                    rebound_for: Map::new(),
+                    woke: Woke::new(),
+                    closed: false,
+                    relay_token: kept_token,
+                    relay_token_expires: kept_expires,
+                    linked_ended: Map::new(),
+                    hot: Hot::new(),
+                    leases: Map::new(),
+                    background: false,
+                    streamed: [None],
+                  }
+                  made.streamed[0] = Some(fn(l : Link) -> Unit { made.streams_moved(l) })
+                  k(effect::Exit::Succeeded(made))
                 }
               }
             }, relay_token=bound_token)
@@ -493,7 +506,7 @@ pub fn Mesh::link_k(
   theirs : Option[Array[String]] = None,
   off : Option[Array[String]] = None,
   asker : String = "",
-  traceparent : String = "",
+  traceparent : () -> Option[String] = fn() -> Option[String] { None },
 ) -> Unit {
   let place = Place::{ link_scope: link_scope, peer: peer }
   if theirs.is_some() || off.is_some() {
@@ -624,11 +637,12 @@ fn Mesh::dial(
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
   fresh : Bool,
   asker : String = "",
-  traceparent : String = "",
+  traceparent : () -> Option[String] = fn() -> Option[String] { None },
 ) -> Opening {
   let pk = place.map_key()
   let rebound = self.rebound_for.contains(pk)
   self.rebound_for.remove(pk)
+  self.lease_dialled(place)
   self.end_race(place)
   match self.links.get(pk) {
     Some(op) =>
@@ -640,8 +654,7 @@ fn Mesh::dial(
   }
   let opening = Opening::new(place, credentials, fresh)
   opening.round = Some(self.start_dial_round(place))
-  let parent_tp : Option[String] = if traceparent != "" { Some(traceparent) } else { None }
-  let sp = self.span("mesh.connect", place.peer, parent=parent_tp)
+  let sp = self.span("mesh.connect", place.peer, parent=traceparent())
   let own = sp.own_fn
   if asker != "" {
     own("asker", SpanValue::Str(asker))
@@ -657,10 +670,7 @@ fn Mesh::dial(
   }
   self.changed()
   opening.dials = 1
-  let tp = match sp.traceparent {
-    Some(s) => s
-    None => ""
-  }
+  let tp = sp.traceparent_at_send
   opening.first = Some(
     self.fibers.fork_named("mesh open", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.dial_all_k(
@@ -813,7 +823,8 @@ pub fn Mesh::is_current(self : Mesh, link : Link) -> Bool {
 }
 
 pub fn Mesh::replaced_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  if !self.is_current(link) {
+  // (one let go of while idle is not replaced: its place stands by until it is dialled again, `lease.pion`)
+  if !self.is_current(link) && !self.released_quietly(link) {
     k(effect::Exit::Succeeded(()))
     return
   }
@@ -1002,6 +1013,7 @@ fn Mesh::adopt(self : Mesh, place : Place, opening : Opening, link : Link) -> Un
   })
   self.now_on(place, link)
   self.tally_if()
+  self.lease_check(place)
 }
 
 fn Mesh::steer_k(self : Mesh, place : Place, opening : Opening, link : Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -1217,6 +1229,7 @@ pub fn Mesh::close_k(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   self.count_open()
   self.keep_days()
   self.closed = true
+  self.streamed[0] = None
   let lks = self.links.keys()
   let openings : Array[Opening] = []
   for i in 0..<lks.length() {

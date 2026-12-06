@@ -223,6 +223,11 @@ char *upkeep_real(const char *path, int *length) {
     return out;
 }
 
+int upkeep_sync_fs(const char *dir) {
+    (void)dir;
+    return 0;
+}
+
 int upkeep_sync(const char *path) {
     if (!path || !path[0]) return -1;
     wchar_t *wp = wf_utf8_to_wide(path);
@@ -1264,6 +1269,24 @@ int upkeep_sync(const char *path) {
     close(fd);
     return result;
 }
+int upkeep_sync_fs(const char *dir) {
+    if (!dir || !dir[0]) return -1;
+#ifdef __linux__
+    int fd = open(dir, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int rc = syncfs(fd);
+    close(fd);
+    return rc == 0 ? 0 : -1;
+#elif defined(__APPLE__)
+    struct stat st;
+    if (stat(dir, &st) != 0) return -1;
+    sync();
+    return 0;
+#else
+    (void)dir;
+    return 0;
+#endif
+}
 int upkeep_lock_marker(const char *path, const char *marker) {
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0) return errno == EEXIST ? 0 : -1;
@@ -1423,9 +1446,19 @@ static int upkeep_rm_dir_fd(int dirfd, dev_t allowed_dev, int depth, int wake_fd
         errno = ELOOP;
         return -1;
     }
+    struct stat dst;
+    mode_t orig_mode = 0;
+    int did_chmod = 0;
+    if (fstat(dirfd, &dst) == 0 && (dst.st_mode & 0700) != 0700) {
+        orig_mode = dst.st_mode & 07777;
+        if (fchmod(dirfd, orig_mode | 0700) == 0) did_chmod = 1;
+    }
     DIR *d = fdopendir(dirfd);
     if (!d) {
+        int saved = errno;
+        if (did_chmod) (void)fchmod(dirfd, orig_mode);
         close(dirfd);
+        errno = saved;
         return -1;
     }
     int err = 0;
@@ -1492,6 +1525,11 @@ static int upkeep_rm_dir_fd(int dirfd, dev_t allowed_dev, int depth, int wake_fd
                 err = -1;
             }
         }
+    }
+    if (err != 0 && did_chmod) {
+        int saved = errno;
+        (void)fchmod(dirfd, orig_mode);
+        errno = saved;
     }
     closedir(d);
     return err;

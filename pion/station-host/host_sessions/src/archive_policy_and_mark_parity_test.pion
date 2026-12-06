@@ -315,7 +315,10 @@ test "parity(archive-policy-index-store): bounded startup install, handover resu
   debug_assert(after == "later-ws1", "reader sees new ws1 policy after snapshot: " + after)
   debug_assert(ap_count(store_db, "SELECT complete AS n FROM archive_policy_lookup_meta WHERE id=1", []) == 1L, "complete=1")
   // Production decisions_member reader uses LEGACY_ARCHIVE_POLICY_SQL seamlessly.
-  let (_, _, meta_opt) = dec_read_policy_for_key(reader_db, Some("ws1"))
+  let (_, _, meta_opt) = match dec_read_policy_for_key(reader_db, Some("ws1")) {
+    Ok(r) => r
+    Err(e) => panic("dec_read_policy_for_key failed: " + e)
+  }
   match meta_opt {
     Some((_, summary, _)) => debug_assert(summary == "later-ws1", "dec_read_policy_for_key returned: " + summary)
     None => panic("dec_read_policy_for_key missed ws1")

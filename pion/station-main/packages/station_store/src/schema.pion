@@ -405,7 +405,15 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
       Err(e) => return Err(e)
     }
     if is_small {
-      match db.exec("CREATE INDEX IF NOT EXISTS entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL") {
+      match with_write_tx(db, "st_entries_edits", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        if t.has_schema("index", "entries_edits")? || t.has_schema("table", "legacy_edit_meta")? {
+          return Ok(())
+        }
+        match t.first("SELECT 1 FROM entries LIMIT 1 OFFSET 63", [])? {
+          None => t.exec("CREATE INDEX IF NOT EXISTS entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL")
+          Some(_) => Ok(())
+        }
+      }) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
@@ -582,9 +590,33 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     "CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model);" +
     "CREATE INDEX IF NOT EXISTS jobs_ended ON jobs (ended_at);",
   )?;
+  add_effort_index(db)?
   install_decision_check_indexes(db)?
   install_archive_policy_index(db)?
   install_latest_thread_index(db)
+}
+
+/// Bounded effort index installation (`station/src/store/schema.ts` `addEffortIndex`):
+/// installs `sessions_efforts` on new or small stores (<= 64 sessions) inside a write transaction,
+/// rechecking both index presence and row count under the lock so a concurrent writer cannot make
+/// index creation unbounded. Large older stores fall back to `EFFORTS_USED_BY_BEFORE_INDEX` on
+/// `sessions_models`.
+pub fn add_effort_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if db.has_schema("index", "sessions_efforts")? {
+    return Ok(())
+  }
+  if db.first("SELECT 1 FROM sessions LIMIT 1 OFFSET 64", [])?.is_some() {
+    return Ok(())
+  }
+  with_write_tx(db, "st_add_effort_index", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if t.has_schema("index", "sessions_efforts")? {
+      return Ok(())
+    }
+    if t.first("SELECT 1 FROM sessions LIMIT 1 OFFSET 64", [])?.is_some() {
+      return Ok(())
+    }
+    t.exec("CREATE INDEX IF NOT EXISTS sessions_efforts ON sessions (created_by, runtime, model, created_at, effort)")
+  })
 }
 
 fn add_letters_table(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -614,13 +646,75 @@ fn add_letters_table(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
 // Intentional divergence from Node `schema.ts:1655`: Pion seeds `thread_state` via `GROUP BY thread`
 // without requiring `entries_said`, so large older stores (>= 64 entries) avoid a synchronous full-table
 // index build here and defer to `add_said_index` -> `legacy_said*` in `run_v13_migrations`.
-fn add_list_state(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+/// Bounded initial population of `session_first` (`station/src/store/schema.ts` `SESSION_FIRST_INITIAL`):
+/// seeks each session's threads via `deliveries_session` without scanning whole delivery history.
+let SESSION_FIRST_INITIAL_SQL : String =
+"WITH RECURSIVE first_sessions(session) AS (" +
+"  VALUES ((SELECT session FROM deliveries INDEXED BY deliveries_session ORDER BY session LIMIT 1))" +
+"  UNION ALL" +
+"  SELECT (SELECT session FROM deliveries INDEXED BY deliveries_session WHERE session > first_sessions.session ORDER BY session LIMIT 1)" +
+"    FROM first_sessions WHERE session IS NOT NULL" +
+") " +
+"INSERT INTO session_first (session, thread, n) " +
+"SELECT s.session, d.thread, d.n FROM first_sessions s " +
+"CROSS JOIN deliveries d ON d.rowid = COALESCE(" +
+"  (SELECT MIN(seq) FROM (SELECT rowid AS seq FROM deliveries INDEXED BY deliveries_session WHERE session = s.session LIMIT 65) HAVING COUNT(*) <= 64)," +
+"  (SELECT rowid FROM deliveries WHERE rowid = (SELECT MIN(rowid) FROM deliveries) AND session = s.session)," +
+"  (WITH RECURSIVE first_threads(thread) AS (" +
+"    VALUES ((SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = s.session ORDER BY thread LIMIT 1))" +
+"    UNION ALL" +
+"    SELECT (SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = s.session AND thread > first_threads.thread ORDER BY thread LIMIT 1)" +
+"      FROM first_threads WHERE thread IS NOT NULL" +
+"  ) SELECT MIN((SELECT rowid FROM deliveries INDEXED BY deliveries_session WHERE session = s.session AND thread = first_threads.thread ORDER BY rowid LIMIT 1)) FROM first_threads WHERE thread IS NOT NULL)" +
+") " +
+"WHERE s.session IS NOT NULL"
+
+pub let THREAD_STATE_SEEK_SQL : String = "WITH RECURSIVE state_threads(thread) AS (" +
+" VALUES ((SELECT thread FROM entries ORDER BY thread LIMIT 1))" +
+" UNION ALL" +
+" SELECT (SELECT thread FROM entries WHERE thread > state_threads.thread ORDER BY thread LIMIT 1)" +
+" FROM state_threads WHERE thread IS NOT NULL" +
+") " +
+"INSERT INTO thread_state (thread, last_n, said_n, person_n, letters) " +
+"SELECT t.thread," +
+" (SELECT e.n FROM entries AS e WHERE e.thread = t.thread ORDER BY e.n DESC LIMIT 1)," +
+" (SELECT e.n FROM entries AS e INDEXED BY entries_said WHERE e.thread = t.thread AND e.kind = 'message' AND e.letter IS NULL ORDER BY e.n DESC LIMIT 1)," +
+" (SELECT e.n FROM entries AS e INDEXED BY entries_people_by_n WHERE e.thread = t.thread AND e.kind = 'message' AND e.author_kind = 'person' ORDER BY e.n LIMIT 1)," +
+" (SELECT COUNT(*) FROM entries AS e INDEXED BY entries_letters WHERE e.thread = t.thread AND e.kind = 'message' AND e.letter IS NOT NULL)" +
+" FROM state_threads t WHERE t.thread IS NOT NULL"
+
+let THREAD_STATE_SCAN_SQL : String = "INSERT INTO thread_state SELECT thread, MAX(n)," +
+" MAX(CASE WHEN kind = 'message' AND letter IS NULL THEN n END)," +
+" MIN(CASE WHEN kind = 'message' AND author_kind = 'person' THEN n END)," +
+" COUNT(CASE WHEN kind = 'message' AND letter IS NOT NULL THEN 1 END)" +
+" FROM entries GROUP BY thread"
+
+pub fn add_list_state(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   let made = match db.has_schema("table", "thread_state") {
     Ok(v) => v
     Err(e) => return Err(e)
   }
   if made {
     return Ok(())
+  }
+  let has_said_idx = match db.has_schema("index", "entries_said") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if !has_said_idx {
+    // Only build `entries_said` synchronously for small (<64-row) DBs; larger legacy DBs
+    // leave it to bounded `legacy_said` backfill (`schema_login_said_parity_test.pion`).
+    let has_64 = match db.first("SELECT 1 FROM entries LIMIT 1 OFFSET 63", []) {
+      Ok(Some(_)) => true
+      Ok(None) => false
+      Err(e) => return Err(e)
+    }
+    if !has_64 {
+      match db.exec(ENTRIES_SAID_INDEX_SQL) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
   }
   let session_first_add = "CREATE TRIGGER IF NOT EXISTS session_first_add AFTER INSERT ON deliveries BEGIN UPDATE session_first SET (thread, n) = (SELECT thread, n FROM deliveries WHERE rowid = (WITH RECURSIVE first_threads(thread) AS (VALUES ((SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = NEW.session ORDER BY thread LIMIT 1)) UNION ALL SELECT (SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = NEW.session AND thread > first_threads.thread ORDER BY thread LIMIT 1) FROM first_threads WHERE thread IS NOT NULL) SELECT MIN((SELECT rowid FROM deliveries INDEXED BY deliveries_session WHERE session = NEW.session AND thread = first_threads.thread ORDER BY rowid LIMIT 1)) FROM first_threads WHERE thread IS NOT NULL)) WHERE session = NEW.session AND thread = NEW.thread AND n = NEW.n AND EXISTS (SELECT 1 FROM (SELECT thread, n FROM deliveries WHERE rowid = (WITH RECURSIVE first_threads(thread) AS (VALUES ((SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = NEW.session ORDER BY thread LIMIT 1)) UNION ALL SELECT (SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = NEW.session AND thread > first_threads.thread ORDER BY thread LIMIT 1) FROM first_threads WHERE thread IS NOT NULL) SELECT MIN((SELECT rowid FROM deliveries INDEXED BY deliveries_session WHERE session = NEW.session AND thread = first_threads.thread ORDER BY rowid LIMIT 1)) FROM first_threads WHERE thread IS NOT NULL)) first WHERE first.thread IS NOT NEW.thread OR first.n IS NOT NEW.n); INSERT INTO session_first SELECT NEW.session, NEW.thread, NEW.n WHERE NOT EXISTS (SELECT 1 FROM session_first WHERE session = NEW.session); END;"
   let session_first_drop = "CREATE TRIGGER IF NOT EXISTS session_first_drop AFTER DELETE ON deliveries WHEN EXISTS (SELECT 1 FROM session_first WHERE session = OLD.session AND thread = OLD.thread AND n = OLD.n) BEGIN DELETE FROM session_first WHERE session = OLD.session; INSERT INTO session_first (session, thread, n) SELECT OLD.session, next.thread, next.n FROM (SELECT thread, n FROM deliveries WHERE rowid = (WITH RECURSIVE first_threads(thread) AS (VALUES ((SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = OLD.session ORDER BY thread LIMIT 1)) UNION ALL SELECT (SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = OLD.session AND thread > first_threads.thread ORDER BY thread LIMIT 1) FROM first_threads WHERE thread IS NOT NULL) SELECT MIN((SELECT rowid FROM deliveries INDEXED BY deliveries_session WHERE session = OLD.session AND thread = first_threads.thread ORDER BY rowid LIMIT 1)) FROM first_threads WHERE thread IS NOT NULL)) next WHERE NOT EXISTS (SELECT 1 FROM session_first WHERE session = OLD.session); END;"
@@ -632,6 +726,19 @@ fn add_list_state(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     if already {
       return Ok(())
     }
+    let has_said_now = match t.has_schema("index", "entries_said") {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let has_people_idx = match t.has_schema("index", "entries_people_by_n") {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let has_letters_idx = match t.has_schema("index", "entries_letters") {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let thread_state_sql = if has_said_now && has_people_idx && has_letters_idx { THREAD_STATE_SEEK_SQL } else { THREAD_STATE_SCAN_SQL }
     t.exec(
       "CREATE TABLE thread_state (" +
       "  thread INTEGER PRIMARY KEY, last_n INTEGER NOT NULL, said_n INTEGER, person_n INTEGER, letters INTEGER NOT NULL" +
@@ -641,11 +748,12 @@ fn add_list_state(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       ") WITHOUT ROWID;" +
       "CREATE TABLE session_first (" +
       "  session TEXT PRIMARY KEY, thread INTEGER NOT NULL, n INTEGER NOT NULL" +
-      ") WITHOUT ROWID;" +
-      "INSERT INTO thread_state SELECT thread, MAX(n), MAX(CASE WHEN kind = 'message' AND letter IS NULL THEN n END)," +
-      " MIN(CASE WHEN kind = 'message' AND author_kind = 'person' THEN n END)," +
-      " COUNT(CASE WHEN kind = 'message' AND letter IS NOT NULL THEN 1 END) FROM entries GROUP BY thread;" +
+      ") WITHOUT ROWID;",
+    )?
+    let _ = t.run(thread_state_sql, [])?
+    t.exec(
       "INSERT INTO thread_people SELECT thread, author, MIN(n) FROM entries WHERE kind = 'message' AND author_kind = 'person' GROUP BY thread, author;" +
+      SESSION_FIRST_INITIAL_SQL + ";" +
       "CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN INSERT INTO thread_state VALUES (NEW.thread, NEW.n, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NOT NULL THEN 1 ELSE 0 END) ON CONFLICT (thread) DO UPDATE SET last_n = MAX(last_n, excluded.last_n), said_n = CASE WHEN excluded.said_n IS NULL THEN said_n WHEN said_n IS NULL THEN excluded.said_n ELSE MAX(said_n, excluded.said_n) END, person_n = CASE WHEN excluded.person_n IS NULL THEN person_n WHEN person_n IS NULL THEN excluded.person_n ELSE MIN(person_n, excluded.person_n) END, letters = letters + excluded.letters; INSERT INTO thread_people SELECT NEW.thread, NEW.author, NEW.n WHERE NEW.kind = 'message' AND NEW.author_kind = 'person' ON CONFLICT (thread, author) DO UPDATE SET first_n = MIN(first_n, excluded.first_n); END;" +
       "CREATE TRIGGER thread_state_drop AFTER DELETE ON entries BEGIN DELETE FROM thread_state WHERE thread = OLD.thread; DELETE FROM thread_people WHERE thread = OLD.thread; END;" +
       session_first_add +

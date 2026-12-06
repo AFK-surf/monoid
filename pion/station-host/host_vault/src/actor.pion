@@ -31,6 +31,28 @@ pub fn VaultActor::uses(self : VaultActor, q : UsesQuery, token : host_runtime::
   page
 }
 
+// Enqueue bounded background preparation of `vault_pending_*` indexes for `ws`
+// on the existing `write_indexes` worker (non-blocking, cancellable, zero `host_shim::wait`).
+fn VaultActor::prepare_pending(self : VaultActor, ws : String, locked : Bool) -> Unit {
+  if ws == "" || host_runtime::cancelled(self.stop) { return }
+  let key = (if locked { "pending:1:" } else { "pending:0:" }) + ws
+  let _ = self.reads.send(Read::{
+    query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 },
+    cancel: self.stop,
+    result: ReplyTo::Direct(Channel::new(1)),
+  })
+}
+
+fn parse_pending_prep_key(raw : String) -> Option[(String, Bool)] {
+  if raw.starts_with("pending:1:") {
+    Some((raw.slice(10, raw.length()), true))
+  } else if raw.starts_with("pending:0:") {
+    Some((raw.slice(10, raw.length()), false))
+  } else {
+    None
+  }
+}
+
 fn write_indexes(path : String, queue : Channel[String], done_box : host_runtime::Mailbox[PrepareDone], ready : Channel[Bool]) -> Unit {
   let db = match sql_db::Db::create(path, wait_ms=2000) {
     Ok(db) => db
@@ -60,11 +82,17 @@ fn write_indexes(path : String, queue : Channel[String], done_box : host_runtime
           Err(e) => { let _ = done_box.send(PrepareDone::{ ws, retryable: sql_db::is_busy(e) }); continue }
         }
       }
-      let step = builders_vault::backfill_use_preparation(db, base_codec::json_str(ws))
-      let retryable = match step {
-        Ok(_) => true
-        Err(Sql(e)) => sql_db::is_busy(e)
-        _ => false
+      let retryable = match parse_pending_prep_key(ws) {
+        Some((target_ws, locked)) => match builders_vault::backfill_pending_preparation(db, base_codec::json_str(target_ws), locked, true) {
+          Ok(_) => true
+          Err(Sql(e)) => sql_db::is_busy(e)
+          _ => false
+        }
+        None => match builders_vault::backfill_use_preparation(db, base_codec::json_str(ws)) {
+          Ok(_) => true
+          Err(Sql(e)) => sql_db::is_busy(e)
+          _ => false
+        }
       }
       let _ = done_box.send(PrepareDone::{ ws, retryable })
     }
@@ -107,6 +135,20 @@ fn VaultReader::fail_ws(self : VaultReader, ws : String) -> Unit {
 }
 
 fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : host_runtime::CancelToken) -> Option[String] {
+  if job.query.vault == "__pending_prep__" {
+    if host_runtime::cancelled(stop) { return None }
+    let key = job.query.workspace
+    match parse_pending_prep_key(key) {
+      Some((ws, locked)) => {
+        if pending_prep_ready_in_db(db, ws, locked) { return None }
+        if key != self.active_ws && !self.pending_ws.contains(key) {
+          self.pending_ws.push(key)
+        }
+        return self.next_to_prepare()
+      }
+      None => return None
+    }
+  }
   match try_read_page_now(db, job, stop) {
     Ready(page) => {
       deliver(job, page)
@@ -128,6 +170,17 @@ fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : 
 
 fn VaultReader::on_prepare_done(self : VaultReader, db : sql_db::Db, done : PrepareDone, stop : host_runtime::CancelToken) -> Option[String] {
   if done.ws == self.active_ws { self.active_ws = "" }
+  match parse_pending_prep_key(done.ws) {
+    Some((ws, locked)) => {
+      if done.retryable && !host_runtime::cancelled(stop) && !pending_prep_ready_in_db(db, ws, locked) {
+        if !self.pending_ws.contains(done.ws) {
+          self.pending_ws.push(done.ws)
+        }
+      }
+      return self.next_to_prepare()
+    }
+    None => ()
+  }
   let mut dispatched : Option[String] = None
   match self.waiting.get(done.ws) {
     Some(jobs) => {

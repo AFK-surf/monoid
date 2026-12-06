@@ -1,0 +1,213 @@
+// Parity tests for `station/test/manual-archive-mention.test.ts`:
+// real SQLite `handle_connect_inbound_in_db` manual archive + mention restoration,
+// unmentioned record-only + deferred_files without delivery, pre-archive duplicate suppression,
+// conversation-grouped restoration, manual hidden thread unhide, single-session connect,
+// left_at restoration, and another bot's mention leaving manually archived bot untouched.
+
+import "base_codec"
+import "host_connects"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn mam_assert(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+fn mam_ev(
+  connect_id : String,
+  thread_ts : String,
+  msg_ts : String,
+  text : String,
+  is_mention : Bool,
+  channel : String = "C1",
+  files_json : String = "",
+) -> host_connects::ConnectInboundEvent {
+  host_connects::ConnectInboundEvent::{
+    connect_id: connect_id,
+    kind: "slack",
+    surface: "slack:T1",
+    workspace: "ws1",
+    channel: channel,
+    thread_ts: thread_ts,
+    message_ts: msg_ts,
+    author: "U1",
+    text: text,
+    is_mention: is_mention,
+    bind_runtime: "claude",
+    bind_profile: "cc",
+    attachments: None,
+    ack: None,
+    files_json: files_json,
+    explicit_runtime: "",
+    explicit_model: "",
+  }
+}
+
+fn mam_deliveries_count(db : sql_db::Db, key : String) -> Int64 {
+  match db.first("SELECT COUNT(*) AS n FROM deliveries WHERE session=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "n")).unwrap_or(0L)
+    _ => 0L
+  }
+}
+
+fn mam_archived_by(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT archived_by FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "archived_by")
+    _ => ""
+  }
+}
+
+fn mam_is_archived(db : sql_db::Db, key : String) -> Bool {
+  match db.first("SELECT archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => !matches_null(sql_db::row_val(r, "archived_at"))
+    _ => false
+  }
+}
+
+test "parity(manual-archive-mention): unmentioned message records entry + deferred_files without waking; mention restores session + home thread and delivers" {
+  let dir = station_sys::tmpdir() + "/mam1-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  mam_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+
+  // Initial mention creates thread & session.
+  let ok1 = handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, mam_ev("cl", "100.1", "100.1", "<@UBOT> look at the build", true))
+  mam_assert(ok1 == Ok(true), "initial mention delivered")
+  let key = "cl:C1:100.1"
+  mam_assert(mam_deliveries_count(db, key) == 1L, "1 initial delivery")
+
+  // Manually archive the session and hide its home thread.
+  let _ = db.run("UPDATE sessions SET archived_at=2000, archived_by='manual' WHERE key=?1", [base_codec::json_str(key)])
+  let _ = db.run("UPDATE threads SET hidden_at=2000, hidden_by='manual' WHERE home=?1", [base_codec::json_str(key)])
+
+  // Unmentioned message with deferred file: recorded in entries + deferred_files, NO delivery, stays archived.
+  let fjson = "[{\"id\":\"F1\",\"name\":\"F1.txt\",\"size\":7,\"url\":\"https://files.slack.com/F1\"}]"
+  let ok2 = handle_connect_inbound_in_db(db, dir, Some("ws1"), 3000L, mam_ev("cl", "100.1", "100.2", "the plan is X", false, files_json=fjson))
+  mam_assert(ok2 == Ok(false), "unmentioned message does not wake")
+  mam_assert(mam_is_archived(db, key) && mam_archived_by(db, key) == "manual", "still manually archived")
+  mam_assert(mam_deliveries_count(db, key) == 1L, "no new delivery for unmentioned message")
+  let df_cnt = match db.first("SELECT COUNT(*) AS n FROM deferred_files WHERE file_id='F1'", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "n")).unwrap_or(0L)
+    _ => 0L
+  }
+  mam_assert(df_cnt == 1L, "deferred file recorded")
+
+  // Re-sending a pre-archive mention (ts=100.1, at=1000 <= archived_at=2000) does NOT restore.
+  let ok_dup = handle_connect_inbound_in_db(db, dir, Some("ws1"), 3500L, mam_ev("cl", "100.1", "100.1", "<@UBOT> look at the build", true))
+  mam_assert(ok_dup == Ok(false), "pre-archive mention replay ignored")
+  mam_assert(mam_is_archived(db, key), "still archived after pre-archive replay")
+
+  // Fresh mention restores session + home thread and delivers once.
+  let ok3 = handle_connect_inbound_in_db(db, dir, Some("ws1"), 4000L, mam_ev("cl", "100.1", "100.3", "<@UBOT> one more thing", true))
+  mam_assert(ok3 == Ok(true), "mention restores and delivers")
+  mam_assert(!mam_is_archived(db, key) && mam_archived_by(db, key) == "", "session unarchived")
+  mam_assert(mam_deliveries_count(db, key) == 2L, "new delivery created")
+
+  // Duplicate delivery of the same mention (Slack app_mention + message) does not duplicate entry or delivery.
+  let ok3_dup = handle_connect_inbound_in_db(db, dir, Some("ws1"), 4001L, mam_ev("cl", "100.1", "100.3", "<@UBOT> one more thing", true))
+  mam_assert(ok3_dup == Ok(true), "duplicate mention handled idempotently")
+  mam_assert(mam_deliveries_count(db, key) == 2L, "still 2 deliveries total (no duplicate)")
+
+  // Follow-up unmentioned message now reaches the restored agent.
+  let ok4 = handle_connect_inbound_in_db(db, dir, Some("ws1"), 5000L, mam_ev("cl", "100.1", "100.4", "and another thing", false))
+  mam_assert(ok4 == Ok(true), "follow-up delivered")
+  mam_assert(mam_deliveries_count(db, key) == 3L, "3 deliveries total")
+
+  store.close()
+}
+
+test "parity(manual-archive-mention): auto-archived peer wakes on any message, manual-archived stays archived; other bot mention leaves manual-archived untouched" {
+  let dir = station_sys::tmpdir() + "/mam2-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  mam_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, mam_ev("cl", "200.1", "200.1", "<@UBOT> hi", true)) == Ok(true), "cl starts")
+  let cl_key = "cl:C1:200.1"
+  let _ = db.run("UPDATE sessions SET archived_at=1500, archived_by='manual' WHERE key=?1", [base_codec::json_str(cl_key)])
+
+  // Another bot (gpt) mentioned in the same thread starts gpt alone; cl stays manually archived.
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 2000L, mam_ev("gpt", "200.1", "200.2", "<@UGPT> your turn", true)) == Ok(true), "gpt starts")
+  let gpt_key = "gpt:C1:200.1"
+  mam_assert(mam_is_archived(db, cl_key) && mam_archived_by(db, cl_key) == "manual", "cl still manually archived")
+  mam_assert(!mam_is_archived(db, gpt_key), "gpt active")
+
+  // Auto-archive gpt; an unmentioned message wakes gpt alone while cl stays manually archived.
+  let _ = db.run("UPDATE sessions SET archived_at=2500, archived_by='auto' WHERE key=?1", [base_codec::json_str(gpt_key)])
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 3000L, mam_ev("gpt", "200.1", "200.3", "anyone there?", false)) == Ok(true), "auto-archived gpt wakes")
+  mam_assert(!mam_is_archived(db, gpt_key), "gpt unarchived")
+  mam_assert(mam_is_archived(db, cl_key) && mam_archived_by(db, cl_key) == "manual", "cl still manually archived")
+
+  store.close()
+}
+
+test "parity(manual-archive-mention): conversation peers restore together, left_at clears on mention, and single-session connect restores on mention in new channel" {
+  let dir = station_sys::tmpdir() + "/mam3-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  mam_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+
+  // Two sessions in one conversation.
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, mam_ev("cl", "300.1", "300.1", "<@UBOT> hi", true)) == Ok(true), "cl starts")
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1001L, mam_ev("gpt", "300.1", "300.1", "<@UGPT> hi", true)) == Ok(true), "gpt starts")
+  let cl_key = "cl:C1:300.1"
+  let gpt_key = "gpt:C1:300.1"
+  let _ = db.run("UPDATE sessions SET conv=?1 WHERE key IN (?1, ?2)", [base_codec::json_str(cl_key), base_codec::json_str(gpt_key)])
+  let _ = db.run("UPDATE sessions SET archived_at=2000, archived_by='manual' WHERE key IN (?1, ?2)", [base_codec::json_str(cl_key), base_codec::json_str(gpt_key)])
+  // Also simulate cl leaving the thread before manual archive.
+  let _ = db.run("UPDATE thread_sessions SET left_at=1900 WHERE session=?1", [base_codec::json_str(cl_key)])
+
+  // Mentioning cl restores BOTH conversation peers and clears left_at.
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 3000L, mam_ev("cl", "300.1", "300.2", "<@UBOT> back", true)) == Ok(true), "cl mention restores conv")
+  mam_assert(!mam_is_archived(db, cl_key) && !mam_is_archived(db, gpt_key), "both conv peers restored")
+  let left_cleared = match db.first("SELECT left_at FROM thread_sessions WHERE session=?1", [base_codec::json_str(cl_key)]) {
+    Ok(Some(r)) => matches_null(sql_db::row_val(r, "left_at"))
+    _ => false
+  }
+  mam_assert(left_cleared, "left_at cleared on mention")
+
+  // Single-session connect archived by hand ignores chatter and restores on mention in a new channel.
+  let single_desc = base_codec::json_obj([("mode", base_codec::json_str("single-session"))])
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 4000L, mam_ev("team", "400.1", "400.1", "<@UTEAM> build A", true, channel="C1"), hub_description=single_desc) == Ok(true), "team starts")
+  let team_key = match db.first("SELECT session_key FROM bindings WHERE connect='team'", []) {
+    Ok(Some(r)) => text_column(r, "session_key")
+    _ => panic("missing team binding")
+  }
+  let _ = db.run("UPDATE sessions SET archived_at=4500, archived_by='manual' WHERE key=?1", [base_codec::json_str(team_key)])
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 5000L, mam_ev("team", "400.2", "400.2", "chatter", false, channel="C2"), hub_description=single_desc) == Ok(false), "chatter ignored")
+  mam_assert(mam_is_archived(db, team_key), "team still archived")
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 6000L, mam_ev("team", "400.3", "400.3", "<@UTEAM> build B", true, channel="C3"), hub_description=single_desc) == Ok(true), "mention in C3 restores team")
+  mam_assert(!mam_is_archived(db, team_key), "team restored")
+
+  // Cross-workspace boundary regression: a session in another workspace (ws2) sharing the same conv
+  // must NEVER be unarchived or have its home thread unhidden when ws1 is restored by a mention.
+  let ws2_key = "ws2:C1:300.1"
+  let _ = db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,conv,archived_at,archived_by) VALUES(?1,'other',?1,'claude','cc','/w',?1,1000,1000,'ws2',?2,2000,'manual')",
+    [base_codec::json_str(ws2_key), base_codec::json_str(cl_key)],
+  )
+  let _ = db.run("UPDATE sessions SET archived_at=7000, archived_by='manual' WHERE key=?1", [base_codec::json_str(cl_key)])
+  mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 8000L, mam_ev("cl", "300.1", "300.9", "<@UBOT> wake ws1 only", true)) == Ok(true), "ws1 mention wakes ws1")
+  mam_assert(!mam_is_archived(db, cl_key), "ws1 cl restored")
+  mam_assert(mam_is_archived(db, ws2_key) && mam_archived_by(db, ws2_key) == "manual", "ws2 session MUST remain manually archived")
+
+  // Empty-workspace boundary regression: when target_ws and home_ws are both empty (ws IS NULL),
+  // group conv restore MUST be skipped so another session sharing conv is NOT unarchived.
+  let un_a = "unscoped:C9:900.1"
+  let un_b = "unscoped:C9:900.2"
+  let _ = db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,conv,archived_at,archived_by) VALUES(?1,'cl',?1,'claude','cc','/w',?1,1000,1000,NULL,'shared-conv',2000,'manual')",
+    [base_codec::json_str(un_a)],
+  )
+  let _ = db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,conv,archived_at,archived_by) VALUES(?1,'other',?1,'claude','cc','/w',?1,1000,1000,'ws2','shared-conv',2000,'manual')",
+    [base_codec::json_str(un_b)],
+  )
+  mam_assert(restore_session_conversation_in_tx(db, un_a, "", "", 9000L).is_ok(), "empty-ws restore ok")
+  mam_assert(!mam_is_archived(db, un_a), "target session restored")
+  mam_assert(mam_is_archived(db, un_b) && mam_archived_by(db, un_b) == "manual", "sibling sharing conv MUST stay archived when workspace is undetermined")
+
+  store.close()
+}

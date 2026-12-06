@@ -310,6 +310,16 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return make_cloud_op(params, "PATCH", "/v1/workspaces/" + ws, Some(p_pick(params, ["name", "emoji", "icon"])))
   }
+  if op == "workspace.setL4es" {
+    let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let token = match proto_str(params, "wakeToken") { Some(s) => s; None => return OpResult::Invalid("missing wakeToken") }
+    let body = j_set_field(p_pick(params, ["url"]), "wake_token", base_codec::json_str(token))
+    return make_cloud_op(params, "PUT", "/v1/workspaces/" + ws + "/l4es", Some(body))
+  }
+  if op == "workspace.deleteL4es" {
+    let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return make_cloud_op(params, "DELETE", "/v1/workspaces/" + ws + "/l4es", None)
+  }
   if op == "workspace.setRelays" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return make_cloud_op(params, "PUT", "/v1/workspaces/" + ws + "/relays", Some(p_pick(params, ["relays"])))

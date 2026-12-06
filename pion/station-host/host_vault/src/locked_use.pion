@@ -5,8 +5,13 @@ import "station_vault"
 import "vault"
 
 fn current_listing(db : sql_db::Db, ws : String, g : Lease) -> Result[Item, GrantError] {
-  let (item, members) = locked_item(db, ws, g.vault, g.item)?
-  if !members.contains(g.signer) { return Err(Refused(403,"vault membership changed")) }
+  let item = if g.cross_ws != "" {
+    cross_item(db, ws, g.session, g.vault, g.item, g.cross_ws, g.cross_owner)?
+  } else {
+    let (local, members) = locked_item(db, ws, g.vault, g.item)?
+    if !members.contains(g.signer) { return Err(Refused(403,"vault membership changed")) }
+    local
+  }
   if item.lasts != "" && scope_rank(item.lasts) < scope_rank(g.scope_name) {
     return Err(Refused(403, "item scope changed"))
   }
@@ -80,6 +85,11 @@ pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String
   with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Bool, GrantError] {
     let key = held_key(ws, id)
     let lease = match entries.get(key) { Some(Granted(g, _, _)) => g; _ => return Ok(false) }
+    if lease.cross_ws != "" {
+      if lease.signer != viewer { return Err(Refused(403, "vault membership required")) }
+      entries.remove(key)
+      return Ok(true)
+    }
     let row = match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(lease.vault)]) {
       Ok(Some(r)) => r
       Ok(None) => return Err(Refused(403, "vault membership required"))
@@ -92,6 +102,53 @@ pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String
     entries.remove(key)
     Ok(true)
   })
+}
+
+// End a session (archived or removed): forget its in-memory grants in deterministic order,
+// delete its plain vault_grants via `vault_grants_session` index, and expire its pending
+// requests via `vault_pending_session_v5` (keeper.ts `end` + secrets.ts sessionRemoved).
+pub fn VaultActor::end_session(self : VaultActor, session : String) -> Array[String] {
+  if session == "" { return [] }
+  let forgotten : Array[String] = []
+  let entries = self.held.lock()
+  let mem_keys : Array[String] = []
+  for k in entries.keys() {
+    match entries.get(k) {
+      Some(Granted(g, _, _)) if g.session == session => mem_keys.push(k)
+      _ => ()
+    }
+  }
+  mem_keys.sort()
+  for k in mem_keys {
+    let _ = entries.remove(k)
+    forgotten.push(k)
+  }
+  self.held.unlock()
+  match sql_db::Db::attach(self.path) {
+    Ok(db) => {
+      let _ = end_session_in_db(db, session, forgotten)
+      db.close()
+    }
+    Err(_) => ()
+  }
+  forgotten
+}
+
+fn end_session_in_db(db : sql_db::Db, session : String, forgotten : Array[String]) -> Result[Unit, sql_db::SqlError] {
+  let rows = db.all("SELECT ws, id FROM vault_grants WHERE session = ? ORDER BY rowid", [text(session)])?
+  for r in rows {
+    let ws = row_text(r, "ws")
+    let id = row_text(r, "id")
+    let n = db.run("DELETE FROM vault_grants WHERE ws = ? AND id = ?", [text(ws), text(id)])?
+    if n > 0 { forgotten.push(held_key(ws, id)) }
+  }
+  let _ = db.run("DELETE FROM vault_cross_listings WHERE session = ?", [text(session)])?
+  let _ = expire_session_pending(db, session)?
+  Ok(())
+}
+
+pub fn VaultDoor::end_session(self : VaultDoor, session : String) -> Unit {
+  let _ = self.actor.end_session(session)
 }
 
 // Member denial applies to pending use, save, describe, remove, browse, or cross requests
@@ -131,7 +188,7 @@ pub fn VaultActor::deny_locked(
       let owner_only = is_save || is_browse || is_cross
       if owner_only {
         let req_owner = jscase::lower(field(r, "owner"))
-        if req_owner == "" || email_lc != req_owner {
+        if req_owner == "" || email_lc == "" || email_lc != req_owner {
           return Err(Refused(403, "only the person it is kept for decides it"))
         }
         if !signer_allowed(lock, [viewer], d, "stillfail-vault-deny/1") {

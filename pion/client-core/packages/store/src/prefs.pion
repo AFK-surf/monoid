@@ -450,6 +450,12 @@ pub fn apply_prefs_patch(
       _ => false
     }
 
+    if field == "appearance" {
+      match value {
+        base_codec::Json::Null | base_codec::Json::Str("system") | base_codec::Json::Str("light") | base_codec::Json::Str("dark") => ()
+        _ => return Err("invalid:appearance")
+      }
+    }
     if field == "bars" && !is_null {
       prefs.set("bars", bars_of(value))
     } else if field == "reader" && is_obj {
@@ -792,6 +798,19 @@ pub fn apply_prefs_patch(
       }
     }
     _ => ()
+  }
+
+  match prefs.get("listFilter") {
+    Some(base_codec::Json::Obj(filters)) => {
+      for filter in filters {
+        match filter.1 {
+          base_codec::Json::Str(value) if is_list_filter_value(value) => ()
+          _ => return Err("invalid:listFilter." + filter.0)
+        }
+      }
+    }
+    Some(_) => return Err("invalid:listFilter")
+    None => ()
   }
 
   // Field validators matching TS prefs.ts

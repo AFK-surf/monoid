@@ -5,6 +5,7 @@
 // the stations that are not rigs, each told again as what it is made of changes.
 
 import "base_codec"
+import "lock"
 import "store"
 import "sync"
 
@@ -38,13 +39,17 @@ fn rsl_overview(features : String, update : String, mv : String) -> String {
   "{\"features\":" + features + ",\"updates\":" + update + ",\"move\":" + mv + ",\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[],\"connects\":[]}"
 }
 
-fn rsl_session(h : Harness) -> (RuntimeSession, String) {
+fn rsl_session(h : Harness, station_version : String = "") -> (RuntimeSession, String) {
   let sess = signed_in_session(h)
   read_me(h, sess)
   answer_me(h, [IT_WS1])
   // (the workspace's view as the cloud says it, the viewer's role on it)
   match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) {
-    Some(c) => h.reply(c, 200, workspace_json(IT_WS1, [IT_ST1]).replace("{\"id\":\"" + IT_WS1 + "\",", "{\"id\":\"" + IT_WS1 + "\",\"role\":\"owner\","))
+    Some(c) => {
+      let view = workspace_json(IT_WS1, [IT_ST1]).replace("{\"id\":\"" + IT_WS1 + "\",", "{\"id\":\"" + IT_WS1 + "\",\"role\":\"owner\",")
+      let view = if station_version.length() > 0 { view.replace("\"name\":\"S0\"", "\"name\":\"S0\",\"version\":\"" + station_version + "\"") } else { view }
+      h.reply(c, 200, view)
+    }
     None => panic("no GET /v1/workspaces held")
   }
   let station = IT_WS1 + "/" + IT_ST1
@@ -282,4 +287,48 @@ test "runtime: 7E a station's update says a message is still being sent only of 
   emit_topic_refresh(sess, "chat")
   let unsent = emitted_text()
   rsl_must(unsent.contains("\"id\":60,") && !unsent.contains("\"detail\":\"40%\"") && unsent.contains("\"waits\""), "not numbered: said and waiting: " + unsent)
+}
+
+test "runtime: the stations list refreshes for software, independent of profile changes" {
+  let h = Harness::new()
+  let (sess, station) = rsl_session(h, station_version="0.1.6000")
+  let seed = seed_of_hex(OTHER_SEED)
+  let signer = sync::ed25519_key_id(seed)
+  let genesis = lr_genesis(IT_WS1, seed, signer, station=Some(IT_ST2))
+  let root = match lock::entry_hash(genesis, sync::native_lock_crypto()) {
+    Ok(hash) => hash
+    Err(_) => panic("genesis hash")
+  }
+  let _ = sess.core.set_device_identity(RFC_PUB, Some(signer))
+  match sess.core.apply_lock_chain([genesis], root, workspace=IT_WS1) {
+    Ok(_) => ()
+    Err(e) => panic("genesis: " + e)
+  }
+  let _ = drain_and_emit(sess)
+  let software = "SELECT software IS NOT NULL, software FROM station_part WHERE address = ?1"
+  let offered = [true]
+  h.extra_sql.push(fn(stmt : String, args : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt != software || param_text(args, 0) != station {
+      return None
+    }
+    let json = "{\"updatable\":" + offered[0].to_string() + "}"
+    Some([base_codec::json_arr([base_codec::json_int(1), base_codec::json_str(json)])])
+  })
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":60,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  let initial = emitted_view(60L)
+  rsl_must(base_codec::json_stringify(initial).contains("\"canUpdate\":true") && h.ran.contains(software),
+    "the list offers the station's available update from the software column: " + emitted_text())
+  h.ran.clear()
+  sess.core.outbox.tell(sync::CoreEvent::OverviewChanged(station, ["profiles", "profiled"]))
+  let _ = drain_and_emit(sess)
+  rsl_must(!h.ran.contains(software), "profiles do not reread the stations list")
+  h.ran.clear()
+  pion_rt_test_emitted_clear()
+  offered[0] = false
+  sess.core.outbox.tell(sync::CoreEvent::OverviewChanged(station, ["software"]))
+  let _ = drain_and_emit(sess)
+  let updated = base_codec::json_stringify(emitted_view(60L, previous=initial))
+  rsl_must(h.ran.contains(software) && updated.contains("\"tooOld\"") && !updated.contains("\"canUpdate\":true"),
+    "software changes remove the update offer: " + emitted_text())
 }

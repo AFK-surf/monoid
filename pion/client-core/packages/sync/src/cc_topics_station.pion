@@ -7,6 +7,7 @@
 
 import "base_codec"
 import "i18n"
+import "mesh"
 import "protocol"
 import "sql"
 import "store"
@@ -23,6 +24,21 @@ fn ClientCore::station_link_of(self : ClientCore, st : String) -> (String, Optio
   match self.station_links.get(st) {
     Some(seen) => (seen.state, seen.last, seen.cause)
     None => (if self.link_up(st) { "online" } else { "connecting" }, None, None)
+  }
+}
+
+/// Older stations used this credential refusal while waiting for a moved lock.
+fn ClientCore::station_legacy_lock_wait(self : ClientCore, st : String, cause : Option[String], message : Option[String]) -> Bool {
+  if cause == Some("network") || cause == Some("updating") || cause == Some("lock") ||
+  !message.unwrap_or("").contains("unknown credential key") {
+    return false
+  }
+  match self.station_events(st) {
+    Some(ev) => match ev.link.why {
+      LinkWhy::Failed(err) => mesh::code_of(err) == "credential_refused"
+      _ => false
+    }
+    None => false
   }
 }
 
@@ -175,6 +191,9 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
       let address = s.address
       let online = s.online
       let host_none = present::cj_none(host)
+      let version = match s.version { base_codec::Json::Str(v) => Some(v); _ => None }
+      let safe_mode_block = self.station_safe_mode_block(address, self.choose_guard(ws), version, self.choose_role(ws) == "owner", false)
+      let link_message = match self.station_links.get(address) { Some(seen) => seen.message; None => None }
       let input = present::StationPageIn::{
         ws,
         station: s,
@@ -183,10 +202,11 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
         link_state: state,
         link_last: last,
         link_cause: cause,
-        link_message: match self.station_links.get(s.address) { Some(seen) => seen.message; None => None },
+        link_message,
+        legacy_lock_wait: !online && !present::cj_none(safe_mode_block) && self.station_legacy_lock_wait(address, cause, link_message),
         link_retrying: match self.station_links.get(s.address) { Some(seen) => seen.retrying; None => false },
         link_old: match self.station_links.get(s.address) { Some(seen) => seen.old; None => None },
-        safe_mode_block: self.choose_safe_mode_block(s.address, None),
+        safe_mode_block,
         mine: self.station_mine(ws, s.id),
         in_beta: self.station_in_beta(),
         home: if s.joined { self.station_home_name(ws, s.id) } else { None },
@@ -203,6 +223,10 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
 /// The `overview` topic: a station's overview decorated as the clients show it (`present::overview_shown`).
 fn ClientCore::evaluate_overview_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let st = topic_text(topic, "station")
+  match retired_station_error(self.lang, st) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
+  }
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || st.length() == 0 || !self.can_read_station(st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }

@@ -37,7 +37,7 @@ fn ask(id : String, mode : String) -> host_vault::UseRequest {
       "key"
     } else {
       "api"
-    }, mode: mode, reason: "contract", hosts: [], command: "use"
+    }, mode: mode, reason: "contract", hosts: [], command: "use", timeout: ("idle", 3600)
   }
 }
 
