@@ -150,7 +150,7 @@ fn commit_pending_decision(
       return Ok(false)
     }
     if now_ms > 0L {
-      queue_password_card_in_tx(t, updated_req)?
+      queue_password_card_in_tx(t, updated_req, now_ms)?
     }
     Ok(true)
   })
@@ -192,7 +192,7 @@ fn withdraw_pending_for_session(
           [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(updated))],
         )?
         if n == 1 {
-          queue_password_card_in_tx(t, updated)?
+          queue_password_card_in_tx(t, updated, now_ms)?
           out.push((id, updated))
         }
       } else {
@@ -212,7 +212,7 @@ fn withdraw_pending_for_session(
             }
             _ => req
           }
-          queue_password_card_in_tx(t, cleaned)?
+          queue_password_card_in_tx(t, cleaned, now_ms)?
           out.push((id, cleaned))
         }
       }
@@ -401,7 +401,7 @@ fn request_model_of(j : base_codec::Json) -> PasswordRequest {
   }
 }
 
-fn queue_password_card_in_tx(t : sql_db::Db, req : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+fn queue_password_card_in_tx(t : sql_db::Db, req : base_codec::Json, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
   let thread = ji64_opt(req, "thread").unwrap_or(0L)
   let stamp = jstr(req, "cardTs")
   let session = jstr(req, "session")
@@ -414,6 +414,10 @@ fn queue_password_card_in_tx(t : sql_db::Db, req : base_codec::Json) -> Result[U
     _ => ()
   }
   station_store::install_card_outbox(t)?
+  let _ = t.run(
+    "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,'',?1 FROM entries WHERE thread=?2 AND ts=?3 AND kind='message' AND author_kind='agent' AND author=?4 AND card IS NOT NULL",
+    [base_codec::json_int64(now_ms), base_codec::json_int64(thread), base_codec::json_str(stamp), base_codec::json_str(session)],
+  )?
   let outcome = base_codec::json_stringify(base_codec::json_obj(fields))
   let _ = station_store::enqueue_card_outcome(t, thread, stamp, session, "password", true, outcome)?
   Ok(())

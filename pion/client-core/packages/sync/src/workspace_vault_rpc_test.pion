@@ -596,6 +596,11 @@ test "workspace vault: three stations converge on the chosen approver after casc
       vt_must(!st.seen[j].starts_with("PUT /vault/asks"), "late conflicting receipt retried a failed foreground request: " + st.bodies[j])
     }
   }
+  let refused_item = "i_01J00000000000000000000033"
+  let save = pwt_json("{\"kind\":\"token\",\"name\":\"API Token\",\"modes\":[\"env\"],\"hosts\":[],\"typed\":true}")
+  first.requests.push(vs_request("r_no_key", team, refused_item, [("save", save)]))
+  let refused_save = vt_call(core, 7, "vault.approve", "{" + vt_ws() + ",\"request\":\"r_no_key\",\"typed\":{\"secret\":\"unused-fixture\"},\"vault\":\"" + team + "\"}")
+  vt_must(vt_code(refused_save) == "vault_no_key" && first.items.keys().length() == 0, "the phone cannot save explicitly to a vault that has not shared its key: " + base_codec::json_stringify(refused_save))
 }
 
 test "device verification: vault.state gives stable unambiguous codes for distinct devices" {
