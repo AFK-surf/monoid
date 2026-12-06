@@ -1,0 +1,120 @@
+// Kept subscription values for one protocol connection.
+
+import "base_codec"
+import "shell"
+
+let KEPT_VALUE_MOST : Int = 96
+
+struct KeptValue {
+  topic : Topic
+  token : String
+  value : base_codec::Json
+  auth_gen : Int64
+  vault_gen : Int64
+  mut consumed : Bool
+}
+
+pub struct KeptValues {
+  shell : shell::Shell
+  values : Map[String, KeptValue]
+  mut order : Array[String]
+  mut run : String
+  mut sequence : Int64
+}
+
+pub fn KeptValues::new(host : shell::Shell) -> KeptValues {
+  KeptValues::{ shell: host, values: Map::new(), order: [], run: "", sequence: 0L }
+}
+
+pub fn KeptValues::length(self : KeptValues) -> Int {
+  let mut count = 0
+  for key in self.order {
+    match self.values.get(key) {
+      Some(entry) if !entry.consumed => count += 1
+      _ => ()
+    }
+  }
+  count
+}
+
+fn KeptValues::remove(self : KeptValues, key : String) -> Unit {
+  self.values.remove(key)
+  let order : Array[String] = []
+  for k in self.order {
+    if k != key { order.push(k) }
+  }
+  self.order = order
+}
+
+pub fn KeptValues::invalidate(self : KeptValues, pred : (Topic) -> Bool) -> Unit {
+  let order : Array[String] = []
+  for key in self.order {
+    match self.values.get(key) {
+      Some(entry) if !pred(entry.topic) => order.push(key)
+      _ => self.values.remove(key)
+    }
+  }
+  self.order = order
+}
+
+fn KeptValues::token(self : KeptValues, value : base_codec::Json) -> String {
+  match value {
+    base_codec::Json::Obj(_) | base_codec::Json::Arr(_) => {
+      if self.run == "" { self.run = base_codec::hex_encode(self.shell.random(6)) }
+      self.sequence += 1L
+      self.run + ":" + int64_to_base36(self.sequence)
+    }
+    _ => value_version(value)
+  }
+}
+
+pub fn KeptValues::remember(
+  self : KeptValues, topic : Topic, value : base_codec::Json, ag : Int64, vg : Int64, previous : Option[String],
+) -> String {
+  let key = topic_key(topic)
+  let kept = sanitize_kept_value(topic, value)
+  let token = match previous {
+    Some(s) => s
+    None =>
+    match self.values.get(key) {
+      Some(was) if was.auth_gen == ag && was.vault_gen == vg && physical_equal(was.value, kept) => was.token
+      _ => self.token(kept)
+    }
+  }
+  if self.values.contains(key) { self.remove(key) }
+  self.values.set(key, KeptValue::{ topic, token, value: kept, auth_gen: ag, vault_gen: vg, consumed: false })
+  self.order.push(key)
+  if self.order.length() > KEPT_VALUE_MOST { self.remove(self.order[0]) }
+  token
+}
+
+/// The first answer consumes the topic's remembered value even if it has a different token or is an error.
+pub fn KeptValues::take(
+  self : KeptValues, topic : Topic, token : Option[String], ag : Int64, vg : Int64,
+  current : Option[base_codec::Json] = None,
+) -> Option[base_codec::Json] {
+  let key = topic_key(topic)
+  match self.values.get(key) {
+    Some(entry) => {
+      if ag != entry.auth_gen || vg != entry.vault_gen {
+        self.remove(key)
+        return None
+      }
+      let matches = token == Some(entry.token)
+      let same = match current {
+        Some(value) => physical_equal(entry.value, value) || json_equal(entry.value, value)
+        None => false
+      }
+      let had = if matches && (!entry.consumed || same) { Some(entry.value) } else { None }
+      if same {
+        // A second subscription can claim what is still the current value. A consumed
+        // snapshot cannot supply the base for a delta after that value changes.
+        entry.consumed = true
+      } else {
+        self.remove(key)
+      }
+      had
+    }
+    None => None
+  }
+}

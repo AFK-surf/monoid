@@ -420,6 +420,92 @@ test "b6c1b contact: response without events, cadence, clock correction and clos
   cold.stop()
 }
 
+fn b6b_contact_reply(core : ClientCore, rt : effect::Runtime, peer : ChStation, st : String, id : Int) -> Unit {
+  let _ = ch_call(core, id, "machineSessions.list", b6b_params(st))
+  let _ = rt.run_ready()
+  peer.answer("GET", "/machine-sessions", 200, "[]")
+  let _ = rt.run_ready()
+}
+
+fn b6b_contact_sql_since(sim : SimAccountDb, start : Int, stmt : String) -> Int {
+  let mut count = 0
+  for i in start..<sim.ran.length() {
+    if sim.ran[i] == stmt { count += 1 }
+  }
+  count
+}
+
+test "b6d contact: cadence shares account transactions and a sync flush supersedes its old timer" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let first = ChStation::new()
+  let second = ChStation::new()
+  let core = ch_core(rt, first, backing=Some(sim))
+  let st1 = ch_st("st1")
+  let st2 = ch_st("st2")
+  let origin = 5000000L
+  let clock_shift = [0L]
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { origin + rt.now() + clock_shift[0] })
+  core.attach_station_transport(st1, first.transport())
+  core.attach_station_transport(st2, second.transport())
+  let start = sim.ran.length()
+  b6b_contact_reply(core, rt, first, st1, 901)
+  rt.advance(1000)
+  b6b_contact_reply(core, rt, second, st2, 902)
+  ch_must(b6b_kept_contact(core, st1) == 5000L && b6b_kept_contact(core, st2) == 5001L, "both writes visible on the account's connection")
+  ch_must(b6b_contact_sql_since(sim, start, "BEGIN IMMEDIATE") == 1 && b6b_contact_sql_since(sim, start, "COMMIT") == 0, "one open transaction for both contacts")
+  rt.advance(3999)
+  ch_must(b6b_contact_sql_since(sim, start, "COMMIT") == 0, "the batch still waits before 5 seconds")
+  rt.advance(1)
+  ch_must(b6b_contact_sql_since(sim, start, "COMMIT") == 1, "both contacts commit at exactly five seconds")
+  // This response is saved at the end of the custom cadence, without more input.
+  b6b_contact_reply(core, rt, first, st1, 903)
+  rt.advance(59999)
+  ch_must(b6b_kept_contact(core, st1) == 5000L, "the default memory cadence does not commit this contact")
+  rt.advance(535001)
+  ch_must(b6b_kept_contact(core, st1) == 5005L && b6b_contact_sql_since(sim, start, "COMMIT") == 1, "the custom cadence starts a second delayed batch")
+  // A newer pending contact is made durable right when the link is explicitly taken down.
+  rt.advance(1000)
+  b6b_contact_reply(core, rt, first, st1, 904)
+  core.note_station_link(st1, ConnectionState::Disconnected("offline"))
+  ch_must(b6b_kept_contact(core, st1) == 5601L && b6b_contact_sql_since(sim, start, "COMMIT") == 2, "flush commits the exact pending value")
+  core.note_station_link(st1, ConnectionState::Disconnected("offline"))
+  ch_must(b6b_contact_sql_since(sim, start, "COMMIT") == 2, "the second flush has no pending write")
+  rt.advance(1000)
+  b6b_contact_reply(core, rt, first, st1, 905)
+  rt.advance(3000)
+  ch_must(b6b_kept_contact(core, st1) == 5601L && b6b_contact_sql_since(sim, start, "COMMIT") == 2, "the old timer cannot save the newer throttled value")
+  clock_shift[0] = -3600000L
+  b6b_contact_reply(core, rt, first, st1, 906)
+  ch_must(b6b_kept_contact(core, st1) == 2005L && b6b_contact_sql_since(sim, start, "COMMIT") == 2, "a regressed clock corrects the row immediately inside a delayed transaction")
+  core.stop()
+  ch_must(b6b_contact_sql_since(sim, start, "COMMIT") == 3 && b6b_kept_contact(core, st1) == 2005L, "stop hurries the active transaction")
+  rt.advance(600000)
+  ch_must(b6b_contact_sql_since(sim, start, "COMMIT") == 3 && b6b_kept_contact(core, st1) == 2005L, "the old cadence and commit jobs do nothing after stop")
+}
+
+test "b6d contact: switching the account commits its pending rows before mounting the next database" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let peer = ChStation::new()
+  let core = ch_core(rt, peer, backing=Some(sim))
+  let st = ch_st("st1")
+  core.attach_station_transport(st, peer.transport())
+  let start = sim.ran.length()
+  b6b_contact_reply(core, rt, peer, st, 911)
+  ch_must(b6b_contact_sql_since(sim, start, "COMMIT") == 0, "the old account has a pending transaction")
+  let next = SimAccountDb::new(rt)
+  let next_db = match sql::Sql::open(next.sh, ":memory:") {
+    sql::SqlResult::Ok(db) => db
+    sql::SqlResult::Err(_) => panic("open signed-out database")
+  }
+  core.switch_to_unauthenticated_db(next_db)
+  let commits = b6b_contact_sql_since(sim, start, "COMMIT")
+  ch_must(commits == 1 && b6b_kept_contact(core, st) == -1L, "the observed work committed to the old account alone")
+  rt.advance(5000)
+  ch_must(b6b_contact_sql_since(sim, start, "COMMIT") == commits && b6b_kept_contact(core, st) == -1L, "no old timer runs against either account")
+}
+
 test "b6c1b notice: the first call on a cold link reads the target page and commits before replying" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()

@@ -1,0 +1,81 @@
+// Writes that take effect now on this connection and can commit in a later turn.
+
+import "base_codec"
+
+/// Run inside the caller's current transaction, or start a batch with one scheduled commit.
+pub fn Sql::run_soon(
+  self : Sql, stmt : String, params : Array[base_codec::Json], schedule : (() -> Unit) -> (() -> Unit),
+) -> SqlResult[Int] {
+  if self.read_only || self.closed {
+    return SqlResult::Ok(0)
+  }
+  let mut opened = false
+  if !self.soon_open {
+    match self.in_transaction() {
+      SqlResult::Err(e) => return SqlResult::Err(e)
+      SqlResult::Ok(true) => return self.run_now(stmt, params)
+      SqlResult::Ok(false) =>
+      match self.exec_now("BEGIN IMMEDIATE") {
+        SqlResult::Err(e) => return SqlResult::Err(e)
+        SqlResult::Ok(_) => {
+          self.soon_open = true
+          self.soon_turn += 1L
+          opened = true
+        }
+      }
+    }
+  }
+  match self.run_now(stmt, params) {
+    SqlResult::Ok(n) => {
+      if opened {
+        let turn = self.soon_turn
+        let cancel = schedule(fn() -> Unit {
+          if self.soon_turn == turn {
+            self.cancel_soon = None
+            let _ = self.flush_soon()
+          }
+        })
+        if self.soon_open && self.soon_turn == turn { self.cancel_soon = Some(cancel) }
+      }
+      SqlResult::Ok(n)
+    }
+    SqlResult::Err(e) => {
+      self.rollback_soon()
+      SqlResult::Err(e)
+    }
+  }
+}
+
+fn Sql::stop_soon_timer(self : Sql) -> Unit {
+  let stop = self.cancel_soon
+  self.cancel_soon = None
+  match stop { Some(cancel) => cancel(); None => () }
+}
+
+fn Sql::rollback_soon(self : Sql) -> Unit {
+  self.soon_open = false
+  self.stop_soon_timer()
+  self.soon_losses += 1L
+  let _ = self.exec_now("ROLLBACK")
+}
+
+/// Commit a pending batch synchronously. A timer for this batch cannot commit a later one.
+pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
+  if !self.soon_open {
+    return SqlResult::Ok(())
+  }
+  self.soon_open = false
+  self.stop_soon_timer()
+  match self.exec_now("COMMIT") {
+    SqlResult::Ok(_) => SqlResult::Ok(())
+    SqlResult::Err(e) => {
+      self.rollback_soon()
+      SqlResult::Err(e)
+    }
+  }
+}
+
+/// A caller that cached a write can recheck it after a rollback.
+pub fn Sql::soon_rollback_count(self : Sql) -> Int64 {
+  self.soon_losses
+}

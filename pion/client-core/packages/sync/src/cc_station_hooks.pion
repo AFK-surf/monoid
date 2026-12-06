@@ -33,7 +33,7 @@ fn ClientCore::wire_station_hooks(
   let _ = self.station_contact(station)
   events.on_contact = fn() -> Unit {
     match contacts.get(station) {
-      Some(contact) => contact.heard(contact_clock(clock, rt))
+      Some(contact) => contact.heard(contact_clock(clock, rt), clock, rt)
       None => ()
     }
   }

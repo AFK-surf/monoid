@@ -5,54 +5,6 @@ import "base_codec"
 import "protocol"
 import "sync"
 
-fn runtime_kept_key(topic : protocol::Topic, tok : String) -> String {
-  protocol::topic_key(topic) + "\u{01}" + tok
-}
-
-fn kept_put(sess : RuntimeSession, tok : String, topic : protocol::Topic, v : base_codec::Json) -> Unit {
-  let k = runtime_kept_key(topic, tok)
-  let existed = sess.kept_vals.get(k).is_some()
-  sess.kept_vals.set(k, v)
-  sess.kept_topics.set(k, topic)
-  if !existed {
-    sess.kept_order.push(k)
-    while sess.kept_vals.length() > 64 && sess.kept_order.length() > 0 {
-      let oldest = sess.kept_order[0]
-      let next_ord : Array[String] = []
-      for i in 1..<sess.kept_order.length() {
-        next_ord.push(sess.kept_order[i])
-      }
-      sess.kept_order.clear()
-      for i in 0..<next_ord.length() {
-        sess.kept_order.push(next_ord[i])
-      }
-      sess.kept_vals.remove(oldest)
-      sess.kept_topics.remove(oldest)
-    }
-  }
-}
-
-fn kept_purge_where(sess : RuntimeSession, pred : (protocol::Topic) -> Bool) -> Unit {
-  let next_ord : Array[String] = []
-  for i in 0..<sess.kept_order.length() {
-    let k = sess.kept_order[i]
-    let drop = match sess.kept_topics.get(k) {
-      Some(t) => pred(t)
-      None => true
-    }
-    if drop {
-      sess.kept_vals.remove(k)
-      sess.kept_topics.remove(k)
-    } else {
-      next_ord.push(k)
-    }
-  }
-  sess.kept_order.clear()
-  for i in 0..<next_ord.length() {
-    sess.kept_order.push(next_ord[i])
-  }
-}
-
 /// A topic's `authGen` and `vaultGen` now.
 fn runtime_gens(sess : RuntimeSession, topic : protocol::Topic) -> (Int64, Int64) {
   (sess.core.auth.auth_gen_of(topic).to_int64(), sess.core.auth.vault_gen_of(topic).to_int64())
@@ -61,6 +13,7 @@ fn runtime_gens(sess : RuntimeSession, topic : protocol::Topic) -> (Int64, Int64
 /// Note `v` as what went to `sub` last (none: nothing, or a refusal), under the generations now.
 fn note_runtime_sent(sess : RuntimeSession, sub : RuntimeSub, v : Option[base_codec::Json]) -> Unit {
   sub.last_val = v
+  sub.kept_token = None
   sub.source = v
   sub.walks = protocol::DiffWork::new()
   let (ag, vg) = runtime_gens(sess, sub.topic)
@@ -95,21 +48,20 @@ fn runtime_first_of(
   have : Option[String],
   from_id : Option[Int64],
 ) -> Option[protocol::CoreEvent] {
-  let had = match have {
-    Some(tok) => sess.kept_vals.get(runtime_kept_key(sub.topic, tok))
-    None => None
-  }
+  let had = sess.core.router.kept.take(sub.topic, have, sub.auth_gen, sub.vault_gen, current=Some(cur_val))
   let from = match from_id {
     Some(fid) => Some((fid, runtime_from_base(sess, fid)))
     None => None
   }
-  protocol::first_event(sub.id, sub.topic, sub.keyed, cur_val, have, had, from, sub.auth_gen, sub.vault_gen)
+  let first = protocol::first_event(sub.id, sub.topic, sub.keyed, cur_val, have, had, from, sub.auth_gen, sub.vault_gen)
+  match first {
+    Some(protocol::CoreEvent::Same(_)) => sub.kept_token = have
+    _ => ()
+  }
+  first
 }
 
 fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEvent) -> Unit {
-  kept_purge_where(sess, fn(t : protocol::Topic) -> Bool {
-    sess.core.auth.matches_topic(t, ev)
-  })
   for i in 0..<sess.runtime_subs.length() {
     let sub = sess.runtime_subs[i]
     if sess.core.auth.matches_topic(sub.topic, ev) {
@@ -202,6 +154,7 @@ fn runtime_subscribe(
         source: val_opt,
         walks: protocol::DiffWork::new(),
         last_err: err_opt,
+        kept_token: None,
         auth_gen: ag,
         vault_gen: vg,
         asked: if waiting { Some((have, from_id)) } else { None },
@@ -223,6 +176,7 @@ fn runtime_subscribe(
       sess.core.host_topics_moved(topic)
       // (a station shown now is active at once: its mesh's idle steer woken, `topics.ts` `start`)
       sess.core.station_topic_shown(topic)
+      if err_opt.is_some() { let _ = sess.core.router.kept.take(topic, None, ag, vg) }
       let out_ev = match val_opt {
         Some(cur_val) =>
         match runtime_first_of(sess, sub, cur_val, have, from_id) {
@@ -277,9 +231,7 @@ fn runtime_unsubscribe(sess : RuntimeSession, id : Int64, keep : Bool) -> Bool {
           match removed.last_val {
             Some(last) => {
               // kept without what is never kept, told by that kept value's token (`sanitizeKeptValue`)
-              let v = protocol::sanitize_kept_value(removed.topic, last)
-              let tok = protocol::value_token(v)
-              kept_put(sess, tok, removed.topic, v)
+              let tok = sess.core.router.kept.remember(removed.topic, last, ag, vg, removed.kept_token)
               let (uj, ub) = sess.core.encode_sub_event(removed.topic, protocol::CoreEvent::Unsubscribed(id, Some(tok)))
               emit_wire(uj, payload=ub)
             }

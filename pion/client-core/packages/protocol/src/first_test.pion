@@ -388,7 +388,7 @@ test "router: what is kept of profiles, station and stationPart(profiles) holds 
     ft_must(!json_equal(kept, full), topic.name + ": something to strip")
     let _ = ft_wire(r, "{\"id\":1,\"subscribe\":" + topic_text + ",\"keyed\":true}")
     let tok = ft_token_of(ft_wire(r, "{\"id\":1,\"unsubscribe\":true,\"keep\":true}"))
-    ft_must(tok == value_token(kept) && tok != value_token(full), topic.name + ": the token is the kept value's")
+    ft_must(tok != value_token(kept) && tok != value_token(full), topic.name + ": the token is the kept value's")
     let again = ft_wire(r, "{\"id\":2,\"subscribe\":" + topic_text + ",\"keyed\":true,\"have\":\"" + tok + "\"}")
     ft_must(!again.contains("\"same\"") && again.contains("\"delta\"") && again.contains("\"kept\":true"), topic.name + ": kept delta, never same: " + again)
     let ops = match base_codec::json_get(ft_parse(again), "delta") {
@@ -507,4 +507,98 @@ test "router: a subscription answered Waiting takes its from and have with its f
     Some(CoreEvent::Value(_, _, _)) => ()
     _ => ft_must(false, "after switch_db whole")
   }
+}
+
+fn ft_workspace_page(n : Int) -> Topic {
+  Topic::{ name: "workspace", params: [("workspace", base_codec::json_str("ws-" + n.to_string()))] }
+}
+
+fn ft_page_read(router : Slice1Router, id : Int64, topic : Topic, have : Option[String] = None) -> Option[CoreEvent] {
+  router.handle(CoreRequest::Subscribe(id, topic, false, None, have, SubGen::none()))
+}
+
+fn ft_page_keep(router : Slice1Router, id : Int64) -> String {
+  match router.handle(CoreRequest::Unsubscribe(id, true, true)) {
+    Some(CoreEvent::Unsubscribed(_, Some(token))) => token
+    _ => panic("expected a kept value")
+  }
+}
+
+test "router: remembered values are bounded, consumed, scoped, and use opaque object tokens" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"))
+  let count = [0]
+  let body = StringBuilder::new()
+  for _ in 0..<300 { body.write_string("abc ") }
+  let text = body.to_string()
+  r.set_topic_evaluator(fn(id : Int64, _topic : Topic) -> Option[CoreEvent] {
+    Some(CoreEvent::Value(id, base_codec::json_obj([("body", base_codec::json_str(text)), ("n", base_codec::json_int(count[0]))]), None))
+  })
+  let kept : Array[String] = []
+  for i in 0..<98 {
+    let id = i.to_int64()
+    let _ = ft_page_read(r, id, ft_workspace_page(i))
+    kept.push(ft_page_keep(r, id))
+  }
+  ft_must(r.kept_count() == 96 && kept[0] != kept[1], "96 entries and distinct tokens for equal objects")
+  count[0] = 1
+  for i in 0..<2 {
+    match ft_page_read(r, i.to_int64(), ft_workspace_page(i), have=Some(kept[i])) {
+      Some(CoreEvent::Value(_, _, _)) => ()
+      _ => panic("evicted entries go whole")
+    }
+  }
+  match ft_page_read(r, 2L, ft_workspace_page(2), have=Some(kept[2])) {
+    Some(CoreEvent::Delta(_, ops, None, true)) => {
+      ft_must(ops.length() == 1, "the only change is sent as a plain delta")
+    }
+    _ => panic("expected the kept delta")
+  }
+  let _ = r.handle(CoreRequest::Unsubscribe(2L, true, false))
+  match ft_page_read(r, 2L, ft_workspace_page(2), have=Some(kept[2])) {
+    Some(CoreEvent::Value(_, _, _)) => ()
+    _ => panic("the previous first reply consumed the old value")
+  }
+  match ft_page_read(r, 3L, ft_workspace_page(3), have=Some("foreign00:1")) {
+    Some(CoreEvent::Value(_, _, _)) => ()
+    _ => panic("a foreign token goes whole")
+  }
+  match ft_page_read(r, 3L, ft_workspace_page(3), have=Some(kept[3])) {
+    Some(CoreEvent::Value(_, _, _)) => ()
+    _ => panic("a wrong token still consumes the old value")
+  }
+}
+
+test "router: request replacement isolates subscriptions and a refusal clears the last sent value" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"))
+  let bad = [false]
+  r.set_topic_evaluator(fn(id : Int64, topic : Topic) -> Option[CoreEvent] {
+    if bad[0] && same_but_limit(topic, ft_workspace_page(1)) {
+      Some(CoreEvent::Err(id, CoreError::{ code: "unavailable", message: "Try again." }))
+    } else {
+      Some(CoreEvent::Value(id, base_codec::json_obj(topic.params), None))
+    }
+  })
+  let _ = ft_page_read(r, 1L, ft_workspace_page(0))
+  let _ = ft_page_read(r, 2L, ft_workspace_page(0))
+  let _ = ft_page_read(r, 1L, ft_workspace_page(1))
+  let active = r.active_subs_snapshot()
+  ft_must(active.length() == 2 && same_but_limit(active[0].1, ft_workspace_page(1)), "the first id was replaced")
+  bad[0] = true
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Err(_, e)) => ft_must(e.code == "unavailable", "the failing observer sees the source error")
+    _ => panic("expected the refusal")
+  }
+  ft_must(r.refresh_sub(1L).is_none() && r.refresh_sub(2L).is_none(), "duplicate refusal and unaffected observer stay quiet")
+  bad[0] = false
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(_, payload, _)) => ft_must(json_equal(payload, base_codec::json_obj(ft_workspace_page(1).params)), "a recovered observer gets a whole value")
+    _ => panic("expected a full reply after the refusal")
+  }
+  let _ = r.handle(CoreRequest::Unsubscribe(1L, true, false))
+  let _ = r.handle(CoreRequest::Unsubscribe(1L, true, false))
+  ft_must(r.active_subs_snapshot().length() == 1 && r.refresh_sub(1L).is_none(), "a dropped id stops refreshing")
 }

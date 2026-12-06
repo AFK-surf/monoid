@@ -89,8 +89,8 @@ fn ch_ov1() -> String {
 
 /// A core of account `u-alice` (lin@example.com), owner of workspace `CH_WS` (Core) with stations Maple (`st1`), Elm
 /// (`st2`) and Oak (`st3`), Maple's overview `CH_OV1` held, every station's link up, the wall clock at 1 000 000.
-fn ch_core(rt : effect::Runtime, st1 : ChStation) -> ClientCore {
-  let sim_db = SimAccountDb::new(rt)
+fn ch_core(rt : effect::Runtime, st1 : ChStation, backing : Option[SimAccountDb] = None) -> ClientCore {
+  let sim_db = match backing { Some(db) => db; None => SimAccountDb::new(rt) }
   let db = match sql::Sql::open(sim_db.sh, "acct-choose") {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => panic("sql open failed")
