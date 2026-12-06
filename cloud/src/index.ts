@@ -238,11 +238,13 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   // Installing a station: the installer, and the releases it gets; the apps' builds, for their updaters. The installer
   // gets the test channel's release with ?channel=beta (or STILLFAIL_CHANNEL=beta where it runs), and by default when
   // fetched from the test channel's host; either way the station joins PUBLIC_ORIGIN.
-  if ((onPublic || onBeta) && request.method === "GET") {
+  if ((onPublic || onBeta) && (request.method === "GET" || request.method === "HEAD")) {
     const channel = url.searchParams.get("channel") === "beta" || (onBeta && url.searchParams.get("channel") !== "stable") ? "beta" : "stable";
-    if (path === "/install.sh") return new Response(installScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" } });
-    if (path === "/install-tui.sh") return new Response(tuiInstallScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" } });
-    if (path === "/install.ps1") return new Response(windowsInstallScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    if (request.method === "GET") {
+      if (path === "/install.sh") return new Response(installScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" } });
+      if (path === "/install-tui.sh") return new Response(tuiInstallScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" } });
+      if (path === "/install.ps1") return new Response(windowsInstallScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
     // The beta Android apps built from #1194 (4608) until #1263 ask their feed's beta twice (their feed android/beta,
     // to which a beta's core adds /beta): theirs is the beta feed, for them to update to a build that asks it right.
     const asked = /^\/releases\/(.+)$/.exec(path)?.[1];

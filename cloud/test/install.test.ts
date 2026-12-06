@@ -50,6 +50,10 @@ test("an update started inside the station restarts it in the background, and on
 
 test("the releases bucket serves the station's releases and the apps' builds, and nothing else", () => {
   assert.equal(releaseType("stillfail-station-linux-x64.tar.gz"), "application/gzip");
+  assert.equal(releaseType("stillfail-station-linux-x64.tar.xz"), "application/x-xz");
+  assert.equal(releaseType("beta/stillfail-station-darwin-arm64.tar.xz"), "application/x-xz");
+  assert.equal(sharedRelease("stillfail-station-darwin-arm64.tar.xz"), true);
+  assert.equal(sharedRelease("beta/stillfail-station-linux-arm64.tar.xz"), true);
   // The last release from before the rename, for installers from before it.
   assert.equal(releaseType("ember-station-linux-x64.tar.gz"), null);
   assert.equal(releaseType("other-station-linux-x64.tar.gz"), null);
@@ -337,7 +341,7 @@ test("the release says which channel it came from, for the station to go back fr
   try {
     const beta = m.run(["tok"], { STILLFAIL_CHANNEL: "beta" });
     assert.equal(beta.status, 0, beta.out);
-    assert.match(beta.said, /curl .*\/releases\/beta\/stillfail-station-darwin-arm64\.tar\.gz/);
+    assert.match(beta.said, /curl .*\/releases\/beta\/stillfail-station-darwin-arm64\.tar\.xz/);
     assert.equal(readFileSync(join(m.home, ".stillfail", "app", "CHANNEL"), "utf8"), "beta\n");
     // In a workspace now: updated without a token, on a channel it does not know (the stable one).
     mkdirSync(join(m.home, ".stillfail", "mesh"), { recursive: true });
@@ -565,12 +569,13 @@ printf 200
 `, { mode: 0o755 });
   };
   const pauses = { STILLFAIL_DOWNLOAD_PAUSES: "0 0 0" };
-  for (const [name, said, ok, tries] of [
-    ["broken twice", ["35", "35"], true, 3],
-    ["a gateway's 503, then broken", ["503", "35"], true, 3],
-    ["broken every time", ["35", "35", "35", "35"], false, 4],
-    ["not found", ["404"], false, 1],
-    ["a server's error", ["500"], false, 1],
+  for (const [name, said, ok, tries, agains] of [
+    ["broken twice", ["35", "35"], true, 3, 2],
+    ["a gateway's 503, then broken", ["503", "35"], true, 3, 2],
+    ["broken every time", ["35", "35", "35", "35"], false, 4, 3],
+    ["not found (.tar.xz falls back to .tar.gz)", ["404", "404"], false, 2, 0],
+    ["tar.xz 404 falls back to tar.gz", ["404"], true, 2, 0],
+    ["a server's error", ["500"], false, 1, 0],
   ] as const) {
     const m = machine();
     try {
@@ -578,7 +583,7 @@ printf 200
       const done = m.run(["tok"], pauses);
       assert.equal(done.status === 0, ok, `${name}: ${done.out}`);
       assert.equal(done.said.match(/^curl /gm)?.length, tries, `${name}: ${done.said}`);
-      assert.equal(done.out.match(/下载中断，0 秒后重试/g)?.length ?? 0, tries - 1, `${name}: ${done.out}`);
+      assert.equal(done.out.match(/下载中断，0 秒后重试/g)?.length ?? 0, agains, `${name}: ${done.out}`);
       assert.equal(existsSync(join(m.home, ".stillfail", "app", "VERSION")), ok, name);
     } finally {
       m.done();
@@ -2133,4 +2138,130 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
     ms.done();
   }
 });
+
+test("install.sh download() uses parallel byte ranges, resumes mid-chunk disconnects, and restarts cleanly on ETag change", async (t) => {
+  const { createServer } = await import("node:http");
+  const { execFile } = await import("node:child_process");
+  const script = installScript("https://app.still.fail", "stable", "en");
+  const startIdx = script.indexOf("dl_size()");
+  const endIdx = script.indexOf("sha256_of()");
+  assert.ok(startIdx > 0 && endIdx > startIdx, "download helpers found");
+  const dlBlock = script.slice(startIdx, endIdx);
+
+  const payloadV1 = Buffer.alloc(64 * 1024);
+  for (let i = 0; i < payloadV1.length; i++) payloadV1[i] = (i * 13 + (i >> 7)) & 255;
+  const payloadV2 = Buffer.alloc(64 * 1024);
+  for (let i = 0; i < payloadV2.length; i++) payloadV2[i] = ((i * 29 + 7) ^ (i >> 5)) & 255;
+
+  let activePayload = payloadV1;
+  let activeEtag = '"etag-v1"';
+  let dropOffsets = new Set<number>();
+  let flipAfterRequests = 0;
+  let requestCount = 0;
+  const seenRanges: string[] = [];
+
+  const server = createServer((req, res) => {
+    requestCount++;
+    if (flipAfterRequests > 0 && requestCount === flipAfterRequests) {
+      activePayload = payloadV2;
+      activeEtag = '"etag-v2"';
+    }
+    const range = req.headers.range;
+    const ifRange = req.headers["if-range"];
+    if (range) seenRanges.push(`${range}|${ifRange ?? ""}`);
+    if (range && (!ifRange || ifRange === activeEtag)) {
+      const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+      if (m) {
+        const s = Number(m[1]);
+        const e = m[2] ? Math.min(Number(m[2]), activePayload.length - 1) : activePayload.length - 1;
+        if (s >= activePayload.length || s > e) {
+          res.writeHead(416, { "content-range": `bytes */${activePayload.length}` }).end();
+          return;
+        }
+        const slice = activePayload.subarray(s, e + 1);
+        res.writeHead(206, {
+          "content-type": "application/octet-stream",
+          "accept-ranges": "bytes",
+          etag: activeEtag,
+          "content-range": `bytes ${s}-${e}/${activePayload.length}`,
+          "content-length": String(slice.length),
+        });
+        if (dropOffsets.has(s) && slice.length > 4096) {
+          dropOffsets.delete(s);
+          res.write(slice.subarray(0, 4096), () => res.socket?.destroy());
+          return;
+        }
+        res.end(slice);
+        return;
+      }
+    }
+    res.writeHead(200, {
+      "content-type": "application/octet-stream",
+      "accept-ranges": "bytes",
+      etag: activeEtag,
+      "content-length": String(activePayload.length),
+    });
+    if (dropOffsets.has(-1)) {
+      dropOffsets.delete(-1);
+      res.write(activePayload.subarray(0, 8192), () => res.socket?.destroy());
+      return;
+    }
+    res.end(activePayload);
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/releases/test.tar.xz`;
+  const dir = mkdtempSync(join(tmpdir(), "dl-range-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const runner = join(dir, "run.sh");
+  writeFileSync(runner, `#!/bin/sh\nset -eu\ntmp="${dir}/tmp"\nmkdir -p "$tmp"\n${dlBlock}\ndownload "$1" "$2" -fL --progress-bar\n`, { mode: 0o755 });
+
+  const runDl = (out: string, env: Record<string, string>) =>
+    new Promise<{ code: number; out: string }>((resolve) =>
+      execFile("sh", [runner, url, out], { env: { ...process.env, STILLFAIL_DOWNLOAD_PAUSES: "0 0 0", ...env }, timeout: 30_000 }, (e, stdout, stderr) =>
+        resolve({ code: e ? ((e as { code?: number }).code ?? 1) : 0, out: stdout + stderr }),
+      ),
+    );
+
+  // 1. Parallel 4-chunk download with mid-chunk disconnects at chunks 1 (16384) and 2 (32768).
+  activePayload = payloadV1;
+  activeEtag = '"etag-v1"';
+  dropOffsets = new Set([16384, 32768]);
+  flipAfterRequests = 0;
+  requestCount = 0;
+  seenRanges.length = 0;
+  const out1 = join(dir, "out1.bin");
+  const r1 = await runDl(out1, { STILLFAIL_DOWNLOAD_JOBS: "4", STILLFAIL_DOWNLOAD_MIN_PARALLEL: "16384" });
+  assert.equal(r1.code, 0, r1.out);
+  assert.equal(sha256Of(out1), createHash("sha256").update(payloadV1).digest("hex"), "parallel assembled bytes match");
+  // Verify chunk 1 resumed at 16384+4096=20480 and chunk 2 at 32768+4096=36864 with If-Range.
+  assert.ok(seenRanges.some((x) => x.startsWith("bytes=20480-32767|\"etag-v1\"")), `expected resume at 20480: ${seenRanges.join(", ")}`);
+  assert.ok(seenRanges.some((x) => x.startsWith("bytes=36864-49151|\"etag-v1\"")), `expected resume at 36864: ${seenRanges.join(", ")}`);
+
+  // 2. ETag changes mid-download: If-Range mismatch triggers 200 and clean restart onto v2.
+  activePayload = payloadV1;
+  activeEtag = '"etag-v1"';
+  dropOffsets = new Set();
+  flipAfterRequests = 3;
+  requestCount = 0;
+  seenRanges.length = 0;
+  const out2 = join(dir, "out2.bin");
+  const r2 = await runDl(out2, { STILLFAIL_DOWNLOAD_JOBS: "4", STILLFAIL_DOWNLOAD_MIN_PARALLEL: "16384" });
+  assert.equal(r2.code, 0, r2.out);
+  assert.equal(sha256Of(out2), createHash("sha256").update(payloadV2).digest("hex"), "ETag change restarted cleanly to v2");
+
+  // 3. Single-stream resume when STILLFAIL_DOWNLOAD_JOBS=1 and initial 200 drops after 8192 bytes.
+  activePayload = payloadV1;
+  activeEtag = '"etag-v1"';
+  dropOffsets = new Set([-1]);
+  flipAfterRequests = 0;
+  requestCount = 0;
+  seenRanges.length = 0;
+  const out3 = join(dir, "out3.bin");
+  const r3 = await runDl(out3, { STILLFAIL_DOWNLOAD_JOBS: "1" });
+  assert.equal(r3.code, 0, r3.out);
+  assert.equal(sha256Of(out3), createHash("sha256").update(payloadV1).digest("hex"), "single-stream resumed bytes match");
+  assert.ok(seenRanges.some((x) => x.startsWith("bytes=8192-|\"etag-v1\"")), `expected single-stream resume at 8192: ${seenRanges.join(", ")}`);
+});
+
 

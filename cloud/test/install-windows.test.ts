@@ -305,7 +305,9 @@ test("the Windows installer downloads only through Download, which tries again o
   // Every download is its: none left to Invoke-WebRequest once.
   assert.equal(script.replace(fn, "").match(/Invoke-WebRequest/g), null);
   assert.match(fn, /\$status -notin 502, 503, 504/);
-  assert.match(fn, /@\(1, 2, 4\)/);
+  assert.match(fn, /@\(1, 2, 4, 4, 8, 8, 10, 10\)/);
+  assert.match(fn, /If-Range/);
+  assert.match(fn, /RunspaceFactory/);
 });
 
 test("a Windows download broken on the way or by a gateway is tried again; a refusal, or one broken every time, fails", { skip: !powershell && "no PowerShell" }, async (t) => {
