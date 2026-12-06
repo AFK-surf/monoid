@@ -48,6 +48,7 @@ This file holds rules only. What each source does, and which `client/core-ts` fi
 - A station request that may have been sent but has no known answer is never taken as refused: it is held until the station says what happened.
 - Nothing here polls the cloud or a station: what changes is told by events, a link opening again, or the page first showing it (root `AGENTS.md`). A timer is only for a backoff, a deadline or a debounce.
 - `core_runtime` answers no `client/core-ts/src/protocol.ts` topic with a static placeholder: `test/sfreplay-audit.test.mjs` holds the ledger's `static-stub` at 0 (`node pion/client-core/scripts/coverage-ledger.mjs` counts what is missing).
+- `chatWatch` follows at most three running agents of the watched chat even while the app is hidden, over the existing transcript stream; its watch is let go as the last subscription ends, the chat leaves the list or access is lost, and a chat is declared absent only after the workspace roster and the first chat list came.
 - Last contact writes use the account's delayed SQLite commit. A station's cadence timer saves its latest observation. Link teardown, account switch and stop commit pending contact writes.
 - A connection shares one bounded kept-value store between the router and the runtime topics. A first reply consumes the saved delta base. Tokens for objects identify a value in this connection's run.
 
