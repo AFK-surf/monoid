@@ -12,10 +12,12 @@
 // HOT_PATHS_PRINT=1 prints what each took (bench/hot-paths.ts compares them with a core from before).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { merge } from "../src/entries.ts";
 import { KEPT } from "../src/db/kept.ts";
 import { current as currentLang, holdLanguage, setCurrent as setLanguage, t as words } from "../src/i18n.ts";
 import { spent, spentClock } from "../src/spent.ts";
+import { ed25519Ok, forgetVerifiedHere, keepVerified } from "../src/vault/verified.ts";
 import { work } from "../src/work.ts";
 import { link, overview, rows, sessions, setup, threads, ui, workspace } from "./views-rig.ts";
 
@@ -486,5 +488,106 @@ test("chat_opened_memoized_across_parent_streaming_and_row_updates", async () =>
     assert.equal(afterLang.opened.find((x: J) => x.session === "sub-20")?.note, words("core-views.search.archived"));
   } finally {
     setLanguage(prevLang);
+  }
+});
+
+test("led_subchat_and_filtered_window_writes_do_not_invalidate_unrelated_chat_lists", async () => {
+  const ids = ["a", "b"];
+  const { t, u, now } = await listed(ids, 20);
+  const WATCHING = { topic: "chats", scope: "ws", watching: true };
+  const HIDDEN = { topic: "chats", scope: "ws", hidden: true };
+  t.window(WATCHING, 30);
+  t.window(HIDDEN, 30);
+  t.subscribe(2, WATCHING);
+  t.subscribe(3, HIDDEN);
+  await t.read(u, 1);
+
+  const runs = statements(t, ids.map((id) => `ws/${id}`));
+  const baseA = Array.from({ length: 20 }, (_, i) => row("ws/a", i, now - (i * ids.length) * 60_000));
+  // 1) Inserting and updating a led sub-chat must run 0 window/counts queries on all three lists.
+  const ledRow: J = {
+    id: "led-1",
+    session: "led-1",
+    thread: 901,
+    title: "子会话 1",
+    agents: [agent("led-1", true)],
+    opener: { session: "a-0", led: true },
+    last: null,
+    unread: false,
+    mine: false,
+    lastActiveAt: Math.trunc(now + 1000),
+    connect: null,
+    origin: null,
+  };
+  t.set(rows("ws/a"), [...baseA, ledRow]);
+  await t.read(u, 1);
+  t.set(rows("ws/a"), [...baseA, { ...ledRow, title: "子会话 1 改", lastActiveAt: Math.trunc(now + 2000) }]);
+  await t.read(u, 1);
+  assert.deepEqual([...runs], [], "led sub-chat writes must not re-run window or counts queries");
+
+  // 2) Updating an ordinary (non-watched, non-hidden) chat must NOT run windowWatched/countsWatched or windowHidden/countsHidden.
+  const touched = [...baseA];
+  touched[0] = { ...touched[0], title: "普通更新", lastActiveAt: Math.trunc(now + 3000) };
+  t.set(rows("ws/a"), [...touched, ledRow]);
+  await t.read(u, 1);
+  for (const k of runs.keys()) {
+    assert.ok(!k.startsWith("$chat-window-watched") && !k.startsWith("$chat-counts-watched"), `ordinary chat must not run ${k}`);
+    assert.ok(!k.startsWith("$chat-window-hidden") && !k.startsWith("$chat-counts-hidden"), `ordinary chat must not run ${k}`);
+  }
+  runs.clear();
+
+  // 3) Adding a watch uses windowWatched/countsWatched and populates WATCHING; marking hidden uses windowHidden/countsHidden.
+  const watchedRow = {
+    ...touched[1],
+    agents: [{ ...agent("a-1", false), watch: { names: ["ci-watch"] } }],
+    lastActiveAt: Math.trunc(now + 4000),
+  };
+  const hiddenRow = { ...touched[2], hidden: true, lastActiveAt: Math.trunc(now + 5000) };
+  touched[1] = watchedRow;
+  touched[2] = hiddenRow;
+  t.set(rows("ws/a"), [...touched, ledRow]);
+  await t.read(u, 1);
+  assert.equal(value(t, WATCHING).days.flatMap((d: J) => d.items).length, 1);
+  assert.equal(value(t, HIDDEN).days.flatMap((d: J) => d.items).length, 1);
+  assert.ok([...runs.keys()].some((k) => k.startsWith("$chat-window-watched")), `watching list must read via windowWatched: ${JSON.stringify([...runs.keys()])}`);
+  assert.ok([...runs.keys()].some((k) => k.startsWith("$chat-window-hidden")), `hidden list must read via windowHidden: ${JSON.stringify([...runs.keys()])}`);
+});
+
+test("verified_cache_hot_hit_skips_kept_get_and_persists_once_per_store", () => {
+  const priv = new Uint8Array(32).fill(7);
+  const pub = ed25519.getPublicKey(priv);
+  const msg = new TextEncoder().encode("verified-hot-hit-test");
+  const sig = ed25519.sign(msg, priv);
+  forgetVerifiedHere();
+  keepVerified(null);
+  try {
+    assert.equal(ed25519Ok(sig, msg, pub), true);
+    let gets1 = 0;
+    let puts1 = 0;
+    const map1 = new Map<string, boolean>();
+    keepVerified({
+      get(k) { gets1++; return map1.get(k); },
+      put(k, v) { puts1++; map1.set(k, v); },
+    });
+    assert.equal(ed25519Ok(sig, msg, pub), true);
+    assert.equal(gets1, 1);
+    assert.equal(puts1, 1);
+    for (let i = 0; i < 20; i++) assert.equal(ed25519Ok(sig, msg, pub), true);
+    assert.equal(gets1, 1, "hot in-memory hits must not call kept.get again");
+    assert.equal(puts1, 1);
+    let gets2 = 0;
+    let puts2 = 0;
+    const map2 = new Map<string, boolean>();
+    keepVerified({
+      get(k) { gets2++; return map2.get(k); },
+      put(k, v) { puts2++; map2.set(k, v); },
+    });
+    assert.equal(ed25519Ok(sig, msg, pub), true);
+    assert.equal(ed25519Ok(sig, msg, pub), true);
+    assert.equal(gets2, 1, "new backing store is checked once then skipped on hot hits");
+    assert.equal(puts2, 1);
+  } finally {
+    keepVerified(null);
+    forgetVerifiedHere();
   }
 });

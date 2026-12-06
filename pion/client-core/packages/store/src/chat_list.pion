@@ -49,10 +49,10 @@ pub fn keyed_apart(apart : Array[String]) -> String {
 
 pub fn sql_chat_window() -> String {
   "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord " +
-  "FROM chat AS c " +
-  "WHERE c.archived = 0 AND instr(?1, char(1) || c.station || char(1)) > 0 " +
-  "AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) " +
-  "AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1) " +
+  "FROM chat AS c INDEXED BY chat_recent " +
+  "WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) " +
+  "AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND (?4 = 0 OR c.watched = 1) " +
+  "AND instr(?1, char(1) || c.station || char(1)) > 0 " +
   "AND (?5 = '' OR c.thread IS NULL OR instr(?5, char(1) || c.station || char(2) || c.thread || char(1)) = 0) " +
   "AND (?6 = '' OR c.session IS NULL OR instr(?6, char(1) || c.station || char(2) || c.session || char(1)) = 0) " +
   "ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?7"
@@ -61,9 +61,9 @@ pub fn sql_chat_window() -> String {
 pub fn sql_chat_unread_window() -> String {
   "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord " +
   "FROM chat AS c INDEXED BY chat_unread " +
-  "WHERE c.archived = 0 AND c.unread = 1 AND instr(?1, char(1) || c.station || char(1)) > 0 " +
-  "AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) " +
-  "AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1) " +
+  "WHERE c.archived = 0 AND c.unread = 1 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) " +
+  "AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND (?4 = 0 OR c.watched = 1) " +
+  "AND instr(?1, char(1) || c.station || char(1)) > 0 " +
   "AND (?5 = '' OR c.thread IS NULL OR instr(?5, char(1) || c.station || char(2) || c.thread || char(1)) = 0) " +
   "AND (?6 = '' OR c.session IS NULL OR instr(?6, char(1) || c.station || char(2) || c.session || char(1)) = 0) " +
   "ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?7"

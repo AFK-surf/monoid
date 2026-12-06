@@ -236,14 +236,15 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     }
     return shell::AskResult::Ok(base_codec::json_arr(rows))
   }
-  if stmt == store::sql_chat_window() {
+  if stmt == store::sql_chat_window() || stmt == store::sql_chat_window_watched() || stmt == store::sql_chat_window_hidden() {
+    let with_proj = stmt != store::sql_chat_window()
     let in_ord = vt_param_str(p, 0)
     let mine = vt_param_int(p, 1)
     let hidden = vt_param_int(p, 2)
     let watching = vt_param_int(p, 3)
-    let apart_th = vt_param_str(p, 4)
-    let apart_sess = vt_param_str(p, 5)
-    let limit = vt_param_int(p, 6)
+    let apart_th = vt_param_str(p, if with_proj { 6 } else { 4 })
+    let apart_sess = vt_param_str(p, if with_proj { 7 } else { 5 })
+    let limit = vt_param_int(p, if with_proj { 8 } else { 6 })
     let matched : Array[FakeChatEntry] = []
     for i in 0..<self.chats.length() {
       let c = self.chats[i]
@@ -286,14 +287,15 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
         base_codec::json_num(c.ord),
       ]))
     }
-  } else if stmt == store::sql_chat_counts() || stmt.starts_with("SELECT * FROM (SELECT count(*),sum(c.state") {
+  } else if stmt == store::sql_chat_counts() || stmt == store::sql_chat_counts_watched() || stmt == store::sql_chat_counts_hidden() || stmt.starts_with("SELECT * FROM (SELECT count(*),sum(c.state") {
     // (a station's count of the window's rows but those apart; nothing here runs)
     let stations = vt_stations(p)
     let mine = vt_param_int(p, 1)
     let hidden = vt_param_int(p, 2)
     let watching = vt_param_int(p, 3)
-    let apart_th = vt_param_str(p, 4)
-    let apart_sess = vt_param_str(p, 5)
+    let with_proj = stmt.contains("?5 = 0")
+    let apart_th = vt_param_str(p, if with_proj { 6 } else { 4 })
+    let apart_sess = vt_param_str(p, if with_proj { 7 } else { 5 })
     let counts : Map[String, Int] = Map::new()
     for i in 0..<self.chats.length() {
       let c = self.chats[i]
@@ -1154,6 +1156,43 @@ test "project_chat: a message from before cards, with top-level options only, as
   let dec = match base_codec::json_get(m, "decision") { Some(d) => d; None => panic("a decision") }
   assert(!j_bool(dec, "resolved"))
   assert(j_bool(m, "asked"))
+}
+
+test "RowsMemo::row_told skips invalidating lists for led sub-chats and non-watched chats on watching lists" {
+  let memo = RowsMemo::new()
+  let q_all = store::ChatWindowQuery::{ stations: ["ws/st"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 30 }
+  let q_watch = store::ChatWindowQuery::{ stations: ["ws/st"], mine: false, hidden: 0, watching: true, apart_threads: [], apart_sessions: [], limit: 30 }
+  let f = store::chat_list_filter_none()
+  let l_all = memo.list_for("all")
+  l_all.query = Some(q_all)
+  l_all.filter = f
+  l_all.body = Some(base_codec::json_obj([]))
+  l_all.window = Some([])
+  l_all.counts.set("ws/st", (5, 1))
+  let l_watch = memo.list_for("watch")
+  l_watch.query = Some(q_watch)
+  l_watch.filter = f
+  l_watch.body = Some(base_codec::json_obj([]))
+  l_watch.window = Some([])
+  l_watch.counts.set("ws/st", (1, 0))
+  // 1) A led sub-chat insert/update/delete must not invalidate either list.
+  let led_a = parse_json_or_null("{\"id\":\"sub-1\",\"opener\":{\"led\":true,\"session\":\"p\"},\"agents\":[{\"key\":\"a\",\"watch\":{\"names\":[\"w\"]}}]}")
+  let led_b = parse_json_or_null("{\"id\":\"sub-1\",\"opener\":{\"led\":true,\"session\":\"p\"},\"title\":\"t2\",\"agents\":[{\"key\":\"a\",\"watch\":{\"names\":[\"w\"]}}]}")
+  memo.row_told("ws/st", "sub-1", None, Some(led_a))
+  memo.row_told("ws/st", "sub-1", Some(led_a), Some(led_b))
+  memo.row_told("ws/st", "sub-1", Some(led_b), None)
+  assert(l_all.body.is_some() && l_all.window.is_some() && l_all.counts.contains("ws/st"))
+  assert(l_watch.body.is_some() && l_watch.window.is_some() && l_watch.counts.contains("ws/st"))
+  // 2) An ordinary (non-watched) chat update invalidates `all` but NOT `watching`.
+  let ord_a = parse_json_or_null("{\"id\":\"c-1\",\"title\":\"old\",\"lastActiveAt\":100,\"agents\":[]}")
+  let ord_b = parse_json_or_null("{\"id\":\"c-1\",\"title\":\"new\",\"lastActiveAt\":200,\"agents\":[]}")
+  memo.row_told("ws/st", "c-1", Some(ord_a), Some(ord_b))
+  assert(l_all.body.is_none() && l_all.window.is_none())
+  assert(l_watch.body.is_some() && l_watch.window.is_some() && l_watch.counts.contains("ws/st"))
+  // 3) Adding a watch to that chat MUST invalidate `watching`.
+  let ord_w = parse_json_or_null("{\"id\":\"c-1\",\"title\":\"new\",\"lastActiveAt\":200,\"agents\":[{\"key\":\"a\",\"watch\":{\"names\":[\"w\"]}}]}")
+  memo.row_told("ws/st", "c-1", Some(ord_b), Some(ord_w))
+  assert(l_watch.body.is_none() && l_watch.window.is_none() && !l_watch.counts.contains("ws/st"))
 }
 
 fn vt_stations(p : Array[base_codec::Json]) -> Array[String] {

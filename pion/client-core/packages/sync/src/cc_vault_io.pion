@@ -123,11 +123,7 @@ fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force :
     let plain_items = if vault_ok_status(pst) { Some(vj_arr(base_codec::json_get(plain, "items"))) } else { None }
     if plain_items.is_some() || pst == 404 {
       let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
-        for f in h.map("plain") {
-          if vj_field(f.1, "station") == Some(station) {
-            h.set_in("plain", f.0, None)
-          }
-        }
+        let next_plain : Array[(String, base_codec::Json)] = []
         match plain_items {
           Some(xs) => {
             for i in xs {
@@ -135,7 +131,7 @@ fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force :
                 Some(id) => {
                   let row = vj_fields(Some(i)).copy()
                   base_codec::json_obj_set(row, "station", base_codec::json_str(station))
-                  h.set_in("plain", id, Some(base_codec::json_obj(row)))
+                  base_codec::json_obj_set(next_plain, id, base_codec::json_obj(row))
                 }
                 None => ()
               }
@@ -143,16 +139,47 @@ fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force :
           }
           None => ()
         }
-        let on : Array[base_codec::Json] = []
-        for s in h.strings("plainOn") {
-          if s != station {
-            on.push(base_codec::json_str(s))
+        let mut plain_differs = false
+        let mut old_count = 0
+        for f in h.map("plain") {
+          if vj_field(f.1, "station") == Some(station) {
+            old_count += 1
+            match base_codec::json_obj_get(next_plain, f.0) {
+              Some(v) => if !base_codec::json_eq(f.1, v) { plain_differs = true }
+              None => plain_differs = true
+            }
           }
         }
-        if plain_items.is_some() {
-          on.push(base_codec::json_str(station))
+        if plain_differs || old_count != next_plain.length() {
+          for f in h.map("plain") {
+            if vj_field(f.1, "station") == Some(station) {
+              h.set_in("plain", f.0, None)
+            }
+          }
+          for f in next_plain {
+            h.set_in("plain", f.0, Some(f.1))
+          }
         }
-        h.put("plainOn", base_codec::json_arr(on))
+        let cur_on = h.strings("plainOn")
+        let had_on = cur_on.contains(station)
+        if plain_items.is_some() {
+          if !had_on {
+            let on : Array[base_codec::Json] = []
+            for s in cur_on {
+              on.push(base_codec::json_str(s))
+            }
+            on.push(base_codec::json_str(station))
+            h.put("plainOn", base_codec::json_arr(on))
+          }
+        } else if had_on {
+          let on : Array[base_codec::Json] = []
+          for s in cur_on {
+            if s != station {
+              on.push(base_codec::json_str(s))
+            }
+          }
+          h.put("plainOn", base_codec::json_arr(on))
+        }
         match (vj_field(plain, "lasts"), base_codec::json_get(plain, "lastsAt")) {
           (Some(l), Some(base_codec::Json::Num(at, _))) => if vault_core_scope(l) {
             let had = match h.held.get("plainLasts") {
