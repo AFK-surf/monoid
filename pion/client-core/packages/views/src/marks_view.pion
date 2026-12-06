@@ -3,6 +3,7 @@
 // using the SQLite partial index `chat_marked` (zero N+1 reads, zero 200-row cap) + `prefs` (`badgeKinds`, `failsGone`) + failed `outbox`.
 
 import "base_codec"
+import "i18n"
 import "sql"
 import "store"
 
@@ -137,15 +138,14 @@ fn marks_counts_tone(alert : Int, wait : Int, unread : Int) -> Option[String] {
 
 fn marks_counts_label(alert : Int, wait : Int, unread : Int, lang : String) -> String {
   let parts : Array[String] = []
-  let en = lang == "en"
   if alert > 0 {
-    parts.push(if en { alert.to_string() + " failed" } else { alert.to_string() + " 个出错" })
+    parts.push(i18n::tr(lang, "core-views.marks.alert", args=[("n", alert.to_string())]))
   }
   if wait > 0 {
-    parts.push(if en { wait.to_string() + " waiting for you" } else { wait.to_string() + " 个待你处理" })
+    parts.push(i18n::tr(lang, "core-views.marks.wait", args=[("n", wait.to_string())]))
   }
   if unread > 0 {
-    parts.push(if en { unread.to_string() + " unread" } else { unread.to_string() + " 个有新消息" })
+    parts.push(i18n::tr(lang, "core-views.marks.unread", args=[("n", unread.to_string())]))
   }
   let sb = StringBuilder::new()
   for i in 0..<parts.length() {
@@ -168,7 +168,7 @@ fn marks_item_urgency(kind : String) -> Int {
 }
 
 /// Project `workspaceMarks` topic across all workspaces in `db`.
-/// Uses the `chat_marked` SQLite partial index (`archived = 0 AND (tone IS NOT NULL OR asks = 1 OR unread = 1)`)
+/// Uses the `chat_marks` SQLite partial index (`archived = 0 AND (tone IS NOT NULL OR asks = 1)`) — 1:1 with `client/core-ts/src/db/schema.ts:725` and `chat-reads.ts:438`.
 /// so there is zero N+1 `get_chat_by_key` read amplification and no 200-row truncation.
 pub fn project_workspace_marks(
   db : sql::Sql,
@@ -176,12 +176,15 @@ pub fn project_workspace_marks(
   viewer_id : String = "",
   lang : String = "zh",
   prefs : Option[base_codec::Json] = None,
+  allow_workspace : Option[(String) -> Bool] = None,
+  allow_station : Option[(String) -> Bool] = None,
+  memo : Option[MarksMemo] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let ws_rows = match store::list_workspaces(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
-  let all_ov_rows = match store::list_stations(db, kind="overview") {
+  let all_ov_rows = match store::station_page_documents(db, "", "marks") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
@@ -194,15 +197,21 @@ pub fn project_workspace_marks(
     me_fields.push(("email", base_codec::json_str(viewer_email)))
   }
   let me_json = base_codec::json_obj(me_fields)
-  let marks_helper = ViewerMarks::new(viewer_email)
 
-  let ws_built : Array[(String, Int, Int, Int, Array[(String, base_codec::Json)])] = []
+  let kept = if db.is_read_only() { MarksMemo::new() } else { memo.unwrap_or(MarksMemo::new()) }
+  kept.set_viewer(viewer_id, viewer_email, lang)
+  let ws_built : Array[(String, MarksWorkspace)] = []
+  let active : Map[String, Bool] = Map::new()
   let mut total_badge = 0
 
   for wi in 0..<ws_rows.length() {
     let wr = ws_rows[wi]
     let wj = parse_json_or_null(wr.json)
     let ws_id = wr.id
+    match allow_workspace {
+      Some(pred) => if !pred(ws_id) { continue }
+      None => ()
+    }
     let ws_name = match j_opt_str(wj, "name") {
       Some(nm) => nm
       None => ws_id
@@ -213,6 +222,10 @@ pub fn project_workspace_marks(
     let st_names : Map[String, String] = Map::new()
     for si in 0..<st_rows.length() {
       let sr = st_rows[si]
+      match allow_station {
+        Some(pred) => if !pred(sr.address) { continue }
+        None => ()
+      }
       st_addrs.push(sr.address)
       let sj = parse_json_or_null(sr.json)
       let sname = match j_opt_str(sj, "name") {
@@ -275,40 +288,45 @@ pub fn project_workspace_marks(
       }
     }
 
+    let rows : Array[Array[MarkedRow]] = []
+    let dismissed : Array[base_codec::Json] = []
+    for key in fails_gone.keys() { dismissed.push(base_codec::json_str(key)) }
+    let inputs : Array[base_codec::Json] = [
+      base_codec::json_str(ws_name),
+      base_codec::json_str(j_str(wj, "emoji")), base_codec::json_str(j_str(wj, "icon")),
+      base_codec::json_arr(dismissed),
+      marks_badge_kinds_json(bk),
+    ]
+    for st in st_addrs {
+      let name = st_names.get(st).unwrap_or(st)
+      inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(name)]))
+      match kept.of_station(db, st, me_json, lang) {
+        sql::SqlResult::Ok(marked) => rows.push(marked)
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    for failed in unsent_list {
+      let (st, _, thread, message) = failed
+      inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(thread), message]))
+    }
+    let inputs_json = base_codec::json_arr(inputs)
+    active.set(ws_id, true)
+    match kept.workspaces.get(ws_id) {
+      Some(was) if marks_same_rows(was.rows, rows) && base_codec::json_eq(was.inputs, inputs_json) => {
+        total_badge += was.badge
+        ws_built.push((ws_id, was))
+        continue
+      }
+      _ => ()
+    }
+
     for si in 0..<st_addrs.length() {
       let st_addr = st_addrs[si]
-      let sname = match st_names.get(st_addr) {
-        Some(nm) => nm
-        None => st_addr
-      }
-      // 1. Indexed read of marked chats (uses `chat_marks` covering partial index: archived = 0 AND (tone IS NOT NULL OR asks = 1)).
-      let marked_rows = match db.all(
-        "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)",
-        params=[base_codec::json_str(st_addr)],
-      ) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(rs) => rs
-      }
-      for ci in 0..<marked_rows.length() {
-        let row_id = sql::col_text(marked_rows[ci], 0)
-        let row_last_active = sql::col_int64(marked_rows[ci], 1)
-        let raw = parse_json_or_null(sql::col_text(marked_rows[ci], 2))
-        if j_bool(raw, "archived") || is_led_subchat(raw) {
-          continue
-        }
-        let agents = j_arr(raw, "agents")
-        let mut is_mine = j_bool(raw, "mine")
-        if !is_mine {
-          match base_codec::json_get(raw, "creator") {
-            Some(c) => if is_viewer_person(c, marks_helper) { is_mine = true }
-            None => ()
-          }
-        }
-        let is_unread = match sql::col_opt_int64(marked_rows[ci], 3) {
-          Some(u) => u != 0L
-          None => j_bool(raw, "unread")
-        }
-        let thread_opt = j_opt_int(raw, "thread")
+      let sname = st_names.get(st_addr).unwrap_or(st_addr)
+      for row in rows[si] {
+        let is_mine = row.mine
+        let is_unread = row.unread
+        let thread_opt = row.thread
         let unsent_opt : Option[base_codec::Json] = match thread_opt {
           Some(th) => {
             let ob_key = st_addr + ":" + th.to_string()
@@ -322,29 +340,9 @@ pub fn project_workspace_marks(
           }
           None => None
         }
-        let is_watch = has_active_watch(agents)
-        let st_badge = row_state(agents)
-        let dec_opt = decision_for_viewer(raw, me_json)
-        let waits = dec_opt.is_some()
-        let raw_failed = is_mine && (match st_badge { Some("failed") => true; _ => false }) && started_by(raw, me_json)
-        let fail_key = if raw_failed { failure_key_of(st_addr, raw) } else { "" }
-        let is_done_unread = is_mine && is_unread && (match st_badge { Some("run") | Some("block") => false; _ => true })
-
-        let asked_opt : Option[String] = if unsent_opt.is_some() {
-          Some("alert")
-        } else if waits {
-          Some("wait")
-        } else if raw_failed {
-          Some("alert")
-        } else if is_done_unread {
-          Some("done")
-        } else {
-          None
-        }
-        let failure_opt : Option[String] = match (asked_opt, unsent_opt) {
-          (Some("alert"), None) => Some(fail_key)
-          _ => None
-        }
+        let is_watch = row.watch
+        let asked_opt = if unsent_opt.is_some() { Some("alert") } else { row.tone }
+        let failure_opt = if unsent_opt.is_none() && asked_opt == Some("alert") { row.failure } else { None }
         let tone_opt : Option[String] = match failure_opt {
           Some(fk) => if fails_gone.get(fk).is_some() { None } else { asked_opt }
           None => asked_opt
@@ -353,7 +351,7 @@ pub fn project_workspace_marks(
         match tone_opt {
           None => continue
           Some(tone) => {
-            let by_person = is_unread && tone == "done" && marks_said_by_person(raw)
+            let by_person = row.by_person && tone == "done"
             if tone == "alert" {
               alert_n += 1
               if is_mine { mine_alert += 1 }
@@ -377,43 +375,23 @@ pub fn project_workspace_marks(
             if !include_item {
               continue
             }
-            let title = match j_opt_str_any(raw, "title") {
-              Some(t) => t
-              None => ""
-            }
             let (text_out, what_out) = match unsent_opt {
               Some(um) => {
                 let preview = plain_text_preview(j_str(um, "text"), lang=lang)
-                let what = if preview.length() > 0 { preview } else if lang == "en" { "(File)" } else { "（文件）" }
-                let label_txt = if lang == "en" { "Not sent: " + what } else { "未发送：" + what }
+                let what = if preview.length() > 0 { preview } else { i18n::tr(lang, "core-views.file") }
+                let label_txt = i18n::tr(lang, "core-views.unsent", args=[("text", what)])
                 (label_txt, what)
               }
-              None => {
-                let last_preview = match base_codec::json_get(raw, "last") {
-                  Some(lo) => match j_opt_str_any(lo, "text") {
-                    Some(t) => plain_text_preview(t, lang=lang)
-                    None => j_str(lo, "preview")
-                  }
-                  None => ""
-                }
-                let state_text = match j_opt_str(raw, "stateText") {
-                  Some(st) => st
-                  None => last_preview
-                }
-                (state_text, state_text)
-              }
+              None => (row.text, row.text)
             }
-            let at_ms = match j_opt_int64(raw, "lastActiveAt") {
-              Some(v) => v
-              None => row_last_active
-            }
+            let at_ms = row.at
             let item_fields : Array[(String, base_codec::Json)] = [
               ("kind", base_codec::json_str(tone)),
               ("workspace", base_codec::json_str(ws_id)),
               ("station", base_codec::json_str(st_addr)),
               ("stationName", base_codec::json_str(sname)),
-              ("session", base_codec::json_str(row_id)),
-              ("title", base_codec::json_str(title)),
+              ("session", base_codec::json_str(row.id)),
+              ("title", base_codec::json_str(row.title)),
               ("text", base_codec::json_str(text_out)),
               ("what", base_codec::json_str(what_out)),
               ("at", base_codec::json_int64(at_ms)),
@@ -422,20 +400,10 @@ pub fn project_workspace_marks(
               Some(th) => item_fields.push(("thread", base_codec::json_int(th)))
               None => item_fields.push(("thread", base_codec::json_null()))
             }
-            match dec_opt {
-              Some(d) => match j_opt_int(d, "seq") {
-                Some(sq) => item_fields.push(("seq", base_codec::json_int(sq)))
-                None => ()
-              }
-              None => if tone == "done" {
-                match base_codec::json_get(raw, "last") {
-                  Some(lo) => match j_opt_int(lo, "seq") {
-                    Some(sq) => item_fields.push(("seq", base_codec::json_int(sq)))
-                    None => ()
-                  }
-                  None => ()
-                }
-              }
+            let seq = if row.waits { row.decision_seq } else if tone == "done" { row.last_seq } else { None }
+            match seq {
+              Some(sq) => item_fields.push(("seq", base_codec::json_int(sq)))
+              None => ()
             }
             match failure_opt {
               Some(fk) => if tone == "alert" {
@@ -463,8 +431,8 @@ pub fn project_workspace_marks(
         continue
       }
       let preview = plain_text_preview(j_str(m, "text"), lang=lang)
-      let what = if preview.length() > 0 { preview } else if lang == "en" { "(File)" } else { "（文件）" }
-      let label_txt = if lang == "en" { "Not sent: " + what } else { "未发送：" + what }
+      let what = if preview.length() > 0 { preview } else { i18n::tr(lang, "core-views.file") }
+      let label_txt = i18n::tr(lang, "core-views.unsent", args=[("text", what)])
       let at_ms = match j_opt_int64(m, "at") {
         Some(v) => v
         None => 0L
@@ -531,28 +499,30 @@ pub fn project_workspace_marks(
     }
     push_opt_str(mf, "workspaceEmoji", j_opt_str(wj, "emoji"))
     push_opt_str(mf, "workspaceIcon", j_opt_str(wj, "icon"))
-    ws_built.push((ws_id, alert_n, wait_n, unread_n, mf))
+    let built = MarksWorkspace::{ inputs: inputs_json, rows, fields: mf, alert: alert_n, wait: wait_n, unread: unread_n, badge }
+    kept.workspaces.set(ws_id, built)
+    ws_built.push((ws_id, built))
   }
 
-  // Compute cross-workspace `others` & `othersLabel` (`marks.ts:359-375`).
+  for ws_id in kept.workspaces.keys() {
+    if !active.contains(ws_id) { kept.forget_workspace(ws_id, []) }
+  }
+  // Sum once. Each workspace's "others" is the sum less its own contribution.
+  let mut alerts = 0
+  let mut waits = 0
+  let mut unread = 0
+  for pair in ws_built { alerts += pair.1.alert; waits += pair.1.wait; unread += pair.1.unread }
   let ws_entries : Array[(String, base_codec::Json)] = []
-  for i in 0..<ws_built.length() {
-    let (ws_id, _, _, _, mf) = ws_built[i]
-    let mut o_alert = 0
-    let mut o_wait = 0
-    let mut o_unread = 0
-    for j in 0..<ws_built.length() {
-      if j == i {
-        continue
-      }
-      o_alert += ws_built[j].1
-      o_wait += ws_built[j].2
-      o_unread += ws_built[j].3
-    }
+  for pair in ws_built {
+    let (ws_id, built) = pair
+    let mf = built.fields.copy()
+    let o_alert = alerts - built.alert
+    let o_wait = waits - built.wait
+    let o_unread = unread - built.unread
     match marks_counts_tone(o_alert, o_wait, o_unread) {
       Some(ot) => {
         let ol = marks_counts_label(o_alert, o_wait, o_unread, lang)
-        let full_ol = if lang == "en" { "Other workspaces: " + ol } else { "其他 workspace：" + ol }
+        let full_ol = i18n::tr(lang, "core-views.marks.others", args=[("label", ol)])
         mf.push(("others", base_codec::json_str(ot)))
         mf.push(("othersLabel", base_codec::json_str(full_ol)))
       }
@@ -564,16 +534,17 @@ pub fn project_workspace_marks(
   sql::SqlResult::Ok(base_codec::json_obj([
     ("workspaces", base_codec::json_obj(ws_entries)),
     ("badge", base_codec::json_int(total_badge)),
-    (
-      "badgeKinds",
-      base_codec::json_obj([
-        ("on", base_codec::json_bool(bk.on)),
-        ("wait", base_codec::json_bool(bk.wait)),
-        ("failed", base_codec::json_bool(bk.failed)),
-        ("done", base_codec::json_bool(bk.done)),
-        ("message", base_codec::json_bool(bk.message)),
-        ("services", base_codec::json_bool(bk.services)),
-      ]),
-    ),
+    ("badgeKinds", marks_badge_kinds_json(bk)),
   ]))
+}
+
+fn marks_badge_kinds_json(bk : MarksBadgeKinds) -> base_codec::Json {
+  base_codec::json_obj([
+    ("on", base_codec::json_bool(bk.on)),
+    ("wait", base_codec::json_bool(bk.wait)),
+    ("failed", base_codec::json_bool(bk.failed)),
+    ("done", base_codec::json_bool(bk.done)),
+    ("message", base_codec::json_bool(bk.message)),
+    ("services", base_codec::json_bool(bk.services)),
+  ])
 }

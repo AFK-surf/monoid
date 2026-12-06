@@ -1,0 +1,268 @@
+// Bounded lookup helpers and v13 compatibility column checks for `station_store`.
+
+import "base_codec"
+import "sql_db"
+
+pub let LAST_READ_N_SQL : String =
+"WITH RECURSIVE few(viewer, count) AS (" +
+" SELECT (SELECT viewer FROM reads ORDER BY viewer LIMIT 1), 1" +
+" UNION ALL SELECT (SELECT viewer FROM reads WHERE viewer > v.viewer ORDER BY viewer LIMIT 1), v.count + 1" +
+" FROM few v WHERE v.viewer IS NOT NULL AND v.count < 33" +
+"), more(viewer, count) AS (" +
+" SELECT (SELECT viewer FROM reads ORDER BY viewer LIMIT 1), 1" +
+" UNION ALL SELECT (SELECT viewer FROM reads WHERE viewer > v.viewer ORDER BY viewer LIMIT 1), v.count + 1" +
+" FROM more v WHERE v.viewer IS NOT NULL AND v.count < 257" +
+"), all_viewers(viewer) AS (" +
+" SELECT (SELECT viewer FROM reads ORDER BY viewer LIMIT 1)" +
+" UNION ALL SELECT (SELECT viewer FROM reads WHERE viewer > v.viewer ORDER BY viewer LIMIT 1)" +
+" FROM all_viewers v WHERE v.viewer IS NOT NULL" +
+"), bounds(span) AS (" +
+" SELECT (SELECT MAX(rowid) FROM reads) - (SELECT MIN(rowid) FROM reads)" +
+") SELECT CASE WHEN (SELECT COUNT(*) FROM few WHERE viewer IS NOT NULL) <= 32" +
+" THEN (SELECT MAX((SELECT n FROM reads WHERE viewer = v.viewer AND thread = ?1)) FROM few v WHERE v.viewer IS NOT NULL)" +
+" WHEN (SELECT span FROM bounds) < 512 THEN (SELECT MAX(n) FROM reads WHERE thread = ?1)" +
+" WHEN (SELECT COUNT(*) FROM more WHERE viewer IS NOT NULL) <= 256" +
+" THEN (SELECT MAX((SELECT n FROM reads WHERE viewer = v.viewer AND thread = ?1)) FROM more v WHERE v.viewer IS NOT NULL)" +
+" WHEN (SELECT span FROM bounds) < 16384 THEN (SELECT MAX(n) FROM reads WHERE thread = ?1)" +
+" ELSE (SELECT MAX((SELECT n FROM reads WHERE viewer = v.viewer AND thread = ?1)) FROM all_viewers v WHERE v.viewer IS NOT NULL) END AS n"
+
+pub let TRANSCRIPT_IN_USE_SQL : String =
+"SELECT 1 AS hit FROM runtime_sessions r INDEXED BY runtime_sessions_by_id" +
+" CROSS JOIN sessions s ON s.key = r.session_key" +
+" WHERE r.id = ?1 AND COALESCE(r.runtime, s.original_runtime, s.runtime) = ?2 AND s.key <> ?3" +
+" AND (s.archived_at IS NULL OR s.running = 1)" +
+" UNION ALL SELECT 1 AS hit FROM sessions s INDEXED BY sessions_by_runtime_id" +
+" WHERE s.runtime_session_id = ?1 AND s.runtime = ?2 AND s.key <> ?3 AND (s.archived_at IS NULL OR s.running = 1)" +
+" AND NOT EXISTS (SELECT 1 FROM runtime_sessions r WHERE r.session_key = s.key AND r.id = ?1)" +
+" LIMIT 1"
+
+pub fn transcript_in_use(
+  db : sql_db::Db,
+  runtime : String,
+  id : String,
+  exclude_key : String,
+) -> Result[Bool, sql_db::SqlError] {
+  match db.first(
+    TRANSCRIPT_IN_USE_SQL,
+    [base_codec::json_str(id), base_codec::json_str(runtime), base_codec::json_str(exclude_key)],
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+pub let MESSAGE_NUMBER_AT_SQL : String = "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' LIMIT 1"
+
+pub let PROCESS_BY_GROUP_SQL : String = "SELECT pgid, started_at, runtime, label FROM processes WHERE pgid = ?1 LIMIT 1"
+
+pub struct ProcessRecord {
+  pub pgid : Int64
+  pub started_at : Int64
+  pub runtime : String
+  pub label : String
+}
+
+pub fn message_number_at(db : sql_db::Db, thread_id : Int64, ts : String) -> Result[Option[Int64], sql_db::SqlError] {
+  match db.first(MESSAGE_NUMBER_AT_SQL, [sql_db::int64_to_json(thread_id), base_codec::json_str(ts)]) {
+    Ok(Some(r)) => Ok(row_i64_opt(r, "n"))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+pub fn process_by_group(db : sql_db::Db, pgid : Int64) -> Result[Option[ProcessRecord], sql_db::SqlError] {
+  match db.first(PROCESS_BY_GROUP_SQL, [sql_db::int64_to_json(pgid)]) {
+    Ok(Some(r)) => Ok(Some(ProcessRecord::{
+      pgid: row_i64(r, "pgid", pgid),
+      started_at: row_i64(r, "started_at", 0.to_int64()),
+      runtime: row_str(r, "runtime", ""),
+      label: row_str(r, "label", ""),
+    }))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Aligns with Node `schema.ts:925` (`addJobRanAtColumn`): O(1) column migration for
+/// existing v13 databases opened via the v13 fast path.
+pub fn ensure_job_ran_at_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let has_jobs = match db.has_schema("table", "jobs") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if !has_jobs {
+    return Ok(())
+  }
+  let has_col = match db.first("SELECT 1 AS x FROM pragma_table_info('jobs') WHERE name = 'ran_at' LIMIT 1", []) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(e)
+  }
+  if !has_col {
+    match db.exec("ALTER TABLE jobs ADD COLUMN ran_at INTEGER") {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(())
+}
+
+fn last_known_in_tx(t : sql_db::Db, thread_id : Int64) -> Result[Int64, sql_db::SqlError] {
+  let tid_j = sql_db::int64_to_json(thread_id)
+  let mut max_n : Option[Int64] = None
+  let probes : Array[(String, String)] = [
+    ("reads", LAST_READ_N_SQL),
+    ("deliveries", "SELECT MAX(n) AS n FROM deliveries WHERE thread = ?1"),
+  ]
+  for i in 0..<probes.length() {
+    let (tbl, sql) = probes[i]
+    let exists = match t.has_schema("table", tbl) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    if !exists {
+      continue
+    }
+    match t.first(sql, [tid_j]) {
+      Ok(Some(r)) => match row_i64_opt(r, "n") {
+        Some(v) => match max_n {
+          Some(cur) => if v > cur { max_n = Some(v) }
+          None => max_n = Some(v)
+        }
+        None => ()
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(max_n.unwrap_or(0.to_int64()))
+}
+
+fn ws_sessions_page_sql(
+  cols : String,
+  extra_where : String,
+  include_home_null : Bool,
+  include_handed : Bool,
+) -> String {
+  let branch = fn(ws_expr : String) -> String {
+    "SELECT * FROM (SELECT " +
+    cols +
+    " FROM sessions WHERE COALESCE(ws, '') = " +
+    ws_expr +
+    " AND key > ?1 AND archived_at IS NULL" +
+    extra_where +
+    " ORDER BY key LIMIT ?2)"
+  }
+  let parts : Array[String] = []
+  if include_home_null {
+    parts.push(branch("''"))
+  }
+  parts.push(branch("?3"))
+  if include_handed {
+    parts.push(branch("?4"))
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<parts.length() {
+    if i > 0 {
+      sb.write_string(" UNION ALL ")
+    }
+    sb.write_string(parts[i])
+  }
+  sb.to_string()
+}
+
+/// Bounded page of session keys belonging to `connect_id` after `after` (`store.ts` `sessionsOfConnect`),
+/// using `sessions_by_connect`.
+pub fn sessions_of_connect(
+  db : sql_db::Db,
+  connect_id : String,
+  limit : Int,
+  after : String = "",
+) -> Result[Array[String], sql_db::SqlError] {
+  let rows = db.all(
+    "SELECT key FROM sessions WHERE connect = ?1 AND key > ?2 ORDER BY key LIMIT ?3",
+    [base_codec::json_str(connect_id), base_codec::json_str(after), base_codec::json_int(limit)],
+  )?
+  let out : Array[String] = []
+  for r in rows {
+    let k = row_str(r, "key", "")
+    if k != "" {
+      out.push(k)
+    }
+  }
+  Ok(out)
+}
+
+/// Bounded page of live (`archived_at IS NULL`, not in `handed_over`) sessions in workspace `ws`
+/// via `sessions_of_ws` (`COALESCE(ws, ''), key`). Includes `ws IS NULL`/`''` when `ws == home && ws != ""`.
+pub fn live_sessions_page_of_ws(
+  db : sql_db::Db,
+  home : String,
+  ws : String,
+  after : String,
+  limit : Int,
+  include_workspace : Bool = false,
+) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let cols = if include_workspace { "key, workspace" } else { "key" }
+  let extra = " AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = sessions.key)"
+  let home_too = ws == home && ws.length() > 0
+  let sql = if home_too {
+    "SELECT " + cols + " FROM (" + ws_sessions_page_sql(cols, extra, true, false) + ") u ORDER BY u.key LIMIT ?2"
+  } else {
+    "SELECT " + cols + " FROM sessions WHERE COALESCE(ws, '') = ?3 AND key > ?1 AND archived_at IS NULL" + extra + " ORDER BY key LIMIT ?2"
+  }
+  db.all(sql, [base_codec::json_str(after), base_codec::json_int(limit), base_codec::json_str(ws)])
+}
+
+/// Bounded page of non-archived sessions (live + `handed:<ws>`) in workspace `ws` joined with `handed_over`,
+/// via `sessions_of_ws` (`store.ts` `sessionPageOfWs`). Includes `ws IS NULL`/`''` when `ws == home && ws != ""`.
+pub fn chat_sessions_page_of_ws(
+  db : sql_db::Db,
+  home : String,
+  ws : String,
+  after : String,
+  limit : Int,
+) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let home_too = ws == home && ws.length() > 0
+  let handed_ws = "handed:" + ws
+  let inner = ws_sessions_page_sql("key, title, ws, profile, last_active_at, archived_at", "", home_too, true)
+  let sql = "SELECT u.key, u.title, u.ws, u.profile, u.last_active_at, u.archived_at, h.station FROM (" + inner + ") u LEFT JOIN handed_over h ON h.session = u.key ORDER BY u.key LIMIT ?2"
+  db.all(
+    sql,
+    [base_codec::json_str(after), base_codec::json_int(limit), base_codec::json_str(ws), base_codec::json_str(handed_ws)],
+  )
+}
+
+/// Bounded latest-job stamp per session (`store.ts` `jobsMarkOf`, `LAST_JOBS_OF`), using `jobs_by_session`.
+/// Maps each session key with at least one job to `"<rowid>/<ended_at_or_state>"`.
+pub fn jobs_mark_of(
+  db : sql_db::Db,
+  keys : Array[String],
+) -> Result[Map[String, String], sql_db::SqlError] {
+  let out : Map[String, String] = Map::new()
+  if keys.length() == 0 {
+    return Ok(out)
+  }
+  let arr : Array[base_codec::Json] = []
+  for k in keys {
+    arr.push(base_codec::json_str(k))
+  }
+  let rows = db.all(
+    "SELECT session_key AS k, rowid AS r, ended_at AS e, state FROM jobs WHERE rowid IN (SELECT MAX(rowid) FROM jobs INDEXED BY jobs_by_session WHERE session_key IN (SELECT value FROM json_each(?1)) GROUP BY session_key)",
+    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr)))],
+  )?
+  for row in rows {
+    let k = row_str(row, "k", "")
+    if k == "" {
+      continue
+    }
+    let r = row_i64(row, "r", 0.to_int64())
+    let tail = match row_i64_opt(row, "e") {
+      Some(e) => e.to_string()
+      None => row_str(row, "state", "")
+    }
+    out.set(k, r.to_string() + "/" + tail)
+  }
+  Ok(out)
+}

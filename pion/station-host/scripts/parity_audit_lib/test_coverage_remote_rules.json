@@ -1,0 +1,528 @@
+[
+  {
+    "ts_file": "station/test/remote-budget.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-main/packages/station_jobs/src/remote_parity_test.pion",
+        "test": "remote-budget parity: remote_budget is 15% of disk size or 32 GiB when unknown"
+      },
+      {
+        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+        "test": "RemoteManager keeps mirror locked while Stopping, adopts existing rooms, enforces remote_budget, and compacts sweep"
+      },
+      {
+        "file": "pion/station/packages/sessions_remote/src/sessions_remote_test.pion",
+        "test": "sessions_remote: remote_changed stripped id and relieve_k over-budget vs disk-low (#8731)"
+      },
+      {
+        "file": "pion/station/packages/sessions_remote/src/remote_budget_parity_test.pion",
+        "test": "remote-budget parity: expire_k batches 550 incoming dirs as [500, 50] via jobsEnds without getJob"
+      },
+      {
+        "file": "pion/station/packages/sessions_remote/src/remote_budget_parity_test.pion",
+        "test": "remote-budget parity: expire_k batches 520 incoming dirs as [500, 20] and handles outgoing delivered vs untold"
+      },
+      {
+        "file": "pion/station/packages/sessions_remote/src/remote_budget_parity_test.pion",
+        "test": "remote-budget parity: budget_k evicts oldest unused room while keeping running and recent rooms"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "15% disk size / 32 GiB fallback, mirror-first over-budget eviction with why='over budget', oldest-unused room eviction keeping running and recent rooms, latest_in_checked scan cap fallback, and expire_k 500-item jobsEnds batching ([500,50] and [500,20]) with incoming/outgoing expiry are all verified on real Pion production code (async shell_k with zero sync file I/O)."
+  },
+  {
+    "ts_file": "station/test/remote-gone-sweep.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+        "test": "step_sweep cleans stray .gone-* and <64hex>.gone-<8hex> tombstones and chmods only dirs on Unix"
+      },
+      {
+        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+        "test": "prepare_scoped mirror tombstone survives restart in remote/tombstones while preserving .gone-*.json manifests"
+      },
+      {
+        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+        "test": "step_sweep atomically renames to tombstone before yielding so concurrent prepare_scoped/ensure_room_v2 creates clean room"
+      },
+      {
+        "file": "pion/station/packages/sessions_remote/src/remote_gone_sweep_parity_test.pion",
+        "test": "remote-gone-sweep parity: failed removal tombstone ignored by budget, swept without harming live room, and tombstones/* drained"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion",
+        "test": "parity(remote-gone-sweep): real-OS close_session_room, budget eviction, and idle sweep clean 0o555/0o444 rooms without chmod-ing regular files"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion",
+        "test": "parity(remote-gone-sweep): <64hex>.gone-<8hex> tombstone is never double-suffixed, live room stays intact, and cross-engine tombstones drain"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Full real-OS-filesystem remote room eviction (0555/0444, close_session_room, budget eviction, idle sweep, zero regular-file chmods) and tombstone isolation/drain verified in host_sessions."
+  },
+  {
+    "ts_file": "station/test/remote-low-disk.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-main/packages/station_jobs/src/remote_parity_test.pion",
+        "test": "remote-low-disk parity: is_remote_disk_write_method gates writes and allows reads/stops/cleanup"
+      },
+      {
+        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+        "test": "critical_low_disk_sweep_evicts_idle_mirrors_past_2m_lru_and_idle_rooms"
+      },
+      {
+        "file": "pion/station-main/packages/station_ops/src/machine_role_test.pion",
+        "test": "disk: DiskLowGate caches probes within TTL and enforces hysteresis"
+      },
+      {
+        "file": "pion/station-main/packages/station_sessions_host/src/remote_low_disk_test.pion",
+        "test": "RemoteHost::handle_peer_request refuses disk-write RPCs under low disk and allows read/stop/cleanup RPCs"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_test.pion",
+        "test": "DiskLowGate::for_path maps missing path probe failure to Ok matching Node remote.ts:473"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Full disk-low hysteresis, write-method refusal, and read/admin pass-through verified across station_ops::disk, station_jobs::remote, station_sessions_host::remote_host, and host_sessions::remote."
+  },
+  {
+    "ts_file": "station/test/remote-queue-bounded.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/remote_parity_sql_test.pion",
+        "test": "remote-queue-bounded parity: EXPLAIN QUERY PLAN on REMOTE_QUEUE_JOBS_SQL and recursive triggers OFF/ON"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_queue_bounded_parity_test.pion",
+        "test": "remote-queue-bounded parity: list_remote_queue_jobs VM steps invariant across 40 vs 400 unrelated running jobs"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_queue_bounded_parity_test.pion",
+        "test": "remote-queue-bounded parity: recursive triggers OFF/ON old writes, INSERT OR IGNORE, id renames"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_queue_bounded_parity_test.pion",
+        "test": "remote-queue-bounded parity: 400-step randomized fuzz with savepoint rollbacks under recursive triggers OFF and ON"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_queue_bounded_parity_test.pion",
+        "test": "remote-queue-bounded parity: previous connection prepared writes maintain remote queue index"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "All 4 tests of remote-queue-bounded.test.ts ported 1:1 on real SQLite: 40 vs 400 unrelated running jobs VM-step invariance via set_query_observer + EXPLAIN on captured production SQL, recursive_triggers OFF/ON old writes/INSERT OR IGNORE/id renames, 400-step randomized fuzz with savepoint rollbacks, and 2-connection prepared-statement index maintenance."
+  },
+  {
+    "ts_file": "station/test/remote-run-bounded.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/remote_parity_sql_test.pion",
+        "test": "remote-run-index and remote-run-bounded parity: backfill, triggers, 90-day expiry, read_indexes, and usagepage"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_run_parity_test.pion",
+        "test": "remote-run-bounded parity: usage_history and usage_page_json_str bounded across 40 vs 2000 foreign workspace rows"
+      }
+    ],
+    "bugs_fixed": [
+      "pion/station-main/packages/station_store/src/jobs_store.pion: note_remote_run now deletes expired remote_runs (>90 days) using DELETE_EXPIRED_REMOTE_RUNS_SQL when remote_run_progress.done=1",
+      "pion/station-main/packages/station_store/src/remote_runs.pion: added backfill_remote_runs and DELETE_EXPIRED_REMOTE_RUNS_SQL",
+      "pion/station-host/host_sessions/src/jobs_ports.pion: wired note_remote_run on first real remote job spawn and list_remote_queue_jobs in remoteQueueJobs",
+      "pion/station-host/host_sessions/src/member_reads.pion: wired install_remote_runs and bounded backfill_remote_runs in read_indexes for existing v13 DBs",
+      "pion/station/packages/readops_usage/src/usagepage.pion: exported REMOTE_RUNS_OF_SQL and remote_runs_since as single source of truth"
+    ],
+    "missing_assertions": [],
+    "notes": "Full remote-run-bounded.test.ts ported 1:1 on real SQLite: set_query_observer proves bounded rows read (<=1) and invariant VM steps across 40 vs 2000 foreign workspace rows on production usage_history, usage_page_json_str, and remote_runs_since, plus EXPLAIN QUERY PLAN on captured production SQL and unscoped viewer=None total."
+  },
+  {
+    "ts_file": "station/test/remote-run-index.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/remote_parity_sql_test.pion",
+        "test": "remote-run-index and remote-run-bounded parity: backfill, triggers, 90-day expiry, read_indexes, and usagepage"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_run_parity_test.pion",
+        "test": "remote-run-index parity: legacy 70-row bounded backfill survives concurrent old writes and restart"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_run_parity_test.pion",
+        "test": "remote-run-index parity: live writes, edits, deletes, replace, negative at, without-colons, and 90-day cleanup"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_run_parity_test.pion",
+        "test": "remote-run-index parity: partial index with negative rowid=-2 converges and readiness check never mutates done=0"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_run_parity_test.pion",
+        "test": "remote-run-index parity: recursive triggers OFF/ON randomized mutation fuzz on remote_runs"
+      }
+    ],
+    "bugs_fixed": [
+      "pion/station-main/packages/station_store/src/jobs_store.pion: note_remote_run performs 90-day expiry cleanup matching station/src/store/store.ts:5687-5695",
+      "pion/station-main/packages/station_store/src/remote_runs.pion: implemented backfill_remote_runs matching station/src/store/remote-runs.ts:79-104",
+      "pion/station-host/host_sessions/src/jobs_ports.pion: wired note_remote_run on first real remote spawn",
+      "pion/station-host/host_sessions/src/member_reads.pion: wired O(1) install_remote_runs in read_indexes and cancellable background run_remote_runs_backfill",
+      "pion/station-host/host_main/src/main.pion: spawned run_remote_runs_backfill in station scope"
+    ],
+    "missing_assertions": [],
+    "notes": "All 4 tests of remote-run-index.test.ts plus recursive_triggers OFF/ON randomized mutation fuzz ported 1:1 on real SQLite: legacy 70-row bounded backfill across restart & concurrent old writes, negative at & without-colons, negative rowid=-2 partial backfill convergence, non-mutating readiness check, 90-day expiry, and EXPLAIN QUERY PLAN."
+  },
+  {
+    "ts_file": "station/test/remote-task-list-bounded.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+        "test": "w17j: adopt_incoming_tasks reconciles zombie running/queued small tasks via lookup_job and drain_queue fails open"
+      },
+      {
+        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+        "test": "queued small task persists across handover, reports queue_info, preserves terminal stop and adopted started_at"
+      },
+      {
+        "file": "pion/station/packages/sessions_remote/src/remote_task_list_bounded_parity_test.pion",
+        "test": "remote-task-list-bounded parity: 150-task list stays under 256 KiB, active-first, UTF-8 safe, back capped at 16, task.get untruncated"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Full remote-task-list-bounded.test.ts ported 1:1 on real sessions_remote RemoteCtx: 150 tasks with 16 KiB Chinese commands and 40 back paths bounded <256 KiB, active-first ordering [k007,k003,k009,k005,k148,k147], UTF-8-safe 256-byte + ellipsis clipping, 16-item back cap with backMore=24, untruncated task.get, empty session, and short prepared task."
+  },
+  {
+    "ts_file": "station/test/remote-task-workspace.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/remote_parity_sql_test.pion",
+        "test": "remote-task-workspace parity: EXPLAIN QUERY PLAN on WORKSPACE_UP_JOBS_SQL and queued started_at semantics"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-remote-task-workspace.test.ts",
+        "test": "blackbox HTTP: GET /jobs and /jobs/:id/log isolate remote:<ws>:<st>:<sess> tasks by workspace"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion",
+        "test": "remote-task-workspace parity: session_seen isolates all 15 keys across home, joined, third, and colon viewers"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion",
+        "test": "remote-task-workspace parity: open_jobs isolates remote tasks for ready=1 and ready=0 and Store::open installs covering index"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_task_workspace_parity_test.pion",
+        "test": "remote-task-workspace parity: open_jobs projects queued flag and Store::update_job_state preserves started_at"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_mesh_hub_lock_xshare_part1_test.pion",
+        "test": "parity(remote-task-workspace): session_seen, job_seen, and unseen_path(/jobs/:id) enforce remote workspace isolation across all 15 keys and 5 viewers"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Full remote task workspace isolation verified across session_seen, job_seen, and unseen_path(/jobs/:id) for all 15 session keys and 5 viewers."
+  },
+  {
+    "ts_file": "station/test/remote-username-resilience.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
+        "test": "remote-username-resilience parity: RemoteMetaSurface reuses NameBook, degrades to None on PeerGone without negative caching, and caches hits on recovery"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
+        "test": "remote-username-resilience parity: card choices and author helper fall back to raw author id when userName lookup fails"
+      }
+    ],
+    "bugs_fixed": [
+      "Added outbound RemoteMetaSurface metadata lookup cache (userName/userEmail/userOf/channelName) with NameBook pre-check, bounded FIFO cache, PeerGone degradation without negative caching, cache invalidation on connect learn/forget, and safe author ID fallback in choices",
+      "pion/station-host/host_sessions/src/pending_turns.pion: InputBatch::add_delivery now formats person from=\"<author>\" fallback and agent from=\"<author>\" bot attributes without failing delivery on unresolved names"
+    ],
+    "missing_assertions": [
+      "live WaitPool async userName plane lookup off sessions actor (station/test/remote-username-resilience.test.ts:127-155)"
+    ],
+    "notes": "RemoteMetaSurface NameBook zero-RPC hits, PeerGone degradation without negative caching, case-insensitive userOf cache, non-negative-cached flaky channelName recovery, card-choice fallback, and InputBatch::add_delivery person/agent+bot from formatting all verified."
+  },
+  {
+    "ts_file": "station/test/remote-windows-paths.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-main/packages/station_sessions_host/src/station_sessions_host_test.pion",
+        "test": "W2-B2 sync.put landing security (0600, O_NOFOLLOW, PACKED cap + cleanup) and bringBack path validation"
+      },
+      {
+        "file": "pion/station-main/packages/station_sessions_host/src/station_sessions_host_test.pion",
+        "test": "W2-B2 R2 regressions (PROBE G default bulk timeout, PROBE I handle Err on close, PROBE J UTF-16 portable_component, landing_root/pid guard)"
+      },
+      {
+        "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
+        "test": "Windows dir_link symlinks choose rmdir at both root and child without chmod"
+      },
+      {
+        "file": "pion/station/packages/sessions_remote/src/remote_windows_paths_parity_test.pion",
+        "test": "remote-windows-paths parity: backslash separator, drive, UNC share, and NTFS ADS rejected; nested backslash path accepted"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "All 8 Windows rejected paths (..\\outside.txt, a\\..\\..\\secret, .\\a, C:\\Windows\\win.ini, C:secret, \\\\server\\share\\x, \\x, file:stream) and accepted nested\\file plus peer RPC file.put rejection of UNC and NTFS ADS verified on real sessions_remote RemoteCtx::file_path_k with sep='\\'."
+  },
+  {
+    "ts_file": "station/test/remote.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/remote_test.pion",
+        "test": "a file sent in chunks is whole, its last chunk cutting it to what was sent, a gap and a link refused"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_test.pion",
+        "test": "a transfer's path stays in its root: no link at any step, no . or .."
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_test.pion",
+        "test": "R13/R14: exclusive fd download refuses symlinks and pre-existing noreplace without leaking .part, and replace=true updates atomically"
+      },
+      {
+        "file": "pion/station-main/packages/station_sessions_host/src/station_sessions_host_test.pion",
+        "test": "W2-B2 RemoteHost & SessionsHostBundle: real reader_sessions #remote E2E, PlacesPort error mapping, writing/wrote + asking barriers, and exit cleanup"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "multi-station peer-to-peer remote task execution, sync.changes git diff bring-back, and mirror release over live QUIC mesh"
+    ],
+    "notes": "Chunked transfer, symlink/traversal rejection, exclusive noreplace download, and RemoteHost E2E are covered; full multi-station QUIC remote task lifecycle remains partial."
+  },
+  {
+    "ts_file": "station/test/rules-bundle.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/rules/packages/lock/lock_parity_test.pion",
+        "test": "rules-carried parity: state4_carried steps zero chain entries on log growth and statement"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "release bundle cross-runtime moved-workspace walk equality across default/MoonBit/shadow/Pion modes and explicit Pion zero JS step/copy (rules-bundle.test.ts:62-81); JS bundle packaging itself is Node-only"
+    ],
+    "notes": "Cross-runtime moved-workspace walk parity in release bundle remains covered by the Node CI test; pure JS bundling is Node-only."
+  },
+  {
+    "ts_file": "station/test/rules-carried.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/rules/packages/lock/lock_parity_test.pion",
+        "test": "rules-carried parity: state4_carried steps zero chain entries on log growth and statement"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_root_gone_ways_parity_test.pion",
+        "test": "rules-carried parity: production CloudStore::locked/list/needs cache carried state and step 0 chain entries on log growth and statement"
+      }
+    ],
+    "bugs_fixed": [
+      "station_cloud::CloudStore::carried_of_locked caches lock::Moved per workspace keyed by (lock_head, entries_len) and evaluates locked/list/needs via station_rules_bridge::state4_carried so member log growth and statement updates step 0 workspace chain entries"
+    ],
+    "missing_assertions": [],
+    "notes": "Production CloudStore::locked/list/needs now cache Carried state via station_rules_bridge::moved_of + state4_carried and step 0 workspace chain entries on member log growth and statement arrival."
+  },
+  {
+    "ts_file": "station/test/rules-fold.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/rules/packages/lock/lock_parity_test.pion",
+        "test": "rules-fold parity: fold 4x chain copies no more per entry"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_parity_test.pion",
+        "test": "rules-fold parity: apply leaves previous state unchanged and is repeatable"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_parity_test.pion",
+        "test": "rules-fold parity: lock_chain on forkless 4x chain copies no more per entry"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "All 3 tests of rules-fold.test.ts ported 1:1 in lock_parity_test.pion."
+  },
+  {
+    "ts_file": "station/test/rules-fork-person-a.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/rules/packages/fork/fork_test.pion",
+        "test": "fork ahead and step"
+      },
+      {
+        "file": "pion/rules/packages/fork/fork_test.pion",
+        "test": "fork best picks winner regardless of order"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_test.pion",
+        "test": "person_fold keeps sign_key and sign_keys and state4 names app by sign_key"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
+        "test": "lock-roster & rules-fork-person parity: seeds 1..96 (A/B/C) person logs, A2 revoked-admin, A3 concurrent, carried/bind/rootOut"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "cross-runtime differential comparison against TS lock-roster4-model.ts seeds 1-32 (station/test/rules-fork-person-a.test.ts:13-19)"
+    ],
+    "notes": "Multi-seed (seeds 1..96 covering scenarios A/B/C) person-log fold/state4, A2 revoked-admin, A3 concurrent, carried/bind/rootOut, and order-independent convergence verified in pion/rules/packages/lock."
+  },
+  {
+    "ts_file": "station/test/rules-fork-person-b.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/rules/packages/fork/fork_test.pion",
+        "test": "fork ahead and step"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_test.pion",
+        "test": "D6 carried + bind + D7 rootOut"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
+        "test": "lock-roster & rules-fork-person parity: seeds 1..96 (A/B/C) person logs, A2 revoked-admin, A3 concurrent, carried/bind/rootOut"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "cross-runtime differential comparison against TS lock-roster4-model.ts seeds 33-64 (station/test/rules-fork-person-b.test.ts:13-19)"
+    ],
+    "notes": "Multi-seed (seeds 1..96 covering scenarios A/B/C) person-log fold/state4, A2 revoked-admin, A3 concurrent, carried/bind/rootOut, and order-independent convergence verified in pion/rules/packages/lock."
+  },
+  {
+    "ts_file": "station/test/rules-fork-person-c.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/rules/packages/fork/fork_test.pion",
+        "test": "fork best picks winner regardless of order"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_test.pion",
+        "test": "D6 carried + bind + D7 rootOut"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
+        "test": "lock-roster & rules-fork-person parity: seeds 1..96 (A/B/C) person logs, A2 revoked-admin, A3 concurrent, carried/bind/rootOut"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "cross-runtime differential comparison against TS lock-roster4-model.ts seeds 65-96 (station/test/rules-fork-person-c.test.ts:13-19)"
+    ],
+    "notes": "Multi-seed (seeds 1..96 covering scenarios A/B/C) person-log fold/state4, A2 revoked-admin, A3 concurrent, carried/bind/rootOut, and order-independent convergence verified in pion/rules/packages/lock."
+  },
+  {
+    "ts_file": "station/test/rules-fork.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/rules/packages/fork/fork_test.pion",
+        "test": "fork ahead and step"
+      },
+      {
+        "file": "pion/rules/packages/fork/fork_test.pion",
+        "test": "fork best picks winner regardless of order"
+      },
+      {
+        "file": "pion/rules/packages/lock/rules_fork_lock_parity_test.pion",
+        "test": "rules-fork parity: person_fold keeps sign_key/sign_keys, invalid sign_key is none, state4 names app by sign_key, signer resolves current only"
+      },
+      {
+        "file": "pion/rules/packages/lock/rules_fork_lock_parity_test.pion",
+        "test": "rules-fork parity: multi-seed lock_chain fork choice is order-independent and refuses forgeries"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
+        "test": "lock-fork-choice parity: seeded multi-world fork-choice simulation across Flat/Roles, revocations, forgeries, and order permutations"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "cross-runtime differential comparison against TS lock-fork-choice-model.ts (station/test/rules-fork.test.ts:38,48,108)"
+    ],
+    "notes": "Deterministic fork ahead/step, multi-seed lock_chain fork-choice simulation across Flat/Roles with revocations/forgeries/order permutations, and full person_fold/state4/signer sign_key parity verified in pion/rules/packages/lock."
+  },
+  {
+    "ts_file": "station/test/rules-lock.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/rules/packages/lock/lock_parity_test.pion",
+        "test": "rules-lock parity: fold and admit app/web/proof/expiry/removed/disabled"
+      },
+      {
+        "file": "pion/rules/packages/lock/rules_fork_lock_parity_test.pion",
+        "test": "rules-lock parity: 50-seed randomized fold and admit invariants match incremental apply"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "50-seed cross-runtime differential comparison against TS lock-oracle.ts (rules-lock.test.ts:1)"
+    ],
+    "notes": "Deterministic fold/admit rules and 50-seed randomized Pion fold-vs-apply/admit invariant checks added; cross-runtime TS lock-oracle.ts differential fuzz remains in Node CI."
+  },
+  {
+    "ts_file": "station/test/rules-runtime.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/rules/packages/lock/lock_parity_test.pion",
+        "test": "rules-fold parity: apply leaves previous state unchanged and is repeatable"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "passing handle across >=13 calls comparing full result with shadow zero-diff across MoonBit and Pion runtimes (rules-runtime.test.ts:74-92); JS runtime loader wiring itself is Node-only"
+    ],
+    "notes": "Cross-runtime handle carry and shadow zero-diff remain covered by Node CI; JS loader wiring is Node-only."
+  },
+  {
+    "ts_file": "station/test/rules-vault.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/rules/packages/vault/vault_parity_test.pion",
+        "test": "rules-vault parity: workspace vault scope, admin updates, owner takeover, member items, scope immutability, forged copy, demoted creator"
+      },
+      {
+        "file": "pion/rules/packages/vault/vault_test.pion",
+        "test": "cross-member colliding device id and sign_key stay isolated in cert_ok, vault_ok, item_ok, signers_of"
+      },
+      {
+        "file": "pion/rules/packages/vault/rules_vault_fuzz_parity_test.pion",
+        "test": "rules-vault parity: 40-seed randomized cert_ok, vault_ok, item_ok, signer_of, and browser_listing_ok fuzzing"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "40-seed cross-runtime differential comparison against TS vault-oracle.ts (rules-vault.test.ts:1)"
+    ],
+    "notes": "All 7 deterministic workspace vault rules and 40-seed randomized Pion cert/vault/item/signer/listing invariant fuzzing (with exact ws/signer/epoch refusal checks) added; cross-runtime TS vault-oracle.ts differential fuzz remains in Node CI."
+  }
+]

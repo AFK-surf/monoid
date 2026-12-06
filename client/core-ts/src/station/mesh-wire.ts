@@ -13,14 +13,16 @@ import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import type { Iroh } from "../iroh.ts";
 import { claimBy } from "../lock.ts";
-import { BULK_SLOW_BPS, HOT_RELAYS, IDLE_HOT_RELAYS, type CredentialSource, type Link, Mesh, type MeshEnv, type Presented, type Reply, relayHost, SPEED_MIN_BYTES, SPEED_SLOW_MIN_MS } from "../mesh.ts";
+import { BULK_SLOW_BPS, HOT_RELAYS, IDLE_HOT_RELAYS, type CredentialSource, type Link, Mesh, type MeshEnv, type Presented, type Reply, readDeviceId, relayHost, SPEED_MIN_BYTES, SPEED_SLOW_MIN_MS } from "../mesh.ts";
 import { PAIR_ALPN } from "../pair.ts";
 import * as prefs from "../prefs.ts";
 import { RELAY, type Place, type Status } from "../status.ts";
 import { route } from "../route.ts";
 import { utf8 } from "../util.ts";
+import { ofAddress } from "../workspace.ts";
 import type { StationAddr } from "./addr.ts";
 import { BATCH_LINES, BULK, BULK_LANE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS } from "./requests.ts";
+import { HubStationWire } from "./hub-wire.ts";
 import type { LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
 import { RECHECKING } from "./words.ts";
 
@@ -38,7 +40,15 @@ export const ALPN = utf8("stillfail/admin/1");
 /// each line of a link's control stream says after its credential (`protocol`: 2, the hello a station has always been
 /// sent); its peers looked up on the LAN and in the DHT (under still.fail's names: client/shell, station/native/mesh);
 /// the key what stations said of their addresses is kept under on the device.
-export const STATION_MESH = { alpn: ALPN, says: { protocol: 2 }, lookup: true, addressesKey: "station-addresses" } satisfies Partial<MeshEnv>;
+/// `relayHandOn`: what still.fail's relays check a token handed on by its owner's key to an endpoint of the owner's own
+/// against (zzj3720/iroh `iroh_relay::delegate`).
+export const STATION_MESH = {
+  alpn: ALPN,
+  says: { protocol: 2 },
+  lookup: true,
+  addressesKey: "station-addresses",
+  relayHandOn: (endpoint: string, token: string) => utf8(`stillfail-relay-delegate/1:${endpoint}:${token}`),
+} satisfies Partial<MeshEnv>;
 
 /// How often a read gone slow looks again for another way to be asked on, while there is none.
 const HEDGE_RECHECK_MS = 250;
@@ -74,6 +84,7 @@ const ACTIVE_STATION_TOPICS = new Set([
   "stationSearch",
   "filePeek",
   "messagePeek",
+  "chatPeek",
 ]);
 
 export function unconfirmed(why: CoreError): CoreError {
@@ -100,9 +111,9 @@ export type MeshWireEnv = {
   off?: (workspace: string) => string[];
   status: (workspace: string) => Status;
   /// The workspace lock (views/lock.ts): a station refused this device for it (`theirs`: how far its own lock goes, as
-  /// it said; `told`: the chains of the person's own lock it keeps and the last entries of its lock, as it told them);
-  /// why a station is not asked now.
-  lockRefused?: (workspace: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown }) => CoreError | null;
+  /// it said; `told`: the chains of the person's own lock it keeps and the last entries of its lock, as it told them),
+  /// or took none of the workspace's members (`told.why`, its `lock_station`'s); why a station is not asked now.
+  lockRefused?: (workspace: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown; why?: unknown }) => CoreError | null;
   lockWaiting?: (workspace: string, station: string) => CoreError | null;
 };
 
@@ -156,7 +167,10 @@ export class MeshWire implements StationWire {
     const waits = env.lockWaiting?.(workspace, id);
     if (waits) return Effect.fail(waits);
     // Refused for it: noted (this device asks to be confirmed), and said as the lock has it (which workspace, where).
-    const refusedFor = (e: CoreError) => (e.code === "lock_unconfirmed" ? (env.lockRefused?.(workspace, id, e instanceof LockUnconfirmed ? e.lock : null, e instanceof LockUnconfirmed ? { person: e.person, entries: e.entries, out: e.out, left: e.left } : undefined) ?? e) : e);
+    const refusedFor = (e: CoreError) =>
+      e.code === "lock_unconfirmed" ? (env.lockRefused?.(workspace, id, e instanceof LockUnconfirmed ? e.lock : null, e instanceof LockUnconfirmed ? { person: e.person, entries: e.entries, out: e.out, left: e.left } : undefined) ?? e)
+      : e instanceof LockStation ? (env.lockRefused?.(workspace, id, null, { why: e.why }) ?? e)
+      : e;
     return Effect.mapError(Effect.gen(function* () {
       const status = env.status(workspace);
       const credentials = env.credentials(workspace);
@@ -426,6 +440,19 @@ export class MeshWire implements StationWire {
     return Effect.flatMap(this.#env.mesh(), (mesh) => mesh.remeasure(station.toString()));
   }
 
+  warmP2p(station: StationAddr): Effect.Effect<void, CoreError> {
+    const env = this.#env;
+    const key = station.toString();
+    return Effect.gen(function* () {
+      const cur = env.meshNow()?.current(key) ?? null;
+      if (cur !== null && cur.usable()) return;
+      const mesh = yield* env.mesh();
+      const again = mesh.current(key);
+      if (again !== null && again.usable()) return;
+      yield* mesh.link(key, env.credentials(station.workspace), env.relays(station.workspace), env.off?.(station.workspace), "p2p");
+    });
+  }
+
   socket(station: StationAddr, head: RequestHead): Effect.Effect<WireSocket, CoreError, import("effect").Scope.Scope> {
     const env = this.#env;
     const self = this;
@@ -554,9 +581,10 @@ function waiting<A>(status: Status, place: Place, what: string, effect: Effect.E
 }
 
 /// Why a station takes none of the workspace's members for a security mode (its hello's `lock_station` `why`): the lock
-/// it joined with not brought yet, this workspace locked after it joined, or its own workspace locked and this one not.
+/// it joined with not brought yet, this workspace locked after it joined, its own workspace locked and this one not, or
+/// its moved lock waiting for the workspace's security mode state.
 function lockStationWords(why: unknown, reason: string): string {
-  if (why === "pending" || why === "unpinned" || why === "home") return t(`core-logic.mesh.lock_station.${why}`);
+  if (why === "pending" || why === "unpinned" || why === "home" || why === "waiting") return t(`core-logic.mesh.lock_station.${why}`);
   return t("core-logic.mesh.credential_refused_why", { reason });
 }
 
@@ -583,6 +611,16 @@ export class LockUnconfirmed extends CoreError {
   }
 }
 
+/// A station that takes none of a workspace's members for a security mode (its refusal's `lock_station`), and why
+/// (`why`: `waiting`, `pending`, `unpinned`, `home`, or another a newer station says), as the lock view goes by it.
+export class LockStation extends CoreError {
+  readonly why: unknown;
+  constructor(message: string, why: unknown) {
+    super("lock_station", message);
+    this.why = why;
+  }
+}
+
 /// A station's refusal of a link's first line for a workspace's lock, as the mesh asks what a refusal is
 /// (`MeshEnv.refusal`): by its answer's `code`; null for any other (the credential's, which the mesh says).
 export function refusedForLock(answer: J, reason: string): CoreError | null {
@@ -590,14 +628,14 @@ export function refusedForLock(answer: J, reason: string): CoreError | null {
   if (answer.code === "lock_unconfirmed") return new LockUnconfirmed(t("core-logic.mesh.lock_unconfirmed", { reason }), answer.lock ?? null, answer.person, answer.entries, answer.out, answer.left);
   // A station that takes none of this workspace's members for a security mode, its own or this workspace's not
   // brought to it yet (station/src/cloud/state.ts `leftOut`): why, as it said.
-  if (answer.code === "lock_station") return new CoreError("lock_station", lockStationWords(answer.why, reason));
+  if (answer.code === "lock_station") return new LockStation(lockStationWords(answer.why, reason), answer.why);
   return null;
 }
 
 /// The cloud's credential as the mesh presents it (`Presented`): its `lock`, the device's claim, said with it in the
-/// link's first line.
+/// link's first line, with the ability to check an approver before requesting first admission.
 export function presented(c: Credential): Presented {
-  return { credential: c.credential, also: c.lock ? { lock: c.lock } : null };
+  return { credential: c.credential, also: { admitCheck: true, ...(c.lock ? { lock: c.lock } : {}) } };
 }
 
 /// Each workspace's credentials for the mesh: still.fail cloud's (kept on the device), asked with this device's claim
@@ -605,7 +643,11 @@ export function presented(c: Credential): Presented {
 export function credentialsFor(inner: Inner, mesh: () => Mesh | null): (workspace: string) => CredentialSource {
   return (workspace) => (device, fresh) => {
     const up = mesh();
-    return Effect.map(inner.cloudSync.credential(workspace, device, fresh, up?.deviceId() ?? null, up ? claimBy(up, workspace, device) : null), presented);
+    return Effect.map(inner.cloudSync.credential(workspace, device, fresh, up?.deviceId() ?? null, up ? claimBy(up, workspace, device) : null), (c) => {
+      // (its relay token, for the endpoint it was asked for: the mesh's own, given every relay it is on)
+      if (up && c.relay_token !== undefined && c.relay_token_expires_at !== undefined) up.relayToken(device, c.relay_token, c.relay_token_expires_at);
+      return presented(c);
+    });
   };
 }
 
@@ -617,8 +659,9 @@ function takes(inner: Inner): Pick<MeshEnv, "takes" | "incoming"> {
 }
 
 /// Whether `addr` has no visible UI focus, no active station-scoped topic subscription, and no recent foreground wire traffic.
-function isStationIdle(inner: Inner, addr: string, wireActive?: (addr: string) => boolean): boolean {
+export function isStationIdle(inner: Inner, addr: string, wireActive?: (addr: string) => boolean, onDemand = false): boolean {
   if (wireActive?.(addr)) return false;
+  if (onDemand) return true;
   if (inner.attention?.attend.focusedStations().has(addr)) return false;
   if (typeof inner.store?.liveTopics === "function") {
     for (const t of inner.store.liveTopics()) {
@@ -645,7 +688,12 @@ export function meshEnv(inner: Inner, iroh: Iroh, wireActive?: (addr: string) =>
     dht: () => prefs.dhtOn(inner.data),
     ...takes(inner),
     hotRelays: HOT_RELAYS,
-    ...(inner.host.appKeys ? { idleHotRelays: IDLE_HOT_RELAYS, idle: (addr) => isStationIdle(inner, addr, wireActive) } : {}),
+    idleHotRelays: IDLE_HOT_RELAYS,
+    away: (addr) => {
+      const inView = inner.attention?.attend.currentWorkspaces?.();
+      return inView != null && inView.size > 0 && !inView.has(ofAddress(addr));
+    },
+    idle: (addr) => isStationIdle(inner, addr, wireActive, inner.meshNow?.()?.isOnDemand?.(addr)),
     refusal: refusedForLock,
   };
 }
@@ -670,6 +718,8 @@ export function meshWire(inner: Inner): StationWire {
           );
           if (made._tag === "Success") {
             up = made.success;
+            up.setBackground(inner.attention?.attend.shown() === false);
+            hub.syncOnDemand();
             // This run's `/v1/me` may have come while it came up on the relays kept from the last.
             const told = inner.cloudSync.relays;
             if (told !== null) up.retune(told, inner.cloudSync.entriesNow(), inner.cloudSync.entryTargetsNow());
@@ -681,6 +731,7 @@ export function meshWire(inner: Inner): StationWire {
     });
   inner.mesh = get;
   inner.meshNow = () => up;
+  inner.deviceId = () => readDeviceId(inner.host, up);
   inner.cloudSync.onRelays = (relays, entries, targets) => up?.retune(relays, entries, targets);
   wire = new MeshWire({
     mesh: get,
@@ -692,5 +743,37 @@ export function meshWire(inner: Inner): StationWire {
     lockRefused: (workspace, station, theirs, told) => hooks.lockRefused?.(inner, workspace, station, theirs, told) ?? null,
     lockWaiting: (workspace, station) => hooks.lockWaiting?.(inner, workspace, station) ?? null,
   });
-  return wire;
+  const hub = new HubStationWire(wire, {
+    mesh: get,
+    meshNow: () => up,
+    host: inner.host,
+    runner: inner.runner,
+    connectorsChanged: (workspace, available) => inner.hubConnectors?.changed(workspace, available),
+    hubFor: (workspace) => inner.cloudSync.workspaceHub(workspace),
+    workspacesForUrl: (url) => inner.cloudSync.workspacesForHubUrl(url),
+    fetchHubToken: (workspace, pkSha256) =>
+      Effect.gen(function* () {
+        const sub = yield* inner.cloudSync.owner(workspace);
+        const ans = yield* inner.provider.request(sub, "POST", "/v1/hub/token", { pk_sha256: pkSha256 });
+        if (ans !== null && typeof ans === "object" && typeof (ans as J).token === "string" && typeof (ans as J).expires_at === "number") {
+          return { token: (ans as J).token as string, expiresAt: (ans as J).expires_at as number };
+        }
+        return null;
+      }),
+    fetchCredential: (workspace, device, fresh) =>
+      Effect.map(
+        inner.cloudSync.credential(workspace, device, fresh, up?.deviceId() ?? "iroh", null),
+        (c) => c.credential,
+      ),
+    lockActive: (workspace) => {
+      const h = inner.data.record("lock", workspace) as { entries?: { kind?: string }[] } | undefined;
+      const workspaceView = inner.data.shared({ topic: "workspace", workspace }) as { locked?: boolean } | undefined;
+      return workspaceView?.locked === true || (Array.isArray(h?.entries) && h.entries.length > 0 && h.entries[h.entries.length - 1]?.kind !== "disable");
+    },
+  });
+  inner.data.onChange((topic) => {
+    if (topic.topic === "workspace" || topic.topic === "lock" || topic.topic === "*") hub.syncOnDemand();
+  });
+  inner.store.authGen.onBoundary(() => hub.syncOnDemand());
+  return hub;
 }

@@ -1,0 +1,151 @@
+import "base_codec"
+import "crypto"
+
+fn test_rescue_seed() -> Bytes {
+  let b = Bytes::new(32)
+  for i in 0..<32 { b[i] = ((i * 13 + 7) & 255) as Byte }
+  b
+}
+
+fn signed_rescue_manifest(seed : Bytes, tampered_sig : Bool, tampered_payload : Bool) -> (base_codec::Json, Map[String, String]) {
+  let pub_bytes = match crypto::ed25519_public_key(seed) { Ok(p) => p; Err(_) => panic("pubkey") }
+  let pub_b64 = base_codec::base64_encode(pub_bytes)
+  let key_id = crypto::sha256_hex(pub_bytes).slice(0, 16)
+  let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let words = base_codec::json_obj([
+    ("kind", base_codec::json_str("stillfail-rescue-release")),
+    ("version", base_codec::json_str("0.1.42")),
+    ("build", base_codec::json_int(42)),
+    ("builds", base_codec::json_obj([
+      ("linux-x64", base_codec::json_obj([
+        ("file", base_codec::json_str("rescue/stillfail-rescue-0.1.42-linux-x64")),
+        ("size", base_codec::json_int(1234)),
+        ("sha256", base_codec::json_str(sha)),
+      ])),
+    ])),
+  ])
+  let words_str = base_codec::json_stringify(words)
+  let rel_b64 = base_codec::base64_encode(words_str.to_bytes())
+  let sig = match crypto::ed25519_sign(seed, words_str.to_bytes()) { Ok(s) => s; Err(_) => panic("sign") }
+  if tampered_sig { sig[0] = ((sig[0].to_int() ^ 0xFF) & 0xFF).to_byte() }
+  let used_rel = if tampered_payload {
+    base_codec::base64_encode(words_str.replace("1234", "9999").to_bytes())
+  } else {
+    rel_b64
+  }
+  let manifest = base_codec::json_obj([
+    ("version", base_codec::json_str("0.1.42")),
+    ("key", base_codec::json_str(key_id)),
+    ("release", base_codec::json_str(used_rel)),
+    ("signature", base_codec::json_str(base_codec::base64_encode(sig))),
+  ])
+  let env : Map[String, String] = Map::new()
+  env.set("STILLFAIL_RELEASE_KEYS", pub_b64)
+  (manifest, env)
+}
+
+test "P2-3: rescue upgrade verifies release signature before download and rejects forged/tampered manifests" {
+  let seed = test_rescue_seed()
+  let (good, env) = signed_rescue_manifest(seed, false, false)
+  match verify_and_extract_rescue_upgrade(good, "linux-x64", env) {
+    Ok((ver, file, size, _)) => debug_assert(ver == "0.1.42" && file == "rescue/stillfail-rescue-0.1.42-linux-x64" && size == 1234L, "valid signed manifest accepted")
+    Err(e) => debug_assert(false, "valid manifest rejected: " + e)
+  }
+  let (bad_sig, env2) = signed_rescue_manifest(seed, true, false)
+  debug_assert(verify_and_extract_rescue_upgrade(bad_sig, "linux-x64", env2).is_err(), "forged signature rejected")
+  let (bad_body, env3) = signed_rescue_manifest(seed, false, true)
+  debug_assert(verify_and_extract_rescue_upgrade(bad_body, "linux-x64", env3).is_err(), "tampered payload rejected")
+}
+
+test "station_rescue: allow_downgrade, max_bytes, service_action, and timeout_ms parameters are validated and forwarded" {
+  // 1. file_read with max_bytes + offset + timeout_ms
+  let fr = base_codec::json_obj([
+    ("station", base_codec::json_str("b")),
+    ("action", base_codec::json_str("file_read")),
+    ("path", base_codec::json_str("/tmp/test.log")),
+    ("offset", base_codec::json_int(128)),
+    ("max_bytes", base_codec::json_int(4096)),
+    ("timeout_ms", base_codec::json_int(12000)),
+  ])
+  match parse_rescue_params(fr) {
+    Ok(p) => {
+      debug_assert(p.op == "file.read" && p.timeout_ms == 12000L, "file_read op & timeout_ms")
+      debug_assert(base_codec::json_stringify(p.args).contains("\"maxBytes\":4096"), "max_bytes forwarded as maxBytes")
+      debug_assert(base_codec::json_stringify(p.args).contains("\"offset\":128"), "offset forwarded")
+    }
+    Err(e) => panic("valid file_read rejected: " + e)
+  }
+  // Non-positive, non-integer, or non-numeric max_bytes ignored (matching Node client.ts:533)
+  for bad_val in [base_codec::json_int(0), base_codec::json_int(-5), base_codec::json_num(1.5), base_codec::json_str("abc")] {
+    let fr_ignored = base_codec::json_obj([
+      ("station", base_codec::json_str("b")),
+      ("action", base_codec::json_str("file_read")),
+      ("path", base_codec::json_str("/tmp/test.log")),
+      ("max_bytes", bad_val),
+    ])
+    match parse_rescue_params(fr_ignored) {
+      Ok(p) => debug_assert(!base_codec::json_stringify(p.args).contains("maxBytes"), "invalid max_bytes ignored without error")
+      Err(e) => panic("lenient max_bytes must not reject: " + e)
+    }
+  }
+
+  // 2. service with service_action = restart / status, and invalid rejected
+  for act in ["restart", "status"] {
+    let sv = base_codec::json_obj([
+      ("station", base_codec::json_str("b")),
+      ("action", base_codec::json_str("service")),
+      ("service_action", base_codec::json_str(act)),
+      ("timeout_ms", base_codec::json_int(8000)),
+    ])
+    match parse_rescue_params(sv) {
+      Ok(p) => {
+        debug_assert(p.op == "control.service" && p.timeout_ms == 8000L, "service op & timeout_ms")
+        debug_assert(base_codec::json_stringify(p.args).contains("\"action\":\"" + act + "\""), "service_action forwarded")
+      }
+      Err(e) => panic("valid service rejected: " + e)
+    }
+  }
+  let bad_sv = base_codec::json_obj([
+    ("station", base_codec::json_str("b")),
+    ("action", base_codec::json_str("service")),
+    ("service_action", base_codec::json_str("stop")),
+  ])
+  debug_assert(parse_rescue_params(bad_sv).is_err(), "invalid service_action rejected")
+
+  // 3. upgrade_rescue with allow_downgrade + timeout_ms (and non-bool allow_downgrade treated as false)
+  let upg = base_codec::json_obj([
+    ("station", base_codec::json_str("b")),
+    ("action", base_codec::json_str("upgrade_rescue")),
+    ("allow_downgrade", base_codec::json_bool(true)),
+    ("timeout_ms", base_codec::json_int(45000)),
+  ])
+  match parse_rescue_params(upg) {
+    Ok(p) => {
+      debug_assert(p.op == "control.upgrade_rescue" && p.allow_downgrade && p.timeout_ms == 45000L, "upgrade_rescue allow_downgrade & timeout_ms")
+      debug_assert(base_codec::json_stringify(p.args).contains("\"allowDowngrade\":true"), "allowDowngrade forwarded in wire args")
+    }
+    Err(e) => panic("valid upgrade_rescue rejected: " + e)
+  }
+  let upg_non_bool = base_codec::json_obj([
+    ("station", base_codec::json_str("b")),
+    ("action", base_codec::json_str("upgrade_rescue")),
+    ("allow_downgrade", base_codec::json_str("yes")),
+  ])
+  match parse_rescue_params(upg_non_bool) {
+    Ok(p) => debug_assert(!p.allow_downgrade && p.timeout_ms == 60000L, "non-bool allow_downgrade treated as false")
+    Err(e) => panic("lenient allow_downgrade must not reject: " + e)
+  }
+
+  // 4. timeout_ms bounds (<=0 clamps to 500ms, matching Node client.ts:501)
+  for small_val in [base_codec::json_int(-1), base_codec::json_int(0), base_codec::json_int(100)] {
+    let clamped = base_codec::json_obj([
+      ("station", base_codec::json_str("b")),
+      ("action", base_codec::json_str("diag")),
+      ("timeout_ms", small_val),
+    ])
+    match parse_rescue_params(clamped) {
+      Ok(p) => debug_assert(p.timeout_ms == 500L, "non-positive or small timeout_ms clamped to 500ms")
+      Err(e) => panic("lenient timeout_ms must not reject: " + e)
+    }
+  }
+}

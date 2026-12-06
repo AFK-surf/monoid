@@ -6,28 +6,29 @@
 // routes to (index.ts).
 import { consoleAdmin, isAdmin } from "./admin";
 import { revokeAppleToken, unsealAppleToken } from "./apple";
-import { bearerToken, clock, denied, digest, limited, readJson, reply, verifyToken, type Claims } from "./auth";
-import { adminOrigins, betaOrigin, header, publicOrigins, signedMessages } from "./compat";
+import { bearerToken, clock, denied, digest, limited, readJson, readText, reply, verifyToken, type Claims } from "./auth";
+import { adminOrigins, betaOrigin, header, publicOrigins, shownVersion, signedMessages } from "./compat";
 import { guestOf, guests } from "./guests";
 import { productOf } from "../../client/i18n/brand.ts";
 import type { Live } from "./account";
 import { EVENTS_PROTOCOLS, ROLES, sockets, type AddedMail, type Role } from "./directory";
 import { PROVISION_KEY_PREFIX } from "./directory/stations";
-import { fail } from "./directory/types";
+import { cleanEmoji, cleanName, fail } from "./directory/types";
 import type { Env } from "./env";
-import { requestLang, tr, type Lang } from "./i18n.ts";
+import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
 import { mailConfigured, sendAdded } from "./mail";
 import type { AdminFeedback, FeedbackStatus } from "./types";
-import { grantKeys, signCredential, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
+import { grantKeys, signCredential, signHubJwtWithSeed, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
 import { changelog, changelogCacheSeconds, changelogFixesOf, serveChangelog, serveFixed } from "./changelog";
 import { serveModels } from "./models";
 import { FEEDBACK_LIMITS, receiveFeedback, receiveReply } from "./feedback";
 import { pushKey, registration, stationNotify } from "./push";
 import { relays } from "./relays";
 import { unavailable, Unavailable } from "./releases";
+import { receiveHubLoad } from "./hub-load";
 import { receiveLoad, relaysLoad } from "./relay-load";
 import { receiveIncidents, receiveReleased, serveStatus } from "./status";
-import { onceMore, receiveLogs, receiveTraces, telemetryUnreached } from "./tracing";
+import { noted, onceMore, receiveLogs, receiveTraces, stationSender, telemetryUnreached, type SpanNotes } from "./tracing";
 import { ICON_URL_CHARS, keptIcon, serveIcon } from "./icons";
 import { servePicture } from "./pictures";
 
@@ -37,13 +38,14 @@ const STATUS: Record<string, number> = {
   forbidden: 403, invitation_for_other_email: 403,
   already_member: 409, invalid_name: 400, invalid_emoji: 400, invalid_icon: 400, invalid_role: 400, invalid_email: 400, invalid_relay: 400, invalid_relays: 400, invalid_way: 400, last_relay: 409,
   last_owner: 409, sole_owner: 409, locked_workspace: 409, not_before_owner: 409, rig_enrollment: 409, station_enrollment: 409, station_in_others: 409, last_station: 409,
-  too_many_workspaces: 429, too_many_invitations: 429, too_many_members: 429, too_many_stations: 429,
+  too_many_workspaces: 429, too_many_invitations: 429, too_many_members: 429, too_many_stations: 429, too_many_rigs: 429,
   invite_code_required: 403, invite_code_invalid: 404, invite_code_used: 409, invite_code_expired: 410,
   invalid_note: 400, invalid_expiry: 400, invalid_limits: 400, invalid_days: 400, too_many_keys: 409, key_not_found: 404,
   feedback_not_found: 404, unauthorized: 401,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, invalid_request: 400,
-  invalid_lock_entries: 400, lock_exists: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, invalid_device: 400, invalid_kind: 400,
+  hub_not_configured: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400,
+  invalid_lock_entries: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, invalid_device: 400, invalid_kind: 400,
 };
 
 /** A provisioning key as directory/stations.ts makes it: `sfpk_` and 32 bytes, base64url. */
@@ -86,9 +88,10 @@ async function mailAdded(env: Env, lang: Lang, workspace: string, mail: AddedMai
   return failed;
 }
 
-async function directory<T>(run: () => Promise<T> | T, status = 200): Promise<Response> {
+export async function directory<T>(run: () => Promise<T> | T, status = 200): Promise<Response> {
   try {
     const value = await run();
+    if (value instanceof Response) return value;
     return reply(value ?? { ok: true }, status);
   } catch (error) {
     if (error instanceof Unavailable) return unavailable(error.file, error.cause);
@@ -144,6 +147,16 @@ async function account(token: string | null, env: Env, request: Request): Promis
 
 const isUpgrade = (request: Request) => request.headers.get("upgrade")?.toLowerCase() === "websocket";
 
+/** Why an events socket whose token verified was refused otherwise than for the test channel (403), by its status. */
+const EVENTS_REFUSED: Record<number, string> = { 401: "session_denied", 429: "rate_limited" };
+
+/** An events socket on the Directory (`DIRECTORY_SOCKETS=primary`): its session checked here, as any call's. */
+async function primaryEvents(request: Request, env: Env, claims: Claims, protocol: string): Promise<Response> {
+  const live = await liveOf(request, env, claims);
+  if (live !== true) return live === "limited" ? limited() : live === "not_beta" ? notBetaReply(env, request) : denied();
+  return env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/events", { headers: { upgrade: "websocket", "x-stillfail-sub": claims.sub, "x-stillfail-sid": claims.sid, "x-stillfail-protocol": protocol } }));
+}
+
 /**
  * The access token of an events socket, and the subprotocol the answer
  * selects. Browsers cannot set headers on a WebSocket, so it comes as a second
@@ -165,21 +178,40 @@ async function body(request: Request, maximum?: number): Promise<Record<string, 
   return readJson(request, maximum);
 }
 
+async function jsonBody(request: Request, maximum?: number): Promise<Record<string, unknown> | Response> {
+  try {
+    return await body(request, maximum);
+  } catch (error) {
+    return error instanceof Error && error.message === "body_too_large"
+      ? reply({ error: "body_too_large" }, 413)
+      : reply({ error: "invalid_request" }, 400);
+  }
+}
+
 /** How large a change to a workspace or a station, or an account's own picture, may be: it can carry a picture put up
  * (icons.ts). */
 const MARK_BODY = ICON_URL_CHARS + 8192;
+/** Maximum JSON body size for lock chain writes (POST /v1/me/personal-lock and POST /v1/workspaces/:id/lock). */
+const LOCK_BODY = 256 * 1024;
+const LOCK_WRITE_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/lock)$/;
 
-export async function api(request: Request, env: Env, url: URL): Promise<Response | null> {
+export async function api(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
   const path = url.pathname;
   const method = request.method;
   if (path === "/.well-known/stillfail-grant-keys" && method === "GET") return reply(grantKeys(env), 200, { "cache-control": "public, max-age=300" });
+  if (path === "/.well-known/monoid-hub-keys" && method === "GET") {
+    return reply(await env.DIRECTORY.getByName("primary").hubKeys(), 200, { "cache-control": "public, max-age=60" });
+  }
+
+  if (path === "/v1/hub/load" && method === "POST") return receiveHubLoad(request, env);
 
   // ── the relays on machines of their own: their counters, a minute apart (relay-load.ts) ──
   if (path === "/v1/relays/load" && method === "POST") return receiveLoad(request, env);
   // A relay putting itself on the cloud's list with a token its operator made (relay-registry.ts, relay-enroll.sh):
   // { token, url } (url where the token names none). Answers its secret, which its counters come with.
   if (path === "/v1/relays/mesh/events" && method === "POST") {
-    const input = await body(request, 4096);
+    const input = await jsonBody(request, 4096);
+    if (input instanceof Response) return input;
     return env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/mesh-relays/events", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
     }));
@@ -188,8 +220,9 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
     return directory(async () => ({ relays: await env.DIRECTORY.getByName("primary").meshRelays() }));
   }
   if ((path === "/v1/relays/mesh/enroll" || path === "/v1/relays/mesh/address") && method === "POST") {
-    const input = await body(request, 20_480);
-    return directory(() => env.DIRECTORY.getByName("primary").meshRelayRegister(input.body,input.signature,path.endsWith("/enroll")));
+    const input = await jsonBody(request, 20_480);
+    if (input instanceof Response) return input;
+    return directory(() => env.DIRECTORY.getByName("primary").meshRelayRegister(input.body, input.signature, path.endsWith("/enroll")));
   }
   if (path === "/v1/relays/enroll" && method === "POST") {
     const input = await readJson(request).catch(() => null);
@@ -213,7 +246,7 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
       // `rig`: it enrolls as a rig, which a rig's token alone makes (directory.ts `enroll`).
       ...(await env.DIRECTORY.getByName("primary").enroll(input.token as string, input.station as string, version, path === "/v1/stations/join", input.locks === true, input.rig === true)),
       station: input.station,
-      ...relays(await env.DIRECTORY.getByName("primary").relaysNow()),
+      ...relays(await env.DIRECTORY.getByName("primary").relaysNow(), true),
       grant_keys: grantKeys(env),
     }));
   }
@@ -223,19 +256,31 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
   // "stillfail-station-connect-v1:<origin>:<station>:<ts>", and
   // x-stillfail-version. (The origin is any of the cloud's.)
   if (path === "/v1/stations/connect" && method === "GET") {
-    if (!isUpgrade(request)) return reply({ error: "websocket_required" }, 426);
+    // Why an opening was refused rides on the answer for its span and WARN line (index.ts `observe`): what the
+    // station sent, never its signature, and of its key only enough to tell one station's retries apart.
+    if (!isUpgrade(request)) return noted(reply({ error: "websocket_required" }, 426), { "stillfail.ws.reason": "websocket_required" });
     const station = header(request, "station");
     const signature = header(request, "signature") ?? "";
-    const ts = Number(header(request, "ts"));
-    if (!validKeyHex(station) || !Number.isSafeInteger(ts) || Math.abs(ts - clock.now() / 1000) > 300) return reply({ error: "invalid_request" }, 400);
-    if (!(await verifyAnySignature(station, signature, signedMessages("station-connect-v1", publicOrigins(env), `${station}:${ts}`)))) return reply({ error: "invalid_signature" }, 401);
+    // (a missing header is no timestamp, never `Number(null)`'s 0)
+    const tsRaw = header(request, "ts");
+    const ts = tsRaw === null || tsRaw.trim() === "" ? Number.NaN : Number(tsRaw);
+    const version = header(request, "version");
+    const said = shownVersion(version);
+    const by = (reason: string, more: SpanNotes = {}): SpanNotes => ({ "stillfail.ws.reason": reason, ...more, ...(said ? { "stillfail.version": said } : {}) });
+    if (!validKeyHex(station)) return noted(reply({ error: "invalid_request" }, 400), by(station === null ? "missing_station" : "bad_station"));
+    const shortStation = { "stillfail.station": station.slice(0, 12) };
+    if (!Number.isSafeInteger(ts)) return noted(reply({ error: "invalid_request" }, 400), by(tsRaw === null || tsRaw.trim() === "" ? "missing_ts" : "bad_ts", shortStation));
+    const skew = ts - clock.now() / 1000;
+    if (Math.abs(skew) > 300) return noted(reply({ error: "invalid_request" }, 400), by("clock_skew", { "stillfail.ws.skew_sec": Math.round(skew), ...shortStation }));
+    if (!(await verifyAnySignature(station, signature, signedMessages("station-connect-v1", publicOrigins(env), `${station}:${ts}`)))) return noted(reply({ error: "invalid_signature" }, 401), by("invalid_signature", shortStation));
     const headers = new Headers({ upgrade: "websocket", "x-stillfail-station": station });
     // On a guest's origin (guests.ts): its state frames name that origin, so the station stays on it.
     if (guestOf(env, env.PUBLIC_ORIGIN)) headers.set("x-stillfail-origin", env.PUBLIC_ORIGIN);
-    const version = header(request, "version");
     if (version) headers.set("x-stillfail-version", version.slice(0, 40));
-    if (sockets.where(env) === "primary") return env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/stations/connect", { headers }));
-    return env.STATIONS.getByName(station).fetch(new Request("https://station/connect", { headers }));
+    const answer = sockets.where(env) === "primary"
+      ? await env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/stations/connect", { headers }))
+      : await env.STATIONS.getByName(station).fetch(new Request("https://station/connect", { headers }));
+    return answer.status === 404 ? noted(answer, by("station_removed", shortStation)) : answer;
   }
 
   // Spans from a signed-in client, or from a station signing them with its key (tracing.ts).
@@ -253,7 +298,7 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
       }
       if (!live) return denied();
     }
-    return receiveTraces(request, env, claims?.sub ?? null);
+    return receiveTraces(request, env, claims?.sub ?? null, ctx);
   }
 
   // A station's log, signed with its key (tracing.ts).
@@ -271,7 +316,7 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
   if (path === "/v1/feedback/fixed" && method === "POST") return serveFixed(request, env);
   // Its agents' answers on its reports (feedback.ts). A station reads none of the team's replies: they are the apps'.
   if (path === "/v1/feedback/reply" && method === "POST") return receiveReply(request, env);
-  if (path === "/v1/changelog" && method === "GET") return serveChangelog(request, env);
+  if (path === "/v1/changelog" && method === "GET") return serveChangelog(request, env, ctx);
   // What models can do and cost, for stations (models.ts): models.dev's, as still.fail reads it. No secret.
   if (path === "/v1/models" && method === "GET") return serveModels(request);
   // What still.fail/status shows (status.ts).
@@ -282,6 +327,37 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
 
   // Notices of a station's chats, signed with its key like its spans, pushed to the people they are for (push.ts).
   if (path === "/v1/stations/notify" && method === "POST") return stationNotify(request, env);
+  // Post-quantum ML-DSA-87 `monoid-hub+jwt` for an enrolled station, signed with the Directory's dynamic seed.
+  if (path === "/v1/stations/hub/token" && method === "POST") {
+    let rawBody: string;
+    try {
+      rawBody = await readText(request, 4096);
+    } catch {
+      return reply({ error: "invalid_request" }, 400);
+    }
+    const station = await stationSender(request, env, rawBody, "station-hub-token-v1").catch(() => null);
+    if (!station) return reply({ error: "invalid_signature" }, 401);
+    let parsed: Record<string, unknown>;
+    try {
+      const value = JSON.parse(rawBody);
+      if (!value || typeof value !== "object" || Array.isArray(value)) return reply({ error: "invalid_request" }, 400);
+      parsed = value as Record<string, unknown>;
+    } catch {
+      return reply({ error: "invalid_request" }, 400);
+    }
+    if (!validKeyHex(parsed.pk_sha256)) return reply({ error: "invalid_pk_sha256" }, 400);
+    const pkSha256 = parsed.pk_sha256 as string;
+    return directory(async () => {
+      const ctx = await env.DIRECTORY.getByName("primary").hubTokenContextForStation(station);
+      const signed = signHubJwtWithSeed(ctx.seed, {
+        role: "station",
+        sub: station,
+        workspaces: ctx.workspaces,
+        pk_sha256: pkSha256,
+      }, ctx.keyId);
+      return { hub_url: ctx.hubUrl, station, token: signed.token, expires_at: signed.expires_at, workspaces: ctx.workspaces };
+    });
+  }
   if (path === "/v1/push/key" && method === "GET") return pushKey(env);
   // This device's push subscription or token, registered with the signed-in account's session, or taken off it.
   if (path === "/v1/push" && (method === "POST" || method === "DELETE")) {
@@ -291,20 +367,19 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
   }
 
   if (path === "/v1/events" && method === "GET") {
-    if (!isUpgrade(request)) return reply({ error: "websocket_required" }, 426);
+    // Why an opening was refused, for its span and WARN line (index.ts `observe`): never the token or whose it is.
+    if (!isUpgrade(request)) return noted(reply({ error: "websocket_required" }, 426), { "stillfail.ws.reason": "websocket_required" });
     const socket = socketToken(request);
-    if (sockets.where(env) === "primary") {
-      const claims = await account(socket?.token ?? null, env, request);
-      if (claims instanceof Response) return claims;
-      if (!socket) return denied();
-      return env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/events", { headers: { upgrade: "websocket", "x-stillfail-sub": claims.sub, "x-stillfail-sid": claims.sid, "x-stillfail-protocol": socket.protocol } }));
-    }
-    // On the account's object, which checks the session itself (and, on the test channel, that it is let in).
-    const claims = socket ? await verifyToken(env, socket.token, "access") : null;
-    if (!claims || !socket) return denied();
-    const headers = { upgrade: "websocket", "x-stillfail-sub": claims.sub, "x-stillfail-sid": claims.sid, "x-stillfail-protocol": socket.protocol, ...(onTestChannel.has(request) ? { "x-stillfail-channel": "beta" } : {}) };
-    const answer = await env.ACCOUNTS.getByName(claims.sub).fetch(new Request("https://account/events", { headers }));
-    return answer.status === 403 ? notBetaReply(env, request) : answer;
+    if (!socket) return noted(denied(), { "stillfail.ws.reason": "missing_token" });
+    const claims = await verifyToken(env, socket.token, "access");
+    if (!claims) return noted(denied(), { "stillfail.ws.reason": "invalid_token" });
+    const answer = sockets.where(env) === "primary"
+      ? await primaryEvents(request, env, claims, socket.protocol)
+      // On the account's object, which checks the session itself (and, on the test channel, that it is let in).
+      : await env.ACCOUNTS.getByName(claims.sub).fetch(new Request("https://account/events", { headers: { upgrade: "websocket", "x-stillfail-sub": claims.sub, "x-stillfail-sid": claims.sid, "x-stillfail-protocol": socket.protocol, ...(onTestChannel.has(request) ? { "x-stillfail-channel": "beta" } : {}) } }));
+    if (answer.status === 403) return noted(notBetaReply(env, request), { "stillfail.ws.reason": "not_beta" });
+    const reason = EVENTS_REFUSED[answer.status];
+    return reason ? noted(answer, { "stillfail.ws.reason": reason }) : answer;
   }
 
   // ── the pictures put up as icons: to anyone with the address (icons.ts) ──
@@ -341,13 +416,19 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
   }
 
   // ── accounts ────────────────────────────────────────────────────────────
-  const isAccountRoute = path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/picture" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
+  const isAccountRoute = path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/picture" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
   if (!isAccountRoute) return null;
   const claims = await account(bearerToken(request), env, request);
   if (claims instanceof Response) return claims;
   let input: Record<string, unknown>;
   try {
-    input = await body(request, (method === "PATCH" && path.startsWith("/v1/workspaces/")) || path === "/v1/me/picture" ? MARK_BODY : undefined);
+    const maxBody =
+      (method === "PATCH" && path.startsWith("/v1/workspaces/")) || path === "/v1/me/picture"
+        ? MARK_BODY
+        : method === "POST" && LOCK_WRITE_ROUTE.test(path)
+          ? LOCK_BODY
+          : undefined;
+    input = await body(request, maxBody);
   } catch {
     return reply({ error: "invalid_request" }, 400);
   }
@@ -363,16 +444,54 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
     // An operator is noted, to be told when the console's lists change (directory.ts `noteOperator`).
     const onConsole = adminOrigins(env).includes(new URL(request.url).origin);
     const operator = onConsole && (await consoleAdmin(request, env, claims.email, sub));
-    if (operator) await dir.noteOperator(sub, claims.email);
-    return directory(async () => ({ ...(await dir.me(sub)), invitations: await dir.invitationsFor(claims.email), operator, ...(onConsole ? { console: true as const } : {}) }));
+    return directory(async () => {
+      const note = operator ? dir.noteOperator(sub, claims.email) : undefined;
+      const [me, invitations] = await Promise.all([dir.me(sub), dir.invitationsFor(claims.email), note]);
+      return { ...me, invitations, operator, ...(onConsole ? { console: true as const } : {}) };
+    });
   }
-  // The person's own lock, which the cloud keeps and carries but does not decide (personal-lock.ts).
+  // Post-quantum ML-DSA-87 `monoid-hub+jwt` bound to the client's ML-DSA-87 public key (`pk_sha256`).
+  if (path === "/v1/hub/token" && method === "POST") {
+    if (!validKeyHex(input.pk_sha256)) return reply({ error: "invalid_pk_sha256" }, 400);
+    const requestedWs = typeof input.workspace === "string" && input.workspace !== "" ? input.workspace : null;
+    const pkSha256 = input.pk_sha256 as string;
+    return directory(async () => {
+      const ctx = await dir.hubTokenContextForUser(sub, requestedWs);
+      const clientId = `cli-${pkSha256.slice(0, 16)}`;
+      const signed = signHubJwtWithSeed(ctx.seed, {
+        role: "client",
+        sub: clientId,
+        account: sub,
+        readOnly: ctx.readOnly === true,
+        workspaces: ctx.workspaces,
+        admin_workspaces: ctx.adminWorkspaces,
+        pk_sha256: pkSha256,
+      }, ctx.keyId);
+      return { hub_url: ctx.hubUrl, client_id: clientId, token: signed.token, expires_at: signed.expires_at, workspaces: ctx.workspaces, read_only: ctx.readOnly === true };
+    });
+  }
+  // The person's own lock, coordinated on the account's DO (personal-lock.ts).
   if (path === "/v1/me/personal-lock") {
     const lock = env.ACCOUNTS.getByName(sub);
-    if (method === "GET") return reply({ entries: await lock.personalLock() });
+    if (method === "GET") {
+      const root = url.searchParams.get("root") ?? undefined;
+      return reply(await lock.personalLockState(root));
+    }
     if (method === "POST") {
-      const said = await lock.appendPersonalLock(sub, input.entries, input.keep === true);
-      return "refused" in said ? reply({ error: said.refused }, STATUS[said.refused] ?? 409) : reply(said);
+      const replace = typeof input.replace === "string" ? input.replace : undefined;
+      const root = typeof input.root === "string" ? input.root : undefined;
+      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root });
+      if ("refused" in said) {
+        return said.current
+          ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
+          : reply({ error: said.refused }, said.status);
+      }
+      // Wake member stations on state change, or on idempotent `cas: true` retries (to self-heal a dropped wakeup)
+      // without amplifying routine non-CAS mirrors (`#bringPinned` / `#pin`).
+      if (said.head !== null && (said.changed || input.cas === true)) {
+        await dir.personalLockChanged(sub, said.head, said.changed);
+      }
+      return reply({ head: said.head, entries: said.entries });
     }
   }
   // The picture the account puts up for itself, sent as a data URL and kept in the bucket as icons are (icons.ts), or
@@ -407,13 +526,20 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
   if (path === "/v1/invitations/preview" && method === "POST") return directory(() => dir.previewInvitation(text("token")));
   if (path === "/v1/invitations/accept" && method === "POST") return directory(() => dir.acceptInvitation(sub, claims.email, text("token")));
 
-  const parts = path.split("/").slice(3).map(decodeURIComponent); // after /v1/workspaces/
+  let parts: string[];
+  try {
+    parts = path.split("/").slice(3).map(decodeURIComponent); // after /v1/workspaces/
+  } catch {
+    return reply({ error: "not_found" }, 404);
+  }
   const [ws, kind, target, action] = parts;
   if (!ws || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(ws)) return reply({ error: "not_found" }, 404);
-  // A picture sent as the icon, kept in the bucket once the caller may change the workspace (icons.ts).
-  const icon = async () => {
+  // A picture sent as the icon, kept in the bucket once the caller and other fields pass checks (icons.ts).
+  const icon = async (station?: string) => {
     if (typeof input.icon !== "string" || !input.icon.startsWith("data:")) return input.icon;
-    await dir.manages(sub, ws);
+    await dir.manages(sub, ws, station);
+    if (input.name !== undefined && cleanName(input.name) === null) fail(400, "invalid_name");
+    if (input.emoji !== undefined && input.emoji !== null && input.emoji !== "" && cleanEmoji(input.emoji) === null) fail(400, "invalid_emoji");
     return keptIcon(env, input.icon);
   };
   if (!kind) {
@@ -443,7 +569,7 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
   if (kind === "members" && !target && method === "POST") {
     return directory(async () => {
       const { mail, ...made } = await dir.addMembers(sub, ws, role(), input.emails, true);
-      return { ...made, unmailed: await mailAdded(env, input.lang === "zh" || input.lang === "en" ? input.lang : requestLang(request), ws, mail) };
+      return { ...made, unmailed: await mailAdded(env, isLang(input.lang) ? input.lang : requestLang(request), ws, mail) };
     });
   }
   if (kind === "added" && target && method === "DELETE") return directory(() => dir.removeAdded(sub, ws, target));
@@ -483,15 +609,41 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
       const said = { base, kind: input.kind === "app" || input.kind === "web" ? input.kind : undefined, label: typeof input.label === "string" ? input.label.slice(0, 120) : undefined };
       const { role, ...told } = await dir.credentialDevice(sub, ws, input.device as string, said);
       const signed = await signCredential(env, { sub, email: claims.email, name: claims.name ?? "", ws, role, device: input.device as string, sid: claims.sid });
-      return { ...signed, ...told };
+      // The device's relay token (grants.ts signRelayToken), renewed with its credential.
+      const relay = await signRelayToken(env, input.device as string, { acc: sub });
+      return { ...signed, ...told, relay_token: relay.token, relay_token_expires_at: relay.expires_at };
     });
   }
-  // The workspace lock, which the cloud keeps and carries but does not decide (directory.ts, lock.ts).
+  // The workspace lock, coordinated via linear CAS on Directory (directory.ts, lock.ts).
   if (kind === "lock" && !target) {
     const after = url.searchParams.has("after") ? Number(url.searchParams.get("after")) : -1;
     if (method === "GET") return directory(() => dir.lock(sub, ws, Number.isSafeInteger(after) ? after : -1));
-    if (method === "POST") return directory(() => dir.appendLock(sub, ws, input.entries, input.keep === true));
-    if (method === "DELETE") return directory(() => dir.clearLock(sub, ws));
+    if (method === "POST") {
+      return directory(async () => {
+        const said = await dir.appendLock(sub, ws, input.entries, input.keep === true, input.cas === true);
+        if ("refused" in said) {
+          return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
+        }
+        return said;
+      });
+    }
+    if (method === "DELETE") {
+      const genesis = url.searchParams.has("genesis") ? (url.searchParams.get("genesis") ?? "") : undefined;
+      const head = url.searchParams.has("head") ? (url.searchParams.get("head") ?? "") : undefined;
+      let resets: unknown = undefined;
+      if (request.headers.get("content-type")) {
+        const delBody = await readJson(request, 65_536).catch(() => null);
+        if (delBody === null) return reply({ error: "invalid_request" }, 400);
+        resets = delBody.resets;
+      }
+      return directory(async () => {
+        const said = await dir.clearLock(sub, ws, genesis, head, resets);
+        if ("refused" in said) {
+          return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
+        }
+        return said;
+      });
+    }
   }
   if (kind === "lock" && target === "requests") {
     if (!action && method === "GET") return directory(() => dir.lockRequests(sub, ws));
@@ -502,7 +654,7 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
   if (kind === "stations" && target && validKeyHex(target)) {
     // (what it is, a whole station or one that only runs tasks: asked alone)
     if (!action && method === "PATCH" && input.mode !== undefined) return directory(() => dir.setStationMode(sub, ws, target, input.mode));
-    if (!action && method === "PATCH") return directory(async () => dir.updateStation(sub, ws, target, { name: input.name, emoji: input.emoji, icon: await icon() }));
+    if (!action && method === "PATCH") return directory(async () => dir.updateStation(sub, ws, target, { name: input.name, emoji: input.emoji, icon: await icon(target) }));
     if (!action && method === "DELETE") return directory(() => dir.removeStation(sub, ws, target));
   }
   return reply({ error: "not_found" }, 404);
@@ -613,7 +765,10 @@ export async function relayAdmin(env: Env, by: string, path: string, method: str
   const dir = env.DIRECTORY.getByName("primary");
   const call = path.slice("/v1/admin/relays/".length);
   const said = (v: unknown) => (typeof v === "string" ? v : "");
-  if (call === "list") return directory(async () => ({ ...await dir.relayList(), mesh: await dir.meshRelays() }));
+  if (call === "list") return directory(async () => {
+    const [relays, mesh] = await Promise.all([dir.relayList(), dir.meshRelays()]);
+    return { ...relays, mesh };
+  });
   if (call === "put") return audited(env, by, "relay.put", said(input.name) || said(input.url), said(input.url), () => directory(() => dir.relayPut(by, input)));
   if (call === "remove") return audited(env, by, "relay.remove", said(input.url), "", () => directory(async () => (await dir.relayRemove(input.url), { removed: true })));
   if (call === "mesh-remove") return audited(env, by, "relay.remove", said(input.node), "", () => directory(async () => (await dir.meshRelayRemove(input.node), { removed: true })));
@@ -715,7 +870,10 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   const dir = env.DIRECTORY.getByName("primary");
   if (path === "/v1/admin/me" && method === "GET") return reply({ email: actor.email, ...(actor.key ? { key: actor.key } : {}) });
   // With the emails given rights before anyone signed in with them (`pending`; a console from before reads no such list).
-  if (path === "/v1/admin/users" && method === "GET") return directory(async () => ({ users: await dir.adminUsers(), pending: await dir.adminPending() }));
+  if (path === "/v1/admin/users" && method === "GET") return directory(async () => {
+    const [users, pending] = await Promise.all([dir.adminUsers(), dir.adminPending()]);
+    return { users, pending };
+  });
   // Gives an email the test channel or the standard plan, signed in with or not: { email, beta?: boolean, may_create?: boolean }.
   const by = actor.auditBy;
   const text = (v: unknown) => (typeof v === "string" ? v : "");
@@ -764,7 +922,7 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     const emails = Array.isArray(input.emails) ? input.emails.map(String).join(", ") : "";
     return audited(env, by, "workspace.owners", `workspace:${owners[1]!}`, emails, () => directory(async () => {
       const { mail, ...made } = await dir.adminAddOwners(actor.sub, owners[1]!, input.emails);
-      return { ...made, unmailed: await mailAdded(env, input.lang === "zh" || input.lang === "en" ? input.lang : requestLang(request), owners[1]!, mail) };
+      return { ...made, unmailed: await mailAdded(env, isLang(input.lang) ? input.lang : requestLang(request), owners[1]!, mail) };
     }));
   }
   // An email added that has not signed in yet, taken back: { email }.
@@ -777,6 +935,30 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // Deletes a workspace as its owner would: its stations are let go, its people told.
   const remove = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/delete$/.exec(path);
   if (remove && method === "POST") return audited(env, by, "workspace.delete", `workspace:${remove[1]!}`, "", () => directory(() => dir.adminDeleteWorkspace(remove[1]!)));
+  // Enables or disables Monoid Hub for a workspace (allowlist): { enabled: boolean }.
+  const wsHub = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/hub$/.exec(path);
+  if (wsHub && method === "POST") {
+    if (typeof input.enabled !== "boolean") return reply({ error: "invalid_request" }, 400);
+    return audited(env, by, "workspace.hub", `workspace:${wsHub[1]!}`, onOff(input.enabled), () => directory(() => dir.adminSetWorkspaceHub(wsHub[1]!, input.enabled as boolean)));
+  }
+  // Monoid Hub configuration (URL, rollout mode, dynamically generated ML-DSA-87 signing key).
+  if (path === "/v1/admin/hub" && method === "GET") return directory(() => dir.adminHubConfig());
+  if (path === "/v1/admin/hub" && method === "POST") {
+    const detail = [typeof input.mode === "string" ? `mode=${input.mode}` : "", typeof input.url === "string" ? (input.url.trim() || "cleared") : ""].filter(Boolean).join(" · ");
+    return audited(env, by, "hub.config", "monoid-hub", detail, () => directory(() => dir.adminSetHubConfig(by, input)));
+  }
+  if (path === "/v1/admin/hub/rotate-key" && method === "POST") {
+    return audited(env, by, "hub.rotate_key", "monoid-hub", "", () => directory(() => dir.adminRotateHubKey(by)));
+  }
+  if (path === "/v1/admin/hub/rotate-report-token" && method === "POST") {
+    return audited(env, by, "hub.rotate_report_token", "monoid-hub", "", () => directory(() => dir.adminRotateHubReportToken()));
+  }
+  if (path === "/v1/admin/hub/load" && method === "GET") {
+    return reply(await env.RELAY_LOAD.getByName("primary").hubView());
+  }
+  if (path === "/v1/admin/client-metrics" && method === "GET") {
+    return reply(await env.RELAY_LOAD.getByName("primary").clientMetricsView());
+  }
   // Each with its sign-up link: that is the web app's, on the other origin (each product's, `links`, where it is two).
   if (path === "/v1/admin/invite-codes" && method === "GET") return directory(async () => ({ codes: (await dir.inviteCodes()).map((c) => ({ ...c, ...inviteLinks(env, c.code) })) }));
   // { note?, days?, beta?: boolean }: with beta, whoever redeems it is let into the test channel too.

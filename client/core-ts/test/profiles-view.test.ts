@@ -147,6 +147,35 @@ test("a shared subscription whose host is away comes from a copy, unusable, firs
   assert.equal(late.wait.reading, true, "office is up and not read yet");
 });
 
+test("a copy whose up host no longer has its share is listed nowhere; one on an away station names that station", () => {
+  const C = "c".repeat(64);
+  const share = { id: "sh-1", host: A, allow: null };
+  const copy = profile("sh-1", { name: "Pro", email: "pro@example.com", share: { ...share, role: "user", reachable: true } });
+  const hosted = profile("sh-1", { name: "Pro", email: "pro@example.com", share: { ...share, role: "host" } });
+  // Its host up and still sharing it: one row, usable from the host's own copy.
+  const view = workspaceProfiles([station(A, "tokyo", true, [hosted]), station(C, "prover", false, [copy])]);
+  assert.deepEqual(view.items.map((i: any) => [i.usable, i.members.length]), [[true, 2]]);
+  // Deleted on its up host: the copies' row is gone.
+  const gone = workspaceProfiles([station(A, "tokyo", true, [profile("other", { access: { kind: "env" } })]), station(C, "prover", false, [copy])]);
+  assert.deepEqual(gone.items.map((i: any) => i.key), [`w/${A}/other`]);
+  // No longer shared but still signed in on its host: the host's login alone, the dead copy no member nor place of it.
+  const kept = workspaceProfiles([station(A, "tokyo", true, [profile("own", { name: "Pro", email: "pro@example.com" })]), station(B, "mini", true, []), station(C, "prover", false, [copy])]);
+  assert.equal(kept.items.length, 1);
+  assert.deepEqual(kept.items[0].members.map((m: any) => m.stationName), ["tokyo"]);
+  assert.deepEqual(kept.items[0].places.map((p: any) => p.stationName), ["tokyo"]);
+  assert.equal(kept.items[0].where, "tokyo 可用");
+  // Its host up but not read yet: the copy stays, unusable, naming the station away rather than the host.
+  const unread = workspaceProfiles([station(A, "tokyo", true, null), station(C, "prover", false, [copy])]);
+  assert.deepEqual(unread.items[0].state, { text: "prover 离线", tone: "red" });
+  // A copy on an up station that cannot reach the host beside one away: the host is what is missing.
+  const unreachable = profile("sh-1", { name: "Pro", email: "pro@example.com", share: { ...share, role: "user", reachable: false } });
+  const both = workspaceProfiles([station(A, "tokyo", true, null), station(B, "mini", true, [unreachable]), station(C, "prover", false, [copy])]);
+  assert.deepEqual(both.items[0].state, { text: "tokyo 离线", tone: "red" });
+  // Its host away: the host is named, as before.
+  const hostAway = workspaceProfiles([station(A, "tokyo", false, null), station(C, "prover", false, [copy])]);
+  assert.deepEqual(hostAway.items[0].state, { text: "tokyo 离线", tone: "red" });
+});
+
 test("what needs a look says so in its row, is counted and comes first in its kind: its allowance not read as much as a sign-in wanted", () => {
   const shown = (id: string, extra: Record<string, unknown>) => shownProfile(profile(id, { email: `${id}@x.test`, runtime: "claude", ...extra }));
   const view = workspaceProfiles([
@@ -405,7 +434,7 @@ test("a pending copy names the station cut off from still.fail cloud instead of 
 
 test("an older station's copy of an account lent to another workspace is not listed here", () => {
   const C = "c".repeat(64);
-  const own = profile("own", { runtime: "claude" });
+  const own = profile("own", { runtime: "claude", serves: true });
   const lent = profile("sh-cue", { runtime: "claude", email: "cue@example.com", serves: false, share: { id: "sh-cue", host: C, role: "user", reachable: true } });
   const current = { ...station(A, "mine", true, [own, lent]), joined: true };
   const listed = workspaceProfiles([current]);
@@ -445,6 +474,54 @@ test("a share withheld from this workspace does not make its stations usable her
     station(B, "Laptop", true, []),
   ]).items[0];
   assert.deepEqual(open.places.map((p: any) => p.stationName), ["Office", "Laptop"], "a joined station may share when this workspace is allowed");
+});
+
+test("a profile withheld from this workspace on its home station shows neutral disabledHere state without attention", () => {
+  const C = "c".repeat(64);
+  const withheldHome = profile("cc", { email: "a@x.test", runtime: "claude", serves: false, withheld: ["ws"] });
+  const withheldCopy = profile("sh-1", {
+    email: "b@x.test",
+    runtime: "codex",
+    serves: false,
+    withheld: ["ws"],
+    share: { id: "sh-1", role: "user", host: C, reachable: true, pausable: true, workspaces: ["ws", "ws2"] },
+  });
+  const base = station(A, "Office", true, [withheldHome, withheldCopy]);
+  const st = { ...base, overview: { ...base.overview!, profileWithheld: true } };
+  const view = workspaceProfiles([st]);
+  assert.equal(view.items.length, 1, "only the owned profile remains listed");
+  assert.equal(view.attention, 0, "withheld profiles do not raise attention");
+  for (const item of view.items) {
+    assert.equal(item.usable, false);
+    assert.equal(item.look, false);
+    assert.deepEqual(item.state, { text: "对此 workspace 停用", tone: "neutral" });
+    assert.equal(item.where, "");
+  }
+  const page = { id: A, address: st.station, name: "Office", online: true, joined: false };
+  const summary = stationProfileSummary(st.overview, page, new Map([[A, page]]));
+  assert.deepEqual(summary.profileStates["cc"], { text: "对此 workspace 停用", tone: "neutral" });
+  assert.equal(summary.profileStates["sh-1"], undefined);
+});
+
+test("a locally withheld borrowed copy is still omitted from places when the host does not serve this workspace", () => {
+  const share = { id: "sh-1", host: A, allow: [B] };
+  const hostBase = station(A, "Host", true, [
+    profile("cc", { email: "b@x.test", runtime: "codex", serves: false, withheld: ["ws"], share: { ...share, role: "host" } }),
+  ]);
+  const hostStation = { ...hostBase, overview: { ...hostBase.overview!, profileWithheld: true } };
+  const borrowerBase = station(B, "Borrower", true, [
+    profile("sh-1", {
+      email: "b@x.test",
+      runtime: "codex",
+      serves: false,
+      withheld: ["ws"],
+      share: { ...share, role: "user", reachable: true, workspaces: ["ws", "ws2"] },
+    }),
+  ]);
+  const borrowerStation = { ...borrowerBase, overview: { ...borrowerBase.overview!, profileWithheld: true } };
+  const view = workspaceProfiles([hostStation, borrowerStation]);
+  assert.equal(view.items.length, 1);
+  assert.deepEqual(view.items[0].places, [], "host not serving ws blocks stale locally withheld borrowed copy");
 });
 
 test("a station with two profiles signed in to the same account: its rows named by their profiles too", () => {
@@ -572,7 +649,7 @@ test("service profiles decorate without agent runtime, dedup by (service, email)
   assert.ok(view.items.some((i: any) => i.group === "agy" && i.members.length === 1), "agy subscription must not merge with service profile");
 });
 
-test("colab service profile groups under Google without merging with Antigravity CLI or entering Gemini overview pool", () => {
+test("colab service profile is its own group apart from Google, without merging with Antigravity CLI or entering Gemini overview pool", () => {
   const colab = shownProfile({
     id: "colab-1",
     name: "lin@example.com",
@@ -604,8 +681,8 @@ test("colab service profile groups under Google without merging with Antigravity
     check: { state: "ok", detail: "已登录", models: [], checkedAt: 1000 },
     quota: { state: "ok", windows: [], checkedAt: 1000 },
   });
-  assert.equal(colab.group, "agy");
-  assert.equal(colab.groupTitle, "Google");
+  assert.equal(colab.group, "colab");
+  assert.equal(colab.groupTitle, "Google Colab");
   assert.equal(agy.group, "agy");
   assert.equal(agy.groupTitle, "Google");
   assert.equal(colab.providerName, "Google Colab");
@@ -627,11 +704,10 @@ test("colab service profile groups under Google without merging with Antigravity
   });
   assert.equal(expired.trouble?.action, "login");
 
-  // Same email for Antigravity CLI and Colab stay separate rows under Google.
+  // Same email for Antigravity CLI and Colab: separate rows, Antigravity CLI's under Google, Colab's in a group of their
+  // own right after it (added from Google's tile, but not Gemini accounts).
   const view = workspaceProfiles([station(A, "office", true, [agy, colab, expired])]);
-  const googleRows = view.items.filter((i: any) => i.group === "agy");
-  assert.equal(googleRows.length, 3);
-  assert.ok(googleRows.every((i: any) => i.groupTitle === "Google"));
+  assert.deepEqual(view.items.map((i: any) => [i.group, i.groupTitle]), [["agy", "Google"], ["colab", "Google Colab"], ["colab", "Google Colab"]]);
 
   // Neither ok nor expired (needsFix) Colab profiles enter the Gemini overview pool.
   const ov = profilesOverview(view.items, () => null, 1_900_000_000_000, 480);
@@ -658,4 +734,49 @@ test("workspaceProfiles prioritizes offline over unsupported in batchShareWhy", 
   const row = rows.find((r: any) => r.profile.id === "k1");
   assert.equal(row.canBatchShare, false);
   assert.equal(row.batchShareWhy, "offline");
+});
+
+test("API keys follow explicit priority in workspaceProfiles and models runtime/account order", () => {
+  const ds = shownProfile(profile("ds", {
+    name: "DeepSeek",
+    access: { kind: "api-provider", provider: "deepseek", key: "sk-ds" },
+    runtimes: ["dsh", "claude"],
+    models: ["deepseek-chat"],
+    priority: 2,
+    check: { state: "ok", detail: "Works" },
+  }));
+  const vertex = shownProfile(profile("vertex", {
+    name: "Google Vertex AI",
+    access: { kind: "api-provider", provider: "google-vertex", key: "sk-vx" },
+    runtimes: ["agy"],
+    models: ["gemini-2.5-pro"],
+    priority: 0,
+    check: { state: "ok", detail: "Works" },
+  }));
+  const or = shownProfile(profile("or", {
+    name: "OpenRouter",
+    access: { kind: "api-provider", provider: "openrouter", key: "sk-or" },
+    runtimes: ["claude"],
+    models: ["gemini-2.5-pro", "deepseek-chat"],
+    priority: 1,
+    // Even if OpenRouter has trouble, explicit priority keeps Vertex AI first.
+    check: { state: "failed", detail: "402 credits" },
+  }));
+  const unset = shownProfile(profile("unset", {
+    name: "Alpha Key",
+    access: { kind: "anthropic-api", key: "sk-a" },
+    runtimes: ["claude"],
+    models: ["claude-sonnet-4"],
+    check: { state: "ok", detail: "Works" },
+  }));
+
+  const view = workspaceProfiles([station(A, "Office", true, [unset, ds, or, vertex])]);
+  assert.deepEqual(view.items.map((e: any) => e.profile.id), ["vertex", "or", "ds", "unset"]);
+
+  const ms = models({ profiles: [ds, or, vertex, unset] }, 0);
+  const gemini = ms.find((m: any) => m.model === "gemini-2.5-pro");
+  assert.deepEqual(gemini.runtimes, ["agy", "claude"], "priority 0 Vertex AI runtime (agy) ranks ahead of priority 1 OpenRouter (claude)");
+  const deepseek = ms.find((m: any) => m.model === "deepseek-chat");
+  assert.deepEqual(deepseek.runtimes, ["claude", "dsh"], "priority 1 OpenRouter (claude) ranks ahead of priority 2 DeepSeek (dsh)");
+  assert.deepEqual(deepseek.accounts.claude.map((a: any) => a.id), ["or", "ds"], "accounts within a runtime follow API key priority");
 });

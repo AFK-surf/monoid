@@ -1,0 +1,272 @@
+{
+  "track": "Test-Matrix-E",
+  "domain": "card",
+  "files": [
+    {
+      "ts_file": "station/test/card-answers-legacy-edits.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_legacy_test.pion",
+          "test": "parity(card-answers-legacy-edits): 503 pending, 62/63 tail, 64-bit recent edit, closed card, snapshot & host chatMarks bring_on"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/legacy_edits_coord.pion & member_reads.pion: wired readops_core::LEGACY_EDITS_PENDING into shared single-flight background LegacyEditsCoordinator with handover gating and per-reader CancelToken"
+      ],
+      "missing_assertions": [],
+      "notes": "Covers unprepared/prepared-dirty 503 pending, 62/63 tail bound, 64-bit recent edit bypass, closed card legacy pending, and real Host answer_read_at(chatMarks) async coordinator recovery."
+    },
+    {
+      "ts_file": "station/test/card-answers-window.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_index_test.pion",
+          "test": "parity(card-answers-window): answers_since out-of-order times, person carrying next card, and 64-card cutoff"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part3_test.pion",
+          "test": "domain(card-answers-window): 5000-row bounded answers_since and 12-seed randomized card/edit parity"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "5,000-row bounded answers_since windowing and 12-seed randomized mixed card/edit/person history parity verified on real SQLite."
+    },
+    {
+      "ts_file": "station/test/card-before-answered-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_before_place_test.pion",
+          "test": "parity(card-before-answered-bounded): unprepared card/options order, EXPLAIN QUERY PLAN, VM_STEP, Slack order & snapshot"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/card_before.pion & host_sessions/src/slack_cards.pion: implemented CARD_BEFORE_LATEST_PERSON_SQL, card_ended_by_message, card_replaced_by, and actual first-event Slack card-ended reason resolution"
+      ],
+      "missing_assertions": [],
+      "notes": "Verifies unprepared card/options bounded skip, event ordering with/without indexes, EXPLAIN QUERY PLAN, 40 vs 400 VM_STEP invariance, Slack first-ending-event ordering (person message before later card), and single-snapshot WAL concurrent writer."
+    },
+    {
+      "ts_file": "station/test/card-edits-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_index_test.pion",
+          "test": "parity(card-post-index): incompatible version, recursive triggers, rowid/oid displacement, 64-bit step, rollback, missing index restart"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part2_test.pion",
+          "test": "domain(card-edits-bounded): 40 vs 400 edits VM/fullscan step invariance and unprepared/ready event parity"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "40 vs 400 edits SQLite VM/fullscan step invariance across card and options columns plus prepared/unprepared immediate event parity verified."
+    },
+    {
+      "ts_file": "station/test/card-ends.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_index_test.pion",
+          "test": "parity(card-ends): system cards wait through person messages while conversational cards close on delivery"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part2_test.pion",
+          "test": "domain(card-ends): Slack surface card_ended fires on delivery (prepared & unprepared), suppresses chat/ember and system cards"
+        }
+      ],
+      "bugs_fixed": [
+        "host_sessions/src/slack_cards.pion: added th.surface LIKE 'slack:%' guard in build_slack_card_ended_job so non-Slack surfaces never emit Slack card_ended jobs"
+      ],
+      "missing_assertions": [],
+      "notes": "Slack card_ended dispatch on delivery (prepared and unprepared threads), post-delivery duplicate suppression, chat surface suppression, and system card waiting verified."
+    },
+    {
+      "ts_file": "station/test/card-outbox-legacy-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_restate_scan_test.pion",
+          "test": "parity(card-outbox-legacy-bounded): long/short/recent legacy restate, pre-post edit, inconclusive probe & snapshot invalidation"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/card_restate.pion: implemented bounded restate_queued_card with 16-byte random cross-process tokens, bounded_edit_key, bounded_card_edit, and zero merged queries on unprepared legacy DBs"
+      ],
+      "missing_assertions": [],
+      "notes": "Verifies long/short/recent legacy restate deferral, zero FROM merged queries via Db::set_query_observer, pre-post edit preservation, inconclusive probe deferral, and WAL concurrent-writer snapshot invalidation."
+    },
+    {
+      "ts_file": "station/test/card-outbox-scan.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_restate_scan_test.pion",
+          "test": "parity(card-outbox-scan): card_scan_guard lifecycle, rowid/ts/schema invalidation, trigger restore & busy_timeout yield"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/card_scan_guard.pion & card_restate.pion: implemented ensure_card_scan_guard triggers (card_scan_guard_v1), 16-byte random cross-process tokens, begin_card_edit_scan, end_card_edit_scan, and try_now_db busy_timeout yield"
+      ],
+      "missing_assertions": [],
+      "notes": "Verifies guarded multi-page lookup, distinct 32-hex cross-process tokens, unrelated message non-invalidation, token supersession, rowid and (thread,ts) INSERT/UPDATE OR REPLACE invalidation (recursive OFF/ON), replaced trigger restoration, schema change invalidation, and busy_timeout yield/restore."
+    },
+    {
+      "ts_file": "station/test/card-outbox-store.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_outbox_test.pion",
+          "test": "parity(card-outbox): saved request and card outcome commit or roll back together"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_outbox_test.pion",
+          "test": "parity(card-outbox): per-card ordering, successor promotion, 64-bit precision, backlog, and limits"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part2_test.pion",
+          "test": "domain(card-outbox-store): outer-tx refusal, close=false/true restate, late-appearing post, two-conn single consume, edit rollback, deleted discard"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "save_card_outcome outer-tx refusal, close=false/true restate_queued_card, two-connection single-consume via on_after_read, and deleted-post discard verified."
+    },
+    {
+      "ts_file": "station/test/card-outbox-worker.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_restate_scan_test.pion",
+          "test": "parity(card-outbox-worker): busy retry, handover gating, stale reread, 4-slot concurrency, guard cleanup & actor_card_tick E2E"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/card_outbox_worker.pion, actor.pion, site_signin_outbox.pion, host_devices/src/phone_card_outbox.pion: unified CardOutcomeWorker with actor_card_tick, concrete edit+closed subscriber notifications, atomic head claim, and unconditional scan guard cleanup on failure/close"
+      ],
+      "missing_assertions": [],
+      "notes": "Verifies virtual-clock busy retry (249ms vs 250ms), handover gating before serving, 4-slot scan concurrency, stop/restart durability, stale scan reread, real actor_card_tick E2E subscriber edit+closed notifications, discarded missing-post suppression, and scan guard cleanup."
+    },
+    {
+      "ts_file": "station/test/card-outbox.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_outbox_test.pion",
+          "test": "parity(card-outbox): saved request and card outcome commit or roll back together"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_outbox_test.pion",
+          "test": "parity(card-outbox): save_with_card_outcome validates outcome JSON and rolls back on failure"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_outbox_test.pion",
+          "test": "parity(card-outbox): rolled-back install, missing tables, and incompatible versions are refused"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_outbox_test.pion",
+          "test": "parity(card-outbox): per-card ordering, successor promotion, 64-bit precision, backlog, and limits"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_outbox_test.pion",
+          "test": "parity(card-outbox): card_edit_page & card_message_page 64-bit cursors and legacy CHECK widening"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part2_test.pion",
+          "test": "domain(card-outbox): file-backed close/reopen persistence and two-connection WAL contention"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "File-backed close/reopen persistence and two-connection WAL contention on card_outbox_head verified on real SQLite."
+    },
+    {
+      "ts_file": "station/test/card-outcomes-no-history.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_before_place_test.pion",
+          "test": "parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero entries column scan, incomplete persistence & usage_page"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/card_outcomes.pion, host_main/src/schema.pion, host_sessions/src/actor.pion: implemented idempotent non-blocking v13 add_card_outcomes_nonblocking (0-column-read existence check + card_outcomes_incomplete + INDEXED BY entries_people_by_n trigger) wired into open_schema_db and actor_card_tick"
+      ],
+      "missing_assertions": [
+        "Compressed v12 archive restore (fileAway) with pre-card_outcomes entries remains Node-only because Pion station_store explicitly rejects legacy v12 databases"
+      ],
+      "notes": "Verifies existing v13 DB non-blocking install under write lock, zero entries column reads via Db::set_query_observer, card_outcomes_incomplete persistence across reopen, builders_requested::usage_chats_ready refusal, and Host answer_read_at(usage) cardsIncomplete reporting."
+    },
+    {
+      "ts_file": "station/test/card-pending-legacy-edit.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_legacy_test.pion",
+          "test": "parity(card-pending-legacy-edit): card_at & review_pending_card 503, 63/64 tail, bypasses, 64-bit key, snapshot & async handover coord"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/legacy_edits_coord.pion, member_reads.pion, actor.pion: wired readops_core::LEGACY_EDITS_PENDING into shared single-flight background LegacyEditsCoordinator with handover gating and per-reader CancelToken"
+      ],
+      "missing_assertions": [],
+      "notes": "Verifies card_at and review_pending_card 503 pending, 63/64 bounded tail, answered/closed/invalid bypass, 64-bit unrelated edit key, single-snapshot WAL read, and Host answer_read_at(reviewPendingCard) async coordinator with handover gate and independent cancellation."
+    },
+    {
+      "ts_file": "station/test/card-place-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_before_place_test.pion",
+          "test": "parity(card-place-bounded): bounded lookup, membership, NotReady defer, race refusal, busy retry, cancel & vault reask_in"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/card_place.pion & vault_cards.pion: implemented bounded card_place, atomic single-tx record_posted_card with in_tx_finalize and CancelToken, wired into production vault_cards::reask_in"
+      ],
+      "missing_assertions": [],
+      "notes": "Verifies bounded card_place without session_threads scan or merged view, left-member/missing-session semantics, NotReady deferral and recovery, concurrent card race refusal, busy external writer retry, cancel vs non-card surface persistence, post-commit non-retry, and production vault reask_in single-tx rollback & Told emission."
+    },
+    {
+      "ts_file": "station/test/card-post-index.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_index_test.pion",
+          "test": "parity(card-post-index): incompatible version, recursive triggers, rowid/oid displacement, 64-bit step, rollback, missing index restart"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part2_test.pion",
+          "test": "domain(card-post-index): 150-step PRNG interleaved write/edit/delete fuzz and zero staging on ready thread"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "150-step PRNG interleaved write/edit/delete fuzz against full-scan oracle and zero card_post_changed staging on ready thread verified."
+    },
+    {
+      "ts_file": "station/test/card-posts-builder.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/card_parity_index_test.pion",
+          "test": "parity(card-answers-window): answers_since out-of-order times, person carrying next card, and 64-card cutoff"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/state_question_parity_test.pion",
+          "test": "parity(card-posts-builder): multi-thread card_posts_step and single-snapshot isolation"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "station/test/card-posts-builder.test.ts:33-83 CardPostsBuilder async handover gating, short-before-long scheduling, AbortSignal cancellation, and worker respawn",
+        "station/test/card-posts-builder.test.ts:159 Cardless chat list zero card_post_* lookup count assertion via Readers chats/chatMarks batching"
+      ],
+      "notes": "answers_since 503 pending, multi-thread card_posts_step, and single-snapshot isolation verified; async CardPostsBuilder worker scheduling (lines 33-83) and cardless lookup count (line 159) remain partial."
+    }
+  ]
+}

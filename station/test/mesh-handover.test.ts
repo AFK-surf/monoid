@@ -8,7 +8,7 @@ import { Clock, Effect, Fiber, Layer, Stream, SubscriptionRef } from "effect";
 import { MeshLive } from "../src/mesh/mesh.ts";
 import { StationKey } from "../src/cloud/key.ts";
 import { Net } from "../src/jobs/load.ts";
-import { AdminApi, ControlPlane, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, ReaderConfig, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../src/services.ts";
+import { AdminApi, ControlPlane, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../src/services.ts";
 import type { Endpoint, Mesh } from "../src/mesh/native.ts";
 import { ALPN } from "../src/mesh/serve.ts";
 import { hearLines, type Line } from "../src/ops/log.ts";
@@ -55,7 +55,6 @@ function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cub
     Layer.succeed(Parts)(new StationParts()),
     Layer.succeed(Paths)({ data: "", app: "" }),
     Layer.succeed(StationConfig)({ raw: () => ({ network: { congestion } }), listen: () => () => {} } as never),
-    Layer.succeed(ReaderConfig)(() => undefined),
     Layer.succeed(ControlPlane)({
       state: cloud,
       changes: Stream.never,
@@ -127,19 +126,19 @@ test("a mesh whose first device-build write is locked starts again after the loc
     await given(s.built.promise, "mesh layer built");
     await settle();
     assert.equal(s.taking(), false, "the first write is held");
-    assert.equal(s.calls(), 1);
+    assert.equal(s.calls(), 0, "busy device-build write fails before binding a socket");
     assert.equal(next.db.prepare("PRAGMA busy_timeout").get()?.timeout, 5000, "the usual timeout is restored");
     await time.adjust(999);
     await settle();
-    assert.equal(s.calls(), 1, "no retry before the backoff");
+    assert.equal(s.calls(), 0, "no retry before the backoff");
     await time.adjust(1);
     await settle();
-    assert.equal(s.calls(), 2, "the second attempt still finds the lock");
+    assert.equal(s.calls(), 0, "no socket while the lock is held");
     assert.equal(s.taking(), false);
     old.db.exec("COMMIT"); held = false;
     await time.adjust(2_000);
     await settle();
-    assert.equal(s.calls(), 3, "the failed mesh is rebound after the backoff");
+    assert.equal(s.calls(), 1, "the mesh binds once after the lock clears");
     assert.equal(s.taking(), true, "the new mesh accepts connections after the lock clears");
     assert.ok(next.db.prepare("SELECT at FROM device_builds_since WHERE one = 1").get());
     const device = await s.mesh.bind({ secretKey: randomBytes(32), alpns: [ALPN], relayUrls: [] });
@@ -166,12 +165,12 @@ test("stopping the station during mesh backoff does not bind it again", async (t
   try {
     await given(s.built.promise, "mesh layer built");
     await settle();
-    assert.equal(s.calls(), 1);
+    assert.equal(s.calls(), 0);
     await Effect.runPromise(Fiber.interrupt(s.running));
     old.db.exec("ROLLBACK");
     await time.adjust(30_000);
     await settle();
-    assert.equal(s.calls(), 1, "the retry is cancelled with the station");
+    assert.equal(s.calls(), 0, "the retry is cancelled with the station");
   } finally {
     await Effect.runPromise(Fiber.interrupt(s.running));
     if (old.db.isTransaction) old.db.exec("ROLLBACK");
@@ -179,12 +178,12 @@ test("stopping the station during mesh backoff does not bind it again", async (t
   }
 });
 
-test("the mesh starts with its saved controller, cubic when no choice was made", async (t) => {
+test("the mesh starts with its saved controller, bbr when no choice was made", async (t) => {
   for (const choice of [undefined, "bbr", "cubic"] as const) {
     const s = startup(t, undefined, choice);
     try {
       await given(s.accepting.promise, "mesh accepts connections");
-      assert.equal(s.congestion(), choice ?? "cubic");
+      assert.equal(s.congestion(), choice ?? "bbr");
     } finally { await Effect.runPromise(Fiber.interrupt(s.running)); }
   }
 });

@@ -1,0 +1,681 @@
+{
+  "track": "Test-Matrix-K (part 1/2)",
+  "scope": "station/test/cold*.test.ts (8) + browser*.test.ts (7) + live*.test.ts (7) + sidebar*.test.ts (7)",
+  "total": 29,
+  "summary": {
+    "partial": 15,
+    "deferred_gap": 2,
+    "ported_new": 12
+  },
+  "entries": [
+    {
+      "ts_file": "station/test/cold-archive-batches.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
+          "test": "parity(cold-archive-batches): sessions_put_away EXPLAIN QUERY PLAN and ArchiveCadence cursor state"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/expire_archived_batches_test.pion",
+          "test": "expire_archived_workspaces paginates 1 page (<=64) per step past >64 blocked entries and returns next_due"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "low-disk workspace-emptying relieveArchived scheduler (cold-archive-batches.test.ts:59-104)",
+        "ColdRooms.segmentHistories bounded-page transcript segmentation (cold-archive-batches.test.ts:106-135)"
+      ],
+      "notes": "Verifies sessions_put_away EXPLAIN QUERY PLAN (no TEMP B-TREE) and real production ArchiveCadence::from_cursor/cursor roundtrip; production archive sweep scheduler, low-disk relieveArchived, and transcript segmentation remain partial."
+    },
+    {
+      "ts_file": "station/test/cold-archive.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_parity_archive_test.pion",
+          "test": "cold-archive: room_cold, room_thawed, session_room, with_extension, file_fingerprint, and hard_link"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/unarchive_test.pion",
+          "test": "a transcript's lock, restoring and packed names are archive.ts's (Path::with_extension)"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/tests/integration.mjs",
+          "test": "archive can be restored and idle cleanup preserves the checkout"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/member-archive-infer.test.ts",
+          "test": "a chat archived and packed comes back whole as a member shows it again: its tree, what was written beside it, its worktree and transcripts"
+        },
+        {
+          "file": "pion/station/packages/packed/src/packed_test.pion",
+          "test": "seek_table encodes skippable seekable footer and round-trips through table_length and frames_in"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/archive_rename_backoff_test.pion",
+          "test": "WORKSPACE_RENAME_BACKOFF retries transient errors and succeeds on attempt k"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Corrupt/truncated transcript & workspace archive refusal keeping only good copy (cold-archive.test.ts:85)",
+        "Interrupted workspace.retiring overlay, read-only Go module cache dirs, and Windows junction stand-in fallback (cold-archive.test.ts:190)"
+      ],
+      "notes": "Pack side (host_upkeep/tests/integration.mjs), restore side (member-archive-infer.test.ts), cold markers/session_room/with_extension/file_fingerprint/hard_link, and seekable zstd footer are covered; corrupt/truncated/retiring/read-only/backoff edge cases remain partial."
+    },
+    {
+      "ts_file": "station/test/cold-compat.test.ts",
+      "status": "deferred_gap",
+      "pion_tests": [],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Cross-engine Rust archive-rs <-> Pion workspace pack/restore, git worktree lock/unlock, and 30k/900k-line segmented transcript interoperability"
+      ],
+      "notes": "Cross-binary archive-rs compatibility test is skipped without external Rust archive-rs binary and requires cross-engine tar+zstd execution."
+    },
+    {
+      "ts_file": "station/test/cold-hub.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_parity_archive_test.pion",
+          "test": "cold-hub: show_session unarchives conversation members, unhides home thread, and returns leaders"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/archive_cleanup_test.pion",
+          "test": "archive cleanup releases the pending box and held grant after the store withdraws them"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/review_fixes_test.pion",
+          "test": "shared workspace is never removed on archive expiry or exclusive_paths check"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/member-archive-infer.test.ts",
+          "test": "a chat archived and packed comes back whole as a member shows it again: its tree, what was written beside it, its worktree and transcripts"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Auto-archive idle timer sweeping only idle sessions, cleaning rebuildable caches while keeping running jobs/shared projects, and restoring cold history before turn resume"
+      ],
+      "notes": "Conversation unarchive SQLite write, archive cleanup grant withdrawal, shared-workspace protection, and member unarchive restore E2E covered; full auto-archive timer & cold-resume hub lifecycle remains partial."
+    },
+    {
+      "ts_file": "station/test/cold-readers.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/locate/src/locate_test.pion",
+          "test": "claude_project, runtime_kind, transcript_dir, Finder::use_hints/hints roundtrip"
+        },
+        {
+          "file": "pion/station/packages/packed/src/packed_test.pion",
+          "test": "seek_table encodes skippable seekable footer and round-trips through table_length and frames_in"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cold_readers_parity_test.pion",
+          "test": "parity(cold-readers): compressed .jsonl.zst transcript stays discoverable and continues tailing after restore"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cold_readers_parity_test.pion",
+          "test": "parity(cold-readers): compressed history keeps usage offsets and subagent discovery across pack and restore"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/cold_readers_parity_test.pion",
+          "test": "parity(cold-readers): locate::Finder discovers home/projects/* compressed transcript and multi-frame seekable zstd.segments reads via tail_read and read_from"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Compressed .jsonl.zst discovery (locate::Finder + claude_files), multi-frame seekable zstd.segments packing/reading, tail_read continuation, and usage read_from offsets across pack/restore all verified."
+    },
+    {
+      "ts_file": "station/test/cold-routes.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/drive-members.test.ts",
+          "test": "members' drive over the member door: upload, list, read whole with its headers; read-only and other workspaces refused"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-cold-files.test.ts",
+          "test": "blackbox HTTP: cold-routes archived workspace uploads shown from archive and restored when sent again"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-cold-files.test.ts",
+          "test": "blackbox HTTP: cold-routes big >8 MiB file streamed, /parts offset/length/traversal, /poster 404, unknown session 404"
+        }
+      ],
+      "bugs_fixed": [
+        "host_sessions/src/uploads.pion: async tar.file + tar_settle restore_archived_attachments_async extracts archived uploads from <room>/workspace.tar.zst under archive.lock without blocking sessions actor when re-sent via POST /threads/:id/messages"
+      ],
+      "missing_assertions": [],
+      "notes": "All cold-routes.test.ts assertions covered end-to-end against compiled stillfail-station-pion binary in blackbox-http-cold-files.test.ts (archived workspace.tar.zst /files read, attachment resend restore, >8 MiB streaming, /parts offset/length/EOF/traversal, /poster 404, and direct WaitPool serving without external reader)."
+    },
+    {
+      "ts_file": "station/test/cold-shared-transcripts.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/cold_and_slack_parity_test.pion",
+          "test": "parity(cold-shared-transcripts): indexed TRANSCRIPT_IN_USE plan, runtime switch, and real pack_session_history file packing"
+        }
+      ],
+      "bugs_fixed": [
+        "station_store/src/store_bounded.pion + host_sessions/src/delete_session.pion: added indexed transcript_in_use check (runtime_sessions_by_id & sessions_by_runtime_id) and guarded pack_session_history / pack_session_history_paths so if any runtime session source is shared with a shown or running session (aligned with cold.ts:433), all transcripts of that session stay unpacked",
+        "host_sessions/src/delete_session.pion: pack_session_history_paths now recursively discovers nested <sid>/subagents/**/*.jsonl transcripts while ignoring non-.jsonl files."
+      ],
+      "missing_assertions": [
+        "TS test 2: off-thread live.locateAsync transcript lookup reuse without re-scanning when packing (cold-shared-transcripts.test.ts:84-109)"
+      ],
+      "notes": "Partially ported: real SQLite EXPLAIN QUERY PLAN, runtime-switch / running / archived guards, and real pack_session_history_paths file selection on temp .jsonl files are verified; off-thread locateAsync reuse remains partial."
+    },
+    {
+      "ts_file": "station/test/cold-shutdown.test.ts",
+      "status": "deferred_gap",
+      "pion_tests": [],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Session disposal and hub shutdown waiting for in-flight archive writes and background restores before removing workspace directories, and tolerating archive close failure"
+      ],
+      "notes": "Requires full host shutdown orchestration test with in-flight archive/restore cancellation."
+    },
+    {
+      "ts_file": "station/test/browser-mic.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/chrome_screen_mic_test.pion",
+          "test": "Chrome microphone drops stale epochs and listens only to its driver session"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_screen_mic_test.pion",
+          "test": "Chrome microphone requires the member to enable media sharing"
+        },
+        {
+          "file": "pion/station-host/tests/browser_mic.test.mjs"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "The Node test runner runs the production Pion page hook against deterministic Web Audio and MediaDevices fixtures. Pion tests cover driver sessions, navigation, sharing consent and stale epochs. device_registry.mjs also uses real Chromium and a member QUIC microphone stream."
+    },
+    {
+      "ts_file": "station/test/browser-passkey.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/chrome_screen_passkeys_test.pion",
+          "test": "browser Passkey RP must be a secure site's own hostname or registrable parent"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_screen_passkeys_test.pion",
+          "test": "browser Passkey answers bind client data, origin, execution context and control to one ask"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_screen_passkeys_test.pion",
+          "test": "browser Passkey client data accepts equivalent ordering and refuses cross-origin or substituted data"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/domain_devices_screens_browser_test.pion",
+          "test": "parity(browser-passkey): newer passkey ask supersedes pending ask and refuses stale ID answer"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Overlapping viewers returning an in-flight assertion to the previous owner, legacy page hook replacement, and the nested iframe matrix"
+      ],
+      "notes": "Production tests cover RP, origin, context and driver checks. The live Chromium member test verifies a device-signed assertion at the fixture site and refuses a read-only answer."
+    },
+    {
+      "ts_file": "station/test/browser-security-boundaries.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/chrome_screen_passkeys_test.pion",
+          "test": "browser Passkey RP must be a secure site's own hostname or registrable parent"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_screen_passkeys_test.pion",
+          "test": "browser Passkey answers bind client data, origin, execution context and control to one ask"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_screen_passkeys_test.pion",
+          "test": "browser Passkey client data accepts equivalent ordering and refuses cross-origin or substituted data"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_screen_clipboard_test.pion",
+          "test": "page copies require a recent driver gesture and stay on its current page"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_screen_clipboard_test.pion",
+          "test": "browser paste sends only flagged text from the driver"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_screen_login_test.pion",
+          "test": "browser fill repeats the real page's origin check after matching the focused field"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_screen_login_test.pion",
+          "test": "browser fill rejects nontext and lets an empty text field be filled"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_security_video_ledger_parity_test.pion",
+          "test": "parity(browser-security-boundaries): CDP Gate hardens dangerous methods/WebAuthn/windowId and Farview IPC rejects malformed varints/lengths"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Unmapped Node watcher and iframe combinations, including isolated-world injection and form security races (CDP Gate hardening and Farview IPC varint/length validation now covered)"
+      ],
+      "notes": "Production tests cover public and private suffixes, origin and frame checks, gesture-gated clipboard, and scoped login injection. Device registry tests exercise real Chromium and Farview; atomic password-manager rules stay unavailable on Farview."
+    },
+    {
+      "ts_file": "station/test/browser-signin-revocation.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_vault/src/vault_parity_lifecycle_test.pion",
+          "test": "a browser restart resumes only a spent, active, session-owned one-use grant"
+        },
+        {
+          "file": "pion/station-host/host_vault/src/browser_renewal_test.pion",
+          "test": "sealed browser renewal is readable by the vault member and consumed only with the matching state"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_security_video_ledger_parity_test.pion",
+          "test": "parity(browser-signin-revocation): BrowserGrantLedger durable save/reload, fail-closed on corrupt file, engine-switch preservation, and chrome_context lifecycle"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Node's complete proactive revocation matrix and live browser engine switching/restarting in every grant state (durable BrowserGrantLedger save/reload, fail-closed corruption, and multi-engine preservation now covered)"
+      ],
+      "notes": "Real browser fixtures cover grant install, expiry, revocation and renewed cookies in Chrome and Farview. Cross-engine formats and secure-mode renewal are exercised separately."
+    },
+    {
+      "ts_file": "station/test/browser-video-encode.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/android_video_test.pion",
+          "test": "Android scrcpy video accepts split packets and updates rotated H.264 config"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/android_video_test.pion",
+          "test": "Android scrcpy video rejects invalid metadata and oversized frame lengths"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_security_video_ledger_parity_test.pion",
+          "test": "parity(browser-video-encode): screen_avc Annex-B parsing, AVCC sample description, and keyframe/delta sample framing"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/domain_devices_screens_browser_test.pion",
+          "test": "parity(browser-video-encode): Matroska MJPEG header and frame blocks carry EBML/V_MJPEG/dimensions and JPEG payload"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_ffmpeg_test.pion",
+          "test": "browser FFmpeg peak bitrate stays positive at 15, 20, and 25 Mbps"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_ffmpeg_test.pion",
+          "test": "browser FFmpeg changes its active bitrate after the threshold and cooldown"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_ffmpeg_test.pion",
+          "test": "parity(browser-video-encode): Matroska V_MJPEG packetizer wraps header and JPEG frames with EBML/SimpleBlock framing"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Live HelperVideoEncoder / FfmpegVideoEncoder subprocess matrix for chunked offsets, encoder reconfiguration, queue overflow and encoder-free fallback (screen_avc Annex-B -> AVCC framing, bitrate adaptation, and Matroska V_MJPEG packetizer now covered)"
+      ],
+      "notes": "Both browser engines share the AVCC packaging code. Linux FFmpeg and the macOS Helper produce real browser H.264 frames, decoded by FFmpeg. A keyframe request works on static Chromium and Farview pages."
+    },
+    {
+      "ts_file": "station/test/browser-view.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/screen_pace_test.pion",
+          "test": "screen pacing stops at two frames until the first acknowledgement or its fail-open deadline"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/screen_pace_test.pion",
+          "test": "screen acknowledgements credit viewer wait and never count a duplicate delivery"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/screen_pace_test.pion",
+          "test": "screen latency reports a median and omits foreign clock timestamps"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/screen_pace_test.pion",
+          "test": "screen sizing waits for sustained traffic and preserves original quality"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/screen_pace_test.pion",
+          "test": "screen sharpening waits for actual quality recovery and observes a cooldown"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Node TabView's final throttled JPEG and exact screencast quality/deadline matrix"
+      ],
+      "notes": "device_registry.mjs verifies charged frame acknowledgements, fit and scaled browser output, a JPEG preview, a real H.264 view and requested static keyframes on Chromium and Farview."
+    },
+    {
+      "ts_file": "station/test/browser.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/browser_parity_test.pion",
+          "test": "browser.test.ts: normalize_browser_url, extract_first_http_url, address_or_search, and site_of_browser_url"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_parity_test.pion",
+          "test": "browser.test.ts: BrowserManager chat dir hash, running tabs, and valid_signin_site"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/site_signin_thread_test.pion",
+          "test": "site sign-in posts to the thread the agent last heard from"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_parity_test.pion",
+          "test": "browser.test.ts: ScreenViews exclusive control, take-over holdout, watch downgrade, and agent view protection"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_parity_test.pion",
+          "test": "browser.test.ts: ScreenInput coordinate clamping and wheel bounds"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_actor_test.pion",
+          "test": "browser shutdown answers pending opens and tool calls"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/connects_test.pion",
+          "test": "sign_in fails explicitly without sink and invokes real post/withdraw callbacks when configured"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "The remaining Chrome DevToolsActivePort edge cases and exact JPEG screencast acknowledgement sequence"
+      ],
+      "notes": "The browser release tests exercise CDP and context isolation, same Chrome PID and tab on launcher handover, live Farview engine handover, and real browser keyframe requests. The launcher fixture retains Chromium across Pion to Node and back."
+    },
+    {
+      "ts_file": "station/test/live-follow-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
+          "test": "parity(live-follow-bounded): real locate::Locator follows a new transcript past 513 old ones in bounded slices"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/locate_bounded_regression_test.pion",
+          "test": "parity(live-locate-bounded,live-follow-bounded): real Locator walks 513 sources and follows source-next with <=256 per-slice row/path bounds and completion"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: drives real locate::Locator::heard and locate::history_sources rotating to a new transcript past 513 old sources with sql_db::Db::set_query_observer proving <=256 per-slice row/path bounds and final 'new' transcript completion."
+    },
+    {
+      "ts_file": "station/test/live-follow-order.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/sessions_jobs_live/src/jobs_live_test.pion",
+          "test": "sessions_jobs_live: LRate.quiet step end (exhaust vs remaining) + turn_end + rate_clear + sealed reset"
+        },
+        {
+          "file": "pion/station/packages/sessions_jobs_live/src/jobs_live_test.pion",
+          "test": "sessions_jobs_live: in_read single-reader cancel (Queued & Handed windows) hands off cleanly to C"
+        },
+        {
+          "file": "pion/station/packages/sessions_jobs_live/src/live_follow_lifecycle_parity_test.pion",
+          "test": "parity(live-follow-order): turnEnded during pending locate delivers final transcript before clear and ignores stale cancelled result"
+        },
+        {
+          "file": "pion/station/packages/sessions_jobs_live/src/live_follow_lifecycle_parity_test.pion",
+          "test": "parity(live-follow-order): second move supersedes unfinished lookup, failed lookup retries, and runtime change rereads same path"
+        },
+        {
+          "file": "pion/station-main/packages/station_sessions_host/src/live_host_identity_parity_test.pion",
+          "test": "parity(live-follow-order): LiveHost briefed guard and stamp_posting_identity stamp live external posts without overwriting historical catch-up or own-thread posts"
+        },
+        {
+          "file": "pion/station-main/packages/station_sessions_host/src/live_host_identity_parity_test.pion",
+          "test": "parity(live-follow-order,live-locate-lifecycle): LiveHost cancels in-flight locate on unfollow, watching=false, and close while ignoring late replies"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: all 7 live-follow-order.test.ts scenarios including LiveHost host-side in-flight locate cancellation on unfollow/close and late-reply suppression are verified."
+    },
+    {
+      "ts_file": "station/test/live-locate-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/cold_archive_batches_parity_test.pion",
+          "test": "parity(live-locate-bounded): real locate::Locator and history_sources walk 513 sources in bounded cooperative slices"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/locate_bounded_regression_test.pion",
+          "test": "parity(live-locate-bounded,live-follow-bounded): real Locator walks 513 sources and follows source-next with <=256 per-slice row/path bounds and completion"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: real locate::Locator over 513 runtime_sessions rows with sql_db::Db::set_query_observer proves <=256 per-slice row/path bounds and final locate completion."
+    },
+    {
+      "ts_file": "station/test/live-locate-hints.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/locate/src/locate_test.pion",
+          "test": "claude_project, runtime_kind, transcript_dir, Finder::use_hints/hints roundtrip"
+        },
+        {
+          "file": "pion/station/packages/locate/src/locate_test.pion",
+          "test": "Finder cache_dirs: Unicode/APFS folding (.j\u017fonl) & NFC/NFD aliases without polluting failed_dirs"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/locate_hints_parity_test.pion",
+          "test": "parity(live-locate-hints): cross-worker Finder keeps Codex said-rollout hints and Claude elsewhere hints outside current places"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Production rememberCodexRollout, transcriptLocationHints snapshot.merge() returning true, stale.merge() === false rejection when a newer report arrives, and transcriptSources returning empty after a newer unwritten report"
+      ],
+      "notes": "Finder::use_hints/hints roundtrip, failed_dirs tracking, and cross-Finder said/elsewhere hint transfer on real filesystem are covered; production rememberCodexRollout and snapshot merge/staleness rejection remain partial."
+    },
+    {
+      "ts_file": "station/test/live-locate-lifecycle.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/sessions_jobs_live/src/jobs_live_test.pion",
+          "test": "sessions_jobs_live: LRate.quiet survives real unwatch and resets to 0 on virtual clock expiry"
+        },
+        {
+          "file": "pion/station/packages/sessions_jobs_live/src/jobs_live_test.pion",
+          "test": "sessions_jobs_live: 100 rounds of natural completion and mid-flight rotation leave rt.holding() and maps at zero"
+        },
+        {
+          "file": "pion/station/packages/sessions_jobs_live/src/live_follow_lifecycle_parity_test.pion",
+          "test": "parity(live-locate-lifecycle): shared pending locate, unsubscribe vs forget handover tails, and slow locate announcement"
+        },
+        {
+          "file": "pion/station-main/packages/station_sessions_host/src/live_host_identity_parity_test.pion",
+          "test": "parity(live-follow-order,live-locate-lifecycle): LiveHost cancels in-flight locate on unfollow, watching=false, and close while ignoring late replies"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: all 3 live-locate-lifecycle.test.ts LiveCtx scenarios plus host-side in-flight locate cancellation on watching=false and close are verified."
+    },
+    {
+      "ts_file": "station/test/live-locator.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/locate/src/locate_test.pion",
+          "test": "claude_project, runtime_kind, transcript_dir, Finder::use_hints/hints roundtrip"
+        },
+        {
+          "file": "pion/station/packages/locate/src/locate_test.pion",
+          "test": "Finder cache_dirs: case-sensitive vs case-insensitive volumes with alias before exact match"
+        },
+        {
+          "file": "pion/station/packages/locate/src/locate_test.pion",
+          "test": "Rollouts::find answers as a look through every rollout in order, for any id"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/locate_bounded_regression_test.pion",
+          "test": "parity(live-locator): Locator concurrent large+small interleaving, cancel isolation, and replaced-session tokenHash identity"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Node JS worker_threads stall-termination wrapper (blocked worker timeout & respawn is Node-only; Pion runs cooperative Locator slices in-process)"
+      ],
+      "notes": "Core locate Finder/Rollouts parity plus concurrent large+small interleaving, cancel isolation, and replaced-session tokenHash identity covered; Node JS worker_threads stall-termination remains Node-only/partial."
+    },
+    {
+      "ts_file": "station/test/live-reader-close.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/sessions_jobs_live/src/jobs_live_test.pion",
+          "test": "sessions_jobs_live: in_read single-reader cancel (Queued & Handed windows) hands off cleanly to C"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Closing a live view while reader process is opening or mid-read across real --sessions stdio boundary"
+      ],
+      "notes": "In-process #live reader cancel handoff covered; real reader process close race remains partial."
+    },
+    {
+      "ts_file": "station/test/sidebar-legacy-edits-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/sidebar_legacy_edits_parity_test.pion",
+          "test": "parity(sidebar-legacy-edits-bounded): 80/800 pending, 64/65 boundary, 64-bit edit, null edit, and two-conn snapshot"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Ported on real SQLite against production station_store::install_legacy_edits, builders_legacy::{edits_step,edits_maintenance}, readops_chats::last_message, and readops_views::thread_of across 80/800 prepared=false/true, 64/65 boundary, 64-bit edit, null edit preservation, and two-connection snapshot isolation."
+    },
+    {
+      "ts_file": "station/test/sidebar-said-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/sidebar_parity_said_test.pion",
+          "test": "sidebar-said-state: appends maintain exact boundary and out-of-order/replace/update/delete keep production said_of exact (recursive ON/OFF)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/sidebar_said_complete_parity_test.pion",
+          "test": "parity(sidebar-said-bounded): 5001-entry shared_chats visits 0 old entries when maintained and <= 64 rows on 503 pending"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "All sidebar-said-bounded.test.ts assertions ported on real SQLite against production readops_chats::shared_chats with sql_db::Db::set_query_observer proving 0 old-entry scans when maintained and <= 64 rows / bounded VM steps on 503 sidebar said state pending."
+    },
+    {
+      "ts_file": "station/test/sidebar-said-reader.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/sidebar_unread_and_said_parity_test.pion",
+          "test": "parity(sidebar-said-reader): job title skip, handover sharing, short-chat preservation, cancel, and stopped worker retry"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/sidebar_unread_and_said_parity_test.pion",
+          "test": "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> WaitPool MemberSaidReadJob -> ReadIndexBuilder said_step recovery, handover gating, round-robin fairness, canonical path, cancel, busy, and stop release"
+        }
+      ],
+      "bugs_fixed": [
+        "Wired readops_core::SAID_PENDING in host_sessions/src/member_reads.pion::bring_on + members.pion/pool.pion WaitPool MemberSaidReadJob deferral, wired real Serving handover release in actor.pion/main.pion/rig.pion, fixed ReadIndexBuilder::run double next_work() rotation, and split Said scheduling/prepare_said/stale-guard cleanup into host_sessions/src/read_index_said.pion"
+      ],
+      "missing_assertions": [],
+      "notes": "All 7 sidebar-said-reader.test.ts tests ported on real SQLite against production member_reads::{answer_read_at,bring_on}, members.pion/pool.pion MemberSaidReadJob, ReadIndexBuilder::{prepare_said,run_work_with,stop,release_active_read_index_handover}, readops_chats::shared_rows, and builders_requested::said_step: job-title skip, WaitPool MemberSaidReadJob SAID_PENDING -> 200 recovery with short-chat preservation, real Serving handover gating, even-queue round-robin fairness, canonical_db_path matching, shared waiter coalescing, per-waiter cancel + abandoned-read skip + mid-scan guard cleanup, SQLITE_BUSY scan preservation, closing builder release ('station stopping'), and stopped worker retry."
+    },
+    {
+      "ts_file": "station/test/sidebar-said-rowid.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/sidebar_parity_said_test.pion",
+          "test": "sidebar-said-rowid: rowid insert/update, edit replacement, and rowid/_rowid_/oid aliases keep production said_of exact"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/sidebar_parity_said_test.pion",
+          "test": "sidebar-said-rowid: text-only edit preserves said_other_known and old native triggers upgrade idempotently"
+        },
+        {
+          "file": "pion/station-main/packages/station_store/src/station_store_test.pion",
+          "test": "said_state_triggers_ddl covers modern and legacy triggers and version markers"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/sidebar_said_complete_parity_test.pion",
+          "test": "parity(sidebar-said-rowid): legacy-said view mode rowid replacement matrix and text-only edit non-invocation of said_state_before_update"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "All sidebar-said-rowid.test.ts assertions ported on real SQLite: both native and legacy-said view modes (recursive ON/OFF, insert/update, guarded ON/OFF, edit -1 replacement, rowid/_rowid_/oid aliases), text-only edit non-invocation of said_state_before_update (with author-update negative control), and idempotent old-trigger upgrade."
+    },
+    {
+      "ts_file": "station/test/sidebar-said-state.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/sidebar_parity_said_test.pion",
+          "test": "sidebar-said-state: appends maintain exact boundary and out-of-order/replace/update/delete keep production said_of exact (recursive ON/OFF)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/sidebar_said_complete_parity_test.pion",
+          "test": "parity(sidebar-said-state): install_said_state_index zero-read, 64-row said_step slices, concurrent stale publish rejection, and partial deletion rescan"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "All 5 sidebar-said-state.test.ts tests ported on real SQLite: install_said_state_index zero entries-row reads, bounded <=64-row builders_requested::said_step slices with same-person append guard preservation, concurrent mid-slice mutation rejecting stale publish, partial deletion rescan, and recursive ON/OFF append/invalidation."
+    },
+    {
+      "ts_file": "station/test/sidebar-search-legacy-edits.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/sidebar_legacy_edits_parity_test.pion",
+          "test": "parity(sidebar-search-legacy-edits): 80/800 pending, 64/65 boundary, 64-bit short search, match-only full load, and snapshot"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Ported on real SQLite against production readops_chats::search_chat_list and builders_legacy::{edits_step,edits_maintenance} covering 80/800 pending deferral, 64/65 boundary, 64-bit short-chat search, query-observer match-only full message load, and two-connection snapshot isolation."
+    },
+    {
+      "ts_file": "station/test/sidebar-unread-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/sidebar_unread_and_said_parity_test.pion",
+          "test": "parity(sidebar-unread-bounded): 5000-msg zero-count sidebar, viewer/letter/Slack exclusion, and shared chat rows"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Ported on real SQLite against production readops_chats::{viewer_chat_list,shared_chats} and readops_views::thread_list_of covering 5,000-entry zero-unread-scan sidebar, read position & own/letter exclusion, Slack identities exclusion, and viewer-shared rows."
+    }
+  ]
+}

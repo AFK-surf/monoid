@@ -1,0 +1,348 @@
+// Models by what they are rather than how a provider spells them, 1:1 with `client/core-ts/src/shapes/model-key.ts`
+// (`key`, `splitDevinFusion`, `devinFusionLead`) and `client/core-ts/src/shapes/model.ts` (`name`, `sidekickName`,
+// `compareOrder`), and a profile's Devin Fusion pairings (`client/core-ts/src/present.ts` `buildFusion`).
+// Core model-key and display-name formatting live in `base_codec/src/model_names.pion` (single source shared with `station_ops`).
+
+import "base_codec"
+import "i18n"
+import "views"
+
+let CLAUDE_FAMILIES : Array[String] = ["fable", "opus", "sonnet", "haiku"]
+let SIDE_EFFORTS : Array[String] = ["low", "medium", "high", "xhigh", "max"]
+
+pub fn mn_lower(s : String) -> String {
+  base_codec::mn_lower(s)
+}
+
+fn mn_upper(s : String) -> String {
+  base_codec::mn_upper(s)
+}
+
+pub fn mn_digits(s : String) -> Bool {
+  base_codec::mn_digits(s)
+}
+
+pub fn mn_split(s : String, sep : Int) -> Array[String] {
+  base_codec::mn_split(s, sep)
+}
+
+pub fn mn_join(xs : Array[String], sep : String) -> String {
+  base_codec::mn_join(xs, sep)
+}
+
+fn mn_has(xs : Array[String], x : String) -> Bool {
+  base_codec::mn_has(xs, x)
+}
+
+fn mn_trailing_level(s : String, levels : Array[String]) -> Option[String] {
+  base_codec::mn_trailing_level(s, levels)
+}
+
+fn mn_word(w : String) -> String {
+  base_codec::mn_word(w)
+}
+
+fn mn_words(base : String) -> Array[String] {
+  base_codec::mn_words(base)
+}
+
+fn mn_joined(words : Array[String]) -> Array[String] {
+  base_codec::mn_joined(words)
+}
+
+/// `model-key.ts` `key`: lower case, without its provider's prefix, region, version stamp or date.
+pub fn model_key(id : String) -> String {
+  base_codec::model_key(id)
+}
+
+/// `splitDevinFusion`: `fusion-<lead>[-<effort>]-sidekick-<side>` as `(model, lead, side)`.
+pub fn split_devin_fusion(id : String) -> Option[(String, String, String)] {
+  base_codec::split_devin_fusion(id)
+}
+
+/// `devinFusionLead`: a lead without its trailing thinking level (`gpt-6-sol-max` -> `gpt-6-sol`).
+pub fn devin_fusion_lead(lead : String) -> String {
+  base_codec::devin_fusion_lead(lead)
+}
+
+fn side_effort_name(eff : String, lang : String) -> Option[String] {
+  let key = match eff {
+    "low" => "core-views.model.side_effort.low"
+    "medium" => "core-views.model.side_effort.medium"
+    "high" => "core-views.model.side_effort.high"
+    "xhigh" => "core-views.model.side_effort.xhigh"
+    _ => "core-views.model.side_effort.max"
+  }
+  Some(i18n::tr(lang, key))
+}
+
+/// `model.ts` `name`: Opus 5.5, GPT-6 Astra, o4 Mini; one whose family is not known here reads as spelled.
+pub fn model_name(id : String, lang : String) -> String {
+  base_codec::model_name_with(id, SIDE_EFFORTS, fn(e : String) -> Option[String] { side_effort_name(e, lang) })
+}
+
+/// `model.ts` `sidekickName`: a Devin sidekick for a sidekick picker (`SWE-2 · Medium`).
+pub fn sidekick_name(side : String, lang : String) -> String {
+  base_codec::sidekick_name_with(side, SIDE_EFFORTS, fn(e : String) -> Option[String] { side_effort_name(e, lang) })
+}
+
+/// The series a model is of (`model.ts` `familyOf`), `"o series"` kept apart from its words; `None` when its family
+/// is not known here.
+fn series_of(id : String, lang : String) -> Option[String] {
+  let k = model_key(id)
+  let raw_base = mn_split(k, 91)[0]
+  if base_codec::named_model_with(raw_base, SIDE_EFFORTS, fn(e : String) -> Option[String] { side_effort_name(e, lang) }).is_none() {
+    return None
+  }
+  let base = match split_devin_fusion(raw_base) {
+    Some((_, lead, _)) => lead
+    None => raw_base
+  }
+  let words = base_codec::mn_words(base)
+  if words.length() == 0 {
+    return None
+  }
+  let first = words[0]
+  if first == "claude" || base_codec::mn_has(CLAUDE_FAMILIES, first) {
+    for i in 0..<words.length() {
+      if base_codec::mn_has(CLAUDE_FAMILIES, words[i]) {
+        return Some(base_codec::mn_word(words[i]))
+      }
+    }
+    return None
+  }
+  if first == "gpt" {
+    for i in 2..<words.length() {
+      let w = mn_split(words[i], 58)[0]
+      if w == "sol" || w == "astra" || w == "luna" {
+        return Some(base_codec::mn_word(w))
+      }
+    }
+  }
+  if base_codec::mn_o_series(first) {
+    return Some("o series")
+  }
+  Some(base_codec::mn_word(base_codec::mn_strip_version_tail(first)))
+}
+
+struct OrderKey {
+  rank : Int
+  family : String
+  version : Array[Int64]
+  key : String
+}
+
+fn order_key_of(id : String, lang : String) -> OrderKey {
+  let f = series_of(id, lang)
+  let rank = match f {
+    None => CLAUDE_FAMILIES.length() + 1
+    Some(s) => {
+      let low = mn_lower(s)
+      let mut r = CLAUDE_FAMILIES.length()
+      for i in 0..<CLAUDE_FAMILIES.length() {
+        if CLAUDE_FAMILIES[i] == low {
+          r = i
+          break
+        }
+      }
+      r
+    }
+  }
+  let k = model_key(id)
+  let base = mn_split(k, 91)[0]
+  let split = split_devin_fusion(base)
+  let version_base = match split {
+    Some((_, lead, _)) => lead
+    None => base
+  }
+  let version : Array[Int64] = []
+  let mut i = 0
+  while i < version_base.length() {
+    let u = version_base.code_unit_at(i)
+    if u >= 48 && u <= 57 {
+      let start = i
+      while i < version_base.length() && version_base.code_unit_at(i) >= 48 && version_base.code_unit_at(i) <= 57 {
+        i += 1
+      }
+      match base_codec::parse_int64_str(version_base.slice(start, i)) {
+        Some(n) => if n <= 4294967295L { version.push(n) }
+        None => ()
+      }
+    } else {
+      i += 1
+    }
+  }
+  let key = match split {
+    Some((_, lead, side)) => lead + "~" + side
+    None => k
+  }
+  OrderKey::{ rank: rank, family: match f { Some(s) => s; None => "" }, version: version, key: key }
+}
+
+/// `model.ts` `compareOrder`: Claude's families first, then by series, the bigger version first.
+pub fn compare_model_order(a : String, b : String, lang : String) -> Int {
+  let ka = order_key_of(a, lang)
+  let kb = order_key_of(b, lang)
+  if ka.rank != kb.rank {
+    return ka.rank - kb.rank
+  }
+  if ka.family != kb.family {
+    return if ka.family < kb.family { -1 } else { 1 }
+  }
+  let n = if ka.version.length() > kb.version.length() { ka.version.length() } else { kb.version.length() }
+  for i in 0..<n {
+    if i >= ka.version.length() {
+      return 1
+    }
+    if i >= kb.version.length() {
+      return -1
+    }
+    let x = ka.version[i]
+    let y = kb.version[i]
+    if x != y {
+      return if y > x { 1 } else { -1 }
+    }
+  }
+  if ka.key < kb.key {
+    -1
+  } else if ka.key > kb.key {
+    1
+  } else {
+    0
+  }
+}
+
+/// `present.ts` `maker` of a model id: `{ id, name }` of its maker, or null.
+fn model_maker_json(id : String, lang : String) -> base_codec::Json {
+  match views::maker_of_model(id, lang=lang) {
+    Some((mid, name)) => base_codec::json_obj([("id", base_codec::json_str(mid)), ("name", base_codec::json_str(name))])
+    None => base_codec::json_null()
+  }
+}
+
+/// `present.ts` `buildFusion`: opt-in Devin Fusion pairings (`fusion-<lead>-sidekick-<side>`), factored into sorted
+/// lead and sidekick tables; `None` when it pairs nothing.
+pub fn build_fusion(raw : base_codec::Json, lang : String) -> Option[base_codec::Json] {
+  match raw {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let raw_sides : Array[String] = []
+  match base_codec::json_get(raw, "sides") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => if s.length() > 0 { raw_sides.push(s) }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let raw_leads = match base_codec::json_get(raw, "leads") {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => return None
+  }
+  if raw_sides.length() == 0 {
+    return None
+  }
+  let lead_ids : Array[String] = []
+  let lead_sides : Array[Array[String]] = []
+  let side_set : Map[String, Bool] = Map::new()
+  for i in 0..<raw_leads.length() {
+    let (raw_lead, idxs) = raw_leads[i]
+    let lead = devin_fusion_lead(raw_lead)
+    let list = match idxs {
+      base_codec::Json::Arr(xs) => xs
+      _ => continue
+    }
+    if lead.length() == 0 {
+      continue
+    }
+    for j in 0..<list.length() {
+      let side = match list[j] {
+        base_codec::Json::Num(d, _) =>
+        if d >= 0.0 && d.floor() == d && d < raw_sides.length().to_double() {
+          raw_sides[d.to_int()]
+        } else {
+          continue
+        }
+        _ => continue
+      }
+      let mut at = -1
+      for q in 0..<lead_ids.length() {
+        if lead_ids[q] == lead {
+          at = q
+          break
+        }
+      }
+      if at < 0 {
+        lead_ids.push(lead)
+        lead_sides.push([])
+        at = lead_ids.length() - 1
+      }
+      if !base_codec::mn_has(lead_sides[at], side) {
+        lead_sides[at].push(side)
+      }
+      side_set.set(side, true)
+    }
+  }
+  if lead_ids.length() == 0 || side_set.keys().length() == 0 {
+    return None
+  }
+  let side_ids : Array[String] = []
+  for i in 0..<raw_sides.length() {
+    let s = raw_sides[i]
+    if side_set.get(s).is_some() && !base_codec::mn_has(side_ids, s) {
+      side_ids.push(s)
+    }
+  }
+  let sides : Array[base_codec::Json] = []
+  for i in 0..<side_ids.length() {
+    sides.push(base_codec::json_obj([
+      ("id", base_codec::json_str(side_ids[i])),
+      ("name", base_codec::json_str(sidekick_name(side_ids[i], lang))),
+      ("maker", model_maker_json(side_ids[i], lang)),
+    ]))
+  }
+  // the leads in model order (a stable insertion sort: `Array.prototype.sort` is stable)
+  let order : Array[Int] = []
+  for i in 0..<lead_ids.length() {
+    let mut pos = order.length()
+    while pos > 0 && compare_model_order(lead_ids[order[pos - 1]], lead_ids[i], lang) > 0 {
+      pos -= 1
+    }
+    order.push(i)
+    let mut q = order.length() - 1
+    while q > pos {
+      order[q] = order[q - 1]
+      q -= 1
+    }
+    order[pos] = i
+  }
+  let leads : Array[base_codec::Json] = []
+  for oi in 0..<order.length() {
+    let i = order[oi]
+    let idx : Array[Int] = []
+    for j in 0..<lead_sides[i].length() {
+      for q in 0..<side_ids.length() {
+        if side_ids[q] == lead_sides[i][j] {
+          idx.push(q)
+          break
+        }
+      }
+    }
+    idx.sort()
+    let idx_json : Array[base_codec::Json] = []
+    for j in 0..<idx.length() {
+      idx_json.push(base_codec::json_int(idx[j]))
+    }
+    leads.push(base_codec::json_obj([
+      ("id", base_codec::json_str(lead_ids[i])),
+      ("name", base_codec::json_str(model_name(lead_ids[i], lang))),
+      ("maker", model_maker_json(lead_ids[i], lang)),
+      ("sides", base_codec::json_arr(idx_json)),
+    ]))
+  }
+  Some(base_codec::json_obj([("leads", base_codec::json_arr(leads)), ("sides", base_codec::json_arr(sides))]))
+}

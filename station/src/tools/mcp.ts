@@ -8,7 +8,7 @@ import type { Traces } from "../mesh/traces.ts";
 /// people (chat_post, into still.fail chats and Slack, with its files), slack_api (as the workspace's Slack bot) and
 /// job_start, and the peer stations' tools (peer_forward too). The rest only read the station's own records, record the turn's state
 /// (chat_state) or stop something (job_stop), and stay open.
-export const OUTWARD = ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "peer_forward", "project_manage"];
+export const OUTWARD = ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "station_rescue", "peer_forward", "project_manage"];
 
 /// What a refused outward call says.
 export const UNBOUND_REFUSAL =
@@ -50,6 +50,7 @@ export const weight = (t: Tool) => Buffer.byteLength(JSON.stringify(declared(t))
 /// Declared first, whatever the budget: what every turn needs (posting, ending it, reading the chat) and the work
 /// sent elsewhere.
 export const CORE = ["chat_post", "chat_state", "chat_history", "chat_read", "job_start", "job_log", "job_list", "job_stop", "station_task", "station_file", "skill_read"];
+const CORE_SET: ReadonlySet<string> = new Set(CORE);
 
 /// Declared next when a runtime budgets its tools (`fitted`), in this order, before sorting the remaining tools by size:
 /// everyday discovery (first, so `agy` can find workspace skills omitted from `.agent/skills` without an extra
@@ -58,14 +59,17 @@ export const PRIORITY = [
   "search", "chat_list", "chat_create", "session_send", "chat_configure", "chat_archive", "session_history",
   "station_list", "device_list", "device_use", "browser", "screen", "secret_list", "secret_use", "secret_run",
 ];
+const PRIORITY_SET: ReadonlySet<string> = new Set(PRIORITY);
 
 /// Superseded tools kept callable for sessions begun before they were retired, but omitted from tools/list and
 /// station_tool so new sessions pay nothing for them (device_list/device_use replace adb_devices/phone_use; persistent
 /// system cards replace secret_reask; station_move replaces station_retire).
 export const HIDDEN = ["adb_devices", "phone_use", "secret_reask", "station_retire"];
+const HIDDEN_SET: ReadonlySet<string> = new Set(HIDDEN);
 
 /// What every turn calls: an agent's answer reaches people only through chat_post, and a turn ends with it or chat_state.
 export const EVERY_TURN = ["chat_post", "chat_state"];
+const EVERY_TURN_SET: ReadonlySet<string> = new Set(EVERY_TURN);
 
 /// By which a session speaks or acts in chats as itself: it posts, ends its turn, writes to another chat's agent, opens
 /// a chat, leaves one, archives or configures one. They are for the session's own agent alone (the user, 2026-11-14: 「subagent
@@ -75,6 +79,14 @@ export const EVERY_TURN = ["chat_post", "chat_state"];
 /// it: a subagent starts a job or a task as its parent would, and chat_state lands nowhere outside the station.
 /// A new tool is sorted into these or out of them in test/speaks.test.ts.
 export const SPEAKS = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure", "project_manage"];
+/// The tools for still.fail's own chats that a host-isolated session (comma/cmft.ts `hostIsolated`) is neither
+/// declared nor let call: posting, a chat's title, project and settings, and leaving or archiving a chat contradict the
+/// contract its owner gives it (it answers only through the owner's MCP tools). It keeps chat_state (how its turns
+/// end), chat_create and session_send (the owner's contract names the workspace's own chats) and the rest. Pion
+/// `speaks.pion` `host_chat_tools` is the same list.
+export const HOST_CHAT_TOOLS = ["chat_post", "chat_configure", "project_manage", "chat_leave", "chat_archive"];
+export const HOST_CHAT_TOOL_SET: ReadonlySet<string> = new Set(HOST_CHAT_TOOLS);
+
 /// The one that speaks only where its method writes (a post, an edit, a reaction, a direct message, as the session's
 /// Slack bot): its own agent's alone as those above are, while a subagent reads Slack as its parent does, so a driver
 /// keeps its subagents from the writes and lets the rest through.
@@ -126,27 +138,76 @@ export const INDIRECT = "station_tool";
 /// third-party MCP server's, hosted by the station: 120 tools listed 41 KB to Antigravity CLI, past what it keeps, and
 /// would push chat_post out of its pool again, FB-66), the CORE tools and the PRIORITY ones that fit beside the
 /// smallest INDIRECT are declared, and INDIRECT takes the fullest of its forms that fits in what is left (`room`).
+/// Bytes a tool adds to `indirectTool(left)`'s `full` JSON form (excluding inter-entry separators):
+/// the JSON-encoded content of `"${t.name}: ${firstSentence(t.description)}"` inside `description`
+/// (without its surrounding quotes: `- 2`), plus the JSON-encoded `t.name` inside `enum`.
+const indirectEntryBytes = (t: Tool): number =>
+  Buffer.byteLength(JSON.stringify(`${t.name}: ${firstSentence(t.description)}`)) - 2 + Buffer.byteLength(JSON.stringify(t.name));
+
 export function fitted(tools: readonly Tool[], budget: number): { declared: Tool[]; indirect: Tool[]; room: number } {
-  const visible = tools.filter((t) => !HIDDEN.includes(t.name));
-  const core = CORE.flatMap((name) => visible.filter((t) => t.name === name));
-  const priority = PRIORITY.flatMap((name) => visible.filter((t) => t.name === name && !CORE.includes(t.name)));
-  const rest = visible.filter((t) => !CORE.includes(t.name) && !PRIORITY.includes(t.name)).sort((a, b) => weight(a) - weight(b) || (a.name < b.name ? -1 : 1));
+  const visible = tools.filter((t) => !HIDDEN_SET.has(t.name));
+  const weights = new Map<Tool, number>();
+  const byName = new Map<string, Tool[]>();
+  for (const t of visible) {
+    weights.set(t, weight(t));
+    let bucket = byName.get(t.name);
+    if (!bucket) {
+      bucket = [];
+      byName.set(t.name, bucket);
+    }
+    bucket.push(t);
+  }
+  const core = CORE.flatMap((name) => byName.get(name) ?? []);
+  const priority = PRIORITY.flatMap((name) => (CORE_SET.has(name) ? [] : (byName.get(name) ?? [])));
+  const rest = visible
+    .filter((t) => !CORE_SET.has(t.name) && !PRIORITY_SET.has(t.name))
+    .sort((a, b) => weights.get(a)! - weights.get(b)! || (a.name < b.name ? -1 : 1));
   const queue = [...priority, ...rest];
-  const fits = (list: readonly Tool[], left: readonly Tool[]) => list.reduce((n, t) => n + weight(t), 0) + (left.length === 0 ? 0 : weight(indirectTool(left)));
+  const queueEntryBytes = queue.map(indirectEntryBytes);
+  // `weight(indirectTool(left))` for non-empty `left` of length k equals:
+  //   baseEmpty + sum_{t in left} indirectEntryBytes(t) + (k - 1) * 3
+  // because joining k lines with `\n` adds `2 * (k - 1)` JSON-escaped bytes (`\n` -> `\\n`)
+  // and joining k enum entries with `,` adds `1 * (k - 1)` bytes.
+  const baseEmpty = queue.length === 0 ? 0 : weight(indirectTool([]));
+  const coreWeight = core.reduce((n, t) => n + weights.get(t)!, 0);
   const out = [...core];
+  let outWeight = coreWeight;
   const indirect: Tool[] = [];
+  let leftCount = queue.length;
+  let leftEntrySum = queueEntryBytes.reduce((n, b) => n + b, 0);
   for (let i = 0; i < queue.length; i++) {
     const t = queue[i]!;
-    if (fits([...out, t], [...indirect, ...queue.slice(i + 1)]) <= budget) out.push(t);
-    else indirect.push(t);
+    const tw = weights.get(t)!;
+    const candLeftCount = leftCount - 1;
+    const candLeftEntrySum = leftEntrySum - queueEntryBytes[i]!;
+    const candIndWeight = candLeftCount === 0 ? 0 : baseEmpty + candLeftEntrySum + (candLeftCount - 1) * 3;
+    if (outWeight + tw + candIndWeight <= budget) {
+      out.push(t);
+      outWeight += tw;
+      leftCount = candLeftCount;
+      leftEntrySum = candLeftEntrySum;
+    } else {
+      indirect.push(t);
+    }
   }
-  const sum = (list: readonly Tool[]) => list.reduce((n, t) => n + weight(t), 0);
-  if (fits(out, indirect) <= budget) return { declared: visible.filter((t) => out.includes(t)), indirect, room: budget - sum(out) };
+  const finalIndWeight = leftCount === 0 ? 0 : baseEmpty + leftEntrySum + (leftCount - 1) * 3;
+  if (outWeight + finalIndWeight <= budget) {
+    const outSet = new Set(out);
+    return { declared: visible.filter((t) => outSet.has(t)), indirect, room: budget - outWeight };
+  }
   const least = weight(indirectTool(queue, 0));
   const kept = [...core];
-  for (const t of priority) if (sum([...kept, t]) + least <= budget) kept.push(t);
-  const left = queue.filter((t) => !kept.includes(t));
-  return { declared: visible.filter((t) => kept.includes(t)), indirect: left, room: budget - sum(kept) };
+  let keptWeight = coreWeight;
+  for (const t of priority) {
+    const tw = weights.get(t)!;
+    if (keptWeight + tw + least <= budget) {
+      kept.push(t);
+      keptWeight += tw;
+    }
+  }
+  const keptSet = new Set(kept);
+  const left = queue.filter((t) => !keptSet.has(t));
+  return { declared: visible.filter((t) => keptSet.has(t)), indirect: left, room: budget - keptWeight };
 }
 
 /// The tool that calls one left undeclared by name: given only `name`, it answers that tool's description and
@@ -158,6 +219,13 @@ export function indirectTool(rest: readonly Tool[], room = Infinity): Tool {
     throw new Error("station_tool is run by the endpoint");
   };
   const args = { type: "object", description: "The tool's arguments, as its parameters say." };
+  const countOnly = (): Tool => ({
+    name: INDIRECT,
+    description: `Call a station tool not declared to you (${rest.length} of them, the station's and its MCP servers'), by name. Call it with no name first to list them with what each does, then with only name to read one's description and parameters, then with name and arguments to run it.`,
+    inputSchema: { type: "object", properties: { name: { type: "string" }, arguments: args } },
+    run,
+  });
+  if (room <= 0) return countOnly();
   const lines = rest.map((t) => `${t.name}: ${firstSentence(t.description)}`).join("\n");
   const full: Tool = {
     name: INDIRECT,
@@ -165,7 +233,7 @@ export function indirectTool(rest: readonly Tool[], room = Infinity): Tool {
     inputSchema: { type: "object", properties: { name: { type: "string", enum: rest.map((t) => t.name) }, arguments: args }, required: ["name"] },
     run,
   };
-  if (weight(full) <= room) return full;
+  if (room === Infinity || weight(full) <= room) return full;
   const named: Tool = {
     name: INDIRECT,
     description: `Call a station tool not declared to you, by name. Call it with no name to list them with what each does, with only name to read one's description and parameters, then with name and arguments to run it. The tools: ${rest.map((t) => t.name).join(", ")}`,
@@ -173,13 +241,29 @@ export function indirectTool(rest: readonly Tool[], room = Infinity): Tool {
     run,
   };
   if (weight(named) <= room) return named;
-  return {
-    name: INDIRECT,
-    description: `Call a station tool not declared to you (${rest.length} of them, the station's and its MCP servers'), by name. Call it with no name first to list them with what each does, then with only name to read one's description and parameters, then with name and arguments to run it.`,
-    inputSchema: { type: "object", properties: { name: { type: "string" }, arguments: args } },
-    run,
-  };
+  return countOnly();
 }
+
+/// A refusal of a tool called through INDIRECT, with the tool's parameters as its schema says them, descriptions left
+/// out (Pion `mcp_server.pion` `with_parameters`).
+export function withParameters(message: string, tool: Tool): string {
+  return `${message}\n\n${tool.name} takes: ${JSON.stringify(undescribed(tool.inputSchema))}`;
+}
+
+/// A refusal's content (`Tool.content`'s) with the tool's parameters added to its first text, every item kept
+/// (Pion `mcp_server.pion` `with_parameters`).
+export function withParametersIn(content: readonly Content[], tool: Tool): Content[] {
+  const at = content.findIndex((c) => c.type === "text");
+  if (at < 0) return [...content, { type: "text", text: withParameters("", tool).trimStart() }];
+  return content.map((c, i) => (i === at && c.type === "text" ? { ...c, text: withParameters(c.text, tool) } : c));
+}
+
+const undescribed = (schema: unknown): unknown => {
+  if (Array.isArray(schema)) return schema.map(undescribed);
+  if (schema === null || typeof schema !== "object") return schema;
+  // (a description's text, never a parameter named description)
+  return Object.fromEntries(Object.entries(schema).filter(([k, v]) => !(k === "description" && typeof v === "string")).map(([k, v]) => [k, undescribed(v)]));
+};
 
 const firstSentence = (text: string) => {
   const m = /^.*?[.:](?=\s|$)/s.exec(text);
@@ -206,6 +290,14 @@ export function typed(args: Record<string, unknown>, schema: unknown): Record<st
   return out ?? args;
 }
 
+export type SessionToolsSnapshot = {
+  tools: readonly Tool[];
+  /// Server names mounted per-session (e.g. `"cft"`): any global tool prefixed `<name>__` is hidden for this session.
+  shadowedServers?: ReadonlySet<string>;
+  /// The station's own tools this session is neither declared nor let call (`HOST_CHAT_TOOLS` for a host-isolated one).
+  withheld?: ReadonlySet<string>;
+};
+
 export class McpEndpoint {
   /// The tools as they are now: the agents' own and the station's parts' (parts.ts), which say theirs as they are made.
   private tools: () => readonly Tool[];
@@ -220,6 +312,7 @@ export class McpEndpoint {
   private traces?: () => Traces | null;
   private runtimeOf?: (session: string) => string | undefined;
   private dynamicTools?: (session: string) => Promise<readonly Tool[]>;
+  private sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
 
   constructor(
     resolve: (token: string) => string | undefined,
@@ -230,6 +323,7 @@ export class McpEndpoint {
       traces?: () => Traces | null;
       runtimeOf?: (session: string) => string | undefined;
       dynamicTools?: (session: string) => Promise<readonly Tool[]>;
+      sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
     },
   ) {
     this.tools = typeof tools === "function" ? tools : () => tools;
@@ -239,20 +333,51 @@ export class McpEndpoint {
     this.traces = options?.traces;
     this.runtimeOf = options?.runtimeOf;
     this.dynamicTools = options?.dynamicTools;
+    this.sessionTools = options?.sessionTools;
+  }
+
+  /// Installs or clears the per-session isolated MCP tool provider (e.g. CMFT v2 `session_mcp`).
+  setSessionTools(provider: ((session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot) | undefined): void {
+    this.sessionTools = provider;
+  }
+
+  private async readSessionTools(session: string): Promise<SessionToolsSnapshot> {
+    if (!this.sessionTools) return { tools: [] };
+    try {
+      return await this.sessionTools(session);
+    } catch {
+      return { tools: [] };
+    }
+  }
+
+  private isShadowedGlobal(name: string, shadowed?: ReadonlySet<string>): boolean {
+    if (!shadowed || shadowed.size === 0) return false;
+    const sep = name.indexOf("__");
+    return sep > 0 && shadowed.has(name.slice(0, sep));
+  }
+
+  private mergeTools(base: readonly Tool[], extra: readonly Tool[], scoped: SessionToolsSnapshot): Tool[] {
+    const sessTools = scoped.tools;
+    const shadowed = scoped.shadowedServers;
+    const withheld = scoped.withheld;
+    const sessNames = new Set(sessTools.map((t) => t.name));
+    const keptBase = base.filter((t) => !sessNames.has(t.name) && !this.isShadowedGlobal(t.name, shadowed) && withheld?.has(t.name) !== true);
+    const seen = new Set(keptBase.map((t) => t.name));
+    for (const t of sessTools) seen.add(t.name);
+    const keptExtra = extra.filter((t) => !seen.has(t.name) && !this.isShadowedGlobal(t.name, shadowed));
+    return [...keptBase, ...sessTools, ...keptExtra];
   }
 
   /// The tools a session is declared: all of them, or those within its runtime's budget and INDIRECT for the rest;
   /// the EVERY_TURN ones with its runtime's `loaded`, whose bytes its budget counts. A runtime that needs nothing is
   /// declared them byte for byte as before there was any of this: some validate or weigh what they are given.
-  private listed(session: string, extra: readonly Tool[] = []): Declared[] {
-    const base = this.tools();
-    const seen = new Set(base.map((t) => t.name));
-    const merged = extra.length === 0 ? base : [...base, ...extra.filter((t) => !seen.has(t.name))];
-    const visible = merged.filter((t) => !HIDDEN.includes(t.name));
+  private listed(session: string, extra: readonly Tool[] = [], scoped: SessionToolsSnapshot = { tools: [] }): Declared[] {
+    const merged = this.mergeTools(this.tools(), extra, scoped);
+    const visible = merged.filter((t) => !HIDDEN_SET.has(t.name));
     const { budget, loaded } = this.listing?.(session) ?? {};
-    const say = (t: Tool): Declared => (loaded !== undefined && EVERY_TURN.includes(t.name) ? { ...declared(t), _meta: loaded } : declared(t));
+    const say = (t: Tool): Declared => (loaded !== undefined && EVERY_TURN_SET.has(t.name) ? { ...declared(t), _meta: loaded } : declared(t));
     if (budget === undefined) return visible.map(say);
-    const marks = visible.reduce((n, t) => n + Buffer.byteLength(JSON.stringify(say(t))) - weight(t), 0);
+    const marks = loaded === undefined ? 0 : visible.reduce((n, t) => (EVERY_TURN_SET.has(t.name) ? n + Buffer.byteLength(JSON.stringify(say(t))) - weight(t) : n), 0);
     const { declared: fit, indirect, room } = fitted(visible, budget - marks);
     return (indirect.length === 0 ? fit : [...fit, indirectTool(indirect, room)]).map(say);
   }
@@ -290,21 +415,24 @@ export class McpEndpoint {
         return reply({ result: {} });
       case "tools/list": {
         this.heardBy.set(session, this.heard(session) + 1);
-        const extra = this.dynamicTools ? await this.dynamicTools(session).catch(() => []) : [];
-        return reply({ result: { tools: this.listed(session, extra) } });
+        const [extra, scoped] = await Promise.all([
+          this.dynamicTools ? this.dynamicTools(session).catch(() => []) : Promise.resolve([]),
+          this.readSessionTools(session),
+        ]);
+        return reply({ result: { tools: this.listed(session, extra, scoped) } });
       }
       case "tools/call": {
         this.heardBy.set(session, this.heard(session) + 1);
         let name = typeof params?.name === "string" ? params.name : "";
         let given = params?.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
+        const scoped = await this.readSessionTools(session);
         // One left undeclared, called through INDIRECT: its description and parameters, or its run as any call's; no
         // name, the list of them (its declaration may name none, `indirectTool`).
         let reached: Tool | undefined;
         if (name === INDIRECT && !this.tools().some((t) => t.name === INDIRECT)) {
           // (those a third-party MCP server of another station gives are listed and reached as the station's own)
           const extra = this.dynamicTools ? await this.dynamicTools(session).catch(() => []) : [];
-          const own = this.tools();
-          const all = [...own, ...extra.filter((t) => !own.some((o) => o.name === t.name))].filter((t) => t.name !== INDIRECT);
+          const all = this.mergeTools(this.tools(), extra, scoped).filter((t) => t.name !== INDIRECT);
           if (given.name === undefined || given.name === null || given.name === "") {
             const lines = all.filter((t) => !HIDDEN.includes(t.name)).map((t) => `${t.name}: ${firstSentence(t.description)}`);
             return reply({ result: { content: [{ type: "text", text: lines.join("\n") }] } });
@@ -318,7 +446,10 @@ export class McpEndpoint {
           given = args;
           reached = named;
         }
-        const tool = reached ?? this.tools().find((t) => t.name === name);
+        const tool =
+          reached ??
+          scoped.tools.find((t) => t.name === name) ??
+          (this.isShadowedGlobal(name, scoped.shadowedServers) || scoped.withheld?.has(name) === true ? undefined : this.tools().find((t) => t.name === name));
         if (!tool) return reply({ error: { code: -32602, message: `unknown tool ${name}` } });
         if (OUTWARD.includes(name) || tool.outward === true) {
           const why = this.gate?.(session);
@@ -341,7 +472,8 @@ export class McpEndpoint {
           if (tool.content) {
             const { content, isError } = await tool.content(session, args, signal);
             if (span && traces) traces.endInternal(span, "mcp.tool", toolAttrs(isError ? "tool_error" : undefined), isError === true, { alwaysKeep: false, slowMs: 500 });
-            return reply({ result: { content, ...(isError ? { isError: true } : {}) } });
+            const said = isError === true && reached !== undefined ? withParametersIn(content, reached) : content;
+            return reply({ result: { content: said, ...(isError ? { isError: true } : {}) } });
           }
           const said = await tool.run(session, args, signal);
           if (span && traces) traces.endInternal(span, "mcp.tool", toolAttrs(), false, { alwaysKeep: false, slowMs: 500 });
@@ -351,7 +483,10 @@ export class McpEndpoint {
         } catch (error) {
           if (span && traces) traces.endInternal(span, "mcp.tool", toolAttrs(signal?.aborted ? "aborted" : "error"), true, { alwaysKeep: false, slowMs: 500 });
           if (!signal?.aborted) log.warn("mcp", "tool call failed", { session, tool: name, error: (error as Error).message });
-          return reply({ result: { content: [{ type: "text", text: (error as Error).message }], isError: true } });
+          // Reached through INDIRECT, its parameters were never declared: said with the refusal, so the next try is not
+          // a guess (agents guessed 6 to 12 times).
+          const said = reached !== undefined && !signal?.aborted ? withParameters((error as Error).message, reached) : (error as Error).message;
+          return reply({ result: { content: [{ type: "text", text: said }], isError: true } });
         }
       }
       default:

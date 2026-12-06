@@ -35,6 +35,7 @@ export type AuthBoundary = {
   dependentVaultGens?: Record<string, number>;
   scopes?: Record<string, number>;
   vaults?: Record<string, number>;
+  vaultsAll?: Record<string, number>;
 };
 
 /// Optional connection and generation identity carried on subscription messages.
@@ -144,12 +145,15 @@ export const TOPICS = {
   adminItem: { account: S, list: S, id: S },
   adminOverview: { account: S },
   adminRelays: { account: S, range: ["string", "skip"] },
+  adminHubLoad: { account: S, range: ["string", "skip"] },
+  adminClientMetrics: { account: S, range: ["string", "skip"] },
   // (how many of its rows go out is no part of it: its window, `chats.window`, views.ts Views `chatsWindow`)
   chats: {
     scope: S,
     mine: ["bool", "def"],
     watching: ["bool", "skipFalse"],
     hidden: ["bool", "skipFalse"],
+    unread: ["bool", "skipFalse"],
     project: ["string", "skip"],
     unclassified: ["bool", "skipFalse"],
     tag: ["string", "skip"],
@@ -162,6 +166,8 @@ export const TOPICS = {
   // offers only as it is pressed, held, swiped or pointed at (its menu, its swipe's question, its time), asked as that
   // begins and held while it is open (apps/mbui sfbase rows.mbt `whole_row`). Null where the station lists no such chat.
   chatRow: { station: S, session: S },
+  // Compact watched-chat projection for native background live notifications (emitted while unseen).
+  chatWatch: { station: S, session: S },
   // A list's stations, each its row (StationRow); one station's page asks that station (StationView), one part of its
   // overview `stationPart` (`part`: one of STATION_PARTS). (`stationsWhole`, the rows with the pages and the models
   // each can run, is the core's own: views/views.ts; no UI asks it.)
@@ -175,6 +181,8 @@ export const TOPICS = {
   // The Profile overview's pools (views/profiles-overview.ts), and what each station said of its accounts' last hours
   // (GET /profiles/pace), read while the overview shows.
   profilesOverview: { scope: S },
+  // The overview's 模型缓存 over one span (`span`: h6, h24, d7; views/model-cache.ts), of the same stations' hours.
+  modelCache: { scope: S, span: S },
   // A list's connects, each its row (ConnectRow); one connect's page asks that connect (ConnectView), and a
   // single-session one's page what its choice of a session lists, `connectCandidates`, while it can open that choice.
   connects: { scope: S, mine: ["bool", "def"] },
@@ -199,6 +207,7 @@ export const TOPICS = {
   linkPreview: { station: S, url: S },
   filePeek: { station: S, key: S, path: S, line: ["u32", "skip"] },
   messagePeek: { station: S, thread: ["u64", "req"], seq: ["u64", "req"] },
+  chatPeek: { station: S, session: S },
   newChat: { scope: S },
   /// A preset whole, the person's own or someone else's (views/presets.ts), as its page shows and edits it.
   preset: { scope: S, id: S },
@@ -217,11 +226,12 @@ export const TOPICS = {
   imageNear: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], path: S, at: ["string", "skip"] },
   longJobs: { scope: S },
   stationUsage: { station: S },
+  stationWorkload: { station: S, from: ["u64", "req"], to: ["u64", "req"], stepMs: ["u32", "req"] },
   stationRates: { station: S },
-  usage: { scope: S, days: ["u32", "skip"], split: ["string", "skip"], only: ["object", "skip"], day: ["string", "skip"] },
+  usage: { scope: S, days: ["u32", "skip"], split: ["string", "skip"], only: ["object", "skip"], day: ["string", "skip"], all: ["bool", "skip"], prices: ["bool", "skip"] },
+  usageWorkload: { scope: S, days: ["u32", "skip"], day: ["string", "skip"], station: ["string", "skip"] },
   agentRates: { scope: S },
   fleet: { scope: S },
-  railCard: { scope: S, place: S },
   // The workspace's stations whose newer release waits for this person (views/station-updates.ts).
   stationUpdates: { scope: S },
   settings: { scope: S },
@@ -258,6 +268,7 @@ export const TOPICS = {
   lockDraft: { workspace: S },
   lockPrompts: {},
   vaults: { workspace: S },
+  passwords: { workspace: S },
   vaultItems: { workspace: S, vault: S },
   driveTransfers: { workspace: S },
   driveBrowse: { owner: S, place: S, view: S, station: S, root: S, path: ["string", "def"], write: ["bool", "skipFalse"] },
@@ -323,8 +334,8 @@ export function sameTopic(a: Topic, b: Topic): boolean {
   return topicKey(a) === topicKey(b);
 }
 
-const STATION_TOPICS = new Set(["link", "overview", "sessions", "host", "hostLive", "net", "way", "threads", "chatRows", "jobs", "archivedRows", "stationUsage", "stationRates", "stationResources", "session", "live", "thread", "letters", "slackApp", "jobLog", "drive", "screens", "terminals", "screenCard", "terminalCard", "machineLogins", "machineLogin", "machineLoginScreen", "stationSearch", "memory", "presets", "profilePace", "stationMove", "linkPreview", "filePeek", "messagePeek"]);
-const VIEWS = new Set(["chats", "chatRow", "stations", "station", "stationPart", "profiles", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "chatSearch", "search", "archive", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "workspaceMarks", "decisions", "usage", "agentRates", "fleet", "railCard", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "workspaceWays", "projects", "project", "tags"]);
+const STATION_TOPICS = new Set(["link", "overview", "sessions", "host", "hostLive", "net", "way", "threads", "chatRows", "jobs", "archivedRows", "stationUsage", "stationWorkload", "stationRates", "stationResources", "session", "live", "thread", "letters", "slackApp", "jobLog", "drive", "screens", "terminals", "screenCard", "terminalCard", "machineLogins", "machineLogin", "machineLoginScreen", "stationSearch", "memory", "presets", "profilePace", "stationMove", "linkPreview", "filePeek", "messagePeek", "chatPeek"]);
+const VIEWS = new Set(["chats", "chatRow", "chatWatch", "stations", "station", "stationPart", "profiles", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "chatSearch", "search", "archive", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "workspaceMarks", "decisions", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags"]);
 
 /// The station a station topic belongs to; null for the account topics, the core's own and the views.
 export function topicStation(topic: Topic): string | null {

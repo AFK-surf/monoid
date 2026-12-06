@@ -1,0 +1,19 @@
+import "base_codec"
+
+test "the Helper overview reports ordered macOS permissions and includes Local Network only when known" {
+  let status = match base_codec::json_parse("{\"capture\":true,\"control\":true,\"files\":{\"documents\":\"denied\"},\"asking\":true,\"asked\":[\"control\",\"extra\"]}") {
+    Ok(status) => status
+    Err(e) => panic(e)
+  }
+  let local = helper_permission_json(status,"denied","stillfail-station")
+  let limited = helper_permission_json(status,"unknown","")
+  let grants = match base_codec::json_get(local,"grants") { Some(Arr(rows)) => rows; _ => [] }
+  debug_assert(grants.length() == 8,"all grant kinds")
+  debug_assert(base_codec::json_stringify(grants[0]) == "{\"grant\":\"capture\",\"state\":\"granted\"}","capture first")
+  debug_assert(base_codec::json_stringify(grants[2]) == "{\"grant\":\"documents\",\"state\":\"denied\"}","folder state")
+  debug_assert(base_codec::json_get(local,"screen") is Some(Bool(true)),"capture and control")
+  debug_assert(base_codec::json_get(local,"localNetworkName") is Some(Str("stillfail-station")),"LAN name")
+  debug_assert(base_codec::json_get(limited,"localNetworkName").is_none(),"no LAN name if unknown")
+  let asked = base_codec::json_get(local,"asking").unwrap_or(base_codec::json_arr([]))
+  debug_assert(base_codec::json_stringify(asked) == "[\"control\"]","only grants the Helper can ask for")
+}

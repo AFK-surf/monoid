@@ -32,7 +32,7 @@ async function workspace(h: Harness) {
 }
 
 /** Sends a report as the station, signed (with another tag, or as the test channel, when a test says). */
-async function send(h: Harness, station: Station, report: unknown, options: { tag?: string; channel?: string; path?: string } = {}) {
+async function send(h: Harness, station: Station, report: unknown, options: { tag?: string; channel?: string; path?: string; headers?: Record<string, string> } = {}) {
   const body = JSON.stringify(report);
   const ts = h.now();
   const digest = createHash("sha256").update(body).digest("hex");
@@ -41,6 +41,7 @@ async function send(h: Harness, station: Station, report: unknown, options: { ta
     "x-stillfail-station": station.id,
     "x-stillfail-ts": String(ts),
     "x-stillfail-signature": await station.sign(`${options.tag ?? "stillfail-station-feedback-v1"}:${h.origin}:${station.id}:${ts}:${digest}`),
+    ...options.headers,
   };
   if (options.channel) headers["x-stillfail-channel"] = options.channel;
   return h.fetch(options.path ?? "/v1/feedback", { method: "POST", headers, body });
@@ -837,9 +838,15 @@ test("ServiceStatus RPC errors fall back to direct R2 reads and never block /v1/
       .setIssuedAt()
       .setExpirationTime("10 years")
       .sign(privateKey);
+    // Clearing and both channels' prewarm all failing: still 200 and the broadcast.
+    await h.fetch("/__test/lose-status", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ times: 3, overloaded: true }) });
     const told = await h.fetch("/v1/releases/out", { method: "POST", headers: { authorization: `Bearer ${oidcToken}` } });
     assert.equal(told.status, 200);
     assert.deepEqual(await events.take(), [{ type: "release" }]);
+    // (all three were asked and failed: ServiceStatus answers again after them)
+    await h.fetch("/__test/changelog-stats");
+    assert.equal((await h.fetch("/v1/changelog", { headers: { "x-stillfail-channel": "beta" } })).status, 200);
+    assert.equal(((await (await h.fetch("/__test/changelog-stats")).json()) as any).calls, 1);
     events.ws.close(1000);
   } finally {
     await h.close();
@@ -1006,6 +1013,180 @@ test("edge isolate cache avoids re-transmitting changelog body over DO RPC on ho
   }
 });
 
+test("a cold isolate serves the changelog this place keeps once ServiceStatus says its ETag is out, and never one /v1/releases/out made old", async () => {
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
+  const h = await harness({
+    changelogCacheSeconds: 30,
+    statusRepoId: "42",
+    push: () => ({ status: 200, body: JSON.stringify({ keys: [jwk] }) }),
+  });
+  try {
+    const beta = { "x-stillfail-channel": "beta" };
+    const cold = () => h.fetch("/__test/cold-changelog", { method: "POST" });
+    const stats = async () => (await (await h.fetch("/__test/changelog-stats")).json()) as { calls: number; notModified: number; full: number };
+    const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+    await bucket.put("changelog.json", JSON.stringify([{ version: 1390, commit: "j", at: 10, text: ["pop v1"], fixes: [], parts: ["web"] }]));
+    await bucket.put("web-beta.json", JSON.stringify({ build: 1390 }));
+
+    await stats();
+    const warm = await h.fetch("/v1/changelog", { headers: beta });
+    assert.equal(warm.status, 200);
+    const etag1 = warm.headers.get("etag")!;
+    const warmText = await warm.text();
+    assert.deepEqual(await stats(), { calls: 1, notModified: 0, full: 1 });
+
+    // A cold isolate: the body this place keeps, ServiceStatus only checking its ETag (no body over its RPC), no R2 read.
+    await cold();
+    await h.failBucket({ get: 12 });
+    const popped = await h.fetch("/v1/changelog", { headers: beta });
+    assert.equal(popped.status, 200);
+    assert.equal(popped.headers.get("etag"), etag1);
+    assert.equal(popped.headers.get("content-type"), "application/json");
+    assert.equal(popped.headers.get("x-stillfail-changelog-etag"), null);
+    assert.equal(await popped.text(), warmText);
+    assert.deepEqual(await h.failBucket(), []);
+    assert.deepEqual(await stats(), { calls: 1, notModified: 1, full: 0 });
+
+    // A cold isolate asked with the client's own ETag: a 304, its kept body not read.
+    await cold();
+    const unchanged = await h.fetch("/v1/changelog", { headers: { ...beta, "if-none-match": etag1 } });
+    assert.equal(unchanged.status, 304);
+    assert.equal(unchanged.headers.get("etag"), etag1);
+    assert.equal(await unchanged.text(), "");
+    assert.deepEqual(await stats(), { calls: 1, notModified: 1, full: 0 });
+
+    // Released: a cold isolate sends the new body at once, never the one this place kept, and keeps the new one.
+    await bucket.put("changelog.json", JSON.stringify([{ version: 1391, commit: "k", at: 11, text: ["pop v2"], fixes: [], parts: ["web"] }]));
+    await bucket.put("web-beta.json", JSON.stringify({ build: 1391 }));
+    const oidcToken = await new SignJWT({
+      repository: "o/r",
+      repository_id: "42",
+      workflow_ref: "o/r/.github/workflows/pipeline.yml@refs/heads/main",
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "actions" })
+      .setIssuer("https://token.actions.githubusercontent.com")
+      .setAudience(h.origin)
+      .setIssuedAt()
+      .setExpirationTime("10 years")
+      .sign(privateKey);
+    assert.equal((await h.fetch("/v1/releases/out", { method: "POST", headers: { authorization: `Bearer ${oidcToken}` } })).status, 200);
+    await cold();
+    const fresh = await h.fetch("/v1/changelog", { headers: { ...beta, "if-none-match": etag1 } });
+    assert.equal(fresh.status, 200);
+    const etag2 = fresh.headers.get("etag")!;
+    assert.notEqual(etag2, etag1);
+    assert.equal(((await fresh.json()) as any).entries[0].text[0], "pop v2");
+    assert.deepEqual(await stats(), { calls: 1, notModified: 0, full: 1 });
+
+    await cold();
+    const again = await h.fetch("/v1/changelog", { headers: beta });
+    assert.equal(again.status, 200);
+    assert.equal(again.headers.get("etag"), etag2);
+    assert.equal(((await again.json()) as any).entries[0].text[0], "pop v2");
+    assert.deepEqual(await stats(), { calls: 1, notModified: 1, full: 0 });
+
+    // The stable channel is kept apart: a cold isolate never serves it the beta's.
+    await cold();
+    const stable = await h.fetch("/v1/changelog");
+    assert.equal(stable.status, 200);
+    assert.notEqual(stable.headers.get("etag"), etag2);
+    assert.deepEqual(await stats(), { calls: 1, notModified: 0, full: 1 });
+  } finally {
+    await h.close();
+  }
+});
+
+test("this place keeps the changelog under the origin the request reached this Worker on, a guest's forwarded one too", async () => {
+  const SECRET = "s".repeat(40);
+  const h = await harness({ changelogCacheSeconds: 30, origin: "https://app.monoid.build", guests: [{ origin: "https://app.still.fail" }], forwardSecret: SECRET });
+  try {
+    const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+    await bucket.put("changelog.json", JSON.stringify([{ version: 1392, commit: "z", at: 12, text: ["zone"], fixes: [], parts: ["web"] }]));
+    const pop = ((await h.mf.getCaches()) as unknown as { default: { match(url: string): Promise<Response | undefined> } }).default;
+    const kept = (origin: string, channel: string) => pop.match(`${origin}/__internal/changelog-cache/${channel}?upstream=`);
+    const guest = { "x-stillfail-forwarded-origin": "https://app.still.fail", "x-stillfail-forward-secret": SECRET, "x-stillfail-forwarded-for": "203.0.113.7" };
+    const got = await h.fetch("/v1/changelog", { headers: { ...guest, "x-stillfail-channel": "beta" } });
+    assert.equal(got.status, 200);
+    const etag = got.headers.get("etag")!;
+    await got.text();
+    // (put after the answer)
+    await h.fetch("/__test/waited");
+    const here = await kept("https://app.monoid.build", "beta");
+    assert.ok(here, "kept under this Worker's own zone");
+    assert.equal(here.headers.get("x-stillfail-changelog-etag"), etag);
+    await here.text();
+    assert.equal(await kept("https://app.still.fail", "beta"), undefined, "never under the guest's origin, another zone");
+    assert.equal(await pop.match(`https://changelog-cache.internal/beta?upstream=`), undefined);
+  } finally {
+    await h.close();
+  }
+});
+
+test("POST /v1/releases/out builds both channels' changelogs before telling devices, so the herd it wakes reads none", async () => {
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
+  const h = await harness({
+    changelogCacheSeconds: 30,
+    statusRepoId: "42",
+    push: () => ({ status: 200, body: JSON.stringify({ keys: [jwk] }) }),
+  });
+  try {
+    const { aliceTokens } = await workspace(h);
+    const beta = { "x-stillfail-channel": "beta" };
+    const cold = () => h.fetch("/__test/cold-changelog", { method: "POST" });
+    const stats = async () => (await (await h.fetch("/__test/changelog-stats")).json()) as { calls: number; notModified: number; full: number };
+    const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+    await bucket.put("changelog.json", JSON.stringify([{ version: 1393, commit: "p", at: 13, text: ["warm v1"], fixes: [], parts: ["web"] }]));
+    await bucket.put("web-beta.json", JSON.stringify({ build: 1393 }));
+    const old = await h.fetch("/v1/changelog", { headers: beta });
+    const etag1 = old.headers.get("etag")!;
+    await old.text();
+    await (await h.fetch("/v1/changelog")).text();
+
+    await bucket.put("changelog.json", JSON.stringify([{ version: 1394, commit: "q", at: 14, text: ["warm v2"], fixes: [], parts: ["web"] }]));
+    await bucket.put("web-beta.json", JSON.stringify({ build: 1394 }));
+    const events = await listen(h, aliceTokens.access_token);
+    await events.take();
+    const oidcToken = await new SignJWT({
+      repository: "o/r",
+      repository_id: "42",
+      workflow_ref: "o/r/.github/workflows/pipeline.yml@refs/heads/main",
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "actions" })
+      .setIssuer("https://token.actions.githubusercontent.com")
+      .setAudience(h.origin)
+      .setIssuedAt()
+      .setExpirationTime("10 years")
+      .sign(privateKey);
+    await h.failBucket({});
+    assert.equal((await h.fetch("/v1/releases/out", { method: "POST", headers: { authorization: `Bearer ${oidcToken}` } })).status, 200);
+    assert.deepEqual(await events.take(), [{ type: "release" }]);
+    // One round for both channels (the beta's six files, the stable's own changelog and five feeds; changelog.json shared).
+    const built = await h.failBucket({ get: 12 });
+    assert.equal(built.filter((c) => c === "get changelog.json").length, 1, built.join(", "));
+    assert.equal(built.length, 12, built.join(", "));
+    await stats();
+
+    // Every device told asks at once from cold isolates, with the ETag it had: the new body, no R2 read.
+    const herd = await Promise.all(
+      Array.from({ length: 6 }, async (_, i) => {
+        await cold();
+        return h.fetch("/v1/changelog", { headers: i % 2 ? { "if-none-match": etag1 } : { ...beta, "if-none-match": etag1 } });
+      }),
+    );
+    for (const r of herd) {
+      assert.equal(r.status, 200);
+      assert.equal(((await r.json()) as any).entries[0].text[0], "warm v2");
+    }
+    assert.deepEqual(await h.failBucket(), []);
+    assert.equal((await stats()).calls, 6);
+    events.ws.close(1000);
+  } finally {
+    await h.close();
+  }
+});
+
 test("concurrent cold GET /v1/changelog with and without matching If-None-Match coalesces to 1 R2 round and serves 304 + 200", async () => {
   const h = await harness({ changelogCacheSeconds: 30 });
   try {
@@ -1150,6 +1331,300 @@ test("GET /v1/changelog with ttl=0 direct R2 path returns strong ETag, Vary, and
     assert.equal(notMod.headers.get("etag"), etag);
     assert.equal(notMod.headers.get("vary"), "x-stillfail-channel");
     assert.equal(await notMod.text(), "");
+  } finally {
+    await h.close();
+  }
+});
+
+test("markFixed prefilters untold reports and feedbackOf batches replies, author names, and delivery updates", async () => {
+  const h = await harness();
+  try {
+    const { id: home, station, aliceTokens } = await workspace(h);
+    const bobTokens = await h.login("bob");
+    const alice = h.as(aliceTokens);
+    const bob = h.as(bobTokens);
+    const admin = h.as(aliceTokens, "admin");
+    await alice("POST", `/v1/workspaces/${home}/invitations`, { role: "member", email: "bob@example.test" });
+    const inv = ((await (await bob("GET", "/v1/me")).json()) as any).invitations[0];
+    assert.equal((await bob("POST", `/v1/invitations/${inv.id}/accept`)).status, 200);
+
+    await send(h, station, report({ key: "k1", title: "first report", context: { session: "chat:c-1", thread: "CHAT/1.1", workspace: home } }));
+    await send(h, station, report({ key: "k2", title: "second report", context: { session: "chat:c-2", workspace: home } }));
+    await send(h, station, report({ key: "k3", title: "third report", context: { session: "chat:c-3", workspace: home } }));
+
+    const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+    const staleChangelog = Array.from({ length: 120 }, (_, i) => ({
+      version: 1000 + i,
+      commit: `c${i}`,
+      at: i + 1,
+      text: [`noise ${i}`],
+      fixes: [100 + i],
+      parts: ["web"],
+    }));
+    await bucket.put("changelog.json", JSON.stringify([
+      { version: 1340, commit: "a", at: 200, text: ["v1340"], fixes: [1, 2], parts: ["web"] },
+      { version: 1350, commit: "b", at: 201, text: ["v1350"], fixes: [1], parts: ["station"] },
+      ...staleChangelog,
+    ]));
+    await bucket.put("station.json", JSON.stringify({ version: "0.1.1355", build: 1355 }));
+
+    const firstFixed = await fixed(h, station);
+    assert.deepEqual(firstFixed.map((f) => [f.number, f.version]), [[1, 1350]]);
+    // Mark #1 told via fixedFor ack, while #2 remains untold for now.
+    assert.deepEqual(await fixed(h, station, [firstFixed[0].id]), []);
+
+    await bucket.put("changelog.json", JSON.stringify([
+      { version: 1360, commit: "c", at: 202, text: ["v1360"], fixes: [1, 2], parts: ["station", "desktop"] },
+    ]));
+    const afterListed = ((await (await admin("GET", "/v1/admin/feedback")).json()) as any).feedback as any[];
+    const byNum = new Map(afterListed.map((f) => [f.number as number, f]));
+    assert.equal(byNum.get(1)!.fixed_in, 1350, "already told report stays at 1350");
+    assert.equal(byNum.get(2)!.fixed_in, 1360, "untold report advances to highest fix version");
+    assert.equal(byNum.get(3)!.fixed_in, null);
+
+    const fb1 = byNum.get(1)!.id as string;
+    const fb2 = byNum.get(2)!.id as string;
+    assert.equal((await teamReply(h, fb1, "team one")).status, 201);
+    assert.equal((await alice("POST", `/v1/workspaces/${home}/feedback/${fb1}/reply`, { text: "alice one" })).status, 200);
+    assert.equal((await answer(h, station, { number: 1, text: "agent one", session: "chat:c-1" })).status, 201);
+    assert.equal((await teamReply(h, fb2, "team two")).status, 201);
+    assert.equal((await bob("POST", `/v1/workspaces/${home}/feedback/${fb2}/reply`, { text: "bob two" })).status, 200);
+
+    const shown = ((await (await alice("GET", `/v1/workspaces/${home}/feedback`)).json()) as any).feedback as any[];
+    assert.deepEqual(shown.map((f) => f.number), [2, 1], "only reports with team replies appear");
+    assert.deepEqual(shown[0].replies.map((r: any) => [r.from, r.name, r.text]), [
+      ["team", "", "team two"],
+      ["person", "Name of bob", "bob two"],
+    ]);
+    assert.deepEqual(shown[1].replies.map((r: any) => [r.from, r.name, r.text]), [
+      ["team", "", "team one"],
+      ["person", "Name of alice", "alice one"],
+      ["agent", "", "agent one"],
+    ]);
+
+    const updatedAdmin = ((await (await admin("GET", "/v1/admin/feedback")).json()) as any).feedback as any[];
+    for (const num of [1, 2]) {
+      const f = updatedAdmin.find((x) => x.number === num);
+      assert.equal(f.replies[0].delivery, "delivered", `report #${num} team reply marked delivered`);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+/** The beta's feed of `n` entries, newest first; the report numbered 1 fixed by its 515th (past what GET /v1/changelog answers). */
+const longFeed = (n: number) =>
+  Array.from({ length: n }, (_, i) => ({ version: 3000 + n - i, commit: `c${i}`, at: n - i, text: [`第 ${i + 1} 条`], fixes: i === 514 ? [1] : [], parts: ["station"] }));
+
+test("GET /v1/changelog answers the newest 500 entries, the same body and ETag through ServiceStatus and read directly, while reports are still marked fixed by the whole feed", async () => {
+  const bodies: Record<string, { etag: string; text: string }> = {};
+  for (const ttl of [30, 0]) {
+    const h = await harness({ changelogCacheSeconds: ttl });
+    try {
+      const { station, aliceTokens } = await workspace(h);
+      await send(h, station, report());
+      const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+      await bucket.put("changelog.json", JSON.stringify(longFeed(520)));
+      await bucket.put("station-beta.json", JSON.stringify({ build: 3520 }));
+      const answer = await h.fetch("/v1/changelog", { headers: { "x-stillfail-channel": "beta" } });
+      assert.equal(answer.status, 200);
+      const text = await answer.text();
+      const entries = (JSON.parse(text) as any).entries as { version: number }[];
+      assert.equal(entries.length, 500, `ttl ${ttl}`);
+      assert.equal(entries[0]!.version, 3520);
+      assert.equal(entries.at(-1)!.version, 3021);
+      bodies[ttl] = { etag: answer.headers.get("etag")!, text };
+
+      // The 515th entry's fix is not in the answer, but the report is marked fixed by it (ServiceStatus changelogFixes,
+      // or the direct read), and its station told once it is out.
+      const admin = h.as(aliceTokens, "admin");
+      const listed = (await (await admin("GET", "/v1/admin/feedback")).json()) as any;
+      assert.deepEqual(listed.feedback.map((f: any) => [f.number, f.status, f.fixed_in]), [[1, "fixed", 3006]], `ttl ${ttl}`);
+      await bucket.put("station.json", JSON.stringify({ build: 3006 }));
+      assert.deepEqual((await fixed(h, station)).map((f) => [f.number, f.version]), [[1, 3006]], `ttl ${ttl}`);
+    } finally {
+      await h.close();
+    }
+  }
+  assert.equal(bodies[30]!.etag, bodies[0]!.etag);
+  assert.equal(bodies[30]!.text, bodies[0]!.text);
+});
+
+test("this place keeps the changelog a day whatever the cache's TTL, put after the answer, and says on the span where each answer came from", async () => {
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
+  const h = await harness({ changelogCacheSeconds: 30, statusRepoId: "42", push: () => ({ status: 200, body: JSON.stringify({ keys: [jwk] }) }) });
+  try {
+    const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+    await bucket.put("changelog.json", JSON.stringify([{ version: 1400, commit: "r", at: 20, text: ["kept v1"], fixes: [], parts: ["web"] }]));
+    const serve = async (headers: Record<string, string>, cold = false) =>
+      (await (await h.fetch("/__test/serve-changelog", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ headers, cold }) })).json()) as any;
+    const beta = { "x-stillfail-channel": "beta" };
+    const popKey = `${h.origin}/__internal/changelog-cache/beta?upstream=`;
+
+    // From the object: answered while what this place keeps is still held, put in `waitUntil`, kept for a day.
+    const first = await serve(beta, true);
+    assert.equal(first.status, 200);
+    assert.equal(first.cacheControl, "public, max-age=300");
+    assert.deepEqual(first.notes, { "stillfail.changelog.source": "do_body", "stillfail.changelog.channel": "beta" });
+    assert.equal(first.waits, 1);
+    assert.equal(first.putsWhileAnswering, 1);
+    assert.deepEqual(first.puts, [{ url: popKey, cacheControl: "public, max-age=86400" }]);
+    const pop = ((await h.mf.getCaches()) as unknown as { default: { match(url: string): Promise<Response | undefined> } }).default;
+    const kept = (await pop.match(popKey))!;
+    assert.equal(kept.headers.get("x-stillfail-changelog-etag"), first.etag);
+    await kept.text();
+
+    // This isolate's own, this place's, and the object's 304: nothing put again.
+    assert.deepEqual(await serve(beta), { ...first, notes: { "stillfail.changelog.source": "edge", "stillfail.changelog.channel": "beta" }, waits: 0, putsWhileAnswering: 0, puts: [] });
+    const popped = await serve(beta, true);
+    assert.equal(popped.status, 200);
+    assert.equal(popped.etag, first.etag);
+    assert.deepEqual(popped.notes, { "stillfail.changelog.source": "pop", "stillfail.changelog.channel": "beta" });
+    assert.deepEqual(popped.puts, []);
+    const unchanged = await serve({ ...beta, "if-none-match": first.etag }, true);
+    assert.equal(unchanged.status, 304);
+    assert.deepEqual(unchanged.notes, { "stillfail.changelog.source": "do_304", "stillfail.changelog.channel": "beta" });
+    assert.deepEqual((await serve({}, true)).notes, { "stillfail.changelog.source": "do_body", "stillfail.changelog.channel": "stable" });
+
+    // A day's keeping does not outlive a release: a cold isolate is answered the new body, never the one kept.
+    await bucket.put("changelog.json", JSON.stringify([{ version: 1401, commit: "s", at: 21, text: ["kept v2"], fixes: [], parts: ["web"] }]));
+    const oidcToken = await new SignJWT({ repository: "o/r", repository_id: "42", workflow_ref: "o/r/.github/workflows/pipeline.yml@refs/heads/main" })
+      .setProtectedHeader({ alg: "RS256", kid: "actions" })
+      .setIssuer("https://token.actions.githubusercontent.com")
+      .setAudience(h.origin)
+      .setIssuedAt()
+      .setExpirationTime("10 years")
+      .sign(privateKey);
+    assert.equal((await h.fetch("/v1/releases/out", { method: "POST", headers: { authorization: `Bearer ${oidcToken}` } })).status, 200);
+    await h.fetch("/__test/cold-changelog", { method: "POST" });
+    const fresh = await h.fetch("/v1/changelog", { headers: beta });
+    assert.equal(fresh.status, 200);
+    assert.notEqual(fresh.headers.get("etag"), first.etag);
+    assert.equal(fresh.headers.get("cache-control"), "public, max-age=300");
+    assert.equal(fresh.headers.get("x-stillfail-span"), null);
+    assert.equal(((await fresh.json()) as any).entries[0].text[0], "kept v2");
+    await h.fetch("/__test/waited");
+    const keptNew = (await pop.match(popKey))!;
+    assert.equal(keptNew.headers.get("x-stillfail-changelog-etag"), fresh.headers.get("etag"));
+    assert.equal(keptNew.headers.get("cache-control"), "public, max-age=86400");
+    await keptNew.text();
+  } finally {
+    await h.close();
+  }
+});
+
+test("read directly (no cache), the changelog's span says so", async () => {
+  const h = await harness();
+  try {
+    const answer = (await (await h.fetch("/__test/serve-changelog", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ headers: { "x-stillfail-channel": "beta" } }) })).json()) as any;
+    assert.equal(answer.status, 200);
+    assert.deepEqual(answer.notes, { "stillfail.changelog.source": "direct", "stillfail.changelog.channel": "beta" });
+    assert.deepEqual([answer.waits, answer.puts], [0, []]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("POST /v1/releases/out prewarms fixes, released versions, and Directory markFixed with zero extra R2 reads on POST /v1/feedback/fixed, and emits stage span notes", async () => {
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
+  const spans: any[] = [];
+  const waiting = new Set<() => void>();
+  const h = await harness({
+    changelogCacheSeconds: 30,
+    statusRepoId: "42",
+    push: () => ({ status: 200, body: JSON.stringify({ keys: [jwk] }) }),
+    telemetry: async (request) => {
+      const body = JSON.parse(await request.text()) as any;
+      for (const rs of body.resourceSpans ?? []) {
+        for (const ss of rs.scopeSpans ?? []) {
+          for (const s of ss.spans ?? []) spans.push(s);
+        }
+      }
+      for (const wake of waiting) wake();
+      return new Response("{}", { status: 200 });
+    },
+  });
+  try {
+    const { station } = await workspace(h);
+    assert.equal((await send(h, station, report({ key: "warm-beta" }), { channel: "beta" })).status, 201);
+    assert.equal((await send(h, station, report({ key: "warm-stable" }), { channel: "stable" })).status, 201);
+    const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+    await bucket.put(
+      "changelog.json",
+      JSON.stringify([{ version: 1410, commit: "c", at: 10, text: ["warm fix"], fixes: [1, 2], parts: ["station"] }]),
+    );
+    await bucket.put("station-beta.json", JSON.stringify({ build: 1410 }));
+    await bucket.put("station.json", JSON.stringify({ build: 1410 }));
+
+    // Reset bucket call log before release broadcast.
+    await h.fetch("/__test/bucket", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) });
+
+    const oidcToken = await new SignJWT({
+      repository: "o/r",
+      repository_id: "42",
+      workflow_ref: "o/r/.github/workflows/pipeline.yml@refs/heads/main",
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "actions" })
+      .setIssuer("https://token.actions.githubusercontent.com")
+      .setAudience(h.origin)
+      .setIssuedAt()
+      .setExpirationTime("10 years")
+      .sign(privateKey);
+    assert.equal((await h.fetch("/v1/releases/out", { method: "POST", headers: { authorization: `Bearer ${oidcToken}` } })).status, 200);
+
+    // Directory.markFixed was already prewarmed by /v1/releases/out before any station called /v1/feedback/fixed.
+    const dir = (await h.object("DIRECTORY", "primary")) as unknown as { fixedUntold(station: string): Promise<{ number: number; version: number }[]> };
+    assert.deepEqual(
+      (await dir.fixedUntold(station.id)).map((r) => [r.number, r.version]),
+      [[1, 1410], [2, 1410]],
+    );
+
+    // Drain R2 calls made during /v1/releases/out prewarm.
+    const warmCalls = ((await (await h.fetch("/__test/bucket", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) })).json()) as any).calls as string[];
+    assert.ok(warmCalls.includes("get changelog.json"));
+
+    // Subsequent POST /v1/feedback/fixed (both beta and stable reports) hits warm #fixesCache and #releasedCache with 0 R2 reads.
+    const trace = "1234567890abcdef1234567890abcdef";
+    const response = await send(
+      h,
+      station,
+      { told: [] },
+      {
+        path: "/v1/feedback/fixed",
+        tag: "stillfail-station-feedback-fixed-v1",
+        headers: { traceparent: `00-${trace}-00f067aa0ba902b7-01` },
+      },
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-stillfail-span"), null);
+    const body = (await response.json()) as any;
+    assert.deepEqual(
+      body.fixed.map((f: any) => [f.number, f.version, f.released.station]),
+      [[1, 1410, 1410], [2, 1410, 1410]],
+    );
+
+    const fixedCalls = ((await (await h.fetch("/__test/bucket", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) })).json()) as any).calls as string[];
+    assert.deepEqual(fixedCalls, []);
+
+    // Wait for the traced cloud.http span and assert stage timing notes.
+    const span = await (async () => {
+      for (;;) {
+        const found = spans.find((s) => s.traceId === trace);
+        if (found) return found;
+        await new Promise<void>((resolve) => {
+          const wake = () => (waiting.delete(wake), resolve());
+          waiting.add(wake);
+        });
+      }
+    })();
+    const attrs = Object.fromEntries(span.attributes.map((a: any) => [a.key, a.value.stringValue ?? Number(a.value.intValue)]));
+    assert.equal(attrs["stillfail.fixed.reports"], 2);
+    for (const key of ["stillfail.fixed.auth_ms", "stillfail.fixed.fixes_ms", "stillfail.fixed.dir_ms", "stillfail.fixed.released_ms"]) {
+      assert.equal(typeof attrs[key], "number", `missing numeric span note ${key}`);
+      assert.ok(attrs[key] >= 0, `negative span note ${key}`);
+    }
   } finally {
     await h.close();
   }

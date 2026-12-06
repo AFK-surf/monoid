@@ -10,20 +10,20 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Clock, Effect, Layer, Option, Stream, SubscriptionRef } from "effect";
-import { Jobs, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
+import { Jobs, liveMachine, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
 import { measure } from "../jobs/load.ts";
 import { liveMemory } from "../jobs/memory.ts";
-import { Remote, followRoster } from "../jobs/remote.ts";
+import { MIRROR_LOW_RECENT_MS, Remote, followRoster } from "../jobs/remote.ts";
 import { accept } from "../mesh/accept.ts";
 import { lanAddrs } from "../mesh/lan.ts";
 import { applyNetwork, keptRunning } from "../mesh/mesh.ts";
 import { bindStation } from "../mesh/native.ts";
-import { PEER_ALPN, PEER_BYTES_ALPN, peerCall, servePeer } from "../mesh/peer.ts";
+import { PEER_ALPN, PEER_BYTES_ALPN, STOPPING, peerCall, servePeer } from "../mesh/peer.ts";
 import { DeviceRefused, PEER_HTTP_ALPN, rigAllowed, serveHttp } from "../mesh/peer-http.ts";
 import { fileRecoverStore, keepRelays, wantedRelays } from "../mesh/relays.ts";
 import { congestionOf } from "../mesh/settings.ts";
 import { Fibers } from "../ops/fibers.ts";
-import { DISK_EVERY_MS, diskEvery, diskSoft, diskTier } from "../ops/disk.ts";
+import { DISK_EVERY_MS, diskEvery, diskLow, diskSoft, diskTier } from "../ops/disk.ts";
 import { Upkeep, diskOf } from "../ops/storage.ts";
 import { sweepRunners } from "../agents/runner.ts";
 import { mcpPortFile, ownData, portsToTry, rememberedMcpPort } from "../ops/files.ts";
@@ -31,12 +31,13 @@ import type { Control } from "../ops/launcher.ts";
 import { log } from "../ops/log.ts";
 import { becomeOther } from "../ops/restart.ts";
 import { stationLog } from "../ops/log-export.ts";
-import { AdminHost, AgentsSide, ControlPlane, Key, MeshNative, MeshSide, Paths, Peers, Previous, ReaderConfig, RigSide, StationConfig, Store, Up } from "../services.ts";
+import { AdminHost, AgentsSide, ControlPlane, Key, MeshNative, MeshSide, Paths, Peers, Previous, RigSide, StationConfig, Store, Up } from "../services.ts";
 import { type AgentsDoor, openAgentsDoor } from "../tools/http.ts";
 import { McpEndpoint } from "../tools/mcp.ts";
 import { makeUpdates } from "../updates/updates.ts";
 import { Incoming } from "../vault/incoming.ts";
-import { Proxy } from "../vault/proxy.ts";
+import { Proxy } from "../secret-run/proxy.ts";
+import { RescueTrustSync } from "../rescue/trust.ts";
 import { Rig } from "./module.ts";
 
 /// `remote:<workspace>:<station>:<session>`: whose a task's job is (jobs/remote.ts `owner`). A session's key has
@@ -94,7 +95,6 @@ export const RigLive = (control: Control) =>
       const plane = yield* ControlPlane;
       const cloud = plane.state;
       const config = yield* StationConfig;
-      const readerConfig = yield* ReaderConfig;
       const host = yield* AdminHost;
       const up = yield* Up;
       const bus = yield* Peers;
@@ -105,13 +105,21 @@ export const RigLive = (control: Control) =>
       const time = new Fibers("rig");
       const run = join(data, "run");
 
+      let memoryHolding = () => false;
       const jobs = new Jobs({
         store, data,
+        machine: {
+          ...liveMachine,
+          pressure: async () => {
+            const p = await liveMachine.pressure();
+            return (p === "normal" || p === null) && memoryHolding() ? "high" : p;
+          },
+        },
         // No agent here to tell: what a task says is its record's, read by the station that sent it.
         notify: () => {},
         link: () => null,
       });
-      const remote = new Remote({ data, store, jobs, notify: () => {}, bus, readers: readerConfig });
+      const remote = new Remote({ data, store, jobs, notify: () => {}, bus });
       const rig = new Rig({
         data, cloud, bus, fibers: time,
         // (the process before this one, a station's or a rig's, may change the grants until it is gone)
@@ -146,11 +154,12 @@ export const RigLive = (control: Control) =>
       bus.whenAttached(() => void (roster = followRoster(cloud, remote, config)));
 
       const memory = liveMemory({ data, store, jobs, notify: () => {}, clock: time.clock });
+      memoryHolding = () => memory.holdingQueue();
       memory.start();
 
       // Its own files held to their bounds, and room made as its disk fills (ops/storage.ts, ops/disk.ts): a machine
       // that only runs tasks keeps the mirrors and rooms of every chat that sends it one.
-      const upkeep = new Upkeep({ data, clock: time.clock, runners: (now) => sweepRunners(data, now), jobs: (now) => jobs.upkeep(now), remote: (now, disk) => remote.upkeep(now, disk) });
+      const upkeep = new Upkeep({ data, clock: time.clock, runners: (now) => sweepRunners(data, now), jobs: (now) => jobs.upkeep(now), remote: (now, disk) => remote.upkeep(now, disk), rawConfig: () => config.raw() });
       upkeep.start();
       // Room made as its disk fills: what is made again when asked for, then other stations' mirrors unused the longest
       // (jobs/remote.ts).
@@ -160,7 +169,10 @@ export const RigLive = (control: Control) =>
           const disk = await diskOf(data);
           tier = diskTier(disk.free, disk.total);
           if (tier !== "ok") {
-            await upkeep.renewables(time.now());
+            await upkeep.renewables(time.now(), tier);
+            if (tier === "low") {
+              await remote.relieve(time.now(), diskLow(disk.total), { recentMs: MIRROR_LOW_RECENT_MS, evictRooms: true });
+            }
             await remote.relieve(time.now(), diskSoft(disk.total));
           }
         } catch (error) {
@@ -311,6 +323,15 @@ export const RigMeshLive = Layer.effectDiscard(
       // What it tells the stations (rig/module.ts), and nothing it asks of them.
       const call = peerCall(endpoint, cloud);
       peers.attach(call);
+      // Keep <data>/rescue/trust.json synced even on pure rigs (rig: true, allowedPeers: []) so stale snapshots never admit peers.
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const sync = new RescueTrustSync(data, cloud, key.id);
+          sync.start();
+          return sync;
+        }),
+        (sync) => Effect.promise(() => sync.close()),
+      );
       // (its watch of the ways, which lets go of connections through a relay turned off, ends with the mesh)
       yield* Effect.addFinalizer(() => Effect.sync(() => { call.close?.(); closePeerRelays(endpoint); }));
       stationLog.sendWith((body) => Effect.runPromise(plane.logs(body)));
@@ -327,7 +348,8 @@ export const RigMeshLive = Layer.effectDiscard(
                 device: (peer, workspace, session, device, probe) => rig.current === null ? Promise.reject(new DeviceRefused(503, "the rig is starting")) : rig.current.device(peer, workspace, session, device, probe),
               })
             : servePeer(conn, cloud, peers),
-        closing: "rig stopping",
+        // (the station's words: a station asking it reads them as its process stopping or handing over, `PeerStopped`)
+        closing: STOPPING,
       });
       // (as the station's does, mesh.ts: an endpoint that gives no more connections while the rig runs is bound again)
       return yield* Effect.fail(new Error("rig mesh endpoint accept ended"));

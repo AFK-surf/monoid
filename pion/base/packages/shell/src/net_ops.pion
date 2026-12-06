@@ -316,6 +316,7 @@ pub fn Shell::ws_open_k(
     ("headers", headers_to_json(headers)),
     ("protocols", str_array_to_json(protocols)),
     ("binary", base_codec::json_bool(binary)),
+    ("duplex", base_codec::json_bool(binary)),
     ("control", base_codec::json_bool(control)),
   ]
   match timeout_ms {
@@ -465,7 +466,7 @@ pub fn Shell::iroh_bind_k(
   discovery : Bool = false,
   relay_only : Bool = false,
   dht : Bool = true,
-  congestion : String = "cubic",
+  congestion : String = "bbr",
 ) -> Unit {
   let args = base_codec::json_obj([
     ("relayUrls", str_array_to_json(relay_urls)),

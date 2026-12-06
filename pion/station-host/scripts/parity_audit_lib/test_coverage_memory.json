@@ -1,0 +1,400 @@
+[
+  {
+    "ts_file": "station/test/memory-builder.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station/packages/memory/src/memory_test.pion",
+        "test": "merge3: clean merge, conflict keeps newer first, delete vs edit, adjacent & condense & fence"
+      },
+      {
+        "file": "pion/station/packages/memory/src/memory_test.pion",
+        "test": "union_lines: lossless, checkbox & fence safe, trailing newline preserved, dedup handles reorder and >3000"
+      },
+      {
+        "file": "pion/station/packages/memory/src/memory_test.pion",
+        "test": "dedup_memory_lines: folds 8 repeated sections while preserving structure, scopes, checkboxes, and nested headings"
+      },
+      {
+        "file": "pion/station/packages/memory/src/memory_test.pion",
+        "test": "sha256_digest_hex, skill_hash, base64_bytes, skill_path, and skill_conflict_path"
+      },
+      {
+        "file": "pion/station/packages/memory/src/memory_test.pion",
+        "test": "has_lone_surrogate, escape_line_separators, RawLines, and skill_given safety checks"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_program_watch_process_parity_test.pion",
+        "test": "memory_program: non-string error fields reject as malformed error while keeping worker usable"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_follow_builder_bounded_parity_test.pion",
+        "test": "wave2 memory-builder: >16 MiB (17 MiB) line framing and malformed isolation in memory_program_take_reply"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "live MemoryProgram subprocess spawn/missing-binary retry and IDLE_MS process eviction/restart (memory-builder.test.ts:94,377)"
+    ],
+    "notes": "All stillfail-pion --builder memory ops, malformed JSON/non-object/unmatched-id/non-string-error isolation, and >16 MiB (17 MiB) line framing are tested in memory_test.pion, memory_program_watch_process_parity_test.pion, and memory_follow_builder_bounded_parity_test.pion; live subprocess spawn missing-binary retry and IDLE_MS process eviction remain partial."
+  },
+  {
+    "ts_file": "station/test/memory-dirs-bounded.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_test.pion",
+        "test": "each process is put to whose it is: jobs' groups, runners, the station, then a chat's directory named"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_test.pion",
+        "test": "a look falls due however often a page asks meanwhile, and those asking between are answered from the last"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/memory_bounded_parity_test.pion",
+        "test": "phase3 memory-dirs-bounded: indexed lookup scales across 40/400 unrelated sessions and live takes precedence over archived"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/memory_bounded_observer_parity_test.pion",
+        "test": "phase3 memory-dirs-bounded: set_query_observer 40 vs 400 VM-step/row invariance and captured production EXPLAIN"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_follow_builder_bounded_parity_test.pion",
+        "test": "wave2 memory-runners-bounded & dirs-bounded: set_query_observer 40 vs 400 invariance on production runner_name_sessions & resolve_session_dir_arguments"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "liveMemory in-memory archived-answer cache retention across delete/reinsert (memory-dirs-bounded.test.ts:54,112)"
+    ],
+    "notes": "Production station_store::session_directory_lookup and host_upkeep::resolve_session_dir_arguments are verified with db.set_query_observer 40 vs 400 VM-step/row/query invariance and EXPLAIN QUERY PLAN (zero full-table SCAN sessions); Node liveMemory's in-memory archived-answer cache retention remains partial."
+  },
+  {
+    "ts_file": "station/test/memory-edit.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_parity_test.pion",
+        "test": "memory-edit parity: editable_path, memory_path, private_mode, is_empty_memory, and symlink directory guard"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/skill_read_test.pion",
+        "test": "skill_file reads shared files beneath root and refuses symlinks, traversal and private files"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-core.test.ts",
+        "test": "blackbox HTTP: memory-reader & memory-edit (GET/PUT /memory, workspace isolation, 409/413/400/404/403)"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-memory-report-ws.test.ts",
+        "test": "blackbox HTTP: memory-edit (413 >FILE_MOST, UTF-8 BOM baseHash, 0600 refusal, joined empty baseHash & symlink refusal)"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Verified PUT /memory 413 >FILE_MOST (ASCII & UTF-8), UTF-8 BOM baseHash match, 0600 private file refusal, joined workspace empty baseHash/409, and symlink refusal on real stillfail-station-pion binary (two-station sync covered in tests/e2e/memory-sync.test.ts)."
+  },
+  {
+    "ts_file": "station/test/memory-follow.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_parity_test.pion",
+        "test": "memory-follow parity: memory_followed and followed_dirs skip builtins, .git, node_modules, and clones"
+      },
+      {
+        "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
+        "test": "share_memory merge_memory_3way portable_name is_private_mode and ShallowWatchSet"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_phase3_parity_test.pion",
+        "test": "phase3 memory-follow: live inotify watch lifecycle, dir_identity inode change, and dynamic followed_dirs"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_program_watch_process_parity_test.pion",
+        "test": "memory_watch: ENOSPC triggers bounded exponential backoff, preserves watches, and cancels cleanly"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_follow_builder_bounded_parity_test.pion",
+        "test": "wave2 memory-follow: FOLLOW_MOST over flag and real OS inotify/kqueue event delivery on create/write/delete"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part3_test.pion",
+        "test": "parity(memory-follow): followed_dirs watches only memory directories and excludes clones, caches, and built-in skills"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part3_test.pion",
+        "test": "parity(memory-follow): real OS watch handles directory create, write, delete, and dir_identity rotation"
+      }
+    ],
+    "bugs_fixed": [
+      "host_upkeep/src/memory_watch.pion: added followed_dirs_bounded and RefollowResult.over for FOLLOW_MOST cap reporting and warning in run_memory_watch",
+      "host_upkeep/native/memory_watch.c: hu_memory_clear now returns drained event byte/entry count so real kernel inotify/kqueue delivery is directly observable"
+    ],
+    "missing_assertions": [],
+    "notes": "All memory-follow.test.ts invariants covered: directory filtering, FOLLOW_MOST cap with over flag, real OS inotify/kqueue event delivery on file write & dir create/delete, dir_identity inode replacement, and FollowBackoff ENOSPC bounded exponential backoff (5000ms -> 600000ms) with clean cancellation."
+  },
+  {
+    "ts_file": "station/test/memory-home-switch.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_parity_test.pion",
+        "test": "memory-edit parity: editable_path, memory_path, private_mode, is_empty_memory, and symlink directory guard"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_parity_test.pion",
+        "test": "memory-follow parity: memory_followed and followed_dirs skip builtins, .git, node_modules, and clones"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_sync_world_parity_test.pion",
+        "test": "wave2 memory-home-switch: joined workspace takeover preserves both workspaces and re-enroll isolates old home aside"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Verified full multi-station Memory::look/placed/claimed/answer home workspace takeover (preserving both workspaces' files with zero deletions and propagating subsequent edits) and re-enroll old-home isolation into share/memory/aside/."
+  },
+  {
+    "ts_file": "station/test/memory-reader.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station/packages/readops_local/src/readops_local_test.pion",
+        "test": "memory helpers and machine helpers"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_parity_test.pion",
+        "test": "memory-edit parity: editable_path, memory_path, private_mode, is_empty_memory, and symlink directory guard"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-core.test.ts",
+        "test": "blackbox HTTP: memory-reader & memory-edit (GET/PUT /memory, workspace isolation, 409/413/400/404/403)"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Reader workspace memory selection, traversal rejection, and live GET /memory home vs joined workspace isolation verified on real stillfail-station-pion binary."
+  },
+  {
+    "ts_file": "station/test/memory-runners-bounded.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_test.pion",
+        "test": "each process is put to whose it is: jobs' groups, runners, the station, then a chat's directory named"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_test.pion",
+        "test": "a look counts what each used since the last, the chat's own processes endable, its agent's not"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/memory_bounded_parity_test.pion",
+        "test": "phase3 memory-runners-bounded: sandbox_name_rows index scales across 40/400 sessions and tracks dirty journal consistency"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/memory_bounded_observer_parity_test.pion",
+        "test": "phase3 memory-runners-bounded: set_query_observer 40 vs 400 incremental sandbox_step invariance and captured production EXPLAIN"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_program_watch_process_parity_test.pion",
+        "test": "process_watch: runner_name_sessions bounded index wiring across 40/400 sessions, collisions, and dirty fallback"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_follow_builder_bounded_parity_test.pion",
+        "test": "wave2 memory-runners-bounded & dirs-bounded: set_query_observer 40 vs 400 invariance on production runner_name_sessions & resolve_session_dir_arguments"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Production runner_name_sessions (inside deferred_tx_err read snapshot) and resolve_runner_sessions are verified across 40 vs 400 sessions with real db.set_query_observer VM-step invariance (0 runners, 1 runner, +1 dirty row), captured EXPLAIN QUERY PLAN (zero full-table SCAN sessions), colliding key_part ordering, shortened sandbox_name collision rejection, dirty overlay, and >64 dirty fallback."
+  },
+  {
+    "ts_file": "station/test/memory-sync-history.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_parity_test.pion",
+        "test": "memory-sync & history parity: rec_of validation, rec_descends, rec_after 16-cap, rec_newer, and Kept::word"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_phase3_parity_test.pion",
+        "test": "phase3 memory-sync-history: skills restored from backup propagate via rec_descends and persist across restart"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_memory_phase3_parity_test.pion",
+        "test": "phase3 memory-sync-history: production Memory::save writes 0600 state file and reloads ancestry intact"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_sync_world_parity_test.pion",
+        "test": "wave2 memory-sync-history: delete->recreate, undo, and 12-skill backup restore + restart persistence"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Verified full 3-station Memory sync for delete->recreate with identical content, edit undo against offline stale peer, and 12-skill backup restore propagating across all stations and surviving restart via Memory::state reload."
+  },
+  {
+    "ts_file": "station/test/memory-sync-random.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_parity_test.pion",
+        "test": "memory-sync & history parity: rec_of validation, rec_descends, rec_after 16-cap, rec_newer, and Kept::word"
+      },
+      {
+        "file": "pion/station/packages/memory/src/memory_test.pion",
+        "test": "merge3: clean merge, conflict keeps newer first, delete vs edit, adjacent & condense & fence"
+      },
+      {
+        "file": "pion/station/packages/memory/src/memory_test.pion",
+        "test": "station_tag and conflict_path: unicode letters/digits and 40 UTF-16 code-unit cap"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_sync_world_parity_test.pion",
+        "test": "wave2 memory-sync-random: 24 seeded random 2..5-station worlds converge with zero line loss and unique apart skills"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Verified 24 deterministic seeded random 2..5-station worlds driving real production Memory + memory::answer with random offline/online toggles and sync order: settled byte-identical convergence, zero line loss in MEMORY.md and shared skills, unique station-tagged apart skills, zero .conflict- files left, and 0600 owner-only files preserved."
+  },
+  {
+    "ts_file": "station/test/memory-sync-upgrade.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station/packages/memory/src/memory_test.pion",
+        "test": "alike, aside_of, empty_memory, and portable_name"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_parity_test.pion",
+        "test": "memory-edit parity: editable_path, memory_path, private_mode, is_empty_memory, and symlink directory guard"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_sync_world_parity_test.pion",
+        "test": "wave2 memory-sync-upgrade: 3-station 0.1.9133 duplicate aside mend and 0.1.9162 private file restore"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Verified 3-station production Memory::mend deduplication of 0.1.9133 duplicate aside skill (stillfail-MBA beside stillfail-Mini1) and 0.1.9162 owner-only 0600 file restoration without leaking to peers."
+  },
+  {
+    "ts_file": "station/test/memory-sync.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_parity_test.pion",
+        "test": "memory-sync & history parity: rec_of validation, rec_descends, rec_after 16-cap, rec_newer, and Kept::word"
+      },
+      {
+        "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
+        "test": "share_memory merge_memory_3way portable_name is_private_mode and ShallowWatchSet"
+      },
+      {
+        "file": "pion/station/packages/memory/src/memory_test.pion",
+        "test": "merge3: clean merge, conflict keeps newer first, delete vs edit, adjacent & condense & fence"
+      },
+      {
+        "file": "pion/station/packages/memory/src/memory_test.pion",
+        "test": "union_lines: lossless, checkbox & fence safe, trailing newline preserved, dedup handles reorder and >3000"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/memory-sync.test.ts",
+        "test": "the memory kept level between two stations: edits, merges, a person's edit, the pages' reads"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_sync_world_parity_test.pion",
+        "test": "wave2 memory-sync: multi-station convergence, offline merge, apart skills, 0600 rules, old peer skip, and IPC cache"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_sync_world_part2_parity_test.pion",
+        "test": "wave2 memory-sync part2: symlink skill, empty peer, edit-vs-delete, copied-skill merge, and 3-order convergence"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_sync_world_part2_parity_test.pion",
+        "test": "wave2 memory-sync part2: in-flight put edit, dirty re-look edit, and inbound put propagation + revert-cycle decide"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Verified end-to-end two-station mesh RPC sync + PROJECTS.jsonl event notification in tests/e2e/memory-sync.test.ts, plus full multi-station convergence, empty peer, symlinked skill isolation, edit-vs-delete, copied-skill merge, 3-order convergence, in-flight put edit, dirty re-look, inbound put propagation + revert-cycle decide, offline concurrent merge, apart skills + private file copy, 0600 MEMORY.md promotion to 0644, 0600 skill/builtin isolation, old-peer before() skip, and steady-state decide/mended_clean IPC skip in memory_sync_world{,_part2}_parity_test.pion. (Node-specific slow memory.blobs lane isolation :418 and concurrent memory.get coalescing :474 are N/A due to Pion's single-exchange memory actor design.)"
+  },
+  {
+    "ts_file": "station/test/memory-watch.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/upkeep_test.pion",
+        "test": "memory pressure respects available memory and PSI boundaries"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_test.pion",
+        "test": "ps's table and arguments are read as macOS and Linux print them"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_test.pion",
+        "test": "each process is put to whose it is: jobs' groups, runners, the station, then a chat's directory named"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_test.pion",
+        "test": "a look counts what each used since the last, the chat's own processes endable, its agent's not"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_kill_test.pion",
+        "test": "parse_linux_proc_starttime extracts field 22 even when comm contains spaces and parens"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_kill_test.pion",
+        "test": "should_sigkill_proc refuses SIGKILL on PID reuse, changed owner, or agent runner"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_phase3_parity_test.pion",
+        "test": "phase3 memory-watch: concurrent WatchLoop ask deduplication, burst answering, and long-gap baseline reset"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_memory_phase3_parity_test.pion",
+        "test": "phase3 memory-watch: fresh ask within 3*LOOK_MS reuses baseline; past 3*LOOK_MS rebuilds over FIRST_MS"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_program_watch_process_parity_test.pion",
+        "test": "process_watch: SIGSTOP restart recovery runs immediately on startup via drive_process_watch without page asks"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_program_watch_process_parity_test.pion",
+        "test": "process_watch: kernel OOM kmsg parsing, freshness gate, remote job routing, and end-to-end ProcessWatchHandle wiring"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_program_watch_process_parity_test.pion",
+        "test": "process_watch: periodic oom_sample reschedule (N9), production hooks (N3/N4/N5), kmsg fresh-record backoff (P2-2), and fail-open oom_notices (P2-3)"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "OOM_FIRST oom_score_adj scoring, detached orphan SIGSTOP under high/critical pressure, Linux cgroup v2 anon gap logging, and high-pressure task queue hold (memory-watch.test.ts:815,834,923,988,999,1144)"
+    ],
+    "notes": "WatchLoop deduplication/cooldown/idle reset, SIGSTOP paused-commands.json restart recovery, and Linux /dev/kmsg OOM attribution (including freshness gate, previous-look sibling resolution, remote job routing, and fail-open queue) are implemented and verified; active pressure SIGSTOP pausing, oom_score_adj, and cgroup v2 anon gap logging remain production gaps."
+  },
+  {
+    "ts_file": "station/test/memory.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station/packages/readops_local/src/readops_local_test.pion",
+        "test": "memory helpers and machine helpers"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/skill_read_test.pion",
+        "test": "skill_file reads shared files beneath root and refuses symlinks, traversal and private files"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/blackbox-http-memory-lock.test.ts",
+        "test": "blackbox HTTP: memory.test.ts (GET /memory companion files, project flag, version metadata at/by/prev)"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "All memory.test.ts assertions covered end-to-end against compiled stillfail-station-pion binary in blackbox-http-memory-lock.test.ts (companion .md files, conflict/non-md filtering, project flag, and live GET /memory version timestamps at, author station name by, and previous blob text prev)."
+  }
+]

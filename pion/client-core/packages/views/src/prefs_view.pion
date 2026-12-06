@@ -1,0 +1,336 @@
+// Device preferences view projection (`prefs` topic & `prefs.get`), aligned with
+// `client/core-ts/src/prefs.ts` and `client/core-ts/src/shapes/prefs.ts`.
+// Reads persisted preferences from SQLite `account_doc("prefs")` via `store::get_device_prefs`
+// and projects normalized `reader`, `bars`, `badgeKinds`, `device`, and `railView`.
+
+import "base_codec"
+import "i18n"
+import "sql"
+import "store"
+
+fn rail_strings(items : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for item in items {
+    out.push(base_codec::json_str(item))
+  }
+  base_codec::json_arr(out)
+}
+
+fn rail_of(kept : Option[base_codec::Json], places : Array[String], default_items : Array[String]) -> base_codec::Json {
+  let items : Array[String] = []
+  match kept {
+    Some(base_codec::Json::Arr(xs)) => {
+      for v in xs {
+        match v {
+          base_codec::Json::Str(id) if places.contains(id) && !items.contains(id) => items.push(id)
+          _ => ()
+        }
+      }
+    }
+    _ => {
+      for id in default_items { items.push(id) }
+    }
+  }
+  let hidden : Array[String] = []
+  for id in places {
+    if !items.contains(id) {
+      hidden.push(id)
+    }
+  }
+  base_codec::json_obj([
+    ("items", rail_strings(items)),
+    ("hidden", rail_strings(hidden)),
+    ("changed", base_codec::json_bool(items.join(",") != default_items.join(","))),
+  ])
+}
+
+pub fn build_rail_view(lang : String, rail : Option[base_codec::Json] = None, rails : Option[base_codec::Json] = None) -> base_codec::Json {
+  let place_j = fn(id : String, name : String, key : String, kind : String, list_opt : Option[String]) -> base_codec::Json {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(id)),
+      ("label", base_codec::json_str(if key.length() > 0 { i18n::tr(lang, key) } else { name })),
+      ("kind", base_codec::json_str(kind)),
+    ]
+    match list_opt {
+      Some(l) => fs.push(("list", base_codec::json_str(l)))
+      None => ()
+    }
+    base_codec::json_obj(fs)
+  }
+  let places = [
+    place_j("chats", "", "web-main.rail.chats", "lists", Some("all")),
+    place_j("mine", "", "web-main.filter.chats.mine", "lists", Some("mine")),
+    place_j("watching", "", "web-main.filter.watching", "lists", Some("watching")),
+    place_j("hidden", "", "web-main.filter.hidden", "lists", Some("hidden")),
+    place_j("archive", "", "web-main.filter.archived", "lists", Some("archive")),
+    place_j("attention", "", "web-main.attention.entry", "attention", None),
+    place_j("files", "", "web-pages.drive.title", "places", None),
+    place_j("remote", "", "web-main.rail.remote", "places", None),
+    place_j("stations", "Station", "", "places", None),
+    place_j("profiles", "Profile", "", "places", None),
+    place_j("connects", "", "web-pages.settings.nav.connects", "places", None),
+    place_j("usage", "", "web-pages.settings.nav.usage", "places", None),
+  ]
+  let groups = base_codec::json_arr([
+    base_codec::json_obj([
+      ("kind", base_codec::json_str("places")),
+      ("label", base_codec::json_str(i18n::tr(lang, "web-main.rail.kind.places"))),
+      ("places", rail_strings(["files", "remote", "stations", "profiles", "connects", "usage"])),
+    ]),
+    base_codec::json_obj([
+      ("kind", base_codec::json_str("lists")),
+      ("label", base_codec::json_str(i18n::tr(lang, "web-main.rail.kind.lists"))),
+      ("places", rail_strings(["chats", "mine", "watching", "hidden", "archive"])),
+    ]),
+    base_codec::json_obj([
+      ("kind", base_codec::json_str("attention")),
+      ("label", base_codec::json_str(i18n::tr(lang, "web-main.rail.kind.attention"))),
+      ("places", rail_strings(["attention"])),
+    ]),
+  ])
+  let def_items = ["attention", "chats", "files", "remote", "stations", "profiles", "connects", "usage"]
+  let ids : Array[String] = []
+  for place in places {
+    ids.push(j_str(place, "id"))
+  }
+  let by : Array[(String, base_codec::Json)] = []
+  match rails {
+    Some(base_codec::Json::Obj(entries)) => {
+      for entry in entries {
+        let (ws, kept) = entry
+        by.push((ws, rail_of(Some(kept), ids, def_items)))
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_obj([
+    ("places", base_codec::json_arr(places)),
+    ("groups", groups),
+    ("default", rail_strings(def_items)),
+    ("all", rail_of(rail, ids, def_items)),
+    ("by", base_codec::json_obj(by)),
+  ])
+}
+
+/// Project full `PrefsView` from SQLite `account_doc("prefs")` + device metadata.
+pub fn project_prefs(
+  db : sql::Sql,
+  default_workspace : String = "",
+  device_app : String = "desktop",
+  device_locale : String = "",
+  device_phone : Bool = false,
+  font_origin_of : String = "",
+  font_path : (String) -> Option[String] = fn(_ : String) -> Option[String] { None },
+  test_channel : Bool = false,
+  product_name : String = "still.fail",
+  product : String = "still.fail",
+  now_ms : Int64 = 0L,
+  own_built_at : Int64 = 0L,
+) -> sql::SqlResult[base_codec::Json] {
+  let stored = match store::get_device_prefs(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(j) => j
+  }
+  let prefs_m : Map[String, base_codec::Json] = Map::new()
+  match stored {
+    base_codec::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        let (k, v) = fs[i]
+        prefs_m.set(k, v)
+      }
+    }
+    _ => ()
+  }
+  let lang_val = match prefs_m.get("language") {
+    Some(base_codec::Json::Str(s)) => store::from_locale_lang(s)
+    _ => match prefs_m.get("lang") {
+      Some(base_codec::Json::Str(s)) => store::from_locale_lang(s)
+      _ => store::from_locale_lang(device_locale)
+    }
+  }
+  let app_kind = if device_app.length() > 0 { device_app } else { "desktop" }
+  let device_val = match prefs_m.get("device") {
+    Some(base_codec::Json::Obj(stored_dev)) => {
+      if stored_dev.length() > 0 {
+        base_codec::json_obj(stored_dev)
+      } else {
+        let dev_fields : Array[(String, base_codec::Json)] = [
+          ("app", base_codec::json_str(app_kind)),
+          ("phone", base_codec::json_bool(device_phone)),
+          ("handoff", base_codec::json_bool(app_kind == "web" && !device_phone)),
+        ]
+        if device_locale.length() > 0 {
+          dev_fields.push(("locale", base_codec::json_str(device_locale)))
+        }
+        base_codec::json_obj(dev_fields)
+      }
+    }
+    _ => {
+      let dev_fields : Array[(String, base_codec::Json)] = [
+        ("app", base_codec::json_str(app_kind)),
+        ("phone", base_codec::json_bool(device_phone)),
+        ("handoff", base_codec::json_bool(app_kind == "web" && !device_phone)),
+      ]
+      if device_locale.length() > 0 {
+        dev_fields.push(("locale", base_codec::json_str(device_locale)))
+      }
+      base_codec::json_obj(dev_fields)
+    }
+  }
+  let appearance_val = match prefs_m.get("appearance") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => "system"
+  }
+  let reader_norm = match prefs_m.get("reader") {
+    Some(r) => store::reader_of(r)
+    None => store::reader_of(base_codec::json_obj([]))
+  }
+  let bars_norm = match prefs_m.get("bars") {
+    Some(b) => store::bars_of(b)
+    None => store::bars_of(base_codec::json_obj([]))
+  }
+  // (whole, as text is set: what is not kept takes its default, `typographyOf`)
+  let typography_kept = match prefs_m.get("typography") {
+    Some(t) => t
+    None => base_codec::json_null()
+  }
+  let fonts_kept = match prefs_m.get("fonts") {
+    Some(f) => f
+    None => base_codec::json_obj([])
+  }
+  let badge_kinds_norm = match prefs_m.get("badgeKinds") {
+    Some(bk) => store::badge_kinds_of(prefs_m, bk)
+    None => store::badge_kinds_of(prefs_m, base_codec::json_obj([]))
+  }
+
+  let fields : Array[(String, base_codec::Json)] = [
+    ("onlyMine", base_codec::json_bool(false)),
+    ("onlyWatching", base_codec::json_bool(false)),
+    ("boardViews", base_codec::json_obj([])),
+    ("boardGroups", base_codec::json_obj([])),
+    ("hiddenWorkspaces", base_codec::json_obj([])),
+    ("boardShowEmpty", base_codec::json_obj([])),
+    ("boardDrafts", base_codec::json_obj([])),
+    ("listFilter", base_codec::json_obj([])),
+    ("listGroups", base_codec::json_obj([])),
+    ("groupCollapsed", base_codec::json_obj([])),
+    ("appearance", base_codec::json_str(appearance_val)),
+    ("rowPicture", base_codec::json_str("auto")),
+    ("absoluteTime", base_codec::json_bool(false)),
+    ("lang", base_codec::json_str(lang_val)),
+    ("keys", base_codec::json_obj([])),
+    ("lastChat", base_codec::json_obj([])),
+    ("moveTo", base_codec::json_obj([])),
+    ("saveTo", base_codec::json_obj([])),
+    ("openChat", base_codec::json_obj([])),
+    ("chatTabs", base_codec::json_obj([])),
+    ("dropFiles", base_codec::json_obj([])),
+    ("driveViews", base_codec::json_obj([])),
+    ("filesTabs", base_codec::json_obj([])),
+    ("remoteTabs", base_codec::json_obj([])),
+    ("driveFavorites", base_codec::json_obj([])),
+    ("driveFavoritesHidden", base_codec::json_obj([])),
+    ("previewSizes", base_codec::json_obj([])),
+    ("sidebars", base_codec::json_obj([])),
+    ("trouble", base_codec::json_obj([])),
+    ("jobsSeen", base_codec::json_obj([])),
+    ("failsGone", base_codec::json_obj([])),
+    ("resume", base_codec::json_obj([])),
+    ("stationUpdatesDismissed", base_codec::json_obj([])),
+    ("device", device_val),
+    ("productName", base_codec::json_str(product_name)),
+    ("product", base_codec::json_str(product)),
+    ("testChannel", base_codec::json_bool(test_channel)),
+    ("reader", reader_norm),
+    ("badgeKinds", badge_kinds_norm),
+    ("rails", base_codec::json_obj([])),
+    ("bars", bars_norm),
+    ("barsBy", bars_by_of(prefs_m.get("barsBy"))),
+    ("fonts", store::font_chosen(fonts_kept)),
+    ("typography", store::typography_of(typography_kept, fonts_kept)),
+    ("faces", fonts_shown(fonts_kept, font_origin(font_origin_of), lang_val, path_of=font_path)),
+    ("keymap", keymap_view(base_codec::json_obj([
+      ("device", device_val),
+      ("keys", match prefs_m.get("keys") { Some(k) => k; None => base_codec::Json::Null }),
+      ("sendKey", match prefs_m.get("sendKey") { Some(k) => k; None => base_codec::Json::Null }),
+    ]), lang_val)),
+    ("railView", build_rail_view(lang_val, rail=prefs_m.get("rail"), rails=prefs_m.get("rails"))),
+    // (the device's features as the registry says them of what is kept and the channel: `features.ts`)
+    ("experimental", store::experimental_json(stored)),
+    ("features", store::features_of(stored, test_channel)),
+    ("experimentalItems", store::experimental_items_of(stored, test_channel)),
+  ]
+
+  let merged : Map[String, base_codec::Json] = Map::new()
+  let order : Array[String] = []
+  for i in 0..<fields.length() {
+    let (k, v) = fields[i]
+    if merged.get(k).is_none() {
+      order.push(k)
+    }
+    merged.set(k, v)
+  }
+  match prefs_m.get("workspace") {
+    Some(base_codec::Json::Str(ws)) => if ws.length() > 0 {
+      if merged.get("workspace").is_none() { order.push("workspace") }
+      merged.set("workspace", base_codec::json_str(ws))
+    }
+    _ => if default_workspace.length() > 0 && default_workspace != "ws-default" {
+      if merged.get("workspace").is_none() { order.push("workspace") }
+      merged.set("workspace", base_codec::json_str(default_workspace))
+    }
+  }
+  let pkeys = prefs_m.keys()
+  for i in 0..<pkeys.length() {
+    let k = pkeys[i]
+    if prefs_view_made(k) {
+      continue
+    }
+    match prefs_m.get(k) {
+      Some(v) => {
+        if merged.get(k).is_none() {
+          order.push(k)
+        }
+        merged.set(k, v)
+      }
+      None => ()
+    }
+  }
+  if is_build_stale(own_built_at, now_ms) {
+    if merged.get("staleBuild").is_none() {
+      order.push("staleBuild")
+    }
+    merged.set("staleBuild", base_codec::json_bool(true))
+  }
+  let out_fields : Array[(String, base_codec::Json)] = []
+  for i in 0..<order.length() {
+    let k = order[i]
+    match merged.get(k) {
+      Some(v) => out_fields.push((k, v))
+      None => ()
+    }
+  }
+  sql::SqlResult::Ok(base_codec::json_obj(out_fields))
+}
+
+/// What the view makes of the prefs kept rather than passing on as kept (`prefs.ts` `view`'s fields after `...v`).
+fn prefs_view_made(k : String) -> Bool {
+  [
+    "workspace", "reader", "bars", "barsBy", "badgeKinds", "lang", "device", "typography", "fonts", "faces", "productName", "product",
+    "testChannel", "experimental", "features", "experimentalItems", "keymap", "railView", "staleBuild",
+  ].contains(k)
+}
+
+/// `barsBy`: each workspace's bottom bars as they read (`barsOf`), none where none is kept.
+fn bars_by_of(kept : Option[base_codec::Json]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  match kept {
+    Some(base_codec::Json::Obj(fs)) => {
+      for f in fs {
+        out.push((f.0, store::bars_of(f.1)))
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_obj(out)
+}

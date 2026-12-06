@@ -3,19 +3,24 @@ import { EventEmitter } from "node:events";
 import { createServer, connect, type Socket } from "node:net";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import type { ChildProcess } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
 import type { HelperApp } from "../src/helper/app.ts";
 import type { Frame, ScreenView } from "../src/screens/source.ts";
 import {
   AnnexBParser,
   type BrowserVideoEncoder,
+  FFMPEG_HELP_ARGS,
   FfmpegVideoEncoder,
   H264FrameQueue,
   H264ScreenViewWrapper,
   HelperVideoEncoder,
   MAX_QUEUED_FRAMES,
   buildAvcC,
+  buildMkvMjpegFrame,
+  buildMkvMjpegHeader,
   createBrowserVideoEncoder,
+  ffmpegAvailable,
+  ffmpegHelpSupportsFpsMode,
   packAvccNalus,
   setFfmpegProbeForTest,
 } from "../src/browser/video-encode.ts";
@@ -423,3 +428,125 @@ test("H264FrameQueue bounds latency to MAX_QUEUED_FRAMES (4), drops broken P-fra
   q.close();
   assert.equal(await q.next(), null);
 });
+
+test("HelperVideoEncoder joins a multi-read frame once, handles zero-length control messages, and reads trailing packed frames", async (t) => {
+  const msg = (kind: number, payload: Buffer) => {
+    const head = Buffer.alloc(5);
+    head[0] = kind;
+    head.writeUInt32BE(payload.length, 1);
+    return Buffer.concat([head, payload]);
+  };
+  const sock = Object.assign(new EventEmitter(), { destroyed: false, write() {}, destroy() {} });
+  const enc = new HelperVideoEncoder(sock as unknown as Socket);
+  t.after(() => enc.close());
+  sock.emit("data", msg(1, Buffer.from(JSON.stringify({ ok: true, encoder: "fake-vt", hardware: true }))));
+  await enc.ready;
+
+  const nal = Buffer.alloc(40_000);
+  for (let i = 0; i < nal.length; i += 4) nal.writeUInt32BE(i, i);
+  const head = Buffer.alloc(9);
+  head[0] = 1;
+  head.writeBigUInt64BE(10_000n, 1);
+  const big = msg(3, Buffer.concat([head, nal]));
+  const empty = msg(99, Buffer.alloc(0));
+  head[0] = 0;
+  head.writeBigUInt64BE(43_000n, 1);
+  const tail = Buffer.from([7, 8, 9]);
+  const wire = Buffer.concat([big, empty, msg(3, Buffer.concat([head, tail]))]);
+
+  const joins = t.mock.method(Buffer, "concat");
+  try {
+    sock.emit("data", wire.subarray(0, 2));
+    sock.emit("data", wire.subarray(2, 5));
+    for (let at = 5; at < wire.length; at += 8192) sock.emit("data", wire.subarray(at, at + 8192));
+  } finally {
+    joins.mock.restore();
+  }
+  const joined = joins.mock.calls.reduce((sum, call) => sum + (call.result?.length ?? 0), 0);
+  assert.ok(joined <= wire.length, `joined ${joined} bytes for ${wire.length} bytes of encoded frames`);
+
+  const f1 = (await enc.next())!;
+  assert.equal(f1.key, true);
+  assert.equal(f1.ts, 10_000);
+  assert.deepEqual(Buffer.from(f1.data), nal);
+  const f2 = (await enc.next())!;
+  assert.equal(f2.key, false);
+  assert.equal(f2.ts, 43_000);
+  assert.deepEqual(Buffer.from(f2.data), tail);
+});
+
+test("ffmpeg probe uses -h long and Matroska V_MJPEG packetizer wraps JPEGs", () => {
+  assert.deepEqual([...FFMPEG_HELP_ARGS], ["-hide_banner", "-h", "long"]);
+  assert.equal(ffmpegHelpSupportsFpsMode("-fps_mode[:<stream_spec>]  set framerate mode"), true);
+  assert.equal(ffmpegHelpSupportsFpsMode("Global options:\n-loglevel\n"), false);
+
+  const hdr = buildMkvMjpegHeader(1280, 813, 30);
+  assert.deepEqual([...hdr.subarray(0, 4)], [0x1a, 0x45, 0xdf, 0xa3]);
+  assert.ok(hdr.includes(Buffer.from("matroska")));
+  assert.ok(hdr.includes(Buffer.from("V_MJPEG")));
+
+  const jpeg = fakeJpeg(1280, 813, 0x42);
+  const cluster = buildMkvMjpegFrame(17, jpeg);
+  assert.deepEqual([...cluster.subarray(0, 4)], [0x1f, 0x43, 0xb6, 0x75]);
+  assert.deepEqual([...cluster.subarray(cluster.length - jpeg.length)], [...jpeg]);
+});
+
+function hasHostFfmpegLibx264(): boolean {
+  try {
+    const enc = execFileSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 5_000 });
+    if (!/\blibx264\b/.test(enc)) return false;
+    const help = execFileSync("ffmpeg", ["-hide_banner", "-h", "long"], { encoding: "utf8", timeout: 5_000 });
+    return /-fps_mode\b/.test(help);
+  } catch {
+    return false;
+  }
+}
+
+test(
+  "real ffmpegAvailable() and FfmpegVideoEncoder emit every odd-sized frame immediately without lookahead stall",
+  { skip: !hasHostFfmpegLibx264() && "ffmpeg with libx264 and -fps_mode not installed on this host" },
+  async (t) => {
+    setFfmpegProbeForTest(null);
+    assert.equal(await ffmpegAvailable(), true, "ffmpegAvailable() must detect host ffmpeg >= 5.1 with libx264");
+
+    const jpg1 = execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=white:s=320x241:d=0.04", "-frames:v", "1", "-f", "mjpeg", "pipe:1"]);
+    const jpg2 = execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x241:d=0.04", "-frames:v", "1", "-f", "mjpeg", "pipe:1"]);
+    const jpg3 = execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=blue:s=240x181:d=0.04", "-frames:v", "1", "-f", "mjpeg", "pipe:1"]);
+
+    const enc = new FfmpegVideoEncoder({ width: 320, height: 241, bitrate: 2_000_000, fps: 30 });
+    t.after(() => enc.close());
+
+    // Frame 1 (static single JPEG, odd height 241 -> even 240): must emit IDR + avcC immediately with no 2nd frame.
+    enc.pushJpeg(jpg1, 1_000_000);
+    const f1 = (await enc.next())!;
+    assert.equal(f1.key, true);
+    assert.equal(f1.config?.codec, "h264");
+    assert.equal(f1.config?.width, 320);
+    assert.equal(f1.config?.height, 240);
+    assert.ok((f1.config?.description?.length ?? 0) >= 11);
+    assert.ok(f1.data.length > 4);
+
+    // Frame 2 (single interactive update on static page): must emit P-frame immediately without waiting for frame 3.
+    enc.pushJpeg(jpg2, 1_033_333);
+    const f2 = (await enc.next())!;
+    assert.equal(f2.key, false);
+    assert.equal(f2.config, undefined);
+    assert.ok(f2.data.length > 4);
+
+    // Static page requestKeyframe(): must re-emit IDR + avcC without a new JPEG.
+    enc.requestKeyframe();
+    const fKey = (await enc.next())!;
+    assert.equal(fKey.key, true);
+    assert.equal(fKey.config?.codec, "h264");
+    assert.equal(fKey.config?.width, 320);
+    assert.equal(fKey.config?.height, 240);
+
+    // Resolution change (odd height 181 -> even 180): must emit new IDR + updated avcC immediately.
+    enc.pushJpeg(jpg3, 1_100_000);
+    const f3 = (await enc.next())!;
+    assert.equal(f3.key, true);
+    assert.equal(f3.config?.codec, "h264");
+    assert.equal(f3.config?.width, 240);
+    assert.equal(f3.config?.height, 180);
+  },
+);

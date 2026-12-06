@@ -1,9 +1,10 @@
-// 1:1 port of `station/src/ops/pressure.ts`:
-// Linux PSI (`/proc/pressure/{cpu,memory}`) and `/proc/vmstat` stall counters & delta calculation.
+// Linux pressure stall information (/proc/pressure/*) and /proc/vmstat stall parsing
+// and two-sample window delta calculation (1:1 port of `station/src/ops/pressure.ts`).
 
 import "base_codec"
 import "station_sys"
 
+/// The machine's counters at one time: the µs some task (`some`) or every task (`full`) waited, and the stalls.
 pub struct Pressure {
   pub cpu_some : Int64
   pub memory_some : Int64
@@ -12,6 +13,13 @@ pub struct Pressure {
   pub alloc_stalls : Int64
 }
 
+/// /proc/vmstat direct compaction stalls and direct reclaim stalls (`allocstall_*` summed).
+struct VmStalls {
+  compact_stalls : Int64
+  alloc_stalls : Int64
+}
+
+/// What the machine's counters went up by between two samples.
 pub struct PressureDelta {
   pub window_cpu_wait_ms : Int64
   pub window_memory_wait_ms : Int64
@@ -20,114 +28,138 @@ pub struct PressureDelta {
   pub window_alloc_stalls : Int64
 }
 
-/// Extract `total=<digits>` from the `some ` or `full ` line of a `/proc/pressure/*` file (µs).
-pub fn stall_total(text : String, which : String) -> Option[Int64] {
+/// `total=` of the `some` or `full` line of a /proc/pressure file (µs), None where it has no such line.
+fn stall_total(text : String, which : String) -> Option[Int64] {
   let prefix = which + " "
-  let lines = split_lines_crlf(text)
+  let lines = text.split("\n")
   for i in 0..<lines.length() {
     let line = lines[i]
     if !line.starts_with(prefix) {
       continue
     }
-    let words = split_by_byte(line, 32)
-    for j in 0..<words.length() {
-      let w = words[j]
-      if w.starts_with("total=") {
-        let num = ops_slice_str(w, 6, w.length())
-        if is_all_ascii_digits(num) {
-          let mut acc : Int64 = 0.to_int64()
-          for k in 0..<num.length() {
-            acc = acc * 10.to_int64() + ((num.code_unit_at(k) & 0xFF) - 48).to_int64()
-          }
-          return Some(acc)
+    let tokens = line.split(" ")
+    for j in 0..<tokens.length() {
+      let tok = tokens[j]
+      if tok.starts_with("total=") {
+        let raw = tok.slice(6, tok.length())
+        if raw.length() == 0 {
+          return None
         }
+        let mut all_digits = true
+        for k in 0..<raw.length() {
+          let c = raw.code_unit_at(k)
+          if c < 48 || c > 57 {
+            all_digits = false
+            break
+          }
+        }
+        if !all_digits {
+          return None
+        }
+        return base_codec::parse_int64_str(raw)
       }
     }
+    return None
   }
   None
 }
 
-/// Parse `/proc/vmstat` for `compact_stall` and the sum of `allocstall_*`.
-pub fn vm_stalls(text : String) -> (Int64, Int64) {
-  let mut compact : Int64 = 0.to_int64()
-  let mut alloc : Int64 = 0.to_int64()
-  let lines = split_lines_crlf(text)
+/// /proc/vmstat's direct compaction stalls and direct reclaim stalls (`allocstall_*` summed).
+fn vm_stalls(text : String) -> VmStalls {
+  let mut compact_stalls = 0L
+  let mut alloc_stalls = 0L
+  let lines = text.split("\n")
   for i in 0..<lines.length() {
-    let parts = split_by_byte(lines[i], 32)
-    if parts.length() >= 2 {
-      let name = parts[0]
-      let raw_val = parts[1]
-      if is_all_ascii_digits(raw_val) {
-        let mut n : Int64 = 0.to_int64()
-        for k in 0..<raw_val.length() {
-          n = n * 10.to_int64() + ((raw_val.code_unit_at(k) & 0xFF) - 48).to_int64()
-        }
-        if name == "compact_stall" {
-          compact = n
-        } else if name.starts_with("allocstall_") {
-          alloc = alloc + n
-        }
-      }
+    let line = lines[i]
+    let parts = line.split(" ")
+    if parts.length() < 2 {
+      continue
+    }
+    let name = parts[0]
+    let num = match base_codec::parse_int64_str(parts[1]) {
+      Some(v) => v
+      None => 0L
+    }
+    if name == "compact_stall" {
+      compact_stalls = num
+    } else if name.starts_with("allocstall_") {
+      alloc_stalls = alloc_stalls + num
     }
   }
-  (compact, alloc)
+  VmStalls::{ compact_stalls: compact_stalls, alloc_stalls: alloc_stalls }
 }
 
-/// Parse `station_sys::psi_pressure_json()` into `Option[Pressure]`.
-pub fn pressure_from_sys_json(json_text : String) -> Option[Pressure] {
-  let v = match base_codec::json_parse(json_text) {
-    base_codec::JsonParseResult::Ok(j) => j
-    _ => return None
+fn delta_us_to_ms(a : Int64, b : Int64) -> Int64 {
+  let diff = b - a
+  if diff <= 0L {
+    return 0L
   }
-  let get_i64 = fn(key : String) -> Option[Int64] {
-    match base_codec::json_get(v, key) {
-      Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
-      _ => None
-    }
-  }
-  match (get_i64("cpuSome"), get_i64("memorySome"), get_i64("memoryFull")) {
-    (Some(cs), Some(ms), Some(mf)) => Some(Pressure::{
-      cpu_some: cs,
-      memory_some: ms,
-      memory_full: mf,
-      compact_stalls: match get_i64("compactStalls") { Some(x) => x None => 0.to_int64() },
-      alloc_stalls: match get_i64("allocStalls") { Some(x) => x None => 0.to_int64() },
-    })
-    _ => None
-  }
+  // Half-up rounding of positive microseconds to milliseconds (matches Math.round((b - a) / 1000)).
+  (diff + 500L) / 1000L
 }
 
-/// Read current Linux PSI pressure via `station_sys::psi_pressure_json()`.
-pub fn pressure_now() -> Option[Pressure] {
-  match station_sys::psi_pressure_json() {
-    Some(j) => pressure_from_sys_json(j)
-    None => None
-  }
+fn clamp_nonneg_i64(v : Int64) -> Int64 {
+  if v < 0L { 0L } else { v }
 }
 
-fn delta_us_to_ms(before : Int64, after : Int64) -> Int64 {
-  let diff = after - before
-  if diff <= 0.to_int64() {
-    0.to_int64()
-  } else {
-    (diff + 500.to_int64()) / 1000.to_int64()
-  }
-}
-
-/// Compute delta between two `Pressure` snapshots (matching `pressureSince`).
+/// What the machine's counters went up by from `before` to `after`; None where either is missing.
 pub fn pressure_since(before : Option[Pressure], after : Option[Pressure]) -> Option[PressureDelta] {
   match (before, after) {
     (Some(b), Some(a)) => {
-      let dc = a.compact_stalls - b.compact_stalls
-      let da = a.alloc_stalls - b.alloc_stalls
       Some(PressureDelta::{
         window_cpu_wait_ms: delta_us_to_ms(b.cpu_some, a.cpu_some),
         window_memory_wait_ms: delta_us_to_ms(b.memory_some, a.memory_some),
         window_memory_stall_ms: delta_us_to_ms(b.memory_full, a.memory_full),
-        window_compact_stalls: if dc > 0.to_int64() { dc } else { 0.to_int64() },
-        window_alloc_stalls: if da > 0.to_int64() { da } else { 0.to_int64() },
+        window_compact_stalls: clamp_nonneg_i64(a.compact_stalls - b.compact_stalls),
+        window_alloc_stalls: clamp_nonneg_i64(a.alloc_stalls - b.alloc_stalls),
       })
     }
     _ => None
   }
+}
+
+/// The counters now; None where the system keeps none (not Linux, or a kernel without PSI).
+pub fn pressure_now() -> Option[Pressure] {
+  if station_sys::os_name() != "linux" {
+    return None
+  }
+  let cpu_txt = match station_sys::read_file_strict("/proc/pressure/cpu") {
+    Ok(b) => b.to_string()
+    Err(_) => return None
+  }
+  let mem_txt = match station_sys::read_file_strict("/proc/pressure/memory") {
+    Ok(b) => b.to_string()
+    Err(_) => return None
+  }
+  let vm_txt = match station_sys::read_file_strict("/proc/vmstat") {
+    Ok(b) => b.to_string()
+    Err(_) => return None
+  }
+  let cpu_some = match stall_total(cpu_txt, "some") {
+    Some(v) => v
+    None => return None
+  }
+  let memory_some = match stall_total(mem_txt, "some") {
+    Some(v) => v
+    None => return None
+  }
+  let memory_full = match stall_total(mem_txt, "full") {
+    Some(v) => v
+    None => return None
+  }
+  let vm = vm_stalls(vm_txt)
+  Some(Pressure::{
+    cpu_some: cpu_some,
+    memory_some: memory_some,
+    memory_full: memory_full,
+    compact_stalls: vm.compact_stalls,
+    alloc_stalls: vm.alloc_stalls,
+  })
+}
+
+/// Concise stall-log suffix for Linux pressure deltas.
+pub fn pressure_delta_summary(d : PressureDelta) -> String {
+  " (cpu_wait=" + d.window_cpu_wait_ms.to_string() + "ms mem_wait=" + d.window_memory_wait_ms.to_string() +
+  "ms mem_stall=" + d.window_memory_stall_ms.to_string() + "ms compact=" + d.window_compact_stalls.to_string() +
+  " alloc=" + d.window_alloc_stalls.to_string() + ")"
 }

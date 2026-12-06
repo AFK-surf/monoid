@@ -1,6 +1,6 @@
 // Wave 12-CLI-Main Real-Machine E2E Parity & Launcher Routing Test for `stillfail-station-pion`:
-// 1. `--version` exact 4-token handshake (`stillfail-station-pion 0.1.0 roles:rig commands:id,status,lock,channel,enroll,update,heap,admin`).
-// 2. Real binary vs real Node `station/src/main.ts` (+ `bin/admin-cli.ts`) parity across all 8 CLI subcommands:
+// 1. `--version` exact 4-token handshake (`stillfail-station-pion 0.1.0 roles:rig,whole commands:id,status,lock,channel,enroll,update,heap,admin,worktree`).
+// 2. Real binary vs real Node `station/src/main.ts` (+ `bin/admin-cli.ts`) parity across CLI subcommands:
 //    `id` (OS CSPRNG keygen + mode 0600), `status`, `lock` (signed genesis Ed25519 verification + reset),
 //    `channel`, `enroll` (Ed25519 enroll signature + `--lock`), `update` (signed feed + tamper rejection +
 //    `--replace-prepare` `.tar.gz` extraction + verbatim-symlink `copy_dir` + executable mode bits),
@@ -41,6 +41,7 @@ after(async () => {
     }
   }
   for (const s of servers.splice(0)) {
+    s.closeAllConnections?.();
     await new Promise<void>((resolve) => s.close(() => resolve()));
   }
   for (const d of dirs.splice(0)) {
@@ -55,7 +56,7 @@ function resolvePionBinary(): string {
     : process.arch === "arm64" ? "linux-arm64" : "linux-x64";
   const out = join(root, "pion/station-main/_build", `stillfail-station-pion-${target}`);
   if (!existsSync(out)) {
-    execFileSync("bash", [join(root, "pion/station-main/scripts/build.sh"), target, out], {
+    execFileSync("bash", [join(root, "pion/station-host/scripts/build.sh"), target, out], {
       cwd: root,
       stdio: "inherit",
     });
@@ -160,12 +161,12 @@ function platformId(): string {
   return `${os}-${arch}`;
 }
 
-test("1. --version advertises exact 4-token handshake with all 8 CLI commands", () => {
+test("1. --version advertises exact 4-token handshake with all 9 CLI commands", () => {
   const bin = resolvePionBinary();
   const r = runBin(bin, ["--version"]);
   assert.equal(r.status, 0, r.stderr);
   const line = r.stdout.trim();
-  assert.equal(line, "stillfail-station-pion 0.1.0 roles:rig commands:id,status,lock,channel,enroll,update,heap,admin");
+  assert.equal(line, "stillfail-station-pion 0.1.0 roles:rig,whole commands:id,status,lock,channel,enroll,update,heap,admin,worktree");
   assert.equal(line.split(/\s+/).length, 4);
 });
 

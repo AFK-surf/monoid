@@ -1,5 +1,5 @@
 // Station overviews, rows, host telemetry, updates, networking, move/retire, permissions, archiving, and automatic decisions.
-import { map, opt, struct, vec, type Shape } from "./dsl.ts";
+import { map, opt, struct, vec, words, type Shape } from "./dsl.ts";
 
 export const STATION_SHAPES: Record<string, Shape> = {
   Overview: struct([
@@ -18,7 +18,9 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["slackApps", vec("MadeSlackApp"), { default: true }],
     ["comma", opt("bool"), { doc: "The station has the Comma connect: Comma is offered as a platform. Absent from one without it." }],
     ["group", opt("bool"), { doc: "The station has the group connect: Group is offered as a platform. Absent from one without it." }],
+    ["weixin", opt("bool"), { doc: "The station has the WeChat connect: WeChat is offered as a platform. Absent from one without it." }],
     ["feishuRegistrations", opt(vec("FeishuRegistration")), { doc: "The Feishu bots the viewer is making by scanning. Absent from a station without the Feishu\nconnect, which is then not offered." }],
+    ["weixinRegistrations", opt(vec("WeixinRegistration")), { doc: "The WeChat bindings the viewer is scanning. Absent from a station without the WeChat connect." }],
     ["disk", opt("DiskRoom")],
     ["logins", vec("PendingLogin")],
     ["machineLogins", vec("MachineLogin"), { default: true, doc: "This machine's own logins (none from a station older than them)." }],
@@ -27,6 +29,9 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["consoleSignIn", "bool", { default: true, doc: "An OpenCode Go profile can be signed in to the OpenCode Console rather than given a key (false from a station\nolder than it: not offered)." }],
     // (not `apiProviders`, the providers a key can be added for: the core's own forms read it, no client; a third of
     // each station the `stations` list sent, 2026-11-08)
+    ["claudeTokenSignIn", opt("bool"), { doc: "A Claude subscription can be signed in with a token pasted from `claude setup-token`. Absent from a station older\nthan it: not offered." }],
+    ["profileDisabledModels", opt("bool"), { doc: "A profile can enable or disable individual models (`profile.put` `disabledModels`). Absent from a station older\nthan it: checkboxes stay read-only with an update note." }],
+    ["profileWithheld", opt("bool"), { doc: "An owned profile can be disabled per workspace (`profile.put` `withheld`), including the station's home workspace. Absent from a station older than it." }],
     ["updates", vec("SoftwareVersion"), { default: true, doc: "The station's and its runtimes' versions, and whether newer ones are out (none from a station older than them)." }],
     ["processesText", "String", { doc: "Its agents' processes, in a line." }],
     ["agentEnv", vec("EnvVar"), { default: true, doc: "The variables everything it starts for its agents runs with, by name, a secret's value\nmasked (none from a station older than them, which then does not offer them)." }],
@@ -56,6 +61,9 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["machineLogins", vec("MachineLogin"), { default: true, doc: "As Overview's." }],
     ["sharing", "bool", { default: true, doc: "As Overview's." }],
     ["shareAllowAuto", "bool", { default: true, doc: "As Overview's." }],
+    ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
+    ["profileDisabledModels", opt("bool"), { doc: "As Overview's." }],
+    ["profileWithheld", opt("bool"), { doc: "As Overview's." }],
     ["updates", vec("SoftwareVersion"), { default: true, doc: "As Overview's." }],
     ["processesText", "String", { doc: "Its agents' processes, in a line." }],
     ["agentEnv", vec("EnvVar"), { default: true, doc: "As Overview's." }],
@@ -70,7 +78,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["screenService", opt("StationScreenService"), { doc: "As Overview's." }],
     ["copies", opt("StationCopies"), { doc: "As Overview's." }],
     ["move", opt("StationMoveOffer"), { doc: "As Overview's: whether its 迁移 is offered (every station's since moving graduated, 2026-11-21)." }],
-    ["features", vec("String"), { default: true, doc: "As Overview's: what of its 终端 it offers (features.ts `station: true`), and `stationMove` for apps from before." }],
+    ["features", vec("String"), { default: true, doc: "As Overview's: station-advertised features (`terminal`, `projects`, `stationMove` graduated on every channel; any active `beta` station features)." }],
   ], { doc: "A station's overview as its page reads it (`StationView.overview`: station_node.mbt, station_page.mbt, a profile's\npage, the pages of its archiving and its archive policy, a new profile's). The rest of an Overview is not sent there:\nwho is looking, its mesh, its Slack people, teams and apps, its Feishu bots, Comma, its disk, the sign-ins under way\nand the console's (`viewer`, `mesh`, `slackUsers`, `slackTeams`, `slackApps`, `feishuRegistrations`, `comma`, `disk`,\n`logins`, `consoleSignIn`); a connect's page asks `connect`, a part shown of every station `stationPart`." }),
   StationConnect: struct([
     ["id", "String"],
@@ -421,6 +429,12 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["percent", opt("i64"), { client: opt("I54"), doc: "Under way, how much of it is in (0–100) where the station says." }],
     ["canUpdate", "bool", { doc: "Its press updates it now (it is up and not under way)." }],
   ], { doc: "A station of `stationUpdates`." }),
+  SafeModeBlock: struct([
+    ["reason", "String", { doc: "Why safe mode pauses cross-station sharing and remote tasks for this station: `unprotected` or `tooOld` (update required before protecting)." }],
+    ["canManage", "bool", { doc: "Whether the viewer is a workspace owner who can open Settings › Security to protect it." }],
+    ["canProtect", opt("bool"), { doc: "Whether the viewer can protect this station directly from this device (owner on a signing device, and station is not too old). Omitted when false." }],
+    ["canUpdate", opt("bool"), { doc: "With `tooOld` and `canManage`: whether this station is online and supports one-click remote update (`software.update`). Omitted when false." }],
+  ], { doc: "Present when the workspace is in safe mode and this station is not protected by the lock, so cross-station account sharing and remote tasks are paused. Absent when protected or when safe mode is off." }),
   StationView: struct([
     ["station", "String"],
     ["id", "String"],
@@ -435,7 +449,9 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["stateText", "String", { said: true, doc: "How it is in a few words, as its page's head and its card say it: down for a security mode, its line;\naway, when it was last online (or never); up, connecting until its overview is read, then its agents at work or idle." }],
     ["stateBusy", "bool", { default: true, doc: "Its agents are at work (`stateText` says how many): said in the accent." }],
     ["problems", vec("StationProblem"), { doc: "What may be wrong with it, worst first: silent though up (no host reading for 15 s), down for a\nsecurity mode (why), away (red once it has been online, else amber: never connected). None while all is well." }],
-    ["protect", opt("bool"), { doc: "The workspace is in safe mode and its lock does not name it (views/lock.ts `stationsGuard`), it is online, and\nthe viewer could protect it from here (an owner on a device that signs): its 保护 (`lock.joinStation`)." }],
+    ["unprotected", opt("bool"), { doc: "The workspace is in safe mode and its lock does not name this station (views/lock.ts `stationsGuard`). Absent when protected or when safe mode is off." }],
+    ["protect", opt("bool"), { doc: "The workspace is in safe mode and its lock does not name it (views/lock.ts `stationsGuard`), and\nthe viewer could protect it from here (an owner on a device that signs): its 保护 (`lock.joinStation`)." }],
+    ["safeModeBlock", opt("SafeModeBlock"), { doc: "Unified safe-mode sharing/remote-task block state for an unprotected station (`unprotected` or `tooOld`, plus viewer capability). Absent when protected or when safe mode is off." }],
     ["version", opt("String")],
     ["link", "Link"],
     ["runtimes", vec("RuntimeModels")],
@@ -448,6 +464,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["joined", "bool", { default: true, doc: "Its home is another workspace: this one it joined, and only the owners and\nadmins of that one manage the machine." }],
     ["home", opt("String"), { said: true, doc: "With `joined`: its home workspace's name, when the viewer is in that one too." }],
     ["mine", "bool", { default: true, doc: "The viewer may change its mode: they own or administer the workspace, or they added it." }],
+    ["legacyOrigin", opt("String"), { doc: "The station's control plane is still enrolled on a legacy still.fail origin (`app.still.fail`, `app.youdid.wtf`,\n`ember.3720.org`), eligible to switch to monoid (`station.switchToMonoid`). Absent once switched or on another cloud." }],
   ], { doc: "One station's page (the `station` topic): all of what it shows of it but the models it can run, which only a\nmodel's choice reads (`pick`, `newChat`). Its face and line under its name in a list, when it was last seen\n(`face`, `line`, `lastSeen`, its `time`) are the rows' (StationRow), the core's here." }),
   StationRow: struct([
     ["station", "String"],
@@ -465,8 +482,10 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["stateText", "String", { said: true, doc: "As StationView's." }],
     ["stateBusy", "bool", { default: true, doc: "As StationView's." }],
     ["problems", vec("StationProblem"), { doc: "As StationView's." }],
+    ["unprotected", opt("bool"), { doc: "As StationView's." }],
     ["protect", opt("bool"), { doc: "As StationView's." }],
-    ["lastSeen", opt("i64"), { client: opt("I54"), doc: "Seconds, from still.fail cloud." }],
+    ["safeModeBlock", opt("SafeModeBlock"), { doc: "As StationView's." }],
+    ["lastSeen", opt("i64"), { client: opt("I54"), doc: "Last online time in seconds. When offline, includes confirmed contact on this device." }],
     ["version", opt("String")],
     ["way", opt("StationWay"), { doc: "As StationView's." }],
     ["joined", "bool", { default: true, doc: "As StationView's." }],
@@ -514,6 +533,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
   StationContext: struct([
     ["afreshWhenCold", "bool", { doc: "A person's message to an agent at rest whose large context's prompt cache is over starts it afresh (its\ncontext cleared, told to read back what it needs), as 换新上下文 does by hand (`context.setAfresh`)." }],
     ["afreshAbove", opt("f64"), { doc: "The estimated USD cost of rereading a cold context at or above which the station starts it afresh.\nAbsent on an older station, whose on/off setting applies regardless of cost." }],
+    ["agyColdAfterHour", opt("bool"), { doc: "An Antigravity CLI chat's prompt cache is taken to be over an hour after its last call (Gemini says\nnothing of it); off (the default, and absent on an older station), it is never taken to be over (`context.setAfresh`)." }],
   ], { doc: "How a station goes on with a session whose prompt cache is over (`Overview.context`)." }),
   StationDiagnostics: struct([
     ["logs", "bool", { doc: "It sends its log to still.fail, scrubbed (no paths under home directories, emails, keys, quoted text or what\npeople wrote), for problems to be found from our side (`diagnostics.setLogs`)." }],
@@ -543,9 +563,26 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["manages", "bool", { doc: "The viewer is an owner or admin of its home workspace (the one the page is in): only they see this." }],
     ["loading", "bool", { doc: "Not read yet." }],
     ["error", opt("String"), { said: true, doc: "Why it could not be read (a station from before several workspaces is in its home one alone)." }],
+    ["unavailable", opt("String"), { said: true, doc: "Authoritative cross-workspace directory list is unavailable (older cloud without station_memberships)." }],
     ["canJoin", "bool", { doc: "It may join another workspace (not while a workspace lock holds it to one)." }],
     ["workspaces", vec("StationMembership"), { doc: "The workspaces it is in, its home one first." }],
+    ["stationWorkspaces", opt(vec("StationWorkspace")), { doc: "Station-authorized workspace list with real IDs and modes (from GET /workspaces on full stations), used by the profile editor." }],
   ], { doc: "The workspaces a station is in (the `memberships` topic; views/memberships.ts), for its home workspace's owners and admins." }),
+  StationWorkspace: struct([
+    ["workspace", "String"],
+    ["name", "String", { said: true, doc: "The workspace's name." }],
+    ["emoji", opt("String"), { doc: "Its mark when it is one of the viewer's own workspaces." }],
+    ["icon", opt("String"), { doc: "As a station's icon: shown before the emoji." }],
+    ["stationName", "String", { said: true, doc: "What the station is called there." }],
+    ["home", "bool", { doc: "Its home workspace, whose owners and admins manage the machine." }],
+    ["here", "bool", { doc: "The workspace the page is in." }],
+    ["mode", opt("String"), { doc: "full | tasks (omitted by older stations, treated as full)." }],
+    ["line", "String", { doc: "What it is to the station, in a line (home or joined workspace)." }],
+  ], { doc: "A workspace reported by a full station's GET /workspaces (real ID and mode, never peer owners), used by the profile editor." }),
+  WorkspaceOwner: struct([
+    ["name", "String", { said: true }],
+    ["email", "String", { said: true }],
+  ], { doc: "An owner of a workspace a station belongs to." }),
   StationMembership: struct([
     ["workspace", "String"],
     ["name", "String", { said: true, doc: "The workspace's name." }],
@@ -556,16 +593,23 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["here", "bool", { doc: "The workspace the page is in." }],
     ["mode", opt("String"), { doc: "full | tasks (omitted by older stations, treated as full)." }],
     ["line", "String", { doc: "What it is to the station, in a line: 主 workspace, or 加入的 workspace." }],
+    ["owners", opt(vec("WorkspaceOwner")), { doc: "Owners of this workspace (absent from older clouds/stations when unknown)." }],
+    ["ownersText", opt("String"), { said: true, doc: "Formatted owners summary (e.g. `Alice (alice@example.com)`), absent when unknown." }],
   ], { doc: "A workspace a station is in." }),
   StationWay: struct([
     ["path", "String", { said: true, doc: "直连, 北京中继 (the relay's name, or 中继 host), or 正在选路." }],
     ["via", opt("NetVia"), { doc: "The same as a word to tell apart (a chat's bar marks it with a dot)." }],
   ], { doc: "How this device reaches a station, without its figures: what changes seldom, for the places that name it." }),
+  DiagHop: struct([
+    ["kind", "String", { doc: "local_relay | relay_station" }],
+    ["status", "String", { doc: "ok | error | warn | wait | unknown" }],
+    ["label", "String", { said: true, doc: "Short segment status word." }],
+  ], { doc: "One segment of the three-node connection chain (this device -> relay/cloud -> station)." }),
   DiagWay: struct([
     ["name", "String", { said: true }],
     ["status", "String", { doc: "ok | timeout | refused | error | down" }],
     ["resultText", "String", { said: true }],
-  ], { doc: "One route tried when dialling a station (or a relay's status when no dial attempt is recorded yet)." }),
+  ], { doc: "One route tried when dialling a station (or this device's status to a relay when no dial attempt is recorded yet)." }),
   StationDiag: struct([
     ["cause", "String", { doc: "network | unreached | station | lock | updating | error | silent" }],
     ["summary", "String", { said: true }],
@@ -575,6 +619,10 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["retryText", opt("String"), { said: true }],
     ["lastNetText", opt("String"), { said: true }],
     ["addresses", vec("String"), { default: true }],
+    ["relayNodeText", opt("String"), { said: true, doc: "Middle node label in the connection chain (e.g. Relays 7/8, Cloud & Relays)." }],
+    ["hopsSummary", opt("String"), { said: true, doc: "One-line fault-isolation summary under the connection chain." }],
+    ["hops", vec("DiagHop"), { default: true, doc: "Two segments: [this device -> relay/cloud, relay/cloud -> station]." }],
+    ["waysKind", opt("String"), { doc: "attempts | relays: what `ways` lists." }],
     ["ways", vec("DiagWay"), { default: true }],
     ["copyText", "String"],
   ], { doc: "Local connection diagnostics for an offline or silent station (`stationDiag`)." }),
@@ -591,7 +639,17 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["loss", opt("NetFigure"), { doc: "Packets lost over the last minute, when some were." }],
     ["measured", opt("NetMeasured"), { doc: "The way through each relay as last measured, once it was (natively and in the browser: the mesh). Missing from\na core from before." }],
     ["lan", vec("String"), { default: true, doc: "Where the station said it is on its LAN (`ip:port`): the desktop app sends there to tell\nwhether macOS lets it reach them (Local Network)." }],
+    ["hub", opt("bool"), { doc: "True when the primary station link goes via a Hub rather than directly over P2P (iroh)." }],
+    ["p2p", opt("StationNetP2p"), { doc: "Live P2P (iroh) link reading when primary traffic goes via a Hub (remote desktop, terminals, previews, and bulk transfers still use P2P). Absent otherwise or before P2P connects." }],
   ], { doc: "This device's connection to a station, in words (its card's network line): how it goes, its round trip now and\nover the last minute, and what goes over it (the `stationNet` view: sampled while shown; none before a connection\nof its own is open)." }),
+  NetP2pVia: words(["direct", "relay", "choosing", "standby"]),
+  StationNetP2p: struct([
+    ["standby", opt("bool")],
+    ["path", "String", { doc: "How the P2P (iroh) link reaches this station (direct, Tailscale, relay, or choosing route)." }],
+    ["via", opt("NetP2pVia"), { doc: "How the P2P route goes, or standby after idle release." }],
+    ["rtt", opt("NetFigure"), { doc: "Round trip on the P2P link, when known." }],
+    ["loss", opt("NetFigure"), { doc: "Packets lost on the P2P link over the last minute, when some were." }],
+  ], { doc: "P2P (iroh) link metrics beside a Hub connection, used by remote desktop and station detail latency display." }),
   NetMeasured: struct([
     ["measuring", "bool"],
     ["relays", vec("NetRelay")],

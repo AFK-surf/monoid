@@ -28,8 +28,8 @@ pub fn sql_moved_by_thread() -> String {
   "SELECT session FROM moved WHERE station = ? AND thread = ? LIMIT 1"
 }
 
-pub fn sql_moved_from() -> String {
-  "SELECT session FROM moved WHERE station = ? ORDER BY session"
+pub fn sql_moved_from_stations() -> String {
+  "SELECT station, session FROM moved WHERE station IN (SELECT value FROM json_each(?)) ORDER BY station, session"
 }
 
 pub fn sql_moved_put() -> String {
@@ -42,6 +42,18 @@ pub fn sql_moved_delete() -> String {
 
 pub fn sql_chat_drop_session() -> String {
   "DELETE FROM chat WHERE station = ? AND session = ?"
+}
+
+pub fn sql_chat_thread_for_move() -> String {
+  "SELECT thread FROM chat WHERE station = ? AND session = ? AND thread IS NOT NULL LIMIT 1"
+}
+
+/// The source thread before a move removes its row, including a row kept in the archive.
+pub fn chat_thread_for_move(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[Int]] {
+  match db.all(sql_chat_thread_for_move(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.length() > 0 { opt_col_int(rows[0], 0) } else { None })
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
 }
 
 fn opt_int_param(v : Option[Int]) -> base_codec::Json {
@@ -124,14 +136,14 @@ pub fn get_moved_session_by_thread(db : sql::Sql, station : String, thread : Int
   }
 }
 
-/// List all session keys recorded as moved away from `station`.
-pub fn list_moved_from(db : sql::Sql, station : String) -> sql::SqlResult[Array[String]] {
-  match db.all(sql_moved_from(), params=[base_codec::json_str(station)]) {
+/// The origin station and session of each moved chat in the list.
+pub fn list_moved_from_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[(String, String)]] {
+  match db.all(sql_moved_from_stations(), params=[json_array_param(stations)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
-      let out : Array[String] = []
-      for i in 0..<rows.length() {
-        out.push(sql::col_text(rows[i], 0))
+      let out : Array[(String, String)] = []
+      for r in rows {
+        out.push((sql::col_text(r, 0), sql::col_text(r, 1)))
       }
       sql::SqlResult::Ok(out)
     }
@@ -147,11 +159,18 @@ pub fn put_moved(
   session : String,
   to : Option[MovedTo],
 ) -> sql::SqlResult[Bool] {
+  sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    put_moved_in_burst(b, station, session, to)
+  })
+}
+
+/// Keep a move in the same transaction as the event cursor.
+pub fn put_moved_in_burst(b : sql::Burst, station : String, session : String, to : Option[MovedTo]) -> sql::SqlResult[Bool] {
   let effective : Option[MovedTo] = match to {
     Some(dest) => if dest.station == station { None } else { Some(dest) }
     None => None
   }
-  let existing = match get_moved(db, station, session) {
+  let existing = match get_moved(b.db, station, session) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
@@ -164,37 +183,30 @@ pub fn put_moved(
     }
     _ => ()
   }
-  let burst = sql::Burst::new(db)
-  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match effective {
-      None =>
-      match b.run(sql_moved_delete(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
-        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  match effective {
+    None =>
+    match b.run(sql_moved_delete(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+    }
+    Some(dest) => {
+      match b.run(sql_moved_put(), params=[
+        base_codec::json_str(station),
+        base_codec::json_str(session),
+        base_codec::json_str(dest.station),
+        opt_int_param(dest.thread),
+        opt_int_param(dest.there),
+        opt_int64_param(dest.at),
+        base_codec::json_int(if dest.came { 1 } else { 0 }),
+      ]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
       }
-      Some(dest) => {
-        match b.run(sql_moved_put(), params=[
-          base_codec::json_str(station),
-          base_codec::json_str(session),
-          base_codec::json_str(dest.station),
-          opt_int_param(dest.thread),
-          opt_int_param(dest.there),
-          opt_int64_param(dest.at),
-          base_codec::json_int(if dest.came { 1 } else { 0 }),
-        ]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-        match b.run(sql_chat_drop_session(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
-          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-        }
+      match b.run(sql_chat_drop_session(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
       }
     }
-  })
-  match res {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
   }
 }
 
@@ -236,6 +248,31 @@ pub fn resolve_chat_now(
     sql::SqlResult::Ok(None)
   } else {
     sql::SqlResult::Ok(Some(ChatLocation::{ station: at, session: session, thread: thread }))
+  }
+}
+
+/// Resolve the stations of the opened chats together. UNION visits each station
+/// once per starting pair. A cycle has no terminal station, as in resolve_chat_now.
+pub fn moved_stations_for(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, String]] {
+  let out : Map[String, String] = Map::new()
+  if targets.length() == 0 { return sql::SqlResult::Ok(out) }
+  let pairs : Array[base_codec::Json] = []
+  for pair in targets {
+    pairs.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
+  }
+  let query = "WITH RECURSIVE opened_path(origin, session, station) AS (" +
+  "SELECT value ->> 0, value ->> 1, value ->> 0 FROM json_each(?) UNION " +
+  "SELECT opened_path.origin, opened_path.session, m.there_station FROM opened_path JOIN moved m ON m.station=opened_path.station AND m.session=opened_path.session) " +
+  "SELECT origin, session, station FROM opened_path WHERE origin<>station AND NOT EXISTS " +
+  "(SELECT 1 FROM moved m WHERE m.station=opened_path.station AND m.session=opened_path.session)"
+  match db.all(query, params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(pairs)))]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => {
+      for r in rs {
+        out.set(sql::col_text(r, 0) + "\u{1}" + sql::col_text(r, 1), sql::col_text(r, 2))
+      }
+      sql::SqlResult::Ok(out)
+    }
   }
 }
 

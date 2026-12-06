@@ -22,6 +22,7 @@ extern "C" fn stq_reset(stmt : Int64) -> Int
 extern "C" fn stq_clear_bindings(stmt : Int64) -> Int
 extern "C" fn stq_step(stmt : Int64) -> Int
 extern "C" fn stq_stmt_readonly(stmt : Int64) -> Int
+extern "C" fn stq_stmt_status(stmt : Int64, op : Int, reset : Int) -> Int
 extern "C" fn stq_bind_parameter_count(stmt : Int64) -> Int
 extern "C" fn stq_bind_null(stmt : Int64, index : Int) -> Int
 extern "C" fn stq_bind_int64(stmt : Int64, index : Int, value : Int64) -> Int
@@ -273,8 +274,16 @@ pub fn Stmt::step(self : Stmt) -> Int {
   stq_step(self.handle)
 }
 
+pub let SQLITE_STMTSTATUS_FULLSCAN_STEP : Int = 1
+
+pub let SQLITE_STMTSTATUS_VM_STEP : Int = 4
+
 pub fn Stmt::readonly(self : Stmt) -> Bool {
   stq_stmt_readonly(self.handle) != 0
+}
+
+pub fn Stmt::status(self : Stmt, op : Int, reset : Bool) -> Int {
+  stq_stmt_status(self.handle, op, if reset { 1 } else { 0 })
 }
 
 pub fn Stmt::bind_parameter_count(self : Stmt) -> Int {
@@ -321,10 +330,6 @@ pub fn Stmt::column_name_bytes(self : Stmt, index : Int) -> Bytes {
   ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
   let p = stq_column_name(self.handle, index, out_len)
   take_c_bytes(p, out_len)
-}
-
-pub fn Stmt::column_name(self : Stmt, index : Int) -> String {
-  bytes_to_str(self.column_name_bytes(index))
 }
 
 pub fn Stmt::column_type(self : Stmt, index : Int) -> Int {

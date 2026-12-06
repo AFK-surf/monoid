@@ -1,0 +1,194 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "station_sys"
+
+struct ChromeProcess {
+  ws : String
+  http : String
+  binary : String
+  headless : Bool
+  stop : host_runtime::CancelToken
+  pid : Int
+  started : Int64
+  profile : String
+  child : Option[station_sys::ChildProcess]
+}
+
+struct ChromeHost {
+  data : String
+  mut process : Option[ChromeProcess]
+  contexts : Map[String,String]
+  login_tabs : Map[String,ChromeLoginTab]
+  mut site_auth : Option[ChromeSiteAuthenticator]
+  mut site_passkeys : Mutex[Map[String,Mutex[Map[String,String]]]]
+  mut target_watch : Option[ChromeTargetWatch]
+  known_targets : Map[String,Bool]
+  mut popup_seq : Int
+  mut last_use_kept : Int64
+  mut user_idle : Map[String,Int64]
+  users : UserBrowserScreens
+  stopping : host_runtime::CancelToken
+}
+
+fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken) -> ChromeHost {
+  ChromeHost::{data,process:None,contexts:Map::new(),login_tabs:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,stopping}
+}
+
+fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {
+  match self.process {
+    Some(p) if p.same_process() && !host_runtime::cancelled(p.stop) => Some(p)
+    Some(_) => { self.stop(); None }
+    None => None
+  }
+}
+
+fn ChromeHost::stop(self : ChromeHost) -> Unit {
+  self.release_process(false)
+}
+
+fn ChromeHost::release_process(self : ChromeHost, handover : Bool) -> Unit {
+  if let Some(process) = self.process {
+    host_runtime::cancel(process.stop)
+    match process.child {
+      Some(child) => {
+        if !handover { let _ = child.kill(9,true) }
+        let _ = child.close()
+      }
+      None if !handover && process.owns_profile() => {
+        let _ = station_sys::proc_kill(process.pid,9,true)
+        if process.owns_profile() { let _ = station_sys::proc_kill(process.pid,9,false) }
+      }
+      None => ()
+    }
+  }
+  self.process = None
+  self.target_watch = None
+  self.known_targets.clear()
+  self.user_idle.clear()
+  self.contexts.clear()
+  if let Some(auth) = self.site_auth { auth.cancel() }
+  self.site_auth = None
+  self.site_passkeys = Mutex::new(Map::new())
+  for id in self.login_tabs.keys() {
+    let tab = self.login_tabs[id]
+    clear_login_target(tab.life.shown,tab.target)
+    host_runtime::cancel(tab.stop)
+  }
+  self.login_tabs.clear()
+  if !handover { self.users.sleep_all() }
+}
+
+fn chrome_browser_setting(data : String) -> base_codec::Json {
+  match station_sys::read_file_under_nofollow_capped(data,"config.json",1048576L) {
+    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(doc) => base_codec::json_get(doc,"browser").unwrap_or(base_codec::json_null()); Err(_) => base_codec::json_null() }
+    Err(_) => base_codec::json_null()
+  }
+}
+
+fn chrome_binary(w : World, config : base_codec::Json) -> Option[String] {
+  if let Some(binary) = station_common::json_str_field(config,"binary") {
+    if binary.trim() != "" && fs_exists(w,binary) { return Some(binary) }
+  }
+  let home = env_get(w,"HOME").unwrap_or("")
+  let prefixes = match station_sys::os_name() {
+    "darwin" => ["/Applications",home+"/Applications"]
+    "linux" => ["/usr/bin","/usr/local/bin"]
+    _ => []
+  }
+  let names = if station_sys::os_name() == "darwin" {
+    ["Google Chrome.app/Contents/MacOS/Google Chrome","Chromium.app/Contents/MacOS/Chromium","Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
+  } else {
+    ["google-chrome","google-chrome-stable","chromium","chromium-browser","microsoft-edge"]
+  }
+  for dir in prefixes {
+    for name in names {
+      let candidate = dir+"/"+name
+      if fs_exists(w,candidate) { return Some(candidate) }
+    }
+  }
+  None
+}
+
+fn chrome_port_file(raw : String) -> Option[(Int,String)] {
+  let lines = raw.split("\n")
+  if lines.length() < 2 { return None }
+  let port = lines[0].trim()
+  let mut n = 0
+  if port == "" || port.length() > 5 { return None }
+  for i in 0..<port.length() {
+    let c = port.code_unit_at(i)
+    if !station_common::is_ascii_digit(c) { return None }
+    n = n*10+c-48
+  }
+  if n < 1 || n > 65535 { return None }
+  let path = lines[1].trim()
+  let prefix = "/devtools/browser/"
+  if !path.starts_with(prefix) || path.length() <= prefix.length() || path.length() > 96 { return None }
+  for i in prefix.length()..<path.length() {
+    let code = path.code_unit_at(i)
+    if code != 45 && !station_common::is_ascii_digit(code) && (code < 97 || code > 102) { return None }
+  }
+  Some((n,path))
+}
+
+fn chrome_arguments(profile : String, headless : Bool) -> Array[String] {
+  let args = [
+    "--user-data-dir="+profile,"--remote-debugging-port=0","--remote-debugging-address=127.0.0.1",
+    "--no-first-run","--no-default-browser-check","--hide-crash-restore-bubble",
+    "--disable-blink-features=AutomationControlled","--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding","--disable-background-timer-throttling",
+  ]
+  let startup = if headless { ["--headless=new","--window-size=1280,900","--force-device-scale-factor=2","--screen-info={2880x1800}"] }
+  else { ["--no-startup-window"] }
+  for arg in startup { args.push(arg) }
+  args
+}
+
+fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[ChromeProcess,String] {
+  let stopping = self.stopping
+  if host_runtime::cancelled(stopping) { return Err("connects actor stopped") }
+  if let Some(p) = self.running() {
+    self.note_use()
+    return Ok(p)
+  }
+  self.stop()
+  let config = chrome_browser_setting(self.data)
+  let binary = match chrome_binary(w,config) { Some(b) => b; None => return Err("No Chrome browser is available on this station") }
+  let headless = station_common::json_bool_field(config,"headless").unwrap_or(true)
+  let relative = "browser/profile"
+  if station_sys::ensure_dir_mode_under_nofollow(self.data,relative).is_err() { return Err("cannot create the station's browser profile") }
+  let active_file = relative+"/DevToolsActivePort"
+  let before = station_sys::read_file_under_nofollow_capped(self.data,active_file,4096L).unwrap_or(Bytes::new(0)).to_string()
+  let profile = self.data+"/"+relative
+  let args = chrome_arguments(profile,headless)
+  let stop = host_runtime::CancelToken::new()
+  if host_runtime::cancelled(stopping) { return Err("connects actor stopped") }
+  let child = station_sys::proc_spawn(0L,station_sys::SpawnOptions::{program:binary,args,cwd:self.data,env:None,
+    new_pgid:true,strip_malloc_space_efficient:false,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false})?
+  let pid = child.pid
+  let started = station_sys::proc_start_time_ms(pid).unwrap_or(0L)
+  let until = clock_monotonic_us()+10000000L
+  let mut failure = "Chrome did not publish a usable DevTools port in time"
+  while host_proc_is_live(pid) == 1 && clock_monotonic_us() < until && !host_runtime::cancelled(stopping) {
+    if let Ok(raw) = station_sys::read_file_under_nofollow_capped(self.data,active_file,4096L) {
+      if raw.to_string() != before && (chrome_port_file(raw.to_string()) is Some((port,path))) {
+        let host = "127.0.0.1:"+port.to_string()
+        let p = ChromeProcess::{ws:"ws://"+host+path,http:"http://"+host,binary,headless,stop,pid,started,profile,child:Some(child)}
+        let now = hc_wall_ms()
+        match p.remember(w,self.data,port,now) {
+          Ok(_) => { self.process = Some(p); self.last_use_kept = now; return Ok(p) }
+          Err(e) => { failure = e; break }
+        }
+      }
+    }
+    // timer: Chrome publishes the external DevTools endpoint after startup.
+    let _ = sleep_ms(w,25)
+  }
+  if host_proc_is_live(pid) != 1 { failure = "Chrome exited before publishing DevToolsActivePort" }
+  let _ = child.kill(9,true)
+  let _ = child.close()
+  host_runtime::cancel(stop)
+  if host_runtime::cancelled(stopping) { return Err("connects actor stopped") }
+  Err(failure)
+}

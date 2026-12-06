@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { AGY_TOOL_BUDGET } from "../src/agents/agy.ts";
 import { CLAUDE_TOOL_LOADED, CLAUDE_TURN_ENDED } from "../src/agents/claude.ts";
 import { listingFor } from "../src/sessions/agents.ts";
-import { CORE, EVERY_TURN, fitted, HIDDEN, INDIRECT, type Listing, McpEndpoint, OUTWARD, PRIORITY, type Tool, UNBOUND_REFUSAL, weight } from "../src/tools/mcp.ts";
+import { CORE, EVERY_TURN, fitted, HIDDEN, INDIRECT, indirectTool, type Listing, McpEndpoint, OUTWARD, PRIORITY, type Tool, UNBOUND_REFUSAL, weight } from "../src/tools/mcp.ts";
 
 const echo: Tool = {
   name: "echo",
@@ -41,7 +41,7 @@ test("initialize, list and call run on behalf of the token's session", async () 
 });
 
 test("while the station is in no workspace, outward tools are refused and the rest run", async () => {
-  const names = ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "peer_forward", "project_manage", "chat_state", "chat_history", "chat_list", "chat_read", "session_history", "job_list", "job_log", "job_stop"];
+  const names = ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "station_rescue", "peer_forward", "project_manage", "chat_state", "chat_history", "chat_list", "chat_read", "session_history", "job_list", "job_log", "job_stop"];
   let out = true;
   const e = new McpEndpoint(() => "s", tools(names), () => (out ? UNBOUND_REFUSAL : undefined));
   const call = async (name: string) => ((await rpc(e, "t", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } })).body as any).result;
@@ -50,7 +50,7 @@ test("while the station is in no workspace, outward tools are refused and the re
     if (OUTWARD.includes(name)) assert.deepEqual([result.isError, result.content[0].text], [true, UNBOUND_REFUSAL], name);
     else assert.deepEqual(result, { content: [{ type: "text", text: `${name} ran` }] }, name);
   }
-  assert.deepEqual(OUTWARD, ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "peer_forward", "project_manage"]);
+  assert.deepEqual(OUTWARD, ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "station_rescue", "peer_forward", "project_manage"]);
   // Listed all the same: an agent that read the list before keeps the same tools.
   const list: any = (await rpc(e, "t", { jsonrpc: "2.0", id: 2, method: "tools/list" })).body;
   assert.equal(list.result.tools.length, names.length);
@@ -163,6 +163,38 @@ test("station_tool reads an undeclared tool's parameters, runs it as any call, a
   assert.deepEqual([(await call({ name: "slack_api", arguments: {} })).content[0].text], [UNBOUND_REFUSAL]);
 });
 
+test("a tool refused through station_tool says its parameters with the refusal; called directly, it does not", async () => {
+  const strict: Tool = {
+    name: "secret_save",
+    description: "Keep a secret.",
+    inputSchema: { type: "object", properties: { name: { type: "string", description: "Its name." }, description: { type: "string", description: "What it is." } }, required: ["name"] },
+    run: async () => { throw new Error("name is required"); },
+  };
+  const e = new McpEndpoint(() => "s", [...station().filter((t) => t.name !== "secret_save"), strict, sized("slack_api", 3000)], undefined, () => ({ budget: AGY_TOOL_BUDGET }));
+  const via = ((await rpc(e, "t", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: INDIRECT, arguments: { name: "secret_save", arguments: {} } } })).body as any).result;
+  assert.equal(via.isError, true);
+  assert.equal(via.content[0].text, 'name is required\n\nsecret_save takes: {"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"}},"required":["name"]}');
+  const direct = ((await rpc(e, "t", { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "secret_save", arguments: {} } })).body as any).result;
+  assert.equal(direct.content[0].text, "name is required");
+});
+
+test("a tool whose content is a refusal says its parameters through station_tool, every item kept", async () => {
+  const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
+  const managed: Tool = {
+    name: "secret_save",
+    description: "A managed server's tool.",
+    inputSchema: { type: "object", properties: { q: { type: "string", description: "What to ask." } } },
+    run: async () => "",
+    content: async () => ({ content: [image, { type: "text", text: "q is required" }, { type: "text", text: "see the server's log" }], isError: true }),
+  };
+  const e = new McpEndpoint(() => "s", [...station().filter((t) => t.name !== "secret_save"), managed, sized("slack_api", 3000)], undefined, () => ({ budget: AGY_TOOL_BUDGET }));
+  const via = ((await rpc(e, "t", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: INDIRECT, arguments: { name: "secret_save", arguments: {} } } })).body as any).result;
+  assert.equal(via.isError, true);
+  assert.deepEqual(via.content, [image, { type: "text", text: 'q is required\n\nsecret_save takes: {"type":"object","properties":{"q":{"type":"string"}}}' }, { type: "text", text: "see the server's log" }]);
+  const direct = ((await rpc(e, "t", { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "secret_save", arguments: {} } })).body as any).result;
+  assert.deepEqual(direct.content, [image, { type: "text", text: "q is required" }, { type: "text", text: "see the server's log" }]);
+});
+
 test("hidden tools are omitted from tools/list and station_tool, yet remain callable for older sessions", async () => {
   const all = [sized("chat_post", 400), sized("chat_list", 400), ...HIDDEN.map((n) => sized(n, 300))];
   const e = new McpEndpoint(() => "s", all);
@@ -240,4 +272,104 @@ test("only a Claude session in print mode ends its turn on a tool result", () =>
   assert.deepEqual(listingFor("claude", true), { loaded: CLAUDE_TOOL_LOADED });
   assert.equal(listingFor("codex", false)?.ended, undefined);
   assert.equal(listingFor("agy", false)?.ended, undefined);
+});
+
+test("linear fitted() and indirectTool() match brute-force byte accounting across edge cases and large MCP sets", () => {
+  const naiveFitted = (allTools: readonly Tool[], budget: number): { declared: Tool[]; indirect: Tool[]; room: number } => {
+    const visible = allTools.filter((t) => !HIDDEN.includes(t.name));
+    const core = CORE.flatMap((name) => visible.filter((t) => t.name === name));
+    const priority = PRIORITY.flatMap((name) => visible.filter((t) => t.name === name && !CORE.includes(t.name)));
+    const rest = visible.filter((t) => !CORE.includes(t.name) && !PRIORITY.includes(t.name)).sort((a, b) => weight(a) - weight(b) || (a.name < b.name ? -1 : 1));
+    const queue = [...priority, ...rest];
+    const fits = (list: readonly Tool[], left: readonly Tool[]) => list.reduce((n, t) => n + weight(t), 0) + (left.length === 0 ? 0 : weight(indirectTool(left)));
+    const out = [...core];
+    const indirect: Tool[] = [];
+    for (let i = 0; i < queue.length; i++) {
+      const t = queue[i]!;
+      if (fits([...out, t], [...indirect, ...queue.slice(i + 1)]) <= budget) out.push(t);
+      else indirect.push(t);
+    }
+    const sum = (list: readonly Tool[]) => list.reduce((n, t) => n + weight(t), 0);
+    if (fits(out, indirect) <= budget) return { declared: visible.filter((t) => out.includes(t)), indirect, room: budget - sum(out) };
+    const least = weight(indirectTool(queue, 0));
+    const kept = [...core];
+    for (const t of priority) if (sum([...kept, t]) + least <= budget) kept.push(t);
+    const left = queue.filter((t) => !kept.includes(t));
+    return { declared: visible.filter((t) => kept.includes(t)), indirect: left, room: budget - sum(kept) };
+  };
+
+  const makeTricky = (name: string, description: string, extraProp?: string): Tool => ({
+    name,
+    description,
+    inputSchema: extraProp ? { type: "object", properties: { [extraProp]: { type: "string" } } } : { type: "object" },
+    run: async () => "",
+  });
+
+  // Tricky JSON escaping: quotes, backslashes, newlines, tabs, control chars, CJK, emoji, surrogate-boundary 160-char slice, tie weights.
+  const tricky: Tool[] = [
+    ...station(),
+    sized("search", 900),
+    sized("chat_create", 1100),
+    sized("session_send", 1100),
+    makeTricky("mcp_srv__quotes", 'Run "quoted" \\path\\to\\file\nwith\tcontrol\u0001char. Second sentence.'),
+    makeTricky("mcp_srv__cjk", "处理多字节字符：测试 JSON 字节计数与截断。后续说明。"),
+    makeTricky("mcp_srv__emoji_cut", `${"a".repeat(159)}🚀 trailing words without period`),
+    makeTricky("mcp_srv__tie_b", "Equal weight tie-break B."),
+    makeTricky("mcp_srv__tie_a", "Equal weight tie-break A."),
+    ...HIDDEN.map((name) => sized(name, 300)),
+    ...Array.from({ length: 80 }, (_, i) =>
+      makeTricky(
+        `third_party__op_${String(i).padStart(3, "0")}`,
+        `Operation #${i} ("arg\\${i}"):\n${"desc ".repeat(10 + (i % 7))}`,
+        `p_${i}`,
+      ),
+    ),
+  ];
+
+  // Probe exact single-byte boundaries around the full-fit and fallback thresholds.
+  const baseAgy = fitted(tricky, AGY_TOOL_BUDGET);
+  const fullWeight =
+    baseAgy.declared.reduce((n, t) => n + weight(t), 0) + (baseAgy.indirect.length === 0 ? 0 : weight(indirectTool(baseAgy.indirect)));
+  const budgets = [
+    -100,
+    0,
+    5_000,
+    18_000,
+    25_000,
+    fullWeight - 1,
+    fullWeight,
+    fullWeight + 1,
+    AGY_TOOL_BUDGET,
+    AGY_TOOL_BUDGET + 5_000,
+    500_000,
+  ];
+  for (const b of budgets) {
+    const got = fitted(tricky, b);
+    const want = naiveFitted(tricky, b);
+    assert.deepEqual(got.declared.map((t) => t.name), want.declared.map((t) => t.name), `declared mismatch at budget=${b}`);
+    assert.deepEqual(got.indirect.map((t) => t.name), want.indirect.map((t) => t.name), `indirect mismatch at budget=${b}`);
+    assert.equal(got.room, want.room, `room mismatch at budget=${b}`);
+  }
+
+  // Empty, all-hidden, and single-tool edge cases.
+  for (const subset of [[], HIDDEN.map((name) => sized(name, 300)), [sized("only_one", 400)], [sized("chat_post", 400)]]) {
+    for (const b of [-1, 0, 200, 10_000]) {
+      const got = fitted(subset, b);
+      const want = naiveFitted(subset, b);
+      assert.deepEqual(got.declared.map((t) => t.name), want.declared.map((t) => t.name));
+      assert.deepEqual(got.indirect.map((t) => t.name), want.indirect.map((t) => t.name));
+      assert.equal(got.room, want.room);
+    }
+  }
+
+  // indirectTool room fast-paths (room <= 0, Infinity, exact full/named boundaries).
+  const sample = tricky.slice(0, 20);
+  const full = indirectTool(sample, Infinity);
+  const fullW = weight(full);
+  const countZero = indirectTool(sample, 0);
+  const countNeg = indirectTool(sample, -50);
+  assert.equal(countZero.description, countNeg.description);
+  assert.ok(countZero.description.includes(`(${sample.length} of them`));
+  assert.equal(indirectTool(sample, fullW).description, full.description);
+  assert.notEqual(indirectTool(sample, fullW - 1).description, full.description);
 });

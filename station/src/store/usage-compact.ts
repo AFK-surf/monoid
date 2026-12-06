@@ -1,8 +1,8 @@
 // A session's context as its last calls left it, kept bounded beside its totals (usage_totals.compact_context, the
 // totals row usage_minute_scope points to): the last five main-thread calls and whether the last two turns compacted,
 // so that what a session's context holds is read in a row, not out of its calls (store/usage.ts `lastContexts`,
-// store.ts `recentlyCompacted`, `savedContext`). Its writers (`noteCompactContexts`, the MoonBit usage counter's
-// mb/src/usagecount/record.mbt) mark each call they recorded so (usage.compact_counted = 1); one any other writer made
+// store.ts `recentlyCompacted`, `savedContext`). Its writers (`noteCompactContexts`, the reader's usage counter's
+// stillfail-pion) mark each call they recorded so (usage.compact_counted = 1); one any other writer made
 // (a station from before) or changed leaves the context uncertain until five calls after it rebuild it.
 //
 // What the agents spent is added up by quarter hour apart (store/usage-15m.ts); the minute statistics this file kept
@@ -232,7 +232,7 @@ export function noteCompactContexts(db: DatabaseSync, session: string, runtime: 
         WHERE session = ?`).run(session, session);
     }
     const previous = state.calls.at(-1);
-    const next: RecentCall = { id: call.id, turn: of.turn, profile: of.profile, model: call.model, context: call.context,
+    const next: RecentCall = { id: call.id, turn: of.turn, profile: of.profile, runtime, model: call.model, context: call.context,
       window: call.window, at: call.at, fast: call.fast, cacheWrite: call.cacheWrite, cacheWriteLong: call.cacheWriteLong };
     const ordered = previous === undefined || call.at > previous.at || (call.at === previous.at && call.id > previous.id);
     if (!ordered) {
@@ -263,7 +263,10 @@ export function noteCompactContexts(db: DatabaseSync, session: string, runtime: 
 export function compactContexts(db: DatabaseSync, session: string, limit: number): ContextCall[] {
   if (limit <= 0) return [];
   const snapshot = contextSnapshot(db, session);
-  return reliableTail(snapshot) ? snapshot.state.calls.slice(-limit).map(({ id: _id, ...call }) => call) : [];
+  return reliableTail(snapshot) ? snapshot.state.calls.slice(-limit).map(({ id, ...call }) => {
+    if (call.runtime === undefined && typeof id === "string" && id.startsWith("agy:") && id.length > 4) call.runtime = "agy";
+    return call;
+  }) : [];
 }
 
 export function compactRecentlyCompacted(db: DatabaseSync, session: string): boolean {

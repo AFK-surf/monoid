@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { importJWK, jwtVerify } from "jose";
+import { DirectoryDb } from "../src/directory/db.ts";
+import { initSchema } from "../src/directory/schema.ts";
+import type { Env } from "../src/env.ts";
 import { harness } from "./harness.ts";
 
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
@@ -28,6 +32,8 @@ test("accounts own workspaces, invite each other, enroll stations and get creden
     assert.deepEqual(aliceMe.workspaces.map((w: any) => w.name), ["Home", "Lab"]);
     assert.equal(aliceMe.user.name, "Name of alice");
     assert.equal((await bob("GET", `/v1/workspaces/${home.id}`)).status, 404);
+    assert.equal((await bob("GET", "/v1/workspaces/%ZZ")).status, 404);
+    assert.equal((await bob("GET", `/v1/workspaces/${home.id}/members/%E0%A4%A`)).status, 404);
 
     // An invitation bound to bob's email; bob previews and accepts it.
     const invite = await (await alice("POST", `/v1/workspaces/${home.id}/invitations`, { role: "member", email: "bob@example.test" })).json() as any;
@@ -91,6 +97,15 @@ test("accounts own workspaces, invite each other, enroll stations and get creden
     assert.deepEqual([payload.ws, payload.role, payload.device, payload.email, payload.name], [home.id, "admin", device.id, "bob@example.test", "Name of bob"]);
     assert.deepEqual([protectedHeader.typ, payload.exp! - payload.iat!, typeof payload.sid, issued.expires_at - issued.issued_at], ["stillfail-member+jwt", 30 * 86400, "string", 30 * 86400]);
     assert.equal((await carol("POST", `/v1/workspaces/${home.id}/credential`, { device: device.id })).status, 404);
+    // With it, the device's relay token: for that device's endpoint alone, of its own type (never a credential), whose
+    // account it names, renewed with the credential.
+    const relay = await jwtVerify(issued.relay_token, await importJWK(keys.keys[0], "EdDSA"), { issuer: "stillfail-cloud", typ: "stillfail-relay+jwt", currentDate: new Date(h.now() * 1000) });
+    assert.deepEqual([relay.payload.sub, relay.payload.acc, relay.payload.st, relay.payload.exp! - relay.payload.iat!, issued.relay_token_expires_at], [device.id, bobSub, undefined, 30 * 86400, relay.payload.exp]);
+    assert.equal(relay.payload.ws, undefined, "nothing of a credential");
+    // A station is given its own on its presence socket.
+    const stationToken = (await told()).find((frame) => frame.type === "relay_token");
+    const given = await jwtVerify(stationToken.token, await importJWK(keys.keys[0], "EdDSA"), { issuer: "stillfail-cloud", typ: "stillfail-relay+jwt", currentDate: new Date(h.now() * 1000) });
+    assert.deepEqual([given.payload.sub, given.payload.st, given.payload.acc, stationToken.expires_at], [station.id, station.id, undefined, given.payload.exp]);
 
     // Removing a member: no new credential, and the stations are told to refuse the ones it holds.
     assert.equal((await alice("DELETE", `/v1/workspaces/${home.id}/members/${bobSub}`)).status, 200);
@@ -386,5 +401,110 @@ test("a credential is one call of the Directory, and one asked by a non-member k
     assert.deepEqual(devices.map((d: any) => [d.email, d.device, d.kind, d.label]), [["alice@example.test", device.id, "app", "alice's Mac"]]);
   } finally {
     await h.close();
+  }
+});
+
+test("mutators return WorkspaceView matching GET /v1/workspaces/:id without changing call accounting", async () => {
+  const h = await harness();
+  try {
+    const alice = h.as(await h.login("alice"));
+    const bob = h.as(await h.login("bob"));
+    const ws = ((await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as any).id as string;
+    const directory = await h.object("DIRECTORY", "primary");
+    const countCalls = async () => ((await directory.adminLoad()).calls.families.workspaces ?? []).reduce((a: number, b: number) => a + b, 0);
+
+    const withoutMemberships = (v: unknown) => {
+      const { station_memberships: _, ...rest } = v as Record<string, unknown>;
+      return rest;
+    };
+    const expectSameView = async (mutated: { status: number; json(): Promise<unknown> }, callDelta: number, before: number) => {
+      assert.equal(mutated.status, 200);
+      const returned = (await mutated.json()) as Record<string, unknown>;
+      assert.equal(returned.station_memberships, undefined, "mutation response must omit station_memberships");
+      const fetched = (await (await alice("GET", `/v1/workspaces/${ws}`)).json()) as Record<string, unknown>;
+      assert.deepEqual(returned, withoutMemberships(fetched));
+      assert.equal((await countCalls()) - before, callDelta + 1);
+    };
+
+    const beforeRename = await countCalls();
+    await expectSameView(await alice("PATCH", `/v1/workspaces/${ws}`, { name: "Studio", emoji: "🏠" }), 1, beforeRename);
+
+    const beforeRelays = await countCalls();
+    await expectSameView(await alice("PUT", `/v1/workspaces/${ws}/relays`, { relays: ["https://relay-one.example"] }), 1, beforeRelays);
+
+    const beforeWay = await countCalls();
+    await expectSameView(await alice("PUT", `/v1/workspaces/${ws}/ways`, { way: "https://relay-one.example", on: false }), 1, beforeWay);
+
+    const beforeAdd = await countCalls();
+    const added = await alice("POST", `/v1/workspaces/${ws}/members`, { role: "member", emails: ["pending@example.test"] });
+    assert.equal(added.status, 200);
+    const addedBody = (await added.json()) as any;
+    assert.equal(addedBody.view.station_memberships, undefined, "addMembers response must omit station_memberships");
+    assert.deepEqual(addedBody.view, withoutMemberships(await (await alice("GET", `/v1/workspaces/${ws}`)).json()));
+    assert.equal((await countCalls()) - beforeAdd, 2);
+
+    const beforeRemoveAdded = await countCalls();
+    await expectSameView(await alice("DELETE", `/v1/workspaces/${ws}/added/${encodeURIComponent("pending@example.test")}`), 1, beforeRemoveAdded);
+
+    const invite = (await (await alice("POST", `/v1/workspaces/${ws}/invitations`, { role: "member", email: "bob@example.test" })).json()) as any;
+    const accepted = await bob("POST", `/v1/invitations/${invite.id}/accept`);
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(await accepted.json(), await (await bob("GET", `/v1/workspaces/${ws}`)).json());
+
+    const bobMe = (await (await bob("GET", "/v1/me")).json()) as any;
+    const beforeRole = await countCalls();
+    await expectSameView(await alice("PATCH", `/v1/workspaces/${ws}/members/${bobMe.user.sub}`, { role: "admin" }), 1, beforeRole);
+  } finally {
+    await h.close();
+  }
+});
+
+test("initSchema creates indexes for hot Directory lookups and stays idempotent", () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const sql = {
+      exec(query: string, ...args: unknown[]) {
+        if (args.length === 0 && !/^\s*(SELECT|PRAGMA)\b/i.test(query)) {
+          sqlite.exec(query);
+          return { toArray: () => [] };
+        }
+        const stmt = sqlite.prepare(query);
+        if (/^\s*(SELECT|PRAGMA)\b/i.test(query)) {
+          const rows = stmt.all(...(args as any[]));
+          return { toArray: () => rows };
+        }
+        stmt.run(...(args as any[]));
+        return { toArray: () => [] };
+      },
+    };
+    const db = new DirectoryDb({ storage: { sql } } as unknown as DurableObjectState, {} as Env);
+    const migrations = { freePlan() {}, stationMembers() {} };
+    initSchema(db, migrations);
+    initSchema(db, migrations);
+
+    const indexes = new Set(
+      (sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]).map((r) => r.name),
+    );
+    for (const name of [
+      "workspaces_by_creator",
+      "invitations_by_email",
+      "invitations_by_workspace",
+      "feedback_by_station",
+    ]) {
+      assert.ok(indexes.has(name), `missing index ${name}`);
+    }
+
+    const plans = [
+      ["workspaces_by_creator", "SELECT COUNT(*) AS n FROM workspaces WHERE created_by = 'u1' AND max_members IS NULL"],
+      ["invitations_by_email", "SELECT id FROM invitations WHERE email = 'a@b.c' AND expires_at > 100 ORDER BY expires_at"],
+      ["invitations_by_workspace", "SELECT COUNT(*) AS n FROM invitations WHERE workspace = 'w1' AND expires_at > 100"],
+      ["feedback_by_station", "SELECT id FROM feedback WHERE station = 's1' AND fixed_in IS NOT NULL AND told_at IS NULL AND status = 'fixed' ORDER BY number"],
+    ] as const;
+    for (const [index, query] of plans) {
+      const detail = (sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all() as { detail: string }[]).map((r) => r.detail).join(" | ");
+      assert.match(detail, new RegExp(`USING (?:COVERING )?INDEX ${index}`), `${query}: ${detail}`);
+    }
+  } finally {
+    sqlite.close();
   }
 });

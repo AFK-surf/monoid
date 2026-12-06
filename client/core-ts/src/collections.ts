@@ -34,7 +34,7 @@ const SPECS: Record<string, Spec> = {
   chatSearch: { fields: { items: rows, messages: { key: ["station", "thread", "seq"] } } },
   chatSubchats: { fields: { items: { key: ["station", "session"] } } },
   search: { fields: { items: rows, messages: { key: ["station", "thread", "seq"] }, groups: { key: ["kind"], item: { fields: { items: items("key") } } } } },
-  chat: { fields: { messages: { key: ["seq", "outgoing"] }, outbox: items("id") } },
+  chat: { fields: { messages: { key: ["seq", "outgoing"] }, outbox: items("id"), opened: { key: ["station", "session"] } } },
   archive: { fields: { days: { key: ["label"], item: { fields: { items: rows } } } } },
   chatRows: items("id"),
   archivedRows: items("id"),
@@ -61,8 +61,11 @@ const SPECS: Record<string, Spec> = {
   profiles: { fields: { items: items("key") } },
   // (a pool by its name: what one change of the accounts moves goes out as that pool's fields that moved)
   profilesOverview: { fields: { pools: items("title") } },
+  modelCache: { fields: { rows: items("key") } },
   // (each workspace's 待处理 by its chats: one coming, going or changing is that item alone, not the list again)
   workspaceMarks: { fields: { workspaces: { item: { fields: { items: { key: ["station", "thread", "session"] } } } } } },
+  // (each bucket by its start timestamp and each station row by its address: tail-bucket updates send < 1 KB)
+  usageWorkload: { fields: { buckets: items("at"), stations: items("id") } },
 };
 
 export function specOf(topic: Topic): Spec | null {

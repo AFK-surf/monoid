@@ -20,8 +20,9 @@ import { maskValue } from "../src/ops/agent-env.ts";
 import { ManagedMcp } from "../src/tools/managed-mcp.ts";
 import { ManagedMcpAsks, mcpServerTools } from "../src/tools/managed-mcp-tool.ts";
 import { given } from "./hub-fakes.ts";
-import type { McpClient, McpClientEvents, UpstreamTool } from "../src/tools/managed-mcp-client.ts";
+import { RemoteMcpClient, type McpClient, type McpClientEvents, type UpstreamTool } from "../src/tools/managed-mcp-client.ts";
 import {
+  MAX_IMAGE_RESULT_BYTES,
   MAX_RESULT_BYTES,
   MAX_TOOL_NAME_LEN,
   checkManagedMcp,
@@ -130,6 +131,75 @@ test("truncateContent preserves text, image, and resource blocks verbatim and tr
   assert.equal(cut[0]?.type, "text");
   assert.ok((cut[0] as { text: string }).text.includes("[truncated:"));
   assert.ok(Buffer.byteLength(JSON.stringify(cut[0]), "utf8") <= MAX_RESULT_BYTES + 256);
+});
+
+test("truncateContent keeps native image blocks larger than the 256 KiB text limit and enforces image budget", () => {
+  const bigScreenshotBase64 = "A".repeat(MAX_RESULT_BYTES + 128 * 1024);
+  const items: Content[] = [
+    { type: "text", text: "metadata" },
+    { type: "image", data: bigScreenshotBase64, mimeType: "image/png" },
+  ];
+  const kept = truncateContent(items);
+  assert.deepEqual(kept, items);
+
+  // Oversized image beyond the image budget emits a single notice without dropping companion text.
+  const tooBig = truncateContent(
+    [
+      { type: "image", data: "B".repeat(2048), mimeType: "image/png" },
+      { type: "image", data: "C".repeat(2048), mimeType: "image/png" },
+      { type: "text", text: "caption" },
+    ],
+    MAX_RESULT_BYTES,
+    1024,
+  );
+  assert.equal(tooBig.length, 2);
+  assert.equal(tooBig[0]?.type, "text");
+  assert.ok((tooBig[0] as { text: string }).text.includes("[truncated: image result"));
+  assert.deepEqual(tooBig[1], { type: "text", text: "caption" });
+  assert.ok(MAX_IMAGE_RESULT_BYTES >= 4 * 1024 * 1024);
+});
+
+test("RemoteMcpClient HTTP tools/call preserves native image blocks larger than MAX_RESULT_BYTES", async () => {
+  const bigBase64 = "A".repeat(MAX_RESULT_BYTES + 100 * 1024);
+  const fakeFetch = (async (_url: string | URL, init?: RequestInit) => {
+    const req = JSON.parse(String(init?.body ?? "{}"));
+    if (req.method === "initialize") {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "cft", version: "1.0" } } }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (req.method === "notifications/initialized") {
+      return new Response(null, { status: 202 });
+    }
+    if (req.method === "tools/list") {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { tools: [{ name: "fs__read_file", description: "read", inputSchema: { type: "object", properties: {} } }] } }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (req.method === "tools/call") {
+      return new Response(JSON.stringify({
+        jsonrpc: "2.0",
+        id: req.id,
+        result: {
+          content: [
+            { type: "image", data: bigBase64, mimeType: "image/png" },
+            { type: "text", text: "[Image: /slack/files/shot.png]" },
+          ],
+          isError: false,
+        },
+      }), { headers: { "content-type": "application/json" } });
+    }
+    return new Response("not found", { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const client = new RemoteMcpClient("cft", { type: "http", url: "https://example.invalid/mcp" }, {}, fakeFetch);
+  await client.connect();
+  const reply = await client.callTool("fs__read_file", { path: "/slack/files/shot.png" });
+  assert.equal(reply.isError, undefined);
+  assert.equal(reply.content.length, 2);
+  assert.deepEqual(reply.content[0], { type: "image", data: bigBase64, mimeType: "image/png" });
+  assert.deepEqual(reply.content[1], { type: "text", text: "[Image: /slack/files/shot.png]" });
+  await client.close();
 });
 
 // ── 4. Real stdio fake MCP server subprocess end-to-end ──────────────────────
@@ -768,8 +838,63 @@ test("mcp_servers agent tool: list is immediate, writes require owner/admin card
     assert.equal(notices.length, 3);
     assert.ok(notices[2]!.text.includes("declined"));
 
+    // 8. the card's options carry ids, and an id decides over whatever label came with it
+    assert.deepEqual((posted[2]!.card.options as { id: string; label: string }[]).map((o) => [o.id, o.label]), [["confirm", "批准并应用"], ["decline", "拒绝"]]);
+    await tool!.run!("sess-1", { action: "remove", args: { name: "docs", reason: "declined by id" } });
+    const at3 = { thread: posted[3]!.thread, n: 4, ts: posted[3]!.ts };
+    asks.chosen({ email: "o@example.com" }, posted[3]!.card, "批准并应用", at3, "decline");
+    assert.ok((config.raw().mcpServers as Record<string, unknown> | undefined)?.docs !== undefined);
+    assert.ok(notices[3]!.text.includes("declined"));
+    await tool!.run!("sess-1", { action: "remove", args: { name: "docs", reason: "approved by id in English" } });
+    const at4 = { thread: posted[4]!.thread, n: 5, ts: posted[4]!.ts };
+    asks.chosen({ email: "o@example.com" }, posted[4]!.card, "Approve and apply", at4, " confirm ");
+    await told(5);
+    assert.equal((config.raw().mcpServers as Record<string, unknown> | undefined)?.docs, undefined);
+    assert.ok(notices[4]!.text.includes("approved"));
+
     await mgr.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("RemoteMcpClient.close resolves when a hanging HTTP DELETE is aborted by its timeout signal", async () => {
+  let deleteAborted = false;
+  const fakeFetch: typeof fetch = (async (_url, init) => {
+    const method = init?.method ?? "GET";
+    if (method === "DELETE") {
+      const signal = init?.signal;
+      assert.ok(signal instanceof AbortSignal, "HTTP DELETE during close() must pass a timeout AbortSignal");
+      return await new Promise<Response>((_resolve, reject) => {
+        const fail = () => {
+          deleteAborted = true;
+          reject(signal.reason ?? new Error("aborted"));
+        };
+        if (signal.aborted) fail();
+        else signal.addEventListener("abort", fail, { once: true });
+      });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as { id?: number; method?: string };
+    if (body.method === "initialize") {
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fake", version: "1" } } }),
+        { status: 200, headers: { "content-type": "application/json", "mcp-session-id": "sess-xyz" } },
+      );
+    }
+    if (body.method === "notifications/initialized") {
+      return new Response("", { status: 202 });
+    }
+    if (body.method === "tools/list") {
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [] } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+
+  const client = new RemoteMcpClient("docs", { type: "http", url: "https://docs.example.com/mcp" }, {}, fakeFetch, 25);
+  await client.connect();
+  await client.close();
+  assert.equal(deleteAborted, true, "close() must resolve once the hanging DELETE is aborted by its timeout");
 });

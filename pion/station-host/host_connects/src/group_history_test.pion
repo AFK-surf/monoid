@@ -1,0 +1,119 @@
+import "base_codec"
+import "crypto"
+import "group_proto"
+
+fn make_signed_stamped(
+  seed : Bytes,
+  author : String,
+  space : String,
+  topic : String,
+  text : String,
+  aseq : Int64,
+) -> (base_codec::Json, String, group_proto::GroupEventFrame) {
+  let ch = GroupChannel::new("g-hist", seed)
+  ch.member = author
+  let built = match ch.build_signed_post_events(space, topic, "msg.post", base_codec::json_obj([("text", base_codec::json_str(text))]), 1000L + aseq, 0L) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  let raw = built.body.slice(11, built.body.length() - 2)
+  let ev = match group_proto::GroupEventFrame::from_json(raw) {
+    Ok(f) => f
+    Err(e) => panic(e)
+  }
+  let ev_id = match verify_group_event(ev) {
+    Ok(id) => id
+    Err(e) => panic(e)
+  }
+  let ev_j = match base_codec::json_parse(ev.to_json()) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let stamped = base_codec::json_obj([
+    ("id", base_codec::json_str(ev_id)),
+    ("aseq", base_codec::json_int64(aseq)),
+    ("event", ev_j),
+  ])
+  (stamped, ev_id, ev)
+}
+
+test "R5 P1 & P2: Group history verifies Ed25519 signature via parse_stamped, rejects unsigned/forged/wrong-author/wrong-topic, maps lobby" {
+  let own_seed = crypto::sha256("grp-r5-own-seed".to_bytes())
+  let other_seed = crypto::sha256("grp-r5-other-seed".to_bytes())
+  let space = "s_0123456789abcdef01234567"
+  let notice_txt = "Propose GProj [#prop-r5]" + GROUP_NOTICE_MARK
+
+  // 1. Lobby topic mapping: thread_ts == space -> "lobby".
+  debug_assert(group_topic_of_thread(space, space) == "lobby", "lobby maps space thread_ts to lobby")
+  debug_assert(group_topic_of_thread(space, "t_named") == "t_named", "named topic preserved")
+
+  // 2. Real signed event for own bot in lobby.
+  let (good_lobby, good_id, good_ev) = make_signed_stamped(own_seed, "m_own", space, "lobby", notice_txt, 15L)
+
+  // 3. Unsigned event (no sig) -> rejected by parse_stamped.
+  let unsigned_ev = group_proto::GroupEventFrame::{
+    v: good_ev.v, space: good_ev.space, author: good_ev.author, device: good_ev.device,
+    dseq: good_ev.dseq, hlc: good_ev.hlc, prev: good_ev.prev, topic: good_ev.topic,
+    kind: good_ev.kind, enc: good_ev.enc, body: good_ev.body, sig: None,
+  }
+  let unsigned_stamped = base_codec::json_obj([
+    ("id", base_codec::json_str(good_id)),
+    ("aseq", base_codec::json_int64(10L)),
+    ("event", match base_codec::json_parse(unsigned_ev.to_json()) { Ok(j) => j; Err(e) => panic(e) }),
+  ])
+
+  // 4. Forged signature -> rejected by parse_stamped.
+  let forged_ev = group_proto::GroupEventFrame::{
+    v: good_ev.v, space: good_ev.space, author: good_ev.author, device: good_ev.device,
+    dseq: good_ev.dseq, hlc: good_ev.hlc, prev: good_ev.prev, topic: good_ev.topic,
+    kind: good_ev.kind, enc: good_ev.enc, body: good_ev.body,
+    sig: Some("00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
+  }
+  let forged_stamped = base_codec::json_obj([
+    ("id", base_codec::json_str(good_id)),
+    ("aseq", base_codec::json_int64(11L)),
+    ("event", match base_codec::json_parse(forged_ev.to_json()) { Ok(j) => j; Err(e) => panic(e) }),
+  ])
+
+  // 5. Claimed ID mismatch -> rejected by parse_stamped.
+  let bad_id_stamped = base_codec::json_obj([
+    ("id", base_codec::json_str("evt_wrong_id")),
+    ("aseq", base_codec::json_int64(12L)),
+    ("event", match base_codec::json_parse(good_ev.to_json()) { Ok(j) => j; Err(e) => panic(e) }),
+  ])
+
+  // 6. Validly signed by ANOTHER author, and validly signed by own bot in WRONG topic.
+  let (other_author, _, _) = make_signed_stamped(other_seed, "m_other", space, "lobby", notice_txt, 13L)
+  let (wrong_topic, _, _) = make_signed_stamped(own_seed, "m_own", space, "t_other", notice_txt, 14L)
+
+  // Unsigned / forged / bad-id / other-author / wrong-topic MUST all be rejected!
+  let (miss, after1) = scan_group_events_page([unsigned_stamped, forged_stamped, bad_id_stamped, other_author, wrong_topic], "lobby", "m_own", "prop-r5", 0L)
+  debug_assert(miss.is_none(), "unsigned/forged/bad-id/other-author/wrong-topic rejected")
+  debug_assert(after1 == 14L, "cursor advances only across verified events (13, 14)")
+
+  // Valid signed own-bot lobby event MUST match aseq 15!
+  let (hit, after2) = scan_group_events_page([unsigned_stamped, forged_stamped, other_author, wrong_topic, good_lobby], "lobby", "m_own", "prop-r5", 0L)
+  debug_assert(hit == Some("15") && after2 == 15L, "valid signed own-bot lobby notice matched aseq 15")
+
+  // P1-2: proposalId MUST match only structured #proposal=<id> or [#<id>], never raw substring;
+  // legacy marker (prefixed with "marker:\0") keeps raw substring fallback.
+  let (prose_ev, _, _) = make_signed_stamped(own_seed, "m_own", space, "lobby", "Related discussion of review-471" + GROUP_NOTICE_MARK, 16L)
+  let (marker_ev, _, _) = make_signed_stamped(own_seed, "m_own", space, "lobby", "Decide [#review-471]" + GROUP_NOTICE_MARK, 17L)
+  let (strict_hit, _) = scan_group_events_page([prose_ev, marker_ev], "lobby", "m_own", "review-471", 0L)
+  debug_assert(strict_hit == Some("17"), "proposalId skips prose mention and matches [#review-471]")
+  let (legacy_hit, _) = scan_group_events_page([prose_ev, marker_ev], "lobby", "m_own", "marker:\u{0}review-471", 0L)
+  debug_assert(legacy_hit == Some("16"), "legacy marker keeps raw substring fallback")
+
+  // P2: #proposal= URL-encodes proposalId (matching JS encodeURIComponent).
+  let (enc_ev, _, _) = make_signed_stamped(own_seed, "m_own", space, "lobby", "Approve https://app.example/o/w/s/c#proposal=review%2F42" + GROUP_NOTICE_MARK, 18L)
+  let (enc_hit, _) = scan_group_events_page([enc_ev], "lobby", "m_own", "review/42", 0L)
+  debug_assert(enc_hit == Some("18"), "proposalId with slash matches URL-encoded #proposal=review%2F42")
+
+  // R17 P2: legacy marker with percent-encoded #proposal= matches plain [#review/42], and parens stay unencoded per JS encodeURIComponent.
+  let (plain_slash_ev, _, _) = make_signed_stamped(own_seed, "m_own", space, "lobby", "Decide [#review/42]" + GROUP_NOTICE_MARK, 19L)
+  let (legacy_dec_hit, _) = scan_group_events_page([plain_slash_ev], "lobby", "m_own", "marker:\u{0}#proposal=review%2F42", 0L)
+  debug_assert(legacy_dec_hit == Some("19"), "legacy marker #proposal=review%2F42 decodes and matches [#review/42]")
+  let (paren_ev, _, _) = make_signed_stamped(own_seed, "m_own", space, "lobby", "Open https://app.example/o/w/s/c#proposal=review(43)" + GROUP_NOTICE_MARK, 20L)
+  let (paren_hit, _) = scan_group_events_page([paren_ev], "lobby", "m_own", "review(43)", 0L)
+  debug_assert(paren_hit == Some("20"), "proposalId review(43) preserves parens per JS encodeURIComponent")
+}

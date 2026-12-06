@@ -7,6 +7,7 @@ import { PlaceRefused } from "../ops/places.ts";
 import { wall } from "../ops/fibers.ts";
 import { formatHistory, parseThreadAddress, threadAddress } from "../agents/instructions.ts";
 import { log } from "../ops/log.ts";
+import { restingAt } from "../ops/notice-code.ts";
 import { isSlackWrite } from "../tools/mcp.ts";
 import { LegacyEditsUnavailable, makeStore as makeReadStore, statePendingCard as readStatePendingCard, stateQuestion as readStateQuestion } from "../read/store.ts";
 import { CARD_POSTS_PENDING } from "../store/card-post-index.ts";
@@ -16,6 +17,7 @@ import {
   type Args,
   MAX_WAIT_SECONDS,
   MIN_WAIT_SECONDS,
+  WATCH_WAIT_SECONDS,
   aboutTs,
   cardArg,
   cardSaid,
@@ -40,6 +42,7 @@ import { namedLocalPaths, prepare } from "./local-links.ts";
 import { suggestArchive } from "./review.ts";
 import { cleanTitle, nameChat } from "./titles.ts";
 import { copyAttachment } from "./attachment-copy.ts";
+import { chatOf, header, keptOut, sender } from "./messages.ts";
 
 type Json = any;
 
@@ -278,7 +281,7 @@ export async function staged(hub: Hub, key: string, args: Args, links: boolean):
         try {
           copy = await take(path);
         } catch (e) {
-          if (line === null || !(e instanceof PlaceRefused) || e.code !== "gone") throw e;
+          if (line === null || !(e instanceof PlaceRefused) || e.reason !== "gone") throw e;
           copy = await take(path.slice(0, line.index));
         }
         const as = copy.includes(" ") ? `<${copy}>` : copy;
@@ -348,7 +351,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
     if (Object.keys(args).some((k) => k !== "to" && k !== "withdraw")) throw new Error("withdraw uses only to and withdraw; post updates and record your ending separately");
     const ts = typeof args.withdraw === "string" && args.withdraw.trim() !== "" ? args.withdraw : null;
     if (ts === null) throw new Error("withdraw must be your question's message ts");
-    if (feishuChatId(args.to) !== null) throw new Error(WITHDRAW_BEGUN);
+    if (feishuTargetOf(args.to) !== null) throw new Error(WITHDRAW_BEGUN);
     const thread = target(hub, key, args.to);
     // A vault request's card closed alone would leave the request waiting in its owner's 密钥: it is withdrawn whole.
     const vault = (store.cardAt(thread.thread.id, ts) as { vault?: { request?: unknown } } | null)?.vault;
@@ -361,7 +364,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
   if (args.title !== undefined && args.text === undefined && args.files === undefined) {
     if (Object.keys(args).some((k) => k !== "to" && k !== "title")) throw new Error("titling alone uses only to and title; post updates and record your ending separately");
     if (typeof args.title !== "string" || cleanTitle(args.title) === "") throw new Error("title is empty");
-    if (feishuChatId(args.to) !== null) throw new Error("cannot set title before starting the Feishu conversation: give text or files with chat_post");
+    if (feishuTargetOf(args.to) !== null) throw new Error("cannot set title before starting the Feishu conversation: give text or files with chat_post");
     const thread = target(hub, key, args.to);
     if (store.manuallyArchived(thread.thread.id)) throw new Error(`${threadAddress(thread.thread.channel, thread.thread.threadTs)} was archived by hand: it takes no messages until someone restores it`);
     return nameChat(hub, thread.thread, args.title).trim() || "The chat already has that title.";
@@ -390,10 +393,10 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
   if (kind === null && args.about !== undefined && args.about !== null) throw new Error("about goes with kind: the message the state this post records is about");
   if (text === "" && paths.length === 0) throw new Error("text is empty");
   const replyTo = typeof args.reply_to === "string" && args.reply_to.trim() !== "" ? args.reply_to.trim() : null;
-  // A Feishu chat with no conversation yet (one its bot made, or is in): this post begins one, the session's from now on.
-  const feishuChat = feishuChatId(args.to);
-  if (feishuChat !== null && aboutTs(args) !== null) throw new Error("about must be the ts of a message in an existing conversation (leave about out when starting a new Feishu chat)");
-  const existing = feishuChat === null ? target(hub, key, args.to) : null;
+  // A Feishu chat (oc_…) or direct user target (ou_… open_id or email) with no conversation yet.
+  const feishuTarget = feishuTargetOf(args.to);
+  if (feishuTarget !== null && aboutTs(args) !== null) throw new Error("about must be the ts of a message in an existing conversation (leave about out when starting a new Feishu chat)");
+  const existing = feishuTarget === null ? target(hub, key, args.to) : null;
   if (existing !== null && store.manuallyArchived(existing.thread.id)) throw new Error(`${threadAddress(existing.thread.channel, existing.thread.threadTs)} was archived by hand: it takes no messages until someone restores it`);
   const connect = existing?.connect ?? feishuConnectOf(hub, key);
   const surface = existing?.thread.surface ?? hub.surface(connect);
@@ -480,19 +483,73 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
   const opening = existing !== null && card === null && files.length === 0 && replyTo === null ? await intoOpening(hub, key, chat, existing.thread, text, checkQuestionTurn) : null;
   let n: number;
   let thread: SessionThread;
+  let joinedNew = false;
   if (opening !== null) {
     thread = existing!;
     [posted, n] = opening;
   } else if (existing === null) {
     checkQuestionTurn();
     const title = cleanTitle(typeof args.title === "string" ? args.title : "");
-    const begun = await chat.begin!(feishuChat!, text, title || undefined, files, shown);
-    if (paths.length > 0) text = placeFigures(text, files);
-    const row = store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, key);
-    store.joinThread(row.id, key, connect);
-    thread = { thread: row, connect };
-    posted = begun.ts;
-    [n] = store.insertMessage({ thread: row.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+    const begun = await chat.begin!(feishuTarget!, text, title || undefined, files, shown);
+    if (begun.joined === false) {
+      const existingRow = store.threadAt(surface, begun.thread.channel, begun.thread.threadTs);
+      const members = existingRow ? store.threadSessions(existingRow.id).filter((m) => m.connect === connect && m.leftAt === null) : [];
+      if (members.some((m) => m.session === key)) {
+        if (paths.length > 0) text = placeFigures(text, files);
+        thread = { thread: existingRow!, connect };
+        posted = begun.ts;
+        [n] = store.insertMessage({ thread: existingRow!.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+      } else {
+        const row = existingRow ?? store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, null);
+        const letterFiles = paths.length > 0 && members.length > 0
+          ? await keep(await attach(hub, key, paths, members[0]!.session), thumbsDir(hub.config().dataDir))
+          : files;
+        const postedText = paths.length > 0 ? placeFigures(text, letterFiles) : text;
+        const [fromTitle, fromLink] = sender(hub, key);
+        const said = `${header(surface, fromTitle, fromLink)}\n\n${postedText}`;
+        store.insertLetter({ thread: row.id, ts: begun.ts, authorKind: "agent", author: key, text: said, attachments: letterFiles, letter: { way: "in", title: fromTitle, link: fromLink } });
+        const [theirTitle, theirLink] = members.length > 0 ? chatOf(hub, row.home ?? members[0]!.session, begun.thread.channel) : [feishuTarget!, null];
+        keptOut(hub, key, theirTitle, theirLink, postedText);
+        const actor = guarded ? questionActor : actorOf(hub, key);
+        if (guarded) {
+          if (actor && questionTurn !== null && hub.actors.get(key) === actor) await actor.postedForTurn(questionTurn);
+        } else await actor?.postedNow();
+        if (kind === null) await actor?.goesOn();
+        if (wait) await actor?.waitFor(wait.words, wait.watch);
+        else if (!guarded && need !== null) await actor?.need(need);
+        let recorded = true;
+        let stateError: string | null = null;
+        if (kind !== null) {
+          if (guarded) {
+            if (actor && questionTurn !== null && checkingDefault) {
+              try {
+                const threadsOf = () => store.sessionThreads(key).map((t) => t.thread.id);
+                recorded = await recordPendingForTurn(hub, key, actor, questionTurn, kind, need, null, false, threadsOf, false);
+              } catch (error) { recorded = false; stateError = (error as Error).message; }
+            }
+          } else if (actor) {
+            await actor.about(null);
+            recorded = await actor.declare(kind);
+          }
+        }
+        const place = members.length > 0
+          ? `Feishu DM ${begun.thread.channel} (ts ${begun.ts}; cross-session note in ${members.map((m) => m.session).join(", ")}, replies come via session_send)`
+          : `Feishu DM ${begun.thread.channel} (ts ${begun.ts}; cross-session note, replies start their own DM session and come via session_send)`;
+        return kind !== null ? recorded
+          ? `Posted to ${place}, and recorded state ${stateSaid(kind, wait?.watch === true)}.`
+          : stateError !== null ? `Posted to ${place}, but its state was not recorded: ${stateError}.`
+            : `Posted to ${place}, but its turn ended before its state was recorded.`
+          : `Posted to ${place}.`;
+      }
+    } else {
+      if (paths.length > 0) text = placeFigures(text, files);
+      const row = store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, key);
+      store.joinThread(row.id, key, connect);
+      thread = { thread: row, connect };
+      posted = begun.ts;
+      joinedNew = true;
+      [n] = store.insertMessage({ thread: row.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+    }
   } else {
     thread = existing;
     const here = { channel: thread.thread.channel, threadTs: thread.thread.threadTs, ...(replyTo !== null ? { replyTo } : {}) };
@@ -560,7 +617,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
     }
   }
   const titled = typeof args.title === "string" ? nameChat(hub, thread.thread, args.title) : "";
-  const place = threadAddress(thread.thread.channel, thread.thread.threadTs) + (opening !== null ? ` (added to the station's first message there, ts ${posted})` : existing === null ? " (now one of your conversations)" : "");
+  const place = threadAddress(thread.thread.channel, thread.thread.threadTs) + (opening !== null ? ` (added to the station's first message there, ts ${posted})` : joinedNew ? " (now one of your conversations)" : "");
   const crossed = unreadBefore(hub, key, thread.thread.id, n);
   return kind !== null ? recorded
     ? `Posted to ${place}, and recorded state ${stateSaid(kind, wait?.watch === true)}.${crossed}${titled}${offered}`
@@ -652,6 +709,9 @@ async function intoOpening(hub: Hub, key: string, chat: ChatSurface, thread: Thr
     }
     if (opening === null) return null;
     const whole = `${opening.text}\n\n${text}`;
+    // (the station's words keep their code, the post after them quoted as it is, as the person's note before it is;
+    // words changed meanwhile are no longer the code's)
+    const notice = opening.text === pending.text ? restingAt(pending.notice, pending.notice.restAt ?? opening.text.length + 2) : undefined;
     checkTurn();
     try {
       if (!(await edit({ channel: thread.channel, threadTs: thread.threadTs }, pending.ts, whole))) return null;
@@ -660,10 +720,10 @@ async function intoOpening(hub: Hub, key: string, chat: ChatSurface, thread: Thr
       return null;
     }
     edited = true;
-    if (prepare === null) hub.store.editMessage(thread.surface, thread.channel, thread.threadTs, pending.ts, whole);
+    if (prepare === null) hub.store.editMessage(thread.surface, thread.channel, thread.threadTs, pending.ts, whole, notice);
     else {
       // The platform edit has happened: finish recording it even if the caller goes away meanwhile.
-      while (hub.store.editMessageIfReady(thread.surface, thread.channel, thread.threadTs, pending.ts, whole) === undefined)
+      while (hub.store.editMessageIfReady(thread.surface, thread.channel, thread.threadTs, pending.ts, whole, notice) === undefined)
         await prepare();
     }
     return [pending.ts, opening.n];
@@ -701,13 +761,16 @@ function stateAbout(hub: Hub, key: string, kind: DeclaredState, args: Args): [nu
 
 /// A turn's end in waiting, with chat_post or chat_state: how long until it is asked again, what it waits for, and whether
 /// all it waits on is a watch of its own.
+/// On a watch the clock does not ask again, so seconds may be left out there (`WATCH_WAIT_SECONDS`, as Pion's
+/// `parse_turn_declared`).
 function waitingArg(hub: Hub, key: string, args: Args): { kind: Extract<DeclaredState, { kind: "waiting" }>; words: string; watch: boolean } {
-  const seconds = args.seconds === undefined ? null : jsNumber(args.seconds);
-  if (seconds === null) throw new Error("seconds is required for waiting: how long until the work brings you back");
-  const words = args.for === undefined ? "" : jsString(args.for).trim();
-  if (words === "") throw new Error("for is required for waiting: what you wait for, in a few words people read");
   if (args.watch !== undefined && typeof args.watch !== "boolean") throw new Error("watch must be true or false");
   const watch = args.watch === true;
+  const given = args.seconds === undefined ? null : jsNumber(args.seconds);
+  const seconds = given ?? (watch ? WATCH_WAIT_SECONDS : null);
+  if (seconds === null) throw new Error("seconds is required for waiting (unless watch is true): how long until the work brings you back");
+  const words = args.for === undefined ? "" : jsString(args.for).trim();
+  if (words === "") throw new Error("for is required for waiting: what you wait for, in a few words people read");
   if (watch && !hub.store.hasSessionActiveWatch(key)) {
     throw new Error("watch: true is for waiting on a watch of yours that runs (job_start with watch); none does: leave it out, or start the watch first");
   }
@@ -795,6 +858,36 @@ export function chatLeave(hub: Hub, key: string, args: Args): string {
 export async function chatHistory(hub: Hub, key: string, args: Args): Promise<string> {
   const thread = target(hub, key, args.to);
   const to = args.to === undefined ? "" : jsString(args.to);
+  const rawFetch = Array.isArray(args.fetch) ? args.fetch : [];
+  if (rawFetch.length > 0) {
+    const ids: string[] = [];
+    const seenIds = new Set<string>();
+    for (const item of rawFetch) {
+      if (typeof item !== "string") continue;
+      const id = item.trim();
+      if (id === "" || seenIds.has(id)) continue;
+      seenIds.add(id);
+      ids.push(id);
+    }
+    if (ids.length > 20) throw new Error("at most 20 files may be fetched per chat_history call");
+    const fetched: string[] = [];
+    const failed: string[] = [];
+    for (const id of ids) {
+      try {
+        const a = await hub.fetchDeferredFile(key, thread.thread, thread.connect, id);
+        fetched.push(`- ${id}: ${a.path} (${a.name}, ${a.size} bytes)`);
+      } catch (error) {
+        failed.push(`- ${id}: ${(error as Error).message}`);
+      }
+    }
+    const parts: string[] = [];
+    if (fetched.length > 0) parts.push(`Fetched files:\n${fetched.join("\n")}`);
+    if (failed.length > 0) parts.push(`Not fetched:\n${failed.join("\n")}`);
+    const summary = parts.join("\n\n");
+    if (args.before === undefined && args.limit === undefined) return summary || "No file ids given.";
+    const history = await threadHistory(hub, key, thread.thread, thread.connect, to, args);
+    return summary === "" ? history : `${history}\n\n${summary}`;
+  }
   return threadHistory(hub, key, thread.thread, thread.connect, to, args);
 }
 
@@ -825,7 +918,7 @@ export async function threadHistory(hub: Hub, key: string, thread: ThreadRow, co
   const names = new Map<string, string>();
   for (const m of messages.filter((m) => m.authorKind === "person")) {
     if (names.has(m.author)) continue;
-    const name = (await chat?.userName?.(m.author)) ?? null;
+    const name = (await chat?.userName?.(m.author).catch(() => null)) ?? null;
     if (name !== null) names.set(m.author, name);
   }
   const cards = new Map<number, { card: Json; pending: boolean; chose?: { by: string; option: string } }>();
@@ -840,11 +933,12 @@ export async function threadHistory(hub: Hub, key: string, thread: ThreadRow, co
     if (current) current.pending = true;
     // A choice that closed a card sent no message: said on the card, as nothing else in the thread says it.
     for (const [n, c] of hub.store.cardChoices(thread.id, [...cards.keys()])) {
-      const name = (await chat?.userName?.(c.by)) ?? null;
+      const name = (await chat?.userName?.(c.by).catch(() => null)) ?? null;
       cards.get(n)!.chose = { by: name !== null ? `${name} (${c.by})` : c.by, option: c.option };
     }
   }
-  return formatHistory(messages, thread.surface, threadAddress(thread.channel, thread.threadTs), key, names, cards);
+  const deferred = thread.surface === STILLFAIL_SURFACE || !thread.hasDeferred ? new Map() : hub.store.deferredFiles(thread.id, messages.map((m) => m.n));
+  return formatHistory(messages, thread.surface, threadAddress(thread.channel, thread.threadTs), key, names, cards, deferred);
 }
 
 /// The Slack connect a session calls as when it names none: its own, or (a still.fail chat) the station's Slack bot in its
@@ -883,6 +977,18 @@ export function feishuChatId(to: Json): string | null {
   const chat = to.trim().replace(/\/$/, "");
   return /^oc_[A-Za-z0-9]+$/.test(chat) ? chat : null;
 }
+
+/// The Feishu user a chat_post's `to` names for a proactive direct message (`ou_…` open_id or email); null for anything
+/// else (including CHANNEL/THREAD_TS, which always contains `/`).
+export function feishuDirectTarget(to: Json): string | null {
+  if (typeof to !== "string") return null;
+  const s = to.trim();
+  if (/^ou_[A-Za-z0-9]+$/.test(s)) return s;
+  if (/^[^\s/@]+@[^\s/@]+\.[^\s/@]+$/.test(s)) return s.toLowerCase();
+  return null;
+}
+
+const feishuTargetOf = (to: Json): string | null => feishuChatId(to) ?? feishuDirectTarget(to);
 
 /// The Feishu connect a session begins a conversation through: its own; else the one of a recent conversation of it;
 /// else the station's Feishu bot in its workspace (with several, the one bound to its profile, its runtime and model,
@@ -956,7 +1062,7 @@ export async function slackApi(hub: Hub, key: string, method: string, params: Re
       }
     }
   }
-  const saved = saveFiles ? await hub.fetched(chat, key, "", chat.answerFiles?.(result)) : null;
+  const saved = saveFiles ? await hub.fetched(chat, key, "", chat.answerFiles?.(result), surface) : null;
   const text = JSON.stringify(saved === null ? result : { saved_files: saved.attachments.map(({ name, path, size }) => ({ name, path, size })), not_saved: saved.text, ...result });
   const chars = Array.from(text);
   return chars.length > 60_000 ? `${chars.slice(0, 60_000).join("")}… (cut at 60000 characters; ask for less, e.g. a smaller limit)` : text;

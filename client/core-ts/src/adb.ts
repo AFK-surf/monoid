@@ -31,6 +31,20 @@ function grantChat(g: J): string {
   return typeof g.chat === "string" && g.chat !== "" ? g.chat : typeof g.session === "string" && g.session !== "" ? g.session : g.id;
 }
 
+function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
+  if (parts.length === 0) return new Uint8Array(0);
+  if (parts.length === 1) return parts[0]!;
+  let total = 0;
+  for (const part of parts) total += part.length;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
 /// The trusted devices on a person's own lock that can approve this device (`AdbPersonal.approvers`), deduplicated by
 /// `id` in deterministic order, with `kind` and `nameText` normalized as `views/lock.ts` does.
 function personalApprovers(devices: readonly PersonalDevice[], pair: J): J[] {
@@ -90,6 +104,7 @@ export type AdbEnv = {
   runner: Runner;
   store: Store;
   mesh: () => Effect.Effect<Mesh, CoreError>;
+  hubRouted?: (station: StationAddr) => boolean;
   credentials: (workspace: string) => CredentialSource;
   /// The relays a workspace has of its own, the ways it turned off (`Mesh.link`).
   relays: (workspace: string) => string[];
@@ -112,7 +127,7 @@ export type AdbEnv = {
   stationsOf?: (sub: string) => string[];
   /// The accounts signed in here: each has a lock of its own.
   subs: () => { sub: string; email: string }[];
-  pair: { begin(subs: string[]): Effect.Effect<unknown, CoreError>; code(typed: string): Effect.Effect<unknown, CoreError>; cancel(): void; state(sub: string): J };
+  pair: { begin(subs: string[], elsewhere?: readonly PersonalDevice[]): Effect.Effect<unknown, CoreError>; code(typed: string): Effect.Effect<unknown, CoreError>; cancel(): void; state(sub: string): J; dialled?(sub: string): readonly PersonalDevice[]; unverified?(sub: string): boolean };
 };
 
 function head(): RequestHead {
@@ -365,7 +380,7 @@ class Lend {
           if (chunk === null) break;
           parts.push(chunk);
         }
-        const said = fromUtf8(new Uint8Array(parts.flatMap((p) => [...p])));
+        const said = fromUtf8(concatBytes(parts));
         return { lost: message(said) ?? t("core-misc.adb.not_accepted"), pause: true } as Ended;
       }
       if (this.#current(run) === null) return { changed: true } as Ended;
@@ -550,7 +565,7 @@ class Lend {
         if (chunk === null) break;
         parts.push(chunk);
       }
-      const body = fromUtf8(new Uint8Array(parts.flatMap((p) => [...p])));
+      const body = fromUtf8(concatBytes(parts));
       const said = message(body) ?? "";
       if (reply.status === 200) return { message: said, ...((parseJson(utf8(body)) as J) ?? {}) };
       // (the station's code where it gives one, which an app goes by: `adb_grant_refused`, station/src/adb/link.ts)
@@ -909,10 +924,25 @@ export class Adb {
           // (one wait for the call's reads: past it, the locks as pinned here, the reads going on behind)
           const within = this.#env.personal.asked();
           yield* Effect.forEach(this.#env.subs(), (a) => Effect.ignore(this.#env.personal.refresh(a.sub, undefined, within), { log: "Unhandled", message: "personal lock read" }), { discard: true });
-          yield* this.#env.personal.refresh(sub, undefined, within);
+          const read = yield* this.#env.personal.refresh(sub, undefined, within);
           yield* this.#env.personal.makeKey();
           // Every account here the other device can let it in to, on the one code.
           const others = this.#env.personal.outside(this.#env.subs().map((a) => a.sub));
+          // On its person's own lock already, their stations keeping another beside it (the vaults' `elsewhereText`): it
+          // asks to join that one, for this person alone (views/pair.ts `personalBegin`'s `elsewhere`), dialling the
+          // devices of the read that decided so: this one's, or, where it ran past the call's wait, the latest.
+          // Asked from the notice, this device no longer on its own lock as the read on the press found (`replaced`,
+          // `outside`): that request ends here, and the page is to be looked at again; never an ordinary hello in its
+          // place, which says this device's name and keys before any code.
+          if (call.elsewhere === true && this.#env.personal.standing(sub) !== "member") {
+            return yield* Effect.fail(new CoreError("personal_elsewhere_changed", t("core-misc.personal.elsewhereChanged")));
+          }
+          if (this.#env.personal.standing(sub) === "member" && !others.includes(sub)) {
+            const told = this.#env.personal.elsewhereDevices(sub, read ?? undefined);
+            if (told.length > 0) return yield* this.#env.pair.begin([sub], told);
+            // (asked from the notice, none told now: said so, never its own lock's devices asked instead)
+            if (call.elsewhere === true) return yield* Effect.fail(new CoreError("personal_elsewhere_unknown", t("core-misc.personal.elsewhereUnknown")));
+          }
           return yield* this.#env.pair.begin(others.includes(sub) ? others : [sub, ...others]);
         }));
       case "personalCode":
@@ -932,6 +962,12 @@ export class Adb {
       // A failed pending change to their lock, read: dropped.
       case "personalPendingDismiss":
         return this.#of(call.sub, (sub) => Effect.sync(() => (this.#env.personal.dismissPending(sub, call.id), null)));
+      // The devices told of (the vaults' `elsewhereText`) not theirs, the person says (这不是我的): never told again.
+      case "personalNotMine":
+        return this.#of(call.sub, (sub) => Effect.as(this.#env.personal.rejectElsewhere(sub, call.roots), null));
+      // 撤销 of the last 这不是我的: those devices told of again.
+      case "personalNotMineUndo":
+        return this.#of(call.sub, (sub) => Effect.as(this.#env.personal.undoElsewhere(sub, call.batch), null));
       case "personalForget":
         return this.#of(call.sub, (sub) => this.#env.personal.forget(sub, t("core-misc.personal.reason.forget")));
       case "personalRestart":
@@ -1163,7 +1199,7 @@ export class Adb {
 
   /// (`at`: as that station is reached, read of it alone)
   #readPersonal(sub: string, at?: string): void {
-    this.#env.runner.fork(Effect.ensuring(Effect.ignore(this.#env.personal.refresh(sub, at), { log: "Unhandled", message: "personal lock read" }), Effect.sync(() => {
+    this.#env.runner.fork(Effect.ensuring(Effect.ignore(this.#env.personal.refresh(sub, at, undefined, true), { log: "Unhandled", message: "personal lock read" }), Effect.sync(() => {
       this.#recheck();
       this.#sync();
     })));
@@ -1199,18 +1235,23 @@ export class Adb {
     const effectiveCap = this.#stationGrants.capabilityFor(station, capOrGen, expectedSub);
     if (effectiveCap === null || !effectiveCap.isValid()) return;
     this.#retold.told(station, "adb-grant", d, effectiveCap.wsAuthGen);
+    const hadGrant = this.hasActiveGrant(station);
     if (!this.#stationGrants.putGrant(effectiveCap, station, d)) return;
+    if (!hadGrant && this.hasActiveGrant(station) && effectiveCap.sub !== null &&
+      this.#env.hubRouted?.(StationAddr.parse(station)) === true) this.#readPersonal(effectiveCap.sub, station);
     this.#keep();
     this.#sync();
   }
 
   /// A station's grants read whole, as it is reached (one from before grants answers with none).
-  readGrants(station: string): Effect.Effect<void, CoreError> {
-    return Effect.suspend(() => {
+  readGrants(station: string, background = false): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
       const cap = this.#stationGrants.capability(station);
       if (cap !== null && cap.sub !== null) this.#readPersonal(cap.sub, station);
+      // Hub streams already carry grant changes. A held grant still needs the iroh snapshot and revocation check.
+      if (background && !this.hasActiveGrant(station) && this.#env.hubRouted?.(StationAddr.parse(station)) === true) return;
       const read = this.#retold.asked();
-      return Effect.map(Effect.orElseSucceed(this.#legacy.askAt(station, { op: "grants" }), () => null), (r) => {
+      yield* Effect.map(Effect.orElseSucceed(this.#legacy.askAt(station, { op: "grants" }), () => null), (r) => {
         if (cap === null || cap.sub === null || !cap.isValid()) return;
         const list = Array.isArray((r as J)?.grants) ? ((r as J).grants as J[]) : null;
         if (list === null) return;
@@ -1226,6 +1267,14 @@ export class Adb {
         this.#sync();
       }).pipe(Effect.ensuring(Effect.sync(() => this.#retold.over(read))));
     });
+  }
+
+  hasActiveGrant(station: string): boolean {
+    const now = this.#env.host.nowMs() / 1000;
+    for (const grant of this.#grantsOf(station)?.values() ?? []) {
+      if (!this.#revoked.has(grant.id) && (grant.status === "pending" || (grant.status === "granted" && (grant.exp ?? 0) > now))) return true;
+    }
+    return false;
   }
 
   /// The grants live now and the requests waiting, every station's: `{station, id, chat, reason, status, scope, exp}`.
@@ -1325,8 +1374,11 @@ export class Adb {
     const personal = this.#env.subs().map(({ sub, email }) => {
       const view = this.#env.personal.view(sub);
       const pair = this.#env.pair.state(sub);
-      const approvers = view.standing === "outside" ? personalApprovers(this.#env.personal.approvers(sub), pair) : [];
-      return { ...view, email, pair, approvers };
+      // (whom a try dials, as it began, and whether they are the stations' word alone: views/pair.ts `Trying`'s
+      // `unverified`; with no try, as this device would ask now)
+      const approvers = view.standing === "outside" ? personalApprovers(this.#env.pair.dialled?.(sub) ?? this.#env.personal.approvers(sub), pair) : [];
+      const unverified = approvers.length > 0 && this.#env.pair.unverified?.(sub) === true;
+      return { ...view, email, pair, approvers, ...(unverified ? { approversUnverifiedText: t("core-misc.personal.elsewhereUnverified") } : {}) };
     });
     const toConfirm = this.#allGrants().filter((g) => this.#toConfirm(g)).length;
     return { ...first.value(), on: this.#on, grants: this.grants(), wanted: this.wanted(), known: this.#known, lends, screens, personal, toConfirm };

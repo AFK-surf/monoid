@@ -15,6 +15,8 @@
 # station's archives: scripts/release-deltas.ts); a put after takes the marker as taken, and deletes the staged copy.
 # STILLFAIL_UNSTAGE_MATCH=<words>: only the files whose names have them (a deltas-station job's own platform's
 # package, not the other three's, ~135 MB), the other markers left as they are.
+# STILLFAIL_STAGED_LIST=<path>: append staged keys to <path> instead of deleting them inline, so a caller (CI put)
+# drops them only after the whole job and its sibling release jobs succeed (leaving --failed reruns intact).
 #   release-put.sh [--files | --feeds | --stage | --unstage] <dir>…
 #   release-put.sh --hand <dir> | --unhand <dir> <name>… | --drop <name>…
 #   release-put.sh --clean-uploaded <name> <local copy>
@@ -25,41 +27,78 @@ root=${STILLFAIL_RELEASE_TOOLS_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 # that DNS server gives, not through the machine's own (the proxy on the home network, whose line went down for hours twice on
 # 2026-10-21 and failed two releases' puts; directly the upload is ~4.5 MB/s against ~5.5). Unanswered: as before.
 direct_ips=""
-# (every curl to Cloudflare's API given up when its connection is not made in 15 s or stalls under 1 KB/s for 20 s,
-# the put tried again or wrangler's after: a TLS handshake to the direct address that never finished held the curl
-# for its own default of 300 s, the release's Android and Mac puts 5 minutes each, 2026-10-31)
+# (every curl to Cloudflare's API given up when its connection is not made or stalls under 1 KB/s for 20 s,
+# the put tried again or wrangler's after: a TLS handshake to a blackholed direct IP waited 15 s on every upload and
+# pushed monoid-hand past its 50 s cap in 47549217562/47547733189; fail over direct IPs in 6 s and prefer the last
+# answering route in the parent shell while keeping all candidates as fallbacks)
+direct_limits="--connect-timeout 6 --speed-limit 1024 --speed-time 20"
 limits="--connect-timeout 15 --speed-limit 1024 --speed-time 20"
+prefer_dns=""
 if [ -n "${STILLFAIL_DIRECT_DNS:-}" ]; then
   # (two addresses, the second tried when the first's connection is not made: one alone timed out, main a1159d02f)
   direct_ips=$(dig +short +time=3 +tries=2 @"$STILLFAIL_DIRECT_DNS" api.cloudflare.com A 2>/dev/null | grep -E '^[0-9.]+$' | head -2 | tr '\n' ' ') || direct_ips=""
   if [ -n "$direct_ips" ]; then echo "Cloudflare's API directly, at ${direct_ips%% *}"
   else echo "Cloudflare's API: $STILLFAIL_DIRECT_DNS gave no address; through the machine's own DNS" >&2; fi
 fi
-# curl to Cloudflare's API: at each direct address in turn, then through the machine's own DNS when none answered.
+cf_promote_direct() {
+  other=""
+  for cand in $direct_ips; do [ "$cand" = "$1" ] || other="$other $cand"; done
+  direct_ips="$1$other"
+}
+# curl to Cloudflare's API: tries the preferred route first (direct IPs in order, or machine DNS if DNS last won),
+# falling back to the remaining routes so neither direct IPs nor machine DNS are ever permanently dropped.
 cf_curl() {
-  for ip in $direct_ips; do
+  if [ -n "$prefer_dns" ]; then
     # shellcheck disable=SC2086 # limits is words
-    curl --resolve "api.cloudflare.com:443:$ip" $limits "$@" && return 0
+    if curl $limits "$@"; then
+      return 0
+    fi
+    for ip in $direct_ips; do
+      # shellcheck disable=SC2086 # direct_limits is words
+      if curl --resolve "api.cloudflare.com:443:$ip" $direct_limits "$@"; then
+        prefer_dns=""
+        cf_promote_direct "$ip"
+        return 0
+      fi
+    done
+    return 1
+  fi
+  for ip in $direct_ips; do
+    # shellcheck disable=SC2086 # direct_limits is words
+    if curl --resolve "api.cloudflare.com:443:$ip" $direct_limits "$@"; then
+      cf_promote_direct "$ip"
+      return 0
+    fi
   done
   # shellcheck disable=SC2086 # limits is words
-  curl $limits "$@"
+  if curl $limits "$@"; then
+    prefer_dns=1
+    return 0
+  fi
+  return 1
 }
 # The account the bucket is in, for Cloudflare's API: asked at the start, and again by each try while none was found
 # (empty when the token cannot say): a start that could not reach the API left every try to wrangler, which a release
-# job without cloud/node_modules cannot run (main a1159d02f's android).
+# job without cloud/node_modules cannot run (main a1159d02f's android). Run cf_curl in the parent shell (not $(...))
+# so a working direct IP or DNS fallback discovered here stays promoted for every forked upload below.
 account_id=${CLOUDFLARE_ACCOUNT_ID:-}
 ensure_account_id() {
   [ -z "$account_id" ] || return 0
   [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || return 1
-  account_id=$(cf_curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts" 2>/dev/null \
-    | grep -o '"id":"[0-9a-f]\{32\}"' | head -1 | cut -d'"' -f4) || account_id=""
+  acct_answer=$(mktemp)
+  if cf_curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts" > "$acct_answer" 2>/dev/null; then
+    account_id=$(grep -o '"id":"[0-9a-f]\{32\}"' "$acct_answer" | head -1 | cut -d'"' -f4) || account_id=""
+  else
+    account_id=""
+  fi
+  rm -f "$acct_answer"
   [ -n "$account_id" ]
 }
 ensure_account_id || true
 # The object put straight through Cloudflare's API, as wrangler does it, without its start-up and at the speed the line
 # has (a 148 MB zip took wrangler ~45 s from the CI Mac, whose upload is ~5.5 MB/s): wrangler when that cannot be done.
 # R2's answer names the object's MD5 as it was written (its etag, one request's upload): the same as the file's, it is
-# in the bucket as made, said where STILLFAIL_PUT_RECEIPTS names a directory (apps/mbui/scripts/beta.sh: then not
+# in the bucket as made, said where STILLFAIL_PUT_RECEIPTS names a directory (pion/app/scripts/beta.sh: then not
 # fetched back whole to be compared, 20-105 s of GitHub's runners now and then, main ae77ba19, 2a233edf, 2026-11-02).
 api_put() {
   ensure_account_id || return 1
@@ -241,4 +280,10 @@ for dir in "$@"; do
     for pid in $pids; do wait "$pid" || { echo "not all of $dir was put" >&2; exit 1; }; done
   done
 done
-for key in $staged; do drop "$key" || echo "deleting $key failed: scripts/release-prune.ts deletes it in two days" >&2; done
+if [ -n "${STILLFAIL_STAGED_LIST:-}" ]; then
+  for key in $staged; do
+    printf '%s\n' "$key" >> "$STILLFAIL_STAGED_LIST" || echo "recording $key in $STILLFAIL_STAGED_LIST failed: scripts/release-prune.ts deletes it in two days" >&2
+  done
+else
+  for key in $staged; do drop "$key" || echo "deleting $key failed: scripts/release-prune.ts deletes it in two days" >&2; done
+fi

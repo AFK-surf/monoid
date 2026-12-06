@@ -1,0 +1,275 @@
+import "station_common"
+// Runtime uninstall planning & updates state machine (`09aa2b9d5e` #8861) and
+// station-level `disabledRuntimes` policy (`56d3d84e5b` #8793), 1:1 aligned with
+// `station/src/updates/runtimes.ts`, `station/src/updates/updates.ts`,
+// `station/src/accounts/index.ts`, and `station/src/sessions/config.ts`.
+
+import "base_codec"
+import "nodepath"
+
+pub let CLAUDE_VERSIONS_MARKER : String = "/.local/share/claude/versions/"
+
+pub let REMOVE_CLAUDE_NODE_SCRIPT : String = "const fs=require('fs');const [dir,...links]=process.argv.slice(1);for(const l of links)fs.rmSync(l,{force:true});fs.rmSync(dir,{recursive:true,force:true})"
+
+/// A command found on the station's PATH along with its resolved realpath.
+pub struct FoundCommand {
+  pub on_path : String
+  pub real : String
+}
+
+/// How a runtime is updated or uninstalled from the machine.
+pub struct UninstallHow {
+  pub program : String
+  pub args : Array[String]
+  pub node_bin : Option[String]
+}
+
+/// Why a runtime cannot be uninstalled from the station UI, as an i18n key + args.
+pub struct UninstallUnable {
+  pub key : String
+  pub args : Array[(String, String)]
+}
+
+pub enum UninstallPlan {
+  How(UninstallHow)
+  Unable(UninstallUnable)
+}
+
+/// Pure dependency-injected host filesystem/command lookup for uninstall planning.
+pub struct UninstallHost {
+  pub os_name : String
+  pub sep : String
+  pub home : Option[String]
+  pub node_exec : String
+  pub exists : (String) -> Bool
+  pub is_symlink : (String) -> Bool
+  pub realpath : (String) -> Option[String]
+  pub find_command : (String) -> Option[FoundCommand]
+  pub winget_command : () -> String
+}
+
+fn normalize_slashes(path : String, sep : String) -> String {
+  if sep == "\\" {
+    str_replace_all(path, "\\", "/")
+  } else {
+    path
+  }
+}
+
+pub enum ShimUninstallResult {
+  Found(UninstallHow)
+  NoNpm
+  NoneMatch
+}
+
+// ---------------------------------------------------------------------------
+// Updates Manager Uninstall State Machine (`station/src/updates/updates.ts`)
+// ---------------------------------------------------------------------------
+
+pub struct RuntimeSoftwareItem {
+  pub id : String
+  pub is_station : Bool
+  pub mut installed : Bool
+  pub mut version : Option[String]
+  pub mut latest : Option[String]
+  pub mut checked_channel : Option[String]
+  pub mut updatable : Bool
+  pub mut uninstall : Option[UninstallHow]
+  pub mut unremovable : Option[UninstallUnable]
+  pub mut at : Option[String]
+  pub mut updating : Option[Int64]
+  pub mut progress_key : Option[String]
+  pub mut failed_key : Option[String]
+  pub mut failed_text : Option[String]
+}
+
+pub fn RuntimeSoftwareItem::empty(id : String, is_station : Bool) -> RuntimeSoftwareItem {
+  RuntimeSoftwareItem::{
+    id: id,
+    is_station: is_station,
+    installed: false,
+    version: None,
+    latest: None,
+    checked_channel: None,
+    updatable: false,
+    uninstall: None,
+    unremovable: None,
+    at: None,
+    updating: None,
+    progress_key: None,
+    failed_key: None,
+    failed_text: None,
+  }
+}
+
+pub fn RuntimeSoftwareItem::is_uninstallable(self : RuntimeSoftwareItem) -> Bool {
+  !self.is_station && self.installed && self.uninstall.is_some()
+}
+
+pub enum UninstallRefusal {
+  Closed
+  NoSuchItem(String)
+  Busy(String)
+  StationBusy(String)
+  NotInstalled(String)
+  Unremovable(UninstallUnable)
+  ActiveTurns(String, Int)
+}
+
+pub fn uninstall_refusal_key(r : UninstallRefusal) -> String {
+  match r {
+    UninstallRefusal::Closed => "updates are closed"
+    UninstallRefusal::NoSuchItem(_) => "station.updates.noSuchItem"
+    UninstallRefusal::Busy(_) => "station.updates.uninstallBusy"
+    UninstallRefusal::StationBusy(_) => "station.updates.stationBusyUninstall"
+    UninstallRefusal::NotInstalled(_) => "station.updates.uninstallNotInstalled"
+    UninstallRefusal::Unremovable(u) => u.key
+    UninstallRefusal::ActiveTurns(_, _) => "station.updates.uninstallTurns"
+  }
+}
+
+pub struct RuntimeUpdatesManager {
+  pub mut closed : Bool
+  pub station : RuntimeSoftwareItem
+  pub runtimes : Array[RuntimeSoftwareItem]
+}
+
+pub fn RuntimeUpdatesManager::new() -> RuntimeUpdatesManager {
+  let kinds = runtime_kinds()
+  let items : Array[RuntimeSoftwareItem] = []
+  for i in 0..<kinds.length() {
+    items.push(RuntimeSoftwareItem::empty(runtime_kind_to_str(kinds[i]), false))
+  }
+  RuntimeUpdatesManager::{
+    closed: false,
+    station: RuntimeSoftwareItem::empty("station", true),
+    runtimes: items,
+  }
+}
+
+pub fn RuntimeUpdatesManager::find_runtime(self : RuntimeUpdatesManager, id : String) -> Option[RuntimeSoftwareItem] {
+  for i in 0..<self.runtimes.length() {
+    if self.runtimes[i].id == id {
+      return Some(self.runtimes[i])
+    }
+  }
+  None
+}
+
+/// Begin uninstalling runtime `id` (`Updates.uninstall` in `station/src/updates/updates.ts`).
+/// Enforces all 7 guards: closed, valid runtime id, item not busy, station not busy,
+/// installed, uninstallable, and zero active turns on `kind` (`running_on`).
+pub fn RuntimeUpdatesManager::begin_uninstall(
+  self : RuntimeUpdatesManager,
+  id : String,
+  now_ms : Int64,
+  running_on : (RuntimeKind) -> Int,
+) -> Result[UninstallHow, UninstallRefusal] {
+  if self.closed {
+    return Err(UninstallRefusal::Closed)
+  }
+  let kind = match runtime_kind_from_str(id) {
+    Some(k) => k
+    None => return Err(UninstallRefusal::NoSuchItem(id))
+  }
+  let item = match self.find_runtime(id) {
+    Some(it) => it
+    None => return Err(UninstallRefusal::NoSuchItem(id))
+  }
+  let name = runtime_label(kind)
+  if item.updating.is_some() {
+    return Err(UninstallRefusal::Busy(name))
+  }
+  if self.station.updating.is_some() {
+    return Err(UninstallRefusal::StationBusy(name))
+  }
+  if !item.installed {
+    return Err(UninstallRefusal::NotInstalled(name))
+  }
+  let how = match item.uninstall {
+    Some(h) => h
+    None => {
+      let u = match item.unremovable {
+        Some(un) => un
+        None => UninstallUnable::{
+          key: "station.updates.uninstallElsewhere",
+          args: [("name", name), ("path", match item.at { Some(p) => p, None => "" })],
+        }
+      }
+      return Err(UninstallRefusal::Unremovable(u))
+    }
+  }
+  let turns = running_on(kind)
+  if turns > 0 {
+    return Err(UninstallRefusal::ActiveTurns(name, turns))
+  }
+  item.updating = Some(now_ms)
+  item.progress_key = Some("station.updates.uninstalling")
+  item.failed_key = None
+  item.failed_text = None
+  Ok(how)
+}
+
+// ---------------------------------------------------------------------------
+// Station-level `disabledRuntimes` policy (`56d3d84e5b` #8793)
+// ---------------------------------------------------------------------------
+
+/// Normalize a list of raw runtime names into canonical `runtime_kinds()` order,
+/// deduplicating and dropping unknown runtime strings.
+pub fn normalize_disabled_runtimes(raw : Array[String]) -> Array[RuntimeKind] {
+  let all = runtime_kinds()
+  let out : Array[RuntimeKind] = []
+  for i in 0..<all.length() {
+    let k = all[i]
+    let ks = runtime_kind_to_str(k)
+    if station_common::str_array_contains(raw, ks) {
+      out.push(k)
+    }
+  }
+  out
+}
+
+pub fn normalize_disabled_runtime_names(raw : Array[String]) -> Array[String] {
+  let kinds = normalize_disabled_runtimes(raw)
+  let out : Array[String] = []
+  for i in 0..<kinds.length() {
+    out.push(runtime_kind_to_str(kinds[i]))
+  }
+  out
+}
+
+/// Apply `PUT /runtimes { runtime, enabled }` to the current `disabledRuntimes` list,
+/// returning the canonical ordered list (empty means omit `disabledRuntimes` from `config.json`).
+pub fn apply_disabled_runtime_toggle(
+  current : Array[String],
+  runtime_str : String,
+  enabled : Bool,
+) -> Result[Array[String], String] {
+  let target = match runtime_kind_from_str(runtime_str) {
+    Some(k) => runtime_kind_to_str(k)
+    None => return Err("station.runtimes.badSettings")
+  }
+  let next : Array[String] = []
+  for i in 0..<current.length() {
+    if current[i] != target {
+      next.push(current[i])
+    }
+  }
+  if !enabled {
+    next.push(target)
+  }
+  Ok(normalize_disabled_runtime_names(next))
+}
+
+pub fn is_runtime_disabled(runtime : RuntimeKind, disabled : Array[String]) -> Bool {
+  station_common::str_array_contains(disabled, runtime_kind_to_str(runtime))
+}
+
+/// Refuse if `runtime` is disabled on this station (`station.runtime.disabled`).
+pub fn check_runtime_enabled(runtime : RuntimeKind, disabled : Array[String]) -> Result[Unit, String] {
+  if is_runtime_disabled(runtime, disabled) {
+    Err("station.runtime.disabled:" + runtime_label(runtime))
+  } else {
+    Ok(())
+  }
+}

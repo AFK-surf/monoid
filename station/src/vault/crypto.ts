@@ -2,15 +2,53 @@
 // whether a vault or item version may follow the one kept. The station holds only ciphertext and signatures; what it
 // checks here is who may write what, so a station or cloud taken over cannot add itself to a vault. Pure; the same
 // formats as client/core-ts/src/vault/crypto.ts, tested on the same values (test/fixtures/vault-vectors.json).
-import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman, hkdfSync, randomBytes } from "node:crypto";
-import { canonical, publicKey, signatureOk, type LockState } from "../../../shared/lock.ts";
+import { createCipheriv, createDecipheriv, createHash, hkdfSync } from "node:crypto";
+import { type LockState, deviceEntriesFor } from "../../../shared/lock.ts";
 import * as rules from "../../../shared/rules-runtime.ts";
+import { BOX, type Sig, boxBytes, boxPublic, newBoxPair, openSeal, seal, sealWith, sigOver, sigShapeOk, signedBytes, signedOk, signerOf, signersOf, usableBoxKey } from "../secret-run/seal.ts";
 
-/// A signature as the lock's (no passkeys here): Ed25519 in hex, ES256 as base64url P1363.
-export type Sig = { key: string; alg: "Ed25519" | "ES256"; sig: string };
+export { type Sig, boxBytes, boxPublic, newBoxPair, openSeal, seal, sealWith, signedBytes, signedOk, signerOf, signersOf, usableBoxKey };
 
 /// A device's box key, signed by that device's lock `sign_key`.
-export type BoxCert = { v: 1; ws: string; device: string; box: string; at: number; sig: Sig };
+export type BoxCert = { v: 1; ws: string; device: string; box: string; recovery?: string; at: number; sig: Sig };
+/// A device's explicit per-vault key authorization request (`vault.ask`), signed separately from `BoxCert` so
+/// automatic box-certificate publishing never triggers prompts and asks never bloat `Vault.keys`.
+export type KeyAsk = { v: 1; ws: string; vault: string; device: string; box: string; to?: string; at: number; sig: Sig };
+/// A non-member workspace user's explicit request to join (or withdraw from requesting) a shared workspace vault,
+/// structurally isolated from `KeyAsk` so join requests never trigger global `lockPrompts` popups.
+export type JoinAsk = {
+  v: 1;
+  ws: string;
+  vault: string;
+  sub: string;
+  device: string;
+  box: string;
+  state: "pending" | "cancelled";
+  at: number;
+  sig: Sig;
+};
+/// A workspace vault admin's signed dismissal watermark for a member's join requests up to `upTo`, converging
+/// monotonically across stations. Under current-role verification, a demoted admin's signature becomes inactive.
+export type JoinDismiss = {
+  v: 1;
+  ws: string;
+  vault: string;
+  sub: string;
+  upTo: number;
+  at: number;
+  sig: Sig;
+};
+/// Minimal non-secret summary of a shared workspace vault shown to unjoined workspace members for discovery.
+export type DiscoverableVault = {
+  id: string;
+  ws: string;
+  name: string;
+  scope: "workspace";
+  owner: string;
+  memberCount: number;
+  seq: number;
+  at: number;
+};
 export type Vault = {
   v: 1; ws: string; id: string; seq: number; owner: string; name: string; members: string[]; epoch: number;
   keys: { cert: BoxCert; wrapped: string }[]; recovery?: string; at: number; sig: Sig;
@@ -112,6 +150,9 @@ export type Deny = { v: 1; ws: string; request: string; at: number; sig: Sig };
 /// What each kind of record is signed under.
 export const TAG = {
   box: "stillfail-vault-box/1",
+  ask: "stillfail-vault-ask/1",
+  join: "stillfail-vault-join/1",
+  joinDismiss: "stillfail-vault-join-dismiss/1",
   vault: "stillfail-vault/1",
   item: "stillfail-vault-item/1",
   grant: "stillfail-vault-grant/1",
@@ -129,88 +170,6 @@ export const grantContext = (ws: string, request: string) => `stillfail-vault-gr
 export const saveContext = (ws: string, request: string) => `stillfail-vault-save/1\0${ws}\0${request}`;
 
 const sha256 = (b: Uint8Array | string) => createHash("sha256").update(b).digest();
-
-/// The bytes a record's signature is over: its tag, a NUL, then the sha256 (32 raw bytes) of the record without `sig`.
-export function signedBytes(o: Record<string, unknown>, tag: string): Buffer {
-  const { sig: _, ...rest } = o;
-  return Buffer.concat([Buffer.from(`${tag}\0`), sha256(canonical(rest))]);
-}
-
-/// Whether `o.sig` is its key's signature over `o` under `tag` (which key may sign is the caller's to check).
-export function signedOk(o: { sig: Sig } & Record<string, unknown>, tag: string): boolean {
-  try {
-    return sigOver(o.sig, signedBytes(o, tag));
-  } catch {
-    return false;
-  }
-}
-
-/// Whether `sig` is its key's over `bytes`.
-function sigOver(sig: Sig, bytes: Uint8Array): boolean {
-  try {
-    if (sig === null || typeof sig !== "object" || typeof sig.sig !== "string") return false;
-    const { alg } = publicKey(sig.key);
-    if (sig.alg !== alg) return false;
-    return signatureOk(sig.key, Buffer.from(sig.sig, alg === "Ed25519" ? "hex" : "base64url"), Buffer.from(bytes));
-  } catch {
-    return false;
-  }
-}
-
-// X25519 keys as raw 32 bytes, wrapped in the DER node:crypto takes.
-const PKCS8_X25519 = Buffer.from("302e020100300506032b656e04220420", "hex");
-const SPKI_X25519 = Buffer.from("302a300506032b656e032100", "hex");
-const privateX25519 = (raw: Uint8Array) => createPrivateKey({ key: Buffer.concat([PKCS8_X25519, raw]), format: "der", type: "pkcs8" });
-const publicX25519 = (raw: Uint8Array) => createPublicKey({ key: Buffer.concat([SPKI_X25519, raw]), format: "der", type: "spki" });
-const rawPublic = (priv: Uint8Array) => Buffer.from(createPublicKey(privateX25519(priv)).export({ format: "jwk" }).x!, "base64url");
-
-const BOX = /^x25519:[0-9a-f]{64}$/;
-/// A box key's raw bytes from `x25519:<hex>`; throws when it is not one.
-export function boxBytes(pub: string): Buffer {
-  if (!BOX.test(pub)) throw new Error("not an x25519 key");
-  return Buffer.from(pub.slice(7), "hex");
-}
-
-/// The public half of a raw X25519 private key, as `x25519:<hex>`.
-export const boxPublic = (priv: Uint8Array) => `x25519:${rawPublic(priv).toString("hex")}`;
-
-/// A fresh box key pair.
-export function newBoxPair(): { pub: string; priv: Uint8Array } {
-  const priv = new Uint8Array(randomBytes(32));
-  return { pub: boxPublic(priv), priv };
-}
-
-const SEAL_INFO = "stillfail-vault-seal/1";
-const NONCE0 = Buffer.alloc(12);
-
-function sealKey(shared: Uint8Array, eph: Uint8Array, to: Uint8Array): Buffer {
-  return Buffer.from(hkdfSync("sha256", shared, Buffer.concat([eph, to]), SEAL_INFO, 32));
-}
-
-/// `plain` sealed to the box key `pub` under `context`, with this ephemeral private key (tests pin it; else random).
-export function sealWith(pub: string, plain: Uint8Array, context: string, eph: Uint8Array): string {
-  const to = boxBytes(pub);
-  const ephPub = rawPublic(eph);
-  const shared = diffieHellman({ privateKey: privateX25519(eph), publicKey: publicX25519(to) });
-  const c = createCipheriv("chacha20-poly1305", sealKey(shared, ephPub, to), NONCE0, { authTagLength: 16 });
-  c.setAAD(Buffer.from(context), { plaintextLength: plain.length });
-  return Buffer.concat([ephPub, c.update(plain), c.final(), c.getAuthTag()]).toString("base64url");
-}
-
-/// `plain` sealed to the box key `pub` under `context`: only that key's holder opens it, and only under that context.
-export const seal = (pub: string, plain: Uint8Array, context: string): string => sealWith(pub, plain, context, randomBytes(32));
-
-/// What `seal` sealed to `priv`'s public half under `context`; throws when it is not.
-export function openSeal(priv: Uint8Array, sealed: string, context: string): Uint8Array {
-  const b = Buffer.from(sealed, "base64url");
-  if (b.length < 48) throw new Error("not a seal");
-  const ephPub = b.subarray(0, 32), ct = b.subarray(32, b.length - 16), tag = b.subarray(b.length - 16);
-  const shared = diffieHellman({ privateKey: privateX25519(priv), publicKey: publicX25519(ephPub) });
-  const d = createDecipheriv("chacha20-poly1305", sealKey(shared, ephPub, rawPublic(priv)), NONCE0, { authTagLength: 16 });
-  d.setAAD(Buffer.from(context), { plaintextLength: ct.length });
-  d.setAuthTag(tag);
-  return new Uint8Array(Buffer.concat([d.update(ct), d.final()]));
-}
 
 /// An item's ciphertext: a 12-byte nonce, then ChaCha20-Poly1305 under the vault key with `context` as additional data.
 export function encryptWith(key: Uint8Array, plain: Uint8Array, context: string, nonce: Uint8Array): string {
@@ -242,15 +201,122 @@ const rulesCrypto = {
   recordSigValid: (sig: Sig, tag: string, text: string) => sigOver(sig, Buffer.concat([Buffer.from(`${tag}\0`), sha256(text)])),
 };
 
-/// The member and lock device whose app `sign_key` is `keyId`; null when no app device in the lock signs with it, or
-/// the one that does is not its person's own (one an admin put in under their name: cloud/lock.ts Device `own`).
-export function signerOf(lock: LockState, keyId: string): { sub: string; device: string } | null {
-  return rules.signer_of_js(lock, keyId);
-}
-
 const ULID = "[0-9A-HJKMNP-TV-Z]{26}";
 export const VAULT_ID = new RegExp(`^v_${ULID}$`);
 export const ITEM_ID = new RegExp(`^i_${ULID}$`);
+const HEX32 = /^[0-9a-f]{64}$/;
+const ASK_KEYS = new Set(["v", "ws", "vault", "device", "box", "at", "sig"]);
+const ASK_KEYS_WITH_TO = new Set(["v", "ws", "vault", "device", "box", "to", "at", "sig"]);
+const JOIN_KEYS = new Set(["v", "ws", "vault", "sub", "device", "box", "state", "at", "sig"]);
+const JOIN_DISMISS_KEYS = new Set(["v", "ws", "vault", "sub", "upTo", "at", "sig"]);
+
+/// Why a standalone per-vault key ask record is invalid for `lock`, or null when valid: exact fixed shape
+/// `{v: 1, ws, vault, device, box, to?, at, sig}` with no extra fields, canonical signature encoding matching core-ts,
+/// signed under `TAG.ask` by the device's own lock signing key (`ever`: also accepting historical signing keys).
+export function askOk(lock: LockState, raw: unknown, ever = false): string | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return "a key ask is an object";
+  const keys = Object.keys(raw);
+  const shapeOk =
+    (keys.length === ASK_KEYS.size && keys.every((k) => ASK_KEYS.has(k)))
+    || (keys.length === ASK_KEYS_WITH_TO.size && keys.every((k) => ASK_KEYS_WITH_TO.has(k)));
+  if (!shapeOk) {
+    return "a key ask is {v: 1, ws, vault, device, box, to?, at, sig}";
+  }
+  const a = raw as Partial<KeyAsk>;
+  if (a.v !== 1 || a.ws !== lock.ws) return "a key ask is {v: 1, ws, vault, device, box, to?, at, sig} of this workspace";
+  if (typeof a.vault !== "string" || !VAULT_ID.test(a.vault)) return "a key ask's vault is v_<ULID>";
+  if (typeof a.device !== "string" || !HEX32.test(a.device)) return "a key ask's device is a 32-byte hex id";
+  if (typeof a.box !== "string" || !BOX.test(a.box)) return "a key ask's box is an x25519 key";
+  if (a.to !== undefined && (typeof a.to !== "string" || a.to === "" || a.to.length > 200)) return "a key ask's to is invalid";
+  if (typeof a.at !== "number" || !Number.isSafeInteger(a.at) || a.at < 0) return "a key ask's at is a whole number";
+  if (!sigShapeOk(a.sig)) return "a key ask's sig is invalid";
+  const entries = deviceEntriesFor(lock, a.device);
+  const appDevs = entries.filter((e) => e.device.kind === "app" && lock.members.has(e.device.sub));
+  if (appDevs.length === 0) {
+    return "the key ask's device is not an app device in the lock";
+  }
+  const ownDevs = appDevs.filter((e) => ever || e.device.own);
+  if (ownDevs.length === 0) return "the key ask's device was put in the lock by someone else, not its person";
+  const keyDevs = ownDevs.filter((e) => e.device.sign_key === a.sig!.key || (ever && e.signKeys.includes(a.sig!.key)));
+  if (keyDevs.length === 0) {
+    return "a key ask is signed by its own device's key";
+  }
+  if (!signedOk(a as KeyAsk, TAG.ask)) return "the key ask's signature is invalid";
+  return null;
+}
+
+/// Every member `sub` whose device entry in `lock` authorizes a valid `KeyAsk` `a`.
+export function askOwners(lock: LockState, a: KeyAsk, ever = false): string[] {
+  if (askOk(lock, a, ever) !== null) return [];
+  const out: string[] = [];
+  for (const e of deviceEntriesFor(lock, a.device)) {
+    if (e.device.kind !== "app" || !lock.members.has(e.device.sub)) continue;
+    if (!ever && !e.device.own) continue;
+    if (e.device.sign_key !== a.sig.key && !(ever && e.signKeys.includes(a.sig.key))) continue;
+    if (!out.includes(e.device.sub)) out.push(e.device.sub);
+  }
+  return out;
+}
+
+/// Why a standalone workspace-vault join ask record is invalid for `lock`, or null when valid: exact fixed shape
+/// `{v: 1, ws, vault, sub, device, box, state, at, sig}` signed under `TAG.join` by the applicant's own app device.
+export function joinAskOk(lock: LockState, raw: unknown, ever = false): string | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return "a join ask is an object";
+  const keys = Object.keys(raw);
+  if (keys.length !== JOIN_KEYS.size || !keys.every((k) => JOIN_KEYS.has(k))) {
+    return "a join ask is {v: 1, ws, vault, sub, device, box, state, at, sig}";
+  }
+  const a = raw as Partial<JoinAsk>;
+  if (a.v !== 1 || a.ws !== lock.ws) return "a join ask is of this workspace";
+  if (typeof a.vault !== "string" || !VAULT_ID.test(a.vault)) return "a join ask's vault is v_<ULID>";
+  if (typeof a.sub !== "string" || a.sub === "" || a.sub.length > 200) return "a join ask's sub is invalid";
+  if (typeof a.device !== "string" || !HEX32.test(a.device)) return "a join ask's device is a 32-byte hex id";
+  if (typeof a.box !== "string" || !usableBoxKey(a.box)) return "a join ask's box is a usable x25519 key";
+  if (a.state !== "pending" && a.state !== "cancelled") return "a join ask's state is pending or cancelled";
+  if (typeof a.at !== "number" || !Number.isSafeInteger(a.at) || a.at < 0) return "a join ask's at is a whole number";
+  if (!sigShapeOk(a.sig)) return "a join ask's sig is invalid";
+  const entry = deviceEntriesFor(lock, a.device).find(
+    (e) => e.device.kind === "app" && e.device.sub === a.sub && lock.members.has(e.device.sub),
+  );
+  if (entry === undefined) {
+    return "the join ask's device is not an app device of that member in the lock";
+  }
+  if (!ever && !entry.device.own) return "the join ask's device was put in the lock by someone else, not its person";
+  const had = ever ? entry.signKeys : [];
+  if (entry.device.sign_key !== a.sig.key && !(ever && had.includes(a.sig.key))) {
+    return "a join ask is signed by its own device's key";
+  }
+  if (!signedOk(a as JoinAsk, TAG.join)) return "the join ask's signature is invalid";
+  return null;
+}
+
+/// Why an admin's signed join-request dismissal is invalid for `lock` and `vault`, or null when valid.
+/// Note: checks the signer's *current* admin/owner role in `lock` and membership in `vault`; if that admin is later
+/// demoted or removed from `vault`, their previously signed dismissal becomes inactive on subsequent verification.
+export function joinDismissOk(lock: LockState, vault: Vault, raw: unknown): string | null {
+  if (vault.scope !== "workspace" || vault.deleted) return "join dismiss applies only to active workspace vaults";
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return "a join dismiss is an object";
+  const keys = Object.keys(raw);
+  if (keys.length !== JOIN_DISMISS_KEYS.size || !keys.every((k) => JOIN_DISMISS_KEYS.has(k))) {
+    return "a join dismiss is {v: 1, ws, vault, sub, upTo, at, sig}";
+  }
+  const d = raw as Partial<JoinDismiss>;
+  if (d.v !== 1 || d.ws !== lock.ws || d.vault !== vault.id) return "a join dismiss is for this workspace vault";
+  if (typeof d.sub !== "string" || d.sub === "" || d.sub.length > 200) return "a join dismiss's sub is invalid";
+  if (typeof d.upTo !== "number" || !Number.isSafeInteger(d.upTo) || d.upTo < 0) return "a join dismiss's upTo is a whole number";
+  if (typeof d.at !== "number" || !Number.isSafeInteger(d.at) || d.at < 0) return "a join dismiss's at is a whole number";
+  if (!sigShapeOk(d.sig)) return "a join dismiss's sig is invalid";
+  const signers = signersOf(lock, d.sig.key);
+  const inVault = signers.filter((s) => vault.members.includes(s.sub));
+  if (inVault.length === 0) return "only a managing member of the vault may dismiss join requests";
+  const hasAdmin = inVault.some((s) => {
+    const role = lock.members.get(s.sub)?.role;
+    return role === "owner" || role === "admin";
+  });
+  if (!hasAdmin) return "only a workspace owner or admin may dismiss join requests";
+  if (!signedOk(d as JoinDismiss, TAG.joinDismiss)) return "the join dismiss's signature is invalid";
+  return null;
+}
 
 /// Why a box certificate is not a lock app device's for `ws`, or null when it is: one of its person's own (an admin's
 /// put in under their name is sealed nothing). `ever`: a vault's keys, signed by any signing key that device has had
@@ -258,19 +324,40 @@ export const ITEM_ID = new RegExp(`^i_${ULID}$`);
 /// key sealed to it under its certificate from before; 2026-11-03); and a device that is no longer its person's own
 /// keeps the key it was given, which the owner's own device signed into the vault (its new versions keep it).
 export function certOk(lock: LockState, cert: BoxCert, ever = false): string | null {
-  // The certificate rule reads only this device, its member and its own signing-key history. Give the rules bridge
-  // just those entries; otherwise it copies every member and device before checking each individual certificate.
+  // The certificate rule reads only entries for this device id, their members and their signing-key history. Give the
+  // rules bridge just those entries; otherwise it copies every member and device before checking each certificate.
   const id = typeof cert?.device === "string" ? cert.device : null;
   const device = id === null ? undefined : lock.devices.get(id);
-  const member = device === undefined ? undefined : lock.members.get(device.sub);
+  const extra = id === null || lock.extraDevices === undefined
+    ? []
+    : lock.extraDevices.filter((e) => e.device.id === id).map((e) => ({ device: e.device, signKeys: ever ? e.signKeys : [] }));
+  const members = new Map<string, unknown>();
+  if (device !== undefined && lock.members.has(device.sub)) members.set(device.sub, lock.members.get(device.sub));
+  for (const e of extra) {
+    if (lock.members.has(e.device.sub)) members.set(e.device.sub, lock.members.get(e.device.sub));
+  }
   // A newly published certificate must use the current key; historical keys matter only for `ever`.
   const keys = !ever || id === null ? undefined : lock.signKeys.get(id);
   return rules.cert_ok_js({
     ws: lock.ws,
     devices: new Map(id !== null && device !== undefined ? [[id, device]] : []),
-    members: new Map(device !== undefined && lock.members.has(device.sub) ? [[device.sub, member]] : []),
+    members,
     signKeys: new Map(id !== null && keys !== undefined ? [[id, keys]] : []),
+    ...(extra.length > 0 ? { extraDevices: extra } : {}),
   }, cert, ever, rulesCrypto);
+}
+
+/// Every member `sub` whose device entry in `lock` authorizes a valid box certificate `cert`.
+export function certOwners(lock: LockState, cert: BoxCert, ever = false): string[] {
+  if (certOk(lock, cert, ever) !== null) return [];
+  const out: string[] = [];
+  for (const e of deviceEntriesFor(lock, cert.device)) {
+    if (e.device.kind !== "app" || !lock.members.has(e.device.sub)) continue;
+    if (!ever && !e.device.own) continue;
+    if (e.device.sign_key !== cert.sig.key && !(ever && e.signKeys.includes(cert.sig.key))) continue;
+    if (!out.includes(e.device.sub)) out.push(e.device.sub);
+  }
+  return out;
 }
 
 /// Why `next` may not follow `prev` (null: it is the vault's first version), or null when it may. `copy`: a later

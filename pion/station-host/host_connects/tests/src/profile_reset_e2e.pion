@@ -1,0 +1,229 @@
+import "base_codec"
+import "host_runtime"
+import "host_sessions"
+
+// What an allowance's reset runs on, on real files and a real token endpoint (host_sessions profile_reset.pion,
+// claude_oauth.pion): Codex's app-server on the station's environment less what would sign it in elsewhere
+// (codex.ts `SCRUBBED`), its profile's own over it; a Claude login renewed as oauth.ts `renew` renews it, under Claude
+// Code's locks, saved where it was, 0600, a refused renewal leaving the login as it was.
+
+fn str_of(j : base_codec::Json, key : String) -> String { match base_codec::json_get(j, key) { Some(Str(v)) => v; _ => "<none>" } }
+
+fn env_of(set : Map[String, String], key : String) -> String { set.get(key).unwrap_or("<none>") }
+
+fn test_codex_reset_launch(w : World, base : String) -> Result[Unit, String] {
+  let data = base + "/codex-reset"
+  if !fs_mkdir_p(w, data) { return Err("mkdir") }
+  fs_write(w, data + "/config.json", "{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"home\":\"homes/cx\",\"access\":{\"kind\":\"subscription\"},\"env\":{\"FOO\":\"bar\"}}]}")?
+  let station = [("OPENAI_API_KEY", "sk-station"), ("CODEX_HOME", "/elsewhere"), ("PATH", "/usr/bin:/bin"), ("STILLFAIL_MESH_FRONT", "/run/front.sock"), ("HTTPS_PROXY", "http://proxy:8080")]
+  let raw = base_codec::json_obj([("id", base_codec::json_str("cx"))])
+  let (argv, env, home) = host_sessions::codex_reset_launch(w, data, raw, station)?
+  if argv.length() < 2 || argv[0] != "codex" || argv[1] != "app-server" { return Err("argv: " + argv.join(" ")) }
+  if home != data + "/homes/cx" || !fs_exists(w, home) { return Err("home: " + home) }
+  if env.contains("OPENAI_API_KEY") { return Err("the station's OpenAI key reached Codex's reset") }
+  if env.contains("STILLFAIL_MESH_FRONT") { return Err("the station's own variable reached Codex's reset") }
+  if env_of(env, "CODEX_HOME") != home { return Err("CODEX_HOME: " + env_of(env, "CODEX_HOME")) }
+  if env_of(env, "FOO") != "bar" || env_of(env, "PATH") != "/usr/bin:/bin" { return Err("profile's and station's own variables lost") }
+  if !env_of(env, "NO_PROXY").contains("127.0.0.1") { return Err("this machine not kept out of the proxy: " + env_of(env, "NO_PROXY")) }
+  Ok(())
+}
+
+// A token endpoint answering each request with `status` and `body`, telling what it was asked.
+fn serve_tokens(w : World, listener : Int, answers : Array[(Int, String)], asked : Channel[String], srv_stop : AtomicInt) -> Unit {
+  for answer in answers {
+    if srv_stop.load() != 0 { return }
+    let fd = tcp_accept(w, listener)
+    if fd < 0 { return }
+    if srv_stop.load() != 0 { tcp_close(w, fd); return }
+    let sb = StringBuilder::new()
+    let mut want = -1
+    while true {
+      let got = tcp_read(w, fd, 65536)
+      if got == "" { break }
+      sb.write_string(got)
+      let text = sb.to_string()
+      let head = text.index_of("\r\n\r\n")
+      if head >= 0 && want < 0 {
+        let lower = text.slice(0, head).replace("Content-Length", "content-length")
+        let at = lower.index_of("content-length:")
+        want = if at >= 0 { lower.slice(at + 15, head).split("\r\n")[0].trim().to_int().unwrap_or(0) } else { 0 }
+        want = want + head + 4
+      }
+      if want >= 0 && text.length() >= want { break }
+    }
+    let text = sb.to_string()
+    let _ = asked.send(text.slice(text.index_of("\r\n\r\n") + 4, text.length()))
+    let (status, body) = answer
+    let _ = tcp_write(w, fd, "HTTP/1.1 " + status.to_string() + " X\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+    tcp_close(w, fd)
+  }
+}
+
+fn creds(token : String, refresh : String, expires : Int64) -> String {
+  "{\"claudeAiOauth\":{\"accessToken\":\"" + token + "\",\"refreshToken\":\"" + refresh + "\",\"expiresAt\":" + expires.to_string() + ",\"scopes\":[\"user:inference\",\"user:profile\"]},\"other\":1}"
+}
+
+fn test_claude_renewal(w : World, base : String) -> Result[Unit, String] {
+  let dir = base + "/claude-home"
+  if !fs_mkdir_p(w, dir) { return Err("mkdir") }
+  let stop = host_runtime::CancelToken::new()
+  let now = clock_now_ms(w)
+  fs_write(w, dir + "/.credentials.json", creds("tok-1", "ref-1", now + 3600000L))?
+  // A login that lasts and is not refused: given as it is, nothing asked.
+  let first = host_sessions::claude_oauth_token_at(w, stop, "http://127.0.0.1:9/never", dir, false, "", "")?
+  if first != "tok-1" { return Err("kept token: " + first) }
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen") }
+  let port = tcp_local_port(w, listener)
+  let url = "http://127.0.0.1:" + port.to_string() + "/v1/oauth/token"
+  let asked : Channel[String] = Channel::new(4)
+  let result : Channel[Result[Unit, String]] = Channel::new(1)
+  let srv_stop = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      serve_tokens(w, listener, [
+        (200, "{\"access_token\":\"tok-2\",\"refresh_token\":\"ref-2\",\"expires_in\":7200,\"scope\":\"user:inference user:profile\"}"),
+        (400, "{\"error\":\"invalid_grant\"}"),
+        (503, "{\"error\":\"temporarily_unavailable\"}"),
+      ], asked, srv_stop)
+    })
+    let res = renewals(w, stop, url, dir, asked)
+    srv_stop.store(1)
+    let wake_fd = tcp_connect(w, "127.0.0.1", port)
+    if wake_fd >= 0 { tcp_close(w, wake_fd) }
+    let _ = result.send(res)
+  })
+  tcp_close(w, listener)
+  result.recv().unwrap_or(Err("no outcome"))
+}
+
+fn renewals(w : World, stop : host_runtime::CancelToken, url : String, dir : String, asked : Channel[String]) -> Result[Unit, String] {
+  // Refused by its provider: renewed with its refresh token, kept where it was with what else it had, 0600.
+  let renewed = host_sessions::claude_oauth_token_at(w, stop, url, dir, false, "tok-1", "2.1.0")?
+  if renewed != "tok-2" { return Err("renewed: " + renewed) }
+  let sent = match base_codec::json_parse(asked.recv().unwrap_or("")) { Ok(j) => j; Err(_) => return Err("no request") }
+  if str_of(sent, "refresh_token") != "ref-1" || str_of(sent, "grant_type") != "refresh_token" { return Err("asked: " + base_codec::json_stringify(sent)) }
+  if str_of(sent, "scope") != "user:inference user:profile" { return Err("scope not asked") }
+  let kept = match base_codec::json_parse(fs_read(w, dir + "/.credentials.json")?) { Ok(j) => j; Err(_) => return Err("unreadable") }
+  let oauth = base_codec::json_get(kept, "claudeAiOauth").unwrap_or(base_codec::json_null())
+  if str_of(oauth, "accessToken") != "tok-2" || str_of(oauth, "refreshToken") != "ref-2" { return Err("not saved: " + base_codec::json_stringify(kept)) }
+  if base_codec::json_stringify(base_codec::json_get(kept, "other").unwrap_or(base_codec::json_null())) != "1" { return Err("what else the login had was lost") }
+  if fs_exists(w, dir + "/.oauth_refresh.lock") || fs_exists(w, dir + ".lock") { return Err("a lock was left") }
+  // 400 refused -> classified as refused (400), login left as it was.
+  match host_sessions::claude_oauth_token_at(w, stop, url, dir, false, "tok-2", "") {
+    Ok(t) => return Err("a refused renewal gave " + t)
+    Err(e) => if !e.contains("refused (400)") { return Err("expected refused (400), got: " + e) }
+  }
+  // 503 unavailable -> classified as unavailable (503), distinct from RenewRefused.
+  match host_sessions::claude_oauth_token_at(w, stop, url, dir, false, "tok-2", "") {
+    Ok(t) => return Err("a 503 renewal gave " + t)
+    Err(e) => if !e.contains("unavailable (503)") { return Err("expected unavailable (503), got: " + e) }
+  }
+  let after = fs_read(w, dir + "/.credentials.json")?
+  if !after.contains("\"tok-2\"") || !after.contains("\"ref-2\"") { return Err("a refused renewal changed the login") }
+  Ok(())
+}
+
+// End-to-end wiring test for `host_sessions::check_profile_full(..., recheck=false|true)` against a local HTTP server:
+// - models=200 + recheck=false -> "ok" (zero token POSTs)
+// - models=200 + recheck=true + token=400 -> "login" (kills `recheck=false` & `st == 400` mutations)
+// - models=200 + recheck=true + token=503 -> "ok" (transient 503 leaves working models listing standing)
+fn test_check_profile_full_recheck_e2e(w : World, base : String) -> Result[Unit, String] {
+  let data = base + "/recheck-data"
+  let home = data + "/homes/c1"
+  let bin = base + "/recheck-bin"
+  if !fs_mkdir_p(w, home) || !fs_mkdir_p(w, bin) { return Err("mkdir recheck dirs") }
+  let fake_claude = bin + "/claude"
+  fs_write(w, fake_claude, "#!/bin/sh\nprintf '{\"loggedIn\":true,\"email\":\"a@x.com\",\"subscriptionType\":\"max\"}\\n'\n")?
+  let _ = chmod(fake_claude.as_cstr(), 493)
+  let now = clock_now_ms(w)
+  fs_write(w, home + "/.credentials.json", creds("tok-live", "ref-live", now + 3600000L))?
+
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen recheck") }
+  let port = tcp_local_port(w, listener)
+  let origin = "http://127.0.0.1:" + port.to_string()
+  let asked : Channel[String] = Channel::new(8)
+  let old_path = env_get(w, "PATH").unwrap_or("/usr/bin:/bin")
+  let new_path = bin + ":" + old_path
+  let _ = setenv("PATH".as_cstr(), new_path.as_cstr(), 1)
+  let _ = setenv("STILLFAIL_ANTHROPIC_API".as_cstr(), origin.as_cstr(), 1)
+  let _ = setenv("STILLFAIL_CLAUDE_TOKEN_URL".as_cstr(), (origin + "/v1/oauth/token").as_cstr(), 1)
+
+  let stop = host_runtime::CancelToken::new()
+  let prof = match base_codec::json_parse("{\"id\":\"c1\",\"runtime\":\"claude\",\"home\":\"homes/c1\",\"machine\":false,\"access\":{\"kind\":\"subscription\"}}") {
+    Ok(j) => j
+    Err(e) => { tcp_close(w, listener); return Err(e) }
+  }
+  let outcome : Channel[Result[Unit, String]] = Channel::new(1)
+  let srv_stop = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // 1) recheck=false: GET /v1/models -> 200
+      // 2) recheck=true (400): GET /v1/models -> 200, POST /v1/oauth/token -> 400
+      // 3) recheck=true (503): GET /v1/models -> 200, POST /v1/oauth/token -> 503
+      let answers = [
+        (200, "{\"data\":[{\"id\":\"claude-opus-5-5\"}]}"),
+        (200, "{\"data\":[{\"id\":\"claude-opus-5-5\"}]}"),
+        (400, "{\"error\":\"invalid_grant\"}"),
+        (200, "{\"data\":[{\"id\":\"claude-opus-5-5\"}]}"),
+        (503, "{\"error\":\"unavailable\"}"),
+      ]
+      for answer in answers {
+        if srv_stop.load() != 0 { break }
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if srv_stop.load() != 0 { tcp_close(w, fd); break }
+        let sb = StringBuilder::new()
+        let mut want = -1
+        while true {
+          let got = tcp_read(w, fd, 65536)
+          if got == "" { break }
+          sb.write_string(got)
+          let text = sb.to_string()
+          let head = text.index_of("\r\n\r\n")
+          if head >= 0 && want < 0 {
+            let lower = text.slice(0, head).replace("Content-Length", "content-length")
+            let at = lower.index_of("content-length:")
+            want = if at >= 0 { lower.slice(at + 15, head).split("\r\n")[0].trim().to_int().unwrap_or(0) } else { 0 }
+            want = want + head + 4
+          }
+          if want >= 0 && text.length() >= want { break }
+        }
+        let text = sb.to_string()
+        let _ = asked.send(text)
+        let (status, body) = answer
+        let _ = tcp_write(w, fd, "HTTP/1.1 " + status.to_string() + " X\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+        tcp_close(w, fd)
+      }
+    })
+    let res : Result[Unit, String] = {
+      let c_no = host_sessions::check_profile_full(w, stop, data, prof, false)
+      if str_of(c_no, "state") != "ok" { Err("recheck=false expected ok, got: " + base_codec::json_stringify(c_no)) }
+      else {
+        let c_400 = host_sessions::check_profile_full(w, stop, data, prof, true)
+        if str_of(c_400, "state") != "login" { Err("recheck=true with 400 expected login, got: " + base_codec::json_stringify(c_400)) }
+        else {
+          let c_503 = host_sessions::check_profile_full(w, stop, data, prof, true)
+          if str_of(c_503, "state") != "ok" { Err("recheck=true with 503 expected ok, got: " + base_codec::json_stringify(c_503)) }
+          else { Ok(()) }
+        }
+      }
+    }
+    srv_stop.store(1)
+    let wake_fd = tcp_connect(w, "127.0.0.1", port)
+    if wake_fd >= 0 { tcp_close(w, wake_fd) }
+    let _ = outcome.send(res)
+  })
+  let _ = setenv("PATH".as_cstr(), old_path.as_cstr(), 1)
+  let _ = unsetenv("STILLFAIL_ANTHROPIC_API".as_cstr())
+  let _ = unsetenv("STILLFAIL_CLAUDE_TOKEN_URL".as_cstr())
+  tcp_close(w, listener)
+  outcome.recv().unwrap_or(Err("no recheck outcome"))
+}
+
+pub fn run_profile_reset(w : World, base : String) -> Result[Unit, String] {
+  test_codex_reset_launch(w, base)?
+  test_claude_renewal(w, base)?
+  test_check_profile_full_recheck_e2e(w, base)
+}

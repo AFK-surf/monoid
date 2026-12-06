@@ -6,6 +6,7 @@
 // for their rate or failed, and the sockets' openings refused or slow (index.ts).
 import { DurableObject } from "cloudflare:workers";
 import { clock, nowSeconds, readText, reply } from "./auth";
+import { extractClientMetrics } from "./client-metrics";
 import { header, publicOrigins, signedMessages } from "./compat";
 import { sockets } from "./directory";
 import type { Env } from "./env";
@@ -39,10 +40,19 @@ export function parseTraceparent(header: string | null): TraceParent | null {
 export const NOTES_HEADER = "x-stillfail-span";
 export type SpanNotes = Record<string, string | number>;
 
-/** The answer with `notes` for its span. */
+/**
+ * The answer with `notes` for its span. One whose headers may not change (what a Durable Object's or any `fetch`
+ * answered) is answered anew with them, its body and socket the same.
+ */
 export function noted(response: Response, notes: SpanNotes): Response {
-  response.headers.set(NOTES_HEADER, JSON.stringify(notes));
-  return response;
+  try {
+    response.headers.set(NOTES_HEADER, JSON.stringify(notes));
+    return response;
+  } catch {
+    const headers = new Headers(response.headers);
+    headers.set(NOTES_HEADER, JSON.stringify(notes));
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers, webSocket: response.webSocket });
+  }
 }
 
 /** The answer without its notes, and the notes (none if it has none or they do not read). */
@@ -200,7 +210,7 @@ export async function stationSender(request: Request, env: Env, body: string, ta
 }
 
 /** POST /v1/telemetry/traces: a batch of spans (OTLP JSON), passed on to Google Cloud. `account` is the signed-in sender, if any. */
-export async function receiveTraces(request: Request, env: Env, account: string | null): Promise<Response> {
+export async function receiveTraces(request: Request, env: Env, account: string | null, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response> {
   if (request.headers.get("content-type")?.split(";")[0] !== "application/json") return reply({ error: "invalid_request" }, 400);
   let body: string;
   try {
@@ -221,14 +231,36 @@ export async function receiveTraces(request: Request, env: Env, account: string 
   try {
     value = JSON.parse(body);
     if (!Array.isArray(value.resourceSpans)) throw new Error("shape");
-    for (const resource of value.resourceSpans) for (const scope of resource.scopeSpans ?? []) spans += scope.spans?.length ?? 0;
+    for (const resource of value.resourceSpans) {
+      if (!resource || typeof resource !== "object" || Array.isArray(resource)) throw new Error("shape");
+      if (resource.resource != null && (typeof resource.resource !== "object" || Array.isArray(resource.resource))) throw new Error("shape");
+      if (resource.scopeSpans != null && !Array.isArray(resource.scopeSpans)) throw new Error("shape");
+      for (const scope of resource.scopeSpans ?? []) {
+        if (!scope || typeof scope !== "object" || Array.isArray(scope)) throw new Error("shape");
+        if (scope.spans != null && !Array.isArray(scope.spans)) throw new Error("shape");
+        spans += scope.spans?.length ?? 0;
+      }
+    }
   } catch {
     return reply({ error: "invalid_request" }, 400);
   }
   if (spans > MAX_SPANS) return reply({ error: "too_large" }, 413);
-  if (!env.GCP_TELEMETRY) return reply({ error: "telemetry_not_configured" }, 503);
   withNetwork(request, value.resourceSpans!);
-  return (await toGoogle(env, "traces", value)) ? reply({ ok: true }, 202) : reply({ error: "telemetry_unavailable" }, 502);
+  if (env.GCP_TELEMETRY) {
+    if (!(await toGoogle(env, "traces", value))) return reply({ error: "telemetry_unavailable" }, 502);
+  } else if (account === null) {
+    return reply({ error: "telemetry_not_configured" }, 503);
+  }
+  // Clients retry non-2xx batches. Only an accepted batch contributes to the dashboard.
+  if (account !== null) {
+    const delta = extractClientMetrics(value.resourceSpans!, request.cf);
+    if (delta !== null) {
+      const recorded = env.RELAY_LOAD.getByName("primary").recordClientMetrics(delta).catch(() => undefined);
+      if (ctx) ctx.waitUntil(recorded);
+      else await recorded;
+    }
+  }
+  return reply({ ok: true }, 202);
 }
 
 /** Puts the network the batch came from (`networkOf`) on each of its resources; none if Cloudflare said nothing of where it came from. */

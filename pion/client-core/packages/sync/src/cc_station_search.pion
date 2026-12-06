@@ -1,0 +1,403 @@
+// What a search finds on a station (`stationSearch { station, q, kind?, limit?, archived? }`), 1:1 with
+// `client/core-ts/src/station/sync.ts` `searchShown` / `#search` / `searchPaused` / `searchHidden` and
+// `client/core-ts/src/station/topics.ts` (`case "stationSearch"`): asked a moment after the words stop changing, while
+// shown, and again each time it is shown; held in memory while shown, the station's answer as it came; let go as it is
+// no longer shown. A station that refused it (4xx: one from before search) is not asked again while shown.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "outbox"
+
+let SEARCH_STALE_MS : Int = 2000
+
+/// How long the words must stay as they are before a station is asked (`SEARCH_SETTLE_MS`).
+let SEARCH_SETTLE_MS : Int = 150
+
+/// One search of a station's, by its topic's key.
+struct SearchHeld {
+  station : String
+  topic : protocol::Topic
+  /// The station's answer, as it came.
+  mut found : Option[base_codec::Json]
+  /// Why it was not answered: the status (0 where none came) and the error said.
+  mut refused : Option[(Int, protocol::CoreError)]
+  /// The ask on its way (its number), 0 where none is.
+  mut asking : Int64
+  /// The `authGen` of its station's workspace what it holds was asked in.
+  mut gen : Int
+  mut stale : Bool
+  mut refresh_after : Bool
+  mut flight : Option[(Array[Bool], RequestHandle)]
+}
+
+/// The searches of every station held while shown (`link.memory`, `link.errors`, `#searches`, `#searchTimers`).
+struct StationSearches {
+  held : Map[String, SearchHeld]
+  subchats : Map[String, Array[protocol::Topic]]
+  readers : Map[String, Int]
+  local : Map[String, LocalSearch]
+  ready : outbox::FrameOutbox[SearchReply]
+  mut next : Int64
+}
+
+struct SearchReply {
+  key : String
+  serial : Int64
+  epoch : Int64
+  answer : effect::Exit[HttpReply]
+}
+
+fn StationSearches::new(wake : () -> Unit) -> StationSearches {
+  StationSearches::{ held: Map::new(), subchats: Map::new(), readers: Map::new(), local: Map::new(), ready: outbox::FrameOutbox::new(wake), next: 0L }
+}
+
+fn SearchHeld::cancel(self : SearchHeld) -> Unit {
+  self.asking = 0L
+  self.refresh_after = false
+  match self.flight {
+    Some((active, handle)) => {
+      self.flight = None
+      active[0] = false
+      handle.cancel()
+    }
+    None => ()
+  }
+}
+
+fn StationSearches::drop(self : StationSearches, key : String) -> Unit {
+  match self.held.get(key) {
+    Some(h) => {
+      self.held.remove(key)
+      h.cancel()
+    }
+    None => ()
+  }
+}
+
+fn StationSearches::drop_station(self : StationSearches, station : String) -> Unit {
+  for key in self.held.keys() {
+    match self.held.get(key) {
+      Some(h) if h.station == station => self.drop(key)
+      _ => ()
+    }
+  }
+}
+
+fn StationSearches::clear(self : StationSearches) -> Unit {
+  for key in self.held.keys() {
+    self.drop(key)
+  }
+  self.subchats.clear()
+  self.readers.clear()
+  self.local.clear()
+  self.ready.clear()
+}
+
+fn ClientCore::search_station_attached(self : ClientCore, station : String) -> Unit {
+  for topic in self.all_active_topics() {
+    if topic.name == "stationSearch" && topic_text(topic, "station") == station {
+      if self.station_searches.held.get(protocol::topic_key(topic)).is_none() {
+        self.search_shown(topic, false)
+      }
+    } else if topic.name == "chatSubchats" && self.link_up(station) {
+      for child in self.station_searches.subchats.get(protocol::topic_key(topic)).unwrap_or([]) {
+        if topic_text(child, "station") == station && self.station_searches.held.get(protocol::topic_key(child)).is_none() {
+          self.search_shown(child, false)
+        }
+      }
+    }
+  }
+  self.push_subs_where(fn(topic : protocol::Topic) -> Bool {
+    topic.name == "search" && self.search_matches_station(topic, station)
+  })
+}
+
+/// Forget the result and its dependent readers before any late station reply can be taken.
+fn ClientCore::drop_station_searches(self : ClientCore, owns : (String) -> Bool) -> Array[String] {
+  let affected : Array[String] = []
+  for parent in self.station_searches.subchats.keys() {
+    let old = self.station_searches.subchats.get(parent).unwrap_or([])
+    let next : Array[protocol::Topic] = []
+    for child in old {
+      if !owns(topic_text(child, "station")) { next.push(child) }
+    }
+    if old.length() != next.length() {
+      affected.push(parent)
+      self.replace_subchat_searches(parent, next)
+    }
+  }
+  for key in self.station_searches.held.keys() {
+    match self.station_searches.held.get(key) {
+      Some(held) if owns(held.station) => self.station_searches.drop(key)
+      _ => ()
+    }
+  }
+  affected
+}
+
+/// What a station is asked for a search (`#search`): `GET /search?q=&kinds=&limit=&archived=1&again=1`.
+fn station_search_path(topic : protocol::Topic, again : Bool) -> String {
+  let params : Array[String] = ["q=" + encode_uri_component(topic_text(topic, "q"))]
+  match topic.param("kind") {
+    Some(base_codec::Json::Str(k)) => params.push("kinds=" + encode_uri_component(k))
+    _ => ()
+  }
+  match topic.param("limit") {
+    Some(base_codec::Json::Num(n, _)) => params.push("limit=" + n.to_int().to_string())
+    _ => ()
+  }
+  match topic.param("archived") {
+    Some(base_codec::Json::Bool(true)) => params.push("archived=1")
+    _ => ()
+  }
+  if again {
+    params.push("again=1")
+  }
+  "/search?" + params.join("&")
+}
+
+/// A search shown (subscribed to, `searchShown`): those of its station no longer shown let go, its ask begun again
+/// after SEARCH_SETTLE_MS (what was found before shown meanwhile); a station that refused it is not asked again.
+fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : Bool) -> Unit {
+  let st = topic_text(topic, "station")
+  let key = protocol::topic_key(topic)
+  if !self.station_read_open(st) || self.station_transport_of(st).is_none() {
+    self.station_searches.drop(key)
+    return
+  }
+  let keys = self.station_searches.held.keys()
+  for i in 0..<keys.length() {
+    match self.station_searches.held.get(keys[i]) {
+      Some(h) => if h.station == st && keys[i] != key && !self.topic_held_now(keys[i]) {
+        self.station_searches.drop(keys[i])
+      }
+      None => ()
+    }
+  }
+  let h = match self.station_searches.held.get(key) {
+    Some(h) => h
+    None => {
+      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st), stale: false, refresh_after: false, flight: None }
+      self.station_searches.held.set(key, h)
+      h
+    }
+  }
+  // (what was found or refused in an authorization before this one is none, and asked anew)
+  let gen = self.station_gen(st)
+  if h.gen != gen {
+    h.found = None
+    h.refused = None
+    h.cancel()
+    h.gen = gen
+  }
+  match h.refused {
+    // (a station from before search refuses it as it is: not asked again while shown)
+    Some((status, _)) => if status >= 400 && status < 500 {
+      return
+    }
+    None => ()
+  }
+  if h.asking != 0L {
+    if again {
+      h.refresh_after = true
+    }
+    return
+  }
+  // A refresh leaves the last answer visible.
+  h.refused = None
+  self.station_searches.next += 1L
+  let n = self.station_searches.next
+  h.asking = n
+  let _ = self.rt.fork_quiet_named("search-settle:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: debounce search typing (`SEARCH_SETTLE_MS`)
+    effect::sleep_k(SEARCH_SETTLE_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) { self.search_ask(key, n, again) }
+      fk(ex)
+    })
+  })
+}
+
+/// The ask `n` of search `key` once its words settled (`#search`): sent only while it is still the latest and shown,
+/// its station may be read and its transport is mounted; what it brings held only while both still stand.
+fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bool) -> Unit {
+  let h = match self.station_searches.held.get(key) {
+    Some(h) => h
+    None => return
+  }
+  if h.asking != n {
+    return
+  }
+  if !self.topic_held_now(key) {
+    self.station_searches.drop(key)
+    return
+  }
+  let st = h.station
+  if h.gen != self.station_gen(st) || !self.station_read_open(st) {
+    self.station_searches.drop(key)
+    return
+  }
+  let transport = match self.station_transport_of(st) {
+    Some(t) => t
+    None => {
+      self.station_searches.drop(key)
+      return
+    }
+  }
+  let active = [true]
+  let replies = self.station_searches.ready
+  let epoch = self.account_epoch
+  // The request owns only its cancellation flag and the reply queue. It does not hold the core or its search entry.
+  let handle = transport.request_cancelable_k(
+    self.rt, "search:" + st, "GET", station_search_path(h.topic, again),
+    [("accept", "application/json")], Bytes::new(0),
+    fn(ex : effect::Exit[HttpReply]) {
+      if active[0] {
+        replies.tell(SearchReply::{ key, serial: n, epoch, answer: ex })
+      }
+    },
+    before=fn() -> Bool { active[0] },
+  )
+  h.flight = Some((active, handle))
+}
+
+/// Apply completed searches after handing ownership of their transport callbacks back to the core.
+fn ClientCore::search_replies(self : ClientCore) -> Unit {
+  for reply in self.station_searches.ready.take() {
+    let key = reply.key
+    let h = match self.station_searches.held.get(key) {
+      Some(h) if reply.epoch == self.account_epoch && h.asking == reply.serial => h
+      _ => continue
+    }
+    h.flight = None
+    h.asking = 0L
+    if h.gen != self.station_gen(h.station) || !self.station_read_open(h.station) || !self.topic_held_now(key) {
+      self.station_searches.drop(key)
+      continue
+    }
+    match reply.answer {
+      effect::Exit::Succeeded(r) => {
+        let text = bytes_to_str(r.body)
+        if r.status >= 200 && r.status < 300 {
+          match base_codec::json_parse(text) {
+            base_codec::JsonParseResult::Ok(said) => {
+              h.found = Some(said)
+              h.refused = None
+            }
+            _ => h.refused = Some((0, host_failure(self.lang, "bad_response")))
+          }
+        } else {
+          h.refused = Some((r.status, station_http_error(self.lang, r.status, r.body)))
+        }
+      }
+      effect::Exit::Failed(e) => h.refused = Some((0, host_failure(self.lang, effect_error_text(e))))
+      effect::Exit::Interrupted => h.refused = Some((0, host_failure(self.lang, "interrupted")))
+    }
+    let station = h.station
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+      let parent = protocol::topic_key(t)
+      if parent == key || (t.name == "search" && self.search_matches_station(t, station)) { return true }
+      for child in self.station_searches.subchats.get(parent).unwrap_or([]) {
+        if protocol::topic_key(child) == key { return true }
+      }
+      false
+    })
+    if h.refresh_after {
+      h.refresh_after = false
+      self.search_shown(h.topic, true)
+    }
+  }
+}
+
+/// A search no longer shown (`searchHidden`): its ask stopped, what it found let go.
+fn ClientCore::search_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
+  let key = protocol::topic_key(topic)
+  if !self.topic_held_now(key) {
+    self.station_searches.drop(key)
+  }
+}
+
+/// The `stationSearch` topic: the station's answer as it came; why it was not answered; else nothing yet (`Waiting`).
+/// Nothing is shown of a station that may not be read; `Waiting` while its workspace's permissions are confirmed again.
+fn ClientCore::evaluate_station_search_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let st = topic_text(topic, "station")
+  if st.length() == 0 {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing station" }))
+  }
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || !self.can_read_station(st) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  if !self.station_read_open(st) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  match self.station_searches.held.get(protocol::topic_key(topic)) {
+    // (nothing of an authorization before this one)
+    Some(h) if h.gen != self.station_gen(st) => Some(protocol::CoreEvent::Waiting(id))
+    Some(h) =>
+    match (h.found, h.refused) {
+      (_, Some((_, e))) => Some(protocol::CoreEvent::Err(id, e))
+      (Some(v), None) => Some(protocol::CoreEvent::Value(id, v, None))
+      (None, None) => Some(protocol::CoreEvent::Waiting(id))
+    }
+    None => Some(protocol::CoreEvent::Waiting(id))
+  }
+}
+
+/// Drop dependency results once the last parent view is gone.
+fn ClientCore::search_prune(self : ClientCore) -> Unit {
+  for key in self.station_searches.local.keys() {
+    if !self.topic_held_now(key) {
+      self.station_searches.local.remove(key)
+    }
+  }
+  for key in self.station_searches.held.keys() {
+    if !self.topic_held_now(key) {
+      self.station_searches.drop(key)
+    }
+  }
+}
+
+fn ClientCore::search_matches_station(self : ClientCore, t : protocol::Topic, station : String) -> Bool {
+  let ws = self.search_scope(t)
+  ws.length() == 0 || ws == self.membership.station_workspace(station, fallback_ws=self.workspace)
+}
+
+pub fn ClientCore::search_station_changed(self : ClientCore, station : String) -> Unit {
+  for key in self.station_searches.held.keys() {
+    match self.station_searches.held.get(key) {
+      Some(h) if h.station == station && !h.stale && self.topic_held_now(key) => {
+        h.stale = true
+        let _ = self.rt.fork_quiet_named("search-stale:" + station, fn(done : (effect::Exit[Unit]) -> Unit) {
+          // timer: coalesce station changes to a shown search.
+          effect::sleep_k(SEARCH_STALE_MS, fn(ex : effect::Exit[Unit]) {
+            match ex {
+              effect::Exit::Succeeded(_) => {
+                h.stale = false
+                match self.station_searches.held.get(key) {
+                  Some(current) if physical_equal(current, h) && h.gen == self.station_gen(station) && self.topic_held_now(key) =>
+                  self.search_shown(h.topic, true)
+                  _ => ()
+                }
+              }
+              _ => ()
+            }
+            done(effect::Exit::Succeeded(()))
+          })
+        })
+      }
+      _ => ()
+    }
+  }
+}
+
+fn ClientCore::search_drop_workspace(self : ClientCore, ws : String) -> Unit {
+  for key in self.station_searches.local.keys() {
+    match self.station_searches.local.get(key) {
+      Some(local) if local.workspace == ws || local.workspace.length() == 0 => self.station_searches.local.remove(key)
+      _ => ()
+    }
+  }
+  let _ = self.drop_station_searches(fn(st : String) -> Bool {
+    self.membership.station_workspace(st, fallback_ws=self.workspace) == ws || st.starts_with(ws + "/")
+  })
+}

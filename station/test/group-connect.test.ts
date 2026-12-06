@@ -1,7 +1,7 @@
 // The group connect (src/group): the station as a member of an IM community of AFK-surf/group (`im/2`), against an
 // anchor of its protocol built of the mesh's own door and wire (test/group-im.ts), on a mesh in memory (and once on the
 // addon's endpoints on 127.0.0.1, where it is here), through a hub with scripted runtimes: its events byte for byte
-// the IM's (event.ts, held to vectors of canon.mbt's); joined by a code that is then taken out of config.json; a
+// the IM's (event.ts, held to vectors of stillfail-pion's); joined by a code that is then taken out of config.json; a
 // direct space's every message and a space's mentions waking its agent, each topic a session of its own, the rest
 // going to the session that follows that stream until chat_leave; its answers, files and cards (decisions) going there,
 // a decision's answer coming back; what it does said as the stream's live state, Stop stopping it; a secret handed end
@@ -296,11 +296,15 @@ test("joined by its code, then as its key alone; a direct space's every message 
     agent.complete();
     await w.rig.quiet();
 
-    // ── a person's file is fetched into the session's uploads; an answer to the bot's message calls it too
+    // ── a person's file is deferred until the agent fetches it via chat_history; an answer to the bot's message calls it too
     const shot = w.server.upload(team, w.ada, "shot.png", "image/png", Buffer.from("png-bytes"));
     w.server.say(team, w.ada, "截图", { files: [shot.sha256] });
     await until("the file's message", () => w.texts(team).includes("截图"));
-    const withFile = w.rig.store.messagesBefore(w.rig.store.threadAt("group:g", team, team)!.id, null, 50).find((m) => m.text === "截图")!;
+    const teamThreadId = w.rig.store.threadAt("group:g", team, team)!.id;
+    const beforeFetch = w.rig.store.messagesBefore(teamThreadId, null, 50).find((m) => m.text === "截图")!;
+    assert.equal(beforeFetch.attachments.length, 0);
+    await w.rig.call(key, "chat_history", { to: `${team}/${team}`, fetch: [shot.sha256] });
+    const withFile = w.rig.store.messagesBefore(teamThreadId, null, 50).find((m) => m.text === "截图")!;
     assert.equal(withFile.attachments.length, 1);
     assert.equal(readFileSync(withFile.attachments[0]!.path, "utf8"), "png-bytes");
 

@@ -9,6 +9,7 @@
 #                      come from the exact same SHA256SUMS-verified pinned TOOLCHAIN_DIR).
 #   PION_QBE           Override path to qbe binary (forces PION_BUILD_SHA=override(qbe=...) if
 #                      different from the verified TOOLCHAIN_DIR/bin/qbe).
+#   PION_TOOLCHAIN_FILE Override the file containing the pinned compiler revision.
 #   PION_TOOLCHAIN_DIR Override install/cache directory (default: $XDG_CACHE_HOME/pion-station-toolchain/<sha>).
 #   PION_RT_DIR        Override runtime source/header directory (forces PION_BUILD_SHA=override(rt=...) if
 #                      different from the verified TOOLCHAIN_DIR/share/pion/runtime).
@@ -39,7 +40,7 @@ done
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 STATION_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
-TOOLCHAIN_FILE="$STATION_DIR/TOOLCHAIN"
+TOOLCHAIN_FILE="${PION_TOOLCHAIN_FILE:-$STATION_DIR/TOOLCHAIN}"
 PINNED_SHA="$(sed -n 's/[[:space:]]*#.*$//; /^[[:space:]]*$/d; p; q' "$TOOLCHAIN_FILE" | tr -d '[:space:]')"
 if [ "${#PINNED_SHA}" -ne 40 ]; then
   echo "ensure-pionc.sh: invalid commit SHA in $TOOLCHAIN_FILE: '$PINNED_SHA'" >&2
@@ -308,22 +309,6 @@ git -C "$SRC_DIR" checkout -q FETCH_HEAD
 GOT_SHA="$(git -C "$SRC_DIR" rev-parse HEAD)"
 if [ "$GOT_SHA" != "$PINNED_SHA" ]; then
   echo "ensure-pionc.sh: checked out SHA $GOT_SHA != pinned $PINNED_SHA" >&2
-  exit 1
-fi
-
-# Relax only the wall-clock 3x speedup threshold (exit code 2) in upstream scripts/bootstrap.sh
-# while keeping multicore_bench concurrency correctness checks (exit code 1 / crashes) enforced.
-BOOTSTRAP_SH="$SRC_DIR/scripts/bootstrap.sh"
-if [ ! -f "$BOOTSTRAP_SH" ]; then
-  echo "ensure-pionc.sh: missing $BOOTSTRAP_SH in checked-out pion source" >&2
-  exit 1
-fi
-sed 's|^"\$TMP_DIR/multicore_bench"$|set +e; "$TMP_DIR/multicore_bench"; _mc_rc=$?; set -e; if [ "$_mc_rc" -ne 0 ] \&\& [ "$_mc_rc" -ne 2 ]; then exit "$_mc_rc"; fi|' \
-  "$BOOTSTRAP_SH" > "${BOOTSTRAP_SH}.tmp"
-mv -f "${BOOTSTRAP_SH}.tmp" "$BOOTSTRAP_SH"
-if ! grep -q '_mc_rc' "$BOOTSTRAP_SH" || \
-   grep -qx '"\$TMP_DIR/multicore_bench"' "$BOOTSTRAP_SH"; then
-  echo "ensure-pionc.sh: failed to relax multicore_bench timing gate in $BOOTSTRAP_SH" >&2
   exit 1
 fi
 

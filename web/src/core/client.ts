@@ -35,6 +35,8 @@ export type Topic =
   | { topic: "filePeek"; station: string; key: string; path: string; line?: number }
   // One message of a chat a link names, read as its card shows (what was read last shows meanwhile).
   | { topic: "messagePeek"; station: string; thread: number; seq: number }
+  // One chat's row (active or archived) a link names, read on demand as its card shows.
+  | { topic: "chatPeek"; station: string; session: string }
   | { topic: "threads"; station: string }
   | { topic: "slackApp"; station: string; connect: string }
   // A station's background jobs still up, each with the chat it is in.
@@ -48,12 +50,14 @@ export type Topic =
   | { topic: "machineLoginScreen"; station: string; id: string }
   | { topic: "loginSessions"; account: string }
   // `feedback`: bug reports about still.fail (a cloud from before has none: an error).
-  | { topic: "admin"; account: string; list: "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys" }
+  | { topic: "admin"; account: string; list: "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys" | "hub" }
   | { topic: "adminList"; account: string; list: "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys"; query: string; filter?: string; sort?: string; limit?: number; messages?: number }
   | { topic: "adminItem"; account: string; list: "users" | "workspaces" | "feedback"; id: string }
   | { topic: "adminOverview"; account: string }
   // still.fail's relays and the load on each over the last day or week (a cloud from before has none: a 404).
   | { topic: "adminRelays"; account: string; range?: "day" | "week" }
+  | { topic: "adminHubLoad"; account: string; range?: "day" | "week" }
+  | { topic: "adminClientMetrics"; account: string; range?: "day" | "week" }
   // Views: put together by the core from the topics above.
   | { topic: "chats"; scope: string; mine: boolean; watching?: boolean }
   // With `drive`: those with a drive, this machine's (`here`) first.
@@ -112,7 +116,7 @@ export type Topic =
   | { topic: "profiles"; scope: string }
   // What the agents of a scope's stations spent over its last `days` (7 or 30), by day, person, chat, profile and model
   // (client/core-ts/src/views/usage.ts). A core from before it answers an error.
-  | { topic: "usage"; scope: string; days?: number; split?: string; only?: { list: string; key: string }; day?: string }
+  | { topic: "usage"; scope: string; days?: number; split?: string; only?: { list: string; key: string }; day?: string; all?: boolean; prices?: boolean }
   // What the settings say of the scope as a whole: how many stations have the automatic decisions on
   // (client/core-ts/src/views/settings.ts).
   | { topic: "settings"; scope: string }
@@ -364,7 +368,10 @@ export class CoreClient {
       return Promise.reject(new CoreError({ code: "auth_stale", message: t("core-misc.auth.stale") }));
     }
     const promise = new Promise<T>((resolve, reject) => {
-      const pending: Pending = { resolve: answered(resolve), reject, onProgress };
+      let cleanup = () => {};
+      const settleResolve = (value: T) => { cleanup(); resolve(value); };
+      const settleReject = (error: unknown) => { cleanup(); reject(error); };
+      const pending: Pending = { resolve: answered(settleResolve), reject: settleReject, onProgress };
       this.#calls.set(id, pending);
       if (needsAuth && this.#authConn === 0) {
         this.#pendingAuthCalls.push(bytes === undefined ? { id, call: name, params } : { id, call: name, params, bytes });
@@ -382,24 +389,28 @@ export class CoreClient {
               : { id, call: name, params, bytes },
         );
       }
-      signal?.addEventListener("abort", () => {
-        if (!this.#calls.has(id)) return;
-        const queuedIdx = this.#pendingAuthCalls.findIndex((q) => q.id === id);
-        if (queuedIdx >= 0) {
-          this.#pendingAuthCalls.splice(queuedIdx, 1);
-          this.#calls.delete(id);
-          reject(new CoreError({ code: "cancelled", message: t("web-main.core.cancelled") }));
-          return;
-        }
-        // The core answers `cancelled`; with no worker to tell, it is so here and now.
-        if (this.#channel) {
-          this.#post({ id, cancel: true });
-        } else {
-          this.#calls.delete(id);
-          this.#queue = this.#queue.filter((m) => (m as { id?: number }).id !== id);
-          reject(new CoreError({ code: "cancelled", message: t("web-main.core.cancelled") }));
-        }
-      }, { once: true });
+      if (signal && this.#calls.has(id)) {
+        const onAbort = () => {
+          if (!this.#calls.has(id)) return;
+          const queuedIdx = this.#pendingAuthCalls.findIndex((q) => q.id === id);
+          if (queuedIdx >= 0) {
+            this.#pendingAuthCalls.splice(queuedIdx, 1);
+            this.#calls.delete(id);
+            settleReject(new CoreError({ code: "cancelled", message: t("web-main.core.cancelled") }));
+            return;
+          }
+          // The core answers `cancelled`; with no worker to tell, it is so here and now.
+          if (this.#channel) {
+            this.#post({ id, cancel: true });
+          } else {
+            this.#calls.delete(id);
+            this.#queue = this.#queue.filter((m) => (m as { id?: number }).id !== id);
+            settleReject(new CoreError({ code: "cancelled", message: t("web-main.core.cancelled") }));
+          }
+        };
+        cleanup = () => signal.removeEventListener("abort", onAbort);
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
     });
     const on = Object.fromEntries(Object.entries((params ?? {}) as Record<string, unknown>).filter(([k, v]) =>
       !/token|code|password|secret/i.test(k) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"))) as CallDetails["on"];
@@ -432,12 +443,13 @@ export class CoreClient {
 
   /** The page is going away (or into the back/forward cache): the worker drops this client, or ends (`endWithPage`). */
   suspend(): void {
-    if (!this.#channel) return;
-    this.#post({ bye: true });
-    if (!this.#endWithPage) return;
-    this.#channel.close();
-    this.#channel = null;
-    this.#left = true;
+    if (this.#channel) {
+      this.#post({ bye: true });
+      if (!this.#endWithPage) return;
+      this.#channel.close();
+      this.#channel = null;
+    }
+    if (this.#endWithPage) this.#left = true;
   }
 
   /**
@@ -514,7 +526,7 @@ export class CoreClient {
   }
 
   #connect(): void {
-    if (this.#closed) return;
+    if (this.#closed || this.#left || this.#channel) return;
     let channel: Channel | null = null;
     // Late news from a channel already replaced is ignored.
     const current = () => channel !== null && channel === this.#channel;
@@ -543,7 +555,8 @@ export class CoreClient {
     if (this.#authConn <= 0 || !this.#needsAuthQueue(name)) return undefined;
     const p = typeof params === "object" && params !== null ? (params as Record<string, unknown>) : null;
     let ws: string | undefined;
-    if (p) {
+    // (an operator's `admin.*` call names the workspace it changes, not a scope of theirs: client-auth.ts)
+    if (p && !name.startsWith("admin.")) {
       if (typeof p.workspace === "string" && p.workspace !== "") ws = p.workspace;
       else if (typeof p.scope === "string" && p.scope !== "") ws = p.scope;
       else if (typeof p.station === "string" && p.station.includes("/")) ws = p.station.slice(0, p.station.indexOf("/"));

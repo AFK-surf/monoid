@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { GO_ON_AFTER_AUTH, GO_ON_AFTER_FAILED, GO_ON_AFTER_OVERLOADED, GO_ON_AFTER_REFILL, GO_ON_AFTER_SPENT, GO_ON_AFTER_UNANSWERED, NUDGE, TOOLS_LOST } from "../src/agents/instructions.ts";
+import { GO_ON_AFTER_AUTH, GO_ON_AFTER_CONTINUE, GO_ON_AFTER_FAILED, GO_ON_AFTER_OVERLOADED, GO_ON_AFTER_REFILL, GO_ON_AFTER_SPENT, GO_ON_AFTER_UNANSWERED, NUDGE, TOOLS_LOST } from "../src/agents/instructions.ts";
 import { retryable } from "../src/sessions/actor.ts";
 import { latest } from "../src/agents/migrations.ts";
 import { claudeProject, homesFirst, transcriptPaths } from "./reference/transcript-paths.ts";
@@ -14,8 +14,14 @@ import { marksDir, stateOf } from "./reference/transcripts.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { addToThread, autoArchive, archive, archiveBy, archiveChat, bindSingle, configure, deleteSession, newSession, openChat, say as sayIn } from "../src/sessions/lifecycle.ts";
-import { AUTO, MANUAL, archiveLookOf } from "../src/store/store.ts";
+import { AUTO, MANUAL, Store, archiveLookOf, safeUploadName } from "../src/store/store.ts";
+import { Admin } from "../src/api/admin.ts";
+import type { Request } from "../src/api/request.ts";
+import { Readers } from "../src/read/pool.ts";
+import { messageFiles as slackMessageFiles } from "../src/slack/surface.ts";
+import { messageOf as feishuMessageOf } from "../src/feishu/parse.ts";
 import { FakeDriver, Rig, given, matches, message, reply, say, settle, testClock } from "./hub-fakes.ts";
+import { codeProblems } from "./notice-code-check.ts";
 
 const chat = (runtime: "claude" | "codex" = "claude") => ({ runtime, createdBy: "local" });
 const untimed = (text: string) => text.replace(/^\[Delivered at [^\n]+\]\n/, "");
@@ -85,7 +91,7 @@ test("a mention inside an existing thread records what was said before and tells
   await r.close();
 });
 
-test("files shared in Slack are fetched into the session's uploads and given to the agent, once", async () => {
+test("files shared in Slack are deferred until the agent fetches them via chat_history, and deduplicated by station", async () => {
   const r = new Rig();
   r.chat.shared.set("F1", "error overlay");
   const file = (id: string, name: string) => ({ id, name, size: 13, url: `https://files.slack.com/${id}` });
@@ -93,30 +99,274 @@ test("files shared in Slack are fetched into the session's uploads and given to 
   await r.accept(m);
   await r.accept(m);
   await settle();
-  assert.deepEqual(r.chat.downloads, ["F1", "F2"], "a message sent again is not fetched again");
+  // Station never eagerly downloads platform files on ingest.
+  assert.deepEqual(r.chat.downloads, [], "no eager download on message ingest");
+  const key = sessionKey("cl", "C1", m.threadTs);
+  const to = `C1/${m.threadTs}`;
+  const prompt = r.claude.last().prompts[0]!;
+  assert.ok(prompt.includes(`Unfetched files (call chat_history with to="${to}" and fetch=["<id>"] to download what you need):`), prompt);
+  assert.ok(prompt.includes("- id=F1 (shot.png, 13 bytes)"), prompt);
+  assert.ok(prompt.includes("- id=F2 (log.txt, 13 bytes)"), prompt);
+
+  // Agent triggers download via chat_history { to, fetch }.
+  const fetched = await r.call(key, "chat_history", { to, fetch: ["F1", "F2"] });
+  assert.deepEqual(r.chat.downloads, ["F1", "F2"]);
   const [said] = r.said(r.thread("C1", m.threadTs).id);
-  assert.equal(said!.text, "<@UBOT> 看看\n\n[无法获取文件 log.txt：missing_scope]");
   assert.equal(said!.attachments.length, 1);
   const [shot] = said!.attachments;
   assert.equal(shot!.name, "shot.png");
-  assert.equal(dirname(shot!.path), join(r.session(sessionKey("cl", "C1", m.threadTs)).workspace, "uploads"));
+  assert.equal(dirname(shot!.path), join(r.session(key).workspace, "uploads"));
   assert.equal(readFileSync(shot!.path, "utf8"), "error overlay");
-  const prompt = r.claude.last().prompts[0]!;
-  assert.ok(prompt.includes(`Attached files:\n- ${shot!.path} (shot.png, 13 bytes)`), prompt);
-  assert.ok(prompt.includes("无法获取文件 log.txt"), prompt);
+  assert.ok(fetched.includes(`- F1: ${shot!.path} (shot.png, 13 bytes)`), fetched);
+  assert.ok(fetched.includes("- F2: missing_scope"), fetched);
+
+  // Calling fetch again for F1 reuses the local file with zero additional platform downloads.
+  const again = await r.call(key, "chat_history", { to, fetch: ["F1"] });
+  assert.deepEqual(r.chat.downloads, ["F1", "F2"], "station guarantees no duplicate download");
+  assert.ok(again.includes(`- F1: ${shot!.path} (shot.png, 13 bytes)`), again);
+
+  // History now shows F1 under Attached files and F2 still under Unfetched files (retryable).
+  const history = await r.call(key, "chat_history", { to });
+  assert.ok(history.includes(`Attached files:\n- ${shot!.path} (shot.png, 13 bytes)`), history);
+  assert.ok(history.includes("- id=F2 (log.txt, 13 bytes)"), history);
+  assert.ok(!history.includes("- id=F1 "), history);
   await r.close();
 });
 
-test("files shared before the station joined a thread are fetched with what was said", async () => {
+test("files shared before the station joined a thread are deferred during openSlackThread and fetched on demand", async () => {
   const r = new Rig();
   r.chat.shared.set("F3", "trace");
   r.chat.earlier.set("1.000002", [{ ts: "1.000002", user: "U2", text: "", fromBot: false, files: [{ id: "F3", name: "trace.txt", size: 5, url: "https://files.slack.com/F3" }] }]);
   await r.accept(message({ threadTs: "1.000002", ts: "5.000002" }));
   await settle();
+  assert.deepEqual(r.chat.downloads, [], "openSlackThread must not eagerly download historical attachments");
+  const key = sessionKey("cl", "C1", "1.000002");
+  const to = "C1/1.000002";
+  const before = await r.call(key, "chat_history", { to, before: "5.000002" });
+  assert.ok(before.includes("- id=F3 (trace.txt, 5 bytes)"), before);
+
+  const got = await r.call(key, "chat_history", { to, fetch: ["F3"] });
+  assert.deepEqual(r.chat.downloads, ["F3"]);
   const [first] = r.said(r.thread("C1", "1.000002").id);
   assert.equal(first!.attachments[0]!.name, "trace.txt");
   assert.equal(readFileSync(first!.attachments[0]!.path, "utf8"), "trace");
+  assert.ok(got.includes(first!.attachments[0]!.path), got);
   await r.close();
+});
+
+test("concurrent and cross-session fetches of the same platform file coalesce into one download on the station", async () => {
+  const r = new Rig();
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  r.chat.shared.set("FSF", "shared-bytes");
+  r.gptChat.shared.set("FSF", "shared-bytes");
+  const origDownload = r.chat.download.bind(r.chat);
+  r.chat.download = async (file) => {
+    started.resolve();
+    await gate.promise;
+    return origDownload(file);
+  };
+  const m = say("<@UBOT> check file", { files: [{ id: "FSF", name: "big.png", size: 12, url: "https://files.slack.com/FSF" }] });
+  await r.accept(m, "cl");
+  await r.accept({ ...m, text: "<@UGPT> check file", ts: "1001.000200", addressed: true }, "gpt");
+  await settle();
+  const clKey = sessionKey("cl", "C1", m.threadTs);
+  const gptKey = sessionKey("gpt", "C1", m.threadTs);
+  const to = `C1/${m.threadTs}`;
+
+  // Two concurrent fetches from two sessions in the same thread coalesce into ONE download.
+  const p1 = r.call(clKey, "chat_history", { to, fetch: ["FSF"] });
+  await started.promise;
+  const p2 = r.call(gptKey, "chat_history", { to, fetch: ["FSF"] });
+  gate.resolve();
+  const [res1, res2] = await Promise.all([p1, p2]);
+  assert.deepEqual(r.chat.downloads, ["FSF"], "single-flight downloaded once");
+  assert.deepEqual(r.gptChat.downloads, [], "second session reused first session's download");
+  assert.ok(res1.includes(join(r.session(clKey).workspace, "uploads")), res1);
+  assert.ok(res2.includes(join(r.session(gptKey).workspace, "uploads")), res2);
+  const clPath = res1.match(/FSF: ([^\s(]+)/)![1]!;
+  const gptPath = res2.match(/FSF: ([^\s(]+)/)![1]!;
+  assert.equal(readFileSync(gptPath, "utf8"), "shared-bytes");
+  // Cross-session copies must not share an inode (editing one session's upload must not mutate another's).
+  writeFileSync(gptPath, "mutated-by-gpt");
+  assert.equal(readFileSync(clPath, "utf8"), "shared-bytes", "cross-session upload copies are isolated");
+
+  // Another thread in the same workspace/surface cannot fetch FSF by ID because FSF never belonged to it.
+  const other = say("<@UBOT> unrelated thread", { channel: "C2", threadTs: "9999.000100", ts: "9999.000100" });
+  await r.accept(other, "cl");
+  await settle();
+  const otherKey = sessionKey("cl", "C2", "9999.000100");
+  const denied = await r.call(otherKey, "chat_history", { to: "C2/9999.000100", fetch: ["FSF"] });
+  assert.ok(denied.includes("no unfetched file FSF in C2/9999.000100"), denied);
+
+  // Platform edit and late completeMessage after fetching must preserve resolved attachments.
+  const tid = r.thread("C1", m.threadTs).id;
+  assert.equal(r.store.editMessage("slack:T1", "C1", m.threadTs, m.ts, "<@UBOT> edited text"), tid);
+  const afterEdit = r.said(tid).find((x) => x.ts === m.ts)!;
+  assert.equal(afterEdit.text, "<@UBOT> edited text");
+  assert.equal(afterEdit.attachments.length, 1, "platform edit preserves resolved attachment");
+  assert.equal(afterEdit.attachments[0]!.path, clPath);
+  r.store.completeMessage(tid, afterEdit.n, "<@UBOT> edited text with quote", []);
+  const afterComplete = r.said(tid).find((x) => x.ts === m.ts)!;
+  assert.equal(afterComplete.attachments.length, 1, "completeMessage preserves resolved attachment");
+  assert.equal(afterComplete.attachments[0]!.path, clPath);
+
+  // Handover consistency: a second Store opened BEFORE deferred files are written immediately sees hasDeferred + files.
+  const second = Store.open(join(r.dir, "stillfail.db"));
+  try {
+    const m2 = say("<@UBOT> after handover open", { channel: "C3", threadTs: "8888.000100", ts: "8888.000100", files: [{ id: "FHO", name: "handover.txt", size: 4, url: "https://files.slack.com/FHO" }] });
+    await r.accept(m2, "cl");
+    await settle();
+    const t2 = second.threadAt("slack:T1", "C3", "8888.000100")!;
+    assert.equal(t2.hasDeferred, true, "second process sees hasDeferred via deferred_files without stale cache");
+    const defs = second.deferredFiles(t2.id, [1]);
+    assert.equal(defs.get(1)?.[0]?.id, "FHO", "second process reads deferred_files written after open");
+  } finally {
+    second.close();
+  }
+  await r.close();
+});
+
+test("deferred platform files expose metadata to clients, serve cached thumbs/posters without fetching originals, and fetch originals on demand", async () => {
+  // 1. Platform connector metadata extraction (Slack thumbs/dimensions & Feishu media cover).
+  const slackFiles = slackMessageFiles({
+    files: [
+      { id: "FIMG", name: "shot.png", size: 4000000, url_private_download: "https://files.slack.com/orig.png", thumb_720: "https://files.slack.com/t720.png", original_w: 1920, original_h: 1080 },
+      { id: "FVID", name: "clip.mp4", size: 20000000, url_private_download: "https://files.slack.com/clip.mp4", thumb_video: "https://files.slack.com/poster.jpg", thumb_video_w: 1280, thumb_video_h: 720 },
+      { id: "FPDF", name: "spec.pdf", size: 90000, url_private_download: "https://files.slack.com/spec.pdf" },
+    ],
+  });
+  assert.deepEqual(slackFiles[0], { id: "FIMG", name: "shot.png", size: 4000000, url: "https://files.slack.com/orig.png", thumbUrl: "https://files.slack.com/t720.png", width: 1920, height: 1080 });
+  assert.deepEqual(slackFiles[1], { id: "FVID", name: "clip.mp4", size: 20000000, url: "https://files.slack.com/clip.mp4", thumbUrl: "https://files.slack.com/poster.jpg", width: 1280, height: 720 });
+  assert.deepEqual(slackFiles[2], { id: "FPDF", name: "spec.pdf", size: 90000, url: "https://files.slack.com/spec.pdf" });
+  const feishuVideo = feishuMessageOf({
+    sender: { sender_type: "user", sender_id: { open_id: "ou_1" } },
+    message: { message_id: "om_1", chat_id: "oc_1", chat_type: "p2p", message_type: "media", content: JSON.stringify({ file_key: "fk_1", image_key: "img_cover_1", file_name: "demo.mp4" }) },
+  }, "ou_bot");
+  assert.equal(feishuVideo?.files[0]?.thumbUrl, "feishu:image:om_1:img_cover_1");
+
+  // 2. End-to-end Hub + Readers + Admin file/thumb/poster/parts routes.
+  const r = new Rig();
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x01]);
+  const jpgHeader = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  const fullImg = Buffer.from("ORIGINAL-4K-PNG-BYTES");
+  const fullVideo = Buffer.from("ORIGINAL-VIDEO-BYTES-0123456789");
+  const fullPdf = Buffer.from("%PDF-1.7-SPEC-BYTES");
+  const downloadCalls: string[] = [];
+  r.chat.download = async (f) => {
+    downloadCalls.push(`${f.id}|${f.url ?? ""}`);
+    if (f.url === "https://files.slack.com/t720.png") return new Uint8Array(pngHeader);
+    if (f.url === "https://files.slack.com/poster.jpg") return new Uint8Array(jpgHeader);
+    if (f.id === "FIMG") return new Uint8Array(fullImg);
+    if (f.id === "FVID") return new Uint8Array(fullVideo);
+    if (f.id === "FPDF") return new Uint8Array(fullPdf);
+    throw new Error(`unexpected download: ${f.id}`);
+  };
+  const m = say("<@UBOT> see attachments", {
+    files: [
+      { id: "FIMG", name: "shot.png", size: fullImg.length, url: "https://files.slack.com/orig.png", thumbUrl: "https://files.slack.com/t720.png", width: 1920, height: 1080 },
+      { id: "FVID", name: "clip.mp4", size: fullVideo.length, url: "https://files.slack.com/clip.mp4", thumbUrl: "https://files.slack.com/poster.jpg", width: 1280, height: 720 },
+      { id: "FVID2", name: "nocover.mp4", size: 999999, url: "https://files.slack.com/nocover.mp4" },
+      { id: "FPDF", name: "spec.pdf", size: fullPdf.length, url: "https://files.slack.com/spec.pdf" },
+    ],
+  });
+  await r.accept(m);
+  await settle();
+  assert.deepEqual(downloadCalls, [], "message ingest downloads zero bytes (not even thumbs)");
+
+  const key = sessionKey("cl", "C1", m.threadTs);
+  const tid = r.thread("C1", m.threadTs).id;
+  const readers = new Readers(r.dir, 1);
+  readers.processes = () => r.hub.processes();
+  const admin = new Admin(readers, { store: r.store, agents: { hub: r.hub } as any });
+  const viewer = { sub: "u", email: "a@x", name: "A", role: "member", workspace: "ws", device: "d" };
+  const ask = (method: string, path: string, query: [string, string][] = []) =>
+    admin.handle({ method, path, query, headers: {}, body: Buffer.alloc(0), viewer, lang: "en" } satisfies Request);
+
+  try {
+    // 2a. GET /threads/:id/entries exposes unresolved deferred files as client attachments (with dimensions & deterministic upload_name).
+    const entriesRes = await ask("GET", `/threads/${tid}/entries`);
+    assert.equal(entriesRes.status, 200);
+    const { entries } = JSON.parse(String(entriesRes.body));
+    const atts = entries[0].attachments;
+    assert.equal(atts.length, 4);
+    assert.deepEqual(atts[0], { name: "shot.png", path: safeUploadName("FIMG", "shot.png"), size: fullImg.length, width: 1920, height: 1080 });
+    assert.deepEqual(atts[1], { name: "clip.mp4", path: safeUploadName("FVID", "clip.mp4"), size: fullVideo.length, width: 1280, height: 720 });
+    assert.deepEqual(atts[2], { name: "nocover.mp4", path: safeUploadName("FVID2", "nocover.mp4"), size: 999999 });
+    assert.deepEqual(atts[3], { name: "spec.pdf", path: safeUploadName("FPDF", "spec.pdf"), size: fullPdf.length });
+
+    // 2b. Image bubble thumb=1 fetches ONLY thumbUrl, caches it on disk, and never downloads original image.
+    const imgName = safeUploadName("FIMG", "shot.png");
+    const t1 = await ask("GET", `/sessions/${encodeURIComponent(key)}/files`, [["name", imgName], ["thumb", "1"]]);
+    assert.equal(t1.status, 200);
+    assert.equal(t1.headers["content-type"], "image/png");
+    assert.deepEqual(t1.body, pngHeader);
+    assert.deepEqual(downloadCalls, ["FIMG:thumb|https://files.slack.com/t720.png"], "thumb=1 fetches only platform thumb");
+    assert.equal(r.store.deferredFiles(tid, [1]).get(1)?.some((d) => d.id === "FIMG"), true, "original image remains deferred");
+
+    // Second thumb=1 hits disk cache with 0 platform downloads.
+    const t2 = await ask("GET", `/sessions/${encodeURIComponent(key)}/files`, [["name", imgName], ["thumb", "1"]]);
+    assert.equal(t2.status, 200);
+    assert.deepEqual(t2.body, pngHeader);
+    assert.equal(downloadCalls.length, 1, "cached thumb serves without re-downloading");
+
+    // Clicking image to view/download original fetches full image once, then serves from uploads cache.
+    const orig1 = await ask("GET", `/sessions/${encodeURIComponent(key)}/files`, [["name", imgName]]);
+    assert.equal(orig1.status, 200);
+    assert.deepEqual(orig1.body, fullImg);
+    assert.equal(downloadCalls.length, 2);
+    assert.equal(downloadCalls[1], "FIMG|https://files.slack.com/orig.png");
+    const orig2 = await ask("GET", `/sessions/${encodeURIComponent(key)}/files`, [["name", imgName]]);
+    assert.equal(orig2.status, 200);
+    assert.deepEqual(orig2.body, fullImg);
+    assert.equal(downloadCalls.length, 2, "cached original serves without re-downloading");
+
+    // 2c. Video poster with thumbUrl fetches ONLY poster cover (cached), never downloads the video.
+    const vidName = safeUploadName("FVID", "clip.mp4");
+    const p1 = await ask("GET", `/sessions/${encodeURIComponent(key)}/poster`, [["name", vidName]]);
+    assert.equal(p1.status, 200);
+    assert.equal(p1.headers["content-type"], "image/jpeg");
+    assert.deepEqual(p1.body, jpgHeader);
+    assert.equal(downloadCalls.length, 3);
+    assert.equal(downloadCalls[2], "FVID:thumb|https://files.slack.com/poster.jpg");
+    const p2 = await ask("GET", `/sessions/${encodeURIComponent(key)}/poster`, [["name", vidName]]);
+    assert.equal(p2.status, 200);
+    assert.equal(downloadCalls.length, 3, "cached video poster serves without re-downloading");
+
+    // Video without thumbUrl returns 404 for poster and NEVER downloads the video.
+    const noCoverName = safeUploadName("FVID2", "nocover.mp4");
+    const pNone = await ask("GET", `/sessions/${encodeURIComponent(key)}/poster`, [["name", noCoverName]]);
+    assert.equal(pNone.status, 404);
+    assert.equal(downloadCalls.length, 3, "video without cover is never downloaded for poster");
+
+    // Clicking play (/parts) downloads the video on demand once, then serves from disk.
+    const part1 = await ask("GET", `/sessions/${encodeURIComponent(key)}/parts`, [["name", vidName], ["offset", "0"], ["length", "8"]]);
+    assert.equal(part1.status, 200);
+    assert.deepEqual(part1.body, fullVideo.subarray(0, 8));
+    assert.equal(downloadCalls.length, 4);
+    assert.equal(downloadCalls[3], "FVID|https://files.slack.com/clip.mp4");
+    const part2 = await ask("GET", `/sessions/${encodeURIComponent(key)}/parts`, [["name", vidName], ["offset", "8"], ["length", "8"]]);
+    assert.equal(part2.status, 200);
+    assert.deepEqual(part2.body, fullVideo.subarray(8, 16));
+    assert.equal(downloadCalls.length, 4, "subsequent video parts serve from disk cache");
+
+    // 2d. Plain file (PDF) was never downloaded until clicked; cross-thread session is refused (404).
+    const other = say("<@UBOT> other thread", { channel: "C9", threadTs: "7777.000100", ts: "7777.000100" });
+    await r.accept(other);
+    await settle();
+    const otherKey = sessionKey("cl", "C9", "7777.000100");
+    const pdfName = safeUploadName("FPDF", "spec.pdf");
+    const denied = await ask("GET", `/sessions/${encodeURIComponent(otherKey)}/files`, [["name", pdfName]]);
+    assert.equal(denied.status, 404, "unrelated session cannot fetch another thread's deferred file");
+    assert.equal(downloadCalls.length, 4, "refused request triggers zero platform downloads");
+    const pdfRes = await ask("GET", `/sessions/${encodeURIComponent(key)}/files`, [["name", pdfName]]);
+    assert.equal(pdfRes.status, 200);
+    assert.deepEqual(pdfRes.body, fullPdf);
+    assert.equal(downloadCalls.length, 5);
+  } finally {
+    await readers.close();
+    await r.close();
+  }
 });
 
 test("a message during a running turn is steered into it", async () => {
@@ -866,29 +1116,31 @@ test("a new available profile wakes a failure even if another profile was alread
   await r.close();
 });
 
-test("a retry waiting for a turn slot is queued rather than failed", async () => {
-  const r = new Rig({ maxConcurrentTurns: 1 });
-  r.claude.refuses = "no profile can run here";
-  const first = message({ text: "first message" });
-  await r.accept(first);
+test("flipping a profile's claudeArtifacts recycles only live Claude sessions on that profile", async () => {
+  const r = new Rig();
+  r.hub.profilesChanged();
+  const m = message({ text: "first turn" });
+  await r.accept(m);
   await settle();
-  const key = sessionKey("cl", "C1", first.threadTs);
-  assert.equal(r.hub.readProcesses().get(key), "coldFailed");
-  r.claude.refuses = null;
-  const other = message({ text: "occupy the turn slot" });
-  await r.accept(other);
+  const key = sessionKey("cl", "C1", m.threadTs);
+  await r.call(key, "chat_state", { kind: "all_done", done: "first turn finished" });
+  r.claude.last().complete();
   await settle();
-  const occupying = r.claude.last();
-  await r.accept(reply(first, "1700000099.000000", "try again"));
+  const first = r.claude.last();
+  assert.equal(first.options.profile.claudeArtifacts, true);
+
+  // Flip claudeArtifacts to false on cc: actor recycles the idle process.
+  r.edit((raw) => { raw.profiles.find((p: any) => p.id === "cc").claudeArtifacts = false; });
+  r.hub.profilesChanged();
   await settle();
-  assert.equal(r.hub.readProcesses().get(key), undefined);
-  assert.equal(r.store.pendingMessages(key).length, 2);
-  await r.call(sessionKey("cl", "C1", other.threadTs), "chat_state", { kind: "all_done", done: "the other turn finished" });
-  occupying.complete();
+  assert.equal(first.disposed, true, "old Claude process recycled after claudeArtifacts flip");
+
+  // Next turn opens a fresh Claude process with claudeArtifacts: false.
+  await r.accept(reply(m, "1700000099.000000", "second turn"));
   await settle();
-  assert.equal(r.hub.readProcesses().get(key), "running");
-  assert.equal(r.store.pendingMessages(key).length, 0);
-  assert.ok(r.claude.last().prompts.some((p) => p.includes("first message") && p.includes("try again")));
+  const second = r.claude.last();
+  assert.notEqual(second, first);
+  assert.equal(second.options.profile.claudeArtifacts, false);
   await r.close();
 });
 
@@ -1350,6 +1602,238 @@ test("a stopped turn that had said it waits stays stopped on a 401: no wait is k
   await r.close();
 });
 
+test("a trailing 401 after need_human, all_done, or waiting requeues an unread steered message or card reply onto a fresh process", async () => {
+  for (const runtime of ["claude", "agy"] as const) {
+    // Case A: web chat card confirmation steered while trailing 401 is retrying after need_human.
+    const { r: rw, driver: dw } = await authRig(runtime);
+    try {
+      const [wkey, wthread] = await newSession(rw.hub, { runtime, createdBy: "ada@x.com" });
+      const wto = `CHAT/${wthread.threadTs}`;
+      sayIn(rw.hub, wthread.id, "ada@x.com", "更新客服手册");
+      await settle();
+      const first = dw.last();
+      await rw.call(wkey, "chat_post", {
+        to: wto,
+        text: "确认按这版更新吗？",
+        kind: "need_human",
+        need: "确认更新方案",
+        card: { type: "options", options: [{ label: "确认更新" }] },
+      });
+      // User clicks the card while the runtime retries its trailing 401 (no `requesting` emitted).
+      sayIn(rw.hub, wthread.id, "ada@x.com", "确认更新");
+      await settle();
+      assert.ok(first.steers.some((s) => s.includes("确认更新")), `${runtime}: card reply steered into dying turn`);
+      first.end({ kind: "failed", reason: "auth", message: UNAUTHENTICATED });
+      await settle();
+      assert.ok(first.disposed, `${runtime}: stale process ended`);
+      assert.ok(!rw.said(wthread.id).some((e) => e.text.includes("认证失败")), `${runtime}: no false auth notice`);
+      assert.equal(dw.count(), 2, `${runtime}: fresh process opened immediately for unread card reply`);
+      assert.ok(dw.last().prompts[0]!.includes("确认更新"), `${runtime}: card reply delivered to fresh process: ${dw.last().prompts[0]}`);
+      assert.deepEqual(rw.store.pendingMessages(wkey), [], `${runtime}: card reply now delivered`);
+      const turns = rw.store.listTurns(wkey);
+      assert.equal(turns[0]!.summary.outcome, "completed", runtime);
+      assert.equal(turns[0]!.summary.declared, "block", runtime);
+    } finally {
+      await rw.close();
+    }
+
+    // Case B: Slack reply steered while trailing 401 is retrying after all_done or waiting.
+    for (const decl of [
+      { kind: "all_done", done: "第一轮已完成" },
+      { kind: "waiting", seconds: 600, for: "CI" },
+    ] as const) {
+      const { r, driver } = await authRig(runtime);
+      try {
+        const m = message();
+        await r.accept(m);
+        await settle();
+        const first = driver.last();
+        const key = first.options.route;
+        await r.call(key, "chat_state", decl);
+        await r.accept(reply(m, "9999.2", `follow-up after ${decl.kind}`));
+        await settle();
+        assert.ok(first.steers.some((s) => s.includes(`follow-up after ${decl.kind}`)), `${runtime}/${decl.kind}: steered`);
+        first.end({ kind: "failed", reason: "auth", message: UNAUTHENTICATED });
+        await settle();
+        assert.ok(first.disposed, `${runtime}/${decl.kind}: stale process ended`);
+        assert.ok(!r.chat.texts().some((s) => s.includes("认证失败")), `${runtime}/${decl.kind}: no false auth notice`);
+        assert.equal(driver.count(), 2, `${runtime}/${decl.kind}: fresh process opened for unread steered reply`);
+        assert.ok(driver.last().prompts[0]!.includes(`follow-up after ${decl.kind}`), `${runtime}/${decl.kind}: ${driver.last().prompts[0]}`);
+      } finally {
+        await r.close();
+      }
+    }
+  }
+});
+
+test("a trailing 401 does not replay a steered message that the model already read before declaring its state", async () => {
+  for (const runtime of ["claude", "agy"] as const) {
+    const { r, driver } = await authRig(runtime);
+    try {
+      const m = message();
+      await r.accept(m);
+      await settle();
+      const first = driver.last();
+      const key = first.options.route;
+      await r.accept(reply(m, "9999.2", "already handled before declare"));
+      await settle();
+      assert.equal(first.steers.length, 1, runtime);
+      first.events({ type: "live", event: { kind: "phase", phase: "requesting" } });
+      await settle();
+      await r.call(key, "chat_state", { kind: "all_done", done: "两条消息都已处理完" });
+      first.end({ kind: "failed", reason: "auth", message: UNAUTHENTICATED });
+      await settle();
+      assert.ok(first.disposed, runtime);
+      assert.equal(driver.count(), 1, `${runtime}: already-read steered message must not be replayed`);
+      assert.deepEqual(r.store.pendingMessages(key), [], runtime);
+      assert.ok(!r.chat.texts().some((s) => s.includes("认证失败")), runtime);
+      const last = r.store.lastTurn(key)!;
+      assert.deepEqual([last.outcome, last.ending], ["completed", "all_done"], runtime);
+    } finally {
+      await r.close();
+    }
+  }
+});
+
+test("a letter (apart: true) steered after waiting clears the stale declaration once read, and is requeued if a trailing 401 kills the process before it is read", async () => {
+  for (const runtime of ["claude", "agy"] as const) {
+    // Subcase A: letter steered after `waiting`, model reads it (`phase: requesting`), then hits 401 mid-work.
+    const { r: rRead, driver: dRead } = await authRig(runtime);
+    try {
+      const [a, b] = [say("<@UBOT> sender"), say("<@UBOT> worker")];
+      await rRead.accept(a);
+      await rRead.accept(b);
+      await settle();
+      const [keyA, keyB] = [sessionKey("cl", "C1", a.threadTs), sessionKey("cl", "C1", b.threadTs)];
+      const firstB = opened(dRead, keyB)!;
+      await rRead.call(keyB, "chat_state", { kind: "waiting", seconds: 600, for: "subtasks" });
+      await rRead.call(keyA, "session_send", { to: keyB, text: "证书已拿到，请继续处理" });
+      await settle();
+      assert.ok(firstB.steers.some((s) => s.includes("证书已拿到")), `${runtime}: letter steered into B`);
+      // Model reads the letter and finishes a tool call -> emits `phase: requesting`.
+      firstB.events({ type: "live", event: { kind: "phase", phase: "requesting" } });
+      await settle();
+      // Mid-work LLM call hits 401: must NOT be swallowed as trailing auth failure!
+      firstB.end({ kind: "failed", reason: "auth", message: UNAUTHENTICATED });
+      await settle();
+      assert.ok(firstB.disposed, `${runtime}: stale process ended`);
+      const bSessions = dRead.sessions.filter((s) => s.options.route === keyB);
+      assert.equal(bSessions.length, 2, `${runtime}: mid-work 401 after reading letter must enter auth_retry`);
+      assert.deepEqual(bSessions[1]!.prompts.map(untimed), [GO_ON_AFTER_AUTH], runtime);
+      const turnsB = rRead.store.listTurns(keyB);
+      assert.equal(turnsB[0]!.summary.outcome, "failed", `${runtime}: first turn failed, not completed(waiting)`);
+      assert.equal(turnsB[0]!.summary.declared, null, `${runtime}: stale waiting declaration was cleared`);
+    } finally {
+      await rRead.close();
+    }
+
+    // Subcase B: letter steered during trailing 401 (never read before 401 ends the turn) -> requeued to fresh process.
+    const { r: rUnread, driver: dUnread } = await authRig(runtime);
+    try {
+      const [a, b] = [say("<@UBOT> sender unread"), say("<@UBOT> worker unread")];
+      await rUnread.accept(a);
+      await rUnread.accept(b);
+      await settle();
+      const [keyA, keyB] = [sessionKey("cl", "C1", a.threadTs), sessionKey("cl", "C1", b.threadTs)];
+      const firstB = opened(dUnread, keyB)!;
+      await rUnread.call(keyB, "chat_state", { kind: "waiting", seconds: 600, for: "subtasks" });
+      await rUnread.call(keyA, "session_send", { to: keyB, text: "未读来信内容" });
+      await settle();
+      assert.ok(firstB.steers.some((s) => s.includes("未读来信内容")), `${runtime}: unread letter steered into B`);
+      firstB.end({ kind: "failed", reason: "auth", message: UNAUTHENTICATED });
+      await settle();
+      assert.ok(firstB.disposed, `${runtime}: stale process ended`);
+      assert.ok(!rUnread.chat.texts().some((s) => s.includes("认证失败")), `${runtime}: no false auth notice`);
+      const bSessions = dUnread.sessions.filter((s) => s.options.route === keyB);
+      assert.equal(bSessions.length, 2, `${runtime}: fresh process opened immediately for unread letter`);
+      assert.ok(bSessions[1]!.prompts[0]!.includes("未读来信内容"), `${runtime}: ${bSessions[1]!.prompts[0]}`);
+      assert.deepEqual(rUnread.store.pendingMessages(keyB), [], `${runtime}: letter now delivered`);
+      const turnsB = rUnread.store.listTurns(keyB);
+      assert.equal(turnsB[0]!.summary.outcome, "completed", runtime);
+      assert.equal(turnsB[0]!.summary.declared, "waiting", runtime);
+    } finally {
+      await rUnread.close();
+    }
+  }
+});
+
+test("a station notice steered after a declared state is restored on trailing 401 and clears the state once read", async () => {
+  for (const runtime of ["claude", "agy"] as const) {
+    // Subcase A: unread station notice during trailing 401 -> restored and delivered in a fresh process.
+    const { r: rUnread, driver: dUnread } = await authRig(runtime);
+    try {
+      await rUnread.accept(message());
+      await settle();
+      const first = dUnread.last();
+      const key = first.options.route;
+      await rUnread.call(key, "chat_state", { kind: "waiting", seconds: 600, for: "job" });
+      rUnread.hub.notify(key, "job finished while 401 retrying");
+      await settle();
+      assert.ok(first.steers.some((s) => s.includes("job finished while 401 retrying")), runtime);
+      first.end({ kind: "failed", reason: "auth", message: UNAUTHENTICATED });
+      await settle();
+      assert.ok(first.disposed, runtime);
+      assert.ok(!rUnread.chat.texts().some((s) => s.includes("认证失败")), runtime);
+      assert.equal(dUnread.count(), 2, `${runtime}: fresh process opened for restored station notice`);
+      assert.ok(dUnread.last().prompts[0]!.includes("job finished while 401 retrying"), `${runtime}: ${dUnread.last().prompts[0]}`);
+    } finally {
+      await rUnread.close();
+    }
+
+    // Subcase B: station notice steered after waiting, read (`phase: requesting`), then 401 -> enters auth_retry.
+    const { r: rRead, driver: dRead } = await authRig(runtime);
+    try {
+      await rRead.accept(message());
+      await settle();
+      const first = dRead.last();
+      const key = first.options.route;
+      await rRead.call(key, "chat_state", { kind: "waiting", seconds: 600, for: "job" });
+      rRead.hub.notify(key, "job finished and read before 401");
+      await settle();
+      assert.ok(first.steers.some((s) => s.includes("job finished and read before 401")), runtime);
+      first.events({ type: "live", event: { kind: "phase", phase: "requesting" } });
+      await settle();
+      first.end({ kind: "failed", reason: "auth", message: UNAUTHENTICATED });
+      await settle();
+      assert.ok(first.disposed, runtime);
+      assert.equal(dRead.count(), 2, `${runtime}: mid-work 401 after reading notice enters auth_retry`);
+      assert.deepEqual(dRead.last().prompts.map(untimed), [GO_ON_AFTER_AUTH], runtime);
+      assert.equal(rRead.store.listTurns(key)[0]!.summary.outcome, "failed", runtime);
+    } finally {
+      await rRead.close();
+    }
+  }
+});
+
+test("an unread message steered into a mid-turn 401 retry is delivered to the fresh process without looping on a broken account", async () => {
+  for (const runtime of ["claude", "agy"] as const) {
+    const { r, driver } = await authRig(runtime);
+    try {
+      const m = message();
+      await r.accept(m);
+      await settle();
+      const first = driver.last();
+      await r.accept(reply(m, "9999.2", "do not drop during mid-turn 401"));
+      await settle();
+      assert.ok(first.steers.some((s) => s.includes("do not drop during mid-turn 401")), runtime);
+      first.end({ kind: "failed", reason: "auth", message: UNAUTHENTICATED });
+      await settle();
+      assert.ok(first.disposed, runtime);
+      assert.equal(driver.count(), 2, `${runtime}: auth_retry opens fresh process`);
+      const second = driver.last();
+      assert.deepEqual(second.prompts.map(untimed), [GO_ON_AFTER_AUTH], runtime);
+      assert.ok(second.steers.some((s) => s.includes("do not drop during mid-turn 401")), `${runtime}: unread steered reply forwarded to retry process`);
+      // A persistent broken account still stops after the retry without looping.
+      second.end({ kind: "failed", reason: "auth", message: UNAUTHENTICATED });
+      await settle();
+      assert.equal(driver.count(), 2, `${runtime}: persistent auth failure stops without infinite loop`);
+      assert.ok(r.chat.lastText()!.startsWith("⚠️ 账号认证失败"), `${runtime}: ${r.chat.lastText()}`);
+    } finally {
+      await r.close();
+    }
+  }
+});
+
 test("claude auth's retry budget and whom the turn is for survive a handover", async () => {
   const r = new Rig();
   await r.accept(message());
@@ -1679,6 +2163,36 @@ test("a state said while a turn runs outlives a station killed before it handed 
   await first.close();
 });
 
+test("a handover naming a session with no agent whose runner runs on (the Pion station host's) takes the runner up", async () => {
+  const first = new Rig();
+  const m = message();
+  await first.accept(m);
+  await settle();
+  const key = sessionKey("cl", "C1", m.threadTs);
+  const old = first.claude.last();
+  old.complete();
+  await settle();
+  await first.call(key, "chat_state", { kind: "all_done", done: "answered" });
+  old.complete();
+  await settle();
+  // The host stops: its runner keeps the process, idle, and it names the session with no driver state to hand on.
+  mkdirSync(join(first.dir, "run"), { recursive: true });
+  const snapshot = { key, runtime: "claude", agent: null, turn: null, workingFor: [], notices: [], waitingMs: null, waitingSeconds: 0, nudges: 0, stopRequested: false, idleMs: 0 };
+  writeFileSync(join(first.dir, "run", "handover.json"), JSON.stringify({ sessions: [snapshot] }));
+  const claude = new FakeDriver("claude");
+  claude.left = { id: old.sessionId, busy: false };
+  const hub = first.newHub({ chats: (id) => (id === "cl" ? first.chat : undefined), drivers: [claude, new FakeDriver("codex")], internal: false, runners: [runnerId("claude", key)] });
+  await hub.takeUp();
+  hub.recover();
+  await settle();
+  const taken = claude.last();
+  assert.equal(taken?.sessionId, old.sessionId, "its process taken up, not ended as nobody's");
+  assert.equal(taken!.disposed, false);
+  assert.equal(existsSync(join(first.dir, "run", "handover.json")), false, "the handover taken");
+  await hub.shutdown();
+  await first.close();
+});
+
 test("taken up by a station whose tools are elsewhere, a process told the old address starts again: idle at once, running once its turn ends", async () => {
   const first = new Rig();
   const busy = message();
@@ -1778,6 +2292,28 @@ test("an agent whose process never reached the station's tools is started again 
   assert.ok(!second.disposed);
   assert.equal(r.claude.count(), 2);
   assert.deepEqual(second.prompts.map(untimed), [TOOLS_LOST, NUDGE]);
+  await r.close();
+});
+
+test("a chat kept to its profile whose processes keep missing the station's tools is told so once, in a notice of its code", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock, maxNudges: 2, toolsHeard: new Map<string, number>() });
+  const m = message();
+  await r.accept(m);
+  await settle();
+  const key = r.claude.last().options.route;
+  r.store.setSessionProfile(key, r.session(key).profile, true);
+  // Three processes in a row never reach them, the last after the backoff: nowhere to go on, so it is told.
+  for (let miss = 0; miss < 3; miss++) {
+    r.claude.last().complete();
+    await settle();
+    if (miss < 2) await time.adjust(5_000);
+    await settle();
+  }
+  const told = r.store.entriesBefore(r.thread(m.channel, m.threadTs ?? m.ts).id, null, 5).filter((e) => e.noticeCode?.key === "station.notice.toolsOutOfReach");
+  assert.equal(told.length, 1, "once");
+  assert.deepEqual(told[0]!.noticeCode, { key: "station.notice.toolsOutOfReach", args: { runtime: "Claude Code", profile: r.session(key).profile }, failed: true });
+  assert.deepEqual(codeProblems(told[0]!.noticeCode, told[0]!.text!), []);
   await r.close();
 });
 
@@ -3136,7 +3672,7 @@ test("a session given back to the station has its account picked again as a new 
   await r.close();
 });
 
-test("a session leaves an account whose five hours are nearly full for one with room, when its context was just compacted or is about to be", async () => {
+test("a session stays on an account whose five hours are nearly full, though another has room and its context was just compacted", async () => {
   const time = testClock();
   const r = new Rig({ clock: time.clock });
   const now = time.clock.currentTimeMillisUnsafe();
@@ -3177,55 +3713,29 @@ test("a session leaves an account whose five hours are nearly full for one with 
   r.edit((raw) => (raw.profiles[0].models = ["opus"]));
   r.edit(withProfile("cc2", "another", ["opus"]));
   const own = r.session(key).profile;
-  const other = own === "cc" ? "cc2" : "cc";
   // Where its model is compacted here: another session's went from 200k to 15k.
   calls("ember:elsewhere", own, [["x", 200_000], ["x", 15_000]]);
-  // Nearly full, its context neither just compacted nor about to be: it stays, in the same process.
+  // Nearly full, another with room: it stays, in the same process, compacted or not. Moving on a crowded window
+  // alone sent sessions back and forth between accounts, a notice in its chat each time.
   used[own] = 85;
-  calls(key, own, [["t1", 60_000], ["t1", 90_000]]);
   const first = r.claude.last();
+  calls(key, own, [["t1", 60_000], ["t1", 90_000]]);
   await turn("once more");
   assert.equal(r.claude.last(), first);
   assert.equal(r.session(key).profile, own);
   await done();
-  // Its runtime compacted it, but its process has work going in the background, which would end with it: it stays.
+  // Its runtime compacted it.
   calls(key, own, [["t2", 120_000], ["t2", 20_000]]);
-  first.tasks = [{ id: "a1", kind: "agent", description: "profile the build" }];
-  await r.hub.evict(key);
-  assert.ok(!first.disposed);
-  await turn("meanwhile");
+  await turn("and again");
   assert.equal(r.claude.last(), first);
   assert.equal(r.session(key).profile, own);
   await done();
-  // That work over: the next turn starts afresh on the other, its process ended first.
-  first.tasks = [];
-  await turn("and again");
-  assert.ok(first.disposed);
-  assert.equal(r.session(key).profile, other);
-  assert.equal(r.claude.last().options.profile.id, other);
-  await done();
-  // Both nearly full: it stays where it is, compacted or not.
-  used[other] = 90;
-  const second = r.claude.last();
-  calls(key, other, [["t3", 120_000], ["t3", 20_000]]);
-  await turn("on and on");
-  assert.equal(r.claude.last(), second);
-  assert.equal(r.session(key).profile, other);
-  await done();
   // About to be compacted: three quarters of where its model is compacted here.
-  used[own] = 10;
-  calls(key, other, [["t4", 100_000], ["t5", 140_000], ["t6", 151_000]]);
+  calls(key, own, [["t4", 100_000], ["t5", 140_000], ["t6", 151_000]]);
   await turn("nearly full");
   assert.equal(r.session(key).profile, own);
   await done();
-  // Kept to it by hand: it stays however full.
-  used[own] = 90;
-  used[other] = 10;
-  await configure(r.hub, key, { profile: own });
-  calls(key, own, [["t7", 120_000], ["t7", 20_000]]);
-  await turn("pinned");
-  assert.equal(r.session(key).profile, own);
-  await done();
+  assert.equal(r.hub.accounts.runOn(key).id, own);
   await r.close();
 });
 
@@ -4120,17 +4630,79 @@ test("a failed turn's notice tries it again (重试) only while that turn is sti
   await settle();
   assert.equal(agent.prompts.length, since, "a turn that completed since is not tried again by an old notice");
   assert.equal(agent.prompts.filter((p) => untimed(p) === GO_ON_AFTER_FAILED).length, 1);
-  // A failure the person has to change something for (the network's way out) is not tried again by a press.
+  // External limit/refusal failures (rate_limit, blocked) are resumable by pressing 继续 (retryFailed), clearing any
+  // pending refill timer for rate_limit; auth/refused still require signing in or setting proxy first.
   await r.accept(reply(m, "9999.4", "<@UBOT> 继续", { addressed: true }));
   await settle();
   const next = r.claude.last();
   next.end({ kind: "failed", reason: "blocked", message: "blocked by a firewall" });
   await settle();
-  const about = r.store.lastTurn(key)!.about!;
+  const blockedAbout = r.store.lastTurn(key)!.about!;
+  const beforeBlocked = r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0);
+  await r.hub.retryFailed(key, blockedAbout.thread, blockedAbout.seq);
+  await settle();
+  assert.equal(r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0), beforeBlocked + 1);
+  assert.equal(untimed(r.claude.last().prompts.at(-1)!), GO_ON_AFTER_CONTINUE);
+  // Rate limit: retryFailed resumes immediately with GO_ON_AFTER_CONTINUE and disarms the refill timer once started.
+  r.claude.last().end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+  await settle();
+  const quotaAbout = r.store.lastTurn(key)!.about!;
+  const beforeQuota = r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0);
+  await r.hub.retryFailed(key, quotaAbout.thread, quotaAbout.seq);
+  await settle();
+  assert.equal(r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0), beforeQuota + 1);
+  assert.equal(untimed(r.claude.last().prompts.at(-1)!), GO_ON_AFTER_CONTINUE);
+  // Region/proxy refusal: still not retried by a press (the notice offers 设置代理 instead).
+  r.claude.last().end({ kind: "failed", reason: "refused", message: "region not supported" });
+  await settle();
+  const refusedAbout = r.store.lastTurn(key)!.about!;
   const prompts = r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0);
-  await r.hub.retryFailed(key, about.thread, about.seq);
+  await r.hub.retryFailed(key, refusedAbout.thread, refusedAbout.seq);
   await settle();
   assert.equal(r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0), prompts);
+  await r.close();
+});
+
+test("continuing a rate-limited turn (继续) keeps refill timer on open failure, then disarms it once started", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  const m = message();
+  await r.accept(m);
+  await settle();
+  const agent = r.claude.last();
+  const key = agent.options.route;
+  agent.end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+  await settle();
+  const about = r.store.lastTurn(key)!.about!;
+  // If starting the manual continue fails before a turn begins, the scheduled refill timer must survive.
+  await r.hub.evict(key);
+  await settle();
+  r.claude.refuses = "temporary spawn failure";
+  await r.hub.retryFailed(key, about.thread, about.seq);
+  await settle();
+  assert.equal(r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0), 1);
+  r.claude.refuses = null;
+  await time.adjust(2 * 60 * 60_000);
+  await settle();
+  assert.equal(r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0), 2, "preserved refill timer must still fire after failed open");
+  assert.equal(untimed(r.claude.last().prompts.at(-1)!), GO_ON_AFTER_REFILL);
+  // Once a manual continue actually starts a turn, the refill timer is disarmed even while that turn is still running.
+  r.claude.last().end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+  await settle();
+  const about2 = r.store.lastTurn(key)!.about!;
+  await r.hub.retryFailed(key, about2.thread, about2.seq);
+  await settle();
+  const live = r.claude.last();
+  const afterContinue = r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0);
+  assert.equal(afterContinue, 3);
+  assert.equal(untimed(live.prompts.at(-1)!), GO_ON_AFTER_CONTINUE);
+  // Advance past refill time WHILE the resumed turn is still running; no refill must fire or queue.
+  await time.adjust(2 * 60 * 60_000);
+  await settle();
+  await r.call(key, "chat_state", { kind: "all_done", done: "继续任务已完成" });
+  live.end({ kind: "completed" });
+  await settle();
+  assert.equal(r.claude.sessions.reduce((n, a) => n + a.prompts.length, 0), afterContinue, "disarmed refill timer must not start a duplicate turn");
   await r.close();
 });
 
@@ -4653,7 +5225,7 @@ test("a session from before a change is told it once, and a new one never", asyn
   const full = join(r.session(key).workspace, ".stillfail-instructions.md");
   assert.ok(prompts.at(-1)!.includes(full), "it says where today's instructions are");
   assert.equal(readFileSync(full, "utf8"), r.claude.last().options.instructions, "the file contains the full current instructions");
-  assert.equal(r.store.toldNotes(key), latest({ projectsOn: false }));
+  assert.equal(r.store.toldNotes(key), latest());
   await r.call(key, "chat_state", { kind: "all_done", done: "答完了它问的事" });
   r.claude.last().complete();
   await r.quiet();
@@ -4802,6 +5374,9 @@ test("a session the machine kept goes on in a chat, run in its own directory, wi
   assert.ok(said[0]!.text.startsWith("继续本机 Claude Code 在"), said[0]!.text);
   const last = readTimeline("claude", found.path).length - 1;
   assert.ok(said[0]!.text.endsWith(`[查看之前的对话](?history=${key}&entry=${last})`), said[0]!.text);
+  const kept = r.store.entriesBefore(thread.id, null, 1)[0]!;
+  assert.deepEqual(kept.noticeCode, { key: "station.session.continued", args: { runtime: "Claude Code", link: `?history=${key}&entry=${last}`, cwd: project } });
+  assert.deepEqual(codeProblems(kept.noticeCode, kept.text!), []);
   await settle();
   assert.equal(r.claude.count(), 0, "what was said before is not handed to the agent again");
 
@@ -4998,6 +5573,11 @@ test("an Antigravity session falls back to Google Vertex AI only once its subscr
 
     // Refilled: back on the next turn, without waiting for `cheapToLeave`.
     r.hub.accounts.resetAllowance("ag");
+    assert.equal(
+      r.hub.accounts.canAuthRetry(key, "vx", ["vx"]),
+      true,
+      "billed-per-use second auth failure still allows reopen back to refilled subscription",
+    );
     assert.equal(r.hub.accounts.runOn(key).id, "ag");
     assert.equal(r.session(key).profile, "ag");
 
@@ -5057,6 +5637,56 @@ test("a session another runtime's API provider took on when its subscriptions ra
 
     // Its five hours no longer crowded: back to Claude Code on it.
     fiveHours = 10;
+    assert.equal(r.hub.accounts.runOn(key, false, false, true).id, "cc2");
+    assert.deepEqual([r.session(key).runtime, r.session(key).profile], ["claude", "cc2"]);
+  } finally {
+    await r.close();
+  }
+});
+
+test("cross-runtime return off a billed-per-use fallback skips near-exhausted subscriptions, and spent stays held on a 99% poll", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  try {
+    r.edit((raw) => {
+      raw.profiles = [
+        { id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "subscription" }, models: ["gemini-4-argon"] },
+        { id: "cc2", name: "Claude 2", runtime: "claude", home: "homes/cc2", access: { kind: "subscription" }, models: ["gemini-4-argon"] },
+        { id: "vx", name: "Google Vertex AI", runtime: "agy", home: "homes/vx", access: { kind: "api-provider", provider: "google-vertex", key: "{}" }, models: ["gemini-4-argon"] },
+      ];
+    });
+    const now = () => time.clock.currentTimeMillisUnsafe();
+    const weekReset = now() + 3 * 86_400_000;
+    let ccChecked = now() - 1000;
+    let ccWeek = 99;
+    let cc2Week = 100;
+    r.hub.accounts.setHealth((id) => ({
+      account: id,
+      check: { state: "ok" },
+      quota:
+        id === "cc"
+          ? { state: "ok", checkedAt: ccChecked, windows: [{ label: "每周", usedPercent: ccWeek, resetsAt: weekReset, minutes: 10_080 }] }
+          : id === "cc2"
+            ? { state: "ok", checkedAt: ccChecked, windows: [{ label: "每周", usedPercent: cc2Week, resetsAt: weekReset, minutes: 10_080 }] }
+            : { state: "unsupported", windows: [], checkedAt: ccChecked },
+    }));
+    const [key] = await newSession(r.hub, { runtime: "claude", model: "gemini-4-argon", createdBy: "local" });
+    assert.equal(r.session(key).profile, "cc");
+
+    // cc at 99% hits its limit -> cross-runtime fallback to Vertex.
+    assert.ok(r.hub.accounts.spend(key, "cc") !== null);
+    assert.deepEqual([r.session(key).runtime, r.session(key).profile], ["agy", "vx"]);
+
+    // Newer poll still shows cc at 99% (spent stays held) and cc2 drips to 98% (too full to pull off Vertex).
+    await time.adjust(5 * 60_000);
+    ccChecked = now();
+    ccWeek = 99;
+    cc2Week = 98;
+    assert.equal(r.hub.accounts.healthOf("cc").spent, true, "99% poll does not clear spent");
+    assert.equal(r.hub.accounts.runOn(key, false, false, true).id, "vx", "98% cross-runtime subscription does not pull off Vertex");
+
+    // Once cc2 has >= 5% headroom (95%), cross-runtime return moves back to Claude Code.
+    cc2Week = 95;
     assert.equal(r.hub.accounts.runOn(key, false, false, true).id, "cc2");
     assert.deepEqual([r.session(key).runtime, r.session(key).profile], ["claude", "cc2"]);
   } finally {
@@ -5262,4 +5892,128 @@ test("taken in place, written out for the notes, continued from a terminal and c
   assert.ok(fresh.options.instructions!.includes(`- Project directory: ${project}.`), "a cleared one is given still.fail's instructions");
   assert.ok(fresh.options.instructions!.includes("skills/people/ada@x.com.md"));
   await r.close();
+});
+
+test("a session taken across to another runtime while opening keeps that runtime across mirrors and station handover", async () => {
+  const model = "gemini-4-argon";
+  const first = new Rig();
+  const agy = new FakeDriver("agy");
+  await first.hub.shutdown();
+  first.edit((raw) => {
+    raw.profiles = [
+      { id: "cc", runtime: "claude", home: "homes/cc", models: [model], access: { kind: "api-provider", provider: "openrouter", key: "or-key" } },
+      { id: "ag", runtime: "agy", home: "homes/ag", models: [model], access: { kind: "subscription" } },
+    ];
+    raw.connects.find((c: any) => c.id === "cl").bind = { runtime: "claude", model };
+  });
+  let enteredOpen: () => void = () => {};
+  let releaseOpen: () => void = () => {};
+  const waitEntered = new Promise<void>((r) => { enteredOpen = r; });
+  agy.openGate = () => {
+    enteredOpen();
+    return new Promise<void>((r) => { releaseOpen = r; });
+  };
+  first.hub = first.newHub({ chats: (id) => (id === "cl" ? first.chat : undefined), drivers: [first.claude, first.codex, agy] });
+
+  // Creating the chat with `warm(key)` (as `POST /chats` does when `clientKey` is sent) runs `acquireRunOn`, moving it
+  // from billed-per-use `claude` (`cc`) to paid `agy` (`ag`) and firing `runChanged` while `agy.open` is starting.
+  const [key, thread] = await newSession(first.hub, { runtime: "claude", model, createdBy: "Ada@X.com" });
+  void first.hub.warm(key);
+  await waitEntered;
+  assert.equal(first.session(key).runtime, "agy");
+  assert.equal(first.hub.actors.get(key)!.runtime, "agy");
+
+  // A message arrives while `agy.open` is still in flight, queueing actor work and mirror updates before `open` returns.
+  sayIn(first.hub, thread.id, "Ada@X.com", "check dual-track progress");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(first.hub.actors.get(key)!.runtime, "agy", "in-flight open runtime is not overwritten by stale mirrors");
+
+  agy.openGate = undefined;
+  releaseOpen();
+  await settle();
+
+  assert.equal(first.claude.count(), 0);
+  assert.equal(agy.count(), 1);
+  const old = agy.last();
+  assert.equal(old.prompts.length, 1);
+  assert.equal(first.hub.actors.get(key)!.runtime, "agy");
+
+  // Station hot-update handover while the switched `agy` turn is running: must snapshot and adopt under `agy`, not `claude`.
+  const handed = await first.hub.handOver();
+  const snap = handed.sessions.find((s) => s.key === key)!;
+  assert.equal(snap.runtime, "agy");
+  assert.ok(snap.turn !== null);
+
+  const nextClaude = new FakeDriver("claude");
+  const nextAgy = new FakeDriver("agy");
+  const hub = first.newHub({
+    chats: (id) => (id === "cl" ? first.chat : undefined),
+    drivers: [nextClaude, new FakeDriver("codex"), nextAgy],
+  });
+  await hub.takeUp();
+  hub.recover();
+  await settle();
+
+  assert.equal(nextClaude.count(), 0, "must not adopt agy runner with ClaudeDriver");
+  assert.equal(nextAgy.count(), 1, "adopted with AgyDriver");
+  const taken = nextAgy.last();
+  assert.equal(taken.sessionId, old.sessionId);
+
+  // Completing the turn on AgyDriver ends the turn cleanly and accepts subsequent messages.
+  const tools = await import("../src/tools/chat.ts");
+  const chatState = tools.chatTools(hub).find((t) => t.name === "chat_state")!;
+  await chatState.run(key, { kind: "all_done", done: "dual-track report delivered" });
+  taken.complete();
+  await settle();
+  assert.equal(first.store.lastTurn(key)!.outcome, "completed");
+  assert.equal(first.store.getSession(key)!.running, false);
+
+  await hub.shutdown();
+  await first.close();
+});
+
+test("initial account fallback before any runtime process opens stays silent; mid-conversation switch still posts 已切换账号", async () => {
+  const r = new Rig();
+  try {
+    r.edit((raw) => {
+      raw.profiles[0].name = "first@example.com";
+      raw.profiles[0].models = ["opus"];
+      raw.profiles.push(
+        { ...raw.profiles[0], id: "cc2", name: "second@example.com", home: "homes/cc2" },
+        { ...raw.profiles[0], id: "cc3", name: "third@example.com", home: "homes/cc3" },
+      );
+    });
+    const [key, thread] = await newSession(r.hub, { runtime: "claude", model: "opus", createdBy: "alice@example.com" });
+    const picked = r.session(key).profile;
+    const others = ["cc", "cc2", "cc3"].filter((id) => id !== picked);
+    const [fallback, third] = others as [string, string];
+
+    // Before the first turn ever opens a runtime process, the pre-picked account becomes unavailable (e.g. warm lend failed).
+    r.hub.accounts.setHealth((id) => (id === picked ? { check: { state: "failed", detail: "host offline" } } : id === third ? { check: { state: "ok" }, quota: { state: "ok", windows: [{ name: "5h", usedPercent: 90, resetsAt: Date.now() + 3600_000 }] } } : { check: { state: "ok" }, quota: { state: "ok", windows: [{ name: "5h", usedPercent: 10, resetsAt: Date.now() + 3600_000 }] } }));
+
+    sayIn(r.hub, thread.id, "alice@example.com", "hello on first turn");
+    await settle();
+
+    assert.equal(r.session(key).profile, fallback);
+    assert.equal(r.claude.count(), 1);
+    const firstOpen = r.claude.last();
+    assert.equal(firstOpen.options.profile.id, fallback);
+    const entriesAfterOpen = r.store.entriesAfter(thread.id, 0);
+    assert.deepEqual(
+      entriesAfterOpen.filter((e) => e.authorKind === "station" && (e.text ?? "").startsWith("已切换账号：")),
+      [],
+      "initial account fallback before first process open must not post 已切换账号",
+    );
+
+    // Once a runtime process has opened, a mid-conversation switch still posts 已切换账号.
+    firstOpen.end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+    await settle();
+    assert.equal(r.session(key).profile, third);
+    const notices = r.store.entriesAfter(thread.id, 0).filter((e) => e.authorKind === "station" && (e.text ?? "").startsWith("已切换账号："));
+    assert.equal(notices.length, 1);
+    const noticeText = notices[0]!.text ?? "";
+    assert.ok(noticeText.includes("→"), noticeText);
+  } finally {
+    await r.close();
+  }
 });

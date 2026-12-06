@@ -18,6 +18,13 @@ export const SAY = "comma.say";
 export const READ_FILE = "comma.read_file";
 /// Another station of the workspace telling that one of its chats moved, so a Comma connect rebuilds its Task index soon.
 export const CHANGED = "comma.changed";
+/// The station of a Comma connect handing one of its Tasks to the station of the workspace Comma asked it to run on
+/// (`task.invite` `start.station`), and what Comma asks of that Task after (relayed.ts): `{ connect, op, params }`.
+export const TASK = "comma.task";
+export const TASK_OPS: readonly string[] = ["task.invite", "task.put", "task.status", "task.leave", "task.posted_file"];
+/// That station asking Comma, through the connect's station, for that Task (what its session posts, a file of a Message).
+export const TASK_BACK = "comma.task_back";
+export const TASK_BACK_OPS: readonly string[] = ["task.post", "task.file"];
 /// An answer of another station's read, at most.
 const ANSWER_MAX = 64 * 1024 * 1024;
 /// Chats a read takes at once.
@@ -74,15 +81,23 @@ export type WorkspaceReads = {
   there: (station: string, op: string, args: Json) => Promise<string>;
 };
 
-/// One station's usage and chats of the workspace from `from` until `to`, by `ask`.
-async function stationRows(ask: (op: string, args: Json) => Promise<string>, from: number, to: number): Promise<{ usage: Json; chats: Json[] }> {
-  const usage = JSON.parse(await ask("outflowUsage", { from, to, tz: 0 }));
-  // A partial answer must not make this station's previously indexed rows look absent.
-  const nullableText = (value: unknown) => value === null || typeof value === "string";
-  if (!Array.isArray(usage?.rows) || usage.rows.some((row: Json) =>
-    typeof row?.day !== "string" || typeof row?.session !== "string" || typeof row?.runtime !== "string" ||
-    !nullableText(row?.person) || !nullableText(row?.account) || !nullableText(row?.model))) {
-    throw new Error("that station's usage answer is incomplete");
+/// One station's usage (when `includeUsage`) and chats of the workspace from `from` until `to`, by `ask`.
+async function stationRows(
+  ask: (op: string, args: Json) => Promise<string>,
+  from: number,
+  to: number,
+  includeUsage = true,
+): Promise<{ usage?: Json; chats: Json[] }> {
+  let usage: Json | undefined;
+  if (includeUsage) {
+    usage = JSON.parse(await ask("outflowUsage", { from, to, tz: 0 }));
+    // A partial answer must not make this station's previously indexed rows look absent.
+    const nullableText = (value: unknown) => value === null || typeof value === "string";
+    if (!Array.isArray(usage?.rows) || usage.rows.some((row: Json) =>
+      typeof row?.day !== "string" || typeof row?.session !== "string" || typeof row?.runtime !== "string" ||
+      !nullableText(row?.person) || !nullableText(row?.account) || !nullableText(row?.model))) {
+      throw new Error("that station's usage answer is incomplete");
+    }
   }
   const chats: Json[] = [];
   let before: string | null = null;
@@ -101,15 +116,16 @@ async function stationRows(ask: (op: string, args: Json) => Promise<string>, fro
     cursors.add(page.next);
     before = page.next;
   }
-  return { usage, chats };
+  return includeUsage ? { usage, chats } : { chats };
 }
 
 /// What a build reads: this station's rows, and each other station's of the workspace that answers.
 export function workspaceRead(w: WorkspaceReads): Read {
-  return async (from, to) => {
+  return async (from, to, options) => {
+    const includeUsage = options?.usage !== false;
     const of = w.of();
     const ws = of === null ? {} : { ws: of };
-    const stations: StationRows[] = [await stationRows((op, args) => w.here(op, { ...args, ...ws }), from, to)];
+    const stations: StationRows[] = [await stationRows((op, args) => w.here(op, { ...args, ...ws }), from, to, includeUsage)];
     const unread: string[] = [];
     const others = of === null ? [] : await w.others();
     const results: (StationRows | null)[] = Array.from({ length: others.length }, () => null);
@@ -120,7 +136,7 @@ export function workspaceRead(w: WorkspaceReads): Read {
         const station = others[at];
         if (station === undefined) return;
         try {
-          results[at] = { station, ...(await stationRows((op, args) => w.there(station, op, args), from, to)) };
+          results[at] = { station, ...(await stationRows((op, args) => w.there(station, op, args), from, to, includeUsage)) };
         } catch {
           // Keep this station's previous rows when it cannot answer.
         }

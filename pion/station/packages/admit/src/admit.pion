@@ -6,6 +6,139 @@ pub let PERSON_IDLE_MS : Double = 60000.0
 /// A command that has held the screen this long while another waits for it: its agent is told (once).
 pub let HELD_LONG_MS : Double = 600000.0
 
+/// How long a small task keeps the small-work slot to itself. A small task is brief; one still running after this
+/// (a `find ~` hung on a macOS station for 29 h, an agent's CI wait loop marked small) runs on, but no longer holds
+/// every later small task back while plain tasks pass it by.
+pub let SMALL_SLOT_MS : Double = 600000.0
+
+/// Consecutive `"normal"` pressure readings required after `"high"` or `"critical"` before the task queue treats the
+/// machine's memory as eased (matching `MemoryWatch`'s `EASED_LOOKS`).
+pub let MEMORY_EASED_LOOKS : Int = 2
+
+/// Minimum elapsed time (ms) after the last `"high"` or `"critical"` reading before the task queue treats memory as
+/// eased, so rapid back-to-back readings cannot clear hysteresis prematurely.
+pub let MEMORY_EASED_MS : Double = 10000.0
+
+/// Maximum time (ms) a latched gate holds `"high"` while pressure stays continuously unreadable (`None`) before
+/// failing open so ordinary tasks are never starved permanently by a broken pressure sensor.
+pub let MEMORY_UNREAD_FAILOPEN_MS : Double = 60000.0
+
+let MEMORY_NORMAL_STEP_MS : Double = 1000.0
+
+/// Hysteresis gate for memory pressure feeding the task admission queue: once `"high"` or `"critical"` is seen, a
+/// single `"normal"` (or brief unreadable `None`) reading does not reopen ordinary task admission until
+/// `MEMORY_EASED_LOOKS` spaced `"normal"` readings have passed over at least `MEMORY_EASED_MS`. While waiting to ease,
+/// `"critical"` relaxes to `"high"` so `small` tasks can still run while heavy tasks wait. If pressure stays
+/// continuously unreadable for `MEMORY_UNREAD_FAILOPEN_MS`, the gate fails open to avoid permanent starvation.
+pub struct MemoryGate {
+  pub mut pressed : Bool
+  mut last_pressed_at : Double
+  pub mut eased_looks : Int
+  mut last_normal_at : Double
+  mut unread_since : Option[Double]
+}
+
+pub fn MemoryGate::new() -> MemoryGate {
+  MemoryGate::{
+    pressed: false,
+    last_pressed_at: 0.0,
+    eased_looks: 0,
+    last_normal_at: -1.0,
+    unread_since: None,
+  }
+}
+
+pub fn MemoryGate::reset(self : MemoryGate) -> Unit {
+  self.pressed = false
+  self.last_pressed_at = 0.0
+  self.eased_looks = 0
+  self.last_normal_at = -1.0
+  self.unread_since = None
+}
+
+pub fn MemoryGate::observe(self : MemoryGate, raw : Option[String], now : Double) -> Option[String] {
+  let valid_now = now == now
+  match raw {
+    Some("high") | Some("critical") => {
+      self.pressed = true
+      if valid_now {
+        self.last_pressed_at = now
+      }
+      self.eased_looks = 0
+      self.last_normal_at = -1.0
+      self.unread_since = None
+      raw
+    }
+    Some("normal") => {
+      self.unread_since = None
+      if !self.pressed {
+        return Some("normal")
+      }
+      if !valid_now {
+        return Some("high")
+      }
+      if now < self.last_pressed_at {
+        self.last_pressed_at = now
+      }
+      if self.eased_looks == 0 || now - self.last_normal_at >= MEMORY_NORMAL_STEP_MS || now < self.last_normal_at {
+        self.eased_looks = self.eased_looks + 1
+        self.last_normal_at = now
+      }
+      if self.eased_looks >= MEMORY_EASED_LOOKS && now - self.last_pressed_at >= MEMORY_EASED_MS {
+        self.pressed = false
+        self.eased_looks = 0
+        self.last_normal_at = -1.0
+        Some("normal")
+      } else {
+        Some("high")
+      }
+    }
+    _ => {
+      if !self.pressed {
+        self.unread_since = None
+        return raw
+      }
+      self.eased_looks = 0
+      self.last_normal_at = -1.0
+      if valid_now {
+        let since = match self.unread_since {
+          Some(t) => {
+            if now < t {
+              self.unread_since = Some(now)
+              now
+            } else {
+              t
+            }
+          }
+          None => {
+            self.unread_since = Some(now)
+            now
+          }
+        }
+        if now - since >= MEMORY_UNREAD_FAILOPEN_MS {
+          self.pressed = false
+          self.unread_since = None
+          return raw
+        }
+      }
+      Some("high")
+    }
+  }
+}
+
+/// Read-only view of effective pressure without mutating gate state (for `queue_info`).
+pub fn MemoryGate::peek(self : MemoryGate, raw : Option[String]) -> Option[String] {
+  match raw {
+    Some("high") | Some("critical") => raw
+    _ => if self.pressed { Some("high") } else { raw }
+  }
+}
+
+/// Whether a running task holds the small-work slot: a small one, started (`ran_at`) less than `SMALL_SLOT_MS` ago.
+pub fn holds_small_slot(small : Bool, ran_at : Double, now : Double) -> Bool {
+  small && now - ran_at < SMALL_SLOT_MS
+}
+
 pub struct Waiting {
   pub id : String
   pub session : String
@@ -17,6 +150,7 @@ pub struct Waiting {
 pub struct Started {
   pub id : String
   pub screen : Bool
+  /// Holds the small-work slot (`holds_small_slot`), not merely started as small.
   pub small : Bool
 }
 

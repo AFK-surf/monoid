@@ -1,0 +1,59 @@
+///| mbt_compat/ordered_set: forwards to `collections` (invar#547 graduated `OrderedSet` there; one type for this repo and invar).
+
+import "collections"
+
+pub fn ordered_set_new[K : collections::MapKey]() -> collections::OrderedSet[K] {
+  collections::ordered_set_new()
+}
+
+pub fn ordered_set_from_array[K : collections::MapKey](xs : Array[K]) -> collections::OrderedSet[K] {
+  collections::ordered_set_from_array(xs)
+}
+
+pub fn ordered_set_from_iter[K : collections::MapKey](it : collections::Iter[K]) -> collections::OrderedSet[K] {
+  collections::ordered_set_from_iter(it)
+}
+
+pub fn ordered_set_new_pair[A : collections::MapKey, B : collections::MapKey]() -> collections::OrderedSet[(A, B)] {
+  collections::ordered_set_new_pair()
+}
+
+pub fn ordered_set_from_array_pair[A : collections::MapKey, B : collections::MapKey](xs : Array[(A, B)]) -> collections::OrderedSet[(A, B)] {
+  collections::ordered_set_from_array_pair(xs)
+}
+
+pub fn ordered_set_from_iter_pair[A : collections::MapKey, B : collections::MapKey](it : collections::Iter[(A, B)]) -> collections::OrderedSet[(A, B)] {
+  collections::ordered_set_from_iter_pair(it)
+}
+
+pub fn ordered_set_new_triple[A : collections::MapKey, B : collections::MapKey, C : collections::MapKey]() -> collections::OrderedSet[(A, B, C)] {
+  collections::ordered_set_new_triple()
+}
+
+pub fn ordered_set_from_array_triple[A : collections::MapKey, B : collections::MapKey, C : collections::MapKey](xs : Array[(A, B, C)]) -> collections::OrderedSet[(A, B, C)] {
+  collections::ordered_set_from_array_triple(xs)
+}
+
+pub fn ordered_set_from_iter_triple[A : collections::MapKey, B : collections::MapKey, C : collections::MapKey](it : collections::Iter[(A, B, C)]) -> collections::OrderedSet[(A, B, C)] {
+  collections::ordered_set_from_iter_triple(it)
+}
+
+pub fn ordered_set_contains_mapkey[K : collections::MapKey](s : collections::OrderedSet[K], key : K) -> Bool {
+  collections::ordered_set_contains_mapkey(s, key)
+}
+
+pub fn ordered_set_is_custom_by[K](s : collections::OrderedSet[K]) -> Bool {
+  collections::ordered_set_is_custom_by(s)
+}
+
+pub fn ordered_set_remove_mapkey[K : collections::MapKey](s : collections::OrderedSet[K], key : K) -> Unit {
+  collections::ordered_set_remove_mapkey(s, key)
+}
+
+pub fn ordered_set_eq[K](a : collections::OrderedSet[K], b : collections::OrderedSet[K]) -> Bool {
+  collections::ordered_set_eq(a, b)
+}
+
+pub fn ordered_set_iter[K](s : collections::OrderedSet[K]) -> collections::Iter[K] {
+  collections::ordered_set_iter(s)
+}

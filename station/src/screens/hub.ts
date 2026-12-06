@@ -111,6 +111,11 @@ export class ScreenHub implements Screens {
   watch(listener: (sources: ScreenSource[]) => void): () => void {
     return this.#sources.watch(listener);
   }
+  /// Whether any screen is watched or driven now.
+  viewed(): boolean {
+    for (const views of this.#views.values()) if (views.size > 0) return true;
+    return false;
+  }
   /// A source's title, size or access changed.
   changed() {
     this.#sources.changed();
@@ -187,6 +192,12 @@ export class ScreenHub implements Screens {
   /// POST /admin/api/screens/<id>/views/<view>/watch: the view goes on, only looking.
   watchOnly(id: string, view: string): void {
     this.#lookOnly(id, this.#viewOf(id, view));
+  }
+
+  /// A view of `id` that gives up driving by itself (the Mac's person ended its curtain): it goes on only looking, its
+  /// device held from driving again by itself as one made to only look is.
+  letGo(id: string, w: Watcher): void {
+    this.#lookOnly(id, w);
   }
 
   /// `w` goes on only looking, its device held from driving again by itself for WATCH_HELD_MS (unless `hold` is false:

@@ -88,7 +88,7 @@ test("a session is opened with what the deployment adds to its instructions", as
 });
 
 test("the fixed prompts", () => {
-  for (const name of ["NUDGE", "RESUME_AFTER_RESTART", "GO_ON_AFTER_AUTH", "GO_ON_AFTER_SPENT"] as const) assert.ok(ts[name].length > 20, name);
+  for (const name of ["NUDGE", "RESUME_AFTER_RESTART", "GO_ON_AFTER_AUTH", "GO_ON_AFTER_SPENT", "GO_ON_AFTER_STALL"] as const) assert.ok(ts[name].length > 20, name);
   assert.ok(ts.waitOver(90).includes("(90 seconds)"));
   for (const strength of ["require", "remind"] as const) assert.ok(ts.silentProgress(12, strength).includes("12 minutes") && ts.silentProgress(12, strength).includes("chat_post"));
   assert.notEqual(ts.silentProgress(12, "require"), ts.silentProgress(12, "remind"));
@@ -488,5 +488,21 @@ test("linkSkills and openOptions give the session its person's memory and its ex
     assert.ok(options.instructions!.includes("- approves in batches"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("sessionInstructions Comma memory overlay matches Pion station_drivers byte-for-byte", async () => {
+  const { createHash } = await import("node:crypto");
+  const hostMem = "HOST_RULE\n\n<station-memory station=\"gt1\" path=\"/mem/skills/machines/gt1.md\">\nSTATION_FACT\n</station-memory>";
+  const cases: readonly [string, ts.CommaMemory | null, number, string][] = [
+    ["comma-nonempty", { mode: "comma", content: "Comma Router fact" }, 7903, "d8807e5dbd3b9c01644f963c4788b20eb26702753a4134f647543b4ca97ddc57"],
+    ["comma-empty", { mode: "comma", content: "" }, 7853, "d4884630b3bc85c9b6e79594ff580af23048abad0e5ba1bfc26bcb9303554c1b"],
+    ["normal", null, 9858, "ea1427b72622892f238ef0d327f0926a3eb3bf4c2d9027987c5df5a554c317dd"],
+  ];
+  for (const [label, cm, expectedBytes, expectedSha] of cases) {
+    const out = ts.sessionInstructions("/ws/3", null, "/repos", "/mem/MEMORY.md", hostMem, "Site note.", "gt1", true, true, "alice@example.com", cm);
+    const buf = Buffer.from(out, "utf8");
+    assert.equal(buf.length, expectedBytes, `${label}: byte length`);
+    assert.equal(createHash("sha256").update(buf).digest("hex"), expectedSha, `${label}: sha256`);
   }
 });

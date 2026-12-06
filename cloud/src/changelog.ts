@@ -3,12 +3,12 @@
 // what its version has and what is still to come. Bug reports an entry fixes (`Fixes: FB-<n>`) are marked fixed with
 // it, and once the fix is out on the channel the report came on, the station that sent it is told (POST
 // /v1/feedback/fixed), for its agent to tell the person who reported it.
-import { readText, reply } from "./auth";
+import { clock, etagMatches, readText, reply } from "./auth";
 import { betaOrigin, header } from "./compat";
 import type { Env } from "./env";
 import { sharedRelease } from "./install.ts";
 import { retryRead, unavailable, type ReleaseBucket } from "./releases";
-import { stationSender } from "./tracing";
+import { noted, stationSender, type SpanNotes } from "./tracing";
 
 export type Part = "station" | "web" | "android" | "desktop" | "cloud";
 export type Channel = "stable" | "beta";
@@ -69,6 +69,29 @@ export function changelogCacheSeconds(env?: Pick<Env, "CHANGELOG_CACHE_SECONDS">
   return Number.isSafeInteger(seconds) ? seconds : DEFAULT_CACHE_SECONDS;
 }
 
+/**
+ * The newest entries GET /v1/changelog answers: the client core shows at most its newest 200
+ * (client/core-ts/src/changelog.ts `SHOWN`), while the beta's whole feed grew past 4,300 (1.2 MB, 2026-11-30), sent
+ * whole to every device a release woke. What reports are marked fixed by (`changelog`, ServiceStatus `changelogFixes`)
+ * still reads the whole of it.
+ */
+export const CHANGELOG_RESPONSE_MAX_ENTRIES = 500;
+
+/** The entries GET /v1/changelog answers of a feed (newest first): its newest `CHANGELOG_RESPONSE_MAX_ENTRIES`. */
+export function responseEntries(entries: ChangelogEntry[]): ChangelogEntry[] {
+  return entries.length > CHANGELOG_RESPONSE_MAX_ENTRIES ? entries.slice(0, CHANGELOG_RESPONSE_MAX_ENTRIES) : entries;
+}
+
+/**
+ * How long this place (the PoP) may keep a channel's body. Its age never makes it served stale: a body kept is served
+ * only once ServiceStatus says its ETag is the one out. Kept no shorter than a day, so it is not dropped every few
+ * minutes only to cross from the object again.
+ */
+export const POP_CACHE_MAX_SECONDS = 86_400;
+
+/** Where a GET /v1/changelog answer came from, noted on its span (index.ts `takeNotes`). */
+type Source = "edge" | "pop" | "do_304" | "do_body" | "do_fallback" | "direct";
+
 const CHANGELOG_HEADERS = {
   "content-type": "application/json",
   "cache-control": "public, max-age=300",
@@ -85,20 +108,6 @@ export async function etagOf(body: string): Promise<string> {
   let hex = "";
   for (let i = 0; i < 8; i++) hex += bytes[i]!.toString(16).padStart(2, "0");
   return `"${hex}"`;
-}
-
-/** RFC 9110 weak ETag comparison for GET If-None-Match headers. */
-export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
-  if (!ifNoneMatch) return false;
-  const target = etag.startsWith("W/") ? etag.slice(2) : etag;
-  for (const raw of ifNoneMatch.split(",")) {
-    const token = raw.trim();
-    if (!token) continue;
-    if (token === "*") return true;
-    const bare = token.startsWith("W/") ? token.slice(2) : token;
-    if (bare === target) return true;
-  }
-  return false;
 }
 
 function singleEtagToken(ifNoneMatch: string | null): string | null {
@@ -119,6 +128,45 @@ function putEdgeChangelog(cacheKey: string, etag: string, body: string): void {
   if (edgeChangelogCache.size > EDGE_CACHE_MAX) {
     const oldest = edgeChangelogCache.keys().next().value;
     if (oldest !== undefined) edgeChangelogCache.delete(oldest);
+  }
+}
+
+/** Forgets what this isolate keeps (a test's cold isolate: test/worker.ts `/__test/cold-changelog`). */
+export function forgetEdgeChangelog(): void {
+  edgeChangelogCache.clear();
+}
+
+/**
+ * Where this place (the PoP) keeps a channel's changelog, for isolates that do not have it yet: the body is still
+ * served only once ServiceStatus says its ETag is the one out (so `/v1/releases/out` is seen at once), but it does not
+ * cross from the object again (~1.2 MB on the beta, 2026-11-27). `origin` is the one the request reached this Worker
+ * on (`reachedOrigin`): Cloudflare's `caches.default` keeps only URLs of the Worker's own zone, so a made-up host
+ * (`.internal`, which Miniflare keeps) is never kept there.
+ */
+export function popChangelogKey(origin: string, channel: Channel, upstream: string): string {
+  return `${origin}/__internal/changelog-cache/${encodeURIComponent(channel)}?upstream=${encodeURIComponent(upstream)}`;
+}
+
+/** The origin each request reached this Worker on, before a guest's forwarded origin took its place (guests.ts `served`). */
+const reached = new WeakMap<Request, string>();
+
+/** Notes that `request` reached this Worker on `origin` (index.ts, before `served`). */
+export function reachedAt(request: Request, origin: string): void {
+  reached.set(request, origin);
+}
+
+function reachedOrigin(request: Request): string {
+  return reached.get(request) ?? new URL(request.url).origin;
+}
+
+/** The kept body's ETag as it was put (a cache may weaken its own `etag`). */
+const POP_ETAG = "x-stillfail-changelog-etag";
+
+function popCache(): Cache | undefined {
+  try {
+    return (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
+  } catch {
+    return undefined;
   }
 }
 
@@ -239,10 +287,16 @@ export function out(entry: { version: number; parts: Part[] }, have: Released): 
 
 const channelOf = (request: Request, env: Env): Channel => (new URL(request.url).origin === betaOrigin(env) || header(request, "channel") === "beta" ? "beta" : "stable");
 
-/** GET /v1/changelog: { entries, released } on the channel of the host (or x-stillfail-channel). Anyone may read it. Unavailable while any of it cannot be read: a client keeps what a 200 says in place of what it has (client/core-ts/src/changelog.ts). */
-export async function serveChangelog(request: Request, env: Env): Promise<Response> {
+/**
+ * GET /v1/changelog: { entries, released } on the channel of the host (or x-stillfail-channel), the newest
+ * `CHANGELOG_RESPONSE_MAX_ENTRIES` entries. Anyone may read it. Unavailable while any of it cannot be read: a client
+ * keeps what a 200 says in place of what it has (client/core-ts/src/changelog.ts). With `ctx`, what this place keeps
+ * is put after the answer (`waitUntil`), not before it.
+ */
+export async function serveChangelog(request: Request, env: Env, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response> {
   const ttl = changelogCacheSeconds(env);
   const channel = channelOf(request, env);
+  const from = (source: Source, response: Response) => noted(response, { "stillfail.changelog.source": source, "stillfail.changelog.channel": channel });
   const clientIfNoneMatch = request.headers.get("if-none-match");
   const notModifiedHeaders = (etag: string) => ({
     "cache-control": CHANGELOG_HEADERS["cache-control"],
@@ -251,38 +305,75 @@ export async function serveChangelog(request: Request, env: Env): Promise<Respon
     etag,
   });
   if (ttl > 0 && env.SERVICE_STATUS) {
+    const upstream = env.RELEASES_UPSTREAM ?? "";
+    const cacheKey = `${channel}\0${upstream}`;
+    const pop = popCache();
+    const popKey = popChangelogKey(reachedOrigin(request), channel, upstream);
+    // A body this place keeps, read only once ServiceStatus says its ETag is the one out; cancelled otherwise.
+    let popMatch: Response | undefined;
+    let popUsed = false;
+    const keep = async (etag: string, body: string) => {
+      putEdgeChangelog(cacheKey, etag, body);
+      if (!pop) return;
+      const put = (async () => {
+        try {
+          const headers = { "content-type": "application/json", etag, [POP_ETAG]: etag, "cache-control": `public, max-age=${Math.max(ttl, POP_CACHE_MAX_SECONDS)}` };
+          await pop.put(popKey, new Response(body, { headers }));
+        } catch (error) {
+          console.error("changelog pop cache put failed:", error);
+        }
+      })();
+      if (ctx) ctx.waitUntil(put);
+      else await put;
+    };
+    const full = (etag: string | undefined, body: string) => new Response(body, { status: 200, headers: etag ? { ...CHANGELOG_HEADERS, etag } : CHANGELOG_HEADERS });
     try {
-      const cacheKey = `${channel}\0${env.RELEASES_UPSTREAM ?? ""}`;
       const edgeCached = edgeChangelogCache.get(cacheKey);
-      const knownEtag = edgeCached?.etag ?? singleEtagToken(clientIfNoneMatch);
+      if (!edgeCached && pop) {
+        try {
+          popMatch = await pop.match(popKey);
+        } catch (error) {
+          console.error("changelog pop cache match failed:", error);
+        }
+      }
+      const popEtag = popMatch?.headers.get(POP_ETAG) ?? null;
+      const knownEtag = edgeCached?.etag ?? popEtag ?? singleEtagToken(clientIfNoneMatch);
       const status = env.SERVICE_STATUS.getByName("primary");
       const result = await status.changelogResponse(channel, env.RELEASES_UPSTREAM ?? null, ttl, knownEtag);
-      if (!result.ok) return unavailable(result.file, new Error(result.message));
+      if (!result.ok) return from("do_body", unavailable(result.file, new Error(result.message)));
       if ("notModified" in result && result.notModified) {
         if (etagMatches(clientIfNoneMatch, result.etag)) {
-          return new Response(null, { status: 304, headers: notModifiedHeaders(result.etag) });
+          return from("do_304", new Response(null, { status: 304, headers: notModifiedHeaders(result.etag) }));
         }
         if (edgeCached && edgeCached.etag === result.etag) {
           edgeChangelogCache.delete(cacheKey);
           edgeChangelogCache.set(cacheKey, edgeCached);
-          return new Response(edgeCached.body, { status: 200, headers: { ...CHANGELOG_HEADERS, etag: result.etag } });
+          return from("edge", full(result.etag, edgeCached.body));
+        }
+        if (popMatch && popEtag === result.etag) {
+          popUsed = true;
+          const body = await popMatch.text();
+          putEdgeChangelog(cacheKey, result.etag, body);
+          return from("pop", full(result.etag, body));
         }
         // Defensive fallback: if DO returned notModified without a matching edge entry or client ETag match, fetch full body.
-        const full = await status.changelogResponse(channel, env.RELEASES_UPSTREAM ?? null, ttl, null);
-        if (!full.ok) return unavailable(full.file, new Error(full.message));
-        if ("body" in full) {
-          if (full.etag) putEdgeChangelog(cacheKey, full.etag, full.body);
-          return new Response(full.body, { status: 200, headers: full.etag ? { ...CHANGELOG_HEADERS, etag: full.etag } : CHANGELOG_HEADERS });
+        const whole = await status.changelogResponse(channel, env.RELEASES_UPSTREAM ?? null, ttl, null);
+        if (!whole.ok) return from("do_fallback", unavailable(whole.file, new Error(whole.message)));
+        if ("body" in whole) {
+          if (whole.etag) await keep(whole.etag, whole.body);
+          return from("do_fallback", full(whole.etag, whole.body));
         }
       } else if ("body" in result) {
-        if (result.etag) putEdgeChangelog(cacheKey, result.etag, result.body);
+        if (result.etag) await keep(result.etag, result.body);
         if (result.etag && etagMatches(clientIfNoneMatch, result.etag)) {
-          return new Response(null, { status: 304, headers: notModifiedHeaders(result.etag) });
+          return from("do_body", new Response(null, { status: 304, headers: notModifiedHeaders(result.etag) }));
         }
-        return new Response(result.body, { status: 200, headers: result.etag ? { ...CHANGELOG_HEADERS, etag: result.etag } : CHANGELOG_HEADERS });
+        return from("do_body", full(result.etag, result.body));
       }
     } catch (error) {
       console.error("changelog cache unavailable:", error);
+    } finally {
+      if (popMatch && !popUsed) await popMatch.body?.cancel().catch(() => {});
     }
   }
   let failure = null as { file: string; error: unknown } | null;
@@ -290,27 +381,31 @@ export async function serveChangelog(request: Request, env: Env): Promise<Respon
     failure ??= { file, error };
   };
   const [list, have] = await Promise.all([changelog(env.RELEASES, channel, failed), released(env.RELEASES, channel, env.RELEASES_UPSTREAM, failed)]);
-  if (failure) return unavailable(failure.file, failure.error);
-  const body = JSON.stringify({ entries: list, released: have });
+  if (failure) return from("direct", unavailable(failure.file, failure.error));
+  // (as ServiceStatus #buildChangelogResponse makes it: the same body, the same ETag)
+  const body = JSON.stringify({ entries: responseEntries(list), released: have });
   const etag = await etagOf(body);
   if (etagMatches(clientIfNoneMatch, etag)) {
-    return new Response(null, { status: 304, headers: notModifiedHeaders(etag) });
+    return from("direct", new Response(null, { status: 304, headers: notModifiedHeaders(etag) }));
   }
-  return new Response(body, { status: 200, headers: { ...CHANGELOG_HEADERS, etag } });
+  return from("direct", new Response(body, { status: 200, headers: { ...CHANGELOG_HEADERS, etag } }));
 }
 
 /** Marks the reports the changelog fixes, and gives what has been fixed of a station's reports and is out on their channel. */
-export async function fixedFor(env: Env, station: string, told: string[]): Promise<FixedReport[]> {
+export async function fixedFor(env: Env, station: string, told: string[], notes?: SpanNotes): Promise<FixedReport[]> {
   const dir = env.DIRECTORY.getByName("primary");
   const ttl = changelogCacheSeconds(env);
   const status = ttl > 0 && env.SERVICE_STATUS ? env.SERVICE_STATUS.getByName("primary") : null;
+  const fixesStart = clock.now();
   const fixes = status
     ? await status.changelogFixes(ttl).catch(async (error) => {
         console.error("changelog cache unavailable:", error);
         return changelogFixesOf(await changelog(env.RELEASES));
       })
     : changelogFixesOf(await changelog(env.RELEASES));
+  const dirStart = clock.now();
   const reports = await dir.fixedForStation(station, fixes, told);
+  const releasedStart = clock.now();
   const have: Partial<Record<Channel, PlatformReleases>> = {};
   const fixed: FixedReport[] = [];
   for (const report of reports) {
@@ -326,6 +421,13 @@ export async function fixedFor(env: Env, station: string, told: string[]): Promi
     if (desktopPlatform === "windows") parts.desktop = windows;
     if (out(details, parts)) fixed.push({ ...details, released: parts });
   }
+  const done = clock.now();
+  if (notes) {
+    notes["stillfail.fixed.fixes_ms"] = Math.max(0, dirStart - fixesStart);
+    notes["stillfail.fixed.dir_ms"] = Math.max(0, releasedStart - dirStart);
+    notes["stillfail.fixed.released_ms"] = Math.max(0, done - releasedStart);
+    notes["stillfail.fixed.reports"] = reports.length;
+  }
   return fixed;
 }
 
@@ -340,7 +442,9 @@ export async function serveFixed(request: Request, env: Env): Promise<Response> 
   } catch {
     return reply({ error: "too_large" }, 413);
   }
+  const authStart = clock.now();
   const station = await stationSender(request, env, raw, "station-feedback-fixed-v1");
+  const authMs = Math.max(0, clock.now() - authStart);
   if (!station) return reply({ error: "invalid_session" }, 401);
   let told: string[] = [];
   try {
@@ -349,5 +453,7 @@ export async function serveFixed(request: Request, env: Env): Promise<Response> 
   } catch {
     return reply({ error: "invalid_request" }, 400);
   }
-  return reply({ fixed: await fixedFor(env, station, told) });
+  const notes: SpanNotes = { "stillfail.fixed.auth_ms": authMs };
+  const fixed = await fixedFor(env, station, told, notes);
+  return noted(reply({ fixed }), notes);
 }

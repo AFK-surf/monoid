@@ -608,3 +608,102 @@ test("a station's socket replacing one that closes while its state is read is no
     await h.close();
   }
 });
+
+test("a frame-only delivery while a station socket opens sends the frame without a duplicate state frame", async () => {
+  const h = await harness();
+  try {
+    const { station } = await setUp(h);
+    const dir = await directory(h);
+    const object = await h.object("STATIONS", station.id);
+    await object.holdOpening();
+    const connecting = connect(h, station);
+    await object.openingHeld();
+    await dir.modelsMade("etag-meanwhile");
+    await h.settled();
+    await object.letOpen();
+    const presence = await connecting;
+    const frames = await presence.take();
+    assert.deepEqual(frames.map((f) => f.type), ["state", "relay_token", "models"]);
+    assert.equal(frames[2].etag, "etag-meanwhile");
+
+    // A follow-up reconnect must not replay the drained frame.
+    const next = await connect(h, station, "0.2.0", h.now() + 1);
+    assert.equal(await presence.closed, 4000);
+    assert.deepEqual((await next.take()).map((f) => f.type), ["state", "relay_token"]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("outbox retry and drain handle more than 100 queued rows without exceeding SQLite bind limits", async () => {
+  const h = await harness();
+  try {
+    const { tokens, bob } = await setUp(h);
+    const admin = h.as(tokens.alice, "admin");
+    const dir = await directory(h);
+    await dir.failTo(`account ${bob}`);
+    for (let i = 0; i < 105; i++) {
+      assert.equal((await admin("POST", `/v1/admin/users/${bob}/beta`, { on: i % 2 === 0 })).status, 200);
+    }
+    await h.settled();
+    const queued = (await dir.waiting()) as { tries: number }[];
+    assert.equal(queued.length, 105);
+    const beforeMaxTries = queued.reduce((max, r) => Math.max(max, r.tries), 0);
+
+    // Retrying while still failing updates all 105 rows without exceeding SQLite variable limits.
+    await dir.retry();
+    const afterRetry = (await dir.waiting()) as { tries: number }[];
+    assert.equal(afterRetry.length, 105);
+    assert.ok(afterRetry.every((r) => r.tries === beforeMaxTries + 1));
+
+    // Recovering drains all 105 rows and delivers the final beta state.
+    await dir.failTo();
+    await dir.retry();
+    assert.deepEqual(await dir.waiting(), []);
+    assert.equal((await h.as(tokens.bob, "beta")("GET", "/v1/me")).status, 200);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ephemeral tellAll batches stale live cleanup across waves and keeps accounts that reconnect before flush", async () => {
+  const h = await harness();
+  try {
+    const { tokens, station, bob } = await setUp(h);
+    const presence = await connect(h, station);
+    await presence.take();
+    const dir = await directory(h);
+
+    // Seed 70 stale account rows (> STALE_LIVE_BATCH=64) so both mid-wave and tail flushes run.
+    for (let i = 0; i < 70; i++) await dir.seen(`stale-account-${i}`);
+    assert.deepEqual((await load(h)).live, { accounts: 70, stations: 1 });
+
+    await dir.tellAll({ type: "release" }, { type: "release" }, { ephemeral: true });
+    await h.settled();
+    assert.deepEqual((await load(h)).live, { accounts: 0, stations: 1 });
+    assert.deepEqual(await presence.take(), [{ type: "release" }]);
+
+    // Hold one ephemeral send while bob's stale send finishes and buffers in #staleLive;
+    // bob reconnects with a newer gen before the batch flushes, so bob stays live while the held stale row is pruned.
+    await dir.seen(tokens.alice.subject);
+    await dir.seen(bob);
+    assert.deepEqual((await load(h)).live, { accounts: 2, stations: 1 });
+
+    await dir.watchSend(`account ${bob}`);
+    await dir.holdSend(`account ${tokens.alice.subject}`);
+    await dir.tellAll({ type: "release" }, { type: "release" }, { ephemeral: true });
+    const [, bobSaid] = await Promise.all([dir.sendHeld(), dir.sent(`account ${bob}`)]);
+    assert.equal(bobSaid.live, false);
+    assert.deepEqual((await load(h)).live, { accounts: 2, stations: 1 }, "stale delete is buffered until wave settles");
+    const bobSocket = await listen(h, tokens.bob.access_token);
+    await dir.letSend();
+    await h.settled();
+
+    assert.deepEqual((await load(h)).live, { accounts: 1, stations: 1 });
+    await dir.tellAll({ type: "release" }, { type: "release" }, { ephemeral: true });
+    assert.deepEqual(await bobSocket.take(), [{ type: "release" }]);
+    assert.deepEqual(await presence.take(), [{ type: "release" }, { type: "release" }]);
+  } finally {
+    await h.close();
+  }
+});

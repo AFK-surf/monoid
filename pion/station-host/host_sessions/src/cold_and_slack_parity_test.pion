@@ -1,0 +1,168 @@
+// Parity test for `cold-shared-transcripts.test.ts` (part 1: indexed `transcript_in_use`
+// and real `delete_session::pack_session_history` file packing with shared-source guard).
+
+import "base_codec"
+import "builders_usage"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn cst_run(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Unit {
+  match db.run(sql, args) {
+    Ok(_) => ()
+    Err(e) => panic("run failed: " + e.message)
+  }
+}
+
+fn cst_in_use(db : sql_db::Db, runtime : String, id : String, exclude : String) -> Bool {
+  match station_store::transcript_in_use(db, runtime, id, exclude) {
+    Ok(v) => v
+    Err(e) => panic("transcript_in_use failed: " + e.message)
+  }
+}
+
+test "parity(cold-shared-transcripts): indexed TRANSCRIPT_IN_USE plan, runtime switch, and real pack_session_history file packing" {
+  let dir = lrm_tmp_dir("cold-shared")
+  let ws = dir + "/sessions/arch/workspace"
+  debug_assert(station_sys::mkdir_p(ws), "mkdir ws")
+  let slug = builders_usage::claude_project(ws)
+  let tdir = dir + "/transcripts/claude/" + slug
+  debug_assert(station_sys::mkdir_p(tdir), "mkdir tdir")
+
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+
+  // 1) Seed 400 unrelated sessions so any full-table scan would be exposed by EXPLAIN QUERY PLAN.
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<400 {
+      let k = "other-" + i.to_string()
+      let _ = t.run(
+        "INSERT INTO sessions(key, connect, scope, runtime, profile, runtime_session_id, workspace, token, created_at, last_active_at) VALUES(?1, 'chat', 'chat', 'claude', 'cc', ?2, '/w', ?1, 1, 1)",
+        [base_codec::json_str(k), base_codec::json_str("other-id-" + i.to_string())],
+      )?
+      let _ = t.run(
+        "INSERT INTO runtime_sessions(session_key, id, runtime, profile, at) VALUES(?1, ?2, 'claude', 'cc', 1)",
+        [base_codec::json_str(k), base_codec::json_str("other-id-" + i.to_string())],
+      )?
+    }
+    Ok(())
+  })
+  let plan = sbp_explain(
+    db,
+    station_store::TRANSCRIPT_IN_USE_SQL,
+    [base_codec::json_str("shared-id"), base_codec::json_str("claude"), base_codec::json_str("arch")],
+  )
+  debug_assert(plan.contains("runtime_sessions_by_id"), "uses runtime_sessions_by_id: " + plan)
+  debug_assert(plan.contains("sessions_by_runtime_id"), "uses sessions_by_runtime_id: " + plan)
+  debug_assert(!plan.contains("SCAN "), "no table SCAN: " + plan)
+
+  // 2) Archive session `arch` shares `shared-id` with shown session `shown` (which later switched runtime to codex).
+  cst_run(
+    db,
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, runtime_session_id, workspace, token, running, created_at, last_active_at, archived_at) VALUES('arch', 'chat', 'chat', 'claude', 'cc', 'shared-id', ?1, 't-arch', 0, 1, 1, 10)",
+    [base_codec::json_str(ws)],
+  )
+  cst_run(
+    db,
+    "INSERT INTO runtime_sessions(session_key, id, runtime, profile, at) VALUES('arch', 'shared-id', 'claude', 'cc', 1)",
+    [],
+  )
+  cst_run(
+    db,
+    "INSERT INTO runtime_sessions(session_key, id, runtime, profile, at) VALUES('arch', 'arch-second-id', 'claude', 'cc', 2)",
+    [],
+  )
+  cst_run(
+    db,
+    "INSERT INTO sessions(key, connect, scope, runtime, original_runtime, profile, runtime_session_id, workspace, token, running, created_at, last_active_at) VALUES('shown', 'chat', 'chat', 'codex', 'claude', 'cc', 'codex-id', ?1, 't-shown', 0, 1, 1)",
+    [base_codec::json_str(ws)],
+  )
+  cst_run(
+    db,
+    "INSERT INTO runtime_sessions(session_key, id, runtime, profile, at) VALUES('shown', 'shared-id', NULL, 'cc', 1)",
+    [],
+  )
+  debug_assert(cst_in_use(db, "claude", "shared-id", "arch"), "shared with shown session after runtime switch")
+
+  // 3) Solo archived session `solo` owns `solo-id` exclusively (only other holder `other-arch` is also archived & not running).
+  cst_run(
+    db,
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, runtime_session_id, workspace, token, running, created_at, last_active_at, archived_at) VALUES('solo', 'chat', 'chat', 'claude', 'cc', 'solo-id', ?1, 't-solo', 0, 1, 1, 10)",
+    [base_codec::json_str(ws)],
+  )
+  cst_run(
+    db,
+    "INSERT INTO runtime_sessions(session_key, id, runtime, profile, at) VALUES('solo', 'solo-id', 'claude', 'cc', 1)",
+    [],
+  )
+  cst_run(
+    db,
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, runtime_session_id, workspace, token, running, created_at, last_active_at, archived_at) VALUES('other-arch', 'chat', 'chat', 'claude', 'cc', 'solo-id', ?1, 't-oa', 0, 1, 1, 11)",
+    [base_codec::json_str(ws)],
+  )
+  debug_assert(!cst_in_use(db, "claude", "solo-id", "solo"), "archived non-running peer does not block packing")
+  db.close()
+
+  // 4) Real production `pack_session_history_paths` (called by `pack_session_history`) on real temp .jsonl files:
+  //    - `arch` has 2 sources (`shared-id` shared + `arch-second-id` unshared): per cold.ts:433, NEITHER is packed!
+  //    - `solo` has 1 unshared source (`solo-id`): returned for zstd packing!
+  let shared_file = tdir + "/shared-id.jsonl"
+  let second_file = tdir + "/arch-second-id.jsonl"
+  let solo_file = tdir + "/solo-id.jsonl"
+  debug_assert(station_sys::write_file_atomic(shared_file, "{\"type\":\"message\",\"text\":\"shared\"}\n".to_bytes()), "write shared")
+  debug_assert(station_sys::write_file_atomic(second_file, "{\"type\":\"message\",\"text\":\"second\"}\n".to_bytes()), "write second")
+  debug_assert(station_sys::write_file_atomic(solo_file, "{\"type\":\"message\",\"text\":\"solo\"}\n".to_bytes()), "write solo")
+  let shared_rp = station_sys::realpath(shared_file).unwrap_or(shared_file)
+  let second_rp = station_sys::realpath(second_file).unwrap_or(second_file)
+  let solo_rp = station_sys::realpath(solo_file).unwrap_or(solo_file)
+
+  let db_pack = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  match pack_session_history_paths(db_pack, dir, "arch") {
+    Ok(paths) => debug_assert(paths.length() == 0, "shared session packs 0 transcripts (cold.ts:433): " + paths.length().to_string())
+    Err(e) => panic("pack_session_history_paths(arch): " + e)
+  }
+  match pack_session_history_paths(db_pack, dir, "solo") {
+    Ok(paths) => debug_assert(paths.length() == 1 && paths[0] == solo_rp, "unshared solo packs solo.jsonl")
+    Err(e) => panic("pack_session_history_paths(solo): " + e)
+  }
+
+  // 5) Once `shown` is archived (not running), `arch` becomes packable; if `shown` is running=1, still blocked.
+  cst_run(db_pack, "UPDATE sessions SET archived_at = 20, running = 1 WHERE key = 'shown'", [])
+  debug_assert(cst_in_use(db_pack, "claude", "shared-id", "arch"), "running archived peer still blocks")
+  match pack_session_history_paths(db_pack, dir, "arch") {
+    Ok(paths) => debug_assert(paths.length() == 0, "running peer keeps arch unpacked")
+    Err(e) => panic("pack_session_history_paths(arch running): " + e)
+  }
+  cst_run(db_pack, "UPDATE sessions SET running = 0 WHERE key = 'shown'", [])
+  debug_assert(!cst_in_use(db_pack, "claude", "shared-id", "arch"), "archived non-running peer unblocks")
+  match pack_session_history_paths(db_pack, dir, "arch") {
+    Ok(paths) => debug_assert(paths.length() == 2 && paths.contains(shared_rp) && paths.contains(second_rp), "unshared arch now packs both transcripts")
+    Err(e) => panic("pack_session_history_paths(arch unshared): " + e)
+  }
+  // 6) Nested subagents (`main/subagents/a.jsonl`, `main/subagents/deep/b.jsonl`) discovered while non-jsonl (`note.txt`) is ignored.
+  let sub_deep = tdir + "/solo-id/subagents/deep"
+  debug_assert(station_sys::mkdir_p(sub_deep), "mkdir subagents/deep")
+  let sub_a = tdir + "/solo-id/subagents/a.jsonl"
+  let sub_b = sub_deep + "/b.jsonl"
+  let note_txt = tdir + "/solo-id/subagents/note.txt"
+  debug_assert(station_sys::write_file_atomic(sub_a, "{}\n".to_bytes()), "write sub_a")
+  debug_assert(station_sys::write_file_atomic(sub_b, "{}\n".to_bytes()), "write sub_b")
+  debug_assert(station_sys::write_file_atomic(note_txt, "not a transcript\n".to_bytes()), "write note.txt")
+  let sub_a_rp = station_sys::realpath(sub_a).unwrap_or(sub_a)
+  let sub_b_rp = station_sys::realpath(sub_b).unwrap_or(sub_b)
+  match pack_session_history_paths(db_pack, dir, "solo") {
+    Ok(paths) => {
+      debug_assert(paths.length() == 3, "solo packs main + 2 nested subagents, got " + paths.length().to_string())
+      debug_assert(paths.contains(solo_rp) && paths.contains(sub_a_rp) && paths.contains(sub_b_rp), "exact 3 jsonl paths")
+    }
+    Err(e) => panic("pack_session_history_paths(solo nested): " + e)
+  }
+  db_pack.close()
+
+  let _ = host_upkeep::remove_tree_under_root(del_dirname(dir), dir)
+}

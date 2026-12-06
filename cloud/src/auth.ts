@@ -94,9 +94,9 @@ export const digest = async (value: string) => b64url(new Uint8Array(await crypt
 export const validSecret = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 export const validId = (value: unknown): value is string => typeof value === "string" && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(value);
 
-/** The Android app's callbacks: the app registers this scheme and host for the Custom Tab to return to. */
-// The beta apps (fail.still.android.beta, fail.still.desktop.beta: 「youdid.wtf」) come back on a scheme of their own.
-export const APP_REDIRECTS = ["stillfail://auth/callback", "stillfail-beta://auth/callback"];
+/** The native app's callbacks: the app registers this scheme and host for the auth session to return to. */
+// The beta apps (fail.still.android.beta, fail.still.desktop.beta: 「youdid.wtf」; monoid.zone) come back on a scheme of their own.
+export const APP_REDIRECTS = ["stillfail://auth/callback", "stillfail-beta://auth/callback", "monoid://auth/callback", "monoid-beta://auth/callback"];
 /**
  * The Android apps' own: each build comes back on its package (apps/mbui WebAuth, its manifest's
  * `${applicationId}://auth`), so the stable, beta and dev apps installed side by side never take each other's.
@@ -275,4 +275,18 @@ export async function googleIdentity(env: Env, code: string, verifier: string, n
   if (from === GOOGLE || !env.OIDC_ROLE_CLAIM) return identity;
   const said = payload[env.OIDC_ROLE_CLAIM];
   return { ...identity, role: typeof said !== "string" ? null : said === "owner" || said === "admin" ? said : "member" };
+}
+
+/** RFC 9110 weak ETag comparison for GET If-None-Match headers. */
+export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
+  if (!ifNoneMatch) return false;
+  const target = etag.startsWith("W/") ? etag.slice(2) : etag;
+  for (const raw of ifNoneMatch.split(",")) {
+    const token = raw.trim();
+    if (!token) continue;
+    if (token === "*") return true;
+    const bare = token.startsWith("W/") ? token.slice(2) : token;
+    if (bare === target) return true;
+  }
+  return false;
 }

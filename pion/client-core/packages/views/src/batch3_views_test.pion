@@ -3,7 +3,7 @@
 // - `project_profiles` & `project_profiles_overview` (PROFILE_ROW_FIELDS + zero secret/key/token leakage)
 // - `project_search` & `project_chat_search` (local SQLite chat/said search + station_on offline/updating notes)
 // - `project_settings`, `project_station_updates`, `project_archive` (only archived=1 sorted by recent activity)
-// - `project_fleet`, `project_usage`, `project_agent_rates`, `project_rail_card`, `project_chat_jobs`, `project_long_jobs`
+// - `project_fleet`, `project_usage`, `project_agent_rates`, `project_chat_jobs`, `project_long_jobs`
 
 import "base_codec"
 import "effect"
@@ -153,17 +153,20 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(j)]))
       None => ()
     }
-  } else if stmt == store::sql_search_chats() {
+  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() || stmt == store::sql_search_picker_recent() {
+    let picker = stmt == store::sql_search_picker_recent()
+    let recent = stmt == store::sql_search_listed_recent() || picker
     let in_st = b3_p_str(p, 0)
-    let q = lower_ascii_ssv(b3_p_str(p, 1))
-    let lim = b3_p_int(p, 2)
+    let lim = b3_p_int(p, if recent { 2 } else { 3 })
     for i in 0..<self.chats.length() {
-      if rows.length() >= lim {
+      if lim >= 0 && rows.length() >= lim {
         break
       }
       let c = self.chats[i]
-      if c.archived == 0 && in_st.contains(c.station) {
-        if q.length() == 0 || lower_ascii_ssv(c.json).contains(q) || lower_ascii_ssv(c.id).contains(q) {
+      if c.archived == 0 && (if recent { in_st.contains(c.station) } else { in_st == c.station }) {
+        let doc = parse_json_or_null(c.json)
+        let skip_picker = picker && (j_bool(doc, "hidden") || is_led_chat_doc_ssv(doc))
+        if !skip_picker {
           let th_j = match c.thread { Some(t) => base_codec::json_int(t); None => base_codec::json_null() }
           rows.push(base_codec::json_arr([
             base_codec::json_str(c.station),
@@ -176,23 +179,25 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
         }
       }
     }
-  } else if stmt == store::sql_search_messages_all() {
-    let q = lower_ascii_ssv(b3_p_str(p, 0))
-    let lim = b3_p_int(p, 1)
+  } else if stmt == store::sql_search_listed_messages() || stmt == store::sql_search_picker_messages() {
+    let lim = b3_p_int(p, 3)
     for i in 0..<self.said.length() {
-      if rows.length() >= lim {
+      if lim >= 0 && rows.length() >= lim {
         break
       }
       let s = self.said[i]
-      if lower_ascii_ssv(s.text).contains(q) {
+      {
         let at_j = match s.at { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() }
         rows.push(base_codec::json_arr([
           base_codec::json_str(s.station),
           base_codec::json_int(s.thread),
           base_codec::json_int(s.seq),
-          base_codec::json_int(s.n),
           at_j,
           base_codec::json_str(s.text),
+          base_codec::json_str("chat1"),
+          base_codec::json_int(0),
+          base_codec::json_str("{}"),
+          base_codec::json_null(),
         ]))
       }
     }
@@ -217,23 +222,29 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
         }
       }
     }
+  } else if stmt.starts_with("SELECT count(*) FROM chat WHERE station = ? AND archived = 1") {
+    let mut n = 0
+    for c in self.chats { if c.station == b3_p_str(p, 0) && c.archived == 1 { n += 1 } }
+    rows.push(base_codec::json_arr([base_codec::json_int(n)]))
   } else if stmt.contains("archived = 1") {
     let st = b3_p_str(p, 0)
     let lim = b3_p_int(p, 1)
     for i in 0..<self.chats.length() {
-      if rows.length() >= lim {
+      if lim >= 0 && rows.length() >= lim {
         break
       }
       let c = self.chats[i]
       if c.station == st && c.archived == 1 {
         let th_j = match c.thread { Some(t) => base_codec::json_int(t); None => base_codec::json_null() }
+        let doc = parse_json_or_null(c.json)
+        let arch = base_codec::json_get(doc, "archived").unwrap_or(base_codec::Json::Null)
+        let last = base_codec::json_get(doc, "last").unwrap_or(base_codec::Json::Null)
         rows.push(base_codec::json_arr([
-          base_codec::json_str(c.station),
-          base_codec::json_int(c.archived),
-          base_codec::json_str(c.id),
-          th_j,
-          base_codec::json_int64(c.last_active),
-          base_codec::json_str(c.json),
+          base_codec::json_str(c.id), th_j, base_codec::json_int64(j_opt_int64(arch, "at").unwrap_or(c.last_active)),
+          base_codec::json_get(doc, "session").unwrap_or(base_codec::Json::Null),
+          base_codec::json_get(doc, "title").unwrap_or(base_codec::Json::Null),
+          base_codec::json_get(last, "text").unwrap_or(base_codec::Json::Null),
+          base_codec::json_get(arch, "by").unwrap_or(base_codec::Json::Null),
         ]))
       }
     }
@@ -272,7 +283,7 @@ test "Batch 3: project_models merges station models + stars; project_profiles & 
   assert(!models_txt.contains("sk-live-secret"))
   assert(!models_txt.contains("SECRET_SUB_TOK"))
 
-  let profs_j = match project_profiles(db, "ws-1") {
+  let profs_j = match project_profiles(db, "ws-1", fn(id : String) -> Bool { id == "portato" }) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("project_profiles failed")
   }
@@ -287,15 +298,16 @@ test "Batch 3: project_models merges station models + stars; project_profiles & 
   assert(!profs_txt.contains("top-secret"))
   assert(!profs_txt.contains("Bearer leak"))
 
-  let ov_j = match project_profiles_overview(db, "ws-1", 1000000.to_int64()) {
+  // The overview's pools read each account whole (`profilesWhole`'s items): its members and its windows' times, never a
+  // secret.
+  let ov_items = match profiles_overview_items(db, "ws-1", fn(id : String) -> Bool { id == "portato" }) {
     sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("project_profiles_overview failed")
+    sql::SqlResult::Err(_) => panic("profiles_overview_items failed")
   }
-  let ov_txt = base_codec::json_stringify(ov_j)
-  assert(ov_txt.contains("Claude") && !ov_txt.contains("sk-live-secret"))
-  let pools = j_arr(ov_j, "pools")
-  assert(pools.length() >= 1)
-  assert_opt_eq(j_opt_int(pools[0], "nowPct"), Some(80))
+  let ov_txt = base_codec::json_stringify(base_codec::json_arr(ov_items))
+  if !(ov_txt.contains("\"group\":\"claude\"") && ov_txt.contains("\"members\":[{") && !ov_txt.contains("sk-live-secret") && !ov_txt.contains("SECRET_SUB_TOK")) {
+    panic("overview items: " + ov_txt)
+  }
 }
 
 test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1 only)" {
@@ -304,7 +316,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
   let old_built = now_ms - (10 * 86400 * 1000).to_int64()
   fake.workspaces.push((
     "ws-1",
-    "{\"name\":\"Team\",\"members\":[{\"sub\":\"u1\",\"email\":\"alice@still.fail\",\"name\":\"Alice\"}]}",
+    "{\"name\":\"Team\",\"role\":\"owner\",\"members\":[{\"sub\":\"u1\",\"email\":\"alice@still.fail\",\"name\":\"Alice\"}]}",
   ))
   fake.stations.push((
     "ws-1/st-on",
@@ -422,7 +434,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
   assert(!base_codec::json_stringify(arch_j).contains("c-live"))
 }
 
-test "Batch 3: fleet, usage, agentRates, railCard, chatJobs, longJobs" {
+test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
   let fake = Batch3FakeDb::new()
   let now_ms = 10000000.to_int64()
   fake.stations.push((
@@ -493,20 +505,7 @@ test "Batch 3: fleet, usage, agentRates, railCard, chatJobs, longJobs" {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("agentRates failed")
   }
-  assert(base_codec::json_stringify(rates_j).contains("125 tok/s"))
-
-  let marks = ViewerMarks::new("alice@still.fail")
-  let rc_chats = match project_rail_card(db, "ws-1", "chats", briefs, 2, marks, now_ms) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("railCard chats failed")
-  }
-  assert(base_codec::json_stringify(rc_chats).contains("2 个对话运行中"))
-
-  let rc_usage = match project_rail_card(db, "ws-1", "usage", briefs, 2, marks, now_ms) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("railCard usage failed")
-  }
-  assert(j_bool(rc_usage, "share"))
+  assert(base_codec::json_stringify(rates_j).contains("≈ 125 token/s"))
 
   let cj = match project_chat_jobs(db, "ws-1/st-1", 7, open_jobs, now_ms) {
     sql::SqlResult::Ok(v) => v
@@ -525,4 +524,37 @@ test "Batch 3: fleet, usage, agentRates, railCard, chatJobs, longJobs" {
   // Verify keyed delta spec works cleanly on longJobs & models & archive (<= 4 KB).
   let ops = protocol::diff_keyed(lj, lj, protocol::spec_for_topic("longJobs"))
   assert_eq(ops.length(), 0)
+}
+
+test "profiles: grouped as views/profiles.ts groups them, a model server its station starts itself apart (`local`)" {
+  let served = fn(id : String) -> Bool { id == "portato" }
+  let p = fn(j : String) -> base_codec::Json {
+    match base_codec::json_parse(j) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+  }
+  let cases : Array[(String, String)] = [
+    ("{\"access\":{\"kind\":\"api-provider\",\"provider\":\"portato\"}}", "local"),
+    ("{\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\"}}", "key"),
+    ("{\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}", "colab"),
+    ("{\"access\":{\"kind\":\"service\"},\"service\":\"colab\"}", "colab"),
+    ("{\"access\":{\"kind\":\"service\",\"service\":\"x\"}}", "service"),
+    ("{\"access\":{\"kind\":\"subscription\"},\"runtime\":\"copilot\"}", "copilot"),
+    ("{\"access\":{\"kind\":\"subscription\"},\"runtime\":\"codex\"}", "chatgpt"),
+    ("{\"access\":{\"kind\":\"subscription\",\"login\":true,\"provider\":\"kimi-code\"}}", "kimi"),
+  ]
+  for c in cases {
+    let got = profile_group_of_mpv(p(c.0), served)
+    if got != c.1 {
+      panic(c.0 + ": " + got)
+    }
+  }
+  // in the list's order: keys, then model servers, then service accounts
+  if !(group_rank_mpv("key") < group_rank_mpv("local") && group_rank_mpv("local") < group_rank_mpv("service") && group_rank_mpv("agy") < group_rank_mpv("colab")) {
+    panic("order")
+  }
+  if group_title_mpv("local", "zh") != i18n::tr("zh", "core-views.profiles.group.local") {
+    panic("title")
+  }
 }

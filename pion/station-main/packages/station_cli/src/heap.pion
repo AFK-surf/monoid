@@ -3,6 +3,7 @@
 // writing a Pion runtime diagnostic JSON report (`.pion-heap.json`, mode 0600 — not a V8 DevTools
 // `.heapsnapshot`) containing RSS, open FDs, CPU time, uptime, and object counts.
 
+import "station_common"
 import "base_codec"
 import "nodepath"
 import "station_ops"
@@ -26,18 +27,9 @@ pub fn parse_heap_answer(text : String) -> Option[HeapAnswer] {
     Some(base_codec::Json::Str(err)) => return Some(HeapAnswer::Err(err))
     _ => ()
   }
-  let path = match base_codec::json_get(j, "path") {
-    Some(base_codec::Json::Str(p)) => p
-    _ => return None
-  }
-  let bytes = match cli_json_i64(base_codec::json_get(j, "bytes")) {
-    Some(b) => b
-    None => 0L
-  }
-  let ms = match cli_json_i64(base_codec::json_get(j, "ms")) {
-    Some(m) => m
-    None => 0L
-  }
+  let path = station_common::json_str_field(j, "path")?
+  let bytes = cli_json_i64(base_codec::json_get(j, "bytes")).unwrap_or(0L)
+  let ms = cli_json_i64(base_codec::json_get(j, "ms")).unwrap_or(0L)
   Some(HeapAnswer::Ok(path, bytes, ms))
 }
 
@@ -199,5 +191,61 @@ pub fn run_heap_command(
       }
     }
     None => CliResult::err(1, "the station returned an invalid heap snapshot answer\n")
+  }
+}
+
+pub let DEFAULT_CPU_PROFILE_SECONDS : Int = 30
+pub let MIN_CPU_PROFILE_SECONDS : Int = 1
+pub let MAX_CPU_PROFILE_SECONDS : Int = 300
+
+/// Parses the optional duration argument for `stillfail cpu-profile [seconds]`
+/// (`station/src/ops/cpu-profile.ts` `parseCpuProfileSeconds`).
+pub fn parse_cpu_profile_seconds(argv : Array[String], valued : Array[String]) -> Option[Int] {
+  let pos : Array[String] = []
+  let mut i = 0
+  while i < argv.length() {
+    let a = argv[i]
+    if valued.contains(a) {
+      i += 2
+      continue
+    }
+    if a.starts_with("--") {
+      i += 1
+      continue
+    }
+    pos.push(a)
+    i += 1
+  }
+  if pos.length() <= 1 {
+    return Some(DEFAULT_CPU_PROFILE_SECONDS)
+  }
+  if pos.length() > 2 {
+    return None
+  }
+  let raw = pos[1]
+  if raw.length() == 0 {
+    return None
+  }
+  let mut n = 0
+  for j in 0..<raw.length() {
+    let c = raw.code_unit_at(j)
+    if c < 48 || c > 57 {
+      return None
+    }
+    n = n * 10 + (c - 48)
+    if n > MAX_CPU_PROFILE_SECONDS {
+      return None
+    }
+  }
+  if n < MIN_CPU_PROFILE_SECONDS || n > MAX_CPU_PROFILE_SECONDS {
+    return None
+  }
+  Some(n)
+}
+
+pub fn run_cpu_profile_command(argv : Array[String]) -> CliResult {
+  match parse_cpu_profile_seconds(argv, ["--data", "--app"]) {
+    None => CliResult::err(2, "usage: stillfail cpu-profile [seconds (1-300)]\n")
+    Some(_) => CliResult::err(1, "V8 CPU profiling is only supported on the Node station engine\n")
   }
 }

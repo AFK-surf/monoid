@@ -1,0 +1,272 @@
+import "base_codec"
+import "host_mesh"
+import "nodepath"
+import "sql_db"
+import "station_common"
+import "station_sys"
+import "crypto"
+
+fn peer_file(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, request : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  let chat = field(request,"chat").trim()
+  let path = field(request,"path")
+  if chat == "" || path == "" { return Err(reject("chat and path are required")) }
+  peer_file_in(db,data,cloud,ws,peer_thread(db,cloud,ws,chat)?,request)
+}
+
+// A file of conversation `row` read for another station (peer-files.ts), a piece at a time.
+fn peer_file_in(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, row : Map[String,base_codec::Json], request : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  let path = field(request,"path")
+  let rooms = db.all("SELECT s.workspace FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)",[
+    sql_db::row_val(row,"id"),base_codec::json_str(field(cloud,"workspace")),base_codec::json_str(ws),
+  ])?
+  let refusal = reject(path+" is not a file of that chat")
+  let sep = peer_path_sep()
+  let base = nodepath::basename(sep,path)
+  if base == "" || base == "." || base == ".." || base.contains("/") || base.contains("\\") || base.contains("\x00") { return Err(refusal) }
+  let offset = station_common::json_strict_int64_field(request,"offset").unwrap_or(0L)
+  for room in rooms {
+    let dir = text_column(room,"workspace")
+    let named_up = nodepath::join(sep,[dir,"uploads"])
+    let actual = match uploads_of(data,dir) { Some(d) => d; None => continue }
+    let parent = nodepath::dirname(sep,nodepath::join(sep,[path]))
+    if parent != named_up && parent != nodepath::join(sep,[actual]) { continue }
+    match station_sys::read_under_nofollow(actual,base,if offset < 0L { 0L } else { offset },262144L) {
+      Some((bytes,size)) => {
+        if offset > size { return Err(reject("offset past end")) }
+        // Node's reader accepts chunks even when it asks for the whole file.
+        return Ok(base_codec::json_obj([
+          ("data",base_codec::json_str(base_codec::base64_encode(bytes))),("size",base_codec::json_int64(size)),
+          ("eof",base_codec::json_bool(offset+bytes.length().to_int64()>=size)),
+        ]))
+      }
+      None => ()
+    }
+  }
+  Err(refusal)
+}
+
+fn peer_file_key(peer : String, from : String, to : String, ws : String, id : String) -> String {
+  let args : Array[base_codec::Json] = []
+  for value in [peer,from,to,ws,id] { args.push(base_codec::json_str(value)) }
+  crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr(args)).to_bytes())
+}
+
+// `outside`: of a station of another workspace, its share or reply grant checked (xshare_serve.pion), naming its own (`as`).
+fn peer_delivery_workspace(ask : base_codec::Json, ws : String, outside : Bool) -> Result[Unit,String] {
+  let to_ws = match prop(ask,"toWorkspace") {
+    Null => ""
+    Str(value) => value
+    _ => return Err("invalid target workspace")
+  }
+  match prop(ask,"as") {
+    Str(v) if v != "" && to_ws == "" => return Err("cross-workspace delivery requires a target workspace: update this station and try again")
+    Str(v) if v != "" && v != ws && !outside => return Err("that chat is not open to writes from another workspace")
+    Null | Str(_) => ()
+    _ => return Err("invalid caller workspace")
+  }
+  if to_ws != "" && to_ws != ws { return Err("destination workspace mismatch") }
+  Ok(())
+}
+
+fn peer_put(db : sql_db::Db, data : String, home : String, req : host_mesh::PeerRequest, request : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  match peer_delivery_workspace(request,req.workspace,req.outside) { Ok(_) => (); Err(e) => return Err(reject(e)) }
+  let from = field(request,"session")
+  let to = field(request,"to")
+  let id = field(request,"id")
+  if from == "" || to == "" || id == "" || id.length() > 64 { return Err(reject("a file needs session, to and id")) }
+  if db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)",[
+    base_codec::json_str(to),base_codec::json_str(home),base_codec::json_str(req.workspace),
+  ])?.is_none() { return Err(reject("no session "+to+" on this station (it may have been deleted)")) }
+  let root = real_dir(data)
+  let file = peer_file_key(req.peer,from,to,req.workspace,id)
+  let dir = "remote/staged/"
+  match station_sys::ensure_dir_mode_under_nofollow(root,"remote/staged",mode=448) { Ok(_) => (); Err(_) => return Err(reject("cannot open staged files")) }
+  if req.is_cancelled() { return Err(reject("file request ended")) }
+  if req.spool.is_some() || station_common::json_strict_int64_field(request,"offset")==Some(0L) {
+    sweep_staged(root+"/remote/staged",remote_now())
+  }
+  let count = match req.spool {
+    Some(spool) => {
+      let size = station_common::json_strict_int64_field(request,"size").unwrap_or(-1L)
+      if size<0L || size>MAX_UPLOAD.to_int64() { return Err(reject("too large (over 50 MB)")) }
+      if spool.error != "" { return Err(reject(spool.error)) }
+      let root_prefix = root+"/"
+      if !spool.path.starts_with(root_prefix+"remote/spool/") { return Err(reject("invalid staged file location")) }
+      let source = spool.path.slice(root_prefix.length(),spool.path.length())
+      let incoming = match station_sys::file_open_ro_under_nofollow(root,source) { Ok(f) => f; Err(_) => return Err(reject("cannot open staged file")) }
+      let actual_size = incoming.size
+      let _ = incoming.close()
+      if size != actual_size { return Err(reject("the file did not all come")) }
+      if req.is_cancelled() { return Err(reject("file request ended")) }
+      match station_sys::publish_replace_under_nofollow(root,source,dir+file) { Ok(_) => size; Err(_) => return Err(reject("cannot keep the staged file")) }
+    }
+    None => {
+      let offset = station_common::json_strict_int64_field(request,"offset").unwrap_or(-1L)
+      if offset < 0L { return Err(reject("a file needs a nonnegative offset")) }
+      let contents = match base_codec::base64_decode(field(request,"data")) { Some(b) => b; None => return Err(reject("invalid base64 data")) }
+      let count = contents.length().to_int64()
+      if count > 262144L || offset > MAX_UPLOAD.to_int64() - count { return Err(reject("too large (over 50 MB)")) }
+      let final = prop(request,"final") is Bool(true)
+      let part = dir+file+".part"
+      match station_sys::write_at_put_under_nofollow(root,part,offset,contents,offset==0L,Some(offset),if final { Some(offset+count) } else { None },false) {
+        Ok((_,false)) => ()
+        _ => return Err(reject("file offset leaves a gap, or the staged file could not be written"))
+      }
+      if final {
+        match station_sys::publish_replace_under_nofollow(root,part,dir+file) { Ok(_) => (); Err(_) => return Err(reject("cannot keep the staged file")) }
+      }
+      count
+    }
+  }
+  Ok(base_codec::json_obj([("bytes",base_codec::json_int64(count))]))
+}
+
+fn peer_path_sep() -> String { if station_sys::os_name()=="win32" { "\\" } else { "/" } }
+
+struct PeerClaims { attachments : base_codec::Json; claimed : Array[(String,String)]; dest : String; written : Array[String] }
+
+fn PeerClaims::clear(self : PeerClaims, data : String) -> Unit {
+  let root = real_dir(data)
+  // Delete only the exclusively claimed `.claim-<nonce>` snapshots, never the shared `remote/staged/<file>` path
+  // so a concurrent `session.put` re-staging the same transfer ID is never deleted.
+  for pair in self.claimed { let _ = station_sys::unlink_under_nofollow(root, pair.1) }
+}
+
+fn PeerClaims::rollback_written(self : PeerClaims) -> Unit {
+  if self.dest == "" { return }
+  for wname in self.written { let _ = station_sys::unlink_under_nofollow(self.dest,wname) }
+}
+
+fn PeerClaims::restore_claimed(self : PeerClaims, data : String) -> Unit {
+  let root = real_dir(data)
+  for pair in self.claimed {
+    let (orig_file, claimed_rel) = pair
+    // Restore to `remote/staged/<orig_file>` only if no newer `session.put` replaced it; drop stale claim otherwise.
+    match station_sys::publish_noreplace_under_nofollow(root, claimed_rel, "remote/staged/" + orig_file) {
+      Ok(_) => ()
+      Err(_) => { let _ = station_sys::unlink_under_nofollow(root, claimed_rel) }
+    }
+  }
+}
+
+// Stream-copy from a single open `ReadOnlyFile` handle into `dest_dir/dest_name` (O_CREAT|O_EXCL, nofollow)
+// in 256 KiB chunks so claiming up to 10 × 50 MiB attachments never buffers whole files in memory and
+// never re-opens a path that could be replaced concurrently.
+fn stream_copy_handle_new(ro : station_sys::ReadOnlyFile, dest_dir : String, dest_name : String) -> Result[Unit, Int] {
+  let h = station_sys::create_excl_open_under_nofollow(dest_dir,dest_name,mode=420)?
+  let expected_size = ro.size
+  let mut off = 0L
+  let mut failed = false
+  while off < expected_size {
+    let want = if expected_size - off > 262144L { 262144L } else { expected_size - off }
+    match ro.pread(off,want) {
+      Ok(chunk) if chunk.length() > 0 => {
+        match station_sys::file_pwrite(h,off,chunk) {
+          Ok(_) => off = off + chunk.length().to_int64()
+          Err(_) => { failed = true; break }
+        }
+      }
+      _ => { failed = true; break }
+    }
+  }
+  let closed = station_sys::file_rw_close(h)
+  if failed || !closed {
+    let _ = station_sys::unlink_under_nofollow(dest_dir,dest_name)
+    Err(-1)
+  } else {
+    Ok(())
+  }
+}
+
+fn peer_claim_files(data : String, peer : String, from : String, to : String, ws : String, workspace : String, given : base_codec::Json) -> Result[PeerClaims,sql_db::SqlError] {
+  let none = PeerClaims::{attachments:base_codec::json_null(),claimed:[],dest:"",written:[]}
+  let items = match given { Null => return Ok(none); Arr(items) => items; _ => return Err(reject("files must be an array")) }
+  if items.length() == 0 { return Ok(none) }
+  if items.length() > 10 { return Err(reject("files: at most 10, each with id and name")) }
+  if uploads_of(data,workspace).is_none() || !station_sys::mkdir_p(workspace+"/uploads") { return Err(reject("cannot open the chat's uploads")) }
+  let dest = match uploads_of(data,workspace) { Some(v) => v; None => return Err(reject("cannot open the chat's uploads")) }
+  let root = real_dir(data)
+  let sep = peer_path_sep()
+  let now = remote_now()
+  let nonce = station_sys::random_hex(8).unwrap_or(now.to_string())
+  // Atomically claim ownership of every staged file up front by renaming to a private `.claim-<nonce>` path,
+  // then validate size via an open handle so concurrent `session.put` replacements cannot mix versions.
+  let claimed : Array[(String,String)] = []
+  let ready : Array[(String,String,Int64)] = []
+  let restore_all = fn() -> Unit {
+    for pair in claimed {
+      match station_sys::publish_noreplace_under_nofollow(root, pair.1, "remote/staged/" + pair.0) {
+        Ok(_) => ()
+        Err(_) => { let _ = station_sys::unlink_under_nofollow(root, pair.1) }
+      }
+    }
+  }
+  for item in items {
+    let id = field(item,"id")
+    let name = optional(field(item,"name")).unwrap_or("file")
+    if id == "" || id.length() > 64 {
+      restore_all()
+      return Err(reject("file "+name+" did not all arrive: send it again"))
+    }
+    let file = peer_file_key(peer,from,to,ws,id)
+    let staged_rel = "remote/staged/" + file
+    let claimed_rel = "remote/staged/" + file + ".claim-" + nonce
+    match station_sys::publish_replace_under_nofollow(root, staged_rel, claimed_rel) {
+      Ok(_) => claimed.push((file, claimed_rel))
+      Err(_) => {
+        restore_all()
+        return Err(reject("file "+name+" did not all arrive: send it again"))
+      }
+    }
+    match station_sys::file_open_ro_under_nofollow(root, claimed_rel) {
+      Ok(incoming) => {
+        let size = incoming.size
+        let _ = incoming.close()
+        if size < 0L || size > MAX_UPLOAD.to_int64() {
+          restore_all()
+          return Err(reject("file "+name+" did not all arrive: send it again"))
+        }
+        ready.push((claimed_rel,name,size))
+      }
+      Err(_) => {
+        restore_all()
+        return Err(reject("file "+name+" did not all arrive: send it again"))
+      }
+    }
+  }
+  let written : Array[String] = []
+  let list : Array[base_codec::Json] = []
+  for entry in ready {
+    let (claimed_rel,name,size) = entry
+    let ro = match station_sys::file_open_ro_under_nofollow(root, claimed_rel) {
+      Ok(f) => f
+      Err(_) => {
+        for wname in written { let _ = station_sys::unlink_under_nofollow(dest,wname) }
+        restore_all()
+        return Err(reject("cannot keep the file in the chat's uploads"))
+      }
+    }
+    let mut n = 1
+    let mut copy_name = ""
+    while copy_name == "" {
+      let cand = attachment_copy_name(name,now,n)
+      match stream_copy_handle_new(ro,dest,cand) {
+        Ok(_) => copy_name = cand
+        Err(-7) => n += 1
+        Err(_) => {
+          let _ = ro.close()
+          for wname in written { let _ = station_sys::unlink_under_nofollow(dest,wname) }
+          restore_all()
+          return Err(reject("cannot keep the file in the chat's uploads"))
+        }
+      }
+    }
+    let _ = ro.close()
+    written.push(copy_name)
+    list.push(base_codec::json_obj([
+      ("path",base_codec::json_str(nodepath::join(sep,[workspace,"uploads",copy_name]))),("name",base_codec::json_str(head_chars(name,200))),
+      ("size",base_codec::json_int64(size)),
+    ]))
+  }
+  Ok(PeerClaims::{attachments:base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(list))),claimed:claimed,dest:dest,written:written})
+}

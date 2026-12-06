@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { accessKind, apiSource, profileEnv, profileVia } from "../agents/profiles.ts";
 import { endpoints, find } from "../agents/providers.ts";
 import { liveClock, wall, within } from "../ops/fibers.ts";
-import type { Profile } from "./config.ts";
+import { modelDisabled, type Profile } from "./config.ts";
 import { profileFetch } from "../ops/agent-env.ts";
 
 type Json = any;
@@ -70,10 +70,19 @@ export const completionQuestion = (): ChoiceQuestion => ({
 
 const letter = (i: number) => String.fromCharCode(65 + i);
 
-export function request(config: DecisionConfig, question: ChoiceQuestion, state: Json): Json {
+/// Questions asked of one piece of evidence together, each by its name: Jev answers them all in one request
+/// (`questions`), a chat model one request each (`decideMany`).
+export type Questions = [string, ChoiceQuestion][];
+
+const jevQuestion = (question: ChoiceQuestion): Json => {
+  if (question.criteria.length < 2 || question.criteria.length > 20) throw new Error("decision needs 2–20 choices");
+  return { type: "choice", instructions: question.instructions, criteria: Object.fromEntries(question.criteria) };
+};
+
+export function request(config: DecisionConfig, question: ChoiceQuestion, state: Json, name = "decision"): Json {
   if (question.criteria.length < 2 || question.criteria.length > 20) throw new Error("decision needs 2–20 choices");
   if (config.provider === "jev") {
-    return { model: config.model, state: JSON.stringify(state), questions: { decision: { type: "choice", instructions: question.instructions, criteria: Object.fromEntries(question.criteria) } } };
+    return { model: config.model, state: JSON.stringify(state), questions: { [name]: jevQuestion(question) } };
   }
   const choices = Object.fromEntries(question.criteria.map(([name, rubric], i) => [letter(i), { name, rubric }]));
   const body: Json = {
@@ -96,12 +105,12 @@ export function request(config: DecisionConfig, question: ChoiceQuestion, state:
   return body;
 }
 
-export function parse(config: DecisionConfig, question: ChoiceQuestion, raw: Json): ChoiceResult {
+export function parse(config: DecisionConfig, question: ChoiceQuestion, raw: Json, name = "decision"): ChoiceResult {
   const probabilities: Record<string, number> = {};
   let mass: number;
   let source: ChoiceResult["source"];
   if (config.provider === "jev") {
-    const answer = raw?.answers?.decision;
+    const answer = raw?.answers?.[name];
     if (answer?.type !== "choice") throw new Error("decision response has wrong type");
     const p = answer.probabilities;
     if (p === null || typeof p !== "object" || Array.isArray(p)) throw new Error("decision probabilities missing");
@@ -149,16 +158,54 @@ export function parse(config: DecisionConfig, question: ChoiceQuestion, raw: Jso
 }
 
 /// Asks the model; never reflects what the provider answered (it may hold credentials or the conversation).
-export async function decide(config: DecisionConfig, question: ChoiceQuestion, state: Json): Promise<ChoiceResult> {
+export async function decide(config: DecisionConfig, question: ChoiceQuestion, state: Json, timeoutMs = 12_000): Promise<ChoiceResult> {
   validate(config);
-  const body = JSON.stringify(request(config, question, state));
+  return parse(config, question, await post(config, request(config, question, state), timeoutMs));
+}
+
+/// Several questions of the same evidence: Jev's in one request, a chat model's one request each (side by side). Each
+/// answer by its question's name; one that does not come or does not read is left out, the others kept (none: it fails).
+export async function decideMany(config: DecisionConfig, questions: Questions, state: Json, timeoutMs = 12_000): Promise<Record<string, ChoiceResult>> {
+  validate(config);
+  if (questions.length === 0) return {};
+  const out: Record<string, ChoiceResult> = {};
+  // (each answer on its own: one that does not read is left out, the others kept; none reading fails them all)
+  let first: unknown;
+  const keep = (name: string, answer: () => ChoiceResult) => {
+    try {
+      out[name] = answer();
+    } catch (error) {
+      first ??= error;
+    }
+  };
+  if (config.provider === "jev") {
+    const body = { model: config.model, state: JSON.stringify(state), questions: Object.fromEntries(questions.map(([name, q]) => [name, jevQuestion(q)])) };
+    const raw = await post(config, body, timeoutMs);
+    for (const [name, q] of questions) keep(name, () => parse(config, q, raw, name));
+  } else {
+    const results = await Promise.allSettled(questions.map(([, q]) => decide(config, q, state, timeoutMs)));
+    questions.forEach(([name], i) => {
+      const r = results[i]!;
+      keep(name, () => {
+        if (r.status === "rejected") throw r.reason;
+        return r.value;
+      });
+    });
+  }
+  if (Object.keys(out).length === 0) throw first;
+  return out;
+}
+
+/// One request to the provider, its JSON answer read within bounds.
+async function post(config: DecisionConfig, request: Json, timeoutMs: number): Promise<Json> {
+  const body = JSON.stringify(request);
   if (Buffer.byteLength(body) > 96_000) throw new Error("decision context too large; no evidence was silently truncated");
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (config.apiKey !== "") headers.authorization = `Bearer ${config.apiKey}`;
   if (config.sessionHeader) headers["x-opencode-session"] = randomUUID();
   let response: Response;
   try {
-    response = await profileFetch(config.endpoint, { method: "POST", headers, body, redirect: "manual", signal: AbortSignal.timeout(12_000) });
+    response = await profileFetch(config.endpoint, { method: "POST", headers, body, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
   } catch {
     throw new Error("decision request failed or timed out");
   }
@@ -174,13 +221,11 @@ export async function decide(config: DecisionConfig, question: ChoiceQuestion, s
   } catch (e) {
     throw (e as Error).message === "decision response too large" ? e : new Error("decision response read failed");
   }
-  let raw: Json;
   try {
-    raw = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
     throw new Error("decision response is not JSON");
   }
-  return parse(config, question, raw);
 }
 
 // ── the profile's transport ──
@@ -330,11 +375,14 @@ function connection(profile: Profile): Connection | undefined {
   return { base, key, provider: "chat_logprobs", sessionHeader: false };
 }
 
+/// Whether `profile` has a decision-capable connection (even if currently unsupported because all decision models were disabled).
+export const supportsDecision = (profile: Profile): boolean => connection(profile) !== undefined;
+
 /// What a capability was found for: the profile as it reaches its models. A change (its key, address, models…) makes
 /// the capability stale. Stays station-side; never holds a credential in the clear.
 export function fingerprint(profile: Profile): string {
   const c = connection(profile);
-  const value = [profile.id, accessKind(profile), profile.home, profile.named, profile.model ?? null, c ? [c.base, c.key, c.provider] : null];
+  const value = [profile.id, accessKind(profile), profile.home, profile.named, profile.disabledModels ?? [], profile.model ?? null, c ? [c.base, c.key, c.provider] : null];
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
@@ -349,6 +397,7 @@ export function resolvedModel(profile: Profile, capability: Capability, chosen: 
   const c = connection(profile);
   if (!c || c.provider !== capability.provider) return undefined;
   if (chosen === null || chosen === undefined) return undefined;
+  if (modelDisabled(profile, chosen)) return undefined;
   if (!(capability.models ?? []).includes(chosen) && capability.model !== chosen) return undefined;
   return transport(c, chosen);
 }
@@ -373,6 +422,9 @@ export function decisionPriority(model: string): number {
 /// By priority, then name (as Rust sorts `(u8, &str)`).
 export const byDecisionPriority = (a: string, b: string) => decisionPriority(a) - decisionPriority(b) || (a < b ? -1 : a > b ? 1 : 0);
 
+/// How many of a profile's models, the first by `byDecisionPriority`, a discovery tries at most.
+export const DECISION_TRIED = 8;
+
 /// Probes which of a profile's models answer a decision with real probabilities (synthetic evidence only; no
 /// conversation, tools or agent). `check` is the profile's check: its listed models are the first candidates.
 export async function discover(profile: Profile, check: { state: string; models?: string[] | null }, clock: Clock.Clock = liveClock): Promise<Capability> {
@@ -381,8 +433,10 @@ export async function discover(profile: Profile, check: { state: string; models?
   if (check.state === "login" || check.state === "failed") return { ...capability, state: "unavailable", detail: "账号恢复后自动检查决策能力", reason: "signed_out" };
   const c = connection(profile);
   if (!c) return capability;
+  const allowed = (m: string) => !modelDisabled(profile, m);
   let models: string[] = [...(check.models ?? []), ...profile.models, ...(profile.model !== undefined ? [profile.model] : [])];
   if (c.provider === "jev") models.push("jev-latest");
+  models = models.filter(allowed);
   try {
     validate(transport(c, "discovery"));
   } catch {
@@ -396,7 +450,7 @@ export async function discover(profile: Profile, check: { state: string; models?
       const response = await profileFetch(`${c.base.replace(/\/+$/, "")}/models`, { headers, redirect: "manual", signal: AbortSignal.timeout(8000) });
       if (response.ok) {
         const body: Json = await response.json();
-        if (Array.isArray(body?.data)) for (const m of body.data) if (typeof m?.id === "string") models.push(m.id);
+        if (Array.isArray(body?.data)) for (const m of body.data) if (typeof m?.id === "string" && allowed(m.id)) models.push(m.id);
       }
     } catch {}
   }
@@ -406,7 +460,7 @@ export async function discover(profile: Profile, check: { state: string; models?
   const until = clock.currentTimeMillisUnsafe() + 25_000;
   const evidence = { user: "What is 2 + 2?", proposedPost: "4", done: "Answered the arithmetic question" };
   const probe = (async () => {
-    for (const model of models.slice(0, 8)) {
+    for (const model of models.slice(0, DECISION_TRIED)) {
       if (clock.currentTimeMillisUnsafe() >= until) return;
       const config = transport(c, model);
       try {

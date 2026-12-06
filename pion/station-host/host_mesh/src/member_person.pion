@@ -1,0 +1,155 @@
+import "base_codec"
+import "form"
+import "lock"
+import "station_cloud"
+import "station_rules_bridge"
+
+// A member bound to a lock of their own, on an app device the workspace's lock binds by it (serve.ts
+// `onPersonalLock`): let in as the chain the rules choose among the one kept here and what the hello brought
+// (`lock.person`), the device on that chain; the chosen chain kept once a hello brought it, so later checks agree.
+// Without a hello (a renewal, a check of a door already in), by the kept chain alone.
+
+let BROUGHT_MOST : Int = 64
+
+// The people's own locks a hello brought, checked, could not be kept on disk (`quarantined`, by each lock's genesis as
+// `person_chains` keeps them, with that lock):
+// none of their devices is let in until the lock the rules choose, that one among those weighed, is kept, so what
+// this station goes by never parts from what the next process reads, and a lock from before never ends it; and
+// whether a hello's lock changed what goes (`anew`: every door is then checked again).
+struct PersonKept {
+  quarantined : Map[String,Array[form::Json]]
+  mut anew : Bool
+  mut lock_id : Option[String]
+}
+
+fn person_kept(quarantined : Map[String,Array[form::Json]]) -> PersonKept { PersonKept::{quarantined:quarantined,anew:false,lock_id:None} }
+
+// Where a workspace's chain moved and this station waits for what its state is made of (CloudStore `locked`'s
+// `waiting`): what an authenticated hello brings of it — the root's log (`lock.person`, its genesis strictly equal
+// to the pinned `moved.root`) and statements' bodies (`lock.bodies`, each verified against a kept committing entry
+// for this workspace) — taken as any are, failing closed without polluting memory or disk on any mismatch/forgery.
+// 1:1 with `station/src/mesh/serve.ts` `broughtForState`.
+fn brought_for_state(
+  store : station_cloud::CloudStore,
+  workspace : String,
+  ws_opt : Option[String],
+  hello : base_codec::Json,
+  now_d : Double,
+) -> Bool {
+  let root = match store.chain(ws=ws_opt) {
+    Some(kl) => match kl.state {
+      Some(s) => match s.moved {
+        Some(r) if r.length() > 0 => r
+        _ => return false
+      }
+      None => return false
+    }
+    None => return false
+  }
+  match store.locked(now_d, ws=ws_opt) {
+    Some(eff) if eff.waiting => ()
+    _ => return false
+  }
+  let lock_obj = match base_codec::json_get(hello, "lock") {
+    Some(v) => v
+    None => return false
+  }
+  let mut any = false
+  match base_codec::json_get(lock_obj, "person") {
+    Some(Arr(raw_log)) if raw_log.length() > 0 && raw_log.length() <= BROUGHT_MOST => {
+      let entries : Array[form::Json] = []
+      let mut ok_entries = true
+      for r in raw_log {
+        match station_rules_bridge::as_entry(station_rules_bridge::base_to_form(r)) {
+          Some(e) => entries.push(e)
+          None => { ok_entries = false; break }
+        }
+      }
+      if ok_entries {
+        match person_sub_of(entries) {
+          Some(whose) => match station_rules_bridge::person_fold(entries, whose, verify_fn=store.verify_fn) {
+            Ok(pf) if pf.genesis == root => {
+              let before_total = find_person_chain(store, root).unwrap_or([]).length() + person_aside_for(store.person_chains_aside, root).length()
+              match take_person_chain(store, whose, workspace, entries, false, now_d) {
+                Ok(_) => {
+                  let after_total = find_person_chain(store, root).unwrap_or([]).length() + person_aside_for(store.person_chains_aside, root).length()
+                  if after_total > before_total { any = true }
+                }
+                Err(_) => ()
+              }
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(lock_obj, "bodies") {
+    Some(Arr(raw_bodies)) if raw_bodies.length() > 0 && raw_bodies.length() <= BROUGHT_MOST => {
+      let bodies : Array[form::Json] = []
+      for b in raw_bodies { bodies.push(station_rules_bridge::base_to_form(b)) }
+      match take_lock_bodies(store, ws_opt, bodies, now_d) {
+        Ok((taken, _)) if taken > 0 => any = true
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  any
+}
+
+fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, viewer : Viewer, named : String, hello : Option[base_codec::Json], kept : PersonKept, secs : Int64) -> Result[String,(String,String)] {
+  let refused = fn(why : String) -> Result[String,(String,String)] { Err((why,"lock_unconfirmed")) }
+  let pin = match state.persons.get(viewer.sub) { Some(p) => p; None => return refused("this device goes by its person's own lock in this workspace, and it brought none") }
+  let held = kept.quarantined.get(pin)
+  let combined : Array[form::Json] = []
+  for kv in store.person_chains { let (g,es) = kv; if g == pin { for e in es { combined.push(e) } } }
+  // (one not kept on disk is weighed too: a branch of the same length that kept a device it took off loses to it)
+  match held { Some(apart) => { for e in apart { combined.push(e) } }; None => () }
+  let mut brought = false
+  match hello {
+    Some(h) => match base_codec::json_get(base_codec::json_get(h,"lock").unwrap_or(base_codec::json_null()),"person") {
+      Some(Arr(items)) => {
+        if items.length() == 0 || items.length() > BROUGHT_MOST { return refused("this device goes by its person's own lock in this workspace, and it brought none") }
+        for i in items { combined.push(station_rules_bridge::base_to_form(i)) }
+        brought = true
+      }
+      Some(_) => return refused("this device goes by its person's own lock in this workspace, and it brought none")
+      None => ()
+    }
+    None => ()
+  }
+  // (their own lock not kept on disk as it last was brought: only a hello bringing it again, kept this time, lets in)
+  if held.is_some() && !brought { return refused("its person's own lock could not be kept on this station; open the app again shortly") }
+  if combined.length() == 0 { return refused("this device goes by its person's own lock in this workspace, and it brought none") }
+  let c = mesh_lock_crypto()
+  let chosen = match lock::person_chain(combined,pin,c) { Ok(ch) if ch.entries.length() > 0 => ch.entries; _ => return refused("its person's own lock does not hold together") }
+  let _ = secs
+  match lock::admit_person(state,viewer.sub,viewer.device,viewer.lock_base,viewer.lock_proof,chosen,c) {
+    Err(Refused(why)) | Err(Refusal(why)) => refused(why)
+    Ok((dev,role,_)) => {
+      if dev.id.length() > 0 { kept.lock_id = Some(dev.id) }
+      if brought {
+        let before = store.person_chains
+        let chains : Array[(String,Array[form::Json])] = []
+        for kv in before { if kv.0 != pin { chains.push(kv) } }
+        chains.push((pin,chosen))
+        store.set_person_chains(chains)
+        kept.anew = true
+        match store.save_person_chains() {
+          // (not kept on disk: what is kept stays what the disk holds, and none of their devices is let in until a
+          // hello's is kept, their doors closed meanwhile)
+          Err(_) => {
+            store.set_person_chains(before)
+            kept.quarantined.set(pin,chosen)
+            return refused("its person's own lock could not be kept on this station; open the app again shortly")
+          }
+          Ok(_) => { let _ = kept.quarantined.remove(pin) }
+        }
+      }
+      Ok(if rank(role) < rank(named) { role } else { named })
+    }
+  }
+}

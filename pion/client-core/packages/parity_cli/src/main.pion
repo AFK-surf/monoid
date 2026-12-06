@@ -6,6 +6,7 @@
 import "base_codec"
 import "form"
 import "protocol"
+import "sync"
 import "views"
 
 fn get_str(j : base_codec::Json, key : String) -> String {
@@ -129,6 +130,36 @@ fn form_to_base(v : form::Json) -> base_codec::Json {
   }
 }
 
+/// A call's `auth` as `protocol.ts` `parseCallAuth` gives it: only the fields it says.
+fn call_auth_json(a : protocol::CallAuth) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  match a.conn {
+    Some(v) => fs.push(("conn", base_codec::json_int64(v)))
+    None => ()
+  }
+  match a.account {
+    Some(v) => fs.push(("account", base_codec::json_str(v)))
+    None => ()
+  }
+  match a.workspace {
+    Some(v) => fs.push(("workspace", base_codec::json_str(v)))
+    None => ()
+  }
+  match a.auth_gen {
+    Some(v) => fs.push(("authGen", base_codec::json_int(v)))
+    None => ()
+  }
+  match a.vault {
+    Some(v) => fs.push(("vault", base_codec::json_str(v)))
+    None => ()
+  }
+  match a.vault_gen {
+    Some(v) => fs.push(("vaultGen", base_codec::json_int(v)))
+    None => ()
+  }
+  base_codec::json_obj(fs)
+}
+
 fn ok_resp(v : base_codec::Json) -> String {
   base_codec::json_stringify(base_codec::json_obj([("ok", v)]))
 }
@@ -149,11 +180,84 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, wor
     Some(r) => return r
     None => ()
   }
+  match handle_l3_ways_op(op, args, sess) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_brief_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_history_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_opened_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_notices_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_station_op(op, args, sess) {
+    Some(r) => return r
+    None => ()
+  }
   match handle_l4_op(op, args, sess) {
     Some(r) => return r
     None => ()
   }
+  if op.starts_with("budget.") { return budget_call(op, args, sess, world) }
   match handle_l5_op(op, args, sess, world) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_elsewhere_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_pages_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_browse_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_overview_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_pickers_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_steps_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_words_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_md_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l3_device_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_l5_slack_op(op, args, world) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_chats_filter_op(op, args, world) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_perf_op(op, args, world) {
     Some(r) => return r
     None => ()
   }
@@ -220,14 +324,21 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, wor
       return ok_resp(base_codec::json_obj([("invalid", base_codec::json_str(msg))]))
       protocol::ParseRequestResult::Ok(req) =>
       match req {
-        protocol::CoreRequest::Call(id, call_name, params, _) =>
-        return ok_resp(base_codec::json_obj([
-          ("kind", base_codec::json_str("call")),
-          ("id", base_codec::json_int64(id)),
-          ("call", base_codec::json_str(call_name)),
-          ("params", params),
-        ]))
-        protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have) => {
+        protocol::CoreRequest::Call(id, call_name, params, _) => {
+          let fs : Array[(String, base_codec::Json)] = [
+            ("kind", base_codec::json_str("call")),
+            ("id", base_codec::json_int64(id)),
+            ("call", base_codec::json_str(call_name)),
+            ("params", params),
+          ]
+          // (what it says it was asked under, as `ClientCore::note_call_auth` reads it of the same message)
+          match protocol::call_auth_of(get_json(args, "raw")) {
+            Some(a) => fs.push(("auth", call_auth_json(a)))
+            None => ()
+          }
+          return ok_resp(base_codec::json_obj(fs))
+        }
+        protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen) => {
           let fs : Array[(String, base_codec::Json)] = [
             ("kind", base_codec::json_str("subscribe")),
             ("id", base_codec::json_int64(id)),
@@ -242,6 +353,18 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, wor
           }
           match have {
             Some(h) => fs.push(("have", base_codec::json_str(h)))
+            None => ()
+          }
+          match gen.conn {
+            Some(g) => fs.push(("conn", protocol::gen_said_json(g)))
+            None => ()
+          }
+          match gen.auth_gen {
+            Some(g) => fs.push(("authGen", protocol::gen_said_json(g)))
+            None => ()
+          }
+          match gen.vault_gen {
+            Some(g) => fs.push(("vaultGen", protocol::gen_said_json(g)))
             None => ()
           }
           return ok_resp(base_codec::json_obj(fs))
@@ -462,7 +585,98 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, wor
     )
     return ok_resp(opt_str_json(res))
   }
+  if op == "membership.dropSqlPlan" {
+    let ws = get_str(args, "workspace")
+    let stations = get_str_arr(args, "stations")
+    let opt_tables = get_str_arr(args, "optionalTables")
+    let plan = sync::drop_workspace_sql_plan(ws, stations, optional_tables=opt_tables)
+    let out : Array[base_codec::Json] = []
+    for i in 0..<plan.length() {
+      let (stmt, params) = plan[i]
+      out.push(base_codec::json_obj([
+        ("sql", base_codec::json_str(stmt)),
+        ("params", base_codec::json_arr(params)),
+      ]))
+    }
+    return ok_resp(base_codec::json_arr(out))
+  }
+  if op == "membership.serializeAccounts" {
+    let arr = get_arr(args, "accounts")
+    let list : Array[views::StoredAccount] = []
+    let sessions : Map[String, String] = Map::new()
+    for i in 0..<arr.length() {
+      let a = arr[i]
+      let exp : Int64 = match base_codec::json_get(a, "access_expires") {
+        Some(base_codec::Json::Num(n, repr)) => if repr.length() > 0 && !repr.contains(".") {
+          match base_codec::parse_int64_str(repr) { Some(v) => v; None => n.to_int64() }
+        } else { n.to_int64() }
+        _ => 0L
+      }
+      let sub = get_str(a, "sub")
+      match get_opt_str(a, "session") {
+        Some(sid) => if sid.length() > 0 { sessions.set(sub, sid) }
+        None => ()
+      }
+      list.push(views::StoredAccount::{
+        sub: sub,
+        email: get_str(a, "email"),
+        name: get_str(a, "name"),
+        picture: get_str(a, "picture"),
+        access: get_str(a, "access"),
+        refresh: get_str(a, "refresh"),
+        access_expires: exp,
+      })
+    }
+    let sess_opt : Option[Map[String, String]] = if sessions.keys().length() > 0 { Some(sessions) } else { None }
+    return ok_resp(sync::serialize_stored_accounts(list, sessions=sess_opt))
+  }
+  if op == "membership.generateUlid" {
+    let now_ms : Int64 = match base_codec::json_get(args, "nowMs") {
+      Some(base_codec::Json::Num(n, repr)) => if repr.length() > 0 && !repr.contains(".") {
+        match base_codec::parse_int64_str(repr) { Some(v) => v; None => n.to_int64() }
+      } else { n.to_int64() }
+      _ => 0L
+    }
+    let rand = match get_hex_bytes(args, "randHex") { Some(b) => b; None => Bytes::new(16) }
+    let u = sync::generate_ulid(now_ms, rand)
+    return ok_resp(base_codec::json_obj([
+      ("ulid", base_codec::json_str(u)),
+      ("valid", base_codec::json_bool(sync::is_valid_ulid(u))),
+    ]))
+  }
+  if op == "membership.parseCloudMeStrict" {
+    match sync::parse_cloud_me_strict(get_json(args, "payload")) {
+      Ok(me) => return ok_resp(base_codec::json_obj([
+        ("ok", base_codec::json_bool(true)),
+        ("workspaceCount", base_codec::json_int(me.workspaces.length())),
+      ]))
+      Err(msg) => return ok_resp(base_codec::json_obj([
+        ("ok", base_codec::json_bool(false)),
+        ("error", base_codec::json_str(msg)),
+      ]))
+    }
+  }
+  if op == "membership.parseCloudWorkspaceStrict" {
+    match sync::parse_cloud_workspace_strict(get_json(args, "payload"), get_str(args, "requestedWs")) {
+      Ok(ws) => return ok_resp(base_codec::json_obj([
+        ("ok", base_codec::json_bool(true)),
+        ("id", base_codec::json_str(ws.id)),
+      ]))
+      Err(msg) => return ok_resp(base_codec::json_obj([
+        ("ok", base_codec::json_bool(false)),
+        ("error", base_codec::json_str(msg)),
+      ]))
+    }
+  }
 
+  match handle_vault_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
+  match handle_asks_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
   err_resp("unknown op: " + op)
 }
 

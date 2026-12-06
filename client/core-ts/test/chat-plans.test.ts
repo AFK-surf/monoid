@@ -48,6 +48,7 @@ const ASKED: J = {
   watching: false,
   threads: ["ws/maple\u00017"],
   sessions: ["ws/willow\u0001k-willow-2"],
+  pairs: [["ws/maple", "k-maple-1"], ["ws/willow", "k-willow-2"]],
   limit: 30,
   archived: false,
   from: 1_790_000_000_000,
@@ -155,9 +156,21 @@ test("every_declared_read_of_the_chat_table_does_the_work_its_bound_says_in_sqli
     // Explicit regression assertions: atWork keeps exact (station, archived, state) seek; new project/tag reads all use COVERING INDEX.
     const atWorkPlan = shown(planOf(sql, CHAT_READS.atWork));
     assert.match(atWorkPlan, /station=\? AND archived=\? AND state=\?/, `atWork must seek (station, archived, state): ${atWorkPlan}`);
-    for (const key of ["windowProject", "windowUnclassified", "windowTag", "countsProject", "countsTag", "projectSummary", "tagSummary"] as const) {
+    for (const key of ["windowProject", "windowUnclassified", "windowUnread", "windowTag", "windowTagUnread", "countsProject", "countsUnread", "countsTag", "countsTagUnread", "projectSummary", "tagSummary", "groupSummaryUnread", "groupSummaryTagUnread"] as const) {
       const p = shown(planOf(sql, CHAT_READS[key]));
       assert.match(p, /USING COVERING INDEX/, `${key} must use COVERING INDEX: ${p}`);
+    }
+    // A link's chat, by its id and by its session, of the indexes alone: no row of the table (its title at the end of a
+    // row whose JSON goes on in overflow pages) read.
+    for (const key of ["named", "namedMany"] as const) {
+      const read = CHAT_READS[key] as ChatRead<J>;
+      const names = chatNames(read.sql);
+      const chat = planOf(sql, read).map(access).filter((a): a is Access => a !== null && names.has(a.of));
+      const p = shown(planOf(sql, read));
+      assert.equal(chat.length, 2, `${key}: by its id and by its session: ${p}`);
+      for (const a of chat) assert.ok(a.covering, `${key} reads rows of the table: ${a.step.detail}`);
+      assert.match(p, /COVERING INDEX chat_named_id \(station=\? AND archived=\? AND id=\?\)/, `${key} by its id: ${p}`);
+      assert.match(p, /COVERING INDEX chat_session \(station=\? AND session=\?\)/, `${key} by its session: ${p}`);
     }
   } finally {
     runner.shutdown();

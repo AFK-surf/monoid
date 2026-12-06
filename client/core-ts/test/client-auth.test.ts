@@ -6,10 +6,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { STORAGE_KEY } from "../src/accounts.ts";
 import { ClientAuthTracker } from "../src/client-auth.ts";
 import { Core } from "../src/core.ts";
 import { start as startNode } from "../src/hosts/node.ts";
-import { FakeHost } from "../src/testing.ts";
+import { HostError } from "../src/error.ts";
+import { FakeHost, jsonResponse } from "../src/testing.ts";
 import { account, nowS } from "./helpers.ts";
 
 describe("ClientAuthTracker", () => {
@@ -70,6 +72,31 @@ describe("ClientAuthTracker", () => {
       conn: 2,
       workspace: "ws2",
       authGen: 1,
+      vaultGen: 6,
+    });
+    // Summary-only dependentVaultGens must NOT raise individual sibling vault gens in TS Core (auth-gen.ts:389).
+    assert.deepEqual(tracker.callAuth("vault.putItem", { workspace: "ws2", vault: "vNew" }), {
+      conn: 2,
+      workspace: "ws2",
+      authGen: 1,
+      vault: "vNew",
+      vaultGen: 1,
+    });
+    // Explicit whole-workspace vaultsAll snapshot (emitted by Pion Core) DOES raise individual vault floor in ws4
+    // without disturbing unaffected ws1/v1.
+    tracker.take({
+      conn: 2,
+      global: 1,
+      vaultGlobal: 1,
+      scopes: { ws1: 5 },
+      vaults: { "ws1/v1": 4, ws1: 4, ws4: 6 },
+      vaultsAll: { ws4: 6 },
+    });
+    assert.deepEqual(tracker.callAuth("vault.putItem", { workspace: "ws4", vault: "vNew" }), {
+      conn: 2,
+      workspace: "ws4",
+      authGen: 1,
+      vault: "vNew",
       vaultGen: 6,
     });
 
@@ -285,6 +312,36 @@ describe("ClientAuthTracker", () => {
     await host.time.pass(10, 1);
     const openAns = drain().find(([, m]) => (m as { id?: number }).id === 5)?.[1] as { error?: { code?: string } } | undefined;
     assert.notEqual(openAns?.error?.code, "auth_stale", "vault.open after vault.lock must carry updated vaultGen");
+
+    await core.close();
+  });
+
+  it("lets an operator change a workspace they are not in (admin.* names its target, not its scope)", async () => {
+    const host = new FakeHost();
+    host.onFetch((req) => {
+      if (req.method === "POST" && req.url.endsWith("/v1/admin/workspaces/ws-other/hub")) return jsonResponse(200, { id: "ws-other", hub_enabled: true });
+      throw new HostError(`unreachable ${req.method} ${req.url}`);
+    });
+    host.store(STORAGE_KEY, [account("op", "op@x.test", "Op", "tok", "ref", nowS(host) + 3600)]);
+    const core = await Core.create(host, { iroh: null });
+    const tracker = new ClientAuthTracker();
+    const drain = () => {
+      const emitted = host.takeEmitted();
+      for (const [, msg] of emitted) tracker.takeMessage(msg);
+      return emitted;
+    };
+    const client = core.connect({ authHandshake: true, requireCallAuth: true });
+    await host.time.pass(10, 1);
+    drain();
+    assert.deepEqual(core.inner.accounts.list().map((a) => a.sub), ["op"]);
+    assert.equal(core.inner.workspaces.owner("ws-other"), null);
+
+    const params = { account: "op", workspace: "ws-other", enabled: true };
+    core.receiveRaw(client, { id: 2, call: "admin.workspaceSetHub", params, auth: tracker.callAuth("admin.workspaceSetHub", params) });
+    await host.time.pass(10, 1);
+    const answer = drain().find(([, m]) => (m as { id?: number }).id === 2)?.[1] as { ok?: unknown; error?: unknown } | undefined;
+    assert.equal(answer?.error, undefined, `expected admin.workspaceSetHub ok, got ${JSON.stringify(answer)}`);
+    assert.ok(host.requests.some((r) => r.method === "POST" && r.url.endsWith("/v1/admin/workspaces/ws-other/hub")));
 
     await core.close();
   });

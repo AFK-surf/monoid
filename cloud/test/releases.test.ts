@@ -343,6 +343,24 @@ test("/releases/latest/<app> goes to the app's latest build, as its updater's fe
     assert.equal(new URL(win.headers.get("location")!, "http://x").pathname, "/releases/desktop/stillfail-0.1.1200-x64-win.exe");
     const winBeta = await h.fetch("/releases/latest/win-beta", { redirect: "manual" });
     assert.equal(new URL(winBeta.headers.get("location")!, "http://x").pathname, "/releases/desktop/stillfail-beta-0.1.1201-x64-win.exe");
+    // Windows on ARM64's: links of their own, to its own feeds' builds, never x64's
+    for (const app of ["win-arm64", "win-arm64-beta", "win-arm64-mbui"]) {
+      assert.equal((await h.fetch(`/releases/latest/${app}`, { redirect: "manual" })).status, 404, `${app}: none released yet`);
+    }
+    await bucket.put("win-arm64/latest.json", JSON.stringify({ versionCode: 1202, file: "desktop/stillfail-0.1.1202-arm64-win.exe" }));
+    await bucket.put("win-arm64/beta/latest.json", JSON.stringify({ versionCode: 1203, file: "desktop/stillfail-beta-0.1.1203-arm64-win.exe" }));
+    await bucket.put("win-arm64/mbui/latest.json", JSON.stringify({ versionCode: 1204, file: "win/stillfail-mbui-1204-arm64-win.exe" }));
+    for (const [app, file] of [
+      ["win-arm64", "desktop/stillfail-0.1.1202-arm64-win.exe"],
+      ["win-arm64-beta", "desktop/stillfail-beta-0.1.1203-arm64-win.exe"],
+      ["win-arm64-mbui", "win/stillfail-mbui-1204-arm64-win.exe"],
+    ]) {
+      const got = await h.fetch(`/releases/latest/${app}`, { redirect: "manual" });
+      assert.equal(got.status, 302, app);
+      assert.equal(new URL(got.headers.get("location")!, "http://x").pathname, `/releases/${file}`, app);
+    }
+    assert.equal(new URL((await h.fetch("/releases/latest/win", { redirect: "manual" })).headers.get("location")!, "http://x").pathname, "/releases/desktop/stillfail-0.1.1200-x64-win.exe");
+    assert.equal((await h.fetch("/releases/latest/win-arm64-stable", { redirect: "manual" })).status, 404);
   } finally {
     await h.close();
   }
@@ -415,9 +433,17 @@ test("the deltas, raw installers and kept station archives are served by their n
     ["android/stillfail-beta-8147.apk.from-8146.delta", "application/octet-stream"],
     ["win/stillfail-mbui-8147-x64-win.exe.from-8146.delta", "application/octet-stream"],
     ["win/stillfail-mbui-8147-x64-win.exe.raw.zst", "application/zstd"],
+    ["desktop/stillfail-beta-0.1.8147-arm64-win.exe.from-8146.delta", "application/octet-stream"],
+    ["desktop/monoid-0.1.8147-arm64-win.exe.raw.zst", "application/zstd"],
+    ["win/stillfail-mbui-8147-arm64-win.exe.from-8146.delta", "application/octet-stream"],
     ["linux/stillfail-mbui-8147-arm64-linux.tar.gz.from-8146.delta", "application/octet-stream"],
     [`station/archive/beta/8164-${sha}-linux-x64.tar.gz`, "application/gzip"],
     [`station/archive/stable/8100-${sha}-win32-x64.zip`, "application/zip"],
+    [`station/archive/stable/8100-${sha}-win32-arm64.zip`, "application/zip"],
+    [`station/archive/beta/8164-${sha}-win32-arm64.from-8163-${sha.slice(0, 16)}.delta`, "application/octet-stream"],
+    // (a Node, named by its version: nodejs.org's zips for Windows, x64's and ARM64's)
+    ["node/node-v24.22.1-win-x64.zip", "application/zip"],
+    ["node/node-v24.22.1-win-arm64.zip", "application/zip"],
     [`station/archive/beta/8164-${sha}-darwin-arm64.from-8163-${sha.slice(0, 16)}.delta`, "application/octet-stream"],
   ];
   for (const [file, type] of served) {
@@ -442,4 +468,31 @@ test("the deltas, raw installers and kept station archives are served by their n
   ]) assert.equal(releaseType(file), null, file);
   // what changes stays uncached
   for (const file of ["station-beta.json", "mac/beta/latest.json", "beta/stillfail-station-linux-x64.tar.gz"]) assert.ok(!VERSIONED.test(file), file);
+});
+
+test("upstreamRelease cancels unread response bodies on non-200/206/416 answers", async () => {
+  const originalFetch = globalThis.fetch;
+  let cancelled = 0;
+  try {
+    for (const status of [404, 403, 429]) {
+      globalThis.fetch = async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("unused"));
+            },
+            cancel() {
+              cancelled++;
+            },
+          }),
+          { status },
+        );
+      const answer = await upstreamRelease(new Request("https://cloud.example/releases/station.json"), "https://upstream.test/releases", "station.json");
+      assert.equal(answer.status, 404);
+      assert.deepEqual(await answer.json(), { error: "release_not_found" });
+    }
+    assert.equal(cancelled, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

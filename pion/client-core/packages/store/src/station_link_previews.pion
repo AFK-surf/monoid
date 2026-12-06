@@ -1,0 +1,20 @@
+import "base_codec"
+import "sql"
+
+pub fn sql_station_link_previews_prune() -> String {
+  "DELETE FROM station AS old WHERE old.address = ?1 AND old.kind >= ?2 AND old.kind < ?3 AND (?4 <= 0 OR EXISTS (" +
+  "SELECT 1 FROM station AS recent WHERE recent.address = old.address AND recent.kind >= ?2 AND recent.kind < ?3 " +
+  "AND (recent.confirmed > old.confirmed OR (old.confirmed IS NULL AND recent.confirmed IS NOT NULL) " +
+  "OR (recent.confirmed IS old.confirmed AND recent.kind < old.kind)) LIMIT 1 OFFSET max(0, ?4 - 1)))"
+}
+
+/// Retain the latest confirmations of one station's link-preview documents.
+pub fn prune_station_link_previews(db : sql::Sql, station : String, most : Int) -> sql::SqlResult[Unit] {
+  match db.run(sql_station_link_previews_prune(), params=[
+    base_codec::json_str(station), base_codec::json_str("memory\nlinkPreview\n"),
+    base_codec::json_str("memory\nlinkPreview\u{b}"), base_codec::json_int(most),
+  ]) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}

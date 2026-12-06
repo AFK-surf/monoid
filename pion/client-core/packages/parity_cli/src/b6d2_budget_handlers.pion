@@ -1,0 +1,317 @@
+// Run core.wire and core.refreshTopic against the same SQLite file the host populated.
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "protocol"
+import "sync"
+import "wire"
+
+fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, world : World) -> String {
+  if op == "budget.stationReplies" {
+    let replies : Map[String, Bytes] = Map::new()
+    for response in get_arr(args, "replies") {
+      replies.set(j_s(response, "path"), base_codec::json_stringify(get_json(response, "body")).to_bytes())
+    }
+    let transport = sync::StationTransport::{
+      request_k: fn(method : String, path : String, _headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+        let body = if method == "GET" { replies.get(path) } else { None }
+        k(effect::Exit::Succeeded(match body {
+          Some(bytes) => sync::HttpReply::{ status: 200, headers: [], body: bytes }
+          None => sync::HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }
+        }))
+      },
+      stream_k: fn(_path : String, _headers : Array[(String, String)], _chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        k(effect::Exit::Succeeded(()))
+      },
+    }
+    let st = j_s(args, "station")
+    sess.core.attach_station_transport(st, transport, workspace=j_s(args, "workspace"))
+    sess.core.note_station_link(st, sync::ConnectionState::Connected)
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.cachedChat" {
+    let sh = make_real_sqlite_shell(sess.rt, world)
+    let db = match sql::Sql::open(sh, "budget") {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+    }
+    let row = store::get_chat_by_key(db, j_s(args, "station"), 0, j_s(args, "id"))
+    db.close()
+    return match row {
+      sql::SqlResult::Ok(Some(r)) => ok_resp(base_codec::json_str(r.id))
+      sql::SqlResult::Ok(None) => ok_resp(base_codec::Json::Null)
+      sql::SqlResult::Err(e) => err_resp(e.to_string())
+    }
+  }
+  if op == "budget.keepFile" {
+    sess.core.keep_file(sess.core.station, j_s(args, "session"), j_s(args, "name"), j_s(args, "kind"), "image/png", "AAAA")
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.stationEvent" {
+    let event = wire::Event::{ id: None, name: j_s(args, "event"), data: base_codec::json_stringify(get_json(args, "body")) }
+    return match sess.core.events.apply_sse_batch([event]) {
+      sql::SqlResult::Ok(_) => budget_pending_wire(sess)
+      sql::SqlResult::Err(e) => err_resp(e.to_string())
+    }
+  }
+  if op == "budget.snapshot" {
+    return match sess.core.events.apply_snapshot(args) {
+      sql::SqlResult::Ok(n) => ok_resp(base_codec::json_int(n))
+      sql::SqlResult::Err(e) => err_resp(e.to_string())
+    }
+  }
+  if op == "budget.link" {
+    let state = match j_s(args, "state") {
+      "online" => sync::ConnectionState::Connected
+      "reconnecting" => sync::ConnectionState::Reconnecting(1000)
+      _ => sync::ConnectionState::Disconnected("offline")
+    }
+    sess.core.note_station_link(j_s(args, "station"), state)
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.session" { return ok_resp(base_codec::json_bool(store::session_detail_put(sess.db, sess.core.station, j_s(args, "key"), get_json(args, "value")))) }
+  if op == "budget.outboxCount" {
+    if j_b(args, "load") {
+      match sess.core.local_outbox.load_from_db() { sql::SqlResult::Err(e) => return err_resp(e.to_string()); _ => () }
+    }
+    return ok_resp(base_codec::json_int(sess.core.local_outbox.total_outbox_count()))
+  }
+  if op == "budget.catch" {
+    let core = sess.core
+    let st = core.station
+    core.rows_memo.reset_counters()
+    if j_b(args,"start") {
+      core.history_stream_resumed(st,restored=true)
+    } else {
+      let start = j_i(args,"from")
+      core.history_caught_up(st,start,true)
+      core.history_caught_up(st,start+1,true)
+    }
+    let frames : Array[base_codec::Json] = []
+    for item in core.drain_pending_wire_events() {
+      match base_codec::json_parse(item.0) { base_codec::JsonParseResult::Ok(frame) => frames.push(frame); _ => return err_resp("bad frame") }
+    }
+    return ok_resp(base_codec::json_obj([("made",base_codec::json_int(core.rows_memo.rows_made)), ("frames",base_codec::json_arr(frames))]))
+  }
+  if op == "budget.shared" {
+    return match sess.core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(args) }]) {
+      sql::SqlResult::Ok(n) => ok_resp(base_codec::json_int(n))
+      sql::SqlResult::Err(e) => err_resp(e.to_string())
+    }
+  }
+  if op == "budget.listTick" {
+    let keys : Array[(String, String)] = []
+    for event in sess.core.outbox.take() {
+      match event {
+        sync::CoreEvent::ChatsChanged(st, ids) => { for id in ids { keys.push((st,id)) } }
+        _ => ()
+      }
+    }
+    let topic = match protocol::parse_topic(get_json(args,"topic")) { Some(t) => t; None => return err_resp("invalid topic") }
+    let own = sess.core.own_topic_host()
+    let host = sync::TopicHost::{ ..own, now_ms:j_i64(args,"now") }
+    sess.core.rows_memo.reset_counters()
+    return match sess.core.answer_chats_topic(1L,topic,host,changed_keys=if j_b(args,"first") { None } else { Some(keys) }) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => ok_resp(base_codec::json_obj([
+        ("value",v), ("made",base_codec::json_int(sess.core.rows_memo.rows_made)), ("keys",base_codec::json_int(keys.length())),
+      ]))
+      _ => err_resp("missing chat list")
+    }
+  }
+  if op == "budget.viewWork" { return budget_view_work(args, sess) }
+  if op == "budget.markdownIdentity" {
+    let topic = match protocol::parse_topic(get_json(args, "topic")) { Some(t) => t; None => return err_resp("invalid topic") }
+    let core = sess.core
+    let host = core.own_topic_host()
+    let first = match core.answer_chat_topic(1L, topic, host) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => return err_resp("missing first chat page")
+    }
+    let later = sync::TopicHost::{ ..host, now_ms: host.now_ms + 60000L }
+    let next = match core.answer_chat_topic(1L, topic, later) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => return err_resp("missing second chat page")
+    }
+    let one = get_arr(first, "messages")
+    let two = get_arr(next, "messages")
+    if one.length() != 1 || two.length() != 1 { return err_resp("expected one message on both pages") }
+    match (base_codec::json_get(one[0], "md"), base_codec::json_get(two[0], "md")) {
+      (Some(before), Some(after)) => return ok_resp(base_codec::json_obj([
+        ("sameTree", base_codec::json_bool(physical_equal(before, after))),
+        ("changedMessage", base_codec::json_bool(!protocol::json_equal(one[0], two[0]))),
+      ]))
+      _ => return err_resp("no prepared Markdown")
+    }
+  }
+  if op == "budget.advance" {
+    sess.rt.advance(j_i(args, "ms"))
+    return budget_pending_wire(sess)
+  }
+  if op == "budget.cloudWorkspace" {
+    let view = get_json(args, "value")
+    let parsed = match sync::parse_cloud_workspace_strict(view, sess.core.workspace) {
+      Ok(ws) => ws
+      Err(e) => return err_resp(e)
+    }
+    match sess.core.commit_cloud_workspace(parsed) {
+      Ok(true) => return budget_pending_wire(sess)
+      Ok(false) => return err_resp("workspace commit skipped")
+      Err(e) => return err_resp(e)
+    }
+  }
+  if op == "budget.replay" { return budget_replay(args, sess) }
+  if op == "budget.entries" {
+    return match sess.core.events.apply_thread_entries(j_i(args, "thread"), args, quiet=true) {
+      sql::SqlResult::Ok(n) => ok_resp(base_codec::json_int(n))
+      sql::SqlResult::Err(e) => err_resp(e.message)
+    }
+  }
+  if op == "budget.live" {
+    sess.core.transcript_live_told(j_s(args, "station"), get_json(args, "event"))
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.changelog" {
+    let record = base_codec::json_stringify(get_json(args, "record")).to_bytes()
+    sess.core.set_asks_host(sync::AsksHost::{
+      kept: sync::KeptHost::{
+        get_k: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(if key == sync::CHANGELOG_KEY { Some(record) } else { None })) },
+        set_k: fn(_key : String, _bytes : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) },
+        delete_k: fn(_key : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) },
+        saved_read_k: None,
+        random: fn(n : Int) -> Bytes { Bytes::new(n) },
+      },
+      fetch_k: fn(_method : String, _url : String, _headers : Array[(String, String)], _body : Option[Bytes], k : (Result[sync::AskReply, String]) -> Unit) -> Unit {
+        k(Ok(sync::AskReply::{ status: 304, headers: [], body: Bytes::new(0) }))
+      },
+      now_ms: fn() -> Int64 { 1795460000000L },
+      beta: false,
+      picture_via: None,
+    })
+    sess.core.changelog_start()
+    sess.rt.run_ready()
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op != "budget.open" { return err_resp("unknown budget operation") }
+  sess.core.stop()
+  match j_oi64(args, "startMs") {
+    Some(start) => sess.rt = effect::Runtime::new_at(None, start)
+    None => ()
+  }
+  let sh = make_real_sqlite_shell(sess.rt, world)
+  sess.db = if j_b(args, "openAccount") {
+    match store::open_account_db(sh, "budget", slack_read=Some(sync::slack_read_item)) {
+      sql::SqlResult::Ok(h) => h.db
+      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+    }
+  } else { match sql::Sql::open(sh, "budget") {
+    sql::SqlResult::Ok(db) => db
+    sql::SqlResult::Err(e) => return err_resp(e.to_string())
+  } }
+  sess.core = sync::ClientCore::new(j_s(args, "workspace"), j_s(args, "station"), sess.rt, sess.db, make_noop_transport(), fn() -> Unit {})
+  sess.core.utc_offset_min = j_i(args, "offsetMin")
+  sess.core.set_viewer(j_s(args, "email"), sub=j_s(args, "sub"), role="owner")
+  sess.core.note_station_link(sess.core.station, sync::ConnectionState::Connected)
+  return ok_resp(base_codec::json_bool(true))
+}
+
+fn budget_pending_wire(sess : ParityCoreSession) -> String {
+  let frames : Array[base_codec::Json] = []
+  for item in sess.core.drain_pending_wire_events() {
+    match base_codec::json_parse(item.0) {
+      base_codec::JsonParseResult::Ok(frame) => frames.push(frame)
+      _ => return err_resp("bad frame")
+    }
+  }
+  ok_resp(base_codec::json_arr(frames))
+}
+
+/// The fixture supplies projected values. The subscription, keep token, diff, and wire encoder are the core's.
+fn budget_replay(args : base_codec::Json, sess : ParityCoreSession) -> String {
+  let topic = match protocol::parse_topic(get_json(args, "topic")) {
+    Some(t) => t
+    None => return err_resp("invalid fixture topic")
+  }
+  let state = [get_json(args, "first")]
+  let router = protocol::Slice1Router::new(sess.db, sess.core.router.md_store, workspace="ws")
+  router.set_topic_evaluator(fn(id : Int64, _topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    Some(protocol::CoreEvent::Value(id, state[0], None))
+  })
+  let gen = sess.core.auth.wire_out_gen(topic)
+  let frames : Array[base_codec::Json] = []
+  let record = fn(ev : Option[protocol::CoreEvent]) -> Unit {
+    match ev {
+      Some(e) => {
+        let (wire, _) = protocol::encode_sub_event_with_auth(e, gen)
+        let (event, _) = protocol::encode_core_event(e)
+        frames.push(base_codec::json_obj([("wire", base_codec::json_str(wire)), ("event", base_codec::json_str(event))]))
+      }
+      None => frames.push(base_codec::json_null())
+    }
+  }
+  record(router.handle(protocol::CoreRequest::Subscribe(1L, topic, true, None, None, protocol::SubGen::none())))
+  for value in get_arr(args, "next") {
+    if j_b(args, "keep") {
+      let token = match router.handle(protocol::CoreRequest::Unsubscribe(1L, true, true)) {
+        Some(protocol::CoreEvent::Unsubscribed(_, Some(v))) => v
+        _ => return err_resp("no keep token")
+      }
+      state[0] = value
+      record(router.handle(protocol::CoreRequest::Subscribe(1L, topic, true, None, Some(token), protocol::SubGen::none())))
+    } else {
+      state[0] = value
+      record(router.refresh_sub(1L))
+    }
+  }
+  return ok_resp(base_codec::Json::Arr(frames))
+}
+
+/// Measure a real station update through the row cache and the subscriber's keyed diff.
+fn budget_view_work(args : base_codec::Json, sess : ParityCoreSession) -> String {
+  let core = sess.core
+  let topic = match protocol::parse_topic(get_json(args, "topic")) { Some(t) => t; None => return err_resp("invalid topic") }
+  let own = core.own_topic_host()
+  let host = sync::TopicHost::{ now_ms: j_i64(args, "now"), utc_offset_min: 0, lang: own.lang, viewer_email: own.viewer_email, is_online: own.is_online }
+  let project = fn(keys : Option[Array[(String, String)]]) -> base_codec::Json {
+    match core.answer_chats_topic(1L, topic, host, changed_keys=keys) {
+      Some(protocol::CoreEvent::Value(_, value, _)) => value
+      _ => base_codec::Json::Null
+    }
+  }
+  let old = project(None)
+  let _ = core.outbox.take()
+  let samples : Array[base_codec::Json] = []
+  let spec = protocol::spec_for_topic("chats")
+  let diff = protocol::DiffWork::new()
+  let mut held = protocol::SharedValue::{ source: old, value: old }
+  for row in get_arr(args, "rows") {
+    let result = if j_b(args, "shared") {
+      core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(row) }])
+    } else {
+      core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([row]))]))
+    }
+    match result { sql::SqlResult::Err(e) => return err_resp(e.to_string()); _ => () }
+    let keys : Array[(String, String)] = []
+    for ev in core.outbox.take() {
+      match ev {
+        sync::CoreEvent::ChatsChanged(st, ids) => { for id in ids { keys.push((st, id)) } }
+        _ => ()
+      }
+    }
+    core.rows_memo.reset_counters()
+    let next = project(Some(keys))
+    let sharing = protocol::ShareWork::new()
+    let previous = held.value
+    held = held.next(next, spec, sharing)
+    let ops = diff.changes(previous, held.value, spec)
+    if !protocol::json_equal(protocol::apply_keyed(previous, ops), next) { return err_resp("delta lost rows") }
+    samples.push(base_codec::json_obj([
+      ("keys", base_codec::json_int(keys.length())), ("ops", base_codec::json_arr(ops)),
+      ("made", base_codec::json_int(core.rows_memo.rows_made)), ("reused", base_codec::json_int(core.rows_memo.rows_reused)),
+      ("read", base_codec::json_int(core.rows_memo.json_reads)), ("same", base_codec::json_int(sharing.same)),
+      ("shared", base_codec::json_int(sharing.shared)), ("diffed", base_codec::json_int(diff.diffed)),
+      ("indexed", base_codec::json_int(diff.indexed)),
+    ]))
+  }
+  ok_resp(base_codec::json_arr(samples))
+}

@@ -1,5 +1,4 @@
-// Serial session actor queue, turn lifecycle state machine, `goesOn` single re-prompt
-// without flashing `stopped`, and `--sessions` abnormal exit (`exit(70)`) contract.
+// Serial session actor queue, turn lifecycle state machine, and retryable turn predicates.
 
 /// Current execution phase of a session's serial actor.
 pub enum ActorPhase {
@@ -39,9 +38,37 @@ pub enum TurnEndAction {
   EndUndeclared
 }
 
+/// Exact delivery metadata attached to a queued/started prompt or steer:
+/// `(thread, n, apart)` SQLite `deliveries`/`letter_deliveries` tokens + optional handover carry id.
+pub struct WorkDeliveryMeta {
+  pub handed : Array[(Int64, Int64, Bool)]
+  pub mut carried_id : Option[String]
+  pub extra_carried_ids : Array[String]
+}
+
+pub fn WorkDeliveryMeta::empty() -> WorkDeliveryMeta {
+  WorkDeliveryMeta::{ handed: [], carried_id: None, extra_carried_ids: [] }
+}
+
+/// Single atomic queue element binding `ActorWork` with its exact `WorkDeliveryMeta`.
+pub struct QueuedWork {
+  pub work : ActorWork
+  pub meta : WorkDeliveryMeta
+}
+
+/// Single atomic started-prompt record binding prompt payload, flags, and exact `WorkDeliveryMeta`.
+pub struct StartedPromptEntry {
+  pub text : String
+  pub is_internal : Bool
+  pub kind : String
+  pub meta : WorkDeliveryMeta
+}
+
 /// An item queued on a session's serial actor queue.
 pub enum ActorWork {
   Prompt(String)
+  InternalPrompt(String)
+  Resume(String)
   Steer(String)
   Deliver(String)
   ToolCall(String)
@@ -49,41 +76,98 @@ pub enum ActorWork {
   Barrier(Int)
 }
 
-/// Result of evaluating `--sessions` program exit.
-pub struct SessionsExitDecision {
-  pub exit_code : Int
-  pub skip_hub_shutdown : Bool
-  pub keep_runners_for_adopt : Bool
-}
-
-/// Process exit code when `--sessions` ends unexpectedly so launcher restarts and
-/// the next station adopts live `stillfail-runner` children once.
-pub let SESSIONS_CRASH_EXIT_CODE : Int = 70
-
-/// Evaluates how the station handles `--sessions` exit:
-/// - Unplanned exit (`planned_shutdown == false`): exit with code 70, skip `hub_shutdown`,
-///   and leave `stillfail-runner` child processes alive for single-pass adoption on restart.
-/// - Planned shutdown (`planned_shutdown == true`): exit 0, run normal `hub_shutdown`.
-pub fn evaluate_sessions_exit(planned_shutdown : Bool) -> SessionsExitDecision {
-  if planned_shutdown {
-    SessionsExitDecision::{
-      exit_code: 0,
-      skip_hub_shutdown: false,
-      keep_runners_for_adopt: false,
-    }
-  } else {
-    SessionsExitDecision::{
-      exit_code: SESSIONS_CRASH_EXIT_CODE,
-      skip_hub_shutdown: true,
-      keep_runners_for_adopt: true,
-    }
+/// 1:1 with `station/src/sessions/actor.ts` (`failedAgain`):
+/// transient/provider/process failures (`network:`, `model:`, `other:`, `exited:`) with no declared state.
+pub fn is_failed_again(
+  outcome : Option[String],
+  declared : Option[String],
+  detail : Option[String],
+) -> Bool {
+  if outcome != Some("failed") || declared is Some(_) {
+    return false
+  }
+  match detail {
+    Some(d) => d.starts_with("network:")
+    || d.starts_with("model:")
+    || d.starts_with("model_unsupported:")
+    || d.starts_with("other:")
+    || d.starts_with("exited:")
+    None => false
   }
 }
 
-/// Routes incoming user input based on the actor's current phase:
-/// - `Idle` -> start a new prompt (`StartPrompt`)
-/// - `Running` -> steer the active turn (`Steer`)
-/// - `Starting`, `Stopping`, `Closed` -> queue for later (`Queue`)
+/// 1:1 with `station/src/sessions/actor.ts` (`failedContinue`):
+/// clearly external limits or refusals (`rate_limit:`, `blocked:`, `denied:`, `context:`) offered `· 继续`.
+pub fn is_failed_continue(
+  outcome : Option[String],
+  declared : Option[String],
+  detail : Option[String],
+) -> Bool {
+  if outcome != Some("failed") || declared is Some(_) {
+    return false
+  }
+  match detail {
+    Some(d) => d.starts_with("rate_limit:")
+    || d.starts_with("blocked:")
+    || d.starts_with("denied:")
+    || d.starts_with("context:")
+    None => false
+  }
+}
+
+/// 1:1 with `station/src/sessions/actor.ts:58` (`givenUp`):
+/// a turn that completed with no declared state after the station stopped nudging.
+pub fn is_given_up(outcome : Option[String], declared : Option[String]) -> Bool {
+  outcome == Some("completed") && declared is None
+}
+
+/// 1:1 with `station/src/sessions/actor.ts:61-62` (`cutOffByRestart`):
+/// a turn cut off by a non-update station restart without a declared final state.
+pub fn is_cut_off_by_restart(
+  outcome : Option[String],
+  declared : Option[String],
+  detail : Option[String],
+) -> Bool {
+  outcome == Some("aborted")
+  && declared is None
+  && detail == Some("other: cut off by restart")
+}
+
+/// 1:1 with `station/mb/src/reader/actor_run.mbt:162-164` (`cap_paused`).
+pub fn is_cap_paused(outcome : Option[String], detail : Option[String]) -> Bool {
+  outcome == Some("failed") && detail == Some("other: session_cap")
+}
+
+/// 1:1 with `station/src/sessions/actor.ts` (`retryable`).
+pub fn is_retryable_turn(
+  outcome : Option[String],
+  declared : Option[String],
+  detail : Option[String],
+) -> Bool {
+  is_failed_again(outcome, declared, detail)
+  || is_failed_continue(outcome, declared, detail)
+  || is_given_up(outcome, declared)
+  || is_cut_off_by_restart(outcome, declared, detail)
+}
+
+/// 1:1 with `station/mb/src/reader/actor_run.mbt` (`words_key`).
+pub fn retry_words_key(
+  outcome : Option[String],
+  declared : Option[String],
+  detail : Option[String],
+) -> String {
+  if is_cut_off_by_restart(outcome, declared, detail) {
+    "RESUME_AFTER_RESTART"
+  } else if is_given_up(outcome, declared) {
+    "GO_ON_AFTER_UNANSWERED"
+  } else if is_failed_continue(outcome, declared, detail) {
+    "GO_ON_AFTER_CONTINUE"
+  } else {
+    "GO_ON_AFTER_FAILED"
+  }
+}
+
+/// Routes incoming user input based on the actor's current phase.
 pub fn route_input(phase : ActorPhase) -> InputRoute {
   match phase {
     ActorPhase::Idle => InputRoute::StartPrompt
@@ -119,7 +203,6 @@ pub fn evaluate_turn_end_with_limit(
   if !needs_reprompt {
     return TurnEndAction::Finish(declared)
   }
-  // 1:1 with `actor_run.mbt:2867-2877`: check `cardAsks` BEFORE nudging/re-prompting!
   if posted && has_pending_card {
     return TurnEndAction::ForceNeedHuman
   }
@@ -138,33 +221,13 @@ pub fn evaluate_turn_end_with_limit(
   TurnEndAction::EndUndeclared
 }
 
-/// Default `evaluate_turn_end` with `max_nudges = 1`.
-pub fn evaluate_turn_end(
-  declared : TurnDeclared,
-  posted : Bool,
-  posted_after_terminal : Bool,
-  has_pending_card : Bool,
-  reprompt_count : Int,
-) -> TurnEndAction {
-  evaluate_turn_end_with_limit(
-    declared,
-    posted,
-    posted_after_terminal,
-    has_pending_card,
-    reprompt_count,
-    1,
-  )
-}
-
 /// Per-session serial actor state.
 pub struct SessionActor {
   pub key : String
-  pub runtime : String
+  pub mut runtime : String
   pub mut phase : ActorPhase
   pub mut generation : Int
   pub mut in_flight_start : Bool
-  pub mut start_failed : Bool
-  pub mut wake_pending : Bool
   pub mut has_process : Bool
   pub mut idle_since_ms : Option[Int64]
   pub mut reprompt_count : Int
@@ -172,11 +235,16 @@ pub struct SessionActor {
   pub mut posted_in_turn : Bool
   pub mut posted_after_terminal : Bool
   pub mut declared : TurnDeclared
-  pub mut queue : Array[ActorWork]
-  pub mut next_barrier_id : Int
+  pub mut queue : Array[QueuedWork]
+  /// Typed internal notices queued for the next turn (separate from `queue` so they never
+  /// head-of-line block human `ActorWork::Steer` during an active `Running` turn).
+  pub mut pending_internal_notices : Array[String]
   pub mut completed_barriers : Array[Int]
   pub mut running_history : Array[Bool]
   pub mut started_prompts : Array[String]
+  pub mut started_prompts_internal : Array[Bool]
+  pub mut started_prompts_kind : Array[String]
+  pub mut started_entries : Array[StartedPromptEntry]
 }
 
 pub fn SessionActor::new(key : String, runtime : String) -> SessionActor {
@@ -186,8 +254,6 @@ pub fn SessionActor::new(key : String, runtime : String) -> SessionActor {
     phase: ActorPhase::Idle,
     generation: 0,
     in_flight_start: false,
-    start_failed: false,
-    wake_pending: false,
     has_process: false,
     idle_since_ms: None,
     reprompt_count: 0,
@@ -196,36 +262,24 @@ pub fn SessionActor::new(key : String, runtime : String) -> SessionActor {
     posted_after_terminal: false,
     declared: TurnDeclared::None,
     queue: [],
-    next_barrier_id: 1,
+    pending_internal_notices: [],
     completed_barriers: [],
     running_history: [],
     started_prompts: [],
+    started_prompts_internal: [],
+    started_prompts_kind: [],
+    started_entries: [],
   }
 }
 
-/// Returns true if the actor is currently busy (starting, running, stopping, or has queued work).
-pub fn SessionActor::is_busy(self : SessionActor) -> Bool {
+/// Returns true if the actor is actively executing work (starting, running, or stopping).
+pub fn SessionActor::is_active(self : SessionActor) -> Bool {
+  if self.in_flight_start {
+    return true
+  }
   match self.phase {
-    ActorPhase::Idle => self.queue.length() > 0 || self.in_flight_start
-    ActorPhase::Closed => false
+    ActorPhase::Idle | ActorPhase::Closed => false
     _ => true
-  }
-}
-
-/// Returns how long the actor's process has been idle in milliseconds, or None if not idle with a process.
-pub fn SessionActor::idle_ms(self : SessionActor, now_ms : Int64) -> Option[Int64] {
-  if !self.has_process {
-    return None
-  }
-  match self.phase {
-    ActorPhase::Idle => match self.idle_since_ms {
-      Some(since) => {
-        let diff = now_ms - since
-        Some(if diff < 0L { 0L } else { diff })
-      }
-      None => None
-    }
-    _ => None
   }
 }
 
@@ -235,34 +289,36 @@ pub fn SessionActor::next_generation(self : SessionActor) -> Int {
   self.generation
 }
 
-/// Enqueues a work item on the serial actor queue.
-pub fn SessionActor::enqueue(self : SessionActor, item : ActorWork) -> Unit {
-  self.queue.push(item)
+/// Enqueues a work item with exact delivery metadata on the serial actor queue.
+pub fn SessionActor::push_queue_with_meta(
+  self : SessionActor,
+  item : ActorWork,
+  meta : WorkDeliveryMeta,
+) -> Unit {
+  self.queue.push(QueuedWork::{ work: item, meta: meta })
 }
 
-/// Enqueues a flush barrier and returns its barrier id.
-pub fn SessionActor::enqueue_barrier(self : SessionActor) -> Int {
-  let id = self.next_barrier_id
-  self.next_barrier_id = self.next_barrier_id + 1
-  self.queue.push(ActorWork::Barrier(id))
-  id
-}
-
-/// Pops the next queued work item in strict FIFO order.
-pub fn SessionActor::pop_next(self : SessionActor) -> Option[ActorWork] {
+/// Pops the next queued work item and its exact delivery metadata in strict FIFO order.
+pub fn SessionActor::pop_next_with_meta(self : SessionActor) -> Option[(ActorWork, WorkDeliveryMeta)] {
   if self.queue.length() == 0 {
     return None
   }
   let first = self.queue[0]
-  let rest : Array[ActorWork] = []
+  let rest : Array[QueuedWork] = []
   for i in 1..<self.queue.length() {
     rest.push(self.queue[i])
   }
   self.queue = rest
-  Some(first)
+  Some((first.work, first.meta))
 }
 
-fn SessionActor::start_prompt_now(self : SessionActor, text : String) -> Unit {
+fn SessionActor::start_prompt_now(
+  self : SessionActor,
+  text : String,
+  is_internal~ : Bool = false,
+  kind~ : String = "prompt",
+  meta~ : WorkDeliveryMeta = WorkDeliveryMeta::empty(),
+) -> Unit {
   self.phase = ActorPhase::Running
   self.idle_since_ms = None
   self.reprompt_count = 0
@@ -271,64 +327,98 @@ fn SessionActor::start_prompt_now(self : SessionActor, text : String) -> Unit {
   self.declared = TurnDeclared::None
   self.running_history.push(true)
   self.started_prompts.push(text)
+  self.started_prompts_internal.push(is_internal)
+  self.started_prompts_kind.push(kind)
+  self.started_entries.push(StartedPromptEntry::{ text: text, is_internal: is_internal, kind: kind, meta: meta })
 }
 
-/// Submits user input according to `route_input` while preserving strict FIFO queue order:
-/// - Idle with empty queue -> transitions to Running, starts prompt immediately (`StartPrompt`)
-/// - Idle with queued work -> enqueues behind existing work, pumps FIFO head, returns `Queue`
-/// - Running -> steers active turn (`Steer`)
-/// - Starting/Stopping/Closed -> enqueues on serial queue (`Queue`)
-pub fn SessionActor::submit_input(self : SessionActor, text : String) -> InputRoute {
+/// Submits user input according to `route_input` while preserving strict FIFO queue order.
+pub fn SessionActor::submit_input(
+  self : SessionActor,
+  text : String,
+  handed~ : Array[(Int64, Int64, Bool)] = [],
+  carried_id~ : Option[String] = None,
+) -> InputRoute {
+  let meta = WorkDeliveryMeta::{ handed: handed, carried_id: carried_id, extra_carried_ids: [] }
   let route = route_input(self.phase)
   match route {
     InputRoute::StartPrompt => {
       if self.queue.length() == 0 {
-        self.start_prompt_now(text)
+        self.start_prompt_now(text, meta=meta)
         InputRoute::StartPrompt
       } else {
-        self.queue.push(ActorWork::Prompt(text))
+        self.push_queue_with_meta(ActorWork::Prompt(text), meta)
         self.pump_next_prompt()
         InputRoute::Queue
       }
     }
     InputRoute::Steer => {
-      self.queue.push(ActorWork::Steer(text))
+      self.push_queue_with_meta(ActorWork::Steer(text), meta)
       InputRoute::Steer
     }
     InputRoute::Queue => {
-      self.queue.push(ActorWork::Prompt(text))
+      self.push_queue_with_meta(ActorWork::Prompt(text), meta)
       InputRoute::Queue
     }
   }
 }
 
+/// Enqueue a typed internal notice (e.g. vault approval decision).
+pub fn SessionActor::enqueue_internal_notice(self : SessionActor, text : String) -> Unit {
+  if (self.phase is ActorPhase::Idle) && self.queue.length() == 0 {
+    self.start_prompt_now(text, is_internal=true)
+  } else {
+    self.pending_internal_notices.push(text)
+  }
+}
+
 /// Pops and starts the first queued Prompt/Deliver/Steer in strict FIFO order (draining any
-/// leading barriers first). A residual `Steer` left at queue head after a turn ends becomes
-/// the next turn's prompt so the actor never deadlocks in Idle.
+/// leading barriers first), then falls back to `pending_internal_notices` when `queue` has no
+/// pending prompt. A residual `Steer` left at queue head after a turn ends becomes the next
+/// turn's prompt so the actor never deadlocks in Idle.
 pub fn SessionActor::pump_next_prompt(self : SessionActor) -> Unit {
   while self.queue.length() > 0 {
-    match self.queue[0] {
+    match self.queue[0].work {
       ActorWork::Barrier(id) => {
-        let _ = self.pop_next()
+        let _ = self.pop_next_with_meta()
         self.completed_barriers.push(id)
       }
       ActorWork::Prompt(text) => {
-        let _ = self.pop_next()
-        self.start_prompt_now(text)
+        let meta = match self.pop_next_with_meta() { Some((_, m)) => m; None => WorkDeliveryMeta::empty() }
+        self.start_prompt_now(text, is_internal=false, meta=meta)
+        return
+      }
+      ActorWork::InternalPrompt(text) => {
+        let meta = match self.pop_next_with_meta() { Some((_, m)) => m; None => WorkDeliveryMeta::empty() }
+        self.start_prompt_now(text, is_internal=true, meta=meta)
+        return
+      }
+      ActorWork::Resume(text) => {
+        let meta = match self.pop_next_with_meta() { Some((_, m)) => m; None => WorkDeliveryMeta::empty() }
+        self.start_prompt_now(text, is_internal=true, kind="resume", meta=meta)
         return
       }
       ActorWork::Deliver(text) => {
-        let _ = self.pop_next()
-        self.start_prompt_now(text)
+        let meta = match self.pop_next_with_meta() { Some((_, m)) => m; None => WorkDeliveryMeta::empty() }
+        self.start_prompt_now(text, is_internal=false, meta=meta)
         return
       }
       ActorWork::Steer(text) => {
-        let _ = self.pop_next()
-        self.start_prompt_now(text)
+        let meta = match self.pop_next_with_meta() { Some((_, m)) => m; None => WorkDeliveryMeta::empty() }
+        self.start_prompt_now(text, is_internal=false, meta=meta)
         return
       }
       _ => return
     }
+  }
+  if self.pending_internal_notices.length() > 0 {
+    let notice = self.pending_internal_notices[0]
+    let rest : Array[String] = []
+    for i in 1..<self.pending_internal_notices.length() {
+      rest.push(self.pending_internal_notices[i])
+    }
+    self.pending_internal_notices = rest
+    self.start_prompt_now(notice, is_internal=true)
   }
 }
 
@@ -355,7 +445,6 @@ pub fn SessionActor::record_state(self : SessionActor, kind : TurnDeclared) -> U
 }
 
 /// Handles turn completion using the `goesOn` contract.
-/// When re-prompting, `self.phase` stays `ActorPhase::Running` (never flashes stopped).
 pub fn SessionActor::on_turn_ended(
   self : SessionActor,
   has_pending_card : Bool,
@@ -372,8 +461,6 @@ pub fn SessionActor::on_turn_ended(
   match action {
     TurnEndAction::Reprompt(_) => {
       self.reprompt_count = self.reprompt_count + 1
-      // Keep posted_after_terminal intact until the agent declares a new state.
-      // Stay Running — never flash stopped!
       self.phase = ActorPhase::Running
       self.running_history.push(true)
     }
@@ -383,38 +470,10 @@ pub fn SessionActor::on_turn_ended(
         self.idle_since_ms = Some(now_ms)
       }
       self.running_history.push(false)
-      // If prompts were queued while running/starting, immediately pump the FIFO head.
       self.pump_next_prompt()
     }
   }
   action
-}
-
-/// Marks an in-flight start as begun.
-pub fn SessionActor::begin_start(self : SessionActor) -> Unit {
-  self.phase = ActorPhase::Starting
-  self.in_flight_start = true
-  self.start_failed = false
-}
-
-/// Marks an in-flight start as completed (either succeeded or failed).
-/// On success, immediately drains any Prompt queued during `Starting` in strict FIFO order
-/// so a subsequent `submit_input` cannot jump ahead of earlier queued prompts.
-pub fn SessionActor::finish_start(self : SessionActor, ok : Bool, now_ms : Int64) -> Unit {
-  self.in_flight_start = false
-  if ok {
-    self.start_failed = false
-    self.has_process = true
-    self.phase = ActorPhase::Idle
-    self.idle_since_ms = Some(now_ms)
-    self.pump_next_prompt()
-  } else {
-    self.start_failed = true
-    self.has_process = false
-    self.phase = ActorPhase::Idle
-    self.idle_since_ms = None
-    let _ = self.drain_barriers()
-  }
 }
 
 /// Evicts an idle process.
@@ -430,21 +489,4 @@ pub fn SessionActor::evict(self : SessionActor) -> Bool {
     }
     _ => false
   }
-}
-
-/// Drains all currently queued barriers and records their ids as completed.
-pub fn SessionActor::drain_barriers(self : SessionActor) -> Array[Int] {
-  let remaining : Array[ActorWork] = []
-  let done : Array[Int] = []
-  for i in 0..<self.queue.length() {
-    match self.queue[i] {
-      ActorWork::Barrier(id) => {
-        self.completed_barriers.push(id)
-        done.push(id)
-      }
-      other => remaining.push(other)
-    }
-  }
-  self.queue = remaining
-  done
 }

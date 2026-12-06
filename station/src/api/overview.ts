@@ -26,6 +26,7 @@ import { contextView } from "./routes/context.ts";
 import { CONTEXT_LEAST, CONTEXT_RUNTIMES } from "../sessions/context-cap.ts";
 import { diagnosticsView } from "./routes/diagnostics.ts";
 import type { ConnectKind } from "../connects/connections.ts";
+import { defaultVisibilityOf, TIERS } from "../sessions/config.ts";
 
 export type OverviewDeps = {
   store: Store;
@@ -46,6 +47,9 @@ export type OverviewDeps = {
   builtAt?: () => number | undefined;
   /// Station-managed third-party MCP servers with live status and masked secrets.
   mcpServers?: () => ManagedMcpServerView[];
+  /// The workspace's connect directory (connects/directory.ts): every connect of it not removed, on whichever station
+  /// holds it, up or not, none of its secrets.
+  connectDirectory?: (ws: string) => unknown[];
 };
 
 /// This station's link to still.fail cloud, as the pages show it (server.rs MeshFile::status): in the viewer's workspace
@@ -151,15 +155,41 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     const counts = counted;
     const sessionsOf = (connect: unknown) => connect === null ? counts.total : typeof connect === "string" ? counts.byConnect.get(connect) ?? 0 : 0;
     const states = [...d.hub.processes()].filter(([key]) => sees(viewer, d.store.sessionWs(key) ?? null)).map(([, state]) => state);
+    // The decision models a connect's automatic run may ask (sessions/model-tiers.ts), said with each connect so a
+    // connect's page has them beside it: none here, none offered.
+    const autoModelsSeen = new Map<string | null, { id: string; name: string }[]>();
+    const autoModelsOf = (ws: string | null) => {
+      let models = autoModelsSeen.get(ws);
+      if (models === undefined) {
+        models = (d.accounts?.decisionModels(ws) ?? []).map((m) => ({ id: m.id, name: m.name }));
+        autoModelsSeen.set(ws, models);
+      }
+      return models;
+    };
     const connects = visibleConnects.map((c: any) => {
       const mode = c.mode ?? "multi-session";
-      const runtime = c.bind?.runtime;
       const nonEmpty = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
       const kind = typeof c.kind === "string" && c.kind !== "" ? c.kind : "slack";
-      const bindProfiles: string[] = Array.isArray(c.bind?.profiles)
-        ? [...new Set<string>(c.bind.profiles.filter((x: unknown): x is string => typeof x === "string" && x.trim() !== "").map((x: string) => x.trim()))]
-        : [];
-      const singleProfile = nonEmpty(c.bind?.profile) ?? (bindProfiles.length === 1 ? bindProfiles[0]! : null);
+      const shownBind = (bind: any, tier = false): any => {
+        const bindProfiles: string[] = Array.isArray(bind?.profiles)
+          ? [...new Set<string>(bind.profiles.filter((x: unknown): x is string => typeof x === "string" && x.trim() !== "").map((x: string) => x.trim()))]
+          : [];
+        // (its automatic run, sessions/model-tiers.ts: shown whole where it names a decision model and every tier)
+        const auto = bind?.auto;
+        const tiers = auto !== null && typeof auto === "object" ? auto.tiers : null;
+        const shownAuto = !tier && typeof auto?.decisionModel === "string" && auto.decisionModel !== "" && tiers !== null && typeof tiers === "object"
+          && TIERS.every((t) => tiers[t] !== null && typeof tiers[t] === "object")
+          ? { auto: { decisionModel: auto.decisionModel, tiers: Object.fromEntries(TIERS.map((t) => [t, shownBind(tiers[t], true)])) } }
+          : {};
+        return {
+          runtime: bind?.runtime,
+          model: nonEmpty(bind?.model),
+          effort: nonEmpty(bind?.effort),
+          profile: nonEmpty(bind?.profile) ?? (bindProfiles.length === 1 ? bindProfiles[0]! : null),
+          ...(bindProfiles.length > 1 ? { profiles: bindProfiles } : {}),
+          ...shownAuto,
+        };
+      };
       const startsOnAuto = c.autoStation === true;
       const startsOn = startsOnAuto ? null : nonEmpty(c.station);
       const rawStartsOnStations: string[] = !startsOnAuto && Array.isArray(c.stations)
@@ -173,16 +203,17 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
         team: null,
         botImage: null,
         enabled: c.enabled ?? true,
+        ...(c.hubTransfer != null ? { hubTransferPending: true } : {}),
         kind,
         mode,
         requireMention: mode === "multi-session" ? true : (c.requireMention ?? true),
-        bind: {
-          runtime,
-          model: nonEmpty(c.bind?.model),
-          effort: nonEmpty(c.bind?.effort),
-          profile: singleProfile,
-          ...(bindProfiles.length > 1 ? { profiles: bindProfiles } : {}),
-        },
+        bind: shownBind(c.bind),
+        autoModels: autoModelsOf(typeof c.workspace === "string" && c.workspace !== "" ? c.workspace : null),
+        // Whether its new conversations show in the lists (sessions/visibility.ts).
+        defaultVisibility: defaultVisibilityOf(c.defaultVisibility) ?? "show",
+        // A Comma connect's Workers' own run, null while they run as `bind` says: said of every Comma connect, so a
+        // station from before (none said) is told apart by the key alone.
+        ...(kind === "comma" ? { workerBind: c.workerBind !== null && typeof c.workerBind === "object" ? shownBind(c.workerBind) : null } : {}),
         // Every connect has Slack's tokens for the pages (masked: connects/part.ts; none for another kind's).
         slack: { appToken: "", botToken: "" },
         connection: c.enabled === false ? { state: "disabled" } : { state: "starting" },
@@ -237,12 +268,15 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     viewer: { via: "mesh", ...viewer },
     mesh: roundCached(round, `ws:mesh:${viewer.workspace}`, () => meshStatus(d.cloud, viewer)),
     connects: wsData.connects,
+    connectDirectory: d.connectDirectory?.(viewer.workspace) ?? [],
     profiles: profileBundle.profiles,
     sessionRuntimeChange: true,
     connectRuntimeChange: true,
+    // (a connect's run may be chosen by how demanding a new conversation is, `bind.auto`: sessions/model-tiers.ts)
     accountSubsets: true,
     modelSpeeds: true,
     claudeTui: true,
+    continueFailed: true,
     modelMakers: profileBundle.modelMakers,
     contextCaps: profileBundle.contextCaps,
     processes,
@@ -255,10 +289,17 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     machineLogins: roundCached(round, "st:machineLogins", () => d.accounts?.machineLogins() ?? []),
     // An OpenCode Go profile can be signed in to the OpenCode Console (accounts/console.ts) rather than given a key.
     consoleSignIn: d.accounts !== undefined,
+    // A Claude subscription can be given a token `claude setup-token` made rather than signed in (accounts/claude-token.ts:
+    // POST /profiles/claude-token, POST /profiles/:id/login-token).
+    claudeTokenSignIn: d.accounts !== undefined,
     // It shares profiles and skills with its workspaces' other stations (share/index.ts).
     sharing: d.accounts !== undefined,
     // A profile's stations can follow the workspace's whitelist (share/index.ts `allowAuto`).
     shareAllowAuto: d.accounts !== undefined,
+    // A profile's models can be enabled or disabled per profile (`PUT /profiles/:id` `disabledModels`).
+    profileDisabledModels: d.accounts !== undefined,
+    // An owned profile can be disabled per workspace (`PUT /profiles/:id` `withheld`), including the home workspace.
+    profileWithheld: d.accounts !== undefined,
     updates: roundCached(round, `lang:updates:${lang}`, () => d.updates?.get(lang) ?? []),
     // The folders pinned in its drive (drive/drive.ts), each with whether it can be browsed now; a member who may write
     // browses every folder from the home (`anywhere`).

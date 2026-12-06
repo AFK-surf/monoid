@@ -1,0 +1,477 @@
+import "reader_serve"
+import "url"
+
+// links/preview.ts `isPublic`: the internet's addresses only, every spelling of a private, loopback or link-local one
+// refused (station/test/link-preview-ssrf.test.ts' table).
+test "is_public refuses private, loopback, link-local and mapped addresses" {
+  for a in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "100.63.0.1", "172.32.0.1", "::ffff:808:808"] {
+    debug_assert(is_public(a), "public: " + a)
+  }
+  for a in ["0.0.0.0", "10.1.2.3", "127.0.0.1", "100.64.0.1", "100.127.255.255", "169.254.169.254", "172.16.0.1", "172.31.255.255",
+    "192.168.1.1", "224.0.0.1", "255.255.255.255", "::", "::1", "fc00::1", "fd12::1", "fe80::1", "febf::1", "ff02::1",
+    "::ffff:127.0.0.1", "::ffff:7f00:1", "0:0:0:0:0:ffff:7f00:0001", "::ffff:10.0.0.1", "::ffff:a9fe:a9fe", "fe80::1%eth0",
+    "localhost", "example.com", "", "1.2.3", "01.2.3.4", "1.2.3.256"] {
+    debug_assert(!is_public(a), "refused: " + a)
+  }
+}
+
+test "html_text reads entities and folds whitespace as htmlText" {
+  debug_assert(html_text("  a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos;  ") == "a & b <c> \"d\" 'e'", "named")
+  debug_assert(html_text("&#65;&#x42;&#X43;&AMP;") == "ABC&", "numeric and case")
+  debug_assert(html_text("&#0; &#x110000; &bogus; &#x; &amp") == "&#0; &#x110000; &bogus; &#x; &amp", "left as they are")
+  debug_assert(html_text("x\n\t\u{a0}\u{3000}y") == "x y", "JS whitespace")
+  debug_assert(html_text("&#128512;") == "\u{1F600}", "astral")
+  debug_assert(html_text("a&nbsp;b") == "a b", "nbsp is whitespace once read")
+}
+
+test "cut counts code points" {
+  debug_assert(cut("abc", 3) == "abc", "fits")
+  debug_assert(cut("abcd", 3) == "abc…", "cut")
+  debug_assert(cut("\u{1F600}\u{1F600}x", 2) == "\u{1F600}\u{1F600}…", "astral counted once")
+}
+
+test "head_of reads og tags, title, icon and picture as headOf" {
+  let html = "<html><HEAD><Title lang=en>Plain &amp; Title</TITLE>" +
+  "<meta property=\"og:title\" content=\"\"><meta name='og:title' content='Second'>" +
+  "<META NAME=description CONTENT=\"A  description\">" +
+  "<meta property=og:site_name content=Site>" +
+  "<link rel=\"stylesheet\" href=\"/s.css\"><link rel=\"Shortcut Icon\" href=\"/i.png\">" +
+  "<meta property=\"og:image\" content=\"//cdn.example.com/p.jpg\">" +
+  "</head><body><meta property=og:description content=late></body></html>"
+  let h = head_of(html, "https://example.com/a/b")
+  debug_assert(h.title == Some("Plain & Title"), "first og:title is empty, so the title tag")
+  debug_assert(h.description == Some("A description"), "description")
+  debug_assert(h.site == Some("Site"), "site")
+  debug_assert(h.icon == Some("https://example.com/i.png"), "icon")
+  debug_assert(h.image == Some("https://cdn.example.com/p.jpg"), "image")
+  let bare = head_of("<title>x</title><meta property=og:image content=\"javascript:alert(1)\">", "https://e.com/")
+  debug_assert(bare.icon == Some("https://e.com/favicon.ico"), "favicon by default")
+  debug_assert(bare.image is None, "only http(s) pictures")
+  debug_assert(head_of("<title></title>", "https://e.com/").title is None, "an empty title is none")
+  debug_assert(head_of("<titlex>no</title>", "https://e.com/").title is None, "word boundary after the tag's name")
+  let touch = head_of("<link rel=apple-touch-icon href=t.png><title>t</title>", "https://e.com/d/")
+  debug_assert(touch.icon == Some("https://e.com/d/t.png"), "apple-touch-icon when no icon")
+  let long = StringBuilder()
+  for _ in 0..<250 { long.write_string("é") }
+  debug_assert(head_of("<title>" + long.to_string() + "</title>", "https://e.com/").title == Some(cut(long.to_string(), 200)), "title cut at 200")
+}
+
+test "links say which kind of preview they are" {
+  let at = fn(s : String) -> url::Url { match url::Url::parse(s) { Ok(u) => u; Err(_) => abort("unparsed " + s) } }
+  debug_assert(oembed_of(at("https://www.youtube.com/watch?v=abc")) == Some("https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dabc"), "youtube")
+  debug_assert(oembed_of(at("https://youtu.be/abc")) is Some(_), "youtu.be")
+  debug_assert(oembed_of(at("https://youtu.be/")) is None, "youtu.be without a video")
+  debug_assert(oembed_of(at("https://www.youtube.com/watchx")) is None, "not a video page")
+  debug_assert(oembed_of(at("https://vimeo.com/channels/staff/123")) is Some(_), "vimeo")
+  debug_assert(oembed_of(at("https://vimeo.com/about")) is None, "vimeo page")
+  match actions_run_of(at("https://github.com/o/r.x/actions/runs/42/attempts/3/")) {
+    Some(r) => debug_assert(r.repository == "o/r.x" && r.id == "42" && r.attempt == Some("3"), "run with attempt")
+    None => debug_assert(false, "run")
+  }
+  debug_assert(actions_run_of(at("https://github.com/o/r/actions/runs/42")) is Some(_), "run")
+  debug_assert(actions_run_of(at("https://github.com/o/r/actions/runs/42/jobs")) is None, "not a run")
+  debug_assert(actions_run_of(at("https://gitlab.com/o/r/actions/runs/42")) is None, "not github")
+  debug_assert(github_item_of(at("https://github.com/o/r/pull/7/files")) == Some(("o", "r", true, "7")), "pull")
+  debug_assert(github_item_of(at("https://github.com/o/r/issues/7")) == Some(("o", "r", false, "7")), "issue")
+  debug_assert(github_item_of(at("https://github.com/o/r/pull/x")) is None, "not a number")
+}
+
+// A redirect toward this machine is refused before anything is sent there (a public name's answer checked every hop).
+test "fetch_public refuses private addresses before dialing" {
+  debug_assert(fetch_public("http://127.0.0.1:9/", "*/*", BodyLimit::{ most: 10, until_head: false }) is Ok(None), "loopback literal")
+  debug_assert(fetch_public("http://[::1]:9/", "*/*", BodyLimit::{ most: 10, until_head: false }) is Ok(None), "v6 loopback literal")
+  debug_assert(fetch_public("http://localhost:9/", "*/*", BodyLimit::{ most: 10, until_head: false }) is Ok(None), "a name of this machine")
+  debug_assert(fetch_public("http://0x7f.1/", "*/*", BodyLimit::{ most: 10, until_head: false }) is Ok(None), "URL's IPv4 spellings")
+  debug_assert(fetch_public("ftp://example.com/", "*/*", BodyLimit::{ most: 10, until_head: false }) is Ok(None), "not http")
+}
+
+// `getAt` and `bodyUpTo` over the bytes a server sends, in whatever pieces they come.
+fn page_answered(pieces : Array[String], limit : BodyLimit) -> Result[Option[Fetched], String] {
+  let at : Array[Int] = [0]
+  exchange(fn() -> Result[Bytes, String] {
+    let i = at[0]
+    at[0] = i + 1
+    Ok(if i < pieces.length() { pieces[i].to_bytes() } else { Bytes::new(0) })
+  }, "http://page.example/plain", limit)
+}
+
+fn body_text(r : Result[Option[Fetched], String]) -> String {
+  match r { Ok(Some(f)) => f.body.to_string(); Ok(None) => "<none>"; Err(e) => "<err " + e + ">" }
+}
+
+test "a page's body is read as sent; one in any coding is not read; a redirect answered with its place" {
+  let all = BodyLimit::{ most: 1024, until_head: false }
+  let plain = page_answered(["HTTP/1.1 200 OK\r\ncontent-type: text/html\r\nset-cookie: a=1\r\ncont", "ent-length: 16\r\n\r\n<title>T</title>trailing"], all)
+  debug_assert(body_text(plain) == "<title>T</title>", "content-length bounds the body")
+  match plain { Ok(Some(f)) => debug_assert(f.ok() && f.url == "http://page.example/plain" && f.header("content-type") == Some("text/html"), "head"); _ => debug_assert(false, "plain") }
+  debug_assert(body_text(page_answered(["HTTP/1.1 200 OK\r\ncontent-encoding: br\r\n\r\nxx"], all)) == "<none>", "an encoded body is not read")
+  debug_assert(body_text(page_answered(["HTTP/1.1 200 OK\r\ncontent-encoding: Identity\r\n\r\nok"], all)) == "ok", "identity is no coding")
+  match page_answered(["HTTP/1.1 302 Found\r\nlocation: /plain\r\n\r\n"], all) {
+    Ok(Some(f)) => debug_assert(f.status == 302 && f.header("location") == Some("/plain"), "redirect")
+    _ => debug_assert(false, "redirect")
+  }
+  debug_assert(body_text(page_answered(["HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhel", "lo\r\n6\r\n world\r\n0\r\n\r\n"], all)) == "hello world", "chunked")
+  debug_assert(body_text(page_answered(["HTTP/1.1 200 OK\r\n\r\nto the end", " of it"], all)) == "to the end of it", "read to its end")
+  debug_assert(body_text(page_answered(["HTTP/1.1 200 OK\r\n\r\n0123456789"], BodyLimit::{ most: 4, until_head: false })) == "0123", "at most")
+  let head = page_answered(["HTTP/1.1 200 OK\r\n\r\n<html><head><title>T</title></he", "ad><body>", "never read"], BodyLimit::{ most: 1048576, until_head: true })
+  debug_assert(body_text(head) == "<html><head><title>T</title></head><body>", "read up to the head's end, the tag cut between pieces")
+  debug_assert(body_text(page_answered(["HTTP/1.1 600 Odd\r\n\r\n"], all)) == "<none>", "a status past 599")
+  debug_assert(body_text(page_answered(["garbage\r\n\r\n"], all)).starts_with("<err"), "not HTTP")
+  debug_assert(body_text(page_answered([], all)).starts_with("<err"), "closed before an answer")
+}
+
+fn hex4(n : Int) -> String {
+  let digits = "0123456789abcdef"
+  if n == 0 { return "0" }
+  let mut out = ""
+  let mut v = n
+  while v > 0 { out = digits.slice(v % 16, v % 16 + 1) + out; v = v / 16 }
+  out
+}
+
+fn upper(s : String) -> String {
+  let b = s.to_bytes()
+  let sb = StringBuilder()
+  for i in 0..<b.length() { let c = b[i].to_int() & 0xFF; sb.write_char((if c >= 97 && c <= 122 { c - 32 } else { c }).unsafe_to_char()) }
+  sb.to_string()
+}
+
+// station/test/link-preview.test.ts: every IPv6 spelling of a mapped IPv4 address keeps that address's decision.
+test "mapped IPv4 addresses keep their public-address decision in every IPv6 spelling" {
+  let private_ = ["0.0.0.0", "10.1.2.3", "127.0.0.1", "100.64.0.1", "100.127.255.255", "169.254.1.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "224.0.0.1", "255.255.255.255"]
+  let public_ = ["1.1.1.1", "100.63.255.255", "100.128.0.1", "172.15.255.255", "172.32.0.1", "192.169.1.1", "223.255.255.255"]
+  for set in [(private_, false), (public_, true)] {
+    for address in set.0 {
+      let b = address.split(".")
+      let n = fn(i : Int) -> Int { reader_serve::parse_double(b[i]).to_int() }
+      let high = hex4((n(0) << 8) | n(1))
+      let low = hex4((n(2) << 8) | n(3))
+      let pad = fn(s : String) -> String { let mut t = s; while t.length() < 4 { t = "0" + t }; t }
+      for mapped in ["::ffff:" + address, "::ffff:" + high + ":" + low, "::FFFF:" + upper(high) + ":" + upper(low), "0:0:0:0:0:ffff:" + pad(high) + ":" + pad(low), "0:0::ffff:" + address] {
+        debug_assert(is_public(mapped) == set.1, mapped)
+      }
+    }
+  }
+  for a in ["0:0:0:0:0:0:0:1", "0:0:0:0:0:0:0:0", "::1%lo0", "not-an-address"] { debug_assert(!is_public(a), a) }
+  debug_assert(is_public("::ffff:0:0:1"), "an IPv6 address outside the mapped /96 is not an IPv4 address")
+}
+
+test "a page's head as station/test/link-preview.test.ts reads it" {
+  let base = "https://ex.am/docs/page"
+  let html = "<html><head><title>Plain &amp; simple</title><meta property=\"og:title\" content=\"The &quot;real&quot; title\">\n    <meta name=description content='What it is'><meta property=\"og:site_name\" content=\"Example\"><link rel=\"icon\" href=\"/i.png\"></head><body><title>no</title></body>"
+  let h = head_of(html, base)
+  debug_assert(h.title == Some("The \"real\" title") && h.description == Some("What it is") && h.site == Some("Example") && h.icon == Some("https://ex.am/i.png") && h.image is None, "og first")
+  let t = head_of("<title> A&#x26;B  &#169; </title>", base)
+  debug_assert(t.title == Some("A&B ©") && t.icon == Some("https://ex.am/favicon.ico"), "the title, else /favicon.ico")
+  debug_assert(html_text("a&nbsp;b &bogus; c") == "a b &bogus; c", "entities")
+  let og = "<head><title>T</title><meta property=\"og:image\" content=\"https://cdn.ex.am/p.jpg?a=1&amp;b=2\"><meta name=\"twitter:image\" content=\"/t.png\"></head>"
+  debug_assert(head_of(og, base).image == Some("https://cdn.ex.am/p.jpg?a=1&b=2"), "og:image, its &amp; read")
+  debug_assert(head_of("<title>T</title><meta name=\"twitter:image\" content=\"../t.png\">", base).image == Some("https://ex.am/t.png"), "twitter:image by the page's address")
+  debug_assert(head_of("<head><title>T</title></head><meta property=\"og:image\" content=\"/after.png\">", base).image is None, "after the head")
+}
+
+test "remaining_ms returns hard timeout error once deadline expires instead of clamping to 1ms" {
+  debug_assert(remaining_ms(1000L, 900L) == Ok(100), "positive remaining")
+  debug_assert(remaining_ms(1000L, 1000L).is_err(), "exact deadline expired")
+  debug_assert(remaining_ms(1000L, 1500L).is_err(), "past deadline expired")
+}
+
+fn lp_crc32(data : Bytes) -> Int64 {
+  let mut crc = 0xFFFFFFFFL
+  for i in 0..<data.length() {
+    crc = crc ^ (data[i].to_int() & 0xFF).to_int64()
+    for _ in 0..<8 {
+      if (crc & 1L) != 0L {
+        crc = ((crc >> 1) & 0x7FFFFFFFL) ^ 0xEDB88320L
+      } else {
+        crc = (crc >> 1) & 0x7FFFFFFFL
+      }
+    }
+  }
+  (crc ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+}
+
+fn lp_adler32(data : Bytes) -> Int64 {
+  let mut s1 = 1L
+  let mut s2 = 0L
+  for i in 0..<data.length() {
+    s1 = (s1 + (data[i].to_int() & 0xFF).to_int64()) % 65521L
+    s2 = (s2 + s1) % 65521L
+  }
+  ((s2 << 16) | s1) & 0xFFFFFFFFL
+}
+
+fn lp_write_be32(out : Array[Byte], v : Int64) -> Unit {
+  out.push(((v >> 24) & 0xFFL).to_int().to_byte())
+  out.push(((v >> 16) & 0xFFL).to_int().to_byte())
+  out.push(((v >> 8) & 0xFFL).to_int().to_byte())
+  out.push((v & 0xFFL).to_int().to_byte())
+}
+
+fn lp_png_chunk(tag : String, data : Bytes) -> Bytes {
+  let tb = tag.to_bytes()
+  let crc_in = Bytes::new(4 + data.length())
+  for i in 0..<4 { crc_in[i] = tb[i] }
+  for i in 0..<data.length() { crc_in[4 + i] = data[i] }
+  let crc = lp_crc32(crc_in)
+  let out : Array[Byte] = []
+  lp_write_be32(out, data.length().to_int64())
+  for i in 0..<4 { out.push(tb[i]) }
+  for i in 0..<data.length() { out.push(data[i]) }
+  lp_write_be32(out, crc)
+  let b = Bytes::new(out.length())
+  for i in 0..<out.length() { b[i] = out[i] }
+  b
+}
+
+fn lp_zlib_stored(raw : Bytes) -> Bytes {
+  let out : Array[Byte] = [0x78.to_byte(), 0x01.to_byte()]
+  let mut pos = 0
+  let n = raw.length()
+  while pos < n {
+    let chunk = if n - pos > 65535 { 65535 } else { n - pos }
+    let is_last = pos + chunk >= n
+    out.push((if is_last { 1 } else { 0 }).to_byte())
+    out.push((chunk & 0xFF).to_byte())
+    out.push(((chunk >> 8) & 0xFF).to_byte())
+    let nlen = chunk ^ 0xFFFF
+    out.push((nlen & 0xFF).to_byte())
+    out.push(((nlen >> 8) & 0xFF).to_byte())
+    for i in 0..<chunk { out.push(raw[pos + i]) }
+    pos = pos + chunk
+  }
+  lp_write_be32(out, lp_adler32(raw))
+  let b = Bytes::new(out.length())
+  for i in 0..<out.length() { b[i] = out[i] }
+  b
+}
+
+fn lp_build_noisy_png(w : Int, h : Int) -> Bytes {
+  let row_len = 1 + w * 3
+  let raw = Bytes::new(h * row_len)
+  let mut state = 0x12345678L
+  for y in 0..<h {
+    let base = y * row_len
+    raw[base] = 0.to_byte()
+    for x in 0..<w {
+      state = (state ^ ((state << 13) & 0xFFFFFFFFL)) & 0xFFFFFFFFL
+      state = (state ^ ((state >> 17) & 0xFFFFFFFFL)) & 0xFFFFFFFFL
+      state = (state ^ ((state << 5) & 0xFFFFFFFFL)) & 0xFFFFFFFFL
+      let o = base + 1 + x * 3
+      raw[o] = (state & 0xFFL).to_int().to_byte()
+      raw[o + 1] = ((state >> 8) & 0xFFL).to_int().to_byte()
+      raw[o + 2] = ((state >> 16) & 0xFFL).to_int().to_byte()
+    }
+  }
+  let ihdr = Bytes::new(13)
+  ihdr[0] = ((w >> 24) & 0xFF).to_byte()
+  ihdr[1] = ((w >> 16) & 0xFF).to_byte()
+  ihdr[2] = ((w >> 8) & 0xFF).to_byte()
+  ihdr[3] = (w & 0xFF).to_byte()
+  ihdr[4] = ((h >> 24) & 0xFF).to_byte()
+  ihdr[5] = ((h >> 16) & 0xFF).to_byte()
+  ihdr[6] = ((h >> 8) & 0xFF).to_byte()
+  ihdr[7] = (h & 0xFF).to_byte()
+  ihdr[8] = 8.to_byte()
+  ihdr[9] = 2.to_byte()
+  let sig = Bytes::new(8)
+  let sig_vals = [137, 80, 78, 71, 13, 10, 26, 10]
+  for i in 0..<8 { sig[i] = sig_vals[i].to_byte() }
+  station_common::bytes_concat_all([
+    sig,
+    lp_png_chunk("IHDR", ihdr),
+    lp_png_chunk("IDAT", lp_zlib_stored(raw)),
+    lp_png_chunk("IEND", Bytes::new(0)),
+  ])
+}
+
+test "parity(link-preview): inline_picture boxes tall 500x2000 noisy PNG within 192 KiB JPEG data URL" {
+  let dir = lrm_tmp_dir("lp-thumb")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let png = lp_build_noisy_png(500, 2000)
+  debug_assert(png.length() > 192 * 1024, "source PNG exceeds 192 KiB")
+  let got = inline_picture("image/png", png)
+  host_native::release_shell()
+  lrm_rm_dir(dir)
+  match got {
+    Some(url_str) => {
+      let prefix = "data:image/jpeg;base64,"
+      debug_assert(url_str.starts_with(prefix), "expected JPEG data URL, got: " + url_str.slice(0, if url_str.length() < 40 { url_str.length() } else { 40 }))
+      let b64 = url_str.slice(prefix.length(), url_str.length())
+      match base_codec::base64_decode(b64) {
+        Some(dec) => debug_assert(dec.length() > 0 && dec.length() <= 192 * 1024, "decoded JPEG within 192 KiB, got " + dec.length().to_string())
+        None => panic("base64_decode failed")
+      }
+    }
+    None => panic("expected inline_picture to box tall image instead of dropping it")
+  }
+}
+
+test "parity(link-preview): video oEmbed endpoint mapping and JSON preview extraction" {
+  let at = fn(s : String) -> url::Url { match url::Url::parse(s) { Ok(u) => u; Err(_) => panic("unparsed " + s) } }
+  for s in ["https://www.youtube.com/watch?v=7YiXO6twfXk", "https://m.youtube.com/watch?v=x", "https://youtu.be/7YiXO6twfXk", "https://www.youtube.com/shorts/abc"] {
+    debug_assert(oembed_of(at(s)) == Some("https://www.youtube.com/oembed?format=json&url=" + readops_core::encode_uri_component(s)), "youtube: " + s)
+  }
+  debug_assert(oembed_of(at("https://vimeo.com/76979871")) == Some("https://vimeo.com/api/oembed.json?url=" + readops_core::encode_uri_component("https://vimeo.com/76979871")), "vimeo")
+  for s in ["https://www.youtube.com/", "https://www.youtube.com/@channel", "https://youtu.be/", "https://vimeo.com/about", "https://notyoutube.com/watch?v=x"] {
+    debug_assert(oembed_of(at(s)) is None, "non-video: " + s)
+  }
+
+  let yt_url = at("https://www.youtube.com/watch?v=7YiXO6twfXk")
+  let fetched = Fetched::{
+    status: 200,
+    url: "https://www.youtube.com/oembed?format=json",
+    headers: [],
+    body: "{\"title\":\"Demo &amp; Walkthrough\",\"provider_name\":\"YouTube\",\"provider_url\":\"http://127.0.0.1:1\",\"thumbnail_url\":\"http://127.0.0.1:1/thumb.jpg\"}".to_bytes(),
+  }
+  match oembed_from_fetched(fetched, yt_url) {
+    Ok(Some(j)) => {
+      debug_assert(field(j, "kind") == "page", "kind == page")
+      debug_assert(field(j, "url") == "https://www.youtube.com/watch?v=7YiXO6twfXk", "url preserved")
+      debug_assert(field(j, "title") == "Demo & Walkthrough", "title HTML entity decoded")
+      debug_assert(field(j, "site") == "YouTube", "provider_name -> site")
+      debug_assert(base_codec::json_get(j, "icon") is None && base_codec::json_get(j, "image") is None, "private icon/thumbnail URLs refused by SSRF guard")
+    }
+    _ => panic("expected Some(preview) from oembed_from_fetched")
+  }
+  let empty_title = Fetched::{ status: 200, url: "https://vimeo.com/api/oembed.json", headers: [], body: "{\"title\":\"   \",\"provider_name\":\"Vimeo\"}".to_bytes() }
+  debug_assert(oembed_from_fetched(empty_title, at("https://vimeo.com/76979871")) is Ok(None), "blank oEmbed title returns None")
+}
+
+// ---- parity(actions-run): station/test/actions-run.test.ts ----
+
+test "parity(actions-run): run and attempt URLs, multi-page job counts/ordering, and unavailable-jobs fallback" {
+  let at = fn(s : String) -> url::Url { match url::Url::parse(s) { Ok(u) => u; Err(_) => abort("unparsed " + s) } }
+  let u = at("https://github.com/o/r/actions/runs/12345678901?check_suite_focus=true")
+  let base_path = "repos/o/r/actions/runs/12345678901"
+
+  // Test 1: run and specific attempt recognized, unrelated URLs left alone
+  match actions_run_of(u) {
+    Some(r) => debug_assert(r.id == "12345678901" && r.repository == "o/r" && r.attempt is None, "run id")
+    None => debug_assert(false, "expected run")
+  }
+  let attempt_u = at("https://github.com/o/r/actions/runs/12345678901/attempts/1/")
+  match actions_run_of(attempt_u) {
+    Some(r) => debug_assert(r.attempt == Some("1"), "attempt 1")
+    None => debug_assert(false, "expected attempt")
+  }
+  for h in [
+    "https://other.com/o/r/actions/runs/1",
+    "https://github.com/o/r/actions/runs/123extra?check_suite_focus=true",
+    "https://github.com/o/r/actions/runs/12345678901/job/2",
+  ] {
+    debug_assert(actions_run_of(at(h)) is None, "unrelated: " + h)
+  }
+
+  let run_json = base_codec::json_obj([
+    ("run_number", base_codec::json_int(42)),
+    ("run_attempt", base_codec::json_int(2)),
+    ("name", base_codec::json_str("deploy")),
+    ("display_title", base_codec::json_str("Ship")),
+    ("status", base_codec::json_str("in_progress")),
+    ("conclusion", base_codec::json_null()),
+    ("head_branch", base_codec::json_str("main")),
+    ("head_sha", base_codec::json_str("123456789")),
+    ("run_started_at", base_codec::json_str("2026-01-01T12:00:00Z")),
+    ("updated_at", base_codec::json_str("2026-01-01T12:06:00Z")),
+  ])
+
+  // Test 2: all pages count, a failed step on the next page precedes the current running step
+  let page1_jobs : Array[base_codec::Json] = []
+  for id in 0..<98 {
+    page1_jobs.push(base_codec::json_obj([
+      ("id", base_codec::json_int(id)),
+      ("status", base_codec::json_str("completed")),
+      ("conclusion", base_codec::json_str("success")),
+    ]))
+  }
+  page1_jobs.push(base_codec::json_obj([
+    ("id", base_codec::json_int(98)),
+    ("status", base_codec::json_str("completed")),
+    ("conclusion", base_codec::json_str("skipped")),
+  ]))
+  page1_jobs.push(base_codec::json_obj([
+    ("id", base_codec::json_int(99)),
+    ("name", base_codec::json_str("package")),
+    ("status", base_codec::json_str("in_progress")),
+    ("steps", base_codec::json_arr([
+      base_codec::json_obj([
+        ("name", base_codec::json_str("Package app")),
+        ("number", base_codec::json_int(3)),
+        ("conclusion", base_codec::json_null()),
+        ("status", base_codec::json_str("in_progress")),
+      ]),
+    ])),
+  ]))
+  let page1 = base_codec::json_obj([("total_count", base_codec::json_int(101)), ("jobs", base_codec::json_arr(page1_jobs))])
+  let page2 = base_codec::json_obj([
+    ("total_count", base_codec::json_int(101)),
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_int(100)),
+        ("name", base_codec::json_str("build")),
+        ("status", base_codec::json_str("completed")),
+        ("conclusion", base_codec::json_str("failure")),
+        ("steps", base_codec::json_arr([
+          base_codec::json_obj([
+            ("name", base_codec::json_str("Package app")),
+            ("number", base_codec::json_int(3)),
+            ("status", base_codec::json_str("completed")),
+            ("conclusion", base_codec::json_str("success")),
+          ]),
+          base_codec::json_obj([
+            ("name", base_codec::json_str("Sign")),
+            ("number", base_codec::json_int(4)),
+            ("status", base_codec::json_str("completed")),
+            ("conclusion", base_codec::json_str("failure")),
+          ]),
+        ])),
+      ]),
+    ])),
+  ])
+
+  let t1 = match actions_run_of(u) { Some(r) => r; None => abort("target") }
+  let res1 = match actions_run_with(u, t1, fn(path : String) -> Result[base_codec::Json, String] {
+    if path == base_path { Ok(run_json) }
+    else if path == base_path + "/attempts/2/jobs?per_page=100&page=1" { Ok(page1) }
+    else if path == base_path + "/attempts/2/jobs?per_page=100&page=2" { Ok(page2) }
+    else { Err("unexpected path: " + path) }
+  }) { Ok(j) => j; Err(e) => abort("actions_run_with failed: " + e) }
+
+  let counts = match base_codec::json_get(res1, "counts") { Some(c) => c; None => abort("counts") }
+  debug_assert(json_text(counts, "passed") == "98", "passed 98")
+  debug_assert(json_text(counts, "skipped") == "1", "skipped 1")
+  debug_assert(json_text(counts, "running") == "1", "running 1")
+  debug_assert(json_text(counts, "failed") == "1", "failed 1")
+  let jobs = match base_codec::json_get(res1, "jobs") { Some(Arr(a)) => a; _ => abort("jobs") }
+  debug_assert(jobs.length() == 2, "2 jobs shown")
+  debug_assert(json_text(jobs[0], "name") == "build" && json_text(jobs[0], "step") == "Sign" && json_text(jobs[0], "url") == "https://github.com/o/r/actions/runs/12345678901/job/100#step:4:1", "failed job first")
+  debug_assert(json_text(jobs[1], "name") == "package" && json_text(jobs[1], "step") == "Package app" && json_text(jobs[1], "url") == "https://github.com/o/r/actions/runs/12345678901/job/99#step:3:1", "running job second")
+  debug_assert(json_text(res1, "state") == "in_progress", "state in_progress")
+  debug_assert(base_codec::json_get(res1, "finishedAt") is None, "finishedAt omitted while in_progress")
+
+  // Test 3: ended attempt retains its result and elapsed interval if its jobs are unavailable
+  let attempt_u2 = at("https://github.com/o/r/actions/runs/12345678901/attempts/1")
+  let t2 = match actions_run_of(attempt_u2) { Some(r) => r; None => abort("target2") }
+  let done_run = base_codec::json_obj([
+    ("run_number", base_codec::json_int(42)),
+    ("run_attempt", base_codec::json_int(1)),
+    ("name", base_codec::json_str("deploy")),
+    ("display_title", base_codec::json_str("Ship")),
+    ("status", base_codec::json_str("completed")),
+    ("conclusion", base_codec::json_str("success")),
+    ("head_branch", base_codec::json_str("main")),
+    ("head_sha", base_codec::json_str("123456789")),
+    ("run_started_at", base_codec::json_str("2026-01-01T12:00:00Z")),
+    ("updated_at", base_codec::json_str("2026-01-01T12:06:00Z")),
+  ])
+  let res2 = match actions_run_with(attempt_u2, t2, fn(path : String) -> Result[base_codec::Json, String] {
+    if path == base_path + "/attempts/1" { Ok(done_run) }
+    else { Err("jobs unavailable") }
+  }) { Ok(j) => j; Err(e) => abort("actions_run_with2 failed: " + e) }
+  debug_assert(json_text(res2, "state") == "success", "ended state success")
+  let started = match base_codec::json_get(res2, "startedAt") { Some(Num(n, _)) => n; _ => 0.0 }
+  let finished = match base_codec::json_get(res2, "finishedAt") { Some(Num(n, _)) => n; _ => 0.0 }
+  debug_assert(finished - started == 360000.0, "elapsed 360000ms")
+  debug_assert(base_codec::json_get(res2, "counts") is None, "counts omitted when jobs unavailable")
+}

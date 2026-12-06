@@ -1,0 +1,447 @@
+{
+  "track": "Test-Matrix-E",
+  "domain": "session",
+  "files": [
+    {
+      "ts_file": "station/test/session-bindings-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_list_test.pion",
+          "test": "parity(session-list-scope-work & bindings-bounded & jobs-now-bounded): EXPLAIN QUERY PLAN on production SQL constants"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_session_bounded_parity_test.pion",
+          "test": "parity(session-bindings-bounded): 40 vs 400 unrelated bindings keep session_list VM steps O(1)"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verified SESSION_BINDINGS_SELECTED_SQL EXPLAIN QUERY PLAN and O(1) SQLite VM-step invariance across 40 vs 400 unrelated bindings in production readops_views::session_list."
+    },
+    {
+      "ts_file": "station/test/session-bindings-index.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_indexes_test.pion",
+          "test": "parity(session-bindings-index): triggers, rowid/oid displacement, bounded 64-bit backfill, rollback, and version check"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/session_index_fuzz_parity_test.pion",
+          "test": "parity(session-bindings-index): 300-step PRNG mixed replacement fuzz matches unindexed reference DB"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Triggers (recursive OFF/ON, rowid/_rowid_/oid), 300-step PRNG mixed replacement fuzz vs unindexed reference DB, 64-bit rowid backfill, failed batch rollback, and version-2 refusal verified."
+    },
+    {
+      "ts_file": "station/test/session-bindings-reader.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_readers_test.pion",
+          "test": "parity(session-bindings-reader): handover sharing, abandoned non-prep, incompatible version, and worker respawn"
+        }
+      ],
+      "bugs_fixed": [
+        "Wired ReadIndexBuilder handover gate, waiter coalescing with per-waiter cancellation, abandoned-read non-preparation, non-retry version error propagation, and in-process SQLITE_BUSY retry backoff in host_sessions/src/read_index_builder.pion and member_reads.pion (answer_read_at_with_cancel)."
+      ],
+      "missing_assertions": [],
+      "notes": "Handover sharing, abandoned non-prep, incompatible version error propagation, and in-process builder retry verified through production ReadIndexBuilder and answer_read_at_with_cancel."
+    },
+    {
+      "ts_file": "station/test/session-bindings-use-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion",
+          "test": "parity(session-bindings-use-bounded): autoArchive & deleteSession bounded plans, wide rowids, pre-prep, and timer retry/cancel"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion",
+          "test": "regression(P1-1): autoarchive_pass_with_hooks never hides active, recently-shown, or home own chats"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/session_scope_autoarchive_parity_test.pion",
+          "test": "parity(session-bindings-use-bounded): unready bindings still hides unrelated own chat while waiting for sessions"
+        }
+      ],
+      "bugs_fixed": [
+        "Added bounded session_bindings_ready, session_has_binding, and delete_session_bindings_in_tx (64-bit rowids + pre-prep fallback) in station_store/src/session_read_paths.pion, wired into Store::delete_session (store.pion), autoarchive_pass_with_hooks, AutoArchiveTimer (policy_awake.pion), and host_sessions/src/actor.pion.",
+        "Fixed host_sessions/src/policy_awake.pion (autoarchive_pass_core) so unready session_binding_rows skips only the session loop while still running autoarchive_hide_own_threads for unrelated own chats."
+      ],
+      "missing_assertions": [],
+      "notes": "Bounded EXPLAIN QUERY PLAN on production SQL constants, wide 64-bit rowids, pre-prep behavior, AutoArchiveTimer retry/cancel, and own-chat auto-archive while bindings are unready are all verified."
+    },
+    {
+      "ts_file": "station/test/session-chat-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion",
+          "test": "parity(session-chat-bounded & session-chat-index): zero-prep fast path, EXPLAIN plans, multi-surface ordering, 64-bit ids, fuzz, and version check"
+        }
+      ],
+      "bugs_fixed": [
+        "Added install_session_chat_index, indexed_session_chat, store_session_chat, and production SQL constants (SESSION_CHAT_SMALL_SQL, SESSION_CHAT_MANY_SQL, SESSION_CHAT_INDEXED_SQL) in station_store/src/session_read_paths.pion and wired install_session_chat_index into member_reads.pion::read_indexes."
+      ],
+      "missing_assertions": [],
+      "notes": "Single-chat zero-prep fast path and bounded SESSION_CHAT_INDEXED_SQL EXPLAIN QUERY PLAN verified."
+    },
+    {
+      "ts_file": "station/test/session-chat-index.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion",
+          "test": "parity(session-chat-bounded & session-chat-index): zero-prep fast path, EXPLAIN plans, multi-surface ordering, 64-bit ids, fuzz, and version check"
+        }
+      ],
+      "bugs_fixed": [
+        "Fixed cc_session_is_ready in station_store/src/session_read_paths.pion to match builders_requested::cc_ready (scoped cc_order_dispatch check <=64 & affects!=1) and installed session_chat_* schema/triggers in read_indexes."
+      ],
+      "missing_assertions": [],
+      "notes": "Multi-surface ordering, missing thread_state fallback, 64-bit thread IDs, recursive trigger OFF/ON PRNG fuzz, delete_session scope cleanup, and version-2 refusal verified."
+    },
+    {
+      "ts_file": "station/test/session-chat-overview.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion",
+          "test": "parity(session-chat-overview): single-chat zero-prep, batched prepare, concurrent move exclusion, and deleted home session"
+        }
+      ],
+      "bugs_fixed": [
+        "Wired dec_prepare_and_resolve_titles and prepare_session_chat_names_on_db into host_sessions/src/decisions_member.pion (dec_query_recent_and_summary) with zero-prep single-chat fast path, deduplicated batched preparation, and post-prep visibility re-check."
+      ],
+      "missing_assertions": [],
+      "notes": "Single-chat zero-prep, batched preparation, concurrent workspace-move exclusion, and deleted home-workspace fallback verified."
+    },
+    {
+      "ts_file": "station/test/session-counts.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_indexes_test.pion",
+          "test": "parity(session-counts): bounded 64-bit backfill, rollback, and incompatible version check"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/session_index_fuzz_parity_test.pion",
+          "test": "parity(session-counts): install_session_counts triggers, 180-step PRNG replacement fuzz, and single-snapshot counts"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-session-counts.test.ts",
+          "test": "blackbox HTTP: GET /overview tracks exact workspace-scoped session counts across create and delete"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "station_store::install_session_counts trigger DDL, 180-step PRNG mixed replacement fuzz under recursive_triggers OFF/ON vs unindexed reference DB, single-snapshot totals==sum(groups), builders_core::session_counts_step 64-bit rowids/rollback/version-2 refusal, and real-binary HTTP GET /overview workspace-scoped session counts verified."
+    },
+    {
+      "ts_file": "station/test/session-directory-arguments.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_directory_test.pion",
+          "test": "parity(session-directory-arguments): longest workspace, unicode, triggers, 64-bit/VACUUM, 100-step fuzz, 32-live fast path, and handover"
+        }
+      ],
+      "bugs_fixed": [
+        "Added 1:1 station_store::session_directory_arguments in station_store/src/session_directory.pion and wired it into host_upkeep/src/process_watch_run.pion (seen_now) and process_watch.pion (whose_of) plus ReadIndexBuilder::prepare_session_directory."
+      ],
+      "missing_assertions": [],
+      "notes": "Longest-workspace matching, unicode, recursive triggers OFF/ON, 64-bit rowid + VACUUM, 100-step PRNG fuzz, <=32-live fast path, and handover preparation verified."
+    },
+    {
+      "ts_file": "station/test/session-directory-index.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_directory_test.pion",
+          "test": "parity(session-directory-index): longest-root live/archived, 150-step fuzz, >64 journal fallback, rollback, and worker respawn"
+        }
+      ],
+      "bugs_fixed": [
+        "Added 1:1 station_store::session_directory_lookup and session_directories_ready in station_store/src/session_directory.pion backed by builders_legacy::directory_install/directory_step and ReadIndexBuilder, wired in production via host_upkeep/src/process_watch_run.pion::resolve_session_by_proc_cwd."
+      ],
+      "missing_assertions": [],
+      "notes": "Longest-root live-before-archived lookup, 150-step PRNG interleaved mutations, >64 dirty journal fallback, failed batch rollback, and production host_upkeep::resolve_session_by_proc_cwd caller verified."
+    },
+    {
+      "ts_file": "station/test/session-home-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion",
+          "test": "parity(session-home-bounded): SESSION_HOME_THREAD_SQL index plan, bounded seek across 40 vs 400 memberships, and unjoined exclusion"
+        }
+      ],
+      "bugs_fixed": [
+        "Added SESSION_HOME_THREAD_SQL, session_home_thread, latest_thread, and session_thread_of in station_store/src/session_read_paths.pion and wired configure.pion to use station_store::session_thread_of."
+      ],
+      "missing_assertions": [],
+      "notes": "SESSION_HOME_THREAD_SQL EXPLAIN QUERY PLAN (threads_home + thread_sessions PK seek), 40 vs 400 unrelated memberships, rowid tie-break, unjoined owned chat exclusion, and no-conversation error verified."
+    },
+    {
+      "ts_file": "station/test/session-jobs-now-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_list_test.pion",
+          "test": "parity(session-list-scope-work & bindings-bounded & jobs-now-bounded): EXPLAIN QUERY PLAN on production SQL constants"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_session_bounded_parity_test.pion",
+          "test": "parity(session-jobs-now-bounded): session_page(jobs=now) returns 52 incl kept-running/kept-service, O(1) across 40 vs 400 other jobs, VACUUM safe, and 0/1/50 fast path"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verified real readops_views::session_page(jobs=now) with 60 mine jobs (52 returned incl kept-running and kept-service), O(1) VM-step invariance across 40 vs 400 unrelated running jobs, VACUUM rowid preservation, and 0/1/50 fast path with up_reads==0."
+    },
+    {
+      "ts_file": "station/test/session-list-index.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_list_test.pion",
+          "test": "parity(session-list-index): triggers, rowid/oid displacement, null vs empty ws, 64-bit backfill, rollback, version check"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/session_index_fuzz_parity_test.pion",
+          "test": "parity(session-list-index): 200-step PRNG mixed replacement fuzz and non-UTF8 X'FF'/NUL key backfill preservation"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Triggers (recursive OFF/ON, rowid/_rowid_/oid), 200-step PRNG mixed replacement fuzz vs unindexed reference DB, non-UTF8 X'FF' and NUL session key backfill preservation, null-vs-empty ws separation, 64-bit backfill, rollback, and version check verified."
+    },
+    {
+      "ts_file": "station/test/session-list-reader.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_readers_test.pion",
+          "test": "parity(session-list-reader & session-list-worker): handover sharing, abandoned non-index, version error, and worker respawn"
+        }
+      ],
+      "bugs_fixed": [
+        "Wired session-list pending handling in member_reads.pion::answer_read_at_with_cancel and ReadIndexBuilder with handover gating, abandoned-read non-indexing, and non-retry version errors."
+      ],
+      "missing_assertions": [],
+      "notes": "Handover sharing, global immediate answer, abandoned-read non-indexing, and incompatible version error verified."
+    },
+    {
+      "ts_file": "station/test/session-list-rows.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_list_test.pion",
+          "test": "parity(session-list-index): triggers, rowid/oid displacement, null vs empty ws, 64-bit backfill, rollback, version check"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_session_bounded_parity_test.pion",
+          "test": "parity(session-list-rows): production summaries.pion:590 EQP, viewer=null 2 vs 202 invariance, and viewer x connect x archived matrix"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verified production summaries.pion:590 sessions_live/sessions_put_away EQP, viewer=null 2 vs 202 opposite-archived O(1) VM-step invariance, and full viewer x connect x archived matrix."
+    },
+    {
+      "ts_file": "station/test/session-list-scope-work.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_list_test.pion",
+          "test": "parity(session-list-scope-work & bindings-bounded & jobs-now-bounded): EXPLAIN QUERY PLAN on production SQL constants"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_session_bounded_parity_test.pion",
+          "test": "parity(session-list-scope-work): all 4 archived x connect combinations and station-wide connect branch stay O(1)"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verified SESSION_LIST_SCOPE_SQL EQP and O(1) SQLite VM-step invariance across all 4 archived x connect combinations plus station-wide connect branch (40 vs 400 unrelated sessions)."
+    },
+    {
+      "ts_file": "station/test/session-list-scope.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_list_test.pion",
+          "test": "parity(session-list-scope-work & bindings-bounded & jobs-now-bounded): EXPLAIN QUERY PLAN on production SQL constants"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/session_scope_autoarchive_parity_test.pion",
+          "test": "parity(session-list-scope): 40 vs 400 O(1) vm_steps invariance, incomplete usage_totals_source_sessions filtering, and dropped active_watch_jobs fallback"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verified 102-session readops_views::session_list bounded row visits via db.set_query_observer, incomplete usage_totals_source_sessions filtering (done=1 vs done=0), full viewer/archived/connect matrix, and dropped active_watch_jobs fallback."
+    },
+    {
+      "ts_file": "station/test/session-list-search-audit.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_list_test.pion",
+          "test": "parity(session-list-search-audit): bounded audit repairs missing rows, rolls back on error, and handles 64-bit rowids"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain8_session_bounded_parity_test.pion",
+          "test": "parity(session-list-search-audit): behind-cursor rowid move, ws mutation, bidirectional EXCEPT, restart resume, and SESSION_LIST_FIRST/NEXT EQP"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verified behind-cursor rowid move (3->0), concurrent ws mutation, bidirectional EXCEPT exactness, file-backed restart resume, and production SESSION_LIST_FIRST/NEXT EQP."
+    },
+    {
+      "ts_file": "station/test/session-list-worker.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_readers_test.pion",
+          "test": "parity(session-list-reader & session-list-worker): handover sharing, abandoned non-index, version error, and worker respawn"
+        }
+      ],
+      "bugs_fixed": [
+        "Added in-process ReadIndexBuilder SQLITE_BUSY backoff retry and DB handle reopen resume in host_sessions/src/read_index_builder.pion (Pion Host runs ReadIndexBuilder in-process without a separate worker process)."
+      ],
+      "missing_assertions": [],
+      "notes": "In-process ReadIndexBuilder SQLITE_BUSY backoff retry and cursor resume to complete=1 verified (no separate worker-process respawn in Pion Host)."
+    },
+    {
+      "ts_file": "station/test/session-page.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_indexes_test.pion",
+          "test": "parity(session-page): page_origin resolves product origin, safe-mode lock origins, custom clouds, and session_page_link"
+        }
+      ],
+      "bugs_fixed": [
+        "Added page_origin, session_page_link, pages_for_workspace, and session_page_for in host_sessions/src/page_origin.pion reading home/joined workspace lock origins and provider pages/membership checks, and wired jobs.pion (job_view), comma_indexes.pion (comma_pages_of/comma_read_here), and screen_tool.pion to use them."
+      ],
+      "missing_assertions": [],
+      "notes": "100% of assertions ported and passing."
+    },
+    {
+      "ts_file": "station/test/session-up-jobs-index.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_indexes_test.pion",
+          "test": "parity(session-up-jobs-index): bounded 64-bit backfill, rollback, and incompatible version check"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/session_index_fuzz_parity_test.pion",
+          "test": "parity(session-up-jobs-index): install_session_up_jobs triggers, 400-step PRNG fuzz, no-op up-update, and delete_session scope cleanup"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "station_store::install_session_up_jobs trigger DDL, 400-step PRNG mixed replacement fuzz under recursive_triggers OFF/ON vs reference DB, no-op up-to-up update zero-write check, Store::delete_session scope/row cleanup, and builders_index::session_up_jobs_step 64-bit rowids/rollback/version-2 refusal verified."
+    },
+    {
+      "ts_file": "station/test/session-up-jobs-reader.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_readers_test.pion",
+          "test": "parity(session-up-jobs-reader): short-before-long handover, cancel, respawn, and session-detail background prep"
+        }
+      ],
+      "bugs_fixed": [
+        "Added FIFO round-robin short-before-long scheduling, per-waiter cancellation, abandoned-key pruning, in-process SQLITE_BUSY retry backoff, and session-detail background preparation coalescing in ReadIndexBuilder and member_reads.pion."
+      ],
+      "missing_assertions": [],
+      "notes": "Short-before-long handover fairness, waiter cancellation, abandoned non-start, in-process builder retry, and session-detail background preparation verified."
+    },
+    {
+      "ts_file": "station/test/session-usage-tool.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/session_parity_indexes_test.pion",
+          "test": "parity(session-usage-tool): session_usage_tool isolates this session, attributes each person accurately, and sums to total within 1e-9"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "100% of assertions ported and passing through real session_usage_tool(data, key) entrypoint (supplementing existing session_usage_test.pion)."
+    },
+    {
+      "ts_file": "station/test/sessions-handover.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/handover_file_test.pion",
+          "test": "a turn left under way is the one the handover names while open, else a running session's latest open one"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/handover_file_test.pion",
+          "test": "a handover is claimed and let go once taken up; one that does not read is set aside as Node sets it aside, never followed through a link"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/warm_handover_test.pion",
+          "test": "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel-drain SpawnedOutcome, and unreadable runners dir fail-closed"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Multi-process Codex FIFO mid-write resume, ACP Grok Build crash resume, ended-while-down completion, and pre-open ACP non-adoption E2E assertions (Antigravity/DSH launcher handover is separately covered by pion/station-host/tests/e2e/warm-runners-handover.test.ts)."
+      ],
+      "notes": "Handover snapshot claim/adoption, dead-process claim recovery, running turn adoption, wait-timer handover, unowned runner cleanup, and disk runner truth are covered in handover_file_test.pion and warm_handover_test.pion; multi-process Codex/Grok FIFO crash E2E remains outside pionc unit tests."
+    },
+    {
+      "ts_file": "station/test/sessions-program.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/sessions_actors/src/actor_run_test.pion",
+          "test": "R5 verify: mark receipt after close and adopt must not dispatch an old steer"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/actor_run_test.pion",
+          "test": "R6 verify: replacement handle may reuse turn id and runtime generation"
+        },
+        {
+          "file": "pion/station/packages/sessions_actors/src/actor_run_test.pion",
+          "test": "R10 review: snapshot after a committed cold mark before its receipt restores the unsent input"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Node SessionsProgram/ActorsProgram subprocess spawn, shared-process kill notifications, and retired-actor 512-churn RPC routing over stdio"
+      ],
+      "notes": "Core W8-E2 R5/R6/R10 actor close/replace/steer/snapshot invariants are verified in pion/station/packages/sessions_actors/src/actor_run_test.pion."
+    },
+    {
+      "ts_file": "station/test/sessions-reader.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/reader_sessions/src/reader_sessions_test.pion",
+          "test": "reader_sessions: emits ready without active/seen, handles db:null, quiet, and clean EOF 0"
+        },
+        {
+          "file": "pion/station/packages/reader_sessions/src/reader_sessions_test.pion",
+          "test": "reader_sessions: db rotation rebuilds Jobs/Live/Remote on new HubGen while keeping Agents alive"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Node ActorsProgram.open spawning stillfail-pion binary and exit-70 crash-recovery restart"
+      ],
+      "notes": "Core --sessions protocol handshake, db:null quiet, and db-rotation Agents survival verified in reader_sessions_test.pion."
+    }
+  ]
+}

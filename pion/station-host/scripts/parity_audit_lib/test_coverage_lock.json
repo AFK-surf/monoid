@@ -1,0 +1,601 @@
+[
+  {
+    "ts_file": "station/test/lock-bind.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
+        "test": "lock-bind parity: carried unbound member self-binds with real Ed25519 proof; invalid proofs refused; rival bindings resolved"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_test.pion",
+        "test": "D6 carried + bind + D7 rootOut"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_phase3_parity_test.pion",
+        "test": "phase3 lock-bind (iv): log stays bound after proving device is later removed by another device on the log"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Real Ed25519 self-bind proof, invalid proof refusals, and all four rival-binding cases (i)-(iv) including proving-device later removal ported in host_mesh."
+  },
+  {
+    "ts_file": "station/test/lock-bodies.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_refusal_parity_test.pion",
+        "test": "lock-bodies & lock-heads parity: take_bodies refusals, lock_given_to removed station, heads/given match logs/bodies, off/reopen"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
+        "test": "P1-2 & P1-3: moved pin is atomic on log/body failure and GET /lock/bodies returns empty when unpinned"
+      },
+      {
+        "file": "pion/station-main/packages/station_cloud/src/station_cloud_test.pion",
+        "test": "R3 #6: LockBodies::take / take_bodies writes disk before mutating memory (retry succeeds after ENOSPC)"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_phase3_extra_parity_test.pion",
+        "test": "phase3 lock-bodies: two-station bodiesSync convergence, removed station RPC, and pre-moved handover body ingestion"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_closure_test.pion",
+        "test": "closure lock-bodies: production PersonSync bodiesSync convergence in both orders, off->open sync, and pre-moved GET /lock/logs"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Full parity closed: take_bodies refusals, removed-station delivery, two-station production PersonSync bodiesSync convergence in both arrival orders + off->open propagation, pre-moved handover ingestion, and pre-moved GET /lock/logs all ported in host_mesh."
+  },
+  {
+    "ts_file": "station/test/lock-fork-choice.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/rules/packages/fork/fork_test.pion",
+        "test": "fork ahead and step"
+      },
+      {
+        "file": "pion/rules/packages/fork/fork_test.pion",
+        "test": "fork best picks winner regardless of order"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
+        "test": "lock-forks parity: equal-weight removal beats add, and winning branch replaces losing branch"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
+        "test": "lock-fork-choice parity: seeded multi-world fork-choice simulation across Flat/Roles, revocations, forgeries, and order permutations"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "full 32-variant measurement tables and second-round additions (station/test/lock-fork-choice.test.ts:71-344)"
+    ],
+    "notes": "Seeded multi-world fork-choice simulation across Votes::Flat and Votes::Roles, revocations, forgery refusal, determinism, and shuffled order independence ported in pion/rules/packages/lock."
+  },
+  {
+    "ts_file": "station/test/lock-forks.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
+        "test": "lock-forks parity: equal-weight removal beats add, and winning branch replaces losing branch"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_refusal_parity_test.pion",
+        "test": "lock-bodies & lock-heads parity: take_bodies refusals, lock_given_to removed station, heads/given match logs/bodies, off/reopen"
+      },
+      {
+        "file": "pion/station-main/packages/station_cloud/src/station_cloud_test.pion",
+        "test": "lock pinning, fork choice, broken lock refusal and disable"
+      },
+      {
+        "file": "pion/station-main/packages/station_cloud/src/station_cloud_test.pion",
+        "test": "R2 #4 & #7: fork now_fn rejects invalid fork entry, and on_again re-enables disabled lock"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_closure_test.pion",
+        "test": "closure lock-forks: ASIDE_MOST cap eviction bound and owner disable losing fork race via lock.offer"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
+        "test": "lock-forks parity: two-station randomized fork-exchange convergence over competing branches"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "full lock-fork-choice-model.ts randomized two-station world runner (station/test/lock-forks.test.ts:1-200)"
+    ],
+    "notes": "Equal-weight removal-beats-add branch switch, GET /lock?after=0/1/99, ASIDE_MOST (256) cap eviction, owner disable fork race, and 20-seed two-station competing-branch fork-exchange convergence all ported."
+  },
+  {
+    "ts_file": "station/test/lock-heads.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_refusal_parity_test.pion",
+        "test": "lock-bodies & lock-heads parity: take_bodies refusals, lock_given_to removed station, heads/given match logs/bodies, off/reopen"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/member_lock_parts_test.pion",
+        "test": "Plane lock_logs/heads/given/devices/device-keys routes enforce methods, unpinned emptiness, and proof checks"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
+        "test": "P2-1 & P2-2: authenticated device id binding, floor cache hash key, and person builds"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_phase3_parity_test.pion",
+        "test": "phase3 lock-heads: pre-moved person-bound logs heads/given parity and LOGS_ANY_FROM_BUILD 426 floor"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Exact heads/given vs logs/bodies parity (moved, off, other-ws, and pre-moved person-bound logs) plus LOGS_ANY_FROM_BUILD 426 floor trigger at LOGS_BEFORE+1 logs ported in host_mesh."
+  },
+  {
+    "ts_file": "station/test/lock-left-out.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_refusal_parity_test.pion",
+        "test": "lock-left-out parity: build_moved_left covers member own app, outsider, no-app, carried owner/member 16-cap, and listed device"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_refusal_parity_test.pion",
+        "test": "lock-left-out parity: 17 owners + 1 admin still keeps admin within 16 cap for plain member, excludes admin for owner"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_phase3_parity_test.pion",
+        "test": "phase3 lock-left-out: refusal payload omits left while waiting for root log and when chain is unmoved"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "All build_moved_left cases (bound member, outsider, carried owner/member 16-cap, listed device) plus live build_lock_refusal omission while waiting for root log or unmoved ported in host_mesh."
+  },
+  {
+    "ts_file": "station/test/lock-moved-joined.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
+        "test": "lock-moved-joined & lock-moved parity: joined moved-off left_out, home moved-off flips joined unlocked, web expiry"
+      },
+      {
+        "file": "pion/station-main/packages/station_cloud/src/station_cloud_test.pion",
+        "test": "R2 #2: moved workspace effective state (waiting / on / off), roster_of, and join_workspace"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
+        "test": "R4 P1-2, P1-3, P2-1: joined lock_off full Plane admission (check+answer_head), OffGet I/O retry, and stale retry pruning"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_phase3_parity_test.pion",
+        "test": "phase3 lock-moved-joined: joined moved-off with locked home returns left_out=home; prepare_join_workspace gates moved home on vs off"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Moved-home on/off flipping joined-unlocked left_out, joined moved-off with locked home returning left_out=home, and prepare_join_workspace gating while moved home is on vs off all ported."
+  },
+  {
+    "ts_file": "station/test/lock-moved-model.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_refusal_parity_test.pion",
+        "test": "lock-bodies & lock-heads parity: take_bodies refusals, lock_given_to removed station, heads/given match logs/bodies, off/reopen"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
+        "test": "lock-moved-joined & lock-moved parity: joined moved-off left_out, home moved-off flips joined unlocked, web expiry"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
+        "test": "lock-roster4 & lock-moved-model parity: M1 withheld/delayed bodies and M3 single person spanning two workspaces"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "differential model-checker loop across multiple stations (station/test/lock-moved-model.test.ts:37,44)"
+    ],
+    "notes": "Deterministic moved state4, web-device expiry, body refusals, heads/bodies parity, and multi-station moved-workspace delayed/reordered body convergence ported."
+  },
+  {
+    "ts_file": "station/test/lock-moved-pin.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
+        "test": "P1-1: unpinned station refuses peer lock.put and lock.offer (cannot establish first trust root)"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
+        "test": "P1-2 & P1-3: moved pin is atomic on log/body failure and GET /lock/bodies returns empty when unpinned"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
+        "test": "P1-2: moved pin exempts essential logs but rejects extraneous logs past 8-chain quota before writing"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
+        "test": "P1-1: moved pin rejects brought log beaten by longer local person-chain fork before any disk write"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
+        "test": "R5 P1-1 & P1-3: disable writes .off before removing lock.json, and moved-pin read failure preserves existing files"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_phase3_extra_parity_test.pion",
+        "test": "phase3 lock-moved-pin: home pending lock hash accepts only matching moved chain; non-owner/unlisted station refused"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_moved_pin_test.pion",
+        "test": "joined pinMoved: plane offers moved chain -> ways_roster exposes moved_offered -> peer fetch pins joined lock without touching home lock"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_moved_pin_test.pion",
+        "test": "joined pinMoved: P1-3 transport boundaries (M4 has_bytes, M5 lock.*-only, M12 inflight revoke, M13 left_joined) and adversarial cases"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_moved_pin_test.pion",
+        "test": "joined pinMoved: unmoved chain offers nothing, replay to unnamed station s3 pins nothing, and made-up moved chain matches pre-move TOFU"
+      }
+    ],
+    "bugs_fixed": [
+      "Verified ways_relays.pion CloudRoster.moved_offered + host_mesh joined-workspace pinMoved peer-fetch driver and completed unmoved-chain, replay-to-s3, and made-up TOFU parity cases in lock_moved_pin_test.pion"
+    ],
+    "missing_assertions": [],
+    "notes": "Full parity with lock-moved-pin.test.ts: joined-workspace moved_offered exposure in ways_relays.pion, pinMoved peer-fetch driver, unprotected/member-signed/forged/already-pinned/replayed-s3/unmoved-chain refusals, made-up TOFU parity, home pending lock hash, and home POST /lock pinBrought invariants."
+  },
+  {
+    "ts_file": "station/test/lock-moved.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
+        "test": "lock-moved-joined & lock-moved parity: joined moved-off left_out, home moved-off flips joined unlocked, web expiry"
+      },
+      {
+        "file": "pion/station-main/packages/station_cloud/src/station_cloud_test.pion",
+        "test": "R2 #2: moved workspace effective state (waiting / on / off), roster_of, and join_workspace"
+      },
+      {
+        "file": "pion/station-main/packages/station_cloud/src/station_cloud_test.pion",
+        "test": "R3 #3 & #4: restart recovers person-chains.json for moved-off workspace, and default join_workspace uses effective state"
+      },
+      {
+        "file": "pion/station-main/packages/station_cloud/src/station_cloud_test.pion",
+        "test": "#9067: waiting moved station grant_keys uses pinned chain cloud_keys and broken lock.json returns null"
+      },
+      {
+        "file": "pion/station-main/packages/station_cloud/src/station_cloud_test.pion",
+        "test": "R2 (Astra P1-2): compute_moved_state_word changes when extra_devices or its sign_keys change"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_phase3_extra_parity_test.pion",
+        "test": "phase3 lock-moved: branch switch back to unmoved restores folded state; waiting station gives no logs/bodies and refuses device"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_closure_test.pion",
+        "test": "closure lock-moved: waiting moved station kicks open Door on members_changed; off->open kicks unlisted Door"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_moved_hello_test.pion",
+        "test": "waiting moved station: hello carrying owner lock.{person,bodies} (and person-only) mends waiting via verify_member and admits"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_moved_hello_test.pion",
+        "test": "waiting moved station: adversarial hellos (non-root, forged, bad json, >64 bodies cap, cross-ws, unauth, rotated cloud_keys) fail closed"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_root_gone_ways_parity_test.pion",
+        "test": "lock-moved parity: waiting station with rotated cloud_keys recovers via peer person/bodies sync and admits new-key hellos"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_root_gone_ways_parity_test.pion",
+        "test": "lock-moved parity: build 9040 moved workspace shuts out chain web device while keeping log devices"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "All moved-workspace scenarios ported: waiting moved station hello lock.{person,bodies} mending & adversarial fail-closed checks (lock_moved_hello_test.pion), rotated cloud_keys peer person/bodies sync recovery, build 9040 chain web shutout, joined moved-off left_out, branch switch back to unmoved, web expiry, and live Door kicks."
+  },
+  {
+    "ts_file": "station/test/lock-reset-receipt.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-main/packages/station_cli/src/wave_a4_lock_reset_test.pion",
+        "test": "wave_a4_p1_3_lock_reset_fails_when_rename_or_remove_fails"
+      },
+      {
+        "file": "pion/station-main/packages/station_cloud/src/station_cloud_test.pion",
+        "test": "R3 #5: home promotion ENOSPC on cloud.json rolls back pending hash and old home lock"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_phase3_parity_test.pion",
+        "test": "phase3 lock-reset-receipt: Ed25519 signed receipts for home & joined served while unpinned, preserved on succeed, cleared on repin"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "End-to-end Ed25519 signature verification of home & joined reset receipts served by GET /lock while unpinned, preserved across succeed, and cleared on repin ported in host_mesh."
+  },
+  {
+    "ts_file": "station/test/lock-root-gone-ways.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
+        "test": "lock-root-out & lock-root-gone parity: ~root owner removal, re-admit by new log, admin/empty-cancels no-op, non-root off ignored"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_refusal_parity_test.pion",
+        "test": "lock-left-out parity: build_moved_left covers member own app, outsider, no-app, carried owner/member 16-cap, and listed device"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_phase3_extra_parity_test.pion",
+        "test": "phase3 lock-root-gone & lock-root-gone-ways: two-station post-reset admission divergence, A4 unmoved device replacement, B1 reset+repin"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_closure_test.pion",
+        "test": "closure lock-root-gone-ways: station-level A4 unmoved device replacement, B1 reset+repin, and B2 reset+new genesis"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_root_gone_ways_parity_test.pion",
+        "test": "lock-root-gone-ways A1: moved refusal left (alice lost app before/after ~root removal, carol admin no-op, alice-alone)"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_root_gone_ways_parity_test.pion",
+        "test": "lock-root-gone-ways A3: moved/unmoved owner operations (member/station/device/web, bob off/open no-op moved vs disable unmoved)"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_root_gone_ways_parity_test.pion",
+        "test": "lock-root-gone-ways B1 & B2: unmoved reset+repin, sync directions, B2 full device re-add own-flag, and alice-alone reset+genesis"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "All station-level A1, A3, A4, B1, and B2 scenarios ported in host_mesh (lines 302-313 test cloud/src/lock.ts keepLockAt, outside station)."
+  },
+  {
+    "ts_file": "station/test/lock-root-gone.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
+        "test": "lock-root-out & lock-root-gone parity: ~root owner removal, re-admit by new log, admin/empty-cancels no-op, non-root off ignored"
+      },
+      {
+        "file": "pion/station-main/packages/station_cli/src/wave_a4_lock_reset_test.pion",
+        "test": "wave_a4_p1_3_lock_reset_fails_when_rename_or_remove_fails"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_phase3_extra_parity_test.pion",
+        "test": "phase3 lock-root-gone & lock-root-gone-ways: two-station post-reset admission divergence, A4 unmoved device replacement, B1 reset+repin"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_closure_test.pion",
+        "test": "closure lock-root-gone: two-station Plane::member_line admission divergence after reset_lock"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Full parity closed: ~root/admin/non-root off rules, new-log admit without ~root removal leaving root bound with new-log off ignored and new-app hello refused, and two-station post-reset Plane::member_line credential admission divergence ported in host_mesh."
+  },
+  {
+    "ts_file": "station/test/lock-root-out.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
+        "test": "lock-root-out & lock-root-gone parity: ~root owner removal, re-admit by new log, admin/empty-cancels no-op, non-root off ignored"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_test.pion",
+        "test": "D6 carried + bind + D7 rootOut"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_phase3_parity_test.pion",
+        "test": "phase3 lock-root-out: lost-twice, mutual/circle removal, on/off precedence, order independence, 426 floor, own_person_chains"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_events_test.pion",
+        "test": "GET /lock and GET /lock/person serves 1:1 parity with Node (including rootout, told, unconditional builds) and Plane MemberQueue push"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_closure_test.pion",
+        "test": "closure lock-root-out: existing open Door stays open across ~root removal while build floor updates 9144 -> 9244"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Full parity closed: ~root removal/rebind, lost-twice, mutual/circle removal, on/off precedence, arrival-order independence, own_person_chains, GET /lock serves 'rootout', and existing open Door staying open across Plane::members_changed while Pion recomputes the build floor per request on the open connection (9144 -> 9244; semantically equivalent to Node's reader push without a separate reader subprocess)."
+  },
+  {
+    "ts_file": "station/test/lock-roster.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/rules/packages/lock/lock_test.pion",
+        "test": "person_fold keeps sign_key and sign_keys and state4 names app by sign_key"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_test.pion",
+        "test": "D6 carried + bind + D7 rootOut"
+      },
+      {
+        "file": "pion/station-main/packages/station_rules_bridge/src/station_rules_bridge_test.pion",
+        "test": "cross-verified Node vectors: short_code, entry_hash, genesis, apply, lock_chain, person_fold, ws_tag"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
+        "test": "lock-roster & rules-fork-person parity: seeds 1..96 (A/B/C) person logs, A2 revoked-admin, A3 concurrent, carried/bind/rootOut"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "full round-3 A4/B2 model runner and measurement tables (station/test/lock-roster.test.ts:66-192)"
+    ],
+    "notes": "Core person_fold/state4 rules plus round-3 A1/B1 drawn worlds, A2 revoked-admin statement cancellation, and A3 concurrent fault-free statements ported in pion/rules/packages/lock."
+  },
+  {
+    "ts_file": "station/test/lock-roster4.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_refusal_parity_test.pion",
+        "test": "lock-bodies & lock-heads parity: take_bodies refusals, lock_given_to removed station, heads/given match logs/bodies, off/reopen"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
+        "test": "lock-bind parity: carried unbound member self-binds with real Ed25519 proof; invalid proofs refused; rival bindings resolved"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
+        "test": "lock-moved-joined & lock-moved parity: joined moved-off left_out, home moved-off flips joined unlocked, web expiry"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
+        "test": "lock-roster4 & lock-moved-model parity: M1 withheld/delayed bodies and M3 single person spanning two workspaces"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "randomized M1/M3/M4 multi-station model runner (station/test/lock-roster4.test.ts:152)"
+    ],
+    "notes": "M1 delayed/reordered/withheld bodies, M2 body commitment refusals, M3 single person spanning two workspaces with strict isolation, M5 web devices, M6 on/off, and bind/rootOut rules all ported."
+  },
+  {
+    "ts_file": "station/test/lock-told-out.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_refusal_parity_test.pion",
+        "test": "lock-told-out parity: removed member gets removal body + prev chain + committing log prefix; stranger gets None"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_phase3_parity_test.pion",
+        "test": "phase3 lock-told-out: self-person-log device.remove returns person log with no out body; stranger gets no out"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "build_moved_out removal + prev chain + committing log prefix, self-person-log device.remove refusal (person log with no out body), and stranger omission all ported in host_mesh."
+  },
+  {
+    "ts_file": "station/test/lock-world-1.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_off_store_test.pion",
+        "test": "an OffGet read failure keeps its retry past a backoff and both stations converge once .off reads again"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
+        "test": "P1-5: offline peer sync arms exponential backoff retry and catches up on reconnect"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_world_multi_station_parity_test.pion",
+        "test": "lock-world-1 parity: 3-station named worlds & drawn shard 0/3 (partitioned mutations, delayed/reordered convergence)"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "full lock-world-sim.ts namedWorlds() and drawnWorlds(0, 3) protocol simulator (station/test/lock-world-sim.ts:1300,1393-1428)"
+    ],
+    "notes": "Real-Ed25519 3-station partitioned mutation, delayed/reordered gossip convergence, and peer lock/off backoff convergence ported in host_mesh."
+  },
+  {
+    "ts_file": "station/test/lock-world-2.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_off_store_test.pion",
+        "test": "a stale home lock.json beside an unreadable .off keeps every roster peer's retry past each backoff, then converges"
+      },
+      {
+        "file": "pion/station-main/packages/station_cloud/src/person_sync_test.pion",
+        "test": "person_sync: wakeup -> person_lock.get, delta & full apply, reconnect catch-up, and lone surrogate WTF-8 preservation"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_world_multi_station_parity_test.pion",
+        "test": "lock-world-2 parity: 3-station drawn shard 1/3 (disable/.off propagation and transitive stale-station catch-up)"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "full lock-world-sim.ts drawnWorlds(1, 3) protocol simulator (station/test/lock-world-sim.ts:1300,1393-1428)"
+    ],
+    "notes": "Real-Ed25519 3-station disable/.off propagation, transitive catch-up, .off recovery, and person_sync delta convergence ported in host_mesh and station_cloud."
+  },
+  {
+    "ts_file": "station/test/lock-world-3.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/lock_off_store_test.pion",
+        "test": "a pinned moved chain whose root's log turned it off still exchanges lock.kept with its roster"
+      },
+      {
+        "file": "pion/station-main/packages/station_cloud/src/person_sync_test.pion",
+        "test": "person_sync: malicious cloud refused on unpinned genesis, forgery, rollback, fork/aside, and vault takeover"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_world_multi_station_parity_test.pion",
+        "test": "lock-world-3 parity: 3-station drawn shard 2/3 (forged/adversarial peer entries refused, remaining stations converge)"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "full lock-world-sim.ts drawnWorlds(2, 3) protocol simulator (station/test/lock-world-sim.ts:1300,1393-1428)"
+    ],
+    "notes": "Real-Ed25519 3-station adversarial/forged peer entry refusal, valid owner propagation convergence, and moved-off lock.kept exchange ported in host_mesh and station_cloud."
+  },
+  {
+    "ts_file": "station/test/lock.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/rules/packages/form/form_test.pion",
+        "test": "canonical sorts keys by utf-16 and escapes control + lone surrogates"
+      },
+      {
+        "file": "pion/rules/packages/role/role_test.pion",
+        "test": "role own_device keeps_owner replaces admission"
+      },
+      {
+        "file": "pion/station-main/packages/station_rules_bridge/src/station_rules_bridge_test.pion",
+        "test": "cross-verified Node vectors: short_code, entry_hash, genesis, apply, lock_chain, person_fold, ws_tag"
+      },
+      {
+        "file": "pion/station-main/packages/station_rules_bridge/src/station_rules_bridge_test.pion",
+        "test": "R3 #2: shell_verifier differential parity across Ed25519, ES256, ES256-der and fold"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/member_test.pion",
+        "test": "member credentials: forged, another key's, another workspace's, another device's, expired and revoked ones refused"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/mesh_test.pion",
+        "test": "P0: lock verification uses real Ed25519 signatures, gates pending pin, and enforces pinned stations"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_phase3_extra_parity_test.pion",
+        "test": "phase3 lock.test.ts: joined lock promoted to home and pending-pin reload"
+      },
+      {
+        "file": "pion/station-main/packages/station_cli/src/lock_joined_reset_parity_test.pion",
+        "test": "closure lock.test.ts: lock reset --workspace resets joined lock, live store follows, home lock untouched"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Full parity closed: crypto/canonical/role/admission, pending-pin reload, joined-to-home promotion via succeed(), and live per-workspace `lock reset --workspace` + CloudStore::reload_lock_if_changed (lock.test.ts:677-706) all ported."
+  }
+]

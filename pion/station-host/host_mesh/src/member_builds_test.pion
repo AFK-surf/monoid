@@ -1,0 +1,182 @@
+// Track Test-Matrix-M: parity tests for station/test/device-builds.test.ts.
+// Verifies DeviceBuilds same-day dedup, monotonic max build, next-day refresh, missing-build (-1),
+// SQLite persistence across reload preserving `since`, parse_build_number, and moved-workspace floor.
+
+import "base_codec"
+import "form"
+import "host_shim"
+import "sql_db"
+import "station_cloud"
+import "station_sys"
+
+fn mb_tmp_dir(tag : String) -> String {
+  let path = station_sys::tmpdir() + "/stillfail-mb-test-" + tag + "-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_p(path)
+  path
+}
+
+fn mb_init_db(dir : String) -> Unit {
+  let db_path = dir + "/stillfail.db"
+  let _ = station_sys::unlink(db_path)
+  match sql_db::Db::create(db_path) {
+    Ok(db) => db.close()
+    Err(e) => panic("mb_init_db: " + e.message)
+  }
+}
+
+test "parity(device-builds): parse_build_number and header_build_of extract trailing build integer" {
+  debug_assert(match parse_build_number("0.1.9007") { Some(9007) => true; _ => false }, "0.1.9007")
+  debug_assert(match parse_build_number("0.2.9144") { Some(9144) => true; _ => false }, "0.2.9144")
+  debug_assert(match parse_build_number("0") { Some(0) => true; _ => false }, "0")
+  debug_assert(parse_build_number("") is None, "empty")
+  debug_assert(parse_build_number("0.1.abc") is None, "non-num")
+  let head = base_codec::json_obj([
+    ("headers", base_codec::json_obj([("StillFail-Build", base_codec::json_str("0.1.9008"))])),
+  ])
+  debug_assert(match header_build_of(head) { Some(9008) => true; _ => false }, "case-insensitive header")
+}
+
+test "parity(device-builds): saw deduplicates same-day, keeps highest build, writes on rise or new day, and persists across restart" {
+  let dir = mb_tmp_dir("persist")
+  mb_init_db(dir)
+  let store = station_cloud::CloudStore::open(dir, disk_fs())
+  let b = DeviceBuilds::new()
+  let t0 = 1800000000L
+  let day = 86400L
+
+  b.saw(store, "dev-bob", Some(9007L), t0)
+  debug_assert(match b.rows.get("dev-bob") { Some((9007, at)) => at == t0; _ => false }, "initial 9007")
+
+  // Same build, same day: timestamp unchanged (no write).
+  b.saw(store, "dev-bob", Some(9007L), t0 + 600L)
+  debug_assert(match b.rows.get("dev-bob") { Some((9007, at)) => at == t0; _ => false }, "same build same day not updated")
+
+  // Rising build, same day: updated.
+  b.saw(store, "dev-bob", Some(9008L), t0 + 600L)
+  debug_assert(match b.rows.get("dev-bob") { Some((9008, at)) => at == t0 + 600L; _ => false }, "rising build updated")
+
+  // Lower build, same day: ignored, keeps highest.
+  b.saw(store, "dev-bob", Some(9007L), t0 + 700L)
+  debug_assert(match b.rows.get("dev-bob") { Some((9008, at)) => at == t0 + 600L; _ => false }, "lower build same day ignored")
+
+  // Next day, same build: timestamp refreshed.
+  b.saw(store, "dev-bob", Some(9008L), t0 + 600L + day)
+  debug_assert(match b.rows.get("dev-bob") { Some((9008, at)) => at == t0 + 600L + day; _ => false }, "next day refreshed")
+
+  // Device that sent no build header: recorded as -1.
+  b.saw(store, "dev-alice", None, t0 + 600L + day)
+  debug_assert(match b.rows.get("dev-alice") { Some((-1, at)) => at == t0 + 600L + day; _ => false }, "missing build -> -1")
+
+  // Reload in a fresh DeviceBuilds instance: preserves `since == t0` and full device ID, build, and at fields.
+  let b2 = DeviceBuilds::new()
+  let allowed : Map[String, Bool] = Map::new()
+  allowed.set("dev-bob", true)
+  allowed.set("dev-alice", true)
+  let view = b2.of_ids(store, allowed, t0 + 2L * day)
+  debug_assert(b2.since == t0, "since preserved across restart")
+  debug_assert(
+    match form::json_field(Some(view), "since") { Some(form::Json::Num(v)) => v.to_int64() == t0; _ => false },
+    "view.since == t0",
+  )
+  let expected_at = t0 + 600L + day
+  let devs_v = form::json_field(Some(view), "devices")
+  match devs_v {
+    Some(form::Json::Obj(devs)) => debug_assert(devs.length() == 2, "bob and alice in view")
+    _ => panic("expected devices object")
+  }
+  let bob_v = form::json_field(devs_v, "dev-bob")
+  debug_assert(
+    match form::json_field(bob_v, "build") { Some(form::Json::Num(v)) => v.to_int() == 9008; _ => false },
+    "reloaded dev-bob build == 9008",
+  )
+  debug_assert(
+    match form::json_field(bob_v, "at") { Some(form::Json::Num(v)) => v.to_int64() == expected_at; _ => false },
+    "reloaded dev-bob at exact",
+  )
+  let alice_v = form::json_field(devs_v, "dev-alice")
+  debug_assert(
+    match form::json_field(alice_v, "build") { Some(form::Json::Num(v)) => v.to_int() == -1; _ => false },
+    "reloaded dev-alice build == -1",
+  )
+  debug_assert(
+    match form::json_field(alice_v, "at") { Some(form::Json::Num(v)) => v.to_int64() == expected_at; _ => false },
+    "reloaded dev-alice at exact",
+  )
+  // Unlisted device is excluded from of_ids.
+  b2.saw(store, "dev-dave", Some(9100L), t0 + 2L * day)
+  let view2 = b2.of_ids(store, allowed, t0 + 2L * day)
+  let devs_v2 = form::json_field(Some(view2), "devices")
+  match devs_v2 {
+    Some(form::Json::Obj(devs)) => debug_assert(devs.length() == 2, "dave excluded from allowed set")
+    _ => panic("expected devices object")
+  }
+  debug_assert(form::json_field(devs_v2, "dev-dave") is None, "dev-dave absent from allowed view")
+  let _ = station_sys::unlink(dir + "/stillfail.db")
+}
+
+test "parity(device-builds): moved workspace floor 426 enforcement and GET /lock/person per-person builds filtering" {
+  let now_s = 1700001000L
+  let now_d = now_s.to_double()
+  let (st_moved, _p_moved, _fs_m, st_home, _p_home, _alice_log, _carol_log, _alice_pk, _bob_pk, _carol_pk) = lmp2_setup("ws-moved", "ws-home", "alice", false)
+  let b = DeviceBuilds::new()
+
+  // 1) Moved workspace floor == MOVED_FROM_BUILD; non-moved home workspace == 0; unknown workspace == 0.
+  let f_moved = moved_workspace_floor(st_moved, "ws-moved", Some("ws-moved"), now_d, b)
+  let f_home = moved_workspace_floor(st_home, "ws-home", None, now_d, b)
+  let f_other = moved_workspace_floor(st_moved, "ws-other", Some("ws-other"), now_d, b)
+  debug_assert(f_moved == MOVED_FROM_BUILD, "moved workspace floor must equal MOVED_FROM_BUILD, got " + f_moved.to_string())
+  debug_assert(f_home == 0L, "unmoved home workspace floor must be 0, got " + f_home.to_string())
+  debug_assert(f_other == 0L, "unrelated workspace floor must be 0, got " + f_other.to_string())
+
+  // 2) check_floor_and_record enforces 426 below floor, allows at floor, allows missing build, allows 0 (dev build), and allows unmoved workspace.
+  let v_moved = Viewer::{ sub: "u-bob", email: "bob@example.com", name: "Bob", role: "admin", workspace: "ws-moved", device: "dev-bob", home: false, lock_base: None, lock_proof: None }
+  let v_home = Viewer::{ sub: "u-bob", email: "bob@example.com", name: "Bob", role: "admin", workspace: "ws-home", device: "dev-bob", home: true, lock_base: None, lock_proof: None }
+  let mk_head = fn(ver : Option[String]) -> base_codec::Json {
+    match ver {
+      Some(v) => base_codec::json_obj([("headers", base_codec::json_obj([("stillfail-build", base_codec::json_str(v))]))])
+      None => base_codec::json_obj([("headers", base_codec::json_obj([]))])
+    }
+  }
+  let below_ver = "0.1." + (f_moved - 1L).to_string()
+  let at_ver = "0.1." + f_moved.to_string()
+  match b.check_floor_and_record(st_moved, v_moved, mk_head(Some(below_ver)), now_s) {
+    Some((code, body)) => debug_assert(code == 426 && body.contains("\"update\":true"), "below moved floor must return 426 update: " + body)
+    None => panic("expected 426 for build below moved floor")
+  }
+  debug_assert(b.check_floor_and_record(st_moved, v_moved, mk_head(Some(at_ver)), now_s) is None, "at moved floor allowed")
+  debug_assert(b.check_floor_and_record(st_moved, v_moved, mk_head(None), now_s) is None, "missing build allowed")
+  debug_assert(b.check_floor_and_record(st_moved, v_moved, mk_head(Some("0")), now_s) is None, "unnumbered build 0 allowed")
+  debug_assert(b.check_floor_and_record(st_home, v_home, mk_head(Some(below_ver)), now_s) is None, "unmoved workspace allows below moved floor")
+
+  // 3) Real GET /lock/person route response (`Plane::lock_person_route`): verifies `serves` includes
+  // `"builds"` and `"logs"` and `builds.devices` returns exact `{ build, at }` for the person's own devices alone.
+  let st_seed = lp_seed(1199)
+  let st_id = lp_pub_hex(st_seed)
+  let plane = lrp_plane(st_moved, st_seed, st_id)
+  let q = MemberQueue::new()
+  plane.install_members(q, 0L)
+  let alice_ids = person_device_ids(st_moved, "alice")
+  debug_assert(alice_ids.length() >= 1, "alice personal lock has at least one device")
+  let mut alice_dev = ""
+  for k in alice_ids.keys() { alice_dev = k; break }
+  plane.members.builds.saw(st_moved, alice_dev, Some(9300L), now_s)
+  plane.members.builds.saw(st_moved, "dev-stranger", Some(9400L), now_s)
+  let v_alice = Viewer::{ sub: "alice", email: "alice@example.com", name: "Alice", role: "owner", workspace: "ws-moved", device: alice_dev, home: false, lock_base: None, lock_proof: None }
+  let (lp_status, lp_body) = plane.lock_person_route(v_alice, "GET", "", now_s)
+  debug_assert(lp_status == 200, "GET /lock/person must return 200, got " + lp_status.to_string())
+  let lp_serves = le_serves_list(lp_body)
+  debug_assert(lp_serves.contains("builds") && lp_serves.contains("logs"), "GET /lock/person serves must include builds and logs")
+  let lp_json = match base_codec::json_parse(lp_body) { Ok(j) => j; Err(e) => panic("parse /lock/person: " + e) }
+  let lp_builds = match base_codec::json_get(lp_json, "builds") { Some(bj) => bj; None => panic("missing builds in /lock/person") }
+  let lp_devs = match base_codec::json_get(lp_builds, "devices") { Some(dj) => dj; None => panic("missing builds.devices in /lock/person") }
+  let alice_entry = match base_codec::json_get(lp_devs, alice_dev) { Some(aj) => aj; None => panic("alice own device missing from /lock/person builds") }
+  debug_assert(
+    match base_codec::json_get(alice_entry, "build") { Some(base_codec::Json::Num(v, _)) => v.to_int() == 9300; _ => false },
+    "alice device build == 9300 in /lock/person",
+  )
+  debug_assert(
+    match base_codec::json_get(alice_entry, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64() == now_s; _ => false },
+    "alice device at == now_s in /lock/person",
+  )
+  debug_assert(base_codec::json_get(lp_devs, "dev-stranger") is None, "stranger device excluded from /lock/person builds")
+}

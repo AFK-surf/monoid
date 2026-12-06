@@ -763,6 +763,8 @@ protocol = { path = "${ccPkgs}/protocol" }
 core_abi = { path = "${ccPkgs}/core_abi" }
 views = { path = "${ccPkgs}/views" }
 sync = { path = "${ccPkgs}/sync" }
+i18n = { path = "${ccPkgs}/i18n" }
+vault_core = { path = "${ccPkgs}/vault" }
 
 [dependencies]
 base_codec = { workspace = true }
@@ -875,6 +877,9 @@ const OP_VECTORS = [
   ["connect.delete", { station: "ws/st1", id: "cn-1" }],
   ["connect.reconnect", { station: "ws/st1", id: "cn-1" }],
   ["connect.move", { station: "ws/st1", id: "cn-1", to: "st2" }],
+  ["connect.takeover", { station: "ws/st1", id: "cn-1", origin: "st2", kind: "feishu", credentials: { appId: "cli_1", appSecret: "sec", domain: "lark" } }],
+  ["connect.takeover", { station: "ws/st1", id: "cn-1", origin: "st2", kind: "slack", credentials: { botToken: "xoxb-1", appToken: "xapp-1" }, confirmRotate: true }],
+  ["connect.drain", { station: "ws/st2", to: "st1" }],
   ["connect.bindSession", { station: "ws/st1", connect: "cn-1", session: "s-1", title: "Bound" }],
   ["feishu.register", { station: "ws/st1", domain: "feishu", name: "Bot", requireMention: true }],
   ["feishu.cancelRegistration", { station: "ws/st1", id: "reg-1" }],
@@ -1053,9 +1058,10 @@ test("W27d Real node:sqlite E2E: GET /lock + SSE event: lock + GET /chats?marks=
     assert.equal(c56Json.muted, false, "chat.json muted reset to false on scoped clear");
 
     // P0 guardrails verified in real SQLite: Cloud ops & read-only GET ops rejected with 0 changing rows and 0 station requests!
-    assert.ok(res.cloudErr.includes("cloud_transport_required"), `workspace.create error: ${res.cloudErr}`);
-    assert.ok(res.peekErr.includes("read_op_not_mutation"), `file.peek error: ${res.peekErr}`);
-    assert.ok(res.memErr.includes("read_op_not_mutation"), `memory.get error: ${res.memErr}`);
+    // (an account this core holds no session of: signed_out; reads whose answer the TS core shapes: unsupported)
+    assert.ok(res.cloudErr.includes("signed_out"), `workspace.create error: ${res.cloudErr}`);
+    assert.ok(res.peekErr.includes("unsupported"), `file.peek error: ${res.peekErr}`);
+    assert.ok(res.memErr.includes("unsupported"), `memory.get error: ${res.memErr}`);
     assert.equal(res.guardLeakedReq, false, "0 requests leaked to tr1 for Cloud/GET ops");
     const changingRows = nodeSql.all("SELECT count(*) FROM changing");
     assert.equal(changingRows[0][0], 0, "0 rows written to SQLite changing table for Cloud/GET ops");

@@ -1,0 +1,46 @@
+import "base_codec"
+import "host_upkeep"
+import "station_ops"
+
+test "screen service quotes its binary and names the requesting Windows user" {
+  let path = "C:\\Users\\Lin's files\\stillfail-screen-svc.exe"
+  let install = screen_service_script(path,true,"S-1-5-21-12",true)
+  debug_assert(install.contains("-FilePath 'C:\\Users\\Lin''s files\\stillfail-screen-svc.exe'"),"path remains one argument")
+  debug_assert(install.contains("@('install', '--user-sid', 'S-1-5-21-12')"),"the service is bound to the station's user")
+  debug_assert(install.contains("-Verb RunAs"),"a limited administrator is shown UAC")
+  debug_assert(install.contains("NativeErrorCode -eq 1223"),"UAC refusal has its own result")
+  let uninstall = screen_service_script(path,false,"S-1-5-21-12",false)
+  debug_assert(uninstall.contains("@('uninstall')") && !uninstall.contains("-Verb RunAs"),"an elevated account can remove the service")
+}
+
+test "screen service overview projects installation, capture state and member authority independently" {
+  let service = ScreenService::new()
+  let words = host_upkeep::Words::{lang:station_ops::Lang::En,product:station_ops::stillfail_product()}
+  debug_assert(service.request("{\"on\":true}",false,words).status == 403,"members cannot install a service")
+  debug_assert(service.request("{",true,words).status == 400,"reject malformed JSON")
+  debug_assert(service.request("{\"on\":\"yes\"}",true,words).status == 400,"reject a non-boolean switch")
+  let state = service.state.lock()
+  service.state.set(ScreenServiceState::{..state,queued:true})
+  service.state.unlock()
+  debug_assert(service.request("{\"on\":false}",true,words).status == 409,"one installer at a time")
+  let installed = ScreenServiceProbe::{binary:"service.exe",elevated:false,admin:true,sid:"S-1-5-21-12",installed:true,running:true}
+  service.set_probe(installed,"",done=true)
+  let overview = service.view(false)
+  debug_assert(base_codec::json_get(overview,"on") is Some(Bool(true)),"the installed service is enabled")
+  debug_assert(base_codec::json_get(overview,"running") is Some(Bool(true)),"the service is running")
+  debug_assert(base_codec::json_get(overview,"manage") is Some(Bool(false)),"a member cannot manage the installed service")
+  debug_assert(base_codec::json_get(overview,"step").is_none(),"the installer is no longer pending")
+  service.set_probe(ScreenServiceProbe::{..installed,binary:"",admin:false,installed:false,running:false},"",done=true)
+  let absent = service.view(true)
+  debug_assert(base_codec::json_get(absent,"available") is Some(Bool(false)),"the binary lookup found no installer")
+  debug_assert(base_codec::json_get(absent,"canChange") is Some(Bool(false)),"the unavailable service cannot be changed")
+}
+
+test "screen service verifies installation and distinguishes timeout from declined UAC" {
+  debug_assert(screen_service_failure(Ok("0\r\n"),false,true) == "","the requested state was reached")
+  debug_assert(screen_service_failure(Ok("0"),false,false) == "error","exit zero alone is not a successful change")
+  debug_assert(screen_service_failure(Ok("5"),false,false) == "error","nonzero installer exit")
+  debug_assert(screen_service_failure(Ok("4"),false,false) == "declined","the user declined elevation")
+  debug_assert(screen_service_failure(Err("deadline"),true,false) == "unanswered","no UAC response by the deadline")
+  debug_assert(screen_service_failure(Err("cannot spawn"),false,false) == "error","a failed launch did not run until the deadline")
+}

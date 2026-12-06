@@ -52,6 +52,14 @@ test("a_card_restated_by_an_edit_replaces_the_posts_unedited", () => {
   assert.equal(m.editedAt, null, "the same words: not an edit of them");
 });
 
+test("an_attachment_only_edit_updates_attachments_without_marking_edited", () => {
+  const original = message(1, "看看截图");
+  const resolved = change(2, "edit", 1, "看看截图");
+  const [m] = merge([original, resolved]) as J[];
+  assert.deepEqual(m.attachments, [{ name: "b.png" }]);
+  assert.equal(m.editedAt, null, "attaching deferred files does not mark the message edited");
+});
+
 test("a_notice_about_a_profile_says_which", () => {
   const notice = { ...message(1, "⚠️ 认证失败"), authorKind: "ember", profile: "cc" };
   const merged = merge([notice, message(2, "二")]) as J[];
@@ -118,6 +126,10 @@ test("it_says_the_call_it_runs_or_its_reply_or_where_the_turn_stands", () => {
   assert.equal(doing("mcp__stillfail__station_task", JSON.stringify({ station: willow, action: "get", key: "lint" }), { stations }), "查看 Willow 上的 lint");
   assert.equal(doing("mcp__stillfail__station_task", JSON.stringify({ station: willow, action: "list" })), "列出 另一台 station 上的任务");
   assert.equal(doing("mcp__stillfail__station_file", JSON.stringify({ station: willow, key: "k", direction: "download", path: "out/shot.png", local: "/w/shot.png" }), { stations }), "从 Willow 下载 shot.png");
+  assert.equal(doing("mcp__stillfail__station_file", JSON.stringify({ station: willow, key: "k", direction: "upload", path: "D:\\Work\\out\\shot.png", local: "C:\\w\\shot.png" }), { stations }), "上传 shot.png 到 Willow");
+  assert.equal(doing("mcp__stillfail__phone_send", JSON.stringify({ path: "C:\\Users\\alice\\apk\\app.apk" })), "发送文件到手机 app.apk");
+  assert.equal(doing("Read", JSON.stringify({ file_path: "D:\\Work\\src\\main.ts" })), "读取 main.ts");
+  assert.equal(doing("File D:\\Work\\src\\view.ts", "{}"), "读取 view.ts");
   assert.equal(doing("ToolSearch", '{"query":"select:mcp__stillfail__secret_list,mcp__stillfail__station_task","max_results":2}'), "加载工具 secret_list、station_task");
   assert.equal(told("ToolSearch", '{"query":"notebook jupyter"}'), null);
   assert.equal(epochMs("1970-01-02T00:00:01.500Z"), 86_401_500);
@@ -266,7 +278,7 @@ test("the_badge_counts_as_the_prefs_say", () => {
 });
 
 test("a_phones_bottom_bars_read_whole_from_what_is_kept", () => {
-  const two = { sets: [["chats", "files", "profiles", "stations"], ["remote", "archive", "usage", "connects"]], current: 0 };
+  const two = { sets: [["chats", "profiles", "stations", "files"], ["remote", "archive", "usage", "connects"]], current: 0 };
   assert.deepEqual(barsOf(undefined), two, "nothing kept: the two default bars");
   assert.deepEqual(barsOf({ sets: [], current: 0 }), two, "no bar left: the default");
   assert.deepEqual(barsOf({ sets: [["files", "nope", "files", "chats", "usage", "archive", "stations"]], current: 3 }), { sets: [["files", "chats", "usage", "archive"]] , current: 0 },

@@ -22,6 +22,7 @@ import { PENDING_MOST, type Pending } from "../src/lock-pending.ts";
 import type { Topic } from "../src/protocol.ts";
 import { PAGE } from "../src/station/channel-kinds.ts";
 import { localDay } from "../src/views/usage.ts";
+import { workloadWindow } from "../src/views/usage-workload.ts";
 import { MOVE_PAGE, MOVE_SHOWN_MOST, freeText, moveLimit, moveShown, moveWhy } from "../src/move.ts";
 import { hostOf, link, overview, rows, sessions, threads, workspace } from "./views-rig.ts";
 
@@ -296,7 +297,7 @@ function profileOf(now: number, station: number, n: number, kind: string, k: num
   const home = `/Users/${owner.email.split("@")[0]}/.stillfail/profiles/${id}`;
   const used = Array.from({ length: (n * 3) % 5 }, (_, j) => `k-${STATIONS[station]!.id}-${(n * 7 + j * 11) % ROWS_UP}`);
   const base = {
-    id, home, homeExists: true, named: [] as string[], env: [] as J[], usedBy: used, machine: false, enabled: n !== 19, fast: false, backgroundOnMessage: true, ...(k === 1 ? { maxConcurrentSessions: 8 } : {}), login: null,
+    id, home, homeExists: true, named: [] as string[], env: [] as J[], usedBy: used, machine: false, enabled: n !== 19, fast: false, backgroundOnMessage: true, ...(k === 1 ? { maxConcurrentSessions: 8 } : {}), ...(station === 0 && kind === "claude" && k === 1 ? { withheld: ["ws-other"] } : {}), login: null,
     workspaces: [] as string[], serves: true,
   };
   // (one Claude subscription of the workspace's signed out: its check says so, it has no allowance)
@@ -347,14 +348,14 @@ function profileOf(now: number, station: number, n: number, kind: string, k: num
     case "openrouter":
       return {
         ...base, name: k === 0 ? "OpenRouter" : "OpenRouter · 实验", runtime: "claude", runtimes: ["claude", "codex"], access: { kind: "api-provider", key: "sk-or-v1-…9e1c", provider: "openrouter" },
-        // (one named by hand that OpenRouter does not list: what can be taken off)
-        model: "anthropic/claude-sonnet-5", models: [...ROUTER_MODELS, "deepseek/deepseek-v4-1"], named: [...ROUTER_MODELS.slice(0, 4), "deepseek/deepseek-v4-1"], loginCommand: "",
+        // (one named by hand that OpenRouter does not list: what can be taken off; one disabled on this profile)
+        model: "anthropic/claude-sonnet-5", models: [...ROUTER_MODELS.slice(0, -1), "deepseek/deepseek-v4-1"], named: [...ROUTER_MODELS.slice(0, 4), "deepseek/deepseek-v4-1"], disabledModels: ROUTER_MODELS.slice(-1), loginCommand: "",
         check: check(now, ROUTER_MODELS, "可用 · 列出了 312 个模型", { decision: { state: "ok", detail: "可用于自动决策：google/gemini-4-flash", model: "google/gemini-4-flash", provider: "openrouter" } }),
         quota: { state: "ok", credits: { hasCredits: true, unlimited: false, balance: "$41.18" }, windows: [], checkedAt: now - 15 * MIN },
       };
     case "anthropic":
       return {
-        ...base, name: "Anthropic API", runtime: "claude", runtimes: ["claude"], access: { kind: "anthropic-api", key: "sk-ant-api03-…Qx7A" }, model: "claude-sonnet-5", models: CLAUDE_MODELS.slice(0, 3), loginCommand: "",
+        ...base, name: "Anthropic API", runtime: "claude", runtimes: ["claude"], access: { kind: "anthropic-api", key: "sk-ant-api03-…Qx7A" }, model: "claude-sonnet-5", models: CLAUDE_MODELS.slice(0, 2), disabledModels: CLAUDE_MODELS.slice(2, 3), loginCommand: "",
         check: check(now, CLAUDE_MODELS.slice(0, 3), "可用 · API key", { modelEfforts: efforts("claude", CLAUDE_MODELS.slice(0, 3), CLAUDE_EFFORTS) }), quota: { state: "unsupported", windows: [], checkedAt: now - 15 * MIN },
       };
     case "opencode":
@@ -398,6 +399,14 @@ function connectsOf(station: number): J[] {
     // (the first of each station's made by the viewer, the workspace's owner, who set up its Slack: `connects mine`)
     createdBy: n === 1 ? { id: PEOPLE[0].email, name: PEOPLE[0].name } : { id: pick(PEOPLE, station + n).email, name: pick(PEOPLE, station + n).name }, sessions: 30 + station * 7 + n * 3, session: n === 2 ? `k-${s.id}-3` : null,
     ...(station === 0 && n === 1 ? { startsOnStations: [STATIONS[0]!.id, STATIONS[1]!.id] } : {}),
+    // (the decision models its automatic run may ask, and the third's on, not the one the pages open: station
+    // sessions/model-tiers.ts)
+    autoModels: [{ id: "jev-latest", name: "Jev" }, { id: "qwen3.6-flash", name: "Qwen3.6 Flash" }],
+    ...(n === 3 ? { bind: { runtime: "claude", model: "claude-opus-5-5", effort: "high", profile: null, auto: { decisionModel: "jev-latest", tiers: {
+      low: { runtime: "codex", model: "gpt-6-astra", effort: "low", profile: null },
+      medium: { runtime: "claude", model: "claude-opus-5-5", effort: "high", profile: null },
+      high: { runtime: "claude", model: "claude-opus-5-5", effort: "max", profile: null },
+    } } } } : {}),
   });
   const feishu: J = {
     id: "c-feishu-1", name: "飞书助手", team: null, enabled: true, kind: "feishu", mode: "multi-session", requireMention: true, bind: { runtime: "claude", model: null, effort: null, profile: null },
@@ -481,6 +490,8 @@ export function overviewOf(now: number, station: number): J {
         : { runtime: "codex", installed: true, loggedIn: false, usable: true, text: "Codex 未登录" },
     ],
     sharing: true,
+    profileDisabledModels: true,
+    profileWithheld: true,
     consoleSignIn: true,
     accountSubsets: true,
     updates: [
@@ -812,7 +823,8 @@ export function outlinedEdit(base: number, at: number): [number, J] {
 function detailOf(now: number, key: string, i: number): J {
   return {
     session: sessionOf(now, 0, key, i),
-    threads: [threadOf(now, 0, 0)],
+    // (the chat's agent in the Slack thread it posts to too, `transcriptOf`)
+    threads: [threadOf(now, 0, 0), ...(key === CHAT.keys[0] ? [threadOf(now, 0, 1)] : [])],
     // (its jobs, as station/src/read/sessions.ts gives them with the session)
     jobs: jobsOf(now, 0).filter((j) => j.session === key),
     turns: Array.from({ length: 40 }, (_, t) => ({ id: `turn-${key}-${t}`, kind: "chat", outcome: "done", declared: "final", ending: "all_done", detail: null, startedAt: now - (40 - t) * 30 * MIN, endedAt: now - (40 - t) * 30 * MIN + 9 * MIN })),
@@ -929,16 +941,61 @@ export function resourcesOf(now: number, station: number, more = 0): J {
   };
 }
 
+// ── its accounts' last hours (GET /profiles/pace): the cache statistic ──
+
+/// The (runtime, model) pairs whose main calls the stations count, as a workspace that runs on every runtime has them:
+/// a model on two runtimes is two rows, and the overview's rows are capped (model-cache.ts CACHE_ROWS_MOST).
+export const CACHE_MODELS: [string, string][] = [
+  ["claude", "claude-opus-5-5"], ["claude", "claude-fable-5-2[1m]"], ["claude", "claude-sonnet-5-5"], ["agy", "claude-opus-5-5"],
+  ["agy", "gemini-4-neon"], ["agy", "gemini-4-hydrogen-high"], ["codex", "gpt-6.2-sol"], ["codex", "gpt-6.1-terra"], ["kiro", "claude-sonnet-5-5"],
+  ["grok", "grok-5-code"], ["cursor", "composer-2"], ["devin", "swe-2"], ["hermes", "anthropic/claude-opus-5.5"], ["pi", "openrouter/kimi-k3"],
+];
+
+/// One station's GET /profiles/pace: every hour of PACE_HOURS and every quarter of the last 8 hours of each pair it ran.
+function paceOf(now: number, station: number): J {
+  const nowHour = Math.floor(now / 3_600_000);
+  const bucket = (at: number, i: number, runtime: string, model: string) => {
+    const totalIn = 2_000_000 + ((at * 7919 + i * 104729) % 9_000_000);
+    const cont = 20 + ((at + i) % 60);
+    const drop = (at + i) % 9;
+    return { at, model, runtime, totalIn, cacheRead: Math.round(totalIn * (0.6 + ((at + i) % 35) / 100)), cont, drop,
+      dropHot: Math.floor(drop / 2), dropTtl: drop - Math.floor(drop / 2) - (drop > 2 ? 1 : 0), dropSwitch: drop > 2 ? 1 : 0,
+      expTok: cont * 90_000, lostTok: drop * 80_000, ...(i % 7 === 6 ? {} : { penaltyUsd: Math.round(drop * 0.31 * 1e6) / 1e6 }) };
+  };
+  const pairs = CACHE_MODELS.filter((_, i) => i % 4 !== station % 4 || i < 3);
+  const cacheHours: J[] = [];
+  for (let h = nowHour - 192; h <= nowHour; h++) pairs.forEach(([runtime, model], i) => cacheHours.push(bucket(h, i, runtime, model)));
+  const cacheQuarters: J[] = [];
+  for (let q = (nowHour - 8) * 4; q <= Math.floor(now / 900_000); q++) pairs.forEach(([runtime, model], i) => cacheQuarters.push(bucket(q, i, runtime, model)));
+  return { nowAt: now, fromHour: nowHour - 192, profiles: {}, speedHours: [], speedQuarters: [], cacheHours, cacheQuarters };
+}
+
 // ── all of it, as the stations' topics hold it ──
 
 /// Each topic of the workspace with what it holds: what `set` puts in the rig, in an order a core could have it come;
 /// the chat with the last `chat` of its messages read.
 /// The workspace as still.fail cloud lists it (`/v1/workspaces/:id`): its stations and members.
 function workspaceOf(now: number): J {
+  const ownOwner = { name: PEOPLE[0].name, email: PEOPLE[0].email };
+  const peerOwners = [
+    { name: PEOPLE[1].name, email: PEOPLE[1].email },
+    { name: PEOPLE[2].name, email: PEOPLE[2].email },
+  ];
+  // Two stations per copy (`willow`, `studio`) are shared with peer workspaces so `station_memberships` and repeated
+  // owner lists are weighed in `topic-bytes.test.ts` and `topic-work.test.ts` (single-workspace stations are omitted).
+  const shared = STATIONS.filter((s) => s.id.startsWith("willow") || s.id.startsWith("studio"));
   return {
     id: "ws", name: "Acme", role: "owner",
     stations: STATIONS.map((s, i) => ({ id: s.id, name: s.name, last_seen: Math.trunc(now / 1000) - (i < UP_COUNT ? 5 : 3 * 86400), version: "0.1.7018", ...(s.emoji ? { emoji: s.emoji } : {}) })),
     members: PEOPLE.map((p, i) => ({ sub: p.sub, email: p.email, name: p.name, role: i === 0 ? "owner" : i < 3 ? "admin" : "member", picture: i % 2 === 0 ? slackPicture(i) : "" })),
+    station_memberships: shared.map((s, i) => ({
+      id: s.id,
+      workspaces: [
+        { workspace_name: "Acme", home: true, here: true, owners: [ownOwner] },
+        { workspace_name: OTHER_WORKSPACE.name, home: false, owners: [ownOwner] },
+        ...(i % 2 === 0 ? [{ workspace_name: "周末项目", home: false, owners: peerOwners }] : []),
+      ],
+    })),
   };
 }
 
@@ -959,6 +1016,7 @@ export function fixture(now: number, chat = CHAT_MESSAGES): [Topic, unknown][] {
       out.push([{ topic: "stationUsage", station: at }, usageOf(now, st)]);
       out.push([{ topic: "jobs", station: at }, jobsOf(now, st)]);
       out.push([{ topic: "stationResources", station: at }, resourcesOf(now, st)]);
+      out.push([{ topic: "profilePace", station: at }, paceOf(now, st)]);
     }
   }
   out.push([{ topic: "thread", station: CHAT.station, thread: CHAT.thread }, chatPage(now, chat)]);
@@ -1559,6 +1617,19 @@ export const OWN_LOCK: Entry[] = (() => {
 
 /// The owner's vault in the workspace with no safe mode: `个人`, keyed for both their devices, on Maple.
 export const PERSONAL_VAULT = `v_01J${"A".repeat(23)}`;
+const WORKSPACE_VAULT = `v_01J${"B".repeat(23)}`;
+const DISC_VAULT = `v_01J${"C".repeat(23)}`;
+const LINA_LOG = keyOf32(fixed(0x7a));
+const LINA_SIGNER = keyOf32(fixed(0x7b));
+const LINA_DEVICE = keyOf32(fixed(0x7c)).hex;
+const LINA_BOX = boxPublic(fixed(0x7d));
+const LINA_CHAIN: Entry[] = (() => {
+  const e = {
+    v: 1 as const, ws: "person:s2", seq: 0, prev: null, at: 1_790_000_010, kind: "genesis",
+    body: { sub: "s2", device: { key: LINA_LOG.id, id: LINA_DEVICE, label: "macos still.fail · Lina Park 的 MacBook Air", sign_key: LINA_SIGNER.id } },
+  };
+  return [{ ...e, sig: { key: LINA_LOG.id, alg: "Ed25519" as const, sig: LINA_LOG.signBytes(lockBytes(entryHash(e))) } } as Entry];
+})();
 const itemId = (i: number) => `i_01J${"A".repeat(21)}${String(i).padStart(2, "0")}`;
 const VAULT_KEY = fixed(0x79);
 /// Their secrets: some dozens, each with how agents may ask for it (its listing, in the clear), what it holds sealed
@@ -1574,11 +1645,15 @@ function certOf(device: string, box: string, signer: ReturnType<typeof keyOf32>,
 }
 function vaultRecord(now: number): J {
   const secs = Math.floor(now / 1000);
-  const certs = [certOf(VAULT_DEVICE, VAULT_BOX, VAULT_SIGNER, secs - 30 * 86400), certOf(PHONE_DEVICE, PHONE_BOX, PHONE_SIGNER, secs - 29 * 86400)];
+  const certs = [certOf(VAULT_DEVICE, VAULT_BOX, VAULT_SIGNER, secs - 30 * 86400), certOf(PHONE_DEVICE, PHONE_BOX, PHONE_SIGNER, secs - 29 * 86400), certOf(LINA_DEVICE, LINA_BOX, LINA_SIGNER, secs - 2 * 86400)];
   const context = keyContext(PLAIN_WORKSPACE, PERSONAL_VAULT, 0);
-  const keys = certs.map((c, i) => ({ cert: c, wrapped: sealWith(c.box, VAULT_KEY, context, fixed(0x80 + i)) }));
+  const keys = certs.slice(0, 2).map((c, i) => ({ cert: c, wrapped: sealWith(c.box, VAULT_KEY, context, fixed(0x80 + i)) }));
   const vault = sign({ v: 1 as const, ws: PLAIN_WORKSPACE, id: PERSONAL_VAULT, seq: 3, owner: "s1", name: "个人", members: ["s1"], epoch: 0, keys, at: secs - 20 * 86400 }, TAG.vault, VAULT_SIGNER);
-  return { certs, vault };
+  const wsContext = keyContext(PLAIN_WORKSPACE, WORKSPACE_VAULT, 0);
+  const wsKeys = certs.slice(0, 2).map((c, i) => ({ cert: c, wrapped: sealWith(c.box, VAULT_KEY, wsContext, fixed(0x84 + i)) }));
+  const wsVault = sign({ v: 1 as const, ws: PLAIN_WORKSPACE, id: WORKSPACE_VAULT, seq: 1, owner: "s1", name: "团队", scope: "workspace" as const, members: ["s1"], epoch: 0, keys: wsKeys, at: secs - 10 * 86400 }, TAG.vault, VAULT_SIGNER);
+  const joinAsk = sign({ v: 1 as const, ws: PLAIN_WORKSPACE, vault: WORKSPACE_VAULT, sub: "s2", device: LINA_DEVICE, box: LINA_BOX, state: "pending" as const, at: secs - 600 }, TAG.join, LINA_SIGNER);
+  return { certs, vault, wsVault, joinAsk };
 }
 function itemOf(now: number, i: number, at: number): J {
   // (the one added later, `vaultAdded`: a name of its own, among the others by its letter as a person's would be)
@@ -1600,7 +1675,7 @@ export function vaultItemsOf(now: number, count = VAULT_ITEMS): J {
 }
 function vaultOf(now: number): J {
   const secs = Math.floor(now / 1000);
-  const { certs, vault } = vaultRecord(now);
+  const { certs, vault, wsVault, joinAsk } = vaultRecord(now);
   // (two left of the plain library from before, on Maple, to be moved in: `plainLeft`)
   const plain = Object.fromEntries([0, 1].map((i) => {
     const name = pick(["Linear API key", "Notion integration"], i);
@@ -1620,9 +1695,19 @@ function vaultOf(now: number): J {
     hosts: ["api.github.com", "github.com"], box: VAULT_BOX, at: Math.floor((now - (i + 1) * 9 * MIN) / 1000), status: "pending", timeout: { kind: "idle", seconds: 3600 },
   });
   return {
-    vaults: { [PERSONAL_VAULT]: vault }, at: { [PERSONAL_VAULT]: "maple" }, boxes: Object.fromEntries(certs.map((c: J) => [c.device, c])),
+    vaults: { [PERSONAL_VAULT]: vault, [WORKSPACE_VAULT]: wsVault },
+    at: { [PERSONAL_VAULT]: "maple", [WORKSPACE_VAULT]: "maple" },
+    boxes: Object.fromEntries(certs.map((c: J) => [c.device, c])),
     requests: Object.fromEntries([0, 1, 2].map((i) => [`vr-${i}`, request(i)])), asked: { "vr-0": "maple", "vr-1": "willow", "vr-2": "studio" }, refused: {},
-    on: { [PERSONAL_VAULT]: Object.fromEntries(UP.map((_, st) => [STATIONS[st]!.id, { seq: 3, items: {} }])) }, keeps: UP.map((_, st) => STATIONS[st]!.id), hidden: {},
+    on: {
+      [PERSONAL_VAULT]: Object.fromEntries(UP.map((_, st) => [STATIONS[st]!.id, { seq: 3, items: {} }])),
+      [WORKSPACE_VAULT]: Object.fromEntries(UP.map((_, st) => [STATIONS[st]!.id, { seq: 1, items: {} }])),
+    },
+    keeps: UP.map((_, st) => STATIONS[st]!.id), hidden: {},
+    memberChains: { s2: LINA_CHAIN },
+    memberRoles: { s1: "owner", s2: "member", s3: "member" },
+    joins: { [WORKSPACE_VAULT]: { s2: joinAsk } },
+    discoverable: { [DISC_VAULT]: { summary: { id: DISC_VAULT, ws: PLAIN_WORKSPACE, name: "运维团队", scope: "workspace", owner: "s2", memberCount: 3, seq: 2, at: secs - 2 * 86400 }, from: ["maple"] } },
     plain, plainOn: ["maple"], plainLasts: { lasts: "chat", at: now - 5 * DAY },
     uses: Object.fromEntries(UP.map((_, st) => [`${STATIONS[st]!.id}/${PERSONAL_VAULT}`, uses(st)])),
   };
@@ -1728,7 +1813,71 @@ export function more(now: number): [Topic, unknown][] {
   out.push([{ topic: "stationSearch", station: CHAT.station, q: SEARCH, kind: "chat,message", limit: 200 }, subchatSearchOf(now)]);
   for (const [topic, value] of peeks(now)) out.push([topic, value]);
   for (const asked of MOVES_ASKED) out.push([{ topic: "stationMove", station: CHAT.station, ...asked }, moveOf(now, asked)]);
+  for (const days of [7, 30] as const) {
+    const w = workloadWindow(days, undefined, now, () => 0);
+    for (const [st, at] of UP.entries()) {
+      out.push([{ topic: "stationWorkload", station: at, from: w.from, to: w.to, stepMs: w.stepMs }, workloadOf(now, st, days)]);
+    }
+  }
   return out;
+}
+
+/// What up station `st` answers `GET /usage/workload` for `days` (`7` or `30`), deterministic from `now`.
+export function workloadOf(now: number, st: number, days: 7 | 30, bump = 0): J {
+  const w = workloadWindow(days, undefined, now, () => 0);
+  const info = STATIONS[st]!;
+  const memTotalKib = info.memGb * 1024 * 1024;
+  const hostSince = st === 2 ? now - 12 * DAY : now - 35 * DAY;
+  const buckets: J[] = [];
+  let idx = 0;
+  for (let b0 = w.from; b0 < w.to; b0 += w.stepMs, idx++) {
+    const b1 = Math.min(b0 + w.stepMs, w.to);
+    const started = b0 < now;
+    const isCurrent = started && b1 > now;
+    const wave = (idx * 7 + st * 3) % 11;
+    const agentAvgMilli = started ? (wave % 3 === 0 ? 0 : 600 + wave * 320 + (isCurrent && st === 0 ? 500 * bump : 0)) : 0;
+    const jobAvgMilli = started && wave % 4 !== 0 ? 250 + (wave % 5) * 280 : 0;
+    const taskAvgMilli = started && wave % 5 === 2 ? 400 + st * 150 : 0;
+    const agentPeak = agentAvgMilli > 0 ? Math.max(1, Math.ceil(agentAvgMilli / 900)) : 0;
+    const jobPeak = jobAvgMilli > 0 ? Math.max(1, Math.ceil(jobAvgMilli / 800)) : 0;
+    const taskPeak = taskAvgMilli > 0 ? Math.max(1, Math.ceil(taskAvgMilli / 800)) : 0;
+    const totalPeak = started ? agentPeak + jobPeak + taskPeak + (isCurrent && st === 0 ? bump : 0) : 0;
+    const hasHost = started && b1 > hostSince;
+    const complete = hasHost && b0 >= hostSince && b1 <= now;
+    const cpuBase = Math.min(info.cpus * 950, 1200 + wave * 650 + st * 400 + (isCurrent && st === 0 ? 800 * bump : 0));
+    const cpuPeak = Math.min(info.cpus * 1000, cpuBase + 1800);
+    const memRatio = st === 1 && wave === 9 ? 0.92 : 0.42 + (wave * 0.035);
+    const memBase = Math.round(memTotalKib * Math.min(0.88, memRatio - 0.06)) + (isCurrent && st === 0 ? 256 * 1024 * bump : 0);
+    const memPeak = Math.round(memTotalKib * Math.min(0.96, memRatio));
+    buckets.push({
+      at: b0,
+      end: b1,
+      agentAvgMilli,
+      agentPeak,
+      jobAvgMilli,
+      jobPeak,
+      taskAvgMilli,
+      taskPeak,
+      totalPeak,
+      cpuAvgMilli: hasHost ? cpuBase : null,
+      cpuPeakMilli: hasHost ? cpuPeak : null,
+      cpuComplete: complete,
+      memAvgKib: hasHost ? memBase : null,
+      memPeakKib: hasHost ? memPeak : null,
+      memComplete: complete,
+    });
+  }
+  return {
+    from: w.from,
+    to: w.to,
+    stepMs: w.stepMs,
+    asOf: Math.min(w.to, Math.max(w.from, now)),
+    standingCount: st === 0 ? 2 : 0,
+    hostSince,
+    cpus: info.cpus,
+    memTotalKib,
+    buckets,
+  };
 }
 
 export function subchatSearchOf(now: number, seq = 2): J {
@@ -1850,6 +1999,39 @@ function peeks(now: number): [Topic, unknown][] {
     [{ topic: "filePeek", station: at, key, path: PEEKS.picture }, { path: `/Users/maple/.stillfail/sessions/chat/${key}/workspace/${PEEKS.picture}`, name: "bench-full.png", size: 256 * 1024, mtime: now - HOUR, type: "image/png", kind: "image", image: { type: "image/png", data: noise(256 * 1024, 3) } }],
     [{ topic: "filePeek", station: at, key, path: PEEKS.text }, { path: `/Users/maple/src/app/${PEEKS.text}`, name: "views.ts", size: 212_331, mtime: now - 2 * HOUR, type: "text/plain", kind: "text", lines: { start: 1, text: Array.from({ length: 12 }, (_, i) => `${"  ".repeat(i % 4)}${pick(LINES, i)}`.slice(0, 240) + (i % 3 === 0 ? "…" : "")) } }],
     [{ topic: "messagePeek", station: at, thread: PEEKS.message.thread, seq: PEEKS.message.seq }, { entries: [{ thread: PEEKS.message.thread, n: PEEKS.message.seq, kind: "message", ts: `${PEEKS.message.thread}.${PEEKS.message.seq}`, authorKind: "agent", author: keyOf(0, 12), authorName: null, text: LONG.join("\n\n"), at: now - 5 * HOUR }], end: true }],
+    [{ topic: "chatPeek", station: at, session: key }, {
+      id: key,
+      session: key,
+      thread: PEEKS.message.thread,
+      title: "Opus 代码评审：列表行高首帧优化 PR #5244",
+      agents: [{ runtime: "claude", agentText: "Claude Code · Opus 5.5" }],
+      last: { seq: PEEKS.message.seq, by: { mine: false }, preview: "结论 列表掉帧的根因是每一帧都在重新测量行高，已修复并补齐基准。" },
+      unread: false,
+      station: at,
+      stationName: "Maple",
+      archived: true,
+      lastActiveAt: now - 5 * HOUR,
+      people: [{ id: PEOPLE[0].email, email: PEOPLE[0].email, shown: { name: PEOPLE[0].name, mine: true } }],
+      tags: ["ui"],
+      xshare: { to: [OTHER_WORKSPACE.id], write: false },
+      foundMarks: [{ from: 0, to: 2 }],
+      decision: {
+        seq: PEEKS.message.seq,
+        title: "确认归档",
+        options: [{ label: "归档" }],
+        card: {
+          type: "options",
+          options: [{ label: "归档" }],
+          vaultAsk: {
+            name: "stripe",
+            reason: "测试调用",
+            mode: "proxy",
+            hosts: ["api.stripe.com"],
+            saveTargets: [{ id: "personal", name: "个人" }],
+          },
+        },
+      },
+    }],
   ];
 }
 

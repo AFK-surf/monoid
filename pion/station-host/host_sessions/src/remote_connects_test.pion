@@ -1,0 +1,295 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn rc_test_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-rc-" + tag + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir rc test dir")
+  dir
+}
+
+fn rc_test_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install schema")
+  db
+}
+
+fn rc_msg_event(channel : String, ts : String, text : String, addressed : Bool) -> base_codec::Json {
+  base_codec::json_obj([
+    ("type", base_codec::json_str("message")),
+    (
+      "message",
+      base_codec::json_obj([
+        ("channel", base_codec::json_str(channel)),
+        ("ts", base_codec::json_str(ts)),
+        ("threadTs", base_codec::json_str(ts)),
+        ("user", base_codec::json_str("U1")),
+        ("text", base_codec::json_str(text)),
+        ("addressed", base_codec::json_bool(addressed)),
+      ]),
+    ),
+  ])
+}
+
+test "kept replay enforces local connect config ownership and workspace isolation" {
+  let data = rc_test_dir("kept")
+  let db = rc_test_db()
+  let cfg = "{\"connects\":[{\"id\":\"sl-migrated@origin1\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}},{\"id\":\"sl-home\",\"kind\":\"feishu\",\"requireMention\":false,\"bind\":{\"runtime\":\"claude\"}}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), mode=384), "write config")
+  // Also seed a remote-connects.json entry for another connect not in local config.json.
+  let remote_desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("team", base_codec::json_str("T_REM")),
+  ])
+  debug_assert(remote_connect_learn(data, "sl-only-remote@origin2", "peer-2", remote_desc).is_ok(), "learn remote")
+
+  // 1. Cross-workspace unauthorized kept replay for local connect (ws_b != ws_a) is rejected.
+  let bad_ws_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("sl-migrated")), ("origin", base_codec::json_str("origin1"))])),
+    ("kept", base_codec::json_bool(true)),
+    ("event", rc_msg_event("C1", "100.1", "cross-ws-inject", true)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_home"), 1700001000000L, "peer-b", "ws_b", bad_ws_req) == Err("no such connect"), "reject cross-ws kept replay")
+
+  // 2. kept replay for a connect only in remote-connects.json (not owned locally) is rejected.
+  let remote_only_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("sl-only-remote")), ("origin", base_codec::json_str("origin2"))])),
+    ("kept", base_codec::json_bool(true)),
+    ("event", rc_msg_event("C1", "100.2", "remote-cache-kept", true)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_home"), 1700001000100L, "peer-2", "ws_a", remote_only_req) == Err("no such connect"), "reject kept replay for non-local connect")
+
+  // 3. Legitimate kept replay for migrated local connect in matching workspace succeeds and persists under ws_a.
+  let ok_migrated_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("sl-migrated")), ("origin", base_codec::json_str("origin1"))])),
+    ("kept", base_codec::json_bool(true)),
+    ("described", base_codec::json_obj([("team", base_codec::json_str("T1"))])),
+    ("event", rc_msg_event("C1", "100.3", "migrated-ok", true)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_home"), 1700001000200L, "origin1", "ws_a", ok_migrated_req) == Ok(true), "accept legitimate migrated kept replay")
+  match db.first("SELECT ws FROM sessions WHERE connect='sl-migrated@origin1' LIMIT 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "ws") == "ws_a", "session workspace matches ws_a")
+    _ => panic("migrated session missing")
+  }
+
+  // 4. Local connect without explicit workspace inherits home workspace: accepts ws_home, rejects ws_a.
+  let home_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("sl-home")), ("origin", base_codec::json_str("here-st"))])),
+    ("kept", base_codec::json_bool(true)),
+    ("event", rc_msg_event("C2", "100.4", "home-ok", false)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_home"), 1700001000300L, "peer-h", "ws_a", home_req) == Err("no such connect"), "reject home connect under ws_a")
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_home"), 1700001000400L, "peer-h", "ws_home", home_req) == Ok(true), "accept home connect under ws_home")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "decode_remote_post_ts unwraps Node remote.ts {result: ts} envelope and rejects invalid replies" {
+  debug_assert(decode_remote_post_ts(base_codec::json_obj([("result", base_codec::json_str("1800.000200"))])) == Ok("1800.000200"), "string result")
+  debug_assert(decode_remote_post_ts(base_codec::json_obj([("result", base_codec::json_num(42.0))])) == Ok("42"), "numeric result")
+  debug_assert(decode_remote_post_ts(base_codec::json_str("1800.000200")).is_err(), "bare string rejected")
+  debug_assert(decode_remote_post_ts(base_codec::json_obj([("result", base_codec::json_str(""))])).is_err(), "empty string rejected")
+  debug_assert(decode_remote_post_ts(base_codec::json_obj([("result", base_codec::json_null())])).is_err(), "null result rejected")
+  debug_assert(decode_remote_post_ts(base_codec::json_obj([("result", base_codec::json_obj([]))])).is_err(), "nested object rejected")
+  debug_assert(decode_remote_post_ts(base_codec::json_obj([])).is_err(), "missing result rejected")
+}
+
+test "connect.event ACKs legitimate ignored events but propagates SQLite persistence errors" {
+  let data = rc_test_dir("sqlerr")
+  let db = rc_test_db()
+  let described = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("team", base_codec::json_str("T1")),
+    ("requireMention", base_codec::json_bool(true)),
+  ])
+  // Non-mention on new thread is legitimately ignored -> Ok(false) (ACKed).
+  let ignored_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("sl-rem")), ("origin", base_codec::json_str("peer-1"))])),
+    ("described", described),
+    ("event", rc_msg_event("C9", "200.1", "chatter", false)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_a"), 1700001000000L, "peer-1", "ws_a", ignored_req) == Ok(false), "ignored event returns Ok(false)")
+
+  // Make SQLite read-only so writing fails -> must return Err (refuse ACK).
+  debug_assert(db.exec("PRAGMA query_only = ON").is_ok(), "set query_only")
+  let write_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("sl-rem")), ("origin", base_codec::json_str("peer-1"))])),
+    ("described", described),
+    ("event", rc_msg_event("C9", "200.2", "must-persist", true)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_a"), 1700001000100L, "peer-1", "ws_a", write_req).is_err(), "SQLite write error propagates as Err")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "remote_connect_post respects caller CancelToken and mesh stop instead of hanging" {
+  let data = rc_test_dir("cancel")
+  let described = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("team", base_codec::json_str("T1")),
+  ])
+  debug_assert(remote_connect_learn(data, "sl-rem@peer-1", "peer-1", described).is_ok(), "learn remote")
+  let plane = host_mesh::PlaneInbox::new()
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  let t0 = clock_monotonic_us()
+  let res = remote_connect_post(stop, Some(plane), data, "ws_a", "sl-rem@peer-1", "C1", "300.1", "hello", None, [])
+  let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+  debug_assert(res == Some(Err("station stopping")), "cancelled remote post returns Err immediately")
+  debug_assert(elapsed_ms < 1000L, "returned promptly")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "remote connect rejects cross-workspace overwrite and blocks mismatched want_ws post before any RPC" {
+  let data = rc_test_dir("wsbind")
+  let desc_a = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("team", base_codec::json_str("T_A")),
+  ])
+  let desc_b = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws_b")),
+    ("team", base_codec::json_str("T_B")),
+  ])
+  // Learn local ID under ws_a; another workspace attempting to overwrite the same local ID is refused.
+  debug_assert(remote_connect_learn(data, "sl-dup@peer-1", "peer-1", desc_a).is_ok(), "learn ws_a")
+  debug_assert(remote_connect_learn(data, "sl-dup@peer-1", "peer-2", desc_b).is_err(), "reject ws_b overwrite")
+  match remote_connect_of(data, "sl-dup@peer-1") {
+    Some((st, d)) => debug_assert(st == "peer-1" && field(d, "workspace") == "ws_a", "ws_a binding preserved")
+    None => panic("expected ws_a binding")
+  }
+  // Even if remote-connects.json on disk is rebound to ws_b, an old session with want_ws=ws_a is refused BEFORE any RPC.
+  let rebound = base_codec::json_obj([
+    ("sl-dup@peer-1", base_codec::json_obj([("station", base_codec::json_str("peer-2")), ("described", desc_b)])),
+  ])
+  debug_assert(station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(rebound) + "\n").to_bytes(), mode=384), "write rebound cache")
+  let plane = host_mesh::PlaneInbox::new()
+  let stop = host_runtime::CancelToken::new()
+  let refused = remote_connect_post(stop, Some(plane), data, "ws_a", "sl-dup@peer-1", "C1", "400.1", "secret-from-ws-a", None, [])
+  debug_assert(refused == Some(Err("remote connect workspace mismatch")), "mismatched want_ws refused")
+  debug_assert(plane.input.try_recv().is_err(), "zero RPC enqueued on plane when workspace mismatches")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a queued Hub event reaches the local connector after import" {
+  let data = rc_test_dir("hub-import")
+  let db = rc_test_db()
+  let local = "support@hub.ws_a"
+  let cfg = "{\"connects\":[{\"id\":\"support@hub.ws_a\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":true,\"hubImported\":\"support\",\"bind\":{\"runtime\":\"claude\"}}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json",cfg.to_bytes(),mode=384),"seed imported connector")
+  let desc = base_codec::json_obj([("kind",base_codec::json_str("slack")),("workspace",base_codec::json_str("ws_a")),("team",base_codec::json_str("T1"))])
+  let request = base_codec::json_obj([("connect",base_codec::json_str("support@hub")),("described",desc),("event",rc_msg_event("C1","102.3","kept through import",true))])
+  debug_assert(handle_connect_event_db(db,data,"here-st",Some("ws_a"),1700001000000L,station_mesh::HUB_PEER,"ws_a",request,imported=Some(local)) == Ok(true),"drain queued event")
+  debug_assert(remote_connect_of(data,local).is_none(),"do not recreate the Hub surface")
+  match db.first("SELECT connect FROM sessions WHERE ws='ws_a' LIMIT 1",[]) {
+    Ok(Some(row)) => debug_assert(text_column(row,"connect") == local,"use the imported connector ID")
+    _ => panic("imported connector session missing")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "remote_connect_post rejects files outside session workspace before RPC" {
+  let data = rc_test_dir("wsfiles")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY, workspace TEXT)")
+  let ws_dir = data + "/sess_ws"
+  debug_assert(station_sys::mkdir_p(ws_dir), "mkdir ws_dir")
+  let outside = data + "/secret.txt"
+  debug_assert(station_sys::write_file_atomic(outside, "top-secret".to_bytes(), mode=384), "write outside")
+  let _ = db.run("INSERT INTO sessions(key, workspace) VALUES('s1', ?1)", [base_codec::json_str(ws_dir)])
+  db.close()
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("group")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("team", base_codec::json_str("grp")),
+  ])
+  debug_assert(remote_connect_learn(data, "grp@peer-1", "peer-1", desc).is_ok(), "learn")
+  let plane = host_mesh::PlaneInbox::new()
+  let stop = host_runtime::CancelToken::new()
+  match remote_connect_post(stop, Some(plane), data, "ws_a", "grp@peer-1", "s_1", "t_1", "hi", None, [outside], session="s1") {
+    Some(Err(e)) => debug_assert(e.contains("inside session workspace"), "must reject outside path: " + e)
+    _ => panic("expected Err for outside path")
+  }
+  match remote_connect_post(stop, Some(plane), data, "ws_a", "grp@peer-1", "s_1", "t_1", "hi", None, [ws_dir + "/../secret.txt"], session="s1") {
+    Some(Err(e)) => debug_assert(e.contains("inside session workspace"), "must reject traversal: " + e)
+    _ => panic("expected Err for traversal")
+  }
+  match remote_connect_post(stop, Some(plane), data, "ws_a", "grp@peer-1", "s_1", "t_1", "hi", None, [outside], session="") {
+    Some(Err(e)) => debug_assert(e.contains("session workspace not found"), "must reject empty session: " + e)
+    _ => panic("expected Err for empty session")
+  }
+  // Hub-managed connectors MUST enforce the exact same workspace boundary before issuing any Hub call.
+  debug_assert(remote_connect_learn(data, "support@hub.ws_a", station_mesh::HUB_PEER, desc, wire_id="support").is_ok(), "learn hub")
+  match remote_connect_post(stop, Some(plane), data, "ws_a", "support@hub.ws_a", "C1", "100.1", "hi", None, [outside], session="s1") {
+    Some(Err(e)) => debug_assert(e.contains("inside session workspace"), "hub must reject outside path: " + e)
+    _ => panic("expected Err for hub outside path")
+  }
+  match remote_connect_post(stop, Some(plane), data, "ws_a", "support@hub.ws_a", "C1", "100.1", "hi", None, [ws_dir + "/../secret.txt"], session="s1") {
+    Some(Err(e)) => debug_assert(e.contains("inside session workspace"), "hub must reject traversal: " + e)
+    _ => panic("expected Err for hub traversal")
+  }
+  debug_assert(plane.input.try_recv().is_err(), "zero RPC enqueued when path rejected")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "workspace-connects parity: remote Feishu and Group connect.event route sessions and remote_connect_post refuses attachments" {
+  let data = rc_test_dir("feishu-group")
+  let db = rc_test_db()
+  let feishu_desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("tenant", base_codec::json_str("T_FEISHU")),
+  ])
+  let feishu_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("fs-1")), ("origin", base_codec::json_str("peer-f"))])),
+    ("described", feishu_desc),
+    ("event", rc_msg_event("oc_1", "om_1", "hello feishu", true)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_a"), 1700001000000L, "peer-f", "ws_a", feishu_req) == Ok(true), "feishu connect.event accepted")
+  match db.first("SELECT connect, ws FROM sessions WHERE connect='fs-1@peer-f' LIMIT 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "ws") == "ws_a", "feishu session persisted under ws_a")
+    _ => panic("feishu session missing")
+  }
+
+  let group_desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("group")),
+    ("workspace", base_codec::json_str("ws_a")),
+  ])
+  let group_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("gr-1")), ("origin", base_codec::json_str("peer-g"))])),
+    ("described", group_desc),
+    ("event", rc_msg_event("space-1", "msg-1", "hello group", true)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_a"), 1700001000100L, "peer-g", "ws_a", group_req) == Ok(true), "group connect.event accepted")
+  match db.first("SELECT connect, ws FROM sessions WHERE connect='gr-1@peer-g' LIMIT 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "ws") == "ws_a", "group session persisted under ws_a")
+    _ => panic("group session missing")
+  }
+
+  // remote_connect_post refuses attachments on routed connects with an explicit reason instead of dropping them.
+  let plane = host_mesh::PlaneInbox::new()
+  let stop = host_runtime::CancelToken::new()
+  match remote_connect_post(stop, Some(plane), data, "ws_a", "fs-1@peer-f", "oc_1", "om_1", "reply", None, ["/tmp/a.txt"]) {
+    Some(Err(e)) => debug_assert(e.length() > 0, "files refused with reason")
+    _ => panic("remote_connect_post must refuse files")
+  }
+  // Unconfigured connect returns None (not a remote connect).
+  debug_assert(remote_connect_post(stop, Some(plane), data, "ws_a", "unknown@peer-x", "C1", "1", "hi", None, []) is None, "unknown connect returns None")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

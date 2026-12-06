@@ -10,12 +10,19 @@ import { type FSWatcher, readFileSync, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { NAMES_FILE, REMOTE_FILE, personKey } from "../connects/keys.ts";
+import { commaPeerFromConfig, commaTeamLabel } from "../comma/identity.ts";
 import type { Json } from "./store.ts";
 
 /// Each connect's Slack workspace (`slack.team`), as config.json has it; a Feishu, Comma or group connect's names are keyed by
 /// the connect itself (src/feishu, src/comma: its people's ids are its app's own, or its Comma Group's), a Feishu one's
 /// company its team. `book`: the platform whose names book has them.
-export type Team = { id: string; name: string; book: keyof typeof NAMES_FILE };
+export type Team = { id: string; name: string; book: keyof typeof NAMES_FILE; owner?: string };
+
+const ownerEmailOf = (v: unknown): string | undefined => {
+  if (typeof v !== "string") return undefined;
+  const email = v.trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+$/.test(email) && email.length <= 200 ? email : undefined;
+};
 
 /// The connects' places, by config.json's connects.
 export function configTeams(raw: Json): Map<string, Team> {
@@ -27,11 +34,22 @@ export function configTeams(raw: Json): Map<string, Team> {
       continue;
     }
     if (c?.kind === "comma") {
-      out.set(c.id, { id: c.id, name: "", book: "comma" });
+      const peer = commaPeerFromConfig(c?.comma);
+      const owner = peer.product === "personal" ? ownerEmailOf(c?.createdBy?.id) : undefined;
+      out.set(c.id, {
+        id: c.id,
+        name: commaTeamLabel(peer.product, peer.tenantName, peer.groupName) ?? "",
+        book: "comma",
+        ...(owner !== undefined ? { owner } : {}),
+      });
       continue;
     }
     if (c?.kind === "group") {
       out.set(c.id, { id: c.id, name: "", book: "group" });
+      continue;
+    }
+    if (c?.kind === "weixin") {
+      out.set(c.id, { id: c.id, name: typeof c?.weixin?.botName === "string" ? c.weixin.botName : "", book: "weixin" });
       continue;
     }
     const team = c?.slack?.team;
@@ -46,6 +64,7 @@ export function remoteTeams(raw: Json): Map<string, Team> {
   for (const [id, r] of Object.entries(raw !== null && typeof raw === "object" ? raw : {}) as [string, any][]) {
     const d = r?.described;
     if (d?.kind === "feishu") out.set(id, { id, name: typeof d?.identity?.team === "string" ? d.identity.team : "", book: "feishu" });
+    else if (d?.kind === "weixin") out.set(id, { id, name: typeof d?.identity?.botName === "string" ? d.identity.botName : "", book: "weixin" });
     else if (d?.kind === "slack" && typeof d?.team === "string" && d.team !== "") out.set(id, { id: d.team, name: typeof d?.identity?.team === "string" ? d.identity.team : "", book: "slack" });
   }
   return out;
@@ -85,7 +104,7 @@ const FILES: Record<string, (kept: Kept, v: Json | undefined) => void> = {
 export class KnownNames {
   readonly #data: string;
   readonly #config: () => Json;
-  readonly #kept: Kept = { remote: new Map(), books: { slack: {}, feishu: {}, comma: {}, group: {} } };
+  readonly #kept: Kept = { remote: new Map(), books: { slack: {}, feishu: {}, comma: {}, group: {}, weixin: {} } };
   #watcher: FSWatcher | null = null;
   readonly #reading = new Map<string, Promise<void>>();
   readonly #again = new Set<string>();

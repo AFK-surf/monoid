@@ -8,15 +8,17 @@
 import assert from "node:assert/strict";
 import { createSocket } from "node:dgram";
 import { suite, test as register, type TestOptions } from "node:test";
-import { Deferred, Effect, Fiber, Queue } from "effect";
+import { Deferred, Effect, Fiber, Queue, Scope } from "effect";
 import type { Credential } from "../src/cloud.ts";
 import type { Inner } from "../src/core.ts";
 import { CoreError, HostError } from "../src/error.ts";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { HEDGE } from "../src/host.ts";
 import { loadAddon, nodeIroh } from "../src/hosts/node-iroh.ts";
 import { holdLanguage, t } from "../src/i18n.ts";
 import type { BindOptions, Iroh, IrohConnection } from "../src/iroh.ts";
-import { onARelay, ONTO_MAX_MS, ADDRESSES_KEY, BULK_SLOW_BPS, clearlyBetter, CONNECT_TIMEOUT_MS, cost, DEVICE_KEY, DIRECT, DIRECT_HOLD_MAX_MS, EXPLORE_MS, fencedOf, HEDGE_FLOOR_MS, HEDGE_MAX_MS, HOT_RELAYS, HOT_SETTLE_MS, IDLE_HOT_RELAYS, IDLE_TICK_MS, KEEP_WAYS, LAN, MAIN_RECOVER_MS, Mesh, MIN_STAY_MS, PING_TIMEOUT_MS, PROBE_MS, RACE_GRACE_MS, REBIND_MS, REDIAL_MAIN_MS, RENEW_MS, RETIRE_MS, SPEED_CRAWL_MIN_BYTES, SPEED_FRESH_MS, SPEED_KEPT_MS, SPEED_MIN_BYTES, SPEED_SAID_MS, SPEED_SLOW_KEPT_MS, SPEED_SLOW_MIN_BYTES, SPEED_SLOW_MIN_MS, TAILNET, TICK_MS, type CredentialSource, type Link } from "../src/mesh.ts";
+import { onARelay, ONTO_MAX_MS, ADDRESSES_KEY, BULK_SLOW_BPS, clearlyBetter, CONNECT_TIMEOUT_MS, cost, DEVICE_KEY, DIRECT, DIRECT_HOLD_MAX_MS, EXPLORE_MS, FALLBACK_ONTO_GRACE_MS, fencedOf, HANDSHAKE_RESCUE_COOLDOWN_MS, HEDGE_DIAL_MS, HEDGE_FLOOR_MS, HEDGE_MAX_MS, HOT_RELAYS, HOT_SETTLE_MS, IDLE_HOT_RELAYS, IDLE_TICK_MS, KEEP_WAYS, LAN, lossPenaltyMs, MAIN_RECOVER_MS, Mesh, MIN_STAY_MS, PING_TIMEOUT_MS, PROBE_MS, RACE_GRACE_MS, REBIND_MS,
+  LONG_SLEEP_RECONNECT_RELAYS_MS, WAKE_PROBE_HEAD_START_MS, REDIAL_MAIN_MS, RELAY_QUALITY_KEY, RELAY_TOKEN_KEY, RENEW_MS, RETIRE_MS, SPEED_CRAWL_MIN_BYTES, SPEED_FRESH_MS, SPEED_KEPT_MS, SPEED_MIN_BYTES, SPEED_SAID_MS, SPEED_SLOW_KEPT_MS, SPEED_SLOW_MIN_BYTES, SPEED_SLOW_MIN_MS, TAILNET, TALLY_EVERY_MS, TICK_MS, WAKE_HEDGE_DIAL_MS, WOKEN_ANSWER_MIN_MS, type CredentialSource, type Link } from "../src/mesh.ts";
 import { claimBy, lockClaim } from "../src/lock.ts";
 import { TRACES } from "../src/route.ts";
 import { keptFirst } from "../src/station/calls.ts";
@@ -29,7 +31,7 @@ import { FrameReader, ackFrame } from "../src/screen-frames.ts";
 import { Status } from "../src/status.ts";
 import { FakeHost } from "../src/testing.ts";
 import { Tracer } from "../src/trace.ts";
-import { hex } from "../src/util.ts";
+import { hex, toJsonBytes } from "../src/util.ts";
 import { PAIR_ALPN } from "../src/pair.ts";
 import { Wake, WakingHost, Wakes } from "../src/wake.ts";
 import { Station } from "./mesh-station.ts";
@@ -147,6 +149,139 @@ function wireOf(s: Sim, mesh: Mesh) {
 }
 
 const network = (host: FakeHost) => new Wake(host.nowMs(), 0, true, false);
+
+sim("an on-demand link holds a bulk body through EOF and reopens a released link", async (s) => {
+  const relay = s.relay("https://192.0.2.1/");
+  const station = await s.stationOn(relay, []);
+  const ttl = 110;
+  const mesh = await s.run(Mesh.make({
+    ...env(s), iroh: s.net.iroh({ relayControls: true }),
+    hotRelays: HOT_RELAYS, idleHotRelays: IDLE_HOT_RELAYS, onDemandIdleFgMs: ttl,
+  }, [relay]));
+  const addr = `ws/${station.id()}`;
+  const wire = wireOf(s, mesh);
+  mesh.addAddr(station.addr());
+  mesh.setOnDemand(addr, true);
+
+  const scope = s.runner.child();
+  try {
+    const link = await s.run(mesh.link(addr, grants("ok", { n: 0 })));
+    const req = { method: "GET", path: "/admin/api/part?length=524288", headers: [[BULK, "1"]] as [string, string][] };
+    const body = await s.run(Effect.provideService(wire.request(StationAddr.parse(addr), req, new Uint8Array()), Scope.Scope, scope.scope));
+    const first = await s.run(body.body.take);
+    assert.ok(first?.length);
+    assert.equal(mesh.endpoint().relayStatus().length, 1);
+    await s.time.pass(ttl * 2);
+    assert.equal(mesh.current(addr), link, "the bulk reply body keeps its lease after the head");
+    assert.equal(mesh.busy(addr), true);
+    const rest = await s.run(readAll(body.body));
+    assert.equal(first.length + rest.length, 524288);
+    assert.equal(mesh.busy(addr), false, "EOF releases the lease while the caller's scope is still open");
+
+    const health = s.runner.fork(mesh.healthChange(addr, true));
+    const replaced = s.runner.fork(mesh.replaced(addr, link));
+    await s.time.pass(ttl + 1);
+    assert.equal(mesh.isStandby(addr), true);
+    assert.equal(mesh.net(addr), null);
+    assert.equal(mesh.ways(addr).length, 0);
+    await s.until(() => mesh.endpoint().relayStatus().length === 0, 1000);
+    await s.until(() => station.conns.every((conn) => conn.closeReason() !== null), 1000);
+    assert.equal(health.pollUnsafe(), undefined, "release leaves health observers waiting");
+    assert.equal(replaced.pollUnsafe(), undefined, "release leaves replacement observers waiting");
+
+    const dialled = station.conns.length;
+    const pings = station.grants.length;
+    s.wakes.wake(network(s.host));
+    await s.time.pass(IDLE_TICK_MS + TICK_MS);
+    assert.equal(station.conns.length, dialled, "a released address is absent on network wake");
+    assert.equal(station.grants.length, pings, "a released address no longer has steered wires");
+
+    const got = await request(s, link, head("/after-release"));
+    assert.equal(got.status, 200, "a caller already holding the old link can still send");
+    got.cancel();
+    assert.notEqual(mesh.current(addr), link);
+    assert.equal(mesh.isStandby(addr), false);
+    assert.equal(replaced.pollUnsafe(), undefined);
+  } finally {
+    s.runner.close(scope);
+    await s.run(mesh.close());
+    await station.close();
+  }
+});
+
+sim("a duplex keeps its lease after response EOF until the outbound half closes", async (s) => {
+  const station = await s.station();
+  const ttl = 100;
+  const mesh = await s.run(Mesh.make({ ...env(s), onDemandIdleFgMs: ttl }, []));
+  const addr = `ws/${station.id()}`;
+  try {
+    mesh.addAddr(station.addr());
+    mesh.setOnDemand(addr, true);
+    const link = await s.run(mesh.link(addr, grants("ok", { n: 0 })));
+    const [reply, send] = await s.run(link.duplex(head("/screen"), { screen: {} }));
+    assert.ok((await s.run(readAll(reply.body))).length > 0);
+    await s.time.pass(ttl * 2);
+    assert.equal(mesh.current(addr), link);
+    assert.equal(mesh.busy(addr), true);
+    send.finish();
+    await s.until(() => !mesh.busy(addr), 1000);
+    await s.time.pass(ttl);
+    assert.equal(mesh.isStandby(addr), true);
+  } finally {
+    await close(s, station, mesh);
+  }
+});
+
+sim("interrupted holds restore idle reclamation and Hub fallback cancels its deadline", async (s) => {
+  const station = await s.station();
+  const ttl = 1000;
+  const bg = 200;
+  const mesh = await s.run(Mesh.make({ ...env(s), onDemandIdleFgMs: ttl, onDemandIdleBgMs: bg }, []));
+  const addr = `ws/${station.id()}`;
+  mesh.addAddr(station.addr());
+  mesh.setOnDemand(addr, true);
+
+  const began = Deferred.makeUnsafe<void>();
+  const held = s.runner.fork(Effect.scoped(Effect.andThen(mesh.hold(addr, "detail-view"),
+    Effect.andThen(Deferred.succeed(began, undefined), Effect.never))));
+  await s.run(Deferred.await(began));
+  const link = await s.run(mesh.link(addr, grants("ok", { n: 0 })));
+  await s.time.pass(ttl * 2);
+  assert.equal(mesh.current(addr), link);
+  await s.run(Fiber.interrupt(held));
+  assert.equal(mesh.busy(addr), false);
+
+  await s.time.pass(ttl - bg);
+  mesh.setOnDemand(addr, false);
+  await s.time.pass(ttl * 2);
+  assert.equal(mesh.current(addr), link, "fallback must not be reclaimed");
+  mesh.setOnDemand(addr, true);
+  await s.time.pass(bg / 2);
+  mesh.setBackground(true);
+  // Returning to foreground before the background deadline restores the foreground TTL from the original idleStart.
+  await s.time.pass(bg / 4);
+  mesh.setBackground(false);
+  await s.time.pass(bg);
+  assert.equal(mesh.current(addr), link, "returning to foreground extends idle deadline back to foreground TTL");
+  // Entering background after already exceeding bg TTL reclaims immediately.
+  mesh.setBackground(true);
+  await s.time.pass(1);
+  assert.equal(mesh.isStandby(addr), true, "background shortens the current idle deadline from original idle start");
+  await s.run(mesh.close());
+  await station.close();
+});
+
+sim("a request queued at the same time as release redials instead of opening the closed stream", async (s) => {
+  const { mesh, station } = await setup(s);
+  const addr = `ws/${station.id()}`;
+  const old = await s.run(mesh.link(addr, grants("ok", { n: 0 })));
+  mesh.setOnDemand(addr, true);
+  const [, reply] = await s.run(Effect.all([mesh.release(addr), old.request(head("/again"), new Uint8Array())], { concurrency: "unbounded" }));
+  assert.equal(reply.status, 200);
+  assert.ok((await s.run(readAll(reply.body))).length > 0);
+  await s.run(mesh.close());
+  await station.close();
+});
 
 // A handshake alone is not an opened link: getting its credential, opening the control stream and writing the
 // credential must all end. None may leave every later caller joining the same opening forever.
@@ -416,7 +551,7 @@ sim("a_dial_tells_the_station_its_trace", async (s) => {
 
 /// What a credential's source says with it (`Presented.also`; the still.fail core's, the device's claim for a
 /// workspace's lock: mesh-wire.ts `presented`) goes in the link's first line after `protocol` and before the dial's
-/// trace: the text a station has always been sent, `{credential, protocol, lock, traceparent}`, in that order.
+/// trace: the text a station has always been sent, `{credential, protocol, admitCheck, lock, traceparent}`, in that order.
 sim("a_first_line_says_what_came_with_its_credential_after_the_protocol_and_before_the_trace", async (s) => {
   const { mesh, station } = await setup(s);
   const lock = { device: "ab".repeat(32), proof: "cd".repeat(64), kind: "app", label: "Pixel 8", entries: [] };
@@ -427,8 +562,8 @@ sim("a_first_line_says_what_came_with_its_credential_after_the_protocol_and_befo
   const line = (n: number) => station.helloLines.find((l) => JSON.parse(l).credential === `ok-${n}`)!;
   const trace = (n: number) => JSON.parse(line(n)).traceparent as string;
   for (const n of [1, 2]) assert.match(trace(n), /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
-  assert.equal(line(1), JSON.stringify({ credential: "ok-1", protocol: 2, lock, traceparent: trace(1) }));
-  assert.equal(line(2), JSON.stringify({ credential: "ok-2", protocol: 2, traceparent: trace(2) }));
+  assert.equal(line(1), JSON.stringify({ credential: "ok-1", protocol: 2, admitCheck: true, lock, traceparent: trace(1) }));
+  assert.equal(line(2), JSON.stringify({ credential: "ok-2", protocol: 2, admitCheck: true, traceparent: trace(2) }));
   await close(s, station, mesh);
 });
 
@@ -452,7 +587,9 @@ const noting = (s: Sim, binds: BindOptions[]): Iroh => ({ bind: (o) => (binds.pu
 /// peers looked up, the key the stations' addresses are kept under, the names of its traces, and what its host is
 /// called where no entry said (none runs here: a core made with no host's entry before it).
 sim("a_mesh_to_stations_is_given_what_the_mesh_said_itself", async (s) => {
-  assert.deepEqual({ ...STATION_MESH, alpn: text(STATION_MESH.alpn) }, { alpn: "stillfail/admin/1", says: { protocol: 2 }, lookup: true, addressesKey: "station-addresses" });
+  const { relayHandOn, ...given } = STATION_MESH;
+  assert.deepEqual({ ...given, alpn: text(STATION_MESH.alpn) }, { alpn: "stillfail/admin/1", says: { protocol: 2 }, lookup: true, addressesKey: "station-addresses" });
+  assert.equal(text(relayHandOn("ab", "h.p.s")), "stillfail-relay-delegate/1:ab:h.p.s");
   assert.deepEqual(TRACES, { scope: "stillfail-core", own: "stillfail.", service: { name: "stillfail-native", os: "macos" } });
   const binds: BindOptions[] = [];
   const relay = s.relay("https://a.relay.test/");
@@ -590,6 +727,9 @@ sim("a_refusal_the_mesh_is_given_a_name_for_is_said_so_and_asks_no_new_credentia
   const leftOut = await refusal({ error: "the lock it joined with is not here yet", code: "lock_station", why: "pending" });
   assert.equal(leftOut?.code, "lock_station");
   assert.equal(leftOut?.message, t("core-logic.mesh.lock_station.pending"));
+  const waiting = await refusal({ error: "this station has not been given this workspace's lock state yet", code: "lock_station", why: "waiting" });
+  assert.equal(waiting?.code, "lock_station");
+  assert.equal(waiting?.message, t("core-logic.mesh.lock_station.waiting"));
   const other = await refusal({ error: "grant signature invalid", code: "something_else" });
   assert.equal(other?.code, "credential_refused", JSON.stringify(other));
   assert.equal(other?.message, t("core-logic.mesh.credential_refused_why", { reason: "grant signature invalid" }));
@@ -598,8 +738,8 @@ sim("a_refusal_the_mesh_is_given_a_name_for_is_said_so_and_asks_no_new_credentia
   assert.equal(old?.message, "update the app");
   station.refuses = null;
   await s.run(mesh.link(station.id(), credentials));
-  // (the first, then: after the lock's two, none new; after the credential refused and after the client too old, one)
-  assert.deepEqual(fresh, [false, false, false, true, true]);
+  // (the first, then: after the lock's three, none new; after the credential refused and after the client too old, one)
+  assert.deepEqual(fresh, [false, false, false, false, true, true]);
   await close(s, station, mesh);
 });
 
@@ -5073,7 +5213,8 @@ sim("frozen_opening_skips_stuck_and_unansweredAt_while_preserving_wsl_one_way_la
   await s.run(wslSeed.close(), 20_000);
 
   // Part A: WSL one-way LAN hint survives non-network background sleep (`away >= STREAM_AWAY_MS`, `network = false`).
-  const wslMesh = await s.run(Mesh.make(env(s), [a, b]));
+  // Single relay (no Happy Eyeballs hedge candidates) so the first dial times out and records `#unansweredAt`.
+  const wslMesh = await s.run(Mesh.make(env(s), [a]));
   try {
     // First dial learns `#unansweredAt` after CONNECT_TIMEOUT_MS.
     const first = await s.run(Effect.result(wslMesh.link(wslId, grants("ok", { n: 0 }))), 30_000);
@@ -5201,8 +5342,10 @@ sim("sidebar_host_and_way_topics_do_not_keep_idle_station_active", async (s) => 
     { topic: "host", station: addr },
     { topic: "way", station: addr },
   ];
+  let onDemand = false;
   const inner = {
-    host: Object.assign(Object.create(s.host), { appKeys: true }),
+    meshNow: () => ({ isOnDemand: () => onDemand }),
+    host: Object.assign(Object.create(s.host), { appKeys: false }),
     runner: s.runner,
     tracer: new Tracer(s.host, s.runner, 1, TRACES),
     wakes: s.wakes,
@@ -5227,6 +5370,12 @@ sim("sidebar_host_and_way_topics_do_not_keep_idle_station_active", async (s) => 
   topics.pop();
   topics.push({ topic: "net", station: addr });
   assert.equal(e.idle!(addr), false, "network diagnostics panel must keep station active");
+
+  onDemand = true;
+  topics.push({ topic: "live", station: addr });
+  assert.equal(e.idle!(addr), true, "Hub-only chat and live focus leave the Web mesh idle");
+  assert.equal(e.idleHotRelays, IDLE_HOT_RELAYS);
+  assert.equal(meshEnv(inner, s.iroh, () => true).idle!(addr), false, "iroh traffic keeps it active");
 });
 
 sim("dialAll_retry_respects_setWays_and_isolates_dead_relay_cache_across_retries_and_network_wakes", async (s) => {
@@ -5506,6 +5655,1731 @@ sim("explore_skips_in_flight_pinned_dials_and_adopt_dedups_healthy_twins", async
   } finally {
     await s.run(mesh.close(), 20_000);
     await st.close();
+  }
+});
+
+const ALPN_CONFLICT = "aborted by peer: the cryptographic handshake failed: error 120: peer doesn't support any known protocol";
+const CERT_CONFLICT = "the cryptographic handshake failed: error 48: invalid peer certificate: UnknownIssuer";
+
+for (const [label, message] of [
+  ["alpn_120", ALPN_CONFLICT],
+  ["cert_48", CERT_CONFLICT],
+] as const) {
+  for (const mode of ["cold_mdns", "warm_straight"] as const) {
+    sim(`handshake_conflict_${label}_rescues_via_single_relay_in_first_opening_${mode}`, async (s) => {
+      const relay = s.relay("https://only.relay.test/", { device: { ms: 20 }, station: { ms: 20 } });
+      const st = await s.stationOn(relay, []);
+      st.lan = ["192.168.1.100:58339"];
+      const pinnedConnects: string[] = [];
+      const baseIroh = s.net.iroh();
+      const trackingIroh: Iroh = {
+        bind: (opts) =>
+          Effect.map(baseIroh.bind(opts), (ep) => ({
+            ...ep,
+            connect: (addr, alpn, additional, givenUp) => {
+              if (opts.relayOnly) pinnedConnects.push(opts.relayUrls[0] ?? "");
+              return ep.connect(addr, alpn, additional, givenUp);
+            },
+          })),
+      };
+      const mesh = await s.run(Mesh.make({ ...env(s), iroh: trackingIroh, lookup: mode === "cold_mdns" }, [relay]));
+      try {
+        const id = `w/${st.id()}`;
+        if (mode === "warm_straight") {
+          const initial = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+          await s.until(() => initial.lan.length > 0, 5_000);
+          mesh.dropLink(id);
+          pinnedConnects.length = 0;
+        }
+        s.net.handshakeConflict = { message, delayMs: 1 };
+        const started = s.time.now();
+        const link = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+        assert.equal(link.usable(), true);
+        assert.ok(link.pinned !== null && sameRelay(link.pinned, relay), `expected single-relay rescue on ${relay}, got pinned=${link.pinned}`);
+        assert.equal(pinnedConnects.length, 1, `expected exactly 1 pinned rescue dial, got ${pinnedConnects.length}`);
+        assert.ok(s.time.now() - started < CONNECT_TIMEOUT_MS, "rescue must succeed within the first opening round");
+        assert.equal((await request(s, link, head("/admin/api/overview"))).status, 200);
+        const diag = mesh.diag(id);
+        assert.ok(diag !== null && diag.attempts.length === 2, `expected main failure + relay ok in diag, got ${JSON.stringify(diag)}`);
+        assert.equal(diag.attempts[0]!.outcome, "error");
+        assert.equal(diag.attempts[1]!.outcome, "ok");
+
+        // Once the collision clears, periodic explore brings main back and retires the pinned rescue relay.
+        s.net.handshakeConflict = null;
+        await s.time.pass(EXPLORE_MS + 10_000);
+        assert.equal(mesh.current(id)?.pinned, null, "expected main link to take back over after collision clears");
+      } finally {
+        await s.run(mesh.close(), 20_000);
+        await st.close();
+      }
+    });
+  }
+}
+
+sim("handshake_conflict_rescue_prefers_custom_relay_over_primary_and_tries_only_one", async (s) => {
+  const primary = s.relay("https://primary.relay.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const customA = s.relay("https://custom-a.relay.test/", { device: { ms: 25 }, station: { ms: 25 } });
+  const customB = s.relay("https://custom-b.relay.test/", { device: { ms: 30 }, station: { ms: 30 } });
+  const st = await s.stationOn(primary, [customA, customB]);
+  const pinnedConnects: string[] = [];
+  const baseIroh = s.net.iroh();
+  const trackingIroh: Iroh = {
+    bind: (opts) =>
+      Effect.map(baseIroh.bind(opts), (ep) => ({
+        ...ep,
+        connect: (addr, alpn, additional, givenUp) => {
+          if (opts.relayOnly) pinnedConnects.push(opts.relayUrls[0] ?? "");
+          return ep.connect(addr, alpn, additional, givenUp);
+        },
+      })),
+  };
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: trackingIroh, lookup: true }, [primary]));
+  try {
+    const id = `w/${st.id()}`;
+    s.net.handshakeConflict = { message: ALPN_CONFLICT, delayMs: 1 };
+    const link = await s.run(mesh.link(id, grants("ok", { n: 0 }), [customA, customB]), 20_000);
+    assert.equal(link.usable(), true);
+    assert.equal(pinnedConnects.length, 1, `must try at most 1 pinned relay, tried: ${pinnedConnects.join(", ")}`);
+    assert.ok(!sameRelay(pinnedConnects[0]!, primary), `must prefer custom relay over primary, picked ${pinnedConnects[0]}`);
+    assert.ok(sameRelay(pinnedConnects[0]!, customA) || sameRelay(pinnedConnects[0]!, customB));
+  } finally {
+    await s.run(mesh.close(), 20_000);
+    await st.close();
+  }
+});
+
+sim("handshake_conflict_rescue_cools_down_when_relay_also_conflicts_and_preserves_main_cause", async (s) => {
+  const primary = s.relay("https://primary.relay.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const custom = s.relay("https://custom.relay.test/", { device: { ms: 25 }, station: { ms: 25 } });
+  const st = await s.stationOn(primary, [custom]);
+  const pinnedConnects: string[] = [];
+  const baseIroh = s.net.iroh();
+  const trackingIroh: Iroh = {
+    bind: (opts) =>
+      Effect.map(baseIroh.bind(opts), (ep) => ({
+        ...ep,
+        connect: (addr, alpn, additional, givenUp) => {
+          if (opts.relayOnly) pinnedConnects.push(opts.relayUrls[0] ?? "");
+          return ep.connect(addr, alpn, additional, givenUp);
+        },
+      })),
+  };
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: trackingIroh, lookup: true }, [primary]));
+  try {
+    const id = `w/${st.id()}`;
+    s.net.handshakeConflict = { message: ALPN_CONFLICT, delayMs: 1, allPaths: true };
+    const err1 = await s.run(mesh.link(id, grants("ok", { n: 0 }), [custom]), 20_000).then(
+      () => null,
+      (e) => e as CoreError,
+    );
+    assert.ok(err1 !== null);
+    assert.equal(err1.cause, ALPN_CONFLICT);
+    assert.equal(pinnedConnects.length, 1, "genuine peer conflict must pay at most 1 pinned rescue attempt");
+
+    // Retrying during the 4-minute cooldown must NOT fire another pinned rescue.
+    await s.time.pass(30_000);
+    const err2 = await s.run(mesh.link(id, grants("ok", { n: 0 }), [custom]), 20_000).then(
+      () => null,
+      (e) => e as CoreError,
+    );
+    assert.ok(err2 !== null);
+    assert.equal(pinnedConnects.length, 1, "must stay cooled down during cooldown window");
+
+    // Once cooldown expires and the collision is only on direct paths, rescue works again.
+    await s.time.pass(HANDSHAKE_RESCUE_COOLDOWN_MS);
+    s.net.handshakeConflict = { message: ALPN_CONFLICT, delayMs: 1 };
+    const link = await s.run(mesh.link(id, grants("ok", { n: 0 }), [custom]), 20_000);
+    assert.equal(link.usable(), true);
+    assert.equal(pinnedConnects.length, 2, "must allow a single rescue again after cooldown");
+  } finally {
+    await s.run(mesh.close(), 20_000);
+    await st.close();
+  }
+});
+
+sim("non_handshake_conflict_errors_and_relay_only_never_trigger_handshake_rescue", async (s) => {
+  const relay = s.relay("https://only.relay.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const st = await s.stationOn(relay, []);
+  const pinnedConnects: string[] = [];
+  const baseIroh = s.net.iroh();
+  const trackingIroh: Iroh = {
+    bind: (opts) =>
+      Effect.map(baseIroh.bind(opts), (ep) => ({
+        ...ep,
+        connect: (addr, alpn, additional, givenUp) => {
+          if (opts.relayOnly) pinnedConnects.push(opts.relayUrls[0] ?? "");
+          return ep.connect(addr, alpn, additional, givenUp);
+        },
+      })),
+  };
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: trackingIroh, lookup: true }, [relay]));
+  const relayOnlyMesh = await s.run(Mesh.make({ ...env(s), iroh: trackingIroh, lookup: true, relayOnly: true }, [relay]));
+  try {
+    const id = `w/${st.id()}`;
+    // 1. Server refused: zero pinned rescue.
+    st.refused(1);
+    const refusedErr = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000).then(() => null, (e) => e as CoreError);
+    assert.ok(refusedErr !== null);
+    assert.equal(pinnedConnects.length, 0, "server refused must not trigger handshake rescue");
+
+    // 2. Non-crypto error string (and bare certificate word without crypto handshake prefix): zero pinned rescue.
+    for (const msg of ["network is unreachable", "error 48: certificate expired", "dial failed"]) {
+      s.net.handshakeConflict = { message: msg, delayMs: 1 };
+      const err = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000).then(() => null, (e) => e as CoreError);
+      assert.ok(err !== null);
+      assert.equal(pinnedConnects.length, 0, `message "${msg}" must not trigger handshake rescue`);
+    }
+
+    // 3. Offline / unanswered timeout without straight addresses: zero pinned rescue.
+    s.net.handshakeConflict = null;
+    st.unanswered(1);
+    const timeoutErr = await s.run(mesh.link(id, grants("ok", { n: 0 })), 30_000).then(() => null, (e) => e as CoreError);
+    assert.ok(timeoutErr !== null);
+    assert.equal(pinnedConnects.length, 0, "unanswered timeout with no straight addrs must not trigger handshake rescue");
+
+    // 4. Credential refusal happens after openBi: zero pinned rescue.
+    const badLink = await s.run(mesh.link(id, grants("bad", { n: 0 })), 20_000);
+    const credErr = await request(s, badLink, head("/admin/api/overview")).then(() => null, (e) => e as CoreError);
+    assert.equal(credErr?.code, "credential_refused");
+    assert.equal(pinnedConnects.length, 0, "post-handshake credential refusal must not trigger handshake rescue");
+    mesh.dropLink(id);
+
+    // 5. All relays disabled: zero pinned rescue.
+    s.net.handshakeConflict = { message: ALPN_CONFLICT, delayMs: 1 };
+    const offErr = await s.run(mesh.link(id, grants("ok", { n: 0 }), undefined, ["ours"]), 20_000).then(() => null, (e) => e as CoreError);
+    assert.ok(offErr !== null);
+    assert.equal(pinnedConnects.length, 0, "all relays disabled must not trigger handshake rescue");
+
+    // 6. Relay-only mesh: main already has no IP transports, so handshake conflict must not rescue.
+    s.net.handshakeConflict = { message: ALPN_CONFLICT, delayMs: 1, allPaths: true };
+    const roErr = await s.run(relayOnlyMesh.link(id, grants("ok", { n: 0 })), 20_000).then(() => null, (e) => e as CoreError);
+    assert.ok(roErr !== null);
+    assert.equal(pinnedConnects.length, 1, "relay-only main connects once on its own relayOnly endpoint without extra rescue");
+  } finally {
+    await s.run(mesh.close(), 20_000);
+    await s.run(relayOnlyMesh.close(), 20_000);
+    await st.close();
+  }
+});
+
+sim("healthChange_interrupt_removes_cancelled_waiters_without_disturbing_active_waiters", async (s) => {
+  const a = s.relay("https://a.relay.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const { station, mesh, id } = await onRelays(s, [a]);
+  try {
+    const link = await s.run(mesh.link(id, grants("ok", { n: 0 })));
+    await request(s, link, head("/admin/api/overview"));
+    await s.time.pass(2 * TICK_MS);
+    assert.equal(mesh.healthy(id), true);
+
+    station.deadBelow = Number.MAX_SAFE_INTEGER;
+    assert.equal(await s.settle(s.runner.run(mesh.healthChange(id, true))), false);
+    assert.equal(mesh.healthWaiters(id), 0);
+
+    for (let i = 0; i < 10; i++) {
+      const fiber = s.runner.fork(mesh.healthChange(id, false));
+      await s.time.pass(1);
+      assert.equal(mesh.healthWaiters(id), 1);
+      await s.run(Fiber.interrupt(fiber));
+      assert.equal(mesh.healthWaiters(id), 0);
+    }
+
+    const active = s.runner.fork(mesh.healthChange(id, false));
+    const transient = s.runner.fork(mesh.healthChange(id, false));
+    await s.time.pass(1);
+    assert.equal(mesh.healthWaiters(id), 2);
+    await s.run(Fiber.interrupt(transient));
+    assert.equal(mesh.healthWaiters(id), 1);
+
+    station.deadBelow = 0;
+    assert.equal(await s.settle(s.runner.run(Fiber.join(active))), true);
+    assert.equal(mesh.healthWaiters(id), 0);
+  } finally {
+    await close(s, station, mesh);
+  }
+});
+
+sim("happy_eyeballs_hedges_slow_main_dial_within_3s_and_learns_unanswered_at", async (s) => {
+  const { station, mesh: seed, id, a, b } = await onTailnet(s, 1);
+  s.net.oneWay = true;
+  station.tailnet = [];
+  station.lan = station.addr().ips;
+  await reach(s, seed, id);
+  await s.until(() => s.host.storage.has(STATION_MESH.addressesKey));
+  await s.run(seed.close(), 20_000);
+
+  const mesh = await s.run(Mesh.make(env(s), [a, b]));
+  try {
+    const started = s.time.now();
+    // Main hangs on one-way LAN, so Happy Eyeballs hedges onto pinned relay `b` after HEDGE_DIAL_MS (3s)
+    // and succeeds on the very first dial instead of failing after CONNECT_TIMEOUT_MS (10s).
+    const link = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    const elapsed = s.time.now() - started;
+    assert.equal(link.usable(), true);
+    assert.ok(elapsed >= HEDGE_DIAL_MS && elapsed < CONNECT_TIMEOUT_MS - 1_000, `expected Happy Eyeballs hedge win ~3s, got ${elapsed} ms`);
+    assert.equal((await request(s, link, head("/admin/api/overview"))).status, 200);
+
+    // Drop and reconnect after non-network sleep: `#unansweredAt` was recorded when hedge rescued one-way LAN,
+    // so reconnect rescues immediately without waiting HEDGE_DIAL_MS again.
+    mesh.dropLink(id);
+    s.wakes.wake(new Wake(s.time.now(), 120_000, false, false));
+    await s.time.pass(100);
+    const redialStarted = s.time.now();
+    const link2 = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    assert.ok(s.time.now() - redialStarted < HEDGE_DIAL_MS, `expected immediate post-sleep rescue, took ${s.time.now() - redialStarted} ms`);
+    assert.equal(link2.usable(), true);
+  } finally {
+    await close(s, station, mesh);
+  }
+});
+
+sim("relay_quality_persists_preferred_relay_ranks_main_dial_and_clears_on_network_wake", async (s) => {
+  const cf = s.relay("https://198.51.100.1/", { device: { ms: 200 }, station: { ms: 200 } });
+  const slow = s.relay("https://203.0.113.10/", { device: { ms: 160 }, station: { ms: 160 } });
+  const fast = s.relay("https://192.0.2.10/", { device: { ms: 20 }, station: { ms: 20 } });
+  const station = await s.stationOn(cf, [slow, fast]);
+  const id = `w/${station.id()}`;
+  const observedDialRelays: string[][] = [];
+  const baseIroh = s.net.iroh({ relayControls: true });
+  const spyIroh: Iroh = {
+    bind: (opts) =>
+      Effect.map(baseIroh.bind(opts), (ep) => ({
+        ...ep,
+        connect: (addr, alpn, add, givenUp) => {
+          if (opts.relayOnly !== true && addr.relays) observedDialRelays.push([...addr.relays]);
+          return ep.connect(addr, alpn, add, givenUp);
+        },
+      })),
+  };
+
+  const mesh1 = await s.run(Mesh.make({ ...env(s), iroh: spyIroh }, [cf, slow, fast]));
+  try {
+    const link = await s.run(mesh1.link(id, grants("ok", { n: 0 })), 20_000);
+    assert.equal(link.usable(), true);
+    // Run steer ticks + tally so relay quality and per-station preferred relay persist to storage.
+    await s.time.pass(TALLY_EVERY_MS + TICK_MS);
+    assert.ok(s.host.storage.has(RELAY_QUALITY_KEY), "relay quality must persist to storage");
+  } finally {
+    await s.run(mesh1.close(), 20_000);
+  }
+
+  // Fresh Mesh instance loads persisted relay quality and puts the station's proven fast relay first in main dial.
+  observedDialRelays.length = 0;
+  const mesh2 = await s.run(Mesh.make({ ...env(s), iroh: spyIroh }, [cf, slow, fast]));
+  try {
+    const link2 = await s.run(mesh2.link(id, grants("ok", { n: 0 })), 20_000);
+    assert.equal(link2.usable(), true);
+    assert.ok(observedDialRelays.length > 0);
+    assert.ok(sameRelay(observedDialRelays[0]![0]!, fast), `expected persisted fast relay first, got ${observedDialRelays[0]!.join(", ")}`);
+
+    // Network wake clears persisted relay quality.
+    s.wakes.wake(new Wake(s.time.now(), 0, true, false));
+    await s.time.pass(50);
+    const saved = JSON.parse(new TextDecoder().decode(s.host.storage.get(RELAY_QUALITY_KEY)!));
+    assert.deepEqual(saved, { relays: {}, best: {} });
+  } finally {
+    await close(s, station, mesh2);
+  }
+});
+
+sim("hot_relays_penalizes_lossy_low_rtt_relay_and_proactively_relaxes_on_sustained_loss", async (s) => {
+  assert.equal(lossPenaltyMs(0.01), 0);
+  assert.equal(lossPenaltyMs(0.02), 0);
+  assert.equal(lossPenaltyMs(0.05), 300);
+  assert.ok(lossPenaltyMs(0.15) >= 1_800);
+
+  const a = s.relay("https://198.51.100.1/", { device: { ms: 20 }, station: { ms: 20 } });
+  const b = s.relay("https://203.0.113.1/", { device: { ms: 60 }, station: { ms: 60 } });
+  const c = s.relay("https://192.0.2.1/", { device: { ms: 80 }, station: { ms: 80 } });
+  const d = s.relay("https://198.18.0.1/", { device: { ms: 100 }, station: { ms: 100 } });
+  const station = await s.stationOn(a, [b, c, d]);
+  const id = `w/${station.id()}`;
+  const baseIroh = s.net.iroh({ relayControls: true });
+
+  let injectLossOnSelected = false;
+  let extraTx = 0;
+  let extraLost = 0;
+  let disabledHistory: string[][] = [];
+  const lossSpyIroh: Iroh = {
+    bind: (opts) =>
+      Effect.map(baseIroh.bind(opts), (ep) => {
+        const origSetDisabled = ep.setDisabledRelays!.bind(ep);
+        const origConnect = ep.connect.bind(ep);
+        ep.setDisabledRelays = (remote, relays) => {
+          disabledHistory.push([...relays]);
+          return origSetDisabled(remote, relays);
+        };
+        ep.connect = (addr, alpn, add, givenUp) =>
+          Effect.map(origConnect(addr, alpn, add, givenUp), (conn) => {
+            const origPaths = conn.paths.bind(conn);
+            conn.paths = () =>
+              origPaths().map((p) => {
+                if (injectLossOnSelected && p.selected) {
+                  return { ...p, txPackets: p.txPackets + extraTx, lostPackets: p.lostPackets + extraLost };
+                }
+                return p;
+              });
+            return conn;
+          });
+        return ep;
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: lossSpyIroh, hotRelays: HOT_RELAYS }, [a, b, c, d]));
+  try {
+    const link = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    assert.equal(link.usable(), true);
+    // Let hot-relay narrowing settle across steer ticks (narrows 4 relays -> 2 hot relays, disabling 2).
+    for (let t = 0; t < HOT_SETTLE_MS + TICK_MS * 2; t += TICK_MS) await s.time.pass(TICK_MS);
+    assert.ok(disabledHistory.some((l) => l.length === 2), `expected narrowing to disable 2 relays, saw ${JSON.stringify(disabledHistory)}`);
+
+    // Now inject 20% packet loss (20 lost / 100 tx) on the selected hot path while pings still answer (missed === 0).
+    // `#updateHotOnTick` must proactively relax hot narrowing (`disabled === []`) before any ping times out!
+    disabledHistory = [];
+    injectLossOnSelected = true;
+    extraTx = 100;
+    extraLost = 20;
+    await s.time.pass(TICK_MS);
+    await s.time.pass(TICK_MS);
+    assert.ok(disabledHistory.some((l) => l.length === 0), `expected proactive relax on 20% loss, saw ${JSON.stringify(disabledHistory)}`);
+  } finally {
+    await close(s, station, mesh);
+  }
+});
+
+sim("onARelay_grants_fallback_grace_when_only_primary_fallback_connects_first", async (s) => {
+  const fallback = "https://fallback.relay.test/";
+  const primary = "https://primary.relay.test/";
+  let fallbackUp = false;
+  let primaryUp = false;
+  const endpoint = {
+    relayStatus: () => [
+      { url: fallback, connected: fallbackUp, access: "" },
+      { url: primary, connected: primaryUp, access: "" },
+    ],
+  };
+
+  // Case 1: fallback connects at t=100ms, primary connects at t=500ms -> wakes once primary connects (< FALLBACK_ONTO_GRACE_MS).
+  const started1 = s.time.now();
+  const f1 = s.runner.fork(onARelay(endpoint, false, fallback));
+  await s.time.pass(100);
+  fallbackUp = true;
+  await s.time.pass(400);
+  primaryUp = true;
+  await s.run(Fiber.join(f1), 5_000);
+  const elapsed1 = s.time.now() - started1;
+  assert.ok(elapsed1 >= 500 && elapsed1 < 1_000, `expected wake shortly after primary connects at 500ms, got ${elapsed1}ms`);
+
+  // Case 2: only fallback ever connects -> finishes after FALLBACK_ONTO_GRACE_MS instead of stalling forever.
+  fallbackUp = false;
+  primaryUp = false;
+  const started2 = s.time.now();
+  const f2 = s.runner.fork(onARelay(endpoint, false, fallback));
+  await s.time.pass(100);
+  fallbackUp = true;
+  await s.run(Fiber.join(f2), 10_000);
+  const elapsed2 = s.time.now() - started2;
+  assert.ok(elapsed2 >= 100 + FALLBACK_ONTO_GRACE_MS && elapsed2 < 100 + FALLBACK_ONTO_GRACE_MS + 1_000, `expected wake after fallback grace, got ${elapsed2}ms`);
+});
+
+sim("retiring_ingress_link_yields_leaf_ownership_immediately_without_waiting_RETIRE_MS", async (s) => {
+  const relay = s.relay("https://a.relay.test/");
+  const station = await s.stationOn(relay, []);
+  const id = `w1/${station.id()}`;
+  const events: { link: Link; event: "enter" | "exit"; at: number; closedAtExit?: string | null }[] = [];
+  const linked = (_addr: string, link: Link) =>
+    Effect.ensuring(
+      Effect.gen(function* () {
+        events.push({ link, event: "enter", at: s.time.now() });
+        yield* Effect.never;
+      }),
+      Effect.sync(() => {
+        events.push({ link, event: "exit", at: s.time.now(), closedAtExit: link.closed() });
+      }),
+    );
+
+  const mesh = await s.run(Mesh.make({ ...env(s), linked }, [relay]));
+  try {
+    const first = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    await s.until(() => events.some((e) => e.link === first && e.event === "enter"));
+
+    // Stall the old link and wake the UI so #race opens a replacement and #switch retires `first`
+    // (keeping `first` open for RETIRE_MS = 10s).
+    await request(s, first, head("/admin/api/overview"));
+    station.deadBelow = station.conns.length;
+    const wakeAt = s.time.now();
+    s.wakes.wake(new Wake(wakeAt, 10_000, false, false));
+
+    await s.until(() => mesh.current(id) !== first && mesh.current(id) !== null, 15_000);
+    const second = mesh.current(id)!;
+    await s.until(() => events.some((e) => e.link === first && e.event === "exit") && events.some((e) => e.link === second && e.event === "enter"), 5_000);
+
+    const exit = events.find((e) => e.link === first && e.event === "exit")!;
+    assert.equal(exit.closedAtExit, null, "old link must yield leaf ownership while still in RETIRE_MS window (before close)");
+    assert.ok(exit.at - wakeAt < RETIRE_MS, `expected immediate handover before RETIRE_MS, took ${exit.at - wakeAt}ms`);
+  } finally {
+    await close(s, station, mesh);
+  }
+});
+
+sim("pinned_relay_links_do_not_block_main_endpoint_rebind_and_receive_network_change", async (s) => {
+  const a = s.relay("https://a.relay.test/");
+  const b = s.relay("https://b.relay.test/");
+  const stPinned = await s.stationOn(a, [b]);
+  const stMain = await s.stationOn(a, [b]);
+  const stMain2 = await s.stationOn(a, [b]);
+  const lines: string[] = [];
+  s.host.recorder = { on: () => true, line: (l) => lines.push(l) };
+
+  const baseIroh = s.iroh;
+  let mainBinds = 0;
+  let pinnedNetChanges = 0;
+  let blockFirstMain = false;
+  const wrappedIroh: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => {
+        const isMain = o.relayOnly !== true;
+        const mainIndex = isMain ? ++mainBinds : 0;
+        return {
+          ...ep,
+          networkChange: () =>
+            Effect.andThen(
+              Effect.sync(() => {
+                if (!isMain) pinnedNetChanges++;
+              }),
+              ep.networkChange(),
+            ),
+          connect: (addr, alpn, extra) =>
+            isMain && mainIndex === 1 && blockFirstMain
+              ? Effect.never
+              : ep.connect(addr, alpn, extra),
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: wrappedIroh }, [a, b]));
+  try {
+    // Keep stPinned open strictly on a pinned relay endpoint (DIRECT off -> 0 links on main endpoint).
+    const pinnedLink = await s.run(mesh.link(stPinned.id(), grants("ok", { n: 0 }), undefined, [DIRECT]), 20_000);
+    assert.notEqual(pinnedLink.pinned, null, "stPinned must be on a pinned relay endpoint");
+    assert.equal((await request(s, pinnedLink, head("/admin/api/overview"))).status, 200);
+
+    // Wedge the first main endpoint: stMain rescues onto a pinned relay while its main dial times out unanswered.
+    blockFirstMain = true;
+    const rescued = await s.run(mesh.link(stMain.id(), grants("ok", { n: 0 })), 30_000);
+    assert.notEqual(rescued.pinned, null, "stMain rescues onto a pinned relay while main is wedged");
+    // Let the background main attempt time out (CONNECT_TIMEOUT_MS) so main marks itself #stuck even though pinned links are open.
+    await s.time.pass(CONNECT_TIMEOUT_MS + 1_000);
+
+    // Next main dial (stMain2) must rebind the main endpoint despite stPinned + stMain being open on pinned relays!
+    const recovered = await s.run(mesh.link(stMain2.id(), grants("ok", { n: 0 })), 30_000);
+    assert.equal(recovered.pinned, null, "stMain2 should connect on the rebound main endpoint");
+    assert.equal(mainBinds, 2, `expected main endpoint rebind with pinned links open; lines:\n${lines.join("\n")}`);
+    assert.ok(lines.some((l) => /^conn rebind: a dial unanswered, nothing open -> bound$/.test(l)), lines.join("\n"));
+    assert.equal(pinnedLink.closed(), null, "rebinding main must not close the pinned relay link");
+    assert.equal((await request(s, pinnedLink, head("/admin/api/overview"))).status, 200);
+
+    // Network wake must also notify active pinned relay endpoints.
+    pinnedNetChanges = 0;
+    s.wakes.wake(network(s.host));
+    await s.until(() => pinnedNetChanges >= 1, 5_000);
+    assert.ok(pinnedNetChanges >= 1, "active pinned relay endpoint must receive networkChange on wake");
+  } finally {
+    s.host.recorder = undefined;
+    await close(s, stPinned, mesh);
+    await stMain.close();
+    await stMain2.close();
+  }
+});
+
+sim("single_offline_station_does_not_mark_healthy_main_endpoint_stuck_or_trigger_spurious_rebind", async (s) => {
+  const relay = s.relay("https://a.relay.test/");
+  const stLive = await s.stationOn(relay, []);
+  const stOffline = await s.stationOn(relay, []);
+  const baseIroh = s.iroh;
+  let mainBinds = 0;
+  const wrappedIroh: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => {
+        if (o.relayOnly !== true) mainBinds++;
+        return ep;
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: wrappedIroh }, [relay]));
+  try {
+    // stLive is open and healthy on the main endpoint.
+    const live = await s.run(mesh.link(stLive.id(), grants("ok", { n: 0 })), 20_000);
+    assert.equal(live.pinned, null);
+
+    // stOffline times out unanswered while stLive is live on main -> must NOT mark main #stuck.
+    stOffline.unanswered(1);
+    const err = await s.run(mesh.link(stOffline.id(), grants("ok", { n: 0 })), 30_000).then(
+      () => null,
+      (e) => e as CoreError,
+    );
+    assert.ok(err !== null);
+
+    // Drop stLive (e.g. workspace switch) so 0 links are open, then dial stLive again: must NOT rebind.
+    mesh.dropLink(stLive.id());
+    await s.time.pass(10);
+    const live2 = await s.run(mesh.link(stLive.id(), grants("ok", { n: 0 })), 20_000);
+    assert.equal(live2.pinned, null);
+    assert.equal(mainBinds, 1, "offline peer while another main link is healthy must not trigger a later rebind");
+  } finally {
+    await close(s, stLive, mesh);
+    await stOffline.close();
+  }
+});
+
+sim("rebind_discards_candidate_if_old_main_recovers_while_bind_is_in_flight", async (s) => {
+  const relay = s.relay("https://a.relay.test/");
+  const st1 = await s.stationOn(relay, []);
+  const st2 = await s.stationOn(relay, []);
+  const st3 = await s.stationOn(relay, []);
+  const lines: string[] = [];
+  s.host.recorder = { on: () => true, line: (l) => lines.push(l) };
+
+  const baseIroh = s.iroh;
+  let mainBinds = 0;
+  let candidateClosed = false;
+  const secondBindEntered = Deferred.makeUnsafe<void>();
+  const releaseSecondBind = Deferred.makeUnsafe<void>();
+  const st2Connecting = Deferred.makeUnsafe<void>();
+  const releaseSt2Connect = Deferred.makeUnsafe<void>();
+  const wrappedIroh: Iroh = {
+    bind: (o) =>
+      Effect.gen(function* () {
+        const isMain = o.relayOnly !== true;
+        const idx = isMain ? ++mainBinds : 0;
+        if (isMain && idx === 2) {
+          Deferred.doneUnsafe(secondBindEntered, Effect.void);
+          yield* Deferred.await(releaseSecondBind);
+        }
+        const ep = yield* baseIroh.bind(o);
+        return {
+          ...ep,
+          close: () =>
+            Effect.andThen(
+              Effect.sync(() => {
+                if (isMain && idx === 2) candidateClosed = true;
+              }),
+              ep.close(),
+            ),
+          connect: (addr, alpn, extra) => {
+            if (isMain && idx === 1 && addr.id === st1.id()) return Effect.never;
+            if (isMain && idx === 1 && addr.id === st2.id()) {
+              Deferred.doneUnsafe(st2Connecting, Effect.void);
+              return Effect.andThen(Deferred.await(releaseSt2Connect), ep.connect(addr, alpn, extra));
+            }
+            return ep.connect(addr, alpn, extra);
+          },
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: wrappedIroh }, [relay]));
+  try {
+    // Start st1 (stalls on ep1) and st2 (delayed on ep1, started BEFORE #stuck/rebind).
+    const d1 = s.runner.fork(mesh.link(st1.id(), grants("ok", { n: 0 })));
+    await s.time.pass(2_000);
+    const d2 = s.runner.fork(mesh.link(st2.id(), grants("ok", { n: 0 })));
+    await s.run(Deferred.await(st2Connecting), 5_000);
+
+    // st1 times out unanswered first -> marks ep1 #stuck while d2 is still connecting on ep1.
+    const err1 = await s.run(Fiber.join(d1), 20_000).then(
+      () => null,
+      (e) => e as CoreError,
+    );
+    assert.ok(err1 !== null);
+
+    // st3 sees #stuck && !#anyOpen() -> starts #rebind(false), paused while candidate ep2 is binding.
+    const d3 = s.runner.fork(mesh.link(st3.id(), grants("ok", { n: 0 })));
+    await s.run(Deferred.await(secondBindEntered), 5_000);
+
+    // While candidate ep2 is still binding, d2 completes on ep1 -> #anyOpen() becomes true!
+    Deferred.doneUnsafe(releaseSt2Connect, Effect.void);
+    const live2 = await s.run(Fiber.join(d2), 10_000);
+    assert.equal(live2.pinned, null);
+
+    // Release candidate ep2 bind: #rebind(false) must discard ep2 and keep live2 on ep1 intact.
+    Deferred.doneUnsafe(releaseSecondBind, Effect.void);
+    const live3 = await s.run(Fiber.join(d3), 20_000);
+    assert.equal(live3.pinned, null);
+    assert.equal(candidateClosed, true, "candidate endpoint must be closed when old main recovered mid-bind");
+    assert.equal(live2.closed(), null, "live link on old main endpoint must stay open");
+    assert.equal((await request(s, live2, head("/admin/api/overview"))).status, 200);
+    assert.ok(lines.some((l) => l.includes("discarded candidate")), lines.join("\n"));
+  } finally {
+    Deferred.doneUnsafe(releaseSt2Connect, Effect.void);
+    Deferred.doneUnsafe(releaseSecondBind, Effect.void);
+    s.host.recorder = undefined;
+    await close(s, st1, mesh);
+    await st2.close();
+    await st3.close();
+  }
+});
+
+sim("prepare_timeout_and_stale_endpoint_timeout_do_not_mark_healthy_main_endpoint_stuck", async (s) => {
+  const relay = s.relay("https://a.relay.test/");
+  const st1 = await s.stationOn(relay, []);
+  const st2 = await s.stationOn(relay, []);
+
+  // Case 1: timeout spent inside env.prepare must not mark the main endpoint #stuck or trigger rebind.
+  const baseIroh = s.iroh;
+  let mainBinds1 = 0;
+  let stallPrepare = true;
+  const wrapped1: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => {
+        if (o.relayOnly !== true) mainBinds1++;
+        return ep;
+      }),
+  };
+  const mesh1 = await s.run(
+    Mesh.make(
+      {
+        ...env(s),
+        iroh: wrapped1,
+        prepare: () => (stallPrepare ? Effect.never : Effect.succeed(undefined)),
+      },
+      [relay],
+    ),
+  );
+  try {
+    const err = await s.run(mesh1.link(st1.id(), grants("ok", { n: 0 })), 30_000).then(
+      () => null,
+      (e) => e as CoreError,
+    );
+    assert.ok(err !== null);
+    stallPrepare = false;
+    const ok = await s.run(mesh1.link(st2.id(), grants("ok", { n: 0 })), 20_000);
+    assert.equal(ok.pinned, null);
+    assert.equal(mainBinds1, 1, "timeout inside prepare must not mark main endpoint stuck or rebind");
+  } finally {
+    await s.run(mesh1.close());
+  }
+
+  // Case 2: a stale OpeningTimeout on an older endpoint after relook() must not mark the new endpoint #stuck.
+  let mainBinds2 = 0;
+  const ep1Connecting = Deferred.makeUnsafe<void>();
+  const wrapped2: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => {
+        const isMain = o.relayOnly !== true;
+        const idx = isMain ? ++mainBinds2 : 0;
+        return {
+          ...ep,
+          connect: (addr, alpn, extra) =>
+            isMain && idx === 1
+              ? Effect.andThen(Effect.sync(() => void Deferred.doneUnsafe(ep1Connecting, Effect.void)), Effect.never)
+              : ep.connect(addr, alpn, extra),
+        };
+      }),
+  };
+  const mesh2 = await s.run(Mesh.make({ ...env(s), iroh: wrapped2 }, [relay]));
+  try {
+    const stale = s.runner.fork(mesh2.link(st1.id(), grants("ok", { n: 0 })));
+    await s.run(Deferred.await(ep1Connecting), 5_000);
+    // Rebind to ep2 while stale dial on ep1 is still pending, then let stale dial time out on ep1.
+    mesh2.relook();
+    await s.until(() => mainBinds2 === 2, 5_000);
+    await s.time.pass(CONNECT_TIMEOUT_MS + 1_000);
+    await s.run(Effect.result(Fiber.join(stale)), 5_000);
+
+    // Dialing on ep2 must succeed without a spurious 3rd rebind.
+    const ok = await s.run(mesh2.link(st2.id(), grants("ok", { n: 0 })), 20_000);
+    assert.equal(ok.pinned, null);
+    assert.equal(mainBinds2, 2, "stale timeout from old endpoint must not mark rebound endpoint stuck");
+  } finally {
+    await close(s, st1, mesh2);
+    await st2.close();
+  }
+});
+
+sim("repeated_wakes_coalesce_pending_pinned_networkChange_and_skip_removed_endpoints", async (s) => {
+  const a = s.relay("https://a.relay.test/");
+  const st1 = await s.stationOn(a, []);
+  const st2 = await s.stationOn(a, []);
+
+  const baseIroh = s.iroh;
+  const pinnedEntered = Deferred.makeUnsafe<void>();
+  const releasePinned = Deferred.makeUnsafe<void>();
+  let heldNetChanges = 0;
+  let holdNextPinned = true;
+  const wrappedIroh: Iroh = {
+    bind: (o) =>
+      Effect.gen(function* () {
+        const isHeld = o.relayOnly === true && holdNextPinned;
+        if (isHeld) {
+          holdNextPinned = false;
+          Deferred.doneUnsafe(pinnedEntered, Effect.void);
+          yield* Deferred.await(releasePinned);
+        }
+        const ep = yield* baseIroh.bind(o);
+        return {
+          ...ep,
+          networkChange: () =>
+            Effect.andThen(
+              Effect.sync(() => {
+                if (isHeld) heldNetChanges++;
+              }),
+              ep.networkChange(),
+            ),
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: wrappedIroh }, [a]));
+  try {
+    // Start a pinned dial whose bind is held while 3 network wakes fire in a row.
+    const d1 = s.runner.fork(mesh.link(st1.id(), grants("ok", { n: 0 }), undefined, [DIRECT]));
+    await s.run(Deferred.await(pinnedEntered), 5_000);
+    s.wakes.wake(network(s.host));
+    await s.time.pass(10);
+    s.wakes.wake(network(s.host));
+    await s.time.pass(10);
+    s.wakes.wake(network(s.host));
+    await s.time.pass(10);
+
+    // Release pinned bind: coalesced waiter notifies ep.networkChange() at most once, not 3x.
+    Deferred.doneUnsafe(releasePinned, Effect.void);
+    await s.run(Fiber.join(d1), 20_000);
+    await s.time.pass(50);
+    assert.equal(heldNetChanges, 1, `expected 1 coalesced networkChange for pending pinned bind, got ${heldNetChanges}`);
+
+    // Now test a removed pinned endpoint: hold bind, close mesh (clears #pinned), then release bind -> 0 networkChanges.
+    let removedNetChanges = 0;
+    const pinnedEntered2 = Deferred.makeUnsafe<void>();
+    const releasePinned2 = Deferred.makeUnsafe<void>();
+    const wrappedIroh2: Iroh = {
+      bind: (o) =>
+        Effect.gen(function* () {
+          const isPinned = o.relayOnly === true;
+          if (isPinned) {
+            Deferred.doneUnsafe(pinnedEntered2, Effect.void);
+            yield* Deferred.await(releasePinned2);
+          }
+          const ep = yield* baseIroh.bind(o);
+          return {
+            ...ep,
+            networkChange: () =>
+              Effect.andThen(
+                Effect.sync(() => {
+                  if (isPinned) removedNetChanges++;
+                }),
+                ep.networkChange(),
+              ),
+          };
+        }),
+    };
+    const mesh2 = await s.run(Mesh.make({ ...env(s), iroh: wrappedIroh2 }, [a]));
+    const d2 = s.runner.fork(mesh2.link(st2.id(), grants("ok", { n: 0 }), undefined, [DIRECT]));
+    await s.run(Deferred.await(pinnedEntered2), 5_000);
+    s.wakes.wake(network(s.host));
+    await s.time.pass(10);
+    const closing = s.runner.fork(mesh2.close());
+    await s.time.pass(10);
+    Deferred.doneUnsafe(releasePinned2, Effect.void);
+    await s.run(Fiber.join(closing), 5_000);
+    await s.run(Effect.result(Fiber.join(d2)), 5_000);
+    assert.equal(removedNetChanges, 0, "removed/closed pinned endpoint must not receive networkChange");
+  } finally {
+    Deferred.doneUnsafe(releasePinned, Effect.void);
+    await close(s, st1, mesh);
+    await st2.close();
+  }
+});
+
+sim("wake_race_uses_short_wake_hedge_and_avoids_suspect_relay_subnet", async (s) => {
+  // Fallback is relays[0]; `fastA` is the station's proven best relay (rank 0) on subnet 203.0.x.x,
+  // while `altB` (192.0.x.x) and `altC` (198.18.x.x) are healthy relays on distinct /16 subnets.
+  const fallback = s.relay("https://198.51.100.1/", { device: { ms: 120 }, station: { ms: 120 } });
+  const fastA = s.relay("https://203.0.113.1/", { device: { ms: 20 }, station: { ms: 20 } });
+  const altB = s.relay("https://192.0.2.1/", { device: { ms: 40 }, station: { ms: 40 } });
+  const altC = s.relay("https://198.18.0.1/", { device: { ms: 50 }, station: { ms: 50 } });
+  const st = await s.stationOn(fallback, [fastA, altB, altC]);
+  const id = `w/${st.id()}`;
+
+  const pinnedTargets: string[] = [];
+  const baseIroh = s.iroh;
+  const spyIroh: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => ({
+        ...ep,
+        connect: (addr, alpn, extra, givenUp) => {
+          if (o.relayOnly === true && o.relayUrls.length === 1) pinnedTargets.push(o.relayUrls[0]!);
+          return ep.connect(addr, alpn, extra, givenUp);
+        },
+      })),
+  };
+
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: spyIroh }, [fallback, fastA, altB, altC]));
+  const wire = wireOf(s, mesh);
+  const addr = StationAddr.parse(id);
+  const getOverview: RequestHead = { method: "GET", path: "/admin/api/overview", headers: [] };
+  const ask = () =>
+    s.runner.run(Effect.scoped(Effect.flatMap(wire.request(addr, getOverview, new Uint8Array()), (r) => Effect.map(readAll(r.body), () => r.status))));
+  try {
+    const first = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    assert.equal(await s.settle(ask(), 20_000), 200);
+    // Let a steer tick record `fastA` as the station's best relay.
+    await s.time.pass(TICK_MS);
+    assert.equal(first.via(), fastA);
+
+    // Scenario A1: long background wake (`away = 60s`) with old link dead and `fastA` blackholed.
+    // Must hedge after WAKE_HEDGE_DIAL_MS (1s) instead of HEDGE_DIAL_MS (3s) and avoid suspect `fastA`.
+    pinnedTargets.length = 0;
+    st.deadBelow = st.conns.length;
+    s.net.down(fastA, 60_000);
+    const woken = s.time.now();
+    s.wakes.wake(new Wake(woken, 60_000, false, false));
+    await s.until(() => mesh.current(id) !== first && mesh.current(id) !== null, 20_000);
+    const switchMs = s.time.now() - woken;
+    assert.equal(await s.settle(ask(), 20_000), 200);
+    const requestMs = s.time.now() - woken;
+
+    assert.ok(
+      switchMs >= WAKE_HEDGE_DIAL_MS && switchMs < HEDGE_DIAL_MS - 1_000,
+      `expected wake race hedge in ~1s + RTT (< 2000ms), got ${switchMs} ms`,
+    );
+    assert.ok(requestMs < HEDGE_DIAL_MS - 500, `expected first post-wake request < 2500ms, got ${requestMs} ms`);
+    assert.ok(
+      pinnedTargets.length > 0 && !pinnedTargets.includes(fastA),
+      `expected wake hedge to prioritize alternate-subnet relays over suspect ${fastA}, got ${pinnedTargets.join(", ")}`,
+    );
+    assert.ok(pinnedTargets.includes(altB) && pinnedTargets.includes(altC), `expected altB and altC hedged, got ${pinnedTargets.join(", ")}`);
+
+    // Scenario A2: fresh `mesh.link()` opened right after a wake (within WAKE_HEDGE_WINDOW_MS) also uses WAKE_HEDGE_DIAL_MS.
+    mesh.dropLink(id);
+    await s.time.pass(100);
+    const redialWake = s.time.now();
+    s.wakes.wake(new Wake(redialWake, 60_000, false, false));
+    await s.time.pass(50);
+    const redialStart = s.time.now();
+    const fresh = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    const redialMs = s.time.now() - redialStart;
+    assert.equal(fresh.usable(), true);
+    assert.ok(
+      redialMs >= WAKE_HEDGE_DIAL_MS && redialMs < HEDGE_DIAL_MS - 1_000,
+      `expected recent-wake fresh dial hedge in ~1s + RTT (< 2000ms), got ${redialMs} ms`,
+    );
+  } finally {
+    await close(s, st, mesh);
+  }
+});
+
+sim("wake_prioritizes_active_station_and_unblocks_dialMain_from_serial_relay_sync", async (s) => {
+  const relays = [
+    s.relay("https://198.51.100.1/", { device: { ms: 15 }, station: { ms: 15 } }),
+    s.relay("https://203.0.113.1/", { device: { ms: 25 }, station: { ms: 25 } }),
+    s.relay("https://192.0.2.1/", { device: { ms: 35 }, station: { ms: 35 } }),
+    s.relay("https://198.18.0.1/", { device: { ms: 45 }, station: { ms: 45 } }),
+    s.relay("https://198.18.1.1/", { device: { ms: 55 }, station: { ms: 55 } }),
+    s.relay("https://198.18.2.1/", { device: { ms: 65 }, station: { ms: 65 } }),
+  ];
+  const idleStations = [];
+  for (let i = 0; i < 4; i++) idleStations.push(await s.stationOn(relays[0]!, relays.slice(1)));
+  const focusStation = await s.stationOn(relays[0]!, relays.slice(1));
+  const idleAddrs = idleStations.map((st) => `w/${st.id()}`);
+  const focusAddr = `w/${focusStation.id()}`;
+  const idleSet = new Set(idleAddrs);
+
+  let bridgeDelayMs = 0;
+  let wakeStart = -1;
+  const setDisabledOrder: { id: string; atMs: number }[] = [];
+  const connectOrder: { id: string; atMs: number }[] = [];
+  const baseIroh = s.net.iroh({ relayControls: true });
+  const delayedIroh: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => {
+        const origSetDisabled = ep.setDisabledRelays!.bind(ep);
+        const origInsert = ep.insertRelay!.bind(ep);
+        const origConnect = ep.connect.bind(ep);
+        return {
+          ...ep,
+          setDisabledRelays: (remote, list) =>
+            Effect.gen(function* () {
+              if (wakeStart >= 0) setDisabledOrder.push({ id: remote, atMs: s.time.now() - wakeStart });
+              if (bridgeDelayMs > 0) yield* Effect.sleep(bridgeDelayMs);
+              return yield* origSetDisabled(remote, list);
+            }),
+          insertRelay: (url) =>
+            Effect.gen(function* () {
+              if (bridgeDelayMs > 0) yield* Effect.sleep(bridgeDelayMs);
+              return yield* origInsert(url);
+            }),
+          connect: (addr, alpn, extra, givenUp) =>
+            Effect.gen(function* () {
+              if (wakeStart >= 0 && o.relayOnly !== true) connectOrder.push({ id: addr.id, atMs: s.time.now() - wakeStart });
+              return yield* origConnect(addr, alpn, extra, givenUp);
+            }),
+        };
+      }),
+  };
+
+  const mesh = await s.run(
+    Mesh.make(
+      {
+        ...env(s),
+        iroh: delayedIroh,
+        hotRelays: HOT_RELAYS,
+        idleHotRelays: IDLE_HOT_RELAYS,
+        idle: (a) => idleSet.has(a),
+      },
+      relays,
+    ),
+  );
+  try {
+    // Link all 4 idle stations BEFORE the focused station so the focused station is last in Map insertion order.
+    for (const a of idleAddrs) await s.run(mesh.link(a, grants("ok", { n: 0 })), 20_000);
+    const focusFirst = await s.run(mesh.link(focusAddr, grants("ok", { n: 0 })), 20_000);
+    await s.time.pass(HOT_SETTLE_MS + 2 * TICK_MS);
+
+    // Confirm narrowed state: endpoint dropped the 4 cold relays (only 2 hot relays remain).
+    assert.equal(mesh.endpoint().relayStatus().length, HOT_RELAYS);
+
+    // Inject 100ms bridge delay per relay-control call, kill stale links, and fire a 60s wake.
+    // Previously serial `#syncRelaysNow` took 5*100ms (setDisabledRelays) + 4*100ms (insertRelay) = 900ms before connect().
+    bridgeDelayMs = 100;
+    for (const st of [...idleStations, focusStation]) st.deadBelow = st.conns.length;
+    wakeStart = s.time.now();
+    s.wakes.wake(new Wake(wakeStart, 60_000, false, false));
+
+    await s.until(() => mesh.current(focusAddr) !== focusFirst && mesh.current(focusAddr) !== null, 20_000);
+    const focusSwitchMs = s.time.now() - wakeStart;
+    const focusConnect = connectOrder.find((x) => x.id === focusStation.id());
+    assert.ok(focusConnect !== undefined, "focused station must call connect()");
+    assert.equal(connectOrder[0]?.id, focusStation.id(), "focused station must start connect() ahead of idle stations");
+    assert.equal(setDisabledOrder[0]?.id, focusStation.id(), "focused station must run setDisabledRelays ahead of idle stations");
+    assert.ok(focusConnect.atMs <= 200, `focused station connect() should not wait for serial full sync (expected <= 200ms, got ${focusConnect.atMs} ms)`);
+    assert.ok(focusSwitchMs < 400, `focused station should switch quickly (expected < 400ms, got ${focusSwitchMs} ms)`);
+
+    // Background sync still restores all 6 relays on `#endpoint`.
+    await s.until(() => mesh.endpoint().relayStatus().length === relays.length, 5_000);
+    assert.equal(mesh.endpoint().relayStatus().length, relays.length);
+  } finally {
+    await s.run(mesh.close(), 20_000);
+    for (const st of [...idleStations, focusStation]) await st.close();
+  }
+});
+
+sim("short_away_checkWoken_timeout_relaxes_notifies_once_and_uses_fast_wake_hedge", async (s) => {
+  const r0 = s.relay("https://198.51.100.1/", { device: { ms: 20 }, station: { ms: 20 } });
+  const r1 = s.relay("https://203.0.113.1/", { device: { ms: 35 }, station: { ms: 35 } });
+  const r2 = s.relay("https://192.0.2.1/", { device: { ms: 50 }, station: { ms: 50 } });
+  const r3 = s.relay("https://198.18.0.1/", { device: { ms: 65 }, station: { ms: 65 } });
+  const st1 = await s.stationOn(r0, [r1, r2, r3]);
+  const st2 = await s.stationOn(r0, [r1, r2, r3]);
+  const addr1 = `w/${st1.id()}`;
+  const addr2 = `w/${st2.id()}`;
+
+  // Part 1: narrowed hot relay `r0` dies during a 10s short away (`checksConnections()`) AND main socket goes stale
+  // until `networkChange()` runs. Both stations time out `#checkWoken` -> relax + single deduplicated `networkChange()`
+  // -> fast main recovery without waiting out HEDGE_DIAL_MS.
+  let staleMainSocket = false;
+  let mainNetChanges = 0;
+  const baseIroh = s.net.iroh({ relayControls: true });
+  const spyIroh: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => ({
+        ...ep,
+        networkChange: () =>
+          Effect.andThen(
+            Effect.sync(() => {
+              if (o.relayOnly !== true) {
+                mainNetChanges++;
+                staleMainSocket = false;
+              }
+            }),
+            ep.networkChange(),
+          ),
+        connect: (addr, alpn, extra, givenUp) => {
+          if (o.relayOnly !== true && staleMainSocket) return Effect.never;
+          return ep.connect(addr, alpn, extra, givenUp);
+        },
+      })),
+  };
+
+  const mesh1 = await s.run(
+    Mesh.make(
+      {
+        ...env(s),
+        iroh: spyIroh,
+        hotRelays: HOT_RELAYS,
+        idleHotRelays: IDLE_HOT_RELAYS,
+        idle: () => true,
+      },
+      [r0, r1, r2, r3],
+    ),
+  );
+  try {
+    const l1 = await s.run(mesh1.link(addr1, grants("ok", { n: 0 })), 20_000);
+    const l2 = await s.run(mesh1.link(addr2, grants("ok", { n: 0 })), 20_000);
+    await s.time.pass(HOT_SETTLE_MS + 2 * TICK_MS);
+    assert.equal(mesh1.endpoint().relayStatus().length, IDLE_HOT_RELAYS);
+
+    s.net.down(r0, 60_000);
+    staleMainSocket = true;
+    mainNetChanges = 0;
+    const woken1 = s.time.now();
+    s.wakes.wake(new Wake(woken1, 10_000, false, false));
+    await s.until(
+      () => mesh1.current(addr1) !== l1 && mesh1.current(addr1) !== null && mesh1.current(addr2) !== l2 && mesh1.current(addr2) !== null,
+      20_000,
+    );
+    const elapsed1 = s.time.now() - woken1;
+    assert.equal(mainNetChanges, 1, "multi-station short-wake timeout must deduplicate networkChange() to once per wakeGen");
+    assert.equal(mesh1.current(addr1)?.pinned, null, "station 1 should recover on main endpoint after relax + networkChange");
+    assert.equal(mesh1.current(addr2)?.pinned, null, "station 2 should recover on main endpoint after relax + networkChange");
+    assert.ok(elapsed1 < 1_500, `expected fast short-away recovery after relax + networkChange (< 1500ms), got ${elapsed1} ms`);
+    assert.equal(mesh1.endpoint().relayStatus().length, 4, "all 4 relays must be relaxed back onto main endpoint");
+  } finally {
+    await s.run(mesh1.close(), 20_000);
+  }
+
+  // Part 2: even when main `connect()` stays blackholed after `networkChange()`, `#checkWoken` -> `#race` uses
+  // `WAKE_HEDGE_DIAL_MS` (1s) instead of `HEDGE_DIAL_MS` (3s).
+  s.net.up(r0);
+  let stallMain = false;
+  const spyIroh2: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => ({
+        ...ep,
+        connect: (addr, alpn, extra, givenUp) => {
+          if (o.relayOnly !== true && stallMain) return Effect.never;
+          return ep.connect(addr, alpn, extra, givenUp);
+        },
+      })),
+  };
+  const mesh2 = await s.run(
+    Mesh.make(
+      {
+        ...env(s),
+        iroh: spyIroh2,
+        hotRelays: HOT_RELAYS,
+        idleHotRelays: IDLE_HOT_RELAYS,
+        idle: () => true,
+      },
+      [r0, r1, r2, r3],
+    ),
+  );
+  try {
+    const l = await s.run(mesh2.link(addr1, grants("ok", { n: 0 })), 20_000);
+    await s.time.pass(HOT_SETTLE_MS + 2 * TICK_MS);
+    assert.equal(mesh2.endpoint().relayStatus().length, IDLE_HOT_RELAYS);
+
+    s.net.down(r0, 60_000);
+    stallMain = true;
+    const woken2 = s.time.now();
+    s.wakes.wake(new Wake(woken2, 10_000, false, false));
+    await s.until(() => mesh2.current(addr1) !== l && mesh2.current(addr1) !== null, 20_000);
+    const elapsed2 = s.time.now() - woken2;
+    assert.ok(
+      elapsed2 >= WOKEN_ANSWER_MIN_MS + WAKE_HEDGE_DIAL_MS && elapsed2 < HEDGE_DIAL_MS - 500,
+      `expected short-away blackhole wake hedge in ~1.3s–2.0s (< 2500ms), got ${elapsed2} ms`,
+    );
+    assert.notEqual(mesh2.current(addr1)?.pinned, null);
+  } finally {
+    await close(s, st1, mesh2);
+    await st2.close();
+  }
+});
+
+sim("wake_hedge_guards_skip_pinned_dials_on_healthy_links_and_os_freeze_jumps", async (s) => {
+  const r0 = s.relay("https://198.51.100.1/", { device: { ms: 20 }, station: { ms: 20 } });
+  const r1 = s.relay("https://203.0.113.1/", { device: { ms: 35 }, station: { ms: 35 } });
+  const r2 = s.relay("https://192.0.2.1/", { device: { ms: 50 }, station: { ms: 50 } });
+  const st = await s.stationOn(r0, [r1, r2]);
+  const id = `w/${st.id()}`;
+
+  let pinnedBinds = 0;
+  let mainNetChanges = 0;
+  let stallMain = false;
+  let mainConnectDelayMs = 0;
+  const baseIroh = s.net.iroh({ relayControls: true });
+  const spyIroh: Iroh = {
+    bind: (o) => {
+      if (o.relayOnly === true && o.relayUrls.length === 1) pinnedBinds++;
+      return Effect.map(baseIroh.bind(o), (ep) => ({
+        ...ep,
+        networkChange: () =>
+          Effect.andThen(
+            Effect.sync(() => {
+              if (o.relayOnly !== true) mainNetChanges++;
+            }),
+            ep.networkChange(),
+          ),
+        connect: (addr, alpn, extra, givenUp) => {
+          if (o.relayOnly !== true && stallMain) return Effect.never;
+          if (o.relayOnly !== true && mainConnectDelayMs > 0) {
+            return Effect.andThen(Effect.sleep(mainConnectDelayMs), ep.connect(addr, alpn, extra, givenUp));
+          }
+          return ep.connect(addr, alpn, extra, givenUp);
+        },
+      }));
+    },
+  };
+
+  const mesh = await s.run(
+    Mesh.make(
+      {
+        ...env(s),
+        iroh: spyIroh,
+        hotRelays: HOT_RELAYS,
+        idleHotRelays: IDLE_HOT_RELAYS,
+        idle: () => true,
+      },
+      [r0, r1, r2],
+    ),
+  );
+  try {
+    const link = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    await s.time.pass(HOT_SETTLE_MS + 2 * TICK_MS);
+    assert.equal(mesh.endpoint().relayStatus().length, IDLE_HOT_RELAYS);
+
+    // Guard 1: Healthy link on short wake (away = 10s) answers in 1 RTT -> 0 pinned dials, 0 networkChange, stays narrowed.
+    const connsBefore = st.conns.length;
+    pinnedBinds = 0;
+    mainNetChanges = 0;
+    s.wakes.wake(new Wake(s.time.now(), 10_000, false, false));
+    await s.time.pass(1_500);
+    assert.equal(mesh.current(id), link, "healthy link must stay current on short wake");
+    assert.equal(st.conns.length, connsBefore, "healthy link must open zero new connections on short wake");
+    assert.equal(pinnedBinds, 0, "healthy link must trigger zero pinned binds on short wake");
+    assert.equal(mainNetChanges, 0, "healthy short wake must not call networkChange()");
+    assert.equal(mesh.endpoint().relayStatus().length, IDLE_HOT_RELAYS, "healthy short wake must preserve hot-relay narrowing");
+
+    // Guard 2: Healthy link on long wake (away = 60s) answers `#race` probe in 1 RTT (< WAKE_HEDGE_DIAL_MS) -> old link wins, 0 pinned dials.
+    pinnedBinds = 0;
+    mainConnectDelayMs = 200;
+    s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+    await s.time.pass(2_000);
+    mainConnectDelayMs = 0;
+    assert.equal(mesh.current(id), link, "healthy link answering in 1 RTT must win #race");
+    assert.equal(pinnedBinds, 0, "healthy long wake must trigger zero pinned binds");
+
+    // Guard 3: OS freeze jump during WAKE_HEDGE_DIAL_MS grace suppresses spurious pinned hedge (`hedgeFrozen`).
+    pinnedBinds = 0;
+    st.deadBelow = st.conns.length;
+    stallMain = true;
+    s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+    await s.time.pass(500);
+    // Simulate a 10s OS suspension jump (> WAKE_HEDGE_DIAL_MS + 3_000) before the 1s timer fires.
+    s.host.advance(10_000);
+    await s.time.pass(1_000);
+    assert.equal(pinnedBinds, 0, "OS freeze jump during WAKE_HEDGE_DIAL_MS must suppress spurious pinned hedge");
+  } finally {
+    await close(s, st, mesh);
+  }
+});
+
+// The device endpoint's relay token (cloud/src/grants.ts `signRelayToken`): given every relay it is on as its credential
+// brings it, kept for the next start (bound with it from the first connect), never for another key, nor once expired.
+sim("the relay token goes to every relay the endpoint is on and is bound with at the next start", async (s) => {
+  const r0 = s.relay("https://r0.relay.test/", { device: { ms: 10 }, station: { ms: 10 } });
+  const r1 = s.relay("https://r1.relay.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const base = s.net.iroh({ relayControls: true });
+  const bound: (string | undefined)[] = [];
+  const inserted: string[] = [];
+  s.iroh = {
+    bind: (o) => {
+      bound.push(o.relayToken);
+      return Effect.map(base.bind(o), (ep) => {
+        const ir = ep.insertRelay!.bind(ep);
+        ep.insertRelay = (u, token) => {
+          inserted.push(`${u} ${token ?? "-"}`);
+          return ir(u, token);
+        };
+        return ep;
+      });
+    },
+  };
+  const mesh = await s.run(Mesh.make(env(s), [r0, r1]));
+  assert.deepEqual(bound, [undefined]);
+  const far = s.time.now() / 1000 + 30 * 86400;
+  mesh.relayToken("ab".repeat(32), "not-ours", far);
+  await s.time.pass(10);
+  assert.deepEqual(inserted, [], "a token for another key changes nothing");
+  mesh.relayToken(mesh.deviceId(), "t-1", far);
+  await s.time.pass(10);
+  assert.deepEqual(inserted.sort(), [`${r0} t-1`, `${r1} t-1`]);
+  mesh.relayToken(mesh.deviceId(), "t-1", far);
+  await s.time.pass(10);
+  assert.equal(inserted.length, 2, "the same token again changes nothing");
+  await s.run(mesh.close());
+
+  // The next start: bound with the token kept.
+  const again = await s.run(Mesh.make(env(s), [r0, r1]));
+  assert.deepEqual(bound, [undefined, "t-1"]);
+  await s.run(again.close());
+
+  // One kept that expired: bound without it.
+  await s.run(s.host.storageSet(RELAY_TOKEN_KEY, toJsonBytes({ token: "t-old", expiresAt: s.time.now() / 1000 - 1 })));
+  const late = await s.run(Mesh.make(env(s), [r0, r1]));
+  assert.deepEqual(bound, [undefined, "t-1", undefined]);
+  await s.run(late.close());
+});
+
+// A token come while the endpoint is bound anew went to the endpoint before it: the new one is given it as it is in.
+sim("a relay token come while the endpoint is bound anew is given the new endpoint", async (s) => {
+  const r0 = s.relay("https://r0.relay.test/", { device: { ms: 10 }, station: { ms: 10 } });
+  const base = s.net.iroh({ relayControls: true });
+  const bound: (string | undefined)[] = [];
+  const inserted: { ep: number; what: string }[] = [];
+  let release: (() => void) | null = null;
+  s.iroh = {
+    bind: (o) => {
+      const n = bound.push(o.relayToken);
+      const held = n === 2 ? Effect.promise(() => new Promise<void>((r) => (release = r))) : Effect.void;
+      return Effect.andThen(held, Effect.map(base.bind(o), (ep) => {
+        const ir = ep.insertRelay!.bind(ep);
+        ep.insertRelay = (u, token) => {
+          inserted.push({ ep: n, what: `${u} ${token ?? "-"}` });
+          return ir(u, token);
+        };
+        return ep;
+      }));
+    },
+  };
+  const mesh = await s.run(Mesh.make(env(s), [r0]));
+  mesh.relook();
+  await s.time.pass(10);
+  assert.equal(bound.length, 2, "bound anew, its bind held");
+  mesh.relayToken(mesh.deviceId(), "t-mid", s.time.now() / 1000 + 86400);
+  await s.time.pass(10);
+  release!();
+  await s.time.pass(100);
+  assert.deepEqual(bound, [undefined, undefined]);
+  assert.deepEqual(inserted.filter((i) => i.ep === 2).map((i) => i.what), [`${r0} t-mid`], "the new endpoint given the token");
+  await s.run(mesh.close());
+});
+
+// A token run out while the endpoint is bound anew is no new one: the new endpoint is not given it.
+sim("a relay token run out while the endpoint is bound anew is not given the new endpoint", async (s) => {
+  const r0 = s.relay("https://r0.relay.test/", { device: { ms: 10 }, station: { ms: 10 } });
+  const base = s.net.iroh({ relayControls: true });
+  const bound: (string | undefined)[] = [];
+  const inserted: { ep: number; what: string }[] = [];
+  let release: (() => void) | null = null;
+  s.iroh = {
+    bind: (o) => {
+      const n = bound.push(o.relayToken);
+      const held = n === 2 ? Effect.promise(() => new Promise<void>((r) => (release = r))) : Effect.void;
+      return Effect.andThen(held, Effect.map(base.bind(o), (ep) => {
+        const ir = ep.insertRelay!.bind(ep);
+        ep.insertRelay = (u, token) => {
+          inserted.push({ ep: n, what: `${u} ${token ?? "-"}` });
+          return ir(u, token);
+        };
+        return ep;
+      }));
+    },
+  };
+  const mesh = await s.run(Mesh.make(env(s), [r0]));
+  await s.time.pass(10);
+  mesh.relayToken(mesh.deviceId(), "t-short", s.time.now() / 1000 + 60);
+  await s.time.pass(10);
+  mesh.relook();
+  await s.time.pass(10);
+  assert.equal(bound.length, 2, "bound anew, its bind held");
+  await s.time.pass(120_000);
+  release!();
+  await s.time.pass(100);
+  assert.deepEqual(bound, [undefined, "t-short"]);
+  assert.deepEqual(inserted.filter((i) => i.ep === 2).map((i) => i.what), [], "the run-out token not given again");
+  await s.run(mesh.close());
+});
+
+// A pinned endpoint (a key of its own a relay, `pinnedKey`) carries the device endpoint's relay token handed on to it:
+// the token, `~`, the device key's signature over what still.fail's relays check (`STATION_MESH.relayHandOn`), bound
+// with it and given again as a new token comes.
+sim("a pinned endpoint carries the relay token handed on to its own key", async (s) => {
+  const relay = s.relay("https://p.relay.test/", { device: { ms: 10 }, station: { ms: 10 } });
+  const station = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [relay], discovery: false, bindAddr: "127.0.0.1:0" });
+  await s.settle(station.endpoint.online());
+  const base = s.net.iroh({ relayControls: true });
+  const binds: BindOptions[] = [];
+  const inserted: { key: Uint8Array; url: string; token: string | undefined }[] = [];
+  s.iroh = {
+    bind: (o) => {
+      binds.push(o);
+      return Effect.map(base.bind(o), (ep) => {
+        const ir = ep.insertRelay!.bind(ep);
+        ep.insertRelay = (url, token) => {
+          inserted.push({ key: o.secretKey, url, token });
+          return ir(url, token);
+        };
+        return ep;
+      });
+    },
+  };
+  // (kept from a start before: on every endpoint from its first bind)
+  const far = s.time.now() / 1000 + 30 * 86400;
+  await s.run(s.host.storageSet(RELAY_TOKEN_KEY, toJsonBytes({ token: "h.p.s", expiresAt: far })));
+  const mesh = await s.run(Mesh.make({ ...env(s), relayOnly: true }, [relay]));
+  const handedOn = (key: Uint8Array, carried: string | undefined, token: string) => {
+    const [said, signature] = (carried ?? "").split("~");
+    assert.equal(said, token, carried);
+    const message = new TextEncoder().encode(`stillfail-relay-delegate/1:${hex(ed25519.getPublicKey(key))}:${token}`);
+    assert.ok(ed25519.verify(Buffer.from(signature!, "base64url"), message, ed25519.getPublicKey(binds[0]!.secretKey)), "signed by the device key");
+  };
+  const link = await s.run(mesh.link(station.id(), grants("ok", { n: 0 }), [], [DIRECT]));
+  await s.run(link.admitted());
+  // (the main endpoint, on the relay too, carries the token as it is)
+  const main = (o: { secretKey: Uint8Array }) => hex(o.secretKey) === hex(binds[0]!.secretKey);
+  assert.ok(binds.filter(main).every((o) => o.relayToken === "h.p.s"));
+  const pinned = binds.filter((o) => !main(o) && o.relayUrls.length === 1 && o.relayUrls[0] === relay);
+  assert.ok(pinned.length > 0, JSON.stringify(binds.map((o) => [o.relayUrls, o.relayOnly])));
+  for (const o of pinned) handedOn(o.secretKey, o.relayToken, "h.p.s");
+  mesh.relayToken(mesh.deviceId(), "h.p.t", far);
+  await s.time.pass(10);
+  const again = inserted.filter((i) => !main({ secretKey: i.key }));
+  assert.ok(again.length > 0, JSON.stringify(inserted.map((i) => [i.url, i.token])));
+  for (const i of again) {
+    assert.equal(i.url, relay);
+    handedOn(i.key, i.token, "h.p.t");
+  }
+  await s.run(mesh.close());
+});
+
+sim("long_same_network_wake_clears_dead_relays_and_restores_wake_hedges", async (s) => {
+  const r1 = s.relay("https://r1.longwake.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const r2 = s.relay("https://r2.longwake.test/", { device: { ms: 30 }, station: { ms: 30 } });
+  const st1 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1, r2], discovery: false, bindAddr: "127.0.0.1:0" });
+  const st2 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1, r2], discovery: false, bindAddr: "127.0.0.1:0" });
+  await s.settle(st1.endpoint.online());
+  await s.settle(st2.endpoint.online());
+
+  const base = s.net.iroh({ relayControls: true });
+  let blackholeSt2 = false;
+  let blackholeSt1MainAndR1 = false;
+  const r2DialStarts: number[] = [];
+  s.iroh = {
+    bind: (o) =>
+      Effect.map(base.bind(o), (ep) => {
+        const isMain = !o.relayOnly;
+        const isR1 = o.relayOnly && o.relayUrls.length === 1 && o.relayUrls[0] === r1;
+        const isR2 = o.relayOnly && o.relayUrls.length === 1 && o.relayUrls[0] === r2;
+        const origConnect = ep.connect.bind(ep);
+        return {
+          ...ep,
+          connect: (addr, alpn, extra, givenUp) => {
+            if (isR2) r2DialStarts.push(s.time.now());
+            const isSt2 = addr.id === st2.id();
+            const isSt1 = addr.id === st1.id();
+            if (isSt2 && blackholeSt2) return Effect.never;
+            if (isSt1 && blackholeSt1MainAndR1 && (isMain || isR1)) return Effect.never;
+            return Effect.map(origConnect(addr, alpn, extra, givenUp), (conn) =>
+              isMain && isSt1
+                ? {
+                    ...conn,
+                    openBi: () =>
+                      blackholeSt1MainAndR1
+                        ? Effect.never
+                        : Effect.map(conn.openBi(), (bi) => ({
+                            ...bi,
+                            write: (data) => (blackholeSt1MainAndR1 ? Effect.void : bi.write(data)),
+                            read: () => (blackholeSt1MainAndR1 ? Effect.never : bi.read()),
+                          })),
+                  }
+                : conn,
+            );
+          },
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make(env(s), [r1, r2]));
+  const link1 = await s.run(mesh.link(st1.id(), grants("ok", { n: 0 }), [r1, r2]));
+  await s.run(link1.admitted());
+
+  // Simulate background Doze blackholing dials to st2 so pinned r1/r2 dials time out twice
+  // and poison `#deadRelays` (4 min TTL) while st1 remains established on main.
+  blackholeSt2 = true;
+  const fail1 = s.run(Effect.result(mesh.link(st2.id(), grants("ok", { n: 0 }), [r1, r2], [DIRECT])));
+  await s.time.pass(15_000);
+  await fail1;
+  const fail2 = s.run(Effect.result(mesh.link(st2.id(), grants("ok", { n: 0 }), [r1, r2], [DIRECT])));
+  await s.time.pass(15_000);
+  await fail2;
+  assert.ok(mesh.current(st1.id()) !== null, "st1 should still have its pre-sleep link before wake");
+
+  // Foreground returns after 60s on the SAME network (network=false, retry=false):
+  // main and r1 are half-open/blackholed after sleep, while previously-poisoned r2 is reachable.
+  blackholeSt1MainAndR1 = true;
+  const beforeWakeR2 = r2DialStarts.length;
+  s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+  await s.time.pass(6_000);
+
+  // Because the same-network long wake cleared `#deadRelays`, Happy Eyeballs pinned wake hedge
+  // MUST dial r2 and recover st1 instead of skipping r2 for 4 minutes.
+  assert.ok(r2DialStarts.length > beforeWakeR2, "same-network long wake must clear #deadRelays so wake hedges dial r2");
+  const cur1 = mesh.current(st1.id());
+  assert.ok(cur1 !== null && cur1.usable() && cur1.pinned === r2, `expected st1 to recover via pinned r2 hedge, got cur1=${cur1 ? `usable=${cur1.usable()} pinned=${cur1.pinned}` : "null"}`);
+  await s.run(mesh.close());
+});
+
+sim("long_wake_marks_wedged_main_stuck_after_dead_races_drop_and_rebinds", async (s) => {
+  const r1 = s.relay("https://r1.stuckrace.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const st1 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1], discovery: false, bindAddr: "127.0.0.1:0" });
+  const st2 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1], discovery: false, bindAddr: "127.0.0.1:0" });
+  await s.settle(st1.endpoint.online());
+  await s.settle(st2.endpoint.online());
+
+  const base = s.net.iroh({ relayControls: true });
+  let mainBindCount = 0;
+  let wedgeFirstMain = false;
+  const netChangeArgs: (boolean | undefined)[] = [];
+  s.iroh = {
+    bind: (o) =>
+      Effect.map(base.bind(o), (ep) => {
+        const idx = !o.relayOnly ? ++mainBindCount : 0;
+        const origConnect = ep.connect.bind(ep);
+        const origNetChange = ep.networkChange.bind(ep);
+        return {
+          ...ep,
+          networkChange: (reconnectRelays?: boolean) => {
+            if (idx === 1) netChangeArgs.push(reconnectRelays);
+            return origNetChange(reconnectRelays);
+          },
+          connect: (addr, alpn, extra, givenUp) => {
+            if (idx === 1 && wedgeFirstMain) return Effect.never;
+            return Effect.map(origConnect(addr, alpn, extra, givenUp), (conn) =>
+              idx === 1
+                ? {
+                    ...conn,
+                    openBi: () =>
+                      wedgeFirstMain
+                        ? Effect.never
+                        : Effect.map(conn.openBi(), (bi) => ({
+                            ...bi,
+                            write: (data) => (wedgeFirstMain ? Effect.void : bi.write(data)),
+                            read: () => (wedgeFirstMain ? Effect.never : bi.read()),
+                          })),
+                  }
+                : conn,
+            );
+          },
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make(env(s), [r1]));
+  const l1 = await s.run(mesh.link(st1.id(), grants("ok", { n: 0 })));
+  const l2 = await s.run(mesh.link(st2.id(), grants("ok", { n: 0 })));
+  await s.run(l1.admitted());
+  await s.run(l2.admitted());
+  assert.equal(mainBindCount, 1);
+
+  // First check: a 60s wake with open main links uses reconnectRelays=false (preserves healthy relays).
+  s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+  await s.time.pass(500);
+  assert.equal(Boolean(netChangeArgs.at(-1)), false, "60s wake with open links should not force reconnectRelays");
+
+  // Now simulate long deep sleep (>= 10 min) where both pre-sleep links are dead AND main endpoint #1 is wedged.
+  wedgeFirstMain = true;
+  s.wakes.wake(new Wake(s.time.now(), 15 * 60_000, false, false));
+  await s.time.pass(50);
+  assert.equal(netChangeArgs.at(-1), true, ">=10 min long wake must pass reconnectRelays=true");
+
+  // Wait for both `#race` calls to fail (`won = "neither"` -> `#dropIf` drops both dead links -> `#markStuck` fires).
+  await s.time.pass(15_000);
+  assert.equal(mesh.current(st1.id()), null, "dead st1 link must be dropped after failed race");
+  assert.equal(mesh.current(st2.id()), null, "dead st2 link must be dropped after failed race");
+
+  // Relay is reachable again, but main endpoint #1 itself remains permanently wedged (`wedgeFirstMain=true`).
+  // Next `mesh.link()` MUST see `#stuck` and immediately `#rebind()` to main endpoint #2!
+  const recovered = await s.run(mesh.link(st1.id(), grants("ok", { n: 0 })));
+  await s.run(recovered.admitted());
+  assert.equal(mainBindCount, 2, "main endpoint must rebind after all dead racing links drop with unanswered main timeout");
+  await s.run(mesh.close());
+});
+
+sim("suspect_wake_with_zero_open_links_preserves_stuck_and_requests_relay_reconnect", async (s) => {
+  const r1 = s.relay("https://r1.zerolinks.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const st1 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1], discovery: false, bindAddr: "127.0.0.1:0" });
+  await s.settle(st1.endpoint.online());
+
+  const base = s.net.iroh({ relayControls: true });
+  let mainBindCount = 0;
+  let wedgeFirstMain = true;
+  const netChangeArgs: (boolean | undefined)[] = [];
+  s.iroh = {
+    bind: (o) =>
+      Effect.map(base.bind(o), (ep) => {
+        const idx = !o.relayOnly ? ++mainBindCount : 0;
+        const origConnect = ep.connect.bind(ep);
+        const origNetChange = ep.networkChange.bind(ep);
+        return {
+          ...ep,
+          networkChange: (reconnectRelays?: boolean) => {
+            if (idx === 1) netChangeArgs.push(reconnectRelays);
+            return origNetChange(reconnectRelays);
+          },
+          connect: (addr, alpn, extra, givenUp) => {
+            if (idx === 1 && wedgeFirstMain) return Effect.never;
+            return Effect.map(origConnect(addr, alpn, extra, givenUp), (conn) =>
+              idx === 1
+                ? {
+                    ...conn,
+                    openBi: () =>
+                      wedgeFirstMain
+                        ? Effect.never
+                        : Effect.map(conn.openBi(), (bi) => ({
+                            ...bi,
+                            write: (data) => (wedgeFirstMain ? Effect.void : bi.write(data)),
+                            read: () => (wedgeFirstMain ? Effect.never : bi.read()),
+                          })),
+                  }
+                : conn,
+            );
+          },
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make(env(s), [r1]));
+  // Before any failure (#stuck is null), a short 60s same-network wake with 0 open links must NOT
+  // tear down healthy pre-connected relays (reconnectRelays=false avoids unnecessary TLS churn),
+  // while a >=10min sleep wake MUST request relay reconnect (reconnectRelays=true).
+  s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+  await s.time.pass(50);
+  assert.equal(Boolean(netChangeArgs.at(-1)), false, "non-stuck 60s same-network wake must not force reconnectRelays");
+  s.wakes.wake(new Wake(s.time.now(), LONG_SLEEP_RECONNECT_RELAYS_MS, false, false));
+  await s.time.pass(50);
+  assert.equal(netChangeArgs.at(-1), true, ">=10min same-network wake must pass reconnectRelays=true");
+
+  // Initial dial fails with OpeningTimeout while 0 links are open -> marks main endpoint #1 `#stuck`.
+  const firstFail = s.run(Effect.result(mesh.link(st1.id(), grants("ok", { n: 0 }))));
+  await s.time.pass(15_000);
+  const res = await firstFail;
+  assert.equal(res._tag, "Failure");
+  assert.equal(mainBindCount, 1);
+
+  // Now a 60s same-network wake arrives while already `#stuck` with 0 links open:
+  // 1) must call `networkChange(true)` because `#stuck !== null && !#anyOpen()`,
+  // 2) must preserve `#stuck` across `#wakeGen++` so the very next `mesh.link()` immediately rebinds!
+  s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+  await s.time.pass(50);
+  assert.equal(netChangeArgs.at(-1), true, "suspect wake while #stuck with 0 open links must pass reconnectRelays=true");
+
+  const recovered = await s.run(mesh.link(st1.id(), grants("ok", { n: 0 })));
+  await s.run(recovered.admitted());
+  assert.equal(mainBindCount, 2, "preserved #stuck must immediately trigger #rebind on next link()");
+  await s.run(mesh.close());
+});
+
+sim("targeted_wake_only_races_target_link_and_skips_other_pinned_relays", async (s) => {
+  const r1 = s.relay("https://r1.scoped.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const r2 = s.relay("https://r2.scoped.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const st1 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1], discovery: false, bindAddr: "127.0.0.1:0" });
+  const st2 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r2], discovery: false, bindAddr: "127.0.0.1:0" });
+  await s.settle(st1.endpoint.online());
+  await s.settle(st2.endpoint.online());
+
+  const base = s.net.iroh({ relayControls: true });
+  const dialsByPeer = new Map<string, number>();
+  const pinnedNotified: string[] = [];
+  s.iroh = {
+    bind: (o) =>
+      Effect.map(base.bind(o), (ep) => {
+        const pinnedRelay = o.relayOnly && o.relayUrls && o.relayUrls.length === 1 ? o.relayUrls[0] : null;
+        const origConnect = ep.connect.bind(ep);
+        const origNetChange = ep.networkChange.bind(ep);
+        return {
+          ...ep,
+          networkChange: (reconnectRelays?: boolean) => {
+            if (pinnedRelay !== null) pinnedNotified.push(pinnedRelay);
+            return origNetChange(reconnectRelays);
+          },
+          connect: (addr, alpn, extra, givenUp) => {
+            const peer = typeof addr === "string" ? addr : addr.id;
+            dialsByPeer.set(peer, (dialsByPeer.get(peer) ?? 0) + 1);
+            return origConnect(addr, alpn, extra, givenUp);
+          },
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make(env(s), [r1, r2]));
+  try {
+    const l1 = await s.run(mesh.link(st1.id(), grants("ok1", { n: 0 }), [r1]), 20_000);
+    const l2 = await s.run(mesh.link(st2.id(), grants("ok2", { n: 0 }), [r2]), 20_000);
+    await s.time.pass(TICK_MS * 2 + 200);
+    assert.ok(l1.usable() && l2.usable());
+
+    dialsByPeer.clear();
+    pinnedNotified.length = 0;
+
+    // Targeted long wake for st1 only: st1 races immediately, st2 is untouched, and r2's pinned endpoint is not notified.
+    s.wakes.wake(new Wake(s.time.now(), LONG_SLEEP_RECONNECT_RELAYS_MS, false, false, st1.id()));
+    await s.time.pass(50);
+    assert.ok((dialsByPeer.get(st1.id()) ?? 0) >= 1, "target st1 must be raced");
+    assert.equal(dialsByPeer.get(st2.id()) ?? 0, 0, "non-target st2 must not be raced");
+    assert.equal(pinnedNotified.includes(r2), false, "non-target pinned relay r2 must not be notified");
+  } finally {
+    await s.run(mesh.close());
+  }
+});
+
+sim("same_network_moderate_wake_gives_probe_head_start_before_dialling", async (s) => {
+  const r1 = s.relay("https://r1.headstart.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const st1 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1], discovery: false, bindAddr: "127.0.0.1:0" });
+  await s.settle(st1.endpoint.online());
+
+  const base = s.net.iroh({ relayControls: true });
+  let dials = 0;
+  s.iroh = {
+    bind: (o) =>
+      Effect.map(base.bind(o), (ep) => {
+        const origConnect = ep.connect.bind(ep);
+        return {
+          ...ep,
+          connect: (addr, alpn, extra, givenUp) => {
+            dials++;
+            return origConnect(addr, alpn, extra, givenUp);
+          },
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make(env(s), [r1]));
+  try {
+    const link = await s.run(mesh.link(st1.id(), grants("ok", { n: 0 })), 20_000);
+    await s.time.pass(TICK_MS * 2 + 200);
+
+    // 1. Healthy link on same-network moderate wake (60s < 10min): probe answers within head-start -> 0 dials.
+    dials = 0;
+    s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+    await s.time.pass(WAKE_PROBE_HEAD_START_MS + 100);
+    assert.equal(dials, 0, "healthy link answering within probe head-start must start 0 dials");
+    assert.equal(mesh.current(st1.id()), link, "existing healthy link must be kept");
+
+    // 2. Network change (network=true): 0ms head-start -> replacement dial starts immediately.
+    dials = 0;
+    s.wakes.wake(new Wake(s.time.now(), 60_000, true, false));
+    await s.time.pass(10);
+    assert.ok(dials >= 1, "network=true wake must start replacement dial immediately without head-start");
+    await s.time.pass(500);
+
+    // 3. Long sleep (>=10min): 0ms head-start -> replacement dial starts immediately.
+    dials = 0;
+    s.wakes.wake(new Wake(s.time.now(), LONG_SLEEP_RECONNECT_RELAYS_MS, false, false));
+    await s.time.pass(10);
+    assert.ok(dials >= 1, "long-sleep wake must start replacement dial immediately without head-start");
+    await s.time.pass(500);
+
+    // 4. Blackholed link on same-network moderate wake: waits WAKE_PROBE_HEAD_START_MS, then starts dialling.
+    dials = 0;
+    s.net.down(r1, 2_000);
+    s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+    await s.time.pass(50);
+    assert.equal(dials, 0, "blackholed link still within probe head-start should not have dialled yet");
+    await s.time.pass(WAKE_PROBE_HEAD_START_MS);
+    assert.ok(dials >= 1, "blackholed link must start dialling right after WAKE_PROBE_HEAD_START_MS");
+    await s.time.pass(2_500);
+  } finally {
+    await s.run(mesh.close());
   }
 });
 

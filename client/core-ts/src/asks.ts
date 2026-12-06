@@ -1,9 +1,9 @@
 // What a UI asks the core to find out: where one of still.fail's links opens in the app, whether a newer
 // app is out, a picture (fetched once and kept on the device), the buddies a Slack app can wear, a dev cloud's sign-in.
-import { Deferred, Effect, Semaphore } from "effect";
+import { Deferred, Effect, type Result, Semaphore } from "effect";
 import buddiesList from "../../../web/public/avatars/index.json" with { type: "json" };
 import { RELEASE_KEYS } from "../../../shared/release-keys.ts";
-import { type Deltas, deltaFrom, feedDeltas, winReleaseWords } from "./app-release.ts";
+import { type Deltas, type DesktopReleaseKind, SIGNED_DESKTOP_FROM_BUILD, deltaFrom, desktopReleaseWords, feedDeltas } from "./app-release.ts";
 import { encodeComponent } from "./accounts.ts";
 import type { AccountSessions } from "./account-provider.ts";
 import type { Ask } from "./asks-parse.ts";
@@ -36,7 +36,8 @@ export const PICTURES_KEY = "pictures";
 export const PICTURES_KEPT = 256;
 export const PICTURES_BYTES = 32 * 1024 * 1024;
 
-type Picture = Deferred.Deferred<[string, Uint8Array], CoreError>;
+type Picture = Deferred.Deferred<[string, Uint8Array] | null, CoreError>;
+type PictureEntry = { deferred: Picture; bytes: number; settled: boolean };
 /// What is kept: each picture's name and size, the least lately had first; the name of the one standing in for each
 /// not had yet.
 type Kept = { kept: [string, number][]; standIn: Record<string, string> };
@@ -47,9 +48,9 @@ export type Brings = (from: number, to: number) => Effect.Effect<string[]>;
 export class Asks {
   readonly #host: Host;
   readonly #brings: Brings;
-  /// The newest release of each feed as read (when, the release, its deltas), shared by every build asking.
-  readonly #releases = new Map<string, [number, J, Deltas | null]>();
-  readonly #pictures = new Map<string, { deferred: Picture; bytes: number; settled: boolean }>();
+  /// The newest release of each feed as read (when, the release, its deltas, optional expiry ms), shared by every build asking.
+  readonly #releases = new Map<string, [number, J, Deltas | null, number | null]>();
+  readonly #pictures = new Map<string, PictureEntry>();
   #pictureBytes = 0;
   /// Pictures that could not be fetched: when, and why.
   readonly #pictureFailed = new Map<string, [number, CoreError]>();
@@ -120,15 +121,18 @@ export class Asks {
   #newest(platform: string, version: number, now: boolean, beta: boolean, keys: readonly string[]): Effect.Effect<[J, Deltas | null] | null, CoreError> {
     return Effect.gen({ self: this }, function* () {
       const feed = beta ? `${platform}/beta` : platform;
-      const newer = (kept: [number, J, Deltas | null] | undefined): [J, Deltas | null] | null => {
-        const release = kept?.[1];
-        return release !== null && release !== undefined && typeof release.versionCode === "number" && release.versionCode > version ? [release, kept![2]] : null;
+      const newer = (kept: [number, J, Deltas | null, number | null] | undefined): [J, Deltas | null] | null => {
+        if (!kept) return null;
+        if (kept[3] !== null && time > kept[3]) return null;
+        const release = kept[1];
+        return release !== null && release !== undefined && typeof release.versionCode === "number" && release.versionCode > version ? [release, kept[2]] : null;
       };
       const time = this.#host.nowMs();
       const kept = this.#releases.get(feed);
-      // What was read is kept until still.fail cloud says a release is out (`released`); the person's own check asks.
-      if (kept && !now) return newer(kept);
-      this.#releases.set(feed, [time, kept?.[1] ?? null, kept?.[2] ?? null]);
+      // What was read is kept until still.fail cloud says a release is out (`released`), or its signed `expires` passes;
+      // the person's own check always asks anew.
+      if (kept && !now && (kept[3] === null || time <= kept[3])) return newer(kept);
+      this.#releases.set(feed, [time, kept?.[1] ?? null, kept?.[2] ?? null, kept?.[3] ?? null]);
       const url = `${this.#host.cloudOrigin()}/releases/${feed}/latest.json`;
       const response = yield* Effect.result(this.#host.fetch({ method: "GET", url, headers: [["cache-control", "no-cache"]], body: null }));
       if (response._tag === "Failure") {
@@ -142,16 +146,50 @@ export class Asks {
       // (`delta` is the answer's, picked for the build asking: never the feed's own)
       const shaped = raw !== undefined ? conform("AppRelease", isObject(raw) ? { ...raw, delta: null } : raw) : null;
       let release = shaped !== null && "ok" in shaped ? shaped.ok : null;
-      // the Windows app's installer taken only as its signed words say it (app-release.ts): else none is offered
-      const win = release !== null && platform.split("/")[0] === "win" ? winReleaseWords(raw, [...RELEASE_KEYS, ...keys]) : null;
-      if (win !== null && "why" in win) {
-        console.warn(`app.update: ${feed}: ${win.why}`);
+      // Desktop release Ed25519 verification (app-release.ts):
+      // - Windows: always required (unsigned feeds are always rejected).
+      // - macOS / Linux: required for all builds >= SIGNED_DESKTOP_FROM_BUILD (prevents signature-stripping
+      //   attacks on all new releases) AND whenever a feed carries a `signed` manifest.
+      const platHead = platform.split("/")[0];
+      // (a machine's own feed is its platform's: Windows on ARM64's win-arm64, as linux-arm64's is Linux's)
+      const win = platHead === "win" || platHead === "win-arm64";
+      const desktopKind: DesktopReleaseKind | null =
+        win ? "stillfail-desktop-win"
+        : platHead === "mac" ? "stillfail-desktop-mac"
+        : platHead === "linux" || platHead === "linux-arm64" ? "stillfail-desktop-linux"
+        : null;
+      const releaseBuild = isObject(release) && typeof release.versionCode === "number" ? release.versionCode : 0;
+      const mustVerify =
+        win ||
+        (desktopKind !== null &&
+          (releaseBuild >= SIGNED_DESKTOP_FROM_BUILD || (isObject(raw) && raw.signed !== undefined)));
+      const signed = release !== null && desktopKind !== null && mustVerify
+        ? desktopReleaseWords(raw, desktopKind, [...RELEASE_KEYS, ...keys], Math.floor(time / 1000))
+        : null;
+      // (one kind signs both Windows machines' installers: a feed of one taking the other's, signed and whole, is
+      // refused by the machine its signed file names, x64's `-x64-win.exe`, ARM64's `-arm64-win.exe`)
+      const machine = platHead === "win-arm64" ? "-arm64-win.exe" : "-x64-win.exe";
+      const verified = signed !== null && win && "words" in signed && !String(signed.words.file ?? "").endsWith(machine)
+        ? { why: `the signed installer ${String(signed.words.file ?? "")} is not this machine's (${machine})` }
+        : signed;
+      if (verified !== null && "why" in verified) {
+        console.warn(`app.update: ${feed}: ${verified.why}`);
         if (now) return yield* Effect.fail(new CoreError("app_update", t("core-misc.ask.update_unsigned")));
         release = null;
       }
       if (now && release === null) return yield* Effect.fail(new CoreError("app_update", t("core-misc.ask.update_retry")));
-      // (what a delta makes on Windows only as its signed words say: none there without their `raw`)
-      if (release !== null) this.#releases.set(feed, [time, release, feedDeltas(raw, release, win !== null && "words" in win ? (win.words.raw ?? null) : undefined)]);
+      // Whenever a desktop feed is Ed25519-verified (Windows always; macOS/Linux when signed), delta reconstruction MUST
+      // bind to the signed words' `raw` hash/size (never falling back to an unauthenticated outer `feed.raw`).
+      // If signed words omit `raw`, `signedRaw = null` disables deltas and falls back cleanly to the signed full package.
+      const signedRaw =
+        verified !== null && "words" in verified
+          ? (verified.words.raw ?? null)
+          : undefined;
+      const expiresAtMs =
+        verified !== null && "words" in verified && typeof verified.words.expires === "number"
+          ? verified.words.expires * 1000
+          : null;
+      if (release !== null) this.#releases.set(feed, [time, release, feedDeltas(raw, release, signedRaw), expiresAtMs]);
       return newer(this.#releases.get(feed));
     });
   }
@@ -161,49 +199,75 @@ export class Asks {
   picture(url: string): Effect.Effect<[string, Uint8Array], CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (!(url.startsWith("https://") || url.startsWith("http://"))) return yield* Effect.fail(CoreError.invalid(t("core-misc.ask.bad_picture_url")));
-      const failed = this.#pictureFailed.get(url);
-      if (failed !== undefined && this.#host.nowMs() - failed[0] < PICTURE_RETRY_MS) return yield* this.#standIn(url, failed[1]);
-      let entry = this.#pictures.get(url);
-      if (entry) {
-        this.#pictures.delete(url);
-        this.#pictures.set(url, entry);
-      } else {
-        const made = Deferred.makeUnsafe<[string, Uint8Array], CoreError>();
-        entry = { deferred: made, bytes: 0, settled: false };
-        this.#pictures.set(url, entry);
-        this.#trimPictures(url);
-        const fetched = yield* Effect.result(
-          Effect.flatMap(this.#keptPicture(pictureName(url)), (kept) =>
-            kept !== null
-              ? Effect.succeed(kept)
-              : Effect.flatMap(
-                  Effect.mapError(this.#host.fetch({ method: "GET", url: this.#host.pictureVia?.(url) ?? url, headers: [], body: null }), (e) => CoreError.plainly("picture", e, t("core-misc.ask.picture_failed", { error: CoreError.host(e).message }))),
-                  (r) => (r.status !== 200 ? Effect.fail(new CoreError("picture", t("core-misc.ask.picture_failed", { error: r.status }))) : Effect.as(this.#keep(url, header(r, "content-type") ?? "", r.body), [header(r, "content-type") ?? "", r.body] as [string, Uint8Array])),
-                ),
-          ),
-        );
-        if (fetched._tag === "Success") {
-          entry.settled = true;
-          entry.bytes = fetched.success[1].byteLength;
-          if (this.#pictures.get(url) === entry) {
-            this.#pictureBytes += entry.bytes;
-            this.#trimPictures(url);
-          }
-        }
-        Deferred.doneUnsafe(made, fetched._tag === "Success" ? Effect.succeed(fetched.success) : Effect.fail(fetched.failure));
-      }
-      const got = yield* Effect.result(Deferred.await(entry.deferred));
-      if (got._tag === "Failure") {
-        if (this.#pictures.get(url) === entry) {
+      while (true) {
+        const failed = this.#pictureFailed.get(url);
+        if (failed !== undefined && this.#host.nowMs() - failed[0] < PICTURE_RETRY_MS) return yield* this.#standIn(url, failed[1]);
+        let entry = this.#pictures.get(url);
+        if (entry) {
           this.#pictures.delete(url);
-          this.#pictureBytes -= entry.bytes;
+          this.#pictures.set(url, entry);
+        } else {
+          const made = Deferred.makeUnsafe<[string, Uint8Array] | null, CoreError>();
+          const own: PictureEntry = { deferred: made, bytes: 0, settled: false };
+          entry = own;
+          this.#pictures.set(url, own);
+          this.#trimPictures(url);
+          // Settled in the same step the fetch ends in: an interruption anywhere before that (or a defect) lets the entry go
+          // and answers null, so those waiting fetch it themselves rather than wait for ever.
+          let finished = false;
+          const settle = (fetched: Result.Result<[string, Uint8Array], CoreError>) => Effect.sync(() => {
+            finished = true;
+            if (fetched._tag === "Success") {
+              own.settled = true;
+              own.bytes = fetched.success[1].byteLength;
+              if (this.#pictures.get(url) === own) {
+                this.#pictureBytes += own.bytes;
+                this.#trimPictures(url);
+              }
+              Deferred.doneUnsafe(made, Effect.succeed(fetched.success));
+            } else {
+              if (this.#pictures.get(url) === own) {
+                this.#pictures.delete(url);
+                this.#pictureBytes -= own.bytes;
+              }
+              Deferred.doneUnsafe(made, Effect.fail(fetched.failure));
+            }
+          });
+          yield* Effect.ensuring(
+            Effect.tap(
+              Effect.result(
+                Effect.flatMap(this.#keptPicture(pictureName(url)), (kept) =>
+                  kept !== null
+                    ? Effect.succeed(kept)
+                    : Effect.flatMap(
+                        Effect.mapError(this.#host.fetch({ method: "GET", url: this.#host.pictureVia?.(url) ?? url, headers: [], body: null }), (e) => CoreError.plainly("picture", e, t("core-misc.ask.picture_failed", { error: CoreError.host(e).message }))),
+                        (r) => (r.status !== 200 ? Effect.fail(new CoreError("picture", t("core-misc.ask.picture_failed", { error: r.status }))) : Effect.as(this.#keep(url, header(r, "content-type") ?? "", r.body), [header(r, "content-type") ?? "", r.body] as [string, Uint8Array])),
+                      ),
+                ),
+              ),
+              settle,
+            ),
+            Effect.sync(() => {
+              if (finished) return;
+              if (this.#pictures.get(url) === own) this.#pictures.delete(url);
+              Deferred.doneUnsafe(made, Effect.succeed(null));
+            }),
+          );
         }
-        if (this.#pictureFailed.size >= PICTURES) this.#pictureFailed.delete(this.#pictureFailed.keys().next().value!);
-        this.#pictureFailed.set(url, [this.#host.nowMs(), got.failure]);
-        return yield* this.#standIn(url, got.failure);
+        const got = yield* Effect.result(Deferred.await(entry.deferred));
+        if (got._tag === "Failure") {
+          if (this.#pictures.get(url) === entry) {
+            this.#pictures.delete(url);
+            this.#pictureBytes -= entry.bytes;
+          }
+          if (this.#pictureFailed.size >= PICTURES) this.#pictureFailed.delete(this.#pictureFailed.keys().next().value!);
+          this.#pictureFailed.set(url, [this.#host.nowMs(), got.failure]);
+          return yield* this.#standIn(url, got.failure);
+        }
+        if (got.success === null) continue;
+        this.#pictureFailed.delete(url);
+        return got.success;
       }
-      this.#pictureFailed.delete(url);
-      return got.success;
     });
   }
 

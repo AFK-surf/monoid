@@ -1,6 +1,6 @@
 // Black-box contract tests for `--builder footprint` against any reader binary.
 //
-// By default this runs against the shipped MoonBit `stillfail-reader` (`mbReaderBinary()`).
+// By default this runs against the station's reader `stillfail-pion` (`pionBinary()`).
 // Set `STILLFAIL_READER_CANDIDATE=/path/to/stillfail-pion` to verify a candidate binary
 // with zero edits to this suite. Never silently skips when the binary is missing.
 //
@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, normalize, sep } from "node:path";
 import { after, test } from "node:test";
 import { platform } from "../src/platform/index.ts";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { CARGO_TAG, MEASURE_ROOM, MEASURE_UP_TO, type MeasureBudget, measured, rebuildableSoon, type Room } from "../src/sessions/footprint.ts";
 import { measureRoomReference, measuredReference, measuredUpToReference, rebuildableKind } from "./footprint-reference.ts";
 import { measuredMounted, noMounts } from "./footprint-mounts.ts";
@@ -26,10 +26,10 @@ function resolveCandidateBinary(): string {
     assert.ok(existsSync(injected), `STILLFAIL_READER_CANDIDATE does not exist: ${injected}`);
     return injected;
   }
-  const binary = mbReaderBinary();
+  const binary = pionBinary();
   assert.ok(
     binary !== null,
-    "stillfail-reader binary not found; set STILLFAIL_READER_CANDIDATE or run via `node ../scripts/native.ts run reader -- ...`",
+    "stillfail-pion binary not found; set STILLFAIL_READER_CANDIDATE or run via `node ../scripts/native.ts run pion-reader -- ...`",
   );
   return binary;
 }
@@ -442,6 +442,41 @@ test("a CACHEDIR.TAG that is a FIFO (or a link to one) is refused at once; a reg
   assert.deepEqual(await candidateMeasureRoom(fifoDir), await measureRoomReference(fifoDir));
 });
 
+test("a pyvenv.cfg that is a FIFO (or a link to one) is refused at once; a regular one (or a link to one) marks a Python venv", async (t) => {
+  if (process.platform === "win32") return t.skip("mkfifo: no FIFOs on Windows");
+  const root = freshDir();
+  const venvDir = (name: string) => {
+    writeSized(join(root, name, "bin/python"), 2048);
+    writeSized(join(root, name, "lib/python3.12/site-packages/pkg.py"), 4096);
+    return join(root, name);
+  };
+  const fifoDir = venvDir("fifo-venv");
+  const made = spawnSync("mkfifo", [join(fifoDir, "pyvenv.cfg")]);
+  assert.equal(made.status, 0, `mkfifo failed: ${made.stderr}`);
+  const fifoLinkDir = venvDir("fifo-link-venv");
+  symlinkSync(join(fifoDir, "pyvenv.cfg"), join(fifoLinkDir, "pyvenv.cfg"));
+  const regularDir = venvDir("regular-venv");
+  writeFileSync(join(regularDir, "pyvenv.cfg"), "home = /usr/bin\ninclude-system-site-packages = false\n");
+  const regularLinkDir = venvDir("regular-link-venv");
+  symlinkSync(join(regularDir, "pyvenv.cfg"), join(regularLinkDir, "pyvenv.cfg"));
+
+  for (const dir of [fifoDir, fifoLinkDir]) {
+    assert.equal(await rebuildableSoon(dir), null, `${dir}: a FIFO pyvenv.cfg is not a Python venv`);
+    assert.equal(rebuildableKind(dir), null, `${dir}: a FIFO pyvenv.cfg is not a Python venv (reference)`);
+  }
+  for (const dir of [regularDir, regularLinkDir]) {
+    assert.equal(await rebuildableSoon(dir), "found");
+    assert.equal(rebuildableKind(dir), "found");
+  }
+
+  const [gotRoom, refRoom] = [await candidateMeasureRoom(root), await measureRoomReference(root)];
+  assert.deepEqual(gotRoom, refRoom);
+  assert.equal(gotRoom.complete, true);
+  assert.deepEqual(gotRoom.rebuild.map(([p]) => p).sort(), [regularDir, regularLinkDir].sort());
+  assert.equal(await candidateMeasured(root), await measuredReference(root));
+  assert.deepEqual(await candidateMeasureRoom(fifoDir), await measureRoomReference(fifoDir));
+});
+
 test("cancellation and termination: pre-aborted AbortSignal, stdin EOF, and idle SIGTERM exit cleanly with zero zombies", async () => {
   // 1) Pre-aborted AbortSignal on production `measured()` rejects immediately without spawning a child process.
   const dir = freshDir();
@@ -619,5 +654,97 @@ test("UTF-8 CJK filenames and invalid non-UTF-8 POSIX filenames match TS oracle 
   assert.ok(gotRoom.rebuild.some(([p]) => p.endsWith("中文项目/node_modules") || p.endsWith("中文项目\\node_modules")));
   if (platform.os === "linux") {
     assert.equal(createdRawNonUtf8, true, "expected Linux tmpfs/ext4 to allow raw non-UTF-8 filename creation");
+  }
+});
+
+test("--builder footprint --keep-open serves sequential requests on one process and exits 0 cleanly on EOF", async () => {
+  const root = freshDir("footprint-keep-open-");
+  writeSized(join(root, "src/index.ts"), 4096);
+  writeSized(join(root, "app/node_modules/pkg/a.js"), 16384);
+  const missing = join(root, "no-such-dir");
+
+  const refRoom = await measureRoomReference(root);
+  const refStop = await measuredUpToReference(root, 1024);
+
+  const child = spawn(CANDIDATE, ["--builder", "footprint", "--sep", sep, "--keep-open"], {
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const parser = new StrictFrameParser();
+  let stderr = "";
+  let exited = false;
+  let onMessage: (() => void) | null = null;
+  child.stdout!.on("data", (chunk: Buffer) => {
+    parser.push(chunk);
+    onMessage?.();
+  });
+  child.stderr!.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+  const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code, signal) => { exited = true; resolve({ code, signal }); });
+  });
+
+  const ask = async (line: string): Promise<FootprintRawResponse> => {
+    const before = parser.messages.length;
+    child.stdin!.write(`${line}\n`);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`keep-open request timed out (stderr: ${stderr})`)), CHILD_TIMEOUT_MS);
+      const check = () => {
+        if (parser.messages.length > before) {
+          clearTimeout(timer);
+          onMessage = null;
+          resolve();
+        }
+      };
+      onMessage = check;
+      check();
+    });
+    assert.equal(exited, false, "keep-open worker must stay alive while stdin remains open");
+    return parser.messages[before] as FootprintRawResponse;
+  };
+
+  try {
+    // 1. Full room with rebuildables
+    const r1 = await ask(JSON.stringify({ path: root, base: normalize(root), finding: true, strict: false, maxEntries: MEASURE_ROOM.maxEntries, maxDurationMs: MEASURE_ROOM.maxDurationMs }));
+    assert.deepEqual({ bytes: r1.size, rebuild: r1.rebuild ?? [], complete: r1.complete }, refRoom);
+
+    // 2. Early stopAfter
+    const r2 = await ask(JSON.stringify({ path: root, base: normalize(root), finding: false, strict: true, stopAfter: 1024, maxEntries: MEASURE_UP_TO.maxEntries, maxDurationMs: MEASURE_UP_TO.maxDurationMs }));
+    assert.equal(r2.size, refStop.bytes);
+    assert.equal(r2.complete, false);
+    assert.equal(r2.enough, true);
+
+    // 3. Missing directory
+    const r3 = await ask(JSON.stringify({ path: missing, base: normalize(missing), finding: false, strict: true, maxEntries: MEASURE_UP_TO.maxEntries, maxDurationMs: MEASURE_UP_TO.maxDurationMs }));
+    assert.deepEqual(r3, { size: 0, complete: true });
+
+    // 4. Malformed JSON followed by valid NUL check — worker stays synced
+    const r4 = await ask("{bad json");
+    assert.deepEqual(r4, { error: "not JSON", code: "EINVAL" });
+
+    const r5 = await ask(JSON.stringify({ path: `${root}\0bad`, base: normalize(root), finding: false, strict: true }));
+    assert.deepEqual(r5, { error: "path must not contain NUL bytes", code: "EINVAL" });
+
+    // 5. Trailing unterminated fragment at EOF exits 0 quietly with zero extra replies (bounded by deadline).
+    child.stdin!.end('{"path":"/tmp"}');
+    const done = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        void closed.finally(() => reject(new Error(`keep-open worker did not exit on EOF within ${CHILD_TIMEOUT_MS}ms (stderr: ${stderr})`)));
+      }, CHILD_TIMEOUT_MS);
+      closed.then(
+        (res) => { clearTimeout(timer); resolve(res); },
+        (err) => { clearTimeout(timer); reject(err); },
+      );
+    });
+    assert.equal(done.code, 0, `expected exit 0 on EOF (stderr: ${stderr})`);
+    assert.equal(done.signal, null);
+    assert.equal(parser.messages.length, 5);
+    parser.assertCleanEof();
+  } finally {
+    if (!exited) {
+      child.kill("SIGKILL");
+      await closed.catch(() => {});
+    }
   }
 });

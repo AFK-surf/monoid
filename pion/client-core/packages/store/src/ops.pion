@@ -18,8 +18,33 @@ pub fn sql_thread_set_read() -> String {
   "UPDATE thread SET read = ?, unread = ? WHERE station = ? AND id = ?"
 }
 
+pub fn sql_thread_set_read_zero_unread() -> String {
+  "UPDATE thread SET read = ?, unread = 0 WHERE station = ? AND id = ?"
+}
+
+pub fn sql_thread_set_read_keep_unread() -> String {
+  "UPDATE thread SET read = ? WHERE station = ? AND id = ?"
+}
+
 pub fn sql_chat_set_unread() -> String {
-  "UPDATE chat SET unread = ?1, tone = CASE WHEN ?1 = 0 AND tone = 'done' THEN NULL WHEN ?1 != 0 AND mine = 1 AND running = 0 AND tone IS NULL THEN 'done' ELSE tone END WHERE station = ?2 AND archived = 0 AND thread = ?3"
+  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END WHERE station = ?2 AND archived = 0 AND thread = ?3 AND unread = 1 AND json_type(json, '$.unread') IS NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1)"
+}
+
+pub fn sql_chat_set_unread_legacy_json() -> String {
+  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END, made = CASE WHEN made = 3 THEN -3 ELSE 3 END, json = json_remove(json, '$.unread') WHERE station = ?2 AND archived = 0 AND thread = ?3 AND unread = 1 AND json_type(json, '$.unread') IS NOT NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1)"
+}
+
+/// Clear projected unread on the live rows the confirmed cursor covers.
+pub fn clear_thread_chat_unread(b : sql::Burst, station : String, thread : Int, n : Int) -> sql::SqlResult[Int] {
+  let params = [base_codec::json_int(n), base_codec::json_str(station), base_codec::json_int(thread)]
+  let changed = match b.run(sql_chat_set_unread(), params=params) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => n
+  }
+  match b.run(sql_chat_set_unread_legacy_json(), params=params) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => sql::SqlResult::Ok(changed + n)
+  }
 }
 
 pub fn sql_pref_get() -> String {
@@ -32,6 +57,22 @@ pub fn sql_pref_all() -> String {
 
 pub fn sql_pref_put() -> String {
   "INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)"
+}
+
+pub fn sql_pref_delete() -> String {
+  "DELETE FROM workspace_pref WHERE workspace = ? AND key = ?"
+}
+
+pub fn sql_meta_get() -> String {
+  "SELECT value FROM meta WHERE key = ?"
+}
+
+pub fn sql_meta_put() -> String {
+  "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)"
+}
+
+pub fn sql_meta_delete() -> String {
+  "DELETE FROM meta WHERE key = ?"
 }
 
 pub fn sql_search_messages_station() -> String {
@@ -73,6 +114,8 @@ pub struct SearchChatHit {
   pub thread : Option[Int]
   pub last_active : Int64
   pub json : String
+  pub pinned_at : Option[Int64]
+  pub unread : Option[Int]
 }
 
 /// Persist a local draft for `(station, chat)`.
@@ -98,34 +141,125 @@ pub fn delete_draft(db : sql::Sql, station : String, chat : String) -> sql::SqlR
   }
 }
 
-/// Update read cursor & unread count for `(station, thread)` atomically in one `Burst` transaction.
+/// Advance a viewer mark from a station answer in the caller's transaction.
+pub fn confirm_thread_read_mark(b : sql::Burst, station : String, thread : Int, n : Int) -> sql::SqlResult[Int] {
+  let prev_mark = match b.all("SELECT v FROM shared_mark WHERE station = ? AND kind = ? AND k = ?", params=[
+    base_codec::json_str(station),
+    base_codec::json_str("read"),
+    base_codec::json_str(thread.to_string()),
+  ]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(mrows) => if mrows.length() > 0 {
+      match base_codec::parse_int64_str(sql::col_text(mrows[0], 0)) {
+        Some(v) => Some(v.to_int())
+        None => None
+      }
+    } else {
+      None
+    }
+  }
+  match prev_mark {
+    Some(previous) if previous >= n => return sql::SqlResult::Ok(previous)
+    _ => ()
+  }
+  match b.run("INSERT OR REPLACE INTO shared_mark (station, kind, k, v) VALUES (?, ?, ?, ?)", params=[
+    base_codec::json_str(station),
+    base_codec::json_str("read"),
+    base_codec::json_str(thread.to_string()),
+    base_codec::json_str(n.to_string()),
+  ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(n)
+  }
+}
+
+/// Reconcile the confirmed cursor, thread count, and active chat rows in one transaction.
+/// Return the cursor, current unread count, and whether a partial read needs a new summary.
 pub fn update_thread_read(
   db : sql::Sql,
   station : String,
   thread : Int,
   read_seq : Int,
   unread_count : Int,
-) -> sql::SqlResult[Unit] {
+) -> sql::SqlResult[(Int, Int, Bool)] {
   let burst = sql::Burst::new(db)
-  burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.run(sql_thread_set_read(), params=[
-      base_codec::json_int(read_seq),
-      base_codec::json_int(unread_count),
-      base_codec::json_str(station),
-      base_codec::json_int(thread),
-    ]) {
+  burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Int, Int, Bool)] {
+    let db_row = match b.all(sql_thread_one(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(rows[0]) } else { None }
     }
-    match b.run(sql_chat_set_unread(), params=[
-      base_codec::json_int(unread_count),
-      base_codec::json_str(station),
-      base_codec::json_int(thread),
-    ]) {
+    let mark_val = match confirm_thread_read_mark(b, station, thread, read_seq) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(n) => n
     }
-    sql::SqlResult::Ok(())
+    let mut needs_summary = false
+    let mut next_thread_unread = if unread_count > 0 { unread_count } else { 0 }
+    match db_row {
+      Some(r) => {
+        let db_last = match sql::col_opt_int64(r, 1) { Some(v) => Some(v.to_int()); None => None }
+        let db_read = match sql::col_opt_int64(r, 2) { Some(v) => Some(v.to_int()); None => None }
+        let db_unread = match sql::col_opt_int64(r, 3) { Some(v) => Some(v.to_int()); None => None }
+        match db_read {
+          Some(cur_r) if cur_r >= mark_val => {
+            next_thread_unread = db_unread.unwrap_or(0)
+          }
+          _ => {
+            // 1:1 with `sessions-threads.ts:600-605`: zero `thread.unread` ONLY when `db_last == None || mark_val >= db_last`;
+            // partial read (`mark_val < db_last`) updates `thread.read` and preserves existing `thread.unread` untouched.
+            let covers_end = match db_last {
+              None => true
+              Some(l) => mark_val >= l
+            }
+            if covers_end {
+              next_thread_unread = 0
+              match b.run(sql_thread_set_read_zero_unread(), params=[
+                base_codec::json_int(mark_val),
+                base_codec::json_str(station),
+                base_codec::json_int(thread),
+              ]) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => ()
+              }
+            } else {
+              needs_summary = true
+              next_thread_unread = db_unread.unwrap_or(0)
+              match b.run(sql_thread_set_read_keep_unread(), params=[
+                base_codec::json_int(mark_val),
+                base_codec::json_str(station),
+                base_codec::json_int(thread),
+              ]) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => ()
+              }
+            }
+          }
+        }
+      }
+      None => {
+        let write_res = if next_thread_unread > 0 {
+          b.run(sql_thread_set_read(), params=[
+            base_codec::json_int(mark_val),
+            base_codec::json_int(next_thread_unread),
+            base_codec::json_str(station),
+            base_codec::json_int(thread),
+          ])
+        } else {
+          b.run(sql_thread_set_read_zero_unread(), params=[
+            base_codec::json_int(mark_val),
+            base_codec::json_str(station),
+            base_codec::json_int(thread),
+          ])
+        }
+        match write_res {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+    }
+    match clear_thread_chat_unread(b, station, thread, mark_val) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok((mark_val, next_thread_unread, needs_summary))
+    }
   })
 }
 
@@ -169,6 +303,47 @@ pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json 
     base_codec::json_str(key),
     base_codec::json_str(json),
   ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// Delete one workspace preference key from `workspace_pref`.
+pub fn delete_workspace_pref(db : sql::Sql, workspace : String, key : String) -> sql::SqlResult[Unit] {
+  match db.run(sql_pref_delete(), params=[
+    base_codec::json_str(workspace),
+    base_codec::json_str(key),
+  ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// Read one metadata entry from `meta` (`key TEXT PRIMARY KEY, value TEXT NOT NULL`).
+pub fn get_meta(db : sql::Sql, key : String) -> sql::SqlResult[Option[String]] {
+  match db.all(sql_meta_get(), params=[base_codec::json_str(key)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() > 0 {
+        sql::SqlResult::Ok(Some(sql::col_text(rows[0], 0)))
+      } else {
+        sql::SqlResult::Ok(None)
+      }
+    }
+  }
+}
+
+/// Persist one metadata entry in `meta`.
+pub fn put_meta(db : sql::Sql, key : String, value : String) -> sql::SqlResult[Unit] {
+  match db.run(sql_meta_put(), params=[base_codec::json_str(key), base_codec::json_str(value)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// Delete one metadata entry from `meta`.
+pub fn delete_meta(db : sql::Sql, key : String) -> sql::SqlResult[Unit] {
+  match db.run(sql_meta_delete(), params=[base_codec::json_str(key)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }
@@ -227,11 +402,15 @@ pub fn search_chats(
   if stations.length() == 0 || limit <= 0 {
     return sql::SqlResult::Ok([])
   }
-  match db.all(sql_search_chats(), params=[
+  search_chat_hits(db.all(sql_search_chats(), params=[
     base_codec::json_str(in_order(stations)),
     base_codec::json_str(query),
     base_codec::json_int(limit),
-  ]) {
+  ]))
+}
+
+fn search_chat_hits(rows : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sql::SqlResult[Array[SearchChatHit]] {
+  match rows {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       let out : Array[SearchChatHit] = []
@@ -241,6 +420,10 @@ pub fn search_chats(
           Some(v) => Some(v.to_int())
           None => None
         }
+        let unread = match sql::col_opt_int64(r, 7) {
+          Some(n) => Some(n.to_int())
+          None => None
+        }
         out.push(SearchChatHit::{
           station: sql::col_text(r, 0),
           archived: sql::col_int(r, 1),
@@ -248,9 +431,123 @@ pub fn search_chats(
           thread: th,
           last_active: sql::col_int64(r, 4),
           json: sql::col_text(r, 5),
+          pinned_at: sql::col_opt_int64(r, 6), unread,
         })
       }
       sql::SqlResult::Ok(out)
     }
   }
+}
+
+/// Maximum JSON/Double wire-safe integer (`Number.MAX_SAFE_INTEGER = 2^53 - 1`).
+pub let MAX_SAFE_CONN_SEQ : Int64 = 9007199254740991L
+
+/// Maximum persisted disk `connSeq` (`MAX_SAFE_CONN_SEQ - 1_000_000_000L`), reserving 1 billion
+/// strictly monotonic in-process restart steps of headroom up to `MAX_SAFE_CONN_SEQ`.
+pub let MAX_PERSISTED_CONN_SEQ : Int64 = 9007199253740991L
+
+let MAX_SAFE_NOW_MS : Int64 = 8999999999999L
+
+/// Checked strictly monotonic `conn_seq` allocator within JSON-safe integer bounds `[1, MAX_SAFE_CONN_SEQ]`:
+/// - `floor` is the current OS process's last emitted `conn` (`g_last_device_conn_seq[0]`) and is NEVER silently dropped.
+/// - If `floor >= MAX_SAFE_CONN_SEQ`, no larger JSON-safe integer exists in this process -> `Err("conn_seq_exhausted")`.
+/// - Otherwise `persisted` is accepted only in `[1, MAX_PERSISTED_CONN_SEQ]`, guaranteeing
+///   `floor < next <= MAX_SAFE_CONN_SEQ` with zero `Int64` overflow and zero regression.
+pub fn next_monotonic_conn_seq_checked(
+  persisted : Int64,
+  now_ms : Int64 = 0L,
+  floor : Int64 = 0L,
+) -> Result[Int64, String] {
+  if floor >= MAX_SAFE_CONN_SEQ {
+    return Err("conn_seq_exhausted")
+  }
+  let safe_p = if persisted >= 1L && persisted <= MAX_PERSISTED_CONN_SEQ { persisted } else { 0L }
+  let safe_f = if floor > 0L { floor } else { 0L }
+  let base = if safe_p > safe_f { safe_p } else { safe_f }
+  let next_seq = base + 1L
+  let time_floor = if now_ms > 0L && now_ms <= MAX_SAFE_NOW_MS { now_ms * 1000L } else { 0L }
+  let res = if time_floor > next_seq { time_floor } else { next_seq }
+  Ok(res)
+}
+
+/// Backwards-compatible infallible wrapper over `next_monotonic_conn_seq_checked`
+/// (saturates at `MAX_SAFE_CONN_SEQ` if `floor >= MAX_SAFE_CONN_SEQ`).
+pub fn next_monotonic_conn_seq(persisted : Int64, now_ms : Int64 = 0L, floor : Int64 = 0L) -> Int64 {
+  match next_monotonic_conn_seq_checked(persisted, now_ms=now_ms, floor=floor) {
+    Ok(v) => v
+    Err(_) => MAX_SAFE_CONN_SEQ
+  }
+}
+
+/// Parse a strict positive decimal integer string in `[1, MAX_PERSISTED_CONN_SEQ]`.
+/// Rejects decimals (`12.5`, `12.0`), signs, exponents, non-positive values, and `> MAX_PERSISTED_CONN_SEQ`.
+fn parse_safe_conn_digits(raw : String) -> Int64 {
+  let s = raw.trim()
+  let bs = s.to_bytes()
+  if bs.length() == 0 {
+    return 0L
+  }
+  let mut acc : Int64 = 0L
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    if b < 48 || b > 57 {
+      return 0L
+    }
+    let digit = (b - 48).to_int64()
+    if acc > (MAX_PERSISTED_CONN_SEQ - digit) / 10L {
+      return 0L
+    }
+    acc = acc * 10L + digit
+  }
+  if acc >= 1L && acc <= MAX_PERSISTED_CONN_SEQ { acc } else { 0L }
+}
+
+fn parse_safe_conn_json_num(n : Double, repr : String) -> Int64 {
+  if repr.length() > 0 {
+    return parse_safe_conn_digits(repr)
+  }
+  if !(n >= 1.0 && n <= 9007199253740991.0) {
+    return 0L
+  }
+  let iv = n.to_int64()
+  if iv.to_double() != n {
+    return 0L
+  }
+  if iv >= 1L && iv <= MAX_PERSISTED_CONN_SEQ { iv } else { 0L }
+}
+
+/// Parse a stored `conn_seq` JSON/integer string (`"42"`, `{"connSeq": 42}`, or `{"conn": 42}`).
+/// Strictly accepts `[1, MAX_PERSISTED_CONN_SEQ]`; rejects decimals, non-positive numbers,
+/// and values `> MAX_PERSISTED_CONN_SEQ` (including `9007199254740990`, `9007199254740991`, `Int64::MAX`).
+pub fn parse_conn_seq_raw(raw : String) -> Int64 {
+  let trimmed = raw.trim()
+  let direct = parse_safe_conn_digits(trimmed)
+  if direct > 0L {
+    return direct
+  }
+  match base_codec::json_parse(trimmed) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Num(n, repr)) => parse_safe_conn_json_num(n, repr)
+    base_codec::JsonParseResult::Ok(j) => {
+      let num_field = match base_codec::json_get(j, "connSeq") {
+        Some(v) => Some(v)
+        None => base_codec::json_get(j, "conn")
+      }
+      match num_field {
+        Some(base_codec::Json::Num(n, repr)) => parse_safe_conn_json_num(n, repr)
+        _ => 0L
+      }
+    }
+    _ => 0L
+  }
+}
+
+/// Read `account_doc("conn_seq")`, compute strictly monotonic next `conn_seq`, persist back, and return it.
+pub fn load_and_bump_conn_seq(db : sql::Sql, now_ms : Int64 = 0L) -> Int64 {
+  let prev : Int64 = match get_account_doc(db, "conn_seq") {
+    sql::SqlResult::Ok(Some(raw)) => parse_conn_seq_raw(raw)
+    _ => 0L
+  }
+  let next = next_monotonic_conn_seq(prev, now_ms=now_ms)
+  let _ = put_account_doc(db, "conn_seq", next.to_string())
+  next
 }

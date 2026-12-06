@@ -298,6 +298,22 @@ export function install(): void {
     const c = call as Extract<Call, { kind: "chatOutlineRows" }>;
     return Effect.andThen(parse(c.station), Effect.sync(() => inner.views.outlineRows(c.station, c.thread, c.seqs)));
   };
+  handlers.chatSaidMine = (inner, call) => {
+    const c = call as Extract<Call, { kind: "chatSaidMine" }>;
+    // (what is older than the log holds whole read onto the device a page at a time, till some of the viewer's is found
+    // or its first entry is reached; the station not reached, what is held said with `waiting`, never as the first)
+    const said = Effect.gen(function* () {
+      let ceiling = c.ceiling;
+      for (;;) {
+        const got = inner.views.saidMine(c.station, c.thread, c.before, ceiling);
+        ceiling = got.ceiling;
+        if (got.items.length > 0 || got.first) return { items: got.items, first: got.first, ceiling: got.ceiling };
+        const more = yield* Effect.orElseSucceed(inner.stationTopics.bringPage(c.station, c.thread), () => false);
+        if (!more) return { items: got.items, first: false, ceiling: got.ceiling, waiting: true };
+      }
+    });
+    return Effect.andThen(parse(c.station), said);
+  };
   handlers.historyOlder = (inner, call) => {
     const c = call as Extract<Call, { kind: "historyOlder" }>;
     return Effect.andThen(parse(c.station), Effect.map(inner.stationTopics.historyOlder(c.station, c.key), (more) => ({ more })));
@@ -333,7 +349,7 @@ export function install(): void {
     const heard: Progress = (v, b) => {
       if (c.progress) asked(v, b);
     };
-    return once(inner, JSON.stringify([c.station, c.key, c.name, c.thumb, c.keep, c.preview ?? false]), heard, (progress) => {
+    return once(inner, JSON.stringify([c.station, c.key, c.name, c.thumb, c.keep, c.preview ?? false, c.previewOnly ?? false]), heard, (progress) => {
       const readAs = (thumb: boolean | "preview") => Effect.flatMap(parse(c.station), (addr) =>
         Effect.map(
           wholeFile(inner, addr, c.key, c.name, thumb, progress, ctx),
@@ -400,6 +416,8 @@ export function install(): void {
       // Where the station made none, its answer is the image's own part: kept as the chat's file, and the image read on
       // as any (`station(false)`). A station from before preview parts answers as one from before thumb=2 did: the
       // image whole (`previewWhole`), asked so from then on.
+      // (`previewOnly`: no preview to be had, the image itself not read in its place)
+      const noPreview = () => Effect.fail(new CoreError("no_preview", t("station.core.fileUnreadable")));
       const preview = (size: number) => {
         const id = chatKeptId(c.station, c.key, c.name);
         const pid = previewKeptId(c.station, c.key, c.name);
@@ -414,7 +432,7 @@ export function install(): void {
             progress({ loaded: held.size, total: held.size });
             return new Beside({ type: held.type, preview: true }, held.bytes);
           }
-          if (previewWholeAt(inner).has(c.station)) return yield* previewWhole(size);
+          if (previewWholeAt(inner).has(c.station)) return yield* (c.previewOnly ? noPreview() : previewWhole(size));
           const addr = yield* parse(c.station);
           // what came of it before, from its start on
           const was = yield* inner.driveKept.version(pid);
@@ -442,7 +460,7 @@ export function install(): void {
             const said = got._tag === "Success" ? got.success : (head as { type: string; total: number; version: number | null } | null);
             const bytes = joined(came);
             if (said === null) {
-              if (got._tag === "Failure" && got.failure.code === "unsupported") return yield* previewWhole(size);
+              if (got._tag === "Failure" && got.failure.code === "unsupported") return yield* (c.previewOnly ? noPreview() : previewWhole(size));
               if (got._tag === "Failure" && (got.failure.code === "mesh" || got.failure.code === "timeout") && retries < 2) {
                 retries++;
                 continue;
@@ -452,8 +470,9 @@ export function install(): void {
             // the image's own part (no preview made; or a station from before, which says nothing of it)
             if (said.version === null || said.version === 0) {
               if (bytes.length > 0 && said.total === size) yield* inner.driveKept.keep(id, "chat", 0, size, said.type, from, bytes);
+              if (said.version === null) previewWholeAt(inner).add(c.station);
+              if (c.previewOnly) return yield* noPreview();
               if (said.version === null) {
-                previewWholeAt(inner).add(c.station);
                 // (all of it come so: the image itself, not asked again)
                 const all = yield* inner.driveKept.read(id, 0, size, 0, size);
                 if (all !== null) {
@@ -774,8 +793,7 @@ export function install(): void {
       yield* parse(c.station);
       const login = logins.held(inner.stations.link(c.station)).logins.find((l) => l.id === c.id);
       if (login === undefined) return yield* Effect.fail(new CoreError("http_404", t("core-logic.machineLogin.gone"), 404));
-      const page = (v: unknown) => (typeof v === "string" && v.startsWith("https://") ? v : null);
-      const url = page(login.codeUrl) ?? page(login.url);
+      const url = logins.devicePage(login.codeUrl) ?? logins.devicePage(login.url);
       if (url === null) return yield* Effect.fail(CoreError.invalid(t("core-logic.machineLogin.noPage")));
       const expect = logins.expectOf(login);
       if (login.step === "loopback" && expect !== null && !c.here && typeof login.endedAt !== "number") yield* inner.stations.relays.start(c.station, c.id, expect);

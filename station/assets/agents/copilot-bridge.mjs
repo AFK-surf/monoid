@@ -10,6 +10,8 @@
 //        {id, op: "cancel"}                stops the running turn (it ends cancelled)
 //        {id, op: "retune", model, effort?} the model and effort from the next model call on (the SDK's setModel)
 //        {id, op: "compact"}               compacts the context now (the runtime's history.compact): a turn of its own
+// One-shot model listing: `node copilot-bridge.mjs --models` reads `{token, api?, home?}` JSON from stdin (never from
+// environment variables or the machine's own login), calls `client.listModels()`, writes `{models}` or `{error}`, stops.
 //   out: {id, ...} answers; {ev: "message", message} what the turn says, as Cursor's SDK says it (status, thinking,
 //        assistant text, tool calls, a message put in the turn); {ev: "end", status, error?, model?} the turn ended
 //        (finished, cancelled, error); {note: "compacted"} the context is a summary now (asked for, or as it filled).
@@ -22,6 +24,7 @@
 // It keeps the session's transcript itself (`sessions`/<session id>.jsonl, Cursor's lines, read by read/transcript.ts);
 // the runtime's own (session-state/…/events.jsonl) is its format to change.
 import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { createHmac } from 'node:crypto'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
@@ -118,12 +121,66 @@ export function refusal(input, silent) {
   return `Refused: you are a subagent, and ${tool} is only for the agent that started you. A subagent does not post to the chat, end the turn, write to another chat's agent, or open, leave or archive a chat. ${instead}`
 }
 
-async function main() {
+async function loadSdk() {
   // The package's ES module, as its exports say (dist/index.js).
   const dir = process.env.STILLFAIL_COPILOT_SDK ?? ''
   const exported = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))?.exports?.['.']
   const entry = exported?.import?.default ?? exported?.import ?? exported?.default ?? 'dist/index.js'
-  const sdk = await import(pathToFileURL(join(dir, entry)).href)
+  return await import(pathToFileURL(join(dir, entry)).href)
+}
+
+async function readStdin() {
+  const chunks = []
+  for await (const chunk of process.stdin) chunks.push(chunk)
+  return Buffer.concat(chunks).toString('utf8').trim()
+}
+
+async function listModels() {
+  const raw = await readStdin()
+  let input = {}
+  if (raw !== '') {
+    try {
+      input = JSON.parse(raw) ?? {}
+    } catch (error) {
+      write({ error: `invalid --models input: ${error?.message ?? error}` })
+      process.exitCode = 1
+      return
+    }
+  }
+  const token = typeof input.token === 'string' ? input.token : ''
+  const apiUrl = typeof input.api === 'string' ? input.api : ''
+  const home = typeof input.home === 'string' ? input.home : ''
+  if (home === '') {
+    write({ error: 'missing --models home directory' })
+    process.exitCode = 1
+    return
+  }
+  const runtimeEnv = { ...process.env }
+  delete runtimeEnv.STILLFAIL_COPILOT_TOKEN
+  if (apiUrl !== '') runtimeEnv.COPILOT_API_URL = apiUrl
+  let client = null
+  try {
+    const sdk = await loadSdk()
+    client = new sdk.CopilotClient({
+      mode: 'coding-agent',
+      runtime: sdk.RuntimeConnection.forSpawnedStdio({ baseDirectory: home, env: runtimeEnv }),
+      github: { useLoggedInUser: false, ...(token !== '' ? { token } : {}) },
+      clientInfo: { applicationName: 'still.fail' },
+    })
+    const models = await client.listModels()
+    write({ models })
+  } catch (error) {
+    write({ error: String(error?.message ?? error) })
+    process.exitCode = 1
+  } finally {
+    try {
+      await client?.stop()
+    } catch {}
+  }
+}
+
+async function main() {
+  const sdk = await loadSdk()
 
   let client = null
   let session = null
@@ -285,9 +342,17 @@ async function main() {
       const token = message.provider ? '' : (process.env.STILLFAIL_COPILOT_TOKEN ?? '')
       // The runtime's own process: its environment the station gave this one, and the profile's token alone (never a
       // login of the machine's: `useLoggedInUser` false reads no stored login, `gh`, or token variable).
+      const runtimeEnv = { ...process.env, STILLFAIL_COPILOT_TOKEN: undefined }
+      if (message.borrowed) {
+        const url = new URL(message.mcpUrl)
+        if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') throw new Error('Copilot borrowing requires the local station door')
+        const { key, profile } = message.borrowed
+        runtimeEnv.COPILOT_API_URL = url.origin + '/copilot-api/' + encodeURIComponent(key) + '/' + encodeURIComponent(profile)
+        runtimeEnv.GITHUB_COPILOT_API_TOKEN = createHmac('sha256', process.env.STILLFAIL_MCP_TOKEN).update('copilot-api\0' + profile).digest('hex')
+      }
       client = new sdk.CopilotClient({
         mode: 'coding-agent',
-        runtime: sdk.RuntimeConnection.forSpawnedStdio({ baseDirectory: home, env: { ...process.env, STILLFAIL_COPILOT_TOKEN: undefined } }),
+        runtime: sdk.RuntimeConnection.forSpawnedStdio({ baseDirectory: home, env: runtimeEnv }),
         github: { useLoggedInUser: false, ...(token !== '' ? { token } : {}) },
         clientInfo: { applicationName: 'still.fail' },
       })
@@ -311,11 +376,13 @@ async function main() {
       }
       // A model provider of its own in place of GitHub's (the SDK's `github.capi` and `inference` options: the tests'
       // local model); none from the station.
+      if (message.borrowed) options.github = { capi: { enableWebSocketResponses: false } }
       if (message.provider) {
         options.github = { ...options.github, ...message.provider.github }
         options.inference = { ...options.inference, ...message.provider.inference }
       }
       session = message.resume ? await client.resumeSession(message.resume, options) : await client.createSession(options)
+      if (message.borrowed) await session.rpc.gitHubAuth.setCredentials({ credentials: { type: 'copilot-api-token', host: 'https://github.com' } })
       transcript = join(message.sessions, `${session.sessionId}.jsonl`)
       if (!message.resume) keep({ type: 'session', id: session.sessionId, cwd: message.cwd })
       return { session: session.sessionId }
@@ -408,4 +475,7 @@ async function main() {
   })
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main()
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  if (process.argv[2] === '--models') await listModels()
+  else await main()
+}

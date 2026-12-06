@@ -24,7 +24,7 @@ const overview = (station = ST): Topic => ({ topic: "overview", station });
 const connectsOf = (o: J) => {
   const list = (v: unknown) => (Array.isArray(v) ? v : []);
   const object = o !== null && typeof o === "object" && !Array.isArray(o);
-  return { connects: list(object ? o.connects : undefined), slackApps: list(object ? o.slackApps : undefined), profiled: !object || list(o.profiles).length > 0, connectRuntimeChange: object && o.connectRuntimeChange === true };
+  return { connects: list(object ? o.connects : undefined), slackApps: list(object ? o.slackApps : undefined), profiled: !object || list(o.profiles).length > 0, connectRuntimeChange: object && o.connectRuntimeChange === true, directory: list(object ? o.connectDirectory : undefined) };
 };
 /// What the settings read of an overview: its automatic decisions and archiving, as it has them.
 const settingsOf = (o: J) => {
@@ -35,9 +35,9 @@ const settingsOf = (o: J) => {
 };
 
 const OVERVIEWS: [string, J][] = [
-  ["everything", { connects: [{ id: "c1", kind: "slack", name: "一" }], slackApps: [{ appId: "A1" }], profiles: [{ id: "p1", named: ["m"] }], connectRuntimeChange: true, archiving: { mode: "reviewed", days: 7 }, automaticDecisions: { settings: { completion: { enabled: true } }, recent: [{ at: 5 }] }, processes: [{ pgid: 1 }] }],
+  ["everything", { connects: [{ id: "c1", kind: "slack", name: "一" }], slackApps: [{ appId: "A1" }], profiles: [{ id: "p1", named: ["m"] }], connectRuntimeChange: true, connectDirectory: [{ id: "c2", origin: "st2", holder: "st2", epoch: 3 }], archiving: { mode: "reviewed", days: 7 }, automaticDecisions: { settings: { completion: { enabled: true } }, recent: [{ at: 5 }] }, processes: [{ pgid: 1 }] }],
   ["none of them", { processes: [] }],
-  ["not lists", { connects: { no: 1 }, slackApps: "x", profiles: {}, connectRuntimeChange: "yes", archiving: null, automaticDecisions: 3 }],
+  ["not lists", { connects: { no: 1 }, slackApps: "x", profiles: {}, connectRuntimeChange: "yes", connectDirectory: { no: 1 }, archiving: null, automaticDecisions: 3 }],
   ["no profile", { connects: [], profiles: [] }],
   ["not an object", [1, 2, 3]],
   ["a number", 42],
@@ -115,7 +115,7 @@ test("an_overview_shown_with_what_is_being_done_to_it_here_gives_its_connects_an
   await flush();
   hear();
   told.length = 0;
-  assert.equal(data.beginModels(ST, "p1", ["a", "b"]), true);
+  data.beginModels(ST, "p1", ["a", "b"]);
   assert.ok(told.includes("$overview-connects") && told.includes("$overview-settings"), "told as it is shown otherwise");
   const shown = data.shared(overview());
   assert.deepEqual(data.overviewConnects(ST), connectsOf(shown));

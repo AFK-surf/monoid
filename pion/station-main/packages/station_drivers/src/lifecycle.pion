@@ -1,0 +1,462 @@
+import "station_common"
+// Process stop-grace & ACP silent-turn stall guards (`4c40d123d8` #9057) and
+// Antigravity CLI background-work eviction guard + `stateDir` removal race barrier
+// (`073a8026e8` #9058, `0ef14d1188` #9120).
+
+import "base_codec"
+import "nodepath"
+
+/// How long a turn asked to stop has to end before its process is killed (`own-process.ts`).
+pub let STOP_GRACE_MS : Int64 = 30000L
+
+/// How long a killed process has after SIGTERM before SIGKILL (`own-process.ts`).
+pub let KILL_GRACE_MS : Int64 = 5000L
+
+/// How long a running ACP turn may hear nothing with no open tool call or background task
+/// before its process is ended (`acp.ts`).
+pub let ACP_STALL_MS : Int64 = 900000L
+
+/// Shorter silent-turn stall threshold for Antigravity CLI (`agy.ts`), whose own stream idle
+/// timeout waits 10 minutes silently while normal calls stream chunks incrementally.
+pub let AGY_STALL_MS : Int64 = 240000L
+
+pub fn acp_stall_ms(kind : RuntimeKind) -> Int64 {
+  match kind {
+    RuntimeKind::Agy => AGY_STALL_MS
+    _ => ACP_STALL_MS
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 1. OwnProcessSession stop-grace state machine (`4c40d123d8` #9057)
+// ---------------------------------------------------------------------------
+
+pub enum AbortAction {
+  NoOp
+  SendCancelAndArm(Int64)
+  KillImmediately(String)
+}
+
+/// Deterministic state machine for `OwnProcessSession` stop/abort lifecycle.
+pub struct OwnProcessStopGuard {
+  pub kind : RuntimeKind
+  pub mut busy : Bool
+  pub mut aborting : Bool
+  pub mut closed : Bool
+  pub mut stop_asked : Bool
+  pub mut stop_deadline_at : Option[Int64]
+  pub mut kill_requested : Bool
+  pub mut kill_reason : Option[String]
+}
+
+pub fn OwnProcessStopGuard::new(kind : RuntimeKind) -> OwnProcessStopGuard {
+  OwnProcessStopGuard::{
+    kind: kind,
+    busy: false,
+    aborting: false,
+    closed: false,
+    stop_asked: false,
+    stop_deadline_at: None,
+    kill_requested: false,
+    kill_reason: None,
+  }
+}
+
+pub fn OwnProcessStopGuard::is_stop_asked(self : OwnProcessStopGuard) -> Bool {
+  self.stop_asked || self.aborting
+}
+
+pub fn OwnProcessStopGuard::stop_over(self : OwnProcessStopGuard) -> Unit {
+  self.stop_asked = false
+  self.aborting = false
+  self.stop_deadline_at = None
+}
+
+/// Request abort:
+/// - First stop while busy: sets `stop_asked` + `aborting`, returns `SendCancelAndArm(now_ms + STOP_GRACE_MS)`.
+/// - Second stop while `stop_asked`: immediately requests kill (`KillImmediately("asked to stop again")`).
+pub fn OwnProcessStopGuard::abort(self : OwnProcessStopGuard, now_ms : Int64) -> AbortAction {
+  if self.closed || !self.busy {
+    return AbortAction::NoOp
+  }
+  if self.is_stop_asked() {
+    self.stop_deadline_at = None
+    self.kill_requested = true
+    self.kill_reason = Some("asked to stop again")
+    return AbortAction::KillImmediately("asked to stop again")
+  }
+  self.stop_asked = true
+  self.aborting = true
+  let deadline = now_ms + STOP_GRACE_MS
+  self.stop_deadline_at = Some(deadline)
+  AbortAction::SendCancelAndArm(deadline)
+}
+
+/// Advance virtual clock: if stop grace deadline expired while still busy, requests kill.
+pub fn OwnProcessStopGuard::tick(self : OwnProcessStopGuard, now_ms : Int64) -> Option[String] {
+  match self.stop_deadline_at {
+    Some(dl) => {
+      if now_ms >= dl {
+        self.stop_deadline_at = None
+        if !self.closed && self.is_stop_asked() && self.busy {
+          let why = "its turn did not stop within " + (STOP_GRACE_MS / 1000L).to_string() + " s"
+          self.kill_requested = true
+          self.kill_reason = Some(why)
+          return Some(why)
+        }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+/// Restore stop deadline when adopting a session whose previous station already asked to stop.
+pub fn OwnProcessStopGuard::adopted(self : OwnProcessStopGuard, now_ms : Int64) -> Option[Int64] {
+  if self.aborting && self.busy && !self.closed {
+    self.stop_asked = true
+    let dl = now_ms + STOP_GRACE_MS
+    self.stop_deadline_at = Some(dl)
+    Some(dl)
+  } else {
+    None
+  }
+}
+
+pub fn OwnProcessStopGuard::on_turn_ended(self : OwnProcessStopGuard) -> Unit {
+  self.busy = false
+  self.stop_over()
+}
+
+/// Compute exit outcome for a process that exited during a turn (`OwnProcessSession.exitOutcome`).
+pub fn OwnProcessStopGuard::exit_outcome(self : OwnProcessStopGuard, said : String, why : String) -> TurnOutcome {
+  if self.is_stop_asked() {
+    return TurnOutcome::Aborted
+  }
+  TurnOutcome::Failed(
+    FailureReason::Exited,
+    runtime_kind_to_str(self.kind) + " exited (" + said + ") during the turn" + why,
+    false,
+  )
+}
+
+pub fn OwnProcessStopGuard::on_exited(self : OwnProcessStopGuard, said : String, why : String) -> Option[TurnOutcome] {
+  self.closed = true
+  let outcome = if self.busy { Some(self.exit_outcome(said, why)) } else { None }
+  self.busy = false
+  self.stop_over()
+  outcome
+}
+
+pub fn OwnProcessStopGuard::on_handover_or_dispose(self : OwnProcessStopGuard) -> Unit {
+  self.closed = true
+  self.stop_over()
+}
+
+// ---------------------------------------------------------------------------
+// 2. AcpSession silent-turn stall guard (`4c40d123d8` #9057)
+// ---------------------------------------------------------------------------
+
+pub fn acp_auto_reopen_on_stall(kind : RuntimeKind) -> Bool {
+  match kind {
+    RuntimeKind::Agy => true
+    _ => false
+  }
+}
+
+pub struct AcpTurnGuard {
+  pub stop : OwnProcessStopGuard
+  pub stall_ms : Int64
+  pub open_calls : Array[String]
+  pub mut background_count : Int
+  pub mut stall_deadline_at : Option[Int64]
+  pub mut stalled : Bool
+}
+
+pub fn AcpTurnGuard::with_stall_ms(kind : RuntimeKind, stall_ms : Int64) -> AcpTurnGuard {
+  AcpTurnGuard::{
+    stop: OwnProcessStopGuard::new(kind),
+    stall_ms: stall_ms,
+    open_calls: [],
+    background_count: 0,
+    stall_deadline_at: None,
+    stalled: false,
+  }
+}
+
+pub fn AcpTurnGuard::new(kind : RuntimeKind) -> AcpTurnGuard {
+  AcpTurnGuard::with_stall_ms(kind, acp_stall_ms(kind))
+}
+
+fn acp_clear_calls(calls : Array[String]) -> Unit {
+  while calls.length() > 0 {
+    let _ = calls.pop()
+  }
+}
+
+/// Record a foreground tool call as open, without duplicating an existing entry.
+pub fn AcpTurnGuard::on_tool_call_start(self : AcpTurnGuard, id : String) -> Unit {
+  if id != "" && !station_common::str_array_contains(self.open_calls, id) {
+    self.open_calls.push(id)
+  }
+}
+
+/// Remove a completed or failed tool call from the foreground open-calls list.
+pub fn AcpTurnGuard::on_tool_call_end(self : AcpTurnGuard, id : String) -> Unit {
+  if id == "" {
+    return
+  }
+  let kept : Array[String] = []
+  for i in 0..<self.open_calls.length() {
+    if self.open_calls[i] != id {
+      kept.push(self.open_calls[i])
+    }
+  }
+  acp_clear_calls(self.open_calls)
+  for i in 0..<kept.length() {
+    self.open_calls.push(kept[i])
+  }
+}
+
+/// Drop foreground calls matching `prefix` (`"call:"` for the main session, or `"sub:<child>:call:"`
+/// for a subagent) once that session resumes thinking, text, or a superseded steering prompt.
+pub fn AcpTurnGuard::background_open_calls(self : AcpTurnGuard, prefix : String) -> Unit {
+  let kept : Array[String] = []
+  for i in 0..<self.open_calls.length() {
+    if !station_common::str_has_prefix(self.open_calls[i], prefix) {
+      kept.push(self.open_calls[i])
+    }
+  }
+  acp_clear_calls(self.open_calls)
+  for i in 0..<kept.length() {
+    self.open_calls.push(kept[i])
+  }
+}
+
+/// Re-arm or disarm the ACP stall deadline based on current turn state.
+pub fn AcpTurnGuard::arm_stall(self : AcpTurnGuard, now_ms : Int64) -> Option[Int64] {
+  self.stall_deadline_at = None
+  if self.stop.closed || !self.stop.busy || self.stop.is_stop_asked() || self.open_calls.length() > 0 || self.background_count > 0 {
+    return None
+  }
+  let dl = now_ms + self.stall_ms
+  self.stall_deadline_at = Some(dl)
+  Some(dl)
+}
+
+pub fn AcpTurnGuard::stop_stall(self : AcpTurnGuard) -> Unit {
+  self.stall_deadline_at = None
+}
+
+pub fn AcpTurnGuard::on_turn_ended(self : AcpTurnGuard) -> Unit {
+  acp_clear_calls(self.open_calls)
+  self.background_count = 0
+  self.stop_stall()
+  self.stop.on_turn_ended()
+}
+
+pub fn AcpTurnGuard::abort(self : AcpTurnGuard, now_ms : Int64) -> AbortAction {
+  let act = self.stop.abort(now_ms)
+  match act {
+    AbortAction::NoOp => ()
+    _ => self.stop_stall()
+  }
+  act
+}
+
+pub fn AcpTurnGuard::adopted(self : AcpTurnGuard, now_ms : Int64) -> Unit {
+  let _ = self.stop.adopted(now_ms)
+  let _ = self.arm_stall(now_ms)
+}
+
+/// Advance virtual clock for both stop-grace and ACP stall deadlines.
+/// Returns `Some(reason)` when the process must be killed.
+pub fn AcpTurnGuard::tick(self : AcpTurnGuard, now_ms : Int64) -> Option[String] {
+  match self.stop.tick(now_ms) {
+    Some(why) => {
+      self.stop_stall()
+      return Some(why)
+    }
+    None => ()
+  }
+  match self.stall_deadline_at {
+    Some(dl) => {
+      if now_ms >= dl {
+        self.stall_deadline_at = None
+        if !self.stop.closed && self.stop.busy && !self.stop.is_stop_asked() && self.open_calls.length() == 0 && self.background_count == 0 {
+          self.stalled = true
+          let mins = self.stall_ms / 60000L
+          let why = "its turn heard nothing for " + mins.to_string() + " min with no call open"
+          self.stop.kill_requested = true
+          self.stop.kill_reason = Some(why)
+          return Some(why)
+        }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+/// Compute exit outcome (`AcpSession.exitOutcome`):
+/// - `Aborted` if stop was asked;
+/// - `Failed(Network, ...)` if killed for ACP stall (so actor offers retry);
+/// - `Failed(Exited, ...)` otherwise.
+pub fn AcpTurnGuard::on_exited(self : AcpTurnGuard, said : String, why : String) -> Option[TurnOutcome] {
+  self.stop_stall()
+  let was_stalled = self.stalled
+  let was_stopped = self.stop.is_stop_asked()
+  let base = self.stop.on_exited(said, why)
+  match base {
+    Some(TurnOutcome::Failed(_, _, _)) => {
+      if was_stalled && !was_stopped {
+        let mins = self.stall_ms / 60000L
+        return Some(TurnOutcome::Failed(
+          FailureReason::Network,
+          runtime_label(self.stop.kind) + " heard nothing from its model for " + mins.to_string() + " minutes with no tool running: its process was ended",
+          acp_auto_reopen_on_stall(self.stop.kind),
+        ))
+      }
+      base
+    }
+    _ => base
+  }
+}
+
+pub fn AcpTurnGuard::on_handover_or_dispose(self : AcpTurnGuard) -> Unit {
+  self.stop_stall()
+  self.stop.on_handover_or_dispose()
+}
+
+// ---------------------------------------------------------------------------
+// 3. Antigravity CLI Stop Hook & Background-Work Eviction Guard + stateDir
+//    Removal Race Barrier (`073a8026e8` #9058 & `0ef14d1188` #9120)
+// ---------------------------------------------------------------------------
+
+pub struct AgyBackgroundTask {
+  pub id : String
+  pub kind : String
+  pub description : String
+  pub started_at : Option[Int64]
+}
+
+pub struct AgyStopState {
+  pub fully_idle : Bool
+  pub at : Option[Int64]
+}
+
+pub fn is_valid_agy_session_id(id : String) -> Bool {
+  let raw = id.to_bytes()
+  if raw.length() == 0 {
+    return false
+  }
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int() & 0xFF
+    let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// Per-process directory under `<data>/run/agy-state/<runnerId("agy", key)>/<runId>`.
+pub fn agy_state_dir(data : String, key : String, run_id : String, sep : String) -> String {
+  nodepath::join(sep, [data, "run", "agy-state", runner_id(RuntimeKind::Agy, key), run_id])
+}
+
+/// Removal token representing a shared in-flight removal of `stateDir` (`#9120`).
+pub enum StateDirRemoval {
+  Idle
+  InFlight(Int, String)
+}
+
+/// Deterministic state machine for `AgySession`'s background-work eviction guard (#9058)
+/// and shared in-flight `stateDir` removal barrier (#9120).
+pub struct AgyStateTracker {
+  pub mut session_id : String
+  pub mut state_dir : Option[String]
+  pub mut holding : Bool
+  pub mut holding_since : Option[Int64]
+  pub mut watching : Bool
+  pub mut closed : Bool
+  pub mut exited : Bool
+  pub mut state_sync_inflight : Bool
+  pub mut removal : StateDirRemoval
+  pub mut next_removal_id : Int
+  pub removed_dirs : Array[String]
+}
+
+pub fn AgyStateTracker::new(session_id : String, state_dir : Option[String]) -> AgyStateTracker {
+  AgyStateTracker::{
+    session_id: session_id,
+    state_dir: state_dir,
+    holding: false,
+    holding_since: None,
+    watching: false,
+    closed: false,
+    exited: false,
+    state_sync_inflight: false,
+    removal: StateDirRemoval::Idle,
+    next_removal_id: 1,
+    removed_dirs: [],
+  }
+}
+
+pub fn AgyStateTracker::background(self : AgyStateTracker) -> Array[AgyBackgroundTask] {
+  if !self.holding {
+    return []
+  }
+  [
+    AgyBackgroundTask::{
+      id: "agy-background",
+      kind: "command",
+      description: "Antigravity background work",
+      started_at: self.holding_since,
+    },
+  ]
+}
+
+pub fn AgyStateTracker::state_file(self : AgyStateTracker, sep : String) -> Option[String] {
+  match self.state_dir {
+    None => None
+    Some(dir) => {
+      if dir == "" || !is_valid_agy_session_id(self.session_id) {
+        None
+      } else {
+        Some(nodepath::join(sep, [dir, self.session_id + ".json"]))
+      }
+    }
+  }
+}
+
+/// Begin or join the single shared in-flight `stateDir` removal (`#removeStateDir` in #9120).
+/// Returns `Some((removal_id, dir))` if an async removal is in flight (either newly started or already running),
+/// or `None` if there is no `stateDir` to remove.
+pub fn AgyStateTracker::begin_remove_state_dir(self : AgyStateTracker) -> Option[(Int, String)] {
+  match self.removal {
+    StateDirRemoval::InFlight(rid, dir) => return Some((rid, dir))
+    StateDirRemoval::Idle => ()
+  }
+  let dir = match self.state_dir {
+    Some(d) => d
+    None => return None
+  }
+  self.state_dir = None
+  if dir == "" {
+    return None
+  }
+  let rid = self.next_removal_id
+  self.next_removal_id = self.next_removal_id + 1
+  self.removal = StateDirRemoval::InFlight(rid, dir)
+  Some((rid, dir))
+}
+
+/// Process exit: keeps `holding` intact so the actor sees what background work died with the process,
+/// marks `closed = true` and `exited = true`, stops watcher, and starts shared `stateDir` removal.
+pub fn AgyStateTracker::on_exited(self : AgyStateTracker) -> Option[(Int, String)] {
+  self.closed = true
+  self.exited = true
+  self.watching = false
+  self.begin_remove_state_dir()
+}

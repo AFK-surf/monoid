@@ -1,0 +1,1023 @@
+// Single authoritative `MembershipAuthority` governing:
+// 1. Account-owned DB binding (`account_sub`, `unauthenticated` gate, `session_invalidated`).
+// 2. Non-reentrant serialized membership commit boundary (`in_commit_guard`) + single-in-flight
+//    async host purge mirror queue (`device/pending_purges/<sanitized_sub>`, zero blocking I/O in commits).
+// 3. Real TS DDL single-transaction `drop_workspace` cleanup (all base + `sqlite_master` optional tables,
+//    source-scoped `moved`, `new:<ws>` draft) and monotonic `op_gen` / `completed_purge_gen` reconciliation.
+// 4. Bidirectional monotonic Cloud commit sequencing + merged effective `account_doc("me")` synthesis.
+// 5. Strict `ws/st` station addressing (with permanently quarantined multi-owner bare aliases) and O(1) read gate.
+// 6. TS `accounts.ts:10, 50-69, 299, 398-419, 581-606, 641-681` epoch-second `StoredAccount`,
+//    26-char Crockford Base32 ULID, and serialized pre-request adopt + 200/401 bidirectional disk CAS refresh.
+
+import "base_codec"
+import "sql"
+import "store"
+import "views"
+
+pub let META_PENDING_PURGES_KEY : String = "membership:pending_purges"
+
+pub let META_COMPLETED_PURGE_GEN_KEY : String = "membership:completed_purge_gen"
+
+pub let META_STATION_BINDINGS_KEY : String = "membership:station_bindings"
+
+pub let META_REVOKED_WORKSPACES_KEY : String = "membership:revoked_workspaces"
+
+pub let HOST_PENDING_PURGES_PREFIX : String = "device/pending_purges/"
+
+pub let HOST_PENDING_PURGES_KEY : String = "device/pending_purges"
+
+let ULID_ALPHABET : String = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+/// Result of reading a host storage document, strictly distinguishing confirmed `Absent`
+/// from `ReadError` (I/O error, timeout, or corrupt JSON) so callers never treat read errors as absent.
+pub enum HostStorageRead {
+  Found(base_codec::Json)
+  Absent
+  ReadError(String)
+}
+
+fn ma_hex_digit(n : Int) -> String {
+  let chars = "0123456789abcdef"
+  chars.slice(n, n + 1)
+}
+
+/// Sanitize an account `sub` into a storage-safe segment keeping `[A-Za-z0-9-]` and escaping
+/// all other UTF-8 bytes as `_xx` (matching `encode_account_db_name` / TS `dbName`).
+pub fn sanitize_account_sub(sub : String) -> String {
+  let bs = sub.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45
+    if ok {
+      sb.write_byte(bs[i])
+    } else {
+      sb.write_string("_")
+      sb.write_string(ma_hex_digit((b / 16) % 16))
+      sb.write_string(ma_hex_digit(b % 16))
+    }
+  }
+  sb.to_string()
+}
+
+/// Per-account host storage key (`device/pending_purges/<sanitized_sub>`) isolating each account's
+/// pending purge log and eliminating cross-account RMW races. Returns `""` if `sub` is empty.
+pub fn host_pending_purges_key_for_sub(sub : String) -> String {
+  if sub.length() == 0 {
+    return ""
+  }
+  HOST_PENDING_PURGES_PREFIX + sanitize_account_sub(sub)
+}
+
+/// Validate that a Cloud workspace or station ID is non-empty and contains no `/`, whitespace,
+/// or ASCII control characters (`< 0x20` or `0x7F`).
+pub fn is_valid_cloud_id(s : String) -> Bool {
+  let bs = s.to_bytes()
+  if bs.length() == 0 {
+    return false
+  }
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    if b <= 0x20 || b == 0x7F || b == 0x2F {
+      return false
+    }
+  }
+  true
+}
+
+/// Strict station address resolver for workspace `ws`:
+/// - Rejects empty `raw_station`.
+/// - If `raw_station` contains `/`, its prefix MUST strictly equal `ws` (when `ws` is non-empty)
+///   and both workspace and station segments must be valid non-empty IDs.
+/// - Otherwise normalizes bare `raw_station` to `<ws>/<raw_station>` when `ws` is non-empty.
+pub fn resolve_station_for_workspace(ws : String, raw_station : String) -> Result[String, String] {
+  if raw_station.length() == 0 {
+    return Err("empty_station")
+  }
+  match raw_station.index_of("/") {
+    idx if idx >= 0 => {
+      let prefix = raw_station.slice(0, idx)
+      let rest = raw_station.slice(idx + 1, raw_station.length())
+      if !is_valid_cloud_id(prefix) || !is_valid_cloud_id(rest) {
+        return Err("invalid_station_address: " + raw_station)
+      }
+      if ws.length() > 0 && prefix != ws {
+        return Err("station_workspace_mismatch: station " + raw_station + " does not belong to workspace " + ws)
+      }
+      Ok(raw_station)
+    }
+    _ => {
+      if !is_valid_cloud_id(raw_station) {
+        return Err("invalid_station_address: " + raw_station)
+      }
+      if ws.length() > 0 {
+        Ok(ws + "/" + raw_station)
+      } else {
+        Ok(raw_station)
+      }
+    }
+  }
+}
+
+/// Canonicalize a station address against workspace `ws`, rejecting cross-workspace prefixes.
+/// Returns `""` if `raw_station` is empty or carries a different workspace prefix.
+pub fn canonical_station(ws : String, raw_station : String) -> String {
+  match resolve_station_for_workspace(ws, raw_station) {
+    Ok(s) => s
+    Err(_) => ""
+  }
+}
+
+/// Extract the bare station id from a canonical `ws/st` or bare `st` string.
+pub fn bare_station_id(raw_station : String) -> String {
+  match raw_station.index_of("/") {
+    idx if idx >= 0 => raw_station.slice(idx + 1, raw_station.length())
+    _ => raw_station
+  }
+}
+
+/// Whether `role` is a valid Cloud workspace membership role (`owner`, `admin`, or `member`).
+pub fn is_valid_workspace_role(role : String) -> Bool {
+  role == "owner" || role == "admin" || role == "member"
+}
+
+fn push_unique_str_ma(xs : Array[String], v : String) -> Unit {
+  if v.length() == 0 {
+    return
+  }
+  for i in 0..<xs.length() {
+    if xs[i] == v {
+      return
+    }
+  }
+  xs.push(v)
+}
+
+fn remove_str_ma(xs : Array[String], v : String) -> Unit {
+  let kept : Array[String] = []
+  for i in 0..<xs.length() {
+    if xs[i] != v {
+      kept.push(xs[i])
+    }
+  }
+  xs.clear()
+  for i in 0..<kept.length() {
+    xs.push(kept[i])
+  }
+}
+
+fn contains_str_ma(xs : Array[String], v : String) -> Bool {
+  for i in 0..<xs.length() {
+    if xs[i] == v {
+      return true
+    }
+  }
+  false
+}
+
+/// Generate a valid 26-character Crockford Base32 ULID matching `client/core-ts/src/accounts.ts:711-723`.
+pub fn generate_ulid(now_ms : Int64, rand_bytes : Bytes) -> String {
+  let alpha = ULID_ALPHABET.to_bytes()
+  let mut time = if now_ms >= 0L { now_ms } else { 0L }
+  let ts_chars : Array[Byte] = [
+    48 as Byte, 48 as Byte, 48 as Byte, 48 as Byte, 48 as Byte,
+    48 as Byte, 48 as Byte, 48 as Byte, 48 as Byte, 48 as Byte,
+  ]
+  let mut i = 9
+  while i >= 0 {
+    let rem = (time % 32L).to_int()
+    ts_chars[i] = alpha[rem]
+    time = time / 32L
+    i -= 1
+  }
+  let sb = StringBuilder::new()
+  for j in 0..<10 {
+    sb.write_byte(ts_chars[j])
+  }
+  for j in 0..<16 {
+    let b = if j < rand_bytes.length() { rand_bytes[j].to_int() & 0xFF } else { 0 }
+    sb.write_byte(alpha[b % 32])
+  }
+  sb.to_string()
+}
+
+/// Validate a 26-character Crockford Base32 ULID (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`).
+pub fn is_valid_ulid(s : String) -> Bool {
+  let bs = s.to_bytes()
+  if bs.length() != 26 {
+    return false
+  }
+  let alpha = ULID_ALPHABET.to_bytes()
+  for i in 0..<26 {
+    let c = bs[i]
+    let mut found = false
+    for j in 0..<alpha.length() {
+      if alpha[j] == c {
+        found = true
+        break
+      }
+    }
+    if !found {
+      return false
+    }
+  }
+  true
+}
+
+/// Validate a Cloud workspace ID strictly matching `cloud/src/api.ts:412` (`^[0-9A-HJKMNP-TV-Z]{26}$`).
+pub fn is_valid_cloud_workspace_id(s : String) -> Bool {
+  is_valid_ulid(s)
+}
+
+/// Serialize `StoredAccount` array strictly matching `client/core-ts/src/accounts.ts:10, 50-69`:
+/// MUST write `"access_expires"` (numeric Unix epoch seconds), NEVER `"accessExpires"`,
+/// and preserve optional `"session"` IDs across refreshes.
+pub fn serialize_stored_accounts(
+  accounts : Array[views::StoredAccount],
+  sessions : Option[Map[String, String]] = None,
+) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<accounts.length() {
+    let a = accounts[i]
+    let fields : Array[(String, base_codec::Json)] = [
+      ("sub", base_codec::json_str(a.sub)),
+      ("email", base_codec::json_str(a.email)),
+      ("name", base_codec::json_str(a.name)),
+      ("picture", base_codec::json_str(a.picture)),
+      ("access", base_codec::json_str(a.access)),
+      ("refresh", base_codec::json_str(a.refresh)),
+      ("access_expires", base_codec::json_int64(a.access_expires)),
+    ]
+    match sessions {
+      Some(smap) => match smap.get(a.sub) {
+        Some(sid) => if sid.length() > 0 { fields.push(("session", base_codec::json_str(sid))) }
+        None => ()
+      }
+      None => ()
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  base_codec::json_arr(out)
+}
+
+/// Strictly parse persisted `accounts` JSON 1:1 with TS `client/core-ts/src/accounts.ts:50-63` `readStored`.
+/// Returns `None` if `raw` is not an array or ANY element is missing a required string field
+/// (`sub`, `email`, `name`, `picture`, `access`, `refresh`) or numeric `access_expires`.
+pub fn parse_stored_accounts_strict(raw : base_codec::Json) -> Option[Array[views::StoredAccount]] {
+  let xs = match raw {
+    base_codec::Json::Arr(a) => a
+    _ => return None
+  }
+  let out : Array[views::StoredAccount] = []
+  for i in 0..<xs.length() {
+    let item = xs[i]
+    match item {
+      base_codec::Json::Obj(_) => ()
+      _ => return None
+    }
+    let sub = match base_codec::json_get(item, "sub") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => return None
+    }
+    let email = match base_codec::json_get(item, "email") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => return None
+    }
+    let name = match base_codec::json_get(item, "name") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => return None
+    }
+    let picture = match base_codec::json_get(item, "picture") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => return None
+    }
+    let access = match base_codec::json_get(item, "access") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => return None
+    }
+    let refresh = match base_codec::json_get(item, "refresh") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => return None
+    }
+    let access_expires = match base_codec::json_get(item, "access_expires") {
+      Some(base_codec::Json::Num(n, repr)) => {
+        if repr.length() > 0 && !repr.contains(".") && !repr.contains("e") && !repr.contains("E") {
+          match base_codec::parse_int64_str(repr) {
+            Some(v) => v
+            None => n.to_int64()
+          }
+        } else {
+          n.to_int64()
+        }
+      }
+      _ => return None
+    }
+    match base_codec::json_get(item, "session") {
+      None => ()
+      Some(base_codec::Json::Str(_)) => ()
+      _ => return None
+    }
+    out.push(views::StoredAccount::{
+      sub: sub,
+      email: email,
+      name: name,
+      picture: picture,
+      access: access,
+      refresh: refresh,
+      access_expires: access_expires,
+    })
+  }
+  Some(out)
+}
+
+/// Extract optional per-account `session` IDs (`sub -> session`) from persisted TS `accounts` JSON.
+pub fn parse_stored_account_sessions(raw : base_codec::Json) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  match raw {
+    base_codec::Json::Arr(xs) => {
+      for i in 0..<xs.length() {
+        let item = xs[i]
+        match (base_codec::json_get(item, "sub"), base_codec::json_get(item, "session")) {
+          (Some(base_codec::Json::Str(sub)), Some(base_codec::Json::Str(sid))) => {
+            if sub.length() > 0 && sid.length() > 0 {
+              out.set(sub, sid)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+// ── TS `accounts.ts:299, 398-419, 581-606, 641-681` Bidirectional Disk CAS Refresh Coordinator ──
+
+/// Post-downgrade / enter-Safe-Mode per-workspace confirmation gate (aligned with `core.ts:230, 355, 437, 1575-1594`).
+/// Installed BEFORE `auth.bump_workspace(ws)` so boundary subscribers immediately observe the gate.
+pub struct PendingAuthConfirm {
+  pub mut gen : Int64
+  pub mut required_cred_epoch : Int64
+  pub mut boundary_seq : Int64
+  pub confirmed_keys : Map[String, Bool]
+}
+
+/// Numeric rank of workspace roles for downgrade/upgrade classification (aligned with `core.ts:1475-1482`).
+pub fn workspace_role_rank(role : String) -> Int {
+  if role == "owner" {
+    3
+  } else if role == "admin" {
+    2
+  } else if role == "member" {
+    1
+  } else {
+    0
+  }
+}
+
+/// True iff transitioning `prev_role -> next_role` is a privilege downgrade (`owner/admin -> member`, `owner -> admin`).
+pub fn is_role_downgrade(prev_role : String, next_role : String) -> Bool {
+  workspace_role_rank(next_role) < workspace_role_rank(prev_role)
+}
+
+/// True iff transitioning `prev_role -> next_role` is a privilege upgrade (`member -> admin/owner`, `admin -> owner`).
+pub fn is_role_upgrade(prev_role : String, next_role : String) -> Bool {
+  workspace_role_rank(next_role) > workspace_role_rank(prev_role)
+}
+
+/// Single authoritative membership, purge-latch, station-binding, read-gate, downgrade confirmation,
+/// and async host-mirror controller owned uniquely by `ClientCore`.
+pub struct MembershipAuthority {
+  pub mut account_sub : String
+  revoked : Map[String, Bool]
+  pending_purges : Map[String, PendingPurgeEntry]
+  completed_purge_gen : Map[String, Int64]
+  workspace_purge_gen : Map[String, Int64]
+  station_ws : Map[String, String]
+  ws_stations : Map[String, Array[String]]
+  ws_bare_stations : Map[String, Array[String]]
+  bare_station_owners : Map[String, Array[String]]
+  quarantined_bare_stations : Map[String, Bool]
+  cred_epoch : Map[String, Int64]
+  static_creds : Map[String, (String, Int64)]
+  ws_roles : Map[String, String]
+  pending_auth_confirm : Map[String, PendingAuthConfirm]
+  mut next_seq : Int64
+  mut cloud_me_loaded : Bool
+  mut cloud_commit_seq : Int64
+  ws_commit_seq : Map[String, Int64]
+  workspace_event_base : Map[String, (String, Int)]
+  /// The seq of the last write of this device's whose answered view was held, by workspace (`took_cloud_write`):
+  /// a `/v1/me` sent before it says nothing of that workspace over it; a read is never held back by it.
+  ws_write_seq : Map[String, Int64]
+  mut unauthenticated : Bool
+  mut session_invalidated : Bool
+  mut in_commit_guard : Bool
+  mut mirror_in_flight : Bool
+  mut mirror_pending_dirty : Bool
+  mut mirror_write_seq : Int64
+  mut mirror_session_gen : Int64
+  mut last_host_persist_warn : Option[String]
+  mut on_host_pending_purges_async_write : Option[(String, base_codec::Json, (Result[Unit, String]) -> Unit) -> Unit]
+}
+
+pub fn MembershipAuthority::new(account_sub : String = "") -> MembershipAuthority {
+  MembershipAuthority::{
+    account_sub: account_sub,
+    revoked: Map::new(),
+    pending_purges: Map::new(),
+    completed_purge_gen: Map::new(),
+    workspace_purge_gen: Map::new(),
+    station_ws: Map::new(),
+    ws_stations: Map::new(),
+    ws_bare_stations: Map::new(),
+    bare_station_owners: Map::new(),
+    quarantined_bare_stations: Map::new(),
+    cred_epoch: Map::new(),
+    static_creds: Map::new(),
+    ws_roles: Map::new(),
+    pending_auth_confirm: Map::new(),
+    next_seq: 1L,
+    cloud_me_loaded: false,
+    cloud_commit_seq: 0L,
+    ws_commit_seq: Map::new(),
+    workspace_event_base: Map::new(),
+    ws_write_seq: Map::new(),
+    unauthenticated: false,
+    session_invalidated: false,
+    in_commit_guard: false,
+    mirror_in_flight: false,
+    mirror_pending_dirty: false,
+    mirror_write_seq: 0L,
+    mirror_session_gen: 1L,
+    last_host_persist_warn: None,
+    on_host_pending_purges_async_write: None,
+  }
+}
+
+pub fn MembershipAuthority::effective_sub(self : MembershipAuthority) -> String {
+  self.account_sub
+}
+
+pub fn MembershipAuthority::is_unauthenticated(self : MembershipAuthority) -> Bool {
+  self.unauthenticated
+}
+
+pub fn MembershipAuthority::set_unauthenticated(self : MembershipAuthority, v : Bool) -> Unit {
+  self.unauthenticated = v
+  if v {
+    self.mirror_session_gen += 1L
+    self.mirror_pending_dirty = false
+    self.static_creds.clear()
+    self.pending_auth_confirm.clear()
+  }
+}
+
+/// Reset all per-account SQLite mirrors when atomically switching from the unauthenticated DB
+/// to an account's dedicated SQLite DB on first sign-in.
+pub fn MembershipAuthority::reset_for_db_switch(self : MembershipAuthority) -> Unit {
+  self.account_sub = ""
+  self.revoked.clear()
+  self.pending_purges.clear()
+  self.completed_purge_gen.clear()
+  self.workspace_purge_gen.clear()
+  self.station_ws.clear()
+  self.ws_stations.clear()
+  self.ws_bare_stations.clear()
+  self.bare_station_owners.clear()
+  self.quarantined_bare_stations.clear()
+  self.cred_epoch.clear()
+  self.static_creds.clear()
+  self.ws_roles.clear()
+  self.pending_auth_confirm.clear()
+  self.cloud_me_loaded = false
+  self.cloud_commit_seq = 0L
+  self.ws_commit_seq.clear()
+  self.workspace_event_base.clear()
+  self.ws_write_seq.clear()
+  self.unauthenticated = false
+  self.session_invalidated = false
+  self.mirror_session_gen += 1L
+  self.mirror_pending_dirty = false
+  self.last_host_persist_warn = None
+}
+
+/// Non-reentrant commit guard: every membership mutation (`commit_cloud_me`, `commit_cloud_workspace`,
+/// `drop_workspace`, `retry_pending_purges`) runs synchronously without ever yielding or pumping host I/O.
+pub fn MembershipAuthority::enter_commit_guard(self : MembershipAuthority) -> Result[Unit, String] {
+  if self.in_commit_guard {
+    return Err("reentrant_membership_commit")
+  }
+  self.in_commit_guard = true
+  Ok(())
+}
+
+pub fn MembershipAuthority::leave_commit_guard(self : MembershipAuthority) -> Unit {
+  self.in_commit_guard = false
+}
+
+pub fn MembershipAuthority::is_in_commit_guard(self : MembershipAuthority) -> Bool {
+  self.in_commit_guard
+}
+
+pub fn MembershipAuthority::last_host_persist_warning(self : MembershipAuthority) -> Option[String] {
+  self.last_host_persist_warn
+}
+
+pub fn MembershipAuthority::is_host_mirror_in_flight(self : MembershipAuthority) -> Bool {
+  self.mirror_in_flight
+}
+
+pub fn MembershipAuthority::host_mirror_write_seq(self : MembershipAuthority) -> Int64 {
+  self.mirror_write_seq
+}
+
+/// Register the non-blocking async host mirror writer (`device/pending_purges/<sanitized_sub>`).
+/// Invoked ONLY AFTER SQLite transactions commit and the non-reentrant critical section exits!
+pub fn MembershipAuthority::set_host_pending_purges_async_writer(
+  self : MembershipAuthority,
+  writer : (String, base_codec::Json, (Result[Unit, String]) -> Unit) -> Unit,
+) -> Unit {
+  self.on_host_pending_purges_async_write = Some(writer)
+}
+
+/// Convenience adapter for synchronous test hooks (executes non-reentrantly after critical section exit).
+pub fn MembershipAuthority::set_host_pending_purges_hook(
+  self : MembershipAuthority,
+  hook : (String, base_codec::Json) -> Result[Unit, String],
+) -> Unit {
+  self.on_host_pending_purges_async_write = Some(fn(
+    key : String,
+    doc : base_codec::Json,
+    done : (Result[Unit, String]) -> Unit,
+  ) -> Unit {
+    done(hook(key, doc))
+  })
+}
+
+fn MembershipAuthority::flush_next_host_mirror(self : MembershipAuthority) -> Unit {
+  if self.in_commit_guard || self.mirror_in_flight || self.unauthenticated || self.session_invalidated {
+    return
+  }
+  let key = host_pending_purges_key_for_sub(self.account_sub)
+  if key.length() == 0 {
+    return
+  }
+  let writer = match self.on_host_pending_purges_async_write {
+    Some(w) => w
+    None => return
+  }
+  self.mirror_in_flight = true
+  self.mirror_pending_dirty = false
+  let captured_sub = self.account_sub
+  let captured_gen = self.mirror_session_gen
+  let payload = encode_account_purge_entries_obj(self.pending_purges)
+  writer(key, payload, fn(res : Result[Unit, String]) -> Unit {
+    self.mirror_in_flight = false
+    if self.account_sub != captured_sub || self.mirror_session_gen != captured_gen ||
+    self.unauthenticated || self.session_invalidated {
+      self.mirror_pending_dirty = false
+      return
+    }
+    match res {
+      Ok(_) => { self.last_host_persist_warn = None }
+      Err(msg) => { self.last_host_persist_warn = Some(msg) }
+    }
+    if self.mirror_pending_dirty && !self.in_commit_guard {
+      self.flush_next_host_mirror()
+    }
+  })
+}
+
+/// Enqueue a non-blocking, serialized, single-in-flight async host mirror write of the latest
+/// `pending_purges` snapshot (`device/pending_purges/<sanitized_sub>`).
+/// Coalesces rapid mutations so at most one write is in flight and the newest snapshot always wins.
+/// MUST be called ONLY AFTER exiting the non-reentrant commit critical section!
+pub fn MembershipAuthority::enqueue_host_pending_purges_sync(self : MembershipAuthority) -> Unit {
+  if self.in_commit_guard || self.unauthenticated || self.session_invalidated {
+    return
+  }
+  let key = host_pending_purges_key_for_sub(self.account_sub)
+  if key.length() == 0 || self.on_host_pending_purges_async_write.is_none() {
+    return
+  }
+  self.mirror_write_seq += 1L
+  if self.mirror_in_flight {
+    self.mirror_pending_dirty = true
+    return
+  }
+  self.flush_next_host_mirror()
+}
+
+/// Strictly validate and bind `raw_station` to workspace `ws`:
+/// rejects cross-workspace `<other_ws>/<st>` prefixes without mutating any maps.
+/// Multi-owner bare aliases are permanently quarantined (fail-closed).
+pub fn MembershipAuthority::bind_station_checked(
+  self : MembershipAuthority,
+  ws : String,
+  raw_station : String,
+) -> Result[String, String] {
+  let eff_ws = if ws.length() > 0 {
+    ws
+  } else {
+    match raw_station.index_of("/") {
+      idx if idx > 0 => raw_station.slice(0, idx)
+      _ => ""
+    }
+  }
+  let canon = match resolve_station_for_workspace(eff_ws, raw_station) {
+    Ok(c) => c
+    Err(e) => return Err(e)
+  }
+  if eff_ws.length() == 0 {
+    return Ok(canon)
+  }
+  self.station_ws.set(canon, eff_ws)
+  let ws_list = match self.ws_stations.get(eff_ws) {
+    Some(xs) => xs
+    None => {
+      let xs : Array[String] = []
+      self.ws_stations.set(eff_ws, xs)
+      xs
+    }
+  }
+  push_unique_str_ma(ws_list, canon)
+  if !raw_station.contains("/") {
+    let bare_list = match self.ws_bare_stations.get(eff_ws) {
+      Some(xs) => xs
+      None => {
+        let xs : Array[String] = []
+        self.ws_bare_stations.set(eff_ws, xs)
+        xs
+      }
+    }
+    push_unique_str_ma(bare_list, raw_station)
+    let owners = match self.bare_station_owners.get(raw_station) {
+      Some(xs) => xs
+      None => {
+        let xs : Array[String] = []
+        self.bare_station_owners.set(raw_station, xs)
+        xs
+      }
+    }
+    push_unique_str_ma(owners, eff_ws)
+    if owners.length() == 1 && self.quarantined_bare_stations.get(raw_station).is_none() {
+      self.station_ws.set(raw_station, eff_ws)
+    } else {
+      // Multi-owner or previously quarantined bare station: fail closed permanently!
+      self.quarantined_bare_stations.set(raw_station, true)
+      self.station_ws.remove(raw_station)
+    }
+  }
+  Ok(canon)
+}
+
+/// Bind `raw_station` to workspace `ws`, returning `""` (with 0 mutations) on mismatch.
+pub fn MembershipAuthority::bind_station(
+  self : MembershipAuthority,
+  ws : String,
+  raw_station : String,
+) -> String {
+  match self.bind_station_checked(ws, raw_station) {
+    Ok(c) => c
+    Err(_) => ""
+  }
+}
+
+/// Remove all station bindings owned by `ws` after `drop_workspace(ws)` SQLite cleanup succeeds.
+/// Any bare station alias that ever had multiple owners stays permanently quarantined (NEVER
+/// automatically reassigned to a remaining workspace!).
+pub fn MembershipAuthority::unbind_workspace_stations(self : MembershipAuthority, ws : String) -> Unit {
+  if ws.length() == 0 {
+    return
+  }
+  let prefix = ws + "/"
+  self.ws_stations.remove(ws)
+  self.ws_bare_stations.remove(ws)
+  let sks = self.station_ws.keys()
+  for i in 0..<sks.length() {
+    let k = sks[i]
+    let drop = k.starts_with(prefix) || match self.station_ws.get(k) {
+      Some(owner) => owner == ws
+      None => false
+    }
+    if drop {
+      self.station_ws.remove(k)
+    }
+  }
+  let bks = self.bare_station_owners.keys()
+  for i in 0..<bks.length() {
+    let bare = bks[i]
+    match self.bare_station_owners.get(bare) {
+      Some(owners) => {
+        let was_multi = owners.length() > 1
+        if was_multi {
+          self.quarantined_bare_stations.set(bare, true)
+        }
+        remove_str_ma(owners, ws)
+        if owners.length() == 0 {
+          self.bare_station_owners.remove(bare)
+          self.station_ws.remove(bare)
+        } else if owners.length() == 1 && self.quarantined_bare_stations.get(bare).is_none() {
+          self.station_ws.set(bare, owners[0])
+        } else {
+          // Keep quarantined ambiguous bare alias isolated (fail-closed)!
+          self.station_ws.remove(bare)
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+/// Whether `raw_station` is a bare station alias owned by multiple workspaces or quarantined.
+pub fn MembershipAuthority::is_ambiguous_bare_station(self : MembershipAuthority, raw_station : String) -> Bool {
+  if raw_station.length() == 0 || raw_station.contains("/") {
+    return false
+  }
+  if self.quarantined_bare_stations.get(raw_station).is_some() {
+    return true
+  }
+  match self.bare_station_owners.get(raw_station) {
+    Some(owners) => owners.length() > 1
+    None => false
+  }
+}
+
+/// Resolve the workspace id of `raw_station` in O(1):
+/// - Canonical `ws/st`: returns `ws` in O(1).
+/// - Ambiguous or quarantined bare station: returns `""` (fail-closed!).
+/// - Unambiguous bare station: returns its single bound owner in O(1).
+/// - Unknown bare station: returns `fallback_ws`.
+pub fn MembershipAuthority::station_workspace(
+  self : MembershipAuthority,
+  raw_station : String,
+  fallback_ws : String = "",
+) -> String {
+  if raw_station.length() == 0 {
+    return fallback_ws
+  }
+  match raw_station.index_of("/") {
+    idx if idx > 0 => return raw_station.slice(0, idx)
+    _ => ()
+  }
+  if self.is_ambiguous_bare_station(raw_station) {
+    return ""
+  }
+  match self.station_ws.get(raw_station) {
+    Some(ws) => if ws.length() > 0 { return ws }
+    None => ()
+  }
+  fallback_ws
+}
+
+/// Canonicalize `raw_station` using known station bindings or `fallback_ws`.
+pub fn MembershipAuthority::canonicalize(
+  self : MembershipAuthority,
+  raw_station : String,
+  fallback_ws : String = "",
+) -> String {
+  if raw_station.length() == 0 {
+    return ""
+  }
+  if raw_station.contains("/") {
+    return raw_station
+  }
+  if self.is_ambiguous_bare_station(raw_station) {
+    return ""
+  }
+  let ws = self.station_workspace(raw_station, fallback_ws=fallback_ws)
+  canonical_station(ws, raw_station)
+}
+
+/// Return all canonical `ws/st` stations currently known for `ws` (strictly filtered to `ws/`).
+pub fn MembershipAuthority::canonical_stations_for(
+  self : MembershipAuthority,
+  ws : String,
+) -> Array[String] {
+  let out : Array[String] = []
+  let prefix = ws + "/"
+  match self.ws_stations.get(ws) {
+    Some(xs) => {
+      for i in 0..<xs.length() {
+        if xs[i].starts_with(prefix) {
+          push_unique_str_ma(out, xs[i])
+        }
+      }
+    }
+    None => ()
+  }
+  match self.pending_purges.get(ws) {
+    Some(entry) => {
+      for i in 0..<entry.stations.length() {
+        if entry.stations[i].starts_with(prefix) {
+          push_unique_str_ma(out, entry.stations[i])
+        }
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+/// Whether bare station name `bare` is unambiguously exclusive to `ws` (never quarantined or shared).
+pub fn MembershipAuthority::is_bare_station_exclusive_to(
+  self : MembershipAuthority,
+  ws : String,
+  bare : String,
+) -> Bool {
+  if bare.length() == 0 || bare.contains("/") || self.quarantined_bare_stations.get(bare).is_some() {
+    return false
+  }
+  match self.bare_station_owners.get(bare) {
+    Some(owners) => {
+      let mut has_ws = false
+      for i in 0..<owners.length() {
+        let o = owners[i]
+        if o == ws {
+          has_ws = true
+        } else if self.is_workspace_readable(o) {
+          return false
+        }
+      }
+      has_ws
+    }
+    None => {
+      match self.ws_bare_stations.get(ws) {
+        Some(xs) => contains_str_ma(xs, bare)
+        None => false
+      }
+    }
+  }
+}
+
+/// Collect all station keys to purge for `ws` with strict `ws + "/"` prefix filtering on every
+/// canonical station (defense in depth against cross-workspace deletion).
+pub fn MembershipAuthority::stations_to_purge(
+  self : MembershipAuthority,
+  ws : String,
+  db : Option[sql::Sql] = None,
+) -> Array[String] {
+  let out : Array[String] = []
+  let prefix = ws + "/"
+  match self.ws_stations.get(ws) {
+    Some(xs) => {
+      for i in 0..<xs.length() {
+        if xs[i].starts_with(prefix) {
+          push_unique_str_ma(out, xs[i])
+        }
+      }
+    }
+    None => ()
+  }
+  match self.pending_purges.get(ws) {
+    Some(entry) => {
+      for i in 0..<entry.stations.length() {
+        let s = entry.stations[i]
+        if s.contains("/") {
+          if s.starts_with(prefix) {
+            push_unique_str_ma(out, s)
+          }
+        } else if self.is_bare_station_exclusive_to(ws, s) {
+          push_unique_str_ma(out, s)
+        }
+      }
+    }
+    None => ()
+  }
+  match self.ws_bare_stations.get(ws) {
+    Some(xs) => {
+      for i in 0..<xs.length() {
+        if self.is_bare_station_exclusive_to(ws, xs[i]) {
+          push_unique_str_ma(out, xs[i])
+        }
+      }
+    }
+    None => ()
+  }
+  match db {
+    Some(d) => {
+      let cloud_sts = list_workspace_stations(d, ws)
+      for i in 0..<cloud_sts.length() {
+        match resolve_station_for_workspace(ws, cloud_sts[i].id) {
+          Ok(canon) => if canon.starts_with(prefix) { push_unique_str_ma(out, canon) }
+          Err(_) => ()
+        }
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+fn MembershipAuthority::encode_station_bindings_json(self : MembershipAuthority) -> String {
+  let all_ws : Array[String] = []
+  let cks = self.ws_stations.keys()
+  for i in 0..<cks.length() {
+    push_unique_str_ma(all_ws, cks[i])
+  }
+  let bks = self.ws_bare_stations.keys()
+  for i in 0..<bks.length() {
+    push_unique_str_ma(all_ws, bks[i])
+  }
+  let fields : Array[(String, base_codec::Json)] = []
+  for i in 0..<all_ws.length() {
+    let ws = all_ws[i]
+    let canon_j : Array[base_codec::Json] = []
+    match self.ws_stations.get(ws) {
+      Some(xs) => {
+        for j in 0..<xs.length() {
+          canon_j.push(base_codec::json_str(xs[j]))
+        }
+      }
+      None => ()
+    }
+    let bare_j : Array[base_codec::Json] = []
+    match self.ws_bare_stations.get(ws) {
+      Some(xs) => {
+        for j in 0..<xs.length() {
+          bare_j.push(base_codec::json_str(xs[j]))
+        }
+      }
+      None => ()
+    }
+    fields.push((
+      ws,
+      base_codec::json_obj([
+        ("canonical", base_codec::json_arr(canon_j)),
+        ("bare", base_codec::json_arr(bare_j)),
+      ]),
+    ))
+  }
+  let q_arr : Array[base_codec::Json] = []
+  let qks = self.quarantined_bare_stations.keys()
+  for i in 0..<qks.length() {
+    q_arr.push(base_codec::json_str(qks[i]))
+  }
+  if q_arr.length() > 0 {
+    fields.push(("__quarantined_bare__", base_codec::json_arr(q_arr)))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+fn MembershipAuthority::encode_revoked_json(self : MembershipAuthority) -> String {
+  let arr : Array[base_codec::Json] = []
+  let ks = self.revoked.keys()
+  for i in 0..<ks.length() {
+    match self.revoked.get(ks[i]) {
+      Some(true) => arr.push(base_codec::json_str(ks[i]))
+      _ => ()
+    }
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("sub", base_codec::json_str(self.account_sub)),
+    ("revoked", base_codec::json_arr(arr)),
+  ]))
+}
+
+fn MembershipAuthority::encode_pending_purges_meta_json(self : MembershipAuthority) -> Result[String, String] {
+  let sub = self.account_sub
+  if sub.length() == 0 {
+    return Err("account_sub_unbound")
+  }
+  let doc = encode_meta_pending_purge_entries_doc(sub, self.pending_purges)
+  Ok(base_codec::json_stringify(doc))
+}
+
+fn MembershipAuthority::encode_completed_purge_gen_json(self : MembershipAuthority) -> String {
+  let gen_fields : Array[(String, base_codec::Json)] = []
+  let ks = self.completed_purge_gen.keys()
+  for i in 0..<ks.length() {
+    match self.completed_purge_gen.get(ks[i]) {
+      Some(g) => gen_fields.push((ks[i], base_codec::json_int64(g)))
+      None => ()
+    }
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("sub", base_codec::json_str(self.account_sub)),
+    ("gens", base_codec::json_obj(gen_fields)),
+  ]))
+}
+
+/// Persist `(ws -> { canonical, bare })` bindings + quarantined bare aliases into SQLite `meta`.
+pub fn MembershipAuthority::persist_station_bindings(
+  self : MembershipAuthority,
+  db : sql::Sql,
+) -> sql::SqlResult[Unit] {
+  store::put_meta(db, META_STATION_BINDINGS_KEY, self.encode_station_bindings_json())
+}
+
+/// Persist `(ws -> { canonical, bare })` bindings + quarantined bare aliases inside an existing SQLite `Burst`.
+pub fn MembershipAuthority::persist_station_bindings_in_burst(
+  self : MembershipAuthority,
+  b : sql::Burst,
+) -> sql::SqlResult[Unit] {
+  match b.run(store::sql_meta_put(), params=[
+    base_codec::json_str(META_STATION_BINDINGS_KEY),
+    base_codec::json_str(self.encode_station_bindings_json()),
+  ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}

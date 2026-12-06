@@ -85,6 +85,9 @@ pub fn ActorsGen::on_live(self : ActorsGen, a : Actor, event : base_codec::Json)
         Some(_) => ()
       }
       t.last_live_at = self.gen.counters.now
+      if kind == "start" || kind == "delta" {
+        a.turn_had_output = true
+      }
       if kind == "start" &&
       opt_str_is(sessions_core::str_of(sessions_core::jget(event, "step")), "tool") {
         t.tools_count = t.tools_count + 1
@@ -108,12 +111,18 @@ pub fn ActorsGen::on_live(self : ActorsGen, a : Actor, event : base_codec::Json)
         match sessions_core::str_of(sessions_core::jget(event, "id")) {
           Some(tid) => {
             let kept : Array[String] = []
+            let mut closed_tool = false
             for i in 0..<t.open_tools.length() {
               if t.open_tools[i] != tid {
                 kept.push(t.open_tools[i])
+              } else {
+                closed_tool = true
               }
             }
             t.open_tools = kept
+            if closed_tool {
+              a.stall_retries = 0
+            }
           }
           None => ()
         }
@@ -441,6 +450,24 @@ pub fn ActorsGen::on_event_k(
     )
     return
   }
+  if ev_type == "loadReplay" {
+    // Confirmed agy session/load ghost history replay: discard live output/tool progress from
+    // the replayed history and restore the pre-turn stall streak before the driver resends.
+    if self.is_current(a, generation) {
+      match a.turn {
+        Some(t) => {
+          a.turn_had_output = false
+          t.tools_count = 0
+          t.open_tools = []
+          a.stall_retries = a.turn_stall_retries_start
+          a.saying = None
+        }
+        None => ()
+      }
+    }
+    k(effect::Exit::Succeeded(()))
+    return
+  }
   if ev_type == "live" {
     // Intentionally tightened over MB: drop stale-generation `live` events up front before
     // mutating `a.unread`, `undeclare_k`, `hear_words`, or `on_live`.
@@ -460,7 +487,11 @@ pub fn ActorsGen::on_event_k(
     opt_str_is(sessions_core::str_of(sessions_core::jget(ev, "phase")), "requesting") {
       let keep = a.unread_preparing
       let removable = a.unread.length() - keep
-      if removable > 0 {
+      let keep_steered = a.steered_unread_preparing
+      let removable_steered = a.steered_unread.length() - keep_steered
+      let steered_upto = if removable_steered > 0 { a.steered_unread[removable_steered - 1].seq } else { 0 }
+      let notices_upto = if a.steered_notices.length() > 0 { a.steered_notices[a.steered_notices.length() - 1].seq } else { 0 }
+      if removable > 0 || steered_upto > 0 || notices_upto > 0 {
         let req_turn_id : Option[String] = match a.turn {
           Some(t) => Some(t.id)
           None => None
@@ -479,25 +510,54 @@ pub fn ActorsGen::on_event_k(
               tk(effect::Exit::Succeeded(()))
               return
             }
-            self.undeclare_k(a, tk)
+            self.undeclare_k(a, fn(ex_u : effect::Exit[Unit]) -> Unit {
+              match ex_u {
+                effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+                effect::Exit::Succeeded(_) => {
+                  if !self.is_current(a, generation) || !same_turn() {
+                    tk(effect::Exit::Succeeded(()))
+                    return
+                  }
+                  if removable > 0 {
+                    let drop = if removable > a.unread.length() { a.unread.length() } else { removable }
+                    let tail : Array[base_codec::Json] = []
+                    for i in drop..<a.unread.length() {
+                      tail.push(a.unread[i])
+                    }
+                    a.unread = tail
+                  }
+                  if steered_upto > 0 {
+                    let next_su : Array[SteeredUnread] = []
+                    for i in 0..<a.steered_unread.length() {
+                      if a.steered_unread[i].seq > steered_upto {
+                        next_su.push(a.steered_unread[i])
+                      }
+                    }
+                    a.steered_unread = next_su
+                  }
+                  if notices_upto > 0 {
+                    let next_sn : Array[SteeredNotice] = []
+                    for i in 0..<a.steered_notices.length() {
+                      if a.steered_notices[i].seq > notices_upto {
+                        next_sn.push(a.steered_notices[i])
+                      }
+                    }
+                    a.steered_notices = next_sn
+                  }
+                  if removable > 0 {
+                    self.mirror(a)
+                  }
+                  tk(effect::Exit::Succeeded(()))
+                }
+              }
+            })
           },
           fn(ex : effect::Exit[Unit]) -> Unit {
             match ex {
               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
               effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-              effect::Exit::Succeeded(_) => {
-                if !self.is_current(a, generation) || !same_turn() {
-                  k(effect::Exit::Succeeded(()))
-                  return
-                }
-                let tail : Array[base_codec::Json] = []
-                for i in removable..<a.unread.length() {
-                  tail.push(a.unread[i])
-                }
-                a.unread = tail
-                self.mirror(a)
-                finish_live()
-              }
+              effect::Exit::Succeeded(_) => finish_live()
             }
           },
         )

@@ -294,11 +294,11 @@ test("free and standard workspaces both hold up to 64 stations", async () => {
     assert.equal(await enroll(), 200);
     assert.equal(await enroll(), 200);
     assert.equal(await enroll(), 200);
-    const plans = async () => ((await (await aliceAdmin("GET", "/v1/admin/workspaces")).json()) as any).workspaces.map((x: any) => [x.plan, x.seats, x.station_seats, x.stations_unlimited]);
-    assert.deepEqual(await plans(), [["free", 1, 64, undefined]]);
+    const plans = async () => ((await (await aliceAdmin("GET", "/v1/admin/workspaces")).json()) as any).workspaces.map((x: any) => [x.plan, x.seats, x.station_seats, x.rig_seats, x.stations_unlimited]);
+    assert.deepEqual(await plans(), [["free", 1, 64, 256, undefined]]);
 
     await aliceAdmin("POST", `/v1/admin/users/${bobTokens.subject}/may-create`, { on: true });
-    assert.deepEqual(await plans(), [["standard", 6, 64, undefined]]);
+    assert.deepEqual(await plans(), [["standard", 6, 64, 256, undefined]]);
     assert.equal((await bob("POST", `/v1/workspaces/${w}/invitations`, { role: "member", email: "carol@example.test" })).status, 200);
     assert.equal(await enroll(), 200);
     await aliceAdmin("POST", `/v1/admin/users/${bobTokens.subject}/may-create`, { on: false });
@@ -307,7 +307,7 @@ test("free and standard workspaces both hold up to 64 stations", async () => {
     for (let n = 4; n < 64; n++) assert.equal(await enroll(), 200, `station ${n + 1}`);
     assert.deepEqual(await enroll(), [429, "too_many_stations"], "free stops at 64");
     assert.deepEqual(await enroll(false, lateEnroll), [429, "too_many_stations"], "a previously issued token does not bypass the cap");
-    assert.deepEqual(await plans(), [["free", 1, 64, undefined]]);
+    assert.deepEqual(await plans(), [["free", 1, 64, 256, undefined]]);
     await aliceAdmin("POST", `/v1/admin/users/${bobTokens.subject}/may-create`, { on: true });
     assert.deepEqual(await enroll(), [429, "too_many_stations"], "standard stops at the same limit");
     assert.deepEqual(await enroll(true, lateJoin), [429, "too_many_stations"], "joining also stops at the limit");
@@ -324,7 +324,7 @@ test("free and standard workspaces both hold up to 64 stations", async () => {
     assert.equal((await bob("DELETE", `/v1/workspaces/${w}/stations/${earlier}`)).status, 200);
     assert.deepEqual(await (await aliceAdmin("POST", `/v1/admin/workspaces/${w}/limits`, { members: 1, stations: 256 })).json(), { members: 1, stations: 64 });
     await directory.legacyStationLimit(w, 256);
-    assert.deepEqual(await plans(), [["enterprise", 1, 64, undefined]], "an older custom cap does not change the shared limit");
+    assert.deepEqual(await plans(), [["enterprise", 1, 64, 256, undefined]], "an older custom cap does not change the shared limit");
     assert.deepEqual(await enroll(), [429, "too_many_stations"]);
   } finally {
     await h.close();
@@ -649,6 +649,71 @@ test("with Cloudflare Access, an operator blocks neither their own account nor t
     const block = async (sub: string) =>
       (await h.fetchAdmin(`/v1/admin/users/${sub}/block`, { method: "POST", headers: { authorization: `Bearer ${bobTokens.access_token}`, "cf-access-jwt-assertion": await h.accessToken("bob@team.example"), "content-type": "application/json" }, body: JSON.stringify({ on: true }) })).status;
     assert.deepEqual([await block(bobTokens.subject), await block(alice), await block(carol)], [403, 403, 200]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("parallel Directory RPCs on /v1/me, /v1/admin/relays/list, and /v1/admin/users return full state and note operators", async () => {
+  const relayUrl = "https://203.0.113.7";
+  const h = await harness({ relayUrls: relayUrl, relayNames: { [relayUrl]: "Test Relay" } });
+  try {
+    const aliceTokens = await h.login("alice");
+    const bobTokens = await h.login("bob");
+    const alice = h.as(aliceTokens);
+    const aliceAdmin = h.as(aliceTokens, "admin");
+    const bobAdmin = h.as(bobTokens, "admin");
+
+    const ws = (await (await alice("POST", "/v1/workspaces", { name: "Ops Lab" })).json()) as { id: string };
+    assert.equal((await alice("POST", `/v1/workspaces/${ws.id}/invitations`, { role: "member", email: "bob@example.test" })).status, 200);
+    assert.equal((await aliceAdmin("POST", "/v1/admin/pending", { email: "pending@example.test", beta: true })).status, 200);
+
+    const bobMe = (await (await bobAdmin("GET", "/v1/me")).json()) as {
+      operator?: boolean;
+      console?: boolean;
+      invitations: { workspace_name: string }[];
+    };
+    assert.equal(bobMe.operator, false);
+    assert.equal(bobMe.console, true);
+    assert.equal(bobMe.invitations.length, 1);
+
+    const aliceMainMe = (await (await alice("GET", "/v1/me")).json()) as {
+      operator?: boolean;
+      console?: boolean;
+      user: { email: string };
+      workspaces: { id: string }[];
+    };
+    assert.equal(aliceMainMe.operator, false);
+    assert.equal("console" in aliceMainMe, false);
+    assert.equal(aliceMainMe.user.email, "alice@example.test");
+    assert.ok(aliceMainMe.workspaces.some((w) => w.id === ws.id));
+
+    const events = await listen(h, aliceTokens.access_token, "admin");
+    const aliceConsoleMe = (await (await aliceAdmin("GET", "/v1/me")).json()) as {
+      operator?: boolean;
+      console?: boolean;
+    };
+    assert.equal(aliceConsoleMe.operator, true);
+    assert.equal(aliceConsoleMe.console, true);
+    await (await h.object("DIRECTORY", "primary")).tellAdmins({ type: "relays" });
+    assert.ok((await events.take()).some((e) => e.includes('"relays"')));
+
+    const relaysListed = (await (await aliceAdmin("POST", "/v1/admin/relays/list", {})).json()) as {
+      relays: { url: string; name: string }[];
+      mesh: unknown[];
+    };
+    assert.equal(relaysListed.relays.length, 1);
+    assert.equal(relaysListed.relays[0]!.url, relayUrl);
+    assert.equal(relaysListed.relays[0]!.name, "Test Relay");
+    assert.ok(Array.isArray(relaysListed.mesh));
+
+    const usersListed = (await (await aliceAdmin("GET", "/v1/admin/users")).json()) as {
+      users: { email: string }[];
+      pending: { email: string }[];
+    };
+    assert.ok(usersListed.users.some((u) => u.email === "alice@example.test"));
+    assert.ok(usersListed.users.some((u) => u.email === "bob@example.test"));
+    assert.ok(usersListed.pending.some((p) => p.email === "pending@example.test"));
   } finally {
     await h.close();
   }

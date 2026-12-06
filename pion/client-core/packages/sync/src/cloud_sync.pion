@@ -87,537 +87,303 @@ pub struct MemberCredential {
   pub issued_at : Int64
   pub expires_at : Int64
   pub relay_url : String
+  /// The device endpoint's relay token and when it expires (seconds; "" and 0 where the cloud gives none), which
+  /// still.fail's relays ask of it (cloud/src/grants.ts `signRelayToken`), handed to the mesh (`core_runtime`
+  /// `give_relay_token`, as `client/core-ts/src/station/mesh-wire.ts` `credentialsFor` hands it).
+  pub relay_token : String
+  pub relay_token_expires_at : Int64
 }
 
+pub struct RefreshedTokens {
+  pub access : String
+  pub refresh : String
+  pub access_expires : Int64
+  pub name : Option[String]
+}
+
+/// Parsed response of `POST /v1/auth/token` matching `client/core-ts/src/accounts.ts:71-79`.
+pub struct AuthTokenExchange {
+  pub access_token : String
+  pub refresh_token : String
+  pub subject : String
+  pub email : String
+  pub name : String
+  pub picture : String
+  pub expires_at : Int64
+}
+
+pub enum RefreshTokenError {
+  InvalidSession(Int, String)
+  Transient(String)
+}
+
+/// Structured HTTP error carrying exact status code (no fragile substring parsing).
+pub struct CloudHttpError {
+  pub status : Int
+  pub code : String
+  pub message : String
+  pub retry_after_ms : Option[Int]
+}
+
+/// Real `AccountEvent` variants strictly matching `cloud/src/types.ts:49-63`
+/// (`workspaces`, `workspace`, `release`, `relays`, `admin`, `feedback`),
+/// plus `Other` for unknown future types. NEVER fabricates nonexistent event names.
 pub enum CloudEvent {
   WorkspacesChanged(base_codec::Json)
   WorkspaceChanged(String, base_codec::Json)
-  StationStatusChanged(String, String, Bool)
   Release
+  Relays
+  Admin(base_codec::Json)
+  Feedback(base_codec::Json)
   Other(String, base_codec::Json)
 }
 
-fn cloud_auth_headers(token : String, json_body : Bool = false) -> Array[(String, String)] {
-  let headers : Array[(String, String)] = []
-  if token.length() > 0 {
-    headers.push(("authorization", "Bearer " + token))
-  }
-  if json_body {
-    headers.push(("content-type", "application/json"))
-  }
-  headers
-}
-
-fn parse_cloud_error(status : Int, body : Bytes) -> String {
-  let text = bytes_to_str(body)
-  match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(j) =>
-    match j_opt_str(j, "error") {
-      Some(code) => code + " (" + status.to_string() + ")"
-      None => "http_" + status.to_string()
-    }
-    base_codec::JsonParseResult::Err(_) => "http_" + status.to_string()
-  }
-}
-
-fn parse_cloud_me(j : base_codec::Json) -> CloudMe {
-  let user = match base_codec::json_get(j, "user") {
-    Some(u) => u
-    None => j
-  }
-  let sub = j_str(user, "sub")
-  let email = j_str(user, "email")
-  let name = j_str(user, "name")
-  let workspaces : Array[CloudWorkspaceRef] = []
-  match base_codec::json_get(j, "workspaces") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        let w = xs[i]
-        let wid = j_str(w, "id")
-        if wid.length() > 0 {
-          workspaces.push(CloudWorkspaceRef::{
-            id: wid,
-            name: j_str(w, "name"),
-            role: j_str(w, "role"),
-          })
-        }
-      }
-    }
-    _ => ()
-  }
-  let relays : Array[String] = []
-  match base_codec::json_get(j, "relay_urls") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(u) => if u.length() > 0 { relays.push(u) }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  if relays.length() == 0 {
-    match base_codec::json_get(j, "relays") {
-      Some(base_codec::Json::Arr(xs)) => {
-        for i in 0..<xs.length() {
-          match xs[i] {
-            base_codec::Json::Str(u) => if u.length() > 0 { relays.push(u) }
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
-  }
-  if relays.length() == 0 {
-    match j_opt_str(j, "relay_url") {
-      Some(u) => if u.length() > 0 { relays.push(u) }
-      None => ()
-    }
-  }
-  CloudMe::{
-    sub: sub,
-    email: email,
-    name: name,
-    workspaces: workspaces,
-    relays: relays,
-    raw: j,
-  }
-}
-
-fn parse_cloud_workspace(ws_id : String, j : base_codec::Json) -> CloudWorkspace {
-  let id = {
-    let parsed_id = j_str(j, "id")
-    if parsed_id.length() > 0 { parsed_id } else { ws_id }
-  }
-  let name = j_str(j, "name")
-  let rev = j_int(j, "rev")
-  let members : Array[CloudMember] = []
-  match base_codec::json_get(j, "members") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        let m = xs[i]
-        members.push(CloudMember::{
-          sub: j_str(m, "sub"),
-          email: j_str(m, "email"),
-          role: j_str(m, "role"),
-        })
-      }
-    }
-    _ => ()
-  }
-  let stations : Array[CloudStation] = []
-  match base_codec::json_get(j, "stations") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        let s = xs[i]
-        let sid = j_str(s, "id")
-        if sid.length() > 0 {
-          let endpoint_id = match j_opt_str(s, "endpoint_id") {
-            Some(v) => Some(v)
-            None => j_opt_str(s, "endpointId")
-          }
-          let relay = match j_opt_str(s, "relay") {
-            Some(v) => Some(v)
-            None =>
-            match j_opt_str(s, "relay_url") {
-              Some(v) => Some(v)
-              None => j_opt_str(s, "relayUrl")
-            }
-          }
-          let ips : Array[String] = []
-          match base_codec::json_get(s, "ips") {
-            Some(base_codec::Json::Arr(ip_xs)) => {
-              for k in 0..<ip_xs.length() {
-                match ip_xs[k] {
-                  base_codec::Json::Str(ip) => if ip.length() > 0 { ips.push(ip) }
-                  _ => ()
-                }
-              }
-            }
-            _ => ()
-          }
-          stations.push(CloudStation::{
-            id: sid,
-            name: j_str(s, "name"),
-            online: j_bool(s, "online"),
-            url: j_opt_str(s, "url"),
-            endpoint_id: endpoint_id,
-            relay: relay,
-            ips: ips,
-            mode: j_opt_str(s, "mode"),
-            emoji: j_opt_str(s, "emoji"),
-            icon: j_opt_str(s, "icon"),
-            version: j_opt_str(s, "version"),
-            joined: j_bool(s, "joined"),
-          })
-        }
-      }
-    }
-    _ => ()
-  }
-  CloudWorkspace::{
-    id: id,
-    name: name,
-    rev: rev,
-    members: members,
-    stations: stations,
-    raw: j,
-  }
-}
-
-/// Read the persisted Cloud workspace JSON from SQLite `workspace` table and return its stations.
-pub fn list_workspace_stations(db : sql::Sql, ws_id : String) -> Array[CloudStation] {
-  if ws_id.length() == 0 {
-    return []
-  }
-  match store::get_workspace(db, ws_id) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => parse_cloud_workspace(ws_id, j).stations
-      base_codec::JsonParseResult::Err(_) => []
-    }
-    _ => []
-  }
-}
-
-fn parse_member_credential(j : base_codec::Json) -> Result[MemberCredential, String] {
-  let cred = match j_opt_str(j, "credential") {
-    Some(s) => s
-    None => return Err("missing field credential")
-  }
-  let issued_at = match j_opt_int64(j, "issued_at") {
-    Some(v) => v
-    None => return Err("missing field issued_at")
-  }
-  let expires_at = match j_opt_int64(j, "expires_at") {
-    Some(v) => v
-    None => return Err("missing field expires_at")
-  }
-  let relay_url = match j_opt_str(j, "relay_url") {
-    Some(s) => s
-    None => ""
-  }
-  Ok(MemberCredential::{
-    credential: cred,
-    issued_at: issued_at,
-    expires_at: expires_at,
-    relay_url: relay_url,
-  })
-}
-
-fn parse_cloud_event(text : String) -> Option[CloudEvent] {
-  if text == "pong" || text.length() == 0 {
-    return None
-  }
-  let j = match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(v) => v
-    base_codec::JsonParseResult::Err(_) => return None
-  }
-  let ev_type = j_str(j, "type")
-  if ev_type == "workspaces" {
-    Some(CloudEvent::WorkspacesChanged(j))
-  } else if ev_type == "workspace" {
-    let wid = j_str(j, "id")
-    if wid.length() > 0 {
-      Some(CloudEvent::WorkspaceChanged(wid, j))
-    } else {
-      None
-    }
-  } else if ev_type == "station" {
-    let wid = j_str(j, "workspace")
-    let sid = j_str(j, "id")
-    if wid.length() > 0 && sid.length() > 0 {
-      Some(CloudEvent::StationStatusChanged(wid, sid, j_bool(j, "online")))
-    } else {
-      None
-    }
-  } else if ev_type == "release" {
-    Some(CloudEvent::Release)
-  } else if ev_type.length() > 0 {
-    Some(CloudEvent::Other(ev_type, j))
-  } else {
-    None
-  }
-}
-
-/// Fetch `GET <origin>/v1/me`, parse account/workspaces/relays, and persist to SQLite `account_doc`.
-pub fn fetch_me_k(
-  sh : shell::Shell,
-  origin : String,
-  token : String,
-  db : sql::Sql,
-  k : (effect::Exit[CloudMe]) -> Unit,
-) -> Unit {
-  let url = join_base_url(origin, "/v1/me")
-  sh.fetch_k("GET", url, cloud_auth_headers(token), None, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
-    match ex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Succeeded(resp) => {
-        if resp.status < 200 || resp.status >= 300 {
-          k(effect::Exit::Failed(effect::EffectError::Custom(parse_cloud_error(resp.status, resp.body))))
-          return
-        }
-        let body_str = bytes_to_str(resp.body)
-        let j = match base_codec::json_parse(body_str) {
-          base_codec::JsonParseResult::Ok(v) => v
-          base_codec::JsonParseResult::Err(e) => {
-            k(effect::Exit::Failed(effect::EffectError::Custom("malformed /v1/me json: " + e)))
-            return
-          }
-        }
-        let me = parse_cloud_me(j)
-        let raw_json = base_codec::json_stringify(j)
-        let now_ms = sh.rt.now()
-        let burst = sql::Burst::new(db)
-        match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-          match b.run(sql_account_doc_put(), params=[
-            base_codec::json_str("me"),
-            base_codec::json_str(raw_json),
-            base_codec::json_int64(now_ms),
-          ]) {
-            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-          }
-        }) {
-          sql::SqlResult::Err(e) => k(effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
-          sql::SqlResult::Ok(_) => k(effect::Exit::Succeeded(me))
-        }
-      }
-    }
-  })
-}
-
-/// Fetch `GET <origin>/v1/workspaces/<ws_id>`, parse members & stations, and persist to SQLite `workspace`.
-pub fn fetch_workspace_k(
-  sh : shell::Shell,
-  origin : String,
-  token : String,
-  ws_id : String,
-  db : sql::Sql,
-  k : (effect::Exit[CloudWorkspace]) -> Unit,
-) -> Unit {
-  let url = join_base_url(origin, "/v1/workspaces/" + ws_id)
-  sh.fetch_k("GET", url, cloud_auth_headers(token), None, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
-    match ex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Succeeded(resp) => {
-        if resp.status < 200 || resp.status >= 300 {
-          k(effect::Exit::Failed(effect::EffectError::Custom(parse_cloud_error(resp.status, resp.body))))
-          return
-        }
-        let body_str = bytes_to_str(resp.body)
-        let j = match base_codec::json_parse(body_str) {
-          base_codec::JsonParseResult::Ok(v) => v
-          base_codec::JsonParseResult::Err(e) => {
-            k(effect::Exit::Failed(effect::EffectError::Custom("malformed workspace json: " + e)))
-            return
-          }
-        }
-        let ws = parse_cloud_workspace(ws_id, j)
-        let raw_json = base_codec::json_stringify(j)
-        let now_ms = sh.rt.now()
-        let burst = sql::Burst::new(db)
-        match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-          // Cloud MUST NEVER overwrite station-owned `station(address, "overview")` rows;
-          // full Cloud workspace metadata (including station roster) lives strictly in `workspace.json`.
-          match b.run(sql_workspace_put(), params=[
-            base_codec::json_str(ws.id),
-            base_codec::json_str(raw_json),
-            base_codec::json_int64(now_ms),
-          ]) {
-            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-          }
-        }) {
-          sql::SqlResult::Err(e) => k(effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
-          sql::SqlResult::Ok(_) => k(effect::Exit::Succeeded(ws))
-        }
-      }
-    }
-  })
-}
-
-/// Request a signed member credential (`POST <origin>/v1/workspaces/<ws_id>/credential`).
-pub fn fetch_member_credential_k(
-  sh : shell::Shell,
-  origin : String,
-  token : String,
-  ws_id : String,
-  device : String,
-  k : (effect::Exit[MemberCredential]) -> Unit,
-) -> Unit {
-  let url = join_base_url(origin, "/v1/workspaces/" + ws_id + "/credential")
-  let body = base_codec::json_stringify(base_codec::json_obj([("device", base_codec::json_str(device))])).to_bytes()
-  sh.fetch_k("POST", url, cloud_auth_headers(token, json_body=true), Some(body), fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
-    match ex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Succeeded(resp) => {
-        if resp.status < 200 || resp.status >= 300 {
-          k(effect::Exit::Failed(effect::EffectError::Custom(parse_cloud_error(resp.status, resp.body))))
-          return
-        }
-        let body_str = bytes_to_str(resp.body)
-        let j = match base_codec::json_parse(body_str) {
-          base_codec::JsonParseResult::Ok(v) => v
-          base_codec::JsonParseResult::Err(e) => {
-            k(effect::Exit::Failed(effect::EffectError::Custom("malformed credential json: " + e)))
-            return
-          }
-        }
-        match parse_member_credential(j) {
-          Ok(c) => k(effect::Exit::Succeeded(c))
-          Err(e) => k(effect::Exit::Failed(effect::EffectError::Custom(e)))
-        }
-      }
-    }
-  })
-}
-
-fn ws_read_loop_k(
-  sh : shell::Shell,
-  ws_id : Int64,
-  on_event : (CloudEvent) -> Unit,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  if effect::is_interrupted() {
-    sh.ws_close(ws_id)
-    k(effect::Exit::Interrupted)
-    return
-  }
-  sh.ws_next_k(ws_id, fn(ex : effect::Exit[shell::WsMessage]) -> Unit {
-    match ex {
-      effect::Exit::Interrupted => {
-        sh.ws_close(ws_id)
-        k(effect::Exit::Interrupted)
-      }
-      effect::Exit::Failed(e) => {
-        sh.ws_close(ws_id)
-        k(effect::Exit::Failed(e))
-      }
-      effect::Exit::Succeeded(msg) =>
-      match msg {
-        shell::WsMessage::Text(txt) => {
-          match parse_cloud_event(txt) {
-            Some(ev) => on_event(ev)
-            None => ()
-          }
-          ws_read_loop_k(sh, ws_id, on_event, k)
-        }
-        shell::WsMessage::Ping | shell::WsMessage::Pong | shell::WsMessage::Binary(_) => {
-          ws_read_loop_k(sh, ws_id, on_event, k)
-        }
-        shell::WsMessage::Close(_, _) => {
-          sh.ws_close(ws_id)
-          k(effect::Exit::Succeeded(()))
-        }
-      }
-    }
-  })
-}
-
-fn events_ws_loop_k(
-  sh : shell::Shell,
-  origin : String,
-  token : String,
-  on_event : (CloudEvent) -> Unit,
-  attempt : Int,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  if effect::is_interrupted() {
-    k(effect::Exit::Interrupted)
-    return
-  }
-  let url = cloud_events_ws_url(origin)
-  let protocols : Array[String] = if token.length() > 0 {
-    ["stillfail-events", "stillfail-token." + token]
-  } else {
-    ["stillfail-events"]
-  }
-  let mut open_call_id = 0.to_int64()
-  sh.ws_open_k(
-    url,
-    [],
-    protocols,
-    fn(ex : effect::Exit[Int64]) -> Unit {
-      match ex {
-        effect::Exit::Interrupted => {
-          if open_call_id > 0.to_int64() {
-            sh.give_up(open_call_id)
-          }
-          k(effect::Exit::Interrupted)
-        }
-        effect::Exit::Failed(_) => {
-          // timer: exponential backoff on failed cloud `/v1/events` WebSocket connect (1000ms..60000ms).
-          let delay = cloud_ws_backoff_ms(attempt)
-          effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
-            match sex {
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              _ => events_ws_loop_k(sh, origin, token, on_event, attempt + 1, k)
-            }
-          })
-        }
-        effect::Exit::Succeeded(ws_id) => {
-          let opened_at = sh.rt.now()
-          ws_read_loop_k(sh, ws_id, on_event, fn(rex : effect::Exit[Unit]) -> Unit {
-            match rex {
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              _ => {
-                let held_ms = sh.rt.now() - opened_at
-                let next_attempt = if held_ms >= 60000.to_int64() { 0 } else { attempt }
-                // timer: exponential backoff on closed cloud `/v1/events` WebSocket (1000ms..60000ms).
-                let delay = cloud_ws_backoff_ms(next_attempt)
-                effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
-                  match sex {
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                    _ => events_ws_loop_k(sh, origin, token, on_event, next_attempt + 1, k)
-                  }
-                })
-              }
-            }
-          })
-        }
-      }
-    },
-    called=fn(id : Int64) -> Unit { open_call_id = id },
-  )
-}
-
-/// Start consuming `/v1/events` WebSocket on a scoped fiber of `sh.rt` with exponential backoff (`1000ms..60000ms`).
-pub fn start_events_ws(
-  sh : shell::Shell,
-  origin : String,
-  token : String,
-  on_event : (CloudEvent) -> Unit,
-) -> effect::Fiber[Unit] {
-  sh.rt.fork_quiet_named("cloud-events-ws", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    events_ws_loop_k(sh, origin, token, on_event, 0, k)
-  })
-}
-
-/// Stateful Cloud Sync coordinator holding credential cache and `/v1/events` WebSocket fiber.
+/// Stateful Cloud Sync coordinator bound immutably to one account DB `(bound_sub, bound_session)`
+/// with a monotonic `session_gen` guard invalidated on logout, session replacement, and `stop()`.
 pub struct CloudSync {
   pub sh : shell::Shell
-  pub db : sql::Sql
+  pub mut db : sql::Sql
   mut origin : String
   mut token : String
-  cred_cache : Map[String, MemberCredential]
+  mut bound_sub : String
+  mut bound_session : String
+  mut session_gen : Int64
+  cred_cache : Map[String, (MemberCredential, Int64)]
+  credential_requests : MemberCredentialRequests
+  cred_disk_invalidated : Map[String, Bool]
+  cred_disk_delete_failed : Map[String, Bool]
+  ws_wake : CloudWsWake
   mut ws_fiber : Option[effect::Fiber[Unit]]
+  mut on_socket_down : Option[(String, Int64) -> Unit]
+  mut on_socket_up : Option[() -> Unit]
+  mut cred_epoch_getter : Option[(String) -> Int64]
+  mut seq_provider : Option[() -> Int64]
+  mut has_pending_auth_confirm_getter : Option[(String) -> Bool]
+  mut bearer_gen_getter : Option[() -> Int64]
+  mut boundary_id_getter : Option[(String) -> Int64]
+  mut on_me_not_beta : Option[(String, Int64) -> Unit]
+  mut on_me_fetched : Option[(CloudMe, Int64) -> Unit]
+  mut on_me_listed : Option[(CloudMe, Int64) -> Unit]
+  mut apply_event_patch : Option[(CloudEvent) -> Bool]
+  memberships_hints : Map[String, Bool]
+  mut on_workspace_fetched : Option[(CloudWorkspace, Int64) -> Unit]
+  mut on_workspace_fetched_with_epoch : Option[(CloudWorkspace, Int64, Int64) -> Unit]
+  mut on_unauthorized_err : Option[(CloudHttpError) -> Unit]
+  mut on_me_unauthorized : Option[(() -> Unit) -> Unit]
+  mut on_workspace_unauthorized : Option[(String, Int64, Int64, Int64, CloudHttpError) -> Unit]
 }
 
-pub fn CloudSync::new(sh : shell::Shell, db : sql::Sql, origin : String, token : String = "") -> CloudSync {
-  CloudSync::{
+pub fn CloudSync::new(
+  sh : shell::Shell,
+  db : sql::Sql,
+  origin : String,
+  token : String = "",
+  bound_sub : String = "",
+  bound_session : String = "",
+  shared_delete_failed : Option[Map[String, Bool]] = None,
+) -> CloudSync {
+  let cs = CloudSync::{
     sh: sh,
     db: db,
     origin: origin,
     token: token,
+    bound_sub: bound_sub,
+    bound_session: bound_session,
+    session_gen: 1L,
     cred_cache: Map::new(),
+    credential_requests: MemberCredentialRequests::new(),
+    cred_disk_invalidated: Map::new(),
+    cred_disk_delete_failed: match shared_delete_failed { Some(m) => m; None => Map::new() },
+    ws_wake: CloudWsWake::new(),
     ws_fiber: None,
+    on_socket_down: None,
+    on_socket_up: None,
+    cred_epoch_getter: None,
+    seq_provider: None,
+    has_pending_auth_confirm_getter: None,
+    bearer_gen_getter: None,
+    boundary_id_getter: None,
+    on_me_fetched: None,
+    on_me_listed: None,
+    apply_event_patch: None,
+    memberships_hints: Map::new(),
+    on_me_not_beta: None,
+    on_workspace_fetched: None,
+    on_workspace_fetched_with_epoch: None,
+    on_unauthorized_err: None,
+    on_me_unauthorized: None,
+    on_workspace_unauthorized: None,
   }
+  cs.retry_failed_cred_deletes()
+  cs
+}
+
+/// Immutably bind this live `CloudSync` to `(sub, session)`.
+/// Refuses switching to a different `sub` (returns `Err("account_sub_mismatch")`, 0 side effects).
+pub fn CloudSync::bind_account_context(
+  self : CloudSync,
+  sub : String,
+  session : String = "",
+) -> Result[Unit, String] {
+  if sub.length() == 0 {
+    return Err("account_sub_mismatch: empty account sub")
+  }
+  if self.bound_sub.length() > 0 && self.bound_sub != sub {
+    return Err("account_sub_mismatch: expected " + self.bound_sub + ", got " + sub)
+  }
+  self.bound_sub = sub
+  if session.length() > 0 && session != self.bound_session {
+    self.bound_session = session
+    self.clear_all_credentials()
+    self.session_gen += 1L
+    self.stop_events_ws()
+  }
+  self.retry_failed_cred_deletes()
+  Ok(())
+}
+
+/// Stop only the active `/v1/events` WebSocket fiber so `is_events_ws_running()` becomes `false`.
+pub fn CloudSync::stop_events_ws(self : CloudSync) -> Unit {
+  self.ws_wake.clear()
+  match self.ws_fiber {
+    Some(f) => {
+      self.ws_fiber = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
+
+/// Register callbacks invoked when `/v1/events` fails to open / drops (`socketDown`) or recovers / stops (`socketUp`).
+pub fn CloudSync::set_on_socket_down(
+  self : CloudSync,
+  cb : Option[(String, Int64) -> Unit],
+  on_up : Option[() -> Unit] = None,
+) -> Unit {
+  self.on_socket_down = cb
+  self.on_socket_up = on_up
+}
+
+/// Notify `/v1/events` of a `client.wake`: cuts backoff sleep short, and when `suspect` is true while open,
+/// dials a replacement socket beside the open one (`cloud.ts:2612, 2624-2643, 2677`).
+pub fn CloudSync::note_wake(self : CloudSync, suspect : Bool) -> Unit {
+  self.ws_wake.wake(suspect)
+}
+
+pub fn CloudSync::session_gen(self : CloudSync) -> Int64 {
+  self.session_gen
+}
+
+/// Monotonically advance `session_gen` BEFORE invalidating, stopping, or replacing a session
+/// so any already-forked `/v1/me`, `/v1/workspaces/<id>`, credential, or WS callback is dropped.
+pub fn CloudSync::bump_session_gen(self : CloudSync) -> Int64 {
+  self.session_gen += 1L
+  self.session_gen
+}
+
+pub fn CloudSync::bound_sub(self : CloudSync) -> String {
+  self.bound_sub
+}
+
+pub fn CloudSync::bound_session(self : CloudSync) -> String {
+  self.bound_session
+}
+
+pub fn CloudSync::token(self : CloudSync) -> String {
+  self.token
+}
+
+pub fn CloudSync::is_events_ws_running(self : CloudSync) -> Bool {
+  self.ws_fiber.is_some()
+}
+
+fn CloudSync::context_matches(self : CloudSync, orig_sub : String, orig_session : String, orig_gen : Int64) -> Bool {
+  self.bound_sub == orig_sub && self.bound_session == orig_session && self.session_gen == orig_gen
+}
+
+pub fn CloudSync::set_cred_epoch_getter(self : CloudSync, getter : (String) -> Int64) -> Unit {
+  self.cred_epoch_getter = Some(getter)
+}
+
+pub fn CloudSync::set_seq_provider(self : CloudSync, provider : () -> Int64) -> Unit {
+  self.seq_provider = Some(provider)
+}
+
+pub fn CloudSync::set_has_pending_auth_confirm_getter(
+  self : CloudSync,
+  getter : (String) -> Bool,
+) -> Unit {
+  self.has_pending_auth_confirm_getter = Some(getter)
+}
+
+/// True iff `ws_id` currently has an active `PendingAuthConfirm` gate, so Cloud partial in-place
+/// patches (lock head, station online/offline, workspace rev delta) MUST be suppressed in favor of
+/// a full `/v1/workspaces/<ws_id>` reread (aligned with `cloud.ts:2336, 2353, 2394`).
+pub fn CloudSync::should_suppress_cloud_patch(self : CloudSync, ws_id : String) -> Bool {
+  match self.has_pending_auth_confirm_getter {
+    Some(g) => g(ws_id)
+    None => false
+  }
+}
+
+fn CloudSync::current_cred_epoch(self : CloudSync, ws_id : String) -> Int64 {
+  match self.cred_epoch_getter {
+    Some(g) => g(ws_id)
+    None => 1L
+  }
+}
+
+fn CloudSync::next_req_seq(self : CloudSync) -> Int64 {
+  match self.seq_provider {
+    Some(p) => p()
+    None => 0L
+  }
+}
+
+pub fn CloudSync::set_workspace_auth_context_getters(
+  self : CloudSync,
+  get_bearer_gen : () -> Int64,
+  get_boundary_id : (String) -> Int64,
+) -> Unit {
+  self.bearer_gen_getter = Some(get_bearer_gen)
+  self.boundary_id_getter = Some(get_boundary_id)
+}
+
+fn CloudSync::current_bearer_gen(self : CloudSync) -> Int64 {
+  match self.bearer_gen_getter {
+    Some(g) => g()
+    None => 0L
+  }
+}
+
+fn CloudSync::current_boundary_id(self : CloudSync, ws_id : String) -> Int64 {
+  match self.boundary_id_getter {
+    Some(g) => g(ws_id)
+    None => 0L
+  }
+}
+
+pub fn CloudSync::set_commit_hooks(
+  self : CloudSync,
+  on_me_fetched : Option[(CloudMe, Int64) -> Unit] = None,
+  on_me_not_beta : Option[(String, Int64) -> Unit] = None,
+  on_workspace_fetched : Option[(CloudWorkspace, Int64) -> Unit] = None,
+  on_unauthorized_err : Option[(CloudHttpError) -> Unit] = None,
+  on_me_unauthorized : Option[(() -> Unit) -> Unit] = None,
+  on_workspace_fetched_with_epoch : Option[(CloudWorkspace, Int64, Int64) -> Unit] = None,
+  on_workspace_unauthorized : Option[(String, Int64, Int64, Int64, CloudHttpError) -> Unit] = None,
+  on_me_listed : Option[(CloudMe, Int64) -> Unit] = None,
+  apply_event_patch : Option[(CloudEvent) -> Bool] = None,
+) -> Unit {
+  self.on_me_fetched = on_me_fetched
+  self.on_me_listed = on_me_listed
+  self.apply_event_patch = apply_event_patch
+  self.on_me_not_beta = on_me_not_beta
+  self.on_workspace_fetched = on_workspace_fetched
+  self.on_unauthorized_err = on_unauthorized_err
+  self.on_me_unauthorized = on_me_unauthorized
+  self.on_workspace_fetched_with_epoch = on_workspace_fetched_with_epoch
+  self.on_workspace_unauthorized = on_workspace_unauthorized
 }
 
 pub fn CloudSync::set_origin_and_token(self : CloudSync, origin : String, token : String) -> Unit {
@@ -633,82 +399,400 @@ pub fn CloudSync::origin(self : CloudSync) -> String {
   self.origin
 }
 
-pub fn CloudSync::fetch_me_k(self : CloudSync, k : (effect::Exit[CloudMe]) -> Unit) -> Unit {
-  fetch_me_k(self.sh, self.origin, self.token, self.db, k)
+fn CloudSync::cred_delete_fail_key(self : CloudSync, ws_id : String) -> String {
+  self.bound_sub + ":" + ws_id
+}
+
+fn CloudSync::retry_failed_cred_deletes(self : CloudSync) -> Unit {
+  let prefix = self.bound_sub + ":"
+  let fks = self.cred_disk_delete_failed.keys()
+  for i in 0..<fks.length() {
+    let fk = fks[i]
+    if fk.starts_with(prefix) {
+      let ws = fk.slice(prefix.length(), fk.length())
+      match store::delete_account_doc(self.db, cred_doc_name(ws)) {
+        sql::SqlResult::Ok(_) => self.cred_disk_delete_failed.remove(fk)
+        sql::SqlResult::Err(_) => self.cred_disk_invalidated.set(ws, true)
+      }
+    }
+  }
+}
+
+/// Evict cached member credentials for workspace `ws_id` so the next connection fetches a fresh one.
+pub fn CloudSync::invalidate_workspace_credential(self : CloudSync, ws_id : String) -> Unit {
+  let prefix = ws_id + "/"
+  let ks = self.cred_cache.keys()
+  for i in 0..<ks.length() {
+    if ks[i].starts_with(prefix) {
+      self.cred_cache.remove(ks[i])
+    }
+  }
+  self.cred_disk_invalidated.set(ws_id, true)
+  let fk = self.cred_delete_fail_key(ws_id)
+  match store::delete_account_doc(self.db, cred_doc_name(ws_id)) {
+    sql::SqlResult::Ok(_) => self.cred_disk_delete_failed.remove(fk)
+    sql::SqlResult::Err(_) => {
+      // Fallback: try overwriting with empty marker so a cold restart won't parse the stale cred;
+      // if that also fails, keep `(sub, ws)` in session-shared `cred_disk_delete_failed` so
+      // `switch_db` and `account.switch` A -> B -> A stay fail-closed and retry deletion.
+      match store::put_account_doc(self.db, cred_doc_name(ws_id), "") {
+        sql::SqlResult::Ok(_) => self.cred_disk_delete_failed.remove(fk)
+        sql::SqlResult::Err(_) => self.cred_disk_delete_failed.set(fk, true)
+      }
+    }
+  }
+}
+
+/// Evict all cached member credentials (e.g. on session invalidation / sign-out).
+pub fn CloudSync::clear_all_credentials(self : CloudSync) -> Unit {
+  self.cred_cache.clear()
+  self.cred_disk_invalidated.clear()
+  self.credential_requests.relay_asked.clear()
+  self.credential_requests.cooldown = 0L
+}
+
+/// Clear the in-memory bearer token on logout / session invalidation.
+pub fn CloudSync::clear_token(self : CloudSync) -> Unit {
+  self.token = ""
+}
+
+/// Atomically switch the SQLite DB handle when transitioning from unauthenticated startup
+/// (`:memory:`) to the signed-in account's dedicated DB. Stops any WS, bumps `session_gen`,
+/// and clears cached credentials.
+pub fn CloudSync::switch_db(self : CloudSync, new_db : sql::Sql) -> Unit {
+  self.stop()
+  self.clear_all_credentials()
+  self.db = new_db
+  self.retry_failed_cred_deletes()
+}
+
+pub fn CloudSync::fetch_me_k(
+  self : CloudSync,
+  k : (effect::Exit[CloudMe]) -> Unit,
+  persist : Bool = true,
+) -> Unit {
+  let eff_persist = persist && self.on_me_fetched.is_none()
+  fetch_me_k(self.sh, self.origin, self.token, self.db, k, persist=eff_persist)
 }
 
 pub fn CloudSync::fetch_workspace_k(
   self : CloudSync,
   ws_id : String,
   k : (effect::Exit[CloudWorkspace]) -> Unit,
+  persist : Bool = true,
 ) -> Unit {
-  fetch_workspace_k(self.sh, self.origin, self.token, ws_id, self.db, k)
+  let eff_persist = persist && self.on_workspace_fetched.is_none()
+  fetch_workspace_k(self.sh, self.origin, self.token, ws_id, self.db, k, persist=eff_persist)
 }
 
-/// Get a cached member credential or fetch & cache a fresh one when missing/expired (`expires_at <= now_sec + 60`).
-pub fn CloudSync::fetch_member_credential_k(
+pub fn CloudSync::refresh_token_k(
   self : CloudSync,
-  ws_id : String,
-  device : String,
-  now_sec : Int64,
-  k : (effect::Exit[MemberCredential]) -> Unit,
-  fresh : Bool = false,
+  refresh_token : String,
+  now_ms : Int64,
+  k : (effect::Exit[Result[RefreshedTokens, RefreshTokenError]]) -> Unit,
 ) -> Unit {
-  let cache_key = ws_id + "/" + device
-  if !fresh {
-    match self.cred_cache.get(cache_key) {
-      Some(c) => {
-        if c.expires_at > now_sec + 60.to_int64() {
-          k(effect::Exit::Succeeded(c))
+  refresh_token_k(self.sh, self.origin, refresh_token, now_ms, k)
+}
+
+pub fn CloudSync::bearer_matches(self : CloudSync, gen : Int64, token : String) -> Bool {
+  token != "" && self.token == token && self.current_bearer_gen() == gen
+}
+
+/// Reconcile `/v1/me` through the atomic commit hook, retrying once with a refreshed bearer after HTTP 401.
+pub fn CloudSync::trigger_me_reconcile(self : CloudSync) -> Unit {
+  self.me_reconcile_attempt(false, false)
+}
+
+fn CloudSync::me_reconcile_attempt(self : CloudSync, retried : Bool, list_only : Bool) -> Unit {
+  let req_seq = self.next_req_seq()
+  let orig_sub = self.bound_sub
+  let orig_session = self.bound_session
+  let orig_gen = self.session_gen
+  let cur_origin = self.origin
+  let cur_token = self.token
+  let bearer_gen = self.current_bearer_gen()
+  let _ = self.sh.rt.fork_quiet_named("cloud-refresh-me", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let commit = if list_only && self.on_me_listed.is_some() { self.on_me_listed } else { self.on_me_fetched }
+    fetch_me_structured_k(
+      self.sh,
+      cur_origin,
+      cur_token,
+      fn(ex : effect::Exit[Result[CloudMe, CloudHttpError]]) -> Unit {
+        if !self.context_matches(orig_sub, orig_session, orig_gen) {
+          fk(effect::Exit::Succeeded(()))
           return
         }
-      }
-      None => ()
-    }
-  }
-  fetch_member_credential_k(self.sh, self.origin, self.token, ws_id, device, fn(ex : effect::Exit[MemberCredential]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(c) => {
-        self.cred_cache.set(cache_key, c)
-        k(effect::Exit::Succeeded(c))
-      }
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
+        match ex {
+          effect::Exit::Succeeded(Ok(me)) => match commit {
+            Some(cb) => cb(me, req_seq)
+            None => ()
+          }
+          effect::Exit::Succeeded(Err(herr)) => {
+            if herr.status == 403 && herr.code == "not_beta" && self.bearer_matches(bearer_gen,cur_token) {
+              match self.on_me_not_beta { Some(cb) => cb(orig_sub, req_seq); None => () }
+            } else if herr.status == 401 && !retried {
+              match self.on_me_unauthorized {
+                Some(refresh) => {
+                  let retry = fn() -> Unit {
+                    if self.context_matches(orig_sub, orig_session, orig_gen) && self.origin == cur_origin &&
+                    self.token.length() > 0 && self.token != cur_token {
+                      self.me_reconcile_attempt(true, list_only)
+                    }
+                  }
+                  if self.bearer_matches(bearer_gen, cur_token) {
+                    refresh(retry)
+                  } else {
+                    retry()
+                  }
+                }
+                None => match self.on_unauthorized_err {
+                  Some(cb) => cb(herr)
+                  None => ()
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
   })
 }
 
-/// Start `/v1/events` WebSocket; automatically refreshes `/v1/me` or `/v1/workspaces/<ws>` on change events.
-pub fn CloudSync::start_events_ws(self : CloudSync, on_event : (CloudEvent) -> Unit) -> Unit {
+/// Start `/v1/events` WebSocket with dynamic `self.origin`/`self.token` reading on every connect/reconnect:
+/// - Initial connect & every reconnect trigger `/v1/me` reconcile.
+/// - WS 401 invokes `on_unauthorized_err`; an account reconcile can refresh its bearer and retry once.
+/// - `WorkspaceChanged` 403/404 triggers `/v1/me` reconcile (NEVER directly calls `drop_workspace`!).
+/// - Every callback verifies `(orig_sub, orig_session, orig_gen)` still matches before mutating state or reporting errors.
+pub fn CloudSync::start_events_ws(
+  self : CloudSync,
+  on_event : (CloudEvent) -> Unit,
+  on_reconnect : Option[() -> Unit] = None,
+) -> Unit {
   match self.ws_fiber {
     Some(_) => return
     None => ()
   }
-  let fiber = start_events_ws(self.sh, self.origin, self.token, fn(ev : CloudEvent) -> Unit {
-    match ev {
-      CloudEvent::WorkspacesChanged(_) => {
-        let _ = self.sh.rt.fork_quiet_named("cloud-refresh-me", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          self.fetch_me_k(fn(_ : effect::Exit[CloudMe]) -> Unit { fk(effect::Exit::Succeeded(())) })
-        })
+  let orig_sub = self.bound_sub
+  let orig_session = self.bound_session
+  let orig_gen = self.session_gen
+  let fiber = start_events_ws_dynamic(
+    self.sh,
+    fn() -> String { self.origin },
+    fn() -> String { self.token },
+    fn(ev : CloudEvent) -> Unit {
+      if !self.context_matches(orig_sub, orig_session, orig_gen) {
+        return
       }
-      CloudEvent::WorkspaceChanged(wid, _) => {
-        let _ = self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          self.fetch_workspace_k(wid, fn(_ : effect::Exit[CloudWorkspace]) -> Unit { fk(effect::Exit::Succeeded(())) })
-        })
+      let patched = match self.apply_event_patch { Some(apply) => apply(ev); None => false }
+      match ev {
+        CloudEvent::WorkspacesChanged(_) => {
+          if !patched { self.me_reconcile_attempt(false, true) }
+        }
+        CloudEvent::WorkspaceChanged(wid, j) => {
+          // Aligned with `cloud.ts:2479-2489`: when only the workspace's lock or join requests moved
+          // (and the workspace is not pending auth confirmation), do not refetch `/v1/workspaces/<wid>`
+          // (`on_event` -> `ClientCore::workspace_lock_told` handles `lock` directly without racing
+          // `lock.open`'s `open_fence_broken` with `enter_safe_cloud`).
+          let lock_only = match base_codec::json_get(j, "lock") {
+            Some(base_codec::Json::Obj(_)) => true
+            _ => false
+          }
+          let requests_only = match base_codec::json_get(j, "requests") {
+            Some(base_codec::Json::Bool(true)) => true
+            _ => false
+          }
+          if patched || (!self.should_suppress_cloud_patch(wid) && (lock_only || requests_only)) {
+            ()
+          } else {
+            let wants_hint = match base_codec::json_get(j, "rev") {
+              None => true
+              Some(base_codec::Json::Arr(rev)) if rev.length() == 2 =>
+              match (cloud_event_rev(rev[0]), cloud_event_rev(rev[1])) {
+                (Some(a), Some(b)) => a == b
+                _ => false
+              }
+              _ => false
+            }
+            if wants_hint {
+              self.memberships_hints.set(wid, true)
+            }
+            let req_seq = self.next_req_seq()
+            let captured_cred_epoch = self.current_cred_epoch(wid)
+            let captured_bearer_gen = self.current_bearer_gen()
+            let captured_boundary_id = self.current_boundary_id(wid)
+            let cur_origin = self.origin
+            let cur_token = self.token
+            let _ = self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+              fetch_workspace_structured_k(
+                self.sh,
+                cur_origin,
+                cur_token,
+                wid,
+                fn(ex : effect::Exit[Result[CloudWorkspace, CloudHttpError]]) -> Unit {
+                  if !self.context_matches(orig_sub, orig_session, orig_gen) {
+                    fk(effect::Exit::Succeeded(()))
+                    return
+                  }
+                  match ex {
+                    effect::Exit::Succeeded(Ok(ws)) => match self.on_workspace_fetched_with_epoch {
+                      Some(cb) => cb(ws, req_seq, captured_cred_epoch)
+                      None => match self.on_workspace_fetched {
+                        Some(cb) => cb(ws, req_seq)
+                        None => ()
+                      }
+                    }
+                    effect::Exit::Succeeded(Err(herr)) => {
+                      if herr.status == 403 || herr.status == 404 {
+                        // NEVER drop_workspace directly on 403/404 (prevents stale 403/404 from wiping rejoined
+                        // workspaces or account-level `403 not_beta` from wiping valid workspaces): reconcile `/v1/me`!
+                        self.trigger_me_reconcile()
+                      } else if herr.status == 401 {
+                        match self.on_workspace_unauthorized {
+                          Some(cb) => cb(wid, captured_boundary_id, captured_bearer_gen, req_seq, herr)
+                          None => match self.on_unauthorized_err {
+                            Some(cb) => cb(herr)
+                            None => ()
+                          }
+                        }
+                      }
+                    }
+                    _ => ()
+                  }
+                  fk(effect::Exit::Succeeded(()))
+                },
+              )
+            })
+          }
+        }
+        CloudEvent::Other("station", j) => {
+          // Aligned with `cloud.ts:2353`: when `workspace` is pending auth confirmation, suppress
+          // in-place station online/offline patching and force a full `/v1/workspaces/<ws>` reread.
+          let wid = j_str(j, "workspace")
+          if wid.length() > 0 && self.should_suppress_cloud_patch(wid) {
+            let req_seq = self.next_req_seq()
+            let captured_cred_epoch = self.current_cred_epoch(wid)
+            let captured_bearer_gen = self.current_bearer_gen()
+            let captured_boundary_id = self.current_boundary_id(wid)
+            let cur_origin = self.origin
+            let cur_token = self.token
+            let _ = self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+              fetch_workspace_structured_k(
+                self.sh,
+                cur_origin,
+                cur_token,
+                wid,
+                fn(ex : effect::Exit[Result[CloudWorkspace, CloudHttpError]]) -> Unit {
+                  if !self.context_matches(orig_sub, orig_session, orig_gen) {
+                    fk(effect::Exit::Succeeded(()))
+                    return
+                  }
+                  match ex {
+                    effect::Exit::Succeeded(Ok(ws)) => match self.on_workspace_fetched_with_epoch {
+                      Some(cb) => cb(ws, req_seq, captured_cred_epoch)
+                      None => match self.on_workspace_fetched {
+                        Some(cb) => cb(ws, req_seq)
+                        None => ()
+                      }
+                    }
+                    effect::Exit::Succeeded(Err(herr)) => {
+                      if herr.status == 403 || herr.status == 404 {
+                        self.trigger_me_reconcile()
+                      } else if herr.status == 401 {
+                        match self.on_workspace_unauthorized {
+                          Some(cb) => cb(wid, captured_boundary_id, captured_bearer_gen, req_seq, herr)
+                          None => match self.on_unauthorized_err {
+                            Some(cb) => cb(herr)
+                            None => ()
+                          }
+                        }
+                      }
+                    }
+                    _ => ()
+                  }
+                  fk(effect::Exit::Succeeded(()))
+                },
+              )
+            })
+          }
+        }
+        _ => ()
       }
-      _ => ()
-    }
-    on_event(ev)
-  })
+      on_event(ev)
+    },
+    on_open=Some(fn() -> Unit {
+      if !self.context_matches(orig_sub, orig_session, orig_gen) {
+        return
+      }
+      match self.on_socket_up {
+        Some(cb) => cb()
+        None => ()
+      }
+      self.trigger_me_reconcile()
+      match on_reconnect {
+        Some(cb) => cb()
+        None => ()
+      }
+    }),
+    on_unauthorized=Some(fn() -> Unit {
+      if !self.context_matches(orig_sub, orig_session, orig_gen) {
+        return
+      }
+      match self.on_socket_up {
+        Some(cb) => cb()
+        None => ()
+      }
+      match self.on_unauthorized_err {
+        Some(cb) => cb(CloudHttpError::{ status: 401, code: "unauthorized", message: "events ws unauthorized", retry_after_ms: None })
+        None => ()
+      }
+    }),
+    on_socket_down=Some(fn(msg : String, retry_at : Int64) -> Unit {
+      if !self.context_matches(orig_sub, orig_session, orig_gen) {
+        return
+      }
+      match self.on_socket_down {
+        Some(cb) => cb(msg, retry_at)
+        None => ()
+      }
+    }),
+    ws_wake=Some(self.ws_wake),
+  )
   self.ws_fiber = Some(fiber)
 }
 
+pub fn CloudSync::restart_events_ws(
+  self : CloudSync,
+  on_event : (CloudEvent) -> Unit,
+  on_reconnect : Option[() -> Unit] = None,
+) -> Unit {
+  self.stop()
+  self.start_events_ws(on_event, on_reconnect=on_reconnect)
+}
+
+/// A bare workspace event can mean a peer's mode changed without appearing in the Cloud view.
+pub fn CloudSync::take_memberships_hint(self : CloudSync, ws : String) -> Bool {
+  let pending = self.memberships_hints.get(ws).is_some()
+  self.memberships_hints.remove(ws)
+  pending
+}
+
 pub fn CloudSync::stop(self : CloudSync) -> Unit {
+  self.memberships_hints.clear()
+  // Immediately advance `session_gen` BEFORE interrupting WS so any in-flight forked
+  // `/v1/me`, `/v1/workspaces/<id>`, or credential callback is guaranteed to be discarded.
+  self.session_gen += 1L
+  self.ws_wake.clear()
   match self.ws_fiber {
     Some(f) => {
       self.ws_fiber = None
       f.interrupt()
     }
+    None => ()
+  }
+  match self.on_socket_up {
+    Some(cb) => cb()
     None => ()
   }
 }

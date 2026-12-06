@@ -288,8 +288,63 @@ test("a put goes to the second direct address, then through the machine's DNS, w
     const accounts = calls.filter(([, url]) => url!.endsWith("/client/v4/accounts")).map(([at]) => at);
     const uploads = calls.filter(([, url]) => url!.includes("/objects/")).map(([at]) => at);
     assert.deepEqual(accounts, ats, "the account asked at each address in turn");
-    assert.deepEqual(uploads, ats, "the upload made at each address in turn");
+    assert.deepEqual(uploads, [ats.at(-1)!], "the upload goes directly to the working route promoted by /accounts");
+
+    // When CLOUDFLARE_ACCOUNT_ID is already set (no /accounts probe), the upload itself still fails over across ats.
+    const presetCase = join(tmp, `preset_${down.replaceAll(" ", "_")}`), presetBucket = join(presetCase, "bucket"), presetLog = join(presetCase, "log");
+    mkdirSync(join(presetCase, "made/android"), { recursive: true });
+    mkdirSync(presetBucket);
+    writeFileSync(join(presetCase, "made/android/stillfail-beta-8300.apk"), "apk");
+    const presetRes = spawnSync("sh", [join(root, "scripts/release-put.sh"), "--files", join(presetCase, "made")], {
+      cwd: root, encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLOUDFLARE_API_TOKEN: "fake", CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+        STILLFAIL_DIRECT_DNS: "223.5.5.5", FAKE_BUCKET: presetBucket, FAKE_LOG: presetLog, FAKE_DOWN: down },
+    });
+    assert.equal(presetRes.status, 0, presetRes.stderr);
+    const presetUploads = readFileSync(presetLog, "utf8").trim().split("\n").map((line) => line.split(" ")).filter(([, url]) => url!.includes("/objects/")).map(([at]) => at);
+    assert.deepEqual(presetUploads, ats, "without /accounts probe, the upload fails over at each address in turn");
   }
+
+  // If both direct IPs fail on /accounts (so DNS wins and becomes preferred) and later DNS fails on upload while the
+  // second direct IP recovers, cf_curl still falls back to direct IPs instead of dropping them permanently.
+  const flip = join(tmp, "dns_then_direct"), flipBucket = join(flip, "bucket"), flipLog = join(flip, "log");
+  mkdirSync(join(flip, "made/android"), { recursive: true });
+  mkdirSync(flipBucket);
+  writeFileSync(join(flip, "made/android/stillfail-beta-8300.apk"), "apk");
+  writeFileSync(join(bin, "curl"), `#!/bin/sh
+out= upload= method=GET url= at=dns
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) shift; out=$1 ;; -T) shift; upload=$1 ;; -X) shift; method=$1 ;; --resolve) shift; at=\${1##*:} ;; https://*) url=$1 ;; esac
+  shift
+done
+echo "$at $url" >> "$FAKE_LOG"
+case "$url" in */client/v4/accounts)
+  [ "$at" = dns ] || exit 28
+  echo '{"result":[{"id":"0123456789abcdef0123456789abcdef"}]}'; exit 0 ;;
+esac
+[ "$at" = "104.19.193.176" ] || exit 28
+object="$FAKE_BUCKET/$(printf %s "\${url#*/objects/}" | tr / _)"
+[ -n "$upload" ] && cp "$upload" "$object"
+`);
+  chmodSync(join(bin, "curl"), 0o755);
+  const flipRes = spawnSync("sh", [join(root, "scripts/release-put.sh"), "--files", join(flip, "made")], {
+    cwd: root, encoding: "utf8",
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLOUDFLARE_API_TOKEN: "fake", CLOUDFLARE_ACCOUNT_ID: "",
+      STILLFAIL_DIRECT_DNS: "223.5.5.5", FAKE_BUCKET: flipBucket, FAKE_LOG: flipLog },
+  });
+  assert.equal(flipRes.status, 0, flipRes.stderr);
+  assert.equal(readFileSync(join(flipBucket, "android_stillfail-beta-8300.apk"), "utf8"), "apk");
+  const flipCalls = readFileSync(flipLog, "utf8").trim().split("\n").map((line) => line.split(" "));
+  assert.deepEqual(
+    flipCalls.filter(([, url]) => url!.endsWith("/client/v4/accounts")).map(([at]) => at),
+    ["104.19.192.176", "104.19.193.176", "dns"],
+    "/accounts probes direct IPs then succeeds on dns",
+  );
+  assert.deepEqual(
+    flipCalls.filter(([, url]) => url!.includes("/objects/")).map(([at]) => at),
+    ["dns", "104.19.192.176", "104.19.193.176"],
+    "upload prefers dns first, then still falls back to direct IPs and succeeds on the second direct IP",
+  );
 });
 
 // The account is asked again by each try while it was not found: one start without Cloudflare's API no longer leaves
@@ -316,4 +371,94 @@ test("a put whose start could not ask the account asks it again on its next trie
   assert.match(result.stdout, /uploaded android\/stillfail-beta-8300\.apk \(.*, api\)/);
   assert.equal(readFileSync(join(bucket, "android_stillfail-beta-8300.apk"), "utf8"), "apk");
   assert.equal(readFileSync(`${log}.accounts`, "utf8").trim(), "3");
+});
+
+// When STILLFAIL_STAGED_LIST is set, release-put.sh records staged keys instead of deleting them inline so a partial
+// put (e.g. desktop-build failed on attempt 1) leaves both staged files and handover tars available for a `--failed`
+// rerun of put, and a final `--drop` removes them all once every sibling release job succeeds.
+test("STILLFAIL_STAGED_LIST defers staged deletion so a rerun of put still takes staged files back before final --drop", (t) => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const tmp = mkdtempSync(join(tmpdir(), "release-staged-list-test-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const bin = join(tmp, "bin");
+  const bucket = join(tmp, "bucket");
+  mkdirSync(bin);
+  mkdirSync(bucket);
+  writeFileSync(join(bin, "curl"), `#!/bin/sh
+out= upload= method=GET url=
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) shift; out=$1 ;; -T) shift; upload=$1 ;; -X) shift; method=$1 ;; https://*) url=$1 ;; esac
+  shift
+done
+object="$FAKE_BUCKET/$(printf %s "\${url#*/objects/}" | tr / _)"
+if [ -n "$upload" ]; then cp "$upload" "$object"
+elif [ "$method" = DELETE ]; then rm "$object"
+elif [ -n "$out" ]; then [ -f "$object" ] || exit 22; cp "$object" "$out"
+fi
+`);
+  writeFileSync(join(bin, "pnpm"), "#!/bin/sh\nexit 1\n");
+  writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n");
+  for (const name of ["curl", "pnpm", "sleep"]) chmodSync(join(bin, name), 0o755);
+  const run = (extraEnv: Record<string, string>, ...args: string[]) => spawnSync("sh", [join(root, "scripts/release-put.sh"), ...args], {
+    cwd: root, encoding: "utf8",
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLOUDFLARE_API_TOKEN: "fake", CLOUDFLARE_ACCOUNT_ID: "fake",
+      STILLFAIL_DIRECT_DNS: "", FAKE_BUCKET: bucket, ...extraEnv },
+  });
+
+  const made = join(tmp, "made");
+  mkdirSync(join(made, "beta"), { recursive: true });
+  writeFileSync(join(made, "beta/stillfail-station-linux-x64.tar.gz"), "archive");
+  writeFileSync(join(made, "station-beta.json"), '{"build":1}');
+
+  let result = run({}, "--stage", made);
+  assert.equal(result.status, 0, result.stderr);
+  const stagedKey = readFileSync(join(made, "beta/stillfail-station-linux-x64.tar.gz.staged"), "utf8").trim();
+  result = run({}, "--hand", made);
+  assert.equal(result.status, 0, result.stderr);
+  const handKey = result.stdout.trim().split("\n").at(-1)!;
+
+  // Attempt 1 (partial release): STILLFAIL_STAGED_LIST defers staged deletion; caller skips --drop.
+  const list1 = join(tmp, "staged-keys-1");
+  const dir1 = join(tmp, "attempt-1");
+  result = run({}, "--unhand", dir1, handKey);
+  assert.equal(result.status, 0, result.stderr);
+  result = run({ STILLFAIL_STAGED_LIST: list1 }, dir1);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(join(bucket, "beta_stillfail-station-linux-x64.tar.gz"), "utf8"), "archive");
+  assert.equal(readFileSync(join(bucket, "station-beta.json"), "utf8"), '{"build":1}');
+  assert.equal(readFileSync(list1, "utf8").trim(), stagedKey);
+  assert.equal(existsSync(join(bucket, stagedKey.replaceAll("/", "_"))), true, "staged archive kept for rerun");
+  assert.equal(existsSync(join(bucket, handKey.replaceAll("/", "_"))), true, "handover tar kept for rerun");
+
+  // Attempt 2 (--failed rerun): unhand and release-put both still succeed without 404, including multiple directories
+  // appended into the same STILLFAIL_STAGED_LIST, and a directory with no staged files creates no list file.
+  const plainDir = join(tmp, "plain");
+  mkdirSync(plainDir);
+  writeFileSync(join(plainDir, "station.json"), '{"build":2}');
+  const emptyList = join(tmp, "empty-staged-keys");
+  result = run({ STILLFAIL_STAGED_LIST: emptyList }, plainDir);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(emptyList), false, "no staged files creates no list file");
+
+  const extra = join(tmp, "extra");
+  mkdirSync(join(extra, "beta"), { recursive: true });
+  writeFileSync(join(extra, "beta/stillfail-station-darwin-arm64.tar.gz"), "mac-archive");
+  result = run({}, "--stage", extra);
+  assert.equal(result.status, 0, result.stderr);
+  const extraStagedKey = readFileSync(join(extra, "beta/stillfail-station-darwin-arm64.tar.gz.staged"), "utf8").trim();
+
+  const list2 = join(tmp, "staged-keys-2");
+  const dir2 = join(tmp, "attempt-2");
+  result = run({}, "--unhand", dir2, handKey);
+  assert.equal(result.status, 0, result.stderr);
+  result = run({ STILLFAIL_STAGED_LIST: list2 }, dir2, extra);
+  assert.equal(result.status, 0, result.stderr);
+  const listedKeys = readFileSync(list2, "utf8").trim().split("\n").filter(Boolean);
+  assert.deepEqual(listedKeys, [stagedKey, extraStagedKey]);
+  const dropKeys = [handKey, ...listedKeys];
+  result = run({}, "--drop", ...dropKeys);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(join(bucket, stagedKey.replaceAll("/", "_"))), false);
+  assert.equal(existsSync(join(bucket, extraStagedKey.replaceAll("/", "_"))), false);
+  assert.equal(existsSync(join(bucket, handKey.replaceAll("/", "_"))), false);
 });

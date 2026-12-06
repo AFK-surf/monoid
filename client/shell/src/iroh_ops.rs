@@ -46,6 +46,10 @@ pub(crate) struct Kept {
     /// Latest forwarding entrances (`(entry, relay)`), serialized across `iroh.setRelayEntries` and `iroh.insertRelay`
     /// so concurrent calls cannot overwrite newer entries with a stale `RelayConfig`.
     pub(crate) entries: tokio::sync::Mutex<Vec<(RelayUrl, RelayUrl)>>,
+    /// The relay token still.fail's relays ask of this endpoint (cloud/src/grants.ts `signRelayToken`), bound with
+    /// (`relayToken`) or the latest an `iroh.insertRelay` brought: every relay config made here carries it. Not given
+    /// to iroh's public relays (`iroh.publicRelays`), which are not still.fail's.
+    pub(crate) relay_token: Mutex<Option<String>>,
     pub(crate) held: Mutex<(u32, Vec<iroh::endpoint::Incoming>)>,
     /// Relay URLs permitted in DHT/mDNS address lookup responses for `lookup: true` client endpoints.
     pub(crate) lookup_relays: Option<Arc<RwLock<BTreeSet<RelayUrl>>>>,
@@ -308,7 +312,7 @@ fn transport(congestion: &str) -> Result<QuicTransportConfig, String> {
         .datagram_send_buffer_size(4 * 1024 * 1024)
         .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
         .default_path_keep_alive_interval(std::time::Duration::from_secs(1))
-        .default_path_max_idle_timeout(std::time::Duration::from_secs(3))
+        .default_path_max_idle_timeout(std::time::Duration::from_secs(6))
         .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(10 * 60_000).into()))
         .build())
 }
@@ -372,25 +376,32 @@ impl<L: iroh::address_lookup::AddressLookup> iroh::address_lookup::AddressLookup
     }
 }
 
-/// Strips relay URLs outside `allowed` from DHT/mDNS address lookup responses while keeping IP and custom transports.
+/// Strips relay URLs outside `allowed` (when present) and RFC 2544 benchmarking IPs (`198.18.0.0/15`) on both
+/// publish and resolve across address lookups while keeping other IP and custom transports.
 #[derive(Debug)]
-struct FilteredLookup<B>(Arc<RwLock<BTreeSet<RelayUrl>>>, B);
+struct FilteredLookup<B>(Option<Arc<RwLock<BTreeSet<RelayUrl>>>>, B);
 
 #[derive(Debug)]
-struct Filtered<L>(Arc<RwLock<BTreeSet<RelayUrl>>>, L);
+struct Filtered<L>(Option<Arc<RwLock<BTreeSet<RelayUrl>>>>, L);
 
-fn filter_lookup_item(item: iroh::address_lookup::Item, allowed: &BTreeSet<RelayUrl>) -> iroh::address_lookup::Item {
-    let provenance = item.provenance();
-    let last_updated = item.last_updated();
-    let old = item.endpoint_info();
-    let addrs = old.data.addrs().filter(|a| match a {
-        iroh::TransportAddr::Relay(url) => allowed.contains(url),
+fn filter_endpoint_data(old: &iroh::address_lookup::EndpointData, allowed: Option<&BTreeSet<RelayUrl>>) -> iroh::address_lookup::EndpointData {
+    let addrs = old.addrs().filter(|a| match a {
+        iroh::TransportAddr::Relay(url) => allowed.is_none_or(|set| set.contains(url)),
+        iroh::TransportAddr::Ip(sock) => !mesh_transport::is_benchmarking_ip(sock.ip()),
         _ => true,
     }).cloned();
     let mut data = iroh::address_lookup::EndpointData::new(addrs.collect());
-    if let Some(user_data) = old.data.user_data() {
+    if let Some(user_data) = old.user_data() {
         data = data.with_user_data(user_data.clone());
     }
+    data
+}
+
+fn filter_lookup_item(item: iroh::address_lookup::Item, allowed: Option<&BTreeSet<RelayUrl>>) -> iroh::address_lookup::Item {
+    let provenance = item.provenance();
+    let last_updated = item.last_updated();
+    let old = item.endpoint_info();
+    let data = filter_endpoint_data(&old.data, allowed);
     let info = iroh::address_lookup::EndpointInfo::from_parts(old.endpoint_id, data);
     iroh::address_lookup::Item::new(info, provenance, last_updated)
 }
@@ -403,14 +414,20 @@ impl<B: iroh::address_lookup::AddressLookupBuilder> iroh::address_lookup::Addres
 
 impl<L: iroh::address_lookup::AddressLookup> iroh::address_lookup::AddressLookup for Filtered<L> {
     fn publish(&self, data: &iroh::address_lookup::EndpointData) {
-        self.1.publish(data);
+        let filtered = filter_endpoint_data(data, None);
+        self.1.publish(&filtered);
     }
 
     fn resolve(&self, endpoint_id: EndpointId) -> Option<n0_future::boxed::BoxStream<Result<iroh::address_lookup::Item, iroh::address_lookup::Error>>> {
         let allowed = self.0.clone();
         self.1.resolve(endpoint_id).map(|stream| {
             use n0_future::StreamExt;
-            Box::pin(stream.map(move |res| res.map(|item| filter_lookup_item(item, &allowed.read().unwrap())))) as n0_future::boxed::BoxStream<_>
+            Box::pin(stream.map(move |res| {
+                res.map(|item| {
+                    let guard = allowed.as_ref().map(|a| a.read().unwrap());
+                    filter_lookup_item(item, guard.as_deref())
+                })
+            })) as n0_future::boxed::BoxStream<_>
         })
     }
 }
@@ -433,8 +450,28 @@ fn mark_with_dscp(dscp: Option<&Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// A relay's config as still.fail inserts it: its forwarding entrances and, when there is one, the endpoint's relay token.
+pub(crate) fn relay_config(url: &RelayUrl, entries: impl IntoIterator<Item = RelayUrl>, token: Option<&str>) -> iroh::RelayConfig {
+    let config = iroh::RelayConfig::from(url.clone()).with_entries(entries);
+    match token {
+        Some(token) => config.with_auth_token(token),
+        None => config,
+    }
+}
+
+/// A relay token said in `a[key]`: a non-empty string, else none.
+fn token_of(a: &Value, key: &str) -> Option<String> {
+    a.get(key).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string)
+}
+
 fn relay_url(url: &str) -> Result<RelayUrl, String> {
     url.parse().map_err(err)
+}
+
+/// Mobile clients (Android and iOS) do not benefit from gateway UPnP/PCP/NAT-PMP port mapping; disabling portmapper
+/// avoids repeated local-gateway probes on wake and network transitions.
+fn should_disable_portmapper(target_os: &str) -> bool {
+    matches!(target_os, "android" | "ios")
 }
 
 fn build_relay_allowlist(
@@ -644,14 +681,17 @@ impl Inner {
         } else {
             None
         };
+        let relay_token = token_of(a, "relayToken");
         let relay_map = iroh::RelayMap::from_iter(relays.iter().map(|relay| {
-            iroh::RelayConfig::from(relay.clone()).with_entries(entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()))
+            relay_config(relay, entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()), relay_token.as_deref())
         }));
         let alpns: Vec<Vec<u8>> = a.get("alpns").and_then(Value::as_array).into_iter().flatten().map(|x| hex::decode(x.as_str().unwrap_or_default()).map_err(err)).collect::<Result<_, _>>()?;
         mark_with_dscp(a.get("dscp"))?;
         let bind_addr = a.get("bindAddr").and_then(Value::as_str).map(|addr| addr.parse::<std::net::SocketAddr>().map_err(err)).transpose()?;
-        let kept = Arc::new(Kept { homes: Mutex::new(relays.clone()), bound: relays.clone(), entries: tokio::sync::Mutex::new(entries.clone()), lookup_relays: lookup_relays.clone(), ..Kept::default() });
-        let congestion = a.get("congestion").and_then(Value::as_str).unwrap_or("cubic");
+        let kept = Arc::new(Kept { homes: Mutex::new(relays.clone()), bound: relays.clone(), entries: tokio::sync::Mutex::new(entries.clone()), relay_token: Mutex::new(relay_token.clone()), lookup_relays: lookup_relays.clone(), ..Kept::default() });
+        // (its mesh scopes' endpoints carry it too, handed on to their own keys)
+        kept.mesh.set_relay_token(&key, relay_token.clone()).await;
+        let congestion = a.get("congestion").and_then(Value::as_str).unwrap_or("bbr");
         // (made again for each try: a bind consumes it)
         let builder = || -> Result<iroh::endpoint::Builder, String> {
             let key = key.clone();
@@ -668,10 +708,7 @@ impl Inner {
                 // station's mesh addon: PATH_KEEP_ALIVE, PATH_IDLE).
                 .home_on_every_relay()
                 .transport_config(transport(congestion)?);
-            // Mobile clients do not benefit from gateway UPnP/PCP/NAT-PMP port mapping; disabling portmapper avoids
-            // repeated local-gateway TCP probes on Android networks.
-            #[cfg(target_os = "android")]
-            {
+            if should_disable_portmapper(std::env::consts::OS) {
                 builder = builder.portmapper_config(iroh::endpoint::PortmapperConfig::Disabled);
             }
             if !lookup_active {
@@ -693,23 +730,16 @@ impl Inner {
             if lookup_active {
                 let mdns = iroh_mdns_address_lookup::MdnsAddressLookup::builder().service_name(MDNS_SERVICE).advertise(false);
                 let dht_lookup = with_dht.then(|| iroh_mainline_address_lookup::DhtAddressLookup::builder().dht_builder(dht()).no_publish());
-                if let Some(allowed) = lookup_relays {
-                    builder = builder.address_lookup(FilteredLookup(allowed.clone(), mdns));
-                    if let Some(dht_lookup) = dht_lookup {
-                        builder = builder.address_lookup(FilteredLookup(allowed, dht_lookup));
-                    }
-                } else {
-                    builder = builder.address_lookup(mdns);
-                    if let Some(dht_lookup) = dht_lookup {
-                        builder = builder.address_lookup(dht_lookup);
-                    }
+                builder = builder.address_lookup(FilteredLookup(lookup_relays.clone(), mdns));
+                if let Some(dht_lookup) = dht_lookup {
+                    builder = builder.address_lookup(FilteredLookup(lookup_relays, dht_lookup));
                 }
             } else if a.get("discovery").and_then(Value::as_bool).unwrap_or(false) {
                 // A station's: found on the LAN by mDNS and by its relay through the DHT, both announced (the station's
                 // addon's `bind`), each left out, said, where it cannot be made (mDNS's port held, no network yet).
-                builder = builder.address_lookup(Optional("mDNS", iroh_mdns_address_lookup::MdnsAddressLookup::builder().service_name(MDNS_SERVICE)));
+                builder = builder.address_lookup(Optional("mDNS", FilteredLookup(None, iroh_mdns_address_lookup::MdnsAddressLookup::builder().service_name(MDNS_SERVICE))));
                 if with_dht {
-                    builder = builder.address_lookup(Optional("the DHT", iroh_mainline_address_lookup::DhtAddressLookup::builder().dht_builder(dht()).secret_key(key_again)));
+                    builder = builder.address_lookup(Optional("the DHT", FilteredLookup(None, iroh_mainline_address_lookup::DhtAddressLookup::builder().dht_builder(dht()).secret_key(key_again))));
                 }
             }
             Ok(builder)
@@ -868,7 +898,8 @@ impl Inner {
             }
             "iroh.networkChange" => {
                 let Some((endpoint, kept, permit)) = self.endpoint_op(id_of(a)?)? else { return Ok(Answer::json(json!({}))) };
-                let _ = kept.guarded_with(permit, async move { Ok(endpoint.network_change().await) }).await;
+                let reconnect_relays = a.get("reconnectRelays").and_then(Value::as_bool).unwrap_or(false);
+                let _ = kept.guarded_with(permit, async move { Ok(endpoint.wake(reconnect_relays).await) }).await;
                 Ok(Answer::json(json!({})))
             }
             "iroh.close" => {
@@ -929,12 +960,14 @@ impl Inner {
                         Err(_) => return Ok(Answer::json(json!({ "end": true }))),
                     },
                 };
+                let has_recv = recv.is_some();
                 let halves = Halves {
                     conn: on,
-                    ended: (recv.is_none()).into(),
+                    ended: (!has_recv).into(),
                     finished: false.into(),
                     send: tokio::sync::Mutex::new(send),
                     recv: tokio::sync::Mutex::new(recv),
+                    has_recv,
                     reset: tokio::sync::watch::channel(None).0,
                     tap: Mutex::default(),
                     media_out: Default::default(),
@@ -1006,7 +1039,9 @@ impl Inner {
             "iroh.probeRelay" => {
                 let relay = relay_url(str_of(a, "url")?)?;
                 let Some((endpoint, kept, permit)) = self.endpoint_op(id_of(a)?)? else { return Err(ENDPOINT_CLOSED.into()) };
-                let found = kept.guarded_with(permit, async move { Ok(keep::probe(&endpoint, &relay).await) }).await?;
+                // (an endpoint of its own on the relay, given this endpoint's relay token handed on to it)
+                let token = kept.relay_token.lock().unwrap().clone();
+                let found = kept.guarded_with(permit, async move { Ok(keep::probe(&endpoint, &relay, token).await) }).await?;
                 let said = match found.stage() {
                     None => json!({ "ok": true }),
                     Some(stage) => json!({ "ok": false, "stage": stage }),
@@ -1022,16 +1057,26 @@ impl Inner {
                     "iroh.online" => endpoint.online().await,
                     "iroh.insertRelay" => {
                         let url = relay_url(str_of(a, "url")?)?;
-                        {
+                        let token = {
                             let kept_entries = kept.entries.lock().await;
                             let matching: Vec<RelayUrl> = kept_entries
                                 .iter()
                                 .filter(|(_, target)| target == &url)
                                 .map(|(entry, _)| entry.clone())
                                 .collect();
-                            let config = iroh::RelayConfig::from(url.clone()).with_entries(matching);
+                            // (a token brought is the endpoint's from now on, for every relay inserted after it too)
+                            let token = {
+                                let mut kept_token = kept.relay_token.lock().unwrap();
+                                if let Some(token) = token_of(a, "token") {
+                                    *kept_token = Some(token);
+                                }
+                                kept_token.clone()
+                            };
+                            let config = relay_config(&url, matching, token.as_deref());
                             endpoint.insert_relay(url.clone(), Arc::new(config)).await;
-                        }
+                            token
+                        };
+                        kept.mesh.set_relay_token(endpoint.secret_key(), token).await;
                         let mut homes = kept.homes.lock().unwrap();
                         if kept.bound.contains(&url) && !homes.contains(&url) {
                             homes.push(url);
@@ -1083,9 +1128,13 @@ impl Inner {
                             }
                         }
                         drop(retired);
+                        // (each hold's keeper given the endpoint's relay token as it is then, handed on to it)
+                        let weak = Arc::downgrade(&kept);
+                        let token: keep::Token = Arc::new(move || weak.upgrade().and_then(|kept| kept.relay_token.lock().unwrap().clone()));
                         for relay in relays {
                             let endpoint = endpoint.clone();
-                            keepers.entry(relay.to_string()).or_insert_with(|| tokio::spawn(keep::keep(endpoint, relay)));
+                            let token = token.clone();
+                            keepers.entry(relay.to_string()).or_insert_with(|| tokio::spawn(keep::keep(endpoint, relay, token)));
                         }
                     }
                     // The controller of the connections made from now on.
@@ -1417,7 +1466,7 @@ mod tests {
         let item = Item::new(info, "dht", None);
 
         let allowed = Arc::new(RwLock::new(BTreeSet::from([allowed_relay.clone()])));
-        let filtered = Filtered(allowed.clone(), FakeLookup(item));
+        let filtered = Filtered(Some(allowed.clone()), FakeLookup(item));
 
         // Initial resolve: keeps IP and allowed_relay, strips stale_dht and not-yet-added dynamic_entry.
         let first = filtered.resolve(peer_id).unwrap().next().await.unwrap().unwrap();
@@ -1435,5 +1484,99 @@ mod tests {
         assert!(addrs2.contains(&iroh::TransportAddr::Relay(allowed_relay)));
         assert!(addrs2.contains(&iroh::TransportAddr::Relay(dynamic_entry)));
         assert!(!addrs2.contains(&iroh::TransportAddr::Relay(stale_dht)));
+    }
+
+    #[tokio::test]
+    async fn filtered_lookup_strips_benchmarking_ips_on_publish_and_resolve() {
+        use iroh::address_lookup::{AddressLookup, EndpointData, EndpointInfo, Item, UserData};
+        use n0_future::StreamExt;
+
+        #[derive(Debug)]
+        struct RecordingLookup {
+            published: Arc<Mutex<Option<EndpointData>>>,
+            item: Item,
+        }
+        impl AddressLookup for RecordingLookup {
+            fn publish(&self, data: &EndpointData) {
+                *self.published.lock().unwrap() = Some(data.clone());
+            }
+            fn resolve(&self, _endpoint_id: EndpointId) -> Option<n0_future::boxed::BoxStream<Result<Item, iroh::address_lookup::Error>>> {
+                Some(Box::pin(n0_future::stream::iter([Ok(self.item.clone())])))
+            }
+        }
+
+        let peer_id = SecretKey::from_bytes(&[10; 32]).public();
+        let lan: std::net::SocketAddr = "192.168.1.100:58339".parse().unwrap();
+        let local_station: std::net::SocketAddr = "192.168.1.106:58126".parse().unwrap();
+        let tailscale: std::net::SocketAddr = "100.64.0.1:58339".parse().unwrap();
+        let loopback: std::net::SocketAddr = "127.0.0.1:58339".parse().unwrap();
+        let fake_v4: std::net::SocketAddr = "198.18.0.0:58339".parse().unwrap();
+        let fake_v6: std::net::SocketAddr = "[::ffff:198.19.0.1]:58339".parse().unwrap();
+        let relay = relay_url("https://relay-a.example.test/").unwrap();
+        let user_data: UserData = "stillfail-test".parse().unwrap();
+
+        let data = EndpointData::new(vec![
+            iroh::TransportAddr::Ip(lan),
+            iroh::TransportAddr::Ip(local_station),
+            iroh::TransportAddr::Ip(tailscale),
+            iroh::TransportAddr::Ip(loopback),
+            iroh::TransportAddr::Ip(fake_v4),
+            iroh::TransportAddr::Ip(fake_v6),
+            iroh::TransportAddr::Relay(relay.clone()),
+        ])
+        .with_user_data(user_data.clone());
+        let item = Item::new(EndpointInfo::from_parts(peer_id, data.clone()), "mdns", Some(42));
+        let published = Arc::new(Mutex::new(None));
+
+        // Without relay allowlist (station broadcast / unrestricted lookup): benchmarking IPs stripped on both publish and resolve.
+        let bare = Filtered(None, RecordingLookup { published: published.clone(), item: item.clone() });
+        bare.publish(&data);
+        let pub_data = published.lock().unwrap().clone().expect("publish recorded");
+        assert_eq!(pub_data.user_data(), Some(&user_data));
+        let pub_addrs: Vec<_> = pub_data.addrs().cloned().collect();
+        assert!(pub_addrs.contains(&iroh::TransportAddr::Ip(lan)));
+        assert!(pub_addrs.contains(&iroh::TransportAddr::Ip(local_station)));
+        assert!(pub_addrs.contains(&iroh::TransportAddr::Ip(tailscale)));
+        assert!(pub_addrs.contains(&iroh::TransportAddr::Ip(loopback)));
+        assert!(pub_addrs.contains(&iroh::TransportAddr::Relay(relay.clone())));
+        assert!(!pub_addrs.contains(&iroh::TransportAddr::Ip(fake_v4)));
+        assert!(!pub_addrs.contains(&iroh::TransportAddr::Ip(fake_v6)));
+
+        let resolved = bare.resolve(peer_id).unwrap().next().await.unwrap().unwrap();
+        assert_eq!(resolved.provenance(), "mdns");
+        assert_eq!(resolved.last_updated(), Some(42));
+        assert_eq!(resolved.endpoint_info().data.user_data(), Some(&user_data));
+        let res_addrs: Vec<_> = resolved.endpoint_info().data.addrs().cloned().collect();
+        assert!(res_addrs.contains(&iroh::TransportAddr::Ip(lan)));
+        assert!(res_addrs.contains(&iroh::TransportAddr::Relay(relay.clone())));
+        assert!(!res_addrs.contains(&iroh::TransportAddr::Ip(fake_v4)));
+        assert!(!res_addrs.contains(&iroh::TransportAddr::Ip(fake_v6)));
+
+        // With empty relay allowlist: relay stripped on resolve, benchmarking IPs stripped, valid IPs preserved.
+        let empty = Arc::new(RwLock::new(BTreeSet::new()));
+        let strict = Filtered(Some(empty), RecordingLookup { published: Arc::new(Mutex::new(None)), item });
+        let strict_res = strict.resolve(peer_id).unwrap().next().await.unwrap().unwrap();
+        let strict_addrs: Vec<_> = strict_res.endpoint_info().data.addrs().cloned().collect();
+        assert!(strict_addrs.contains(&iroh::TransportAddr::Ip(lan)));
+        assert!(!strict_addrs.contains(&iroh::TransportAddr::Relay(relay)));
+        assert!(!strict_addrs.contains(&iroh::TransportAddr::Ip(fake_v4)));
+        assert!(!strict_addrs.contains(&iroh::TransportAddr::Ip(fake_v6)));
+    }
+
+    #[tokio::test]
+    async fn mobile_targets_disable_portmapper_and_bind_cleanly() {
+        assert!(should_disable_portmapper("android"));
+        assert!(should_disable_portmapper("ios"));
+        assert!(!should_disable_portmapper("macos"));
+        assert!(!should_disable_portmapper("linux"));
+        assert!(!should_disable_portmapper("windows"));
+
+        let ep = Endpoint::builder(Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+            .bind()
+            .await
+            .unwrap();
+        ep.close().await;
     }
 }

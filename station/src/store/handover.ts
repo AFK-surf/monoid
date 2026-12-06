@@ -7,8 +7,9 @@
 // bots are in) takes what it lacks by ts, numbered on. What was put in is said (`Made`), so that a hand-over that fails
 // takes it out again, and counted, so that the station it leaves can compare it with what it sent.
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 import { FORMER_OWN_NAMES, STILLFAIL_CONNECT, STILLFAIL_SURFACE } from "./rows.ts";
+import { USAGE_FILES_PAGE_FALLBACK, USAGE_FILES_PAGE_INDEXED, usageFilesSessionReady } from "./usage-files-session.ts";
 
 type Json = any;
 type Row = Record<string, unknown>;
@@ -16,11 +17,14 @@ type Row = Record<string, unknown>;
 /// The tables a chat's rows are in, in the order they are put in (what a row names before it).
 /// What its agents spent (`usage`, `usage_files`, `session_usage`) last, sent only to a station that says it takes them
 /// (`handover.begin`'s `usage`).
-export const CHAT_TABLES = ["threads", "sessions", "thread_sessions", "entries", "letters", "turns", "runtime_sessions", "closed_cards", "entry_proposals", "proposal_outcomes", "reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed", "pins", "opened_chats", "deliveries", "usage", "usage_files", "session_usage"] as const;
+export const CHAT_TABLES = ["threads", "sessions", "thread_sessions", "entries", "letters", "turns", "runtime_sessions", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "reads", "hidden_chats", "shown_chats", "muted_chats", "kept_chats", "dismissed", "pins", "opened_chats", "deliveries", "usage", "usage_files", "session_usage"] as const;
 export type ChatTable = (typeof CHAT_TABLES)[number];
 /// Of each thread: its own rows (by its log's number), and each viewer's marks of it.
-export const BY_N: readonly ChatTable[] = ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes"];
+export const BY_N: readonly ChatTable[] = ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files"];
 export const MARKS: readonly ChatTable[] = ["reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed"];
+/// A viewer's showing of a chat its connect hid (`shown_chats`): a mark sent only to a station that says it keeps them
+/// (`handover.begin`'s `shownChats`).
+export const SHOWN_MARKS: readonly ChatTable[] = ["shown_chats"];
 /// What a session's calls are, sent after its other rows: their threads there are known by then.
 export const USAGE_TABLES: readonly ChatTable[] = ["usage", "usage_files", "session_usage"];
 /// The columns of a call (`usage`) a station sends and puts in: what was spent, never a station's own marks of how it
@@ -55,8 +59,16 @@ export function chatPage(db: DatabaseSync, table: ChatTable, of: number | string
     case "entry_proposals":
     case "proposal_outcomes":
       return all(`SELECT * FROM ${table} WHERE thread = ? AND n > ? ORDER BY n LIMIT ?`, of as number, (after as number | null) ?? -1, limit);
+    case "deferred_files": {
+      if (typeof after === "number") {
+        return all("SELECT * FROM deferred_files WHERE thread = ? AND n > ? ORDER BY n, file_id LIMIT ?", of as number, after, limit);
+      }
+      const [n, id] = (after as [number, string] | null) ?? [-1, ""];
+      return all("SELECT * FROM deferred_files WHERE thread = ? AND (n > ? OR (n = ? AND file_id > ?)) ORDER BY n, file_id LIMIT ?", of as number, n, n, id, limit);
+    }
     case "reads":
     case "hidden_chats":
+    case "shown_chats":
     case "muted_chats":
     case "kept_chats":
       return all(`${viewers(table)} SELECT * FROM ${table} WHERE viewer IN (SELECT viewer FROM viewers WHERE viewer IS NOT NULL) AND thread = ? AND viewer > ? ORDER BY viewer LIMIT ?`, of as number, (after as string | null) ?? "", limit);
@@ -74,8 +86,16 @@ export function chatPage(db: DatabaseSync, table: ChatTable, of: number | string
       return all("SELECT * FROM runtime_sessions WHERE session_key = ? AND id > ? ORDER BY id LIMIT ?", of as string, (after as string | null) ?? "", limit);
     case "pins":
       return all(`${viewers("pins")} SELECT * FROM pins WHERE viewer IN (SELECT viewer FROM viewers WHERE viewer IS NOT NULL) AND session = ? AND viewer > ? ORDER BY viewer LIMIT ?`, of as string, (after as string | null) ?? "", limit);
-    case "opened_chats":
-      return all("SELECT * FROM opened_chats WHERE child_station = '' AND child = ?", of as string);
+    case "opened_chats": {
+      // (the chat opened it is, and those it opened: by the primary key and opened_chats_by_key, then its key)
+      const [station, child] = (after as [string, string] | null) ?? ["", ""];
+      return all(
+        `SELECT * FROM (SELECT * FROM opened_chats WHERE child_station = '' AND child = ?1
+          UNION SELECT * FROM opened_chats WHERE parent_station = '' AND parent = ?1)
+        WHERE child_station > ?2 OR (child_station = ?2 AND child > ?3) ORDER BY child_station, child LIMIT ?4`,
+        of as string, station, child, limit,
+      );
+    }
     case "deliveries": {
       const [t, n] = (after as [number, number] | null) ?? [-1, -1];
       return all("SELECT * FROM deliveries WHERE session = ? AND delivered_at IS NULL AND (thread > ? OR (thread = ? AND n > ?)) ORDER BY thread, n LIMIT ?", of as string, t, t, n, limit);
@@ -87,10 +107,15 @@ export function chatPage(db: DatabaseSync, table: ChatTable, of: number | string
       const cols = USAGE_COLUMNS.filter((c) => have.has(c)).join(", ");
       return all(`SELECT ${cols} FROM usage INDEXED BY usage_session WHERE session = ? AND (at > ? OR (at = ? AND id > ?)) ORDER BY at, id LIMIT ?`, of as string, at, at, id, limit);
     }
-    case "usage_files":
-      // (a session's transcripts, by their paths: no index of a session's, the table walked in its paths' order once
-      // over a chat's pages)
-      return all("SELECT * FROM usage_files WHERE session = ? AND path > ? ORDER BY path LIMIT ?", of as string, (after as string | null) ?? "", limit);
+    case "usage_files": {
+      const afterPath = (after as string | null) ?? "";
+      return all(
+        usageFilesSessionReady(db) ? USAGE_FILES_PAGE_INDEXED : USAGE_FILES_PAGE_FALLBACK,
+        of as string,
+        afterPath,
+        limit,
+      );
+    }
     case "session_usage":
       return all("SELECT * FROM session_usage WHERE session = ?", of as string);
   }
@@ -105,8 +130,11 @@ export function afterOf(table: ChatTable, row: Row): After {
     case "entry_proposals":
     case "proposal_outcomes":
       return row.n;
+    case "deferred_files":
+      return [row.n, row.file_id];
     case "reads":
     case "hidden_chats":
+    case "shown_chats":
     case "muted_chats":
     case "kept_chats":
     case "pins":
@@ -123,6 +151,8 @@ export function afterOf(table: ChatTable, row: Row): After {
       return [row.at, row.id];
     case "usage_files":
       return row.path;
+    case "opened_chats":
+      return [row.child_station, row.child];
     default:
       return null;
   }
@@ -193,9 +223,13 @@ export const newCtx = (c: Omit<ImportCtx, "threads" | "made" | "counts">): Impor
 
 const moved = (path: unknown, from: string, to: string): unknown => {
   if (typeof path !== "string" || from === "" || from === to) return path;
-  const f = from.endsWith(sep) ? from.slice(0, -1) : from;
+  const f = from.endsWith("/") || from.endsWith("\\") ? from.slice(0, -1) : from;
   if (path === f) return to;
-  return path.startsWith(f + sep) || path.startsWith(`${f}/`) ? join(to, path.slice(f.length + 1)) : path;
+  const back = path.startsWith(`${f}\\`);
+  if (!back && !path.startsWith(`${f}/`)) return path;
+  const raw = path.slice(f.length + 1);
+  const rest = back || from.includes("\\") ? raw.replaceAll("\\", "/") : raw;
+  return join(to, rest);
 };
 
 /// A connect as it is here: one the move maps, the station's own chats' as named now.
@@ -248,12 +282,13 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
     const k = key as Json;
     if (table === "reads") told({ type: "read", viewer: k.viewer, thread: k.thread, n: null });
     else if (table === "hidden_chats") told({ type: "hidden", viewer: k.viewer, thread: k.thread, hidden: true });
+    else if (table === "shown_chats") told({ type: "hidden", viewer: k.viewer, thread: k.thread, hidden: false });
     else if (table === "muted_chats") told({ type: "muted", viewer: k.viewer, thread: k.thread, muted: true });
     else if (table === "kept_chats") told({ type: "dismissed", viewer: k.viewer, kept: { thread: k.thread, kept: true } });
     else if (table === "dismissed") told({ type: "dismissed", viewer: k.viewer, card: { thread: k.thread, n: k.n } });
     else if (table === "pins") told({ type: "pins", viewer: k.viewer, session: k.session, at: null });
     else if (table === "closed_cards") told({ type: "thread", id: k.thread, entries: [], closed: k.n });
-    else if (table === "entry_proposals" || table === "proposal_outcomes") told({ type: "thread", id: k.thread, entries: [] });
+    else if (table === "entry_proposals" || table === "proposal_outcomes" || table === "deferred_files") told({ type: "thread", id: k.thread, entries: [] });
     else if (table === "turns" || table === "runtime_sessions") touched.sessions.add(String(k.session_key ?? ""));
   };
   for (const r0 of rows) {
@@ -516,6 +551,15 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         }
         break;
       }
+      case "deferred_files": {
+        const t = thread(r.thread);
+        if (t === undefined) break;
+        r.thread = t.id;
+        r.n = n(t, r.n);
+        if (insert(db, "deferred_files", r, " OR IGNORE").changes > 0) keep({ thread: r.thread, n: r.n, file_id: r.file_id });
+        else ctx.counts.rows.deferred_files = (ctx.counts.rows.deferred_files ?? 0) + 1;
+        break;
+      }
       case "reads": {
         const t = thread(r.thread);
         if (t === undefined) break;
@@ -530,6 +574,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         break;
       }
       case "hidden_chats":
+      case "shown_chats":
       case "muted_chats":
       case "kept_chats": {
         const t = thread(r.thread);
@@ -544,8 +589,37 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         else ctx.counts.rows.pins = (ctx.counts.rows.pins ?? 0) + 1;
         break;
       case "opened_chats": {
-        // (its parent named by its station: this one's own is '')
-        if (r.parent_station === "") r.parent_station = ctx.from;
+        // Each station named by its station, this one's own as '': the station it came from for what was its own there
+        // and stays, '' for this one's. Of the chat opened that comes, its opener; of a chat opened by the one that
+        // comes, where that chat is (FB-109: a notice from it went to the station its opener had left).
+        const coming = (key: unknown) => ctx.made.sessions.some((m) => m.key === key);
+        const ours = (station: unknown) => ctx.here !== undefined && station === ctx.here;
+        // (a row here as it was before this put it so, put back if it fails: dropImport)
+        const before = (sql: string, ...args: SQLInputValue[]) => {
+          const was = db.prepare(`SELECT * FROM opened_chats WHERE ${sql}`).get(...args) as Row | undefined;
+          if (was !== undefined) madeBeforeKeys(ctx, "opened_chats", ["child_station", "child"], was);
+          return was;
+        };
+        if (r.child_station === "" && coming(r.child)) {
+          if (r.parent_station === "") r.parent_station = ctx.from;
+          else if (ours(r.parent_station)) {
+            // (come to its opener's station: the row its opener kept of it, on the station it left, is this one now)
+            r.parent_station = "";
+            if (before("child_station = ? AND child = ? AND parent_station = '' AND parent = ?", ctx.from, r.child as string, r.parent as string) !== undefined) {
+              db.prepare("DELETE FROM opened_chats WHERE child_station = ? AND child = ?").run(ctx.from, r.child as string);
+            }
+          }
+        } else if (r.parent_station === "" && coming(r.parent)) {
+          if (ours(r.child_station)) {
+            // (opened on this station: its own row here names the station its opener was on, this one now)
+            if (before("child_station = '' AND child = ? AND parent = ? AND parent_station <> ''", r.child as string, r.parent as string) !== undefined) {
+              db.prepare("UPDATE opened_chats SET parent_station = '' WHERE child_station = '' AND child = ?").run(r.child as string);
+            }
+            ctx.counts.rows.opened_chats = (ctx.counts.rows.opened_chats ?? 0) + 1;
+            break;
+          }
+          if (r.child_station === "") r.child_station = ctx.from;
+        } else if (r.parent_station === "") r.parent_station = ctx.from;
         if (insert(db, "opened_chats", r, " OR IGNORE").changes > 0) keep({ child_station: r.child_station, child: r.child });
         else ctx.counts.rows.opened_chats = (ctx.counts.rows.opened_chats ?? 0) + 1;
         break;
@@ -694,7 +768,7 @@ export function dropEmptyThreads(db: DatabaseSync, ctx: ImportCtx): number[] {
   const gone: number[] = [];
   for (const t of Object.values(ctx.threads)) {
     if (!t.fresh || db.prepare("SELECT 1 FROM thread_sessions WHERE thread = ? LIMIT 1").get(t.id) !== undefined) continue;
-    for (const table of ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "deliveries"]) db.prepare(`DELETE FROM ${table} WHERE thread = ?`).run(t.id);
+    for (const table of ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "deliveries"]) db.prepare(`DELETE FROM ${table} WHERE thread = ?`).run(t.id);
     db.prepare("DELETE FROM threads WHERE id = ?").run(t.id);
     gone.push(t.id);
   }

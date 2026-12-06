@@ -145,7 +145,8 @@ test "project_chats: pinned=false in raw JSON is never bucketed into 已固定" 
   assert_eq(j_str(days[0], "label"), "今天")
   let item = j_arr(days[0], "items")[0]
   assert_eq(j_bool(item, "pinned"), false)
-  assert(base_codec::json_get(item, "swipeArchive").is_none())
+  assert(j_bool(item, "swipeArchive"))
+  assert_eq(j_str(j_arr(view,"stations")[0],"offline"), "Tokyo Studio 离线")
   match base_codec::json_get(item, "last") {
     Some(lo) => assert_eq(j_str(lo, "preview"), "已完成 预览 测试")
     None => panic("missing last")

@@ -1,0 +1,286 @@
+import "base_codec"
+import "builders_usage"
+import "host_mesh"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+test "P1-1/P1-2/P1-3/P1-8/P2-2 pure validators enforce permissions, borrowed pause, keyed inputs, search kinds, and priorities" {
+  debug_assert(is_hex64_lower("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), "valid 64-hex")
+  debug_assert(!is_hex64_lower("0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"), "uppercase rejected")
+  debug_assert(known_runtime_name("claude") && known_runtime_name("codex") && !known_runtime_name("unknown-rt"), "runtime check")
+
+  // P1-8: member search kinds strictly limited to chat/message/job/file.
+  let def_k = member_search_kinds("")
+  debug_assert(def_k.length() == 4 && def_k.contains("chat") && def_k.contains("message") && def_k.contains("job") && def_k.contains("file"), "default member kinds = PEOPLE")
+  let bad_k = member_search_kinds("history,skill,memory,profile")
+  debug_assert(bad_k.length() == 0, "disallowed kinds filtered to empty")
+  let mix_k = member_search_kinds("chat,memory,file,profile")
+  debug_assert(mix_k.length() == 2 && mix_k.contains("chat") && mix_k.contains("file"), "mixed kinds narrowed to allowed subset")
+
+  // P1-2: borrowed pause preserves share.hostOff and toggles share.paused.
+  let host_off_copy = base_codec::json_obj([
+    ("id", base_codec::json_str("b1")),
+    ("enabled", base_codec::json_bool(false)),
+    ("share", base_codec::json_obj([("borrowed", base_codec::json_bool(true))])),
+  ])
+  let paused = apply_borrowed_pause(host_off_copy, false)
+  debug_assert(base_codec::json_get(prop(paused, "share"), "hostOff") is Some(Bool(true)), "hostOff preserved")
+  debug_assert(base_codec::json_get(prop(paused, "share"), "paused") is Some(Bool(true)), "paused set")
+  let unpaused = apply_borrowed_pause(paused, true)
+  debug_assert(base_codec::json_get(prop(unpaused, "share"), "paused").is_none(), "paused cleared")
+  debug_assert(base_codec::json_get(prop(unpaused, "share"), "hostOff") is Some(Bool(true)), "hostOff stays true")
+  debug_assert(base_codec::json_get(unpaused, "enabled") is Some(Bool(false)), "enabled stays false while hostOff")
+
+  // P1-1 & P1-2 R5: Reuse station_drivers::protocol_from_str & station_drivers::profile_runtimes.
+  match validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("sk-ant-1"))]))])) {
+    Ok((rt, kind, _, _)) => debug_assert(rt == "" && kind == "anthropic-api", "anthropic-api omits runtime; runtimes derived via station_drivers")
+    Err(e) => panic("anthropic-api without runtime should succeed: " + e)
+  }
+  match validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("google-vertex")), ("key", base_codec::json_str("{\"type\":\"service_account\"}"))]))])) {
+    Ok((rt, kind, label, _)) => debug_assert(rt == "" && kind == "api-provider" && label == "google-vertex", "google-vertex accepted without runtime")
+    Err(e) => panic("google-vertex without runtime should succeed: " + e)
+  }
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("google-vertex")), ("key", base_codec::json_str("{\"type\":\"service_account\"}"))]))])).is_err(), "google-vertex rejects claude")
+  // P1-1 R5: Accept client form protocols `chat_completions` and `responses`.
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("custom")), ("endpoint", base_codec::json_str("https://api.example.com/v1")), ("protocol", base_codec::json_str("chat_completions"))]))])).is_ok(), "chat_completions protocol accepted")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("custom")), ("endpoint", base_codec::json_str("https://api.example.com/v1")), ("protocol", base_codec::json_str("responses"))]))])).is_ok(), "responses protocol accepted")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("custom")), ("endpoint", base_codec::json_str("https://api.example.com/v1")), ("protocol", base_codec::json_str("bogus_proto"))]))])).is_err(), "unknown protocol rejected")
+  // P1-2 R5: DeepSeek multi-runtime provider derives ["dsh", "pi"] (never fake "claude").
+  let ds_prof = base_codec::json_obj([("id", base_codec::json_str("ds")), ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("deepseek")), ("key", base_codec::json_str("sk-ds"))]))])
+  let ds_rts = resolved_profile_runtimes(ds_prof)
+  debug_assert(ds_rts.contains("dsh") && ds_rts.contains("pi") && !ds_rts.contains("claude"), "deepseek runtimes must be dsh/pi, not claude")
+  let gv_prof = base_codec::json_obj([("id", base_codec::json_str("gv")), ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("google-vertex"))]))])
+  let gv_rts = resolved_profile_runtimes(gv_prof)
+  debug_assert(gv_rts.length() == 1 && gv_rts[0] == "agy", "google-vertex runtimes must be [agy]")
+  // P1-2 R6 & P2 R7: Jev missing key rejected (400), Jev with key accepted, key_optional provider (ollama) accepted without key, unknown provider rejected.
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("jev"))]))])).is_err(), "jev without key must be rejected")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("jev")), ("key", base_codec::json_str("sk-jev"))]))])).is_ok(), "registered decision-only provider jev with key accepted")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("ollama")), ("endpoint", base_codec::json_str("http://127.0.0.1:11434/v1"))]))])).is_ok(), "key_optional provider ollama accepted without key")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("unknown-provider-xyz")), ("key", base_codec::json_str("sk-x"))]))])).is_err(), "unknown api-provider rejected")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("env"))]))])).is_err(), "env without runtime rejected")
+  // P1-3: keyed profile validation rejects missing key, wrong runtime/kind combo, bad protocol/endpoint.
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api"))]))])).is_err(), "missing key rejected")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("k"))]))])).is_err(), "anthropic-api on codex rejected")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("custom")), ("endpoint", base_codec::json_str("ftp://bad"))]))])).is_err(), "bad endpoint rejected")
+  debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))]))])).is_ok(), "valid env profile accepted")
+
+  // P1-5: workspace visibility covers withheld (owned) and share.workspaces (borrowed).
+  let home_v = host_mesh::Viewer::{ sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let joined_v = host_mesh::Viewer::{ sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", device: "d2", home: false, lock_base: None, lock_proof: None }
+  let p_withheld = base_codec::json_obj([("id", base_codec::json_str("p1")), ("withheld", base_codec::json_arr([base_codec::json_str("w1")]))])
+  debug_assert(!profile_allowed_in_pace(p_withheld, home_v, "w1"), "withheld hides owned profile from w1")
+  let p_borrowed = base_codec::json_obj([("id", base_codec::json_str("b1")), ("share", base_codec::json_obj([("borrowed", base_codec::json_bool(true)), ("workspaces", base_codec::json_arr([base_codec::json_str("w2")]))]))])
+  debug_assert(!profile_allowed_in_pace(p_borrowed, home_v, "w1"), "borrowed with share.workspaces=[w2] hidden from w1")
+  debug_assert(profile_allowed_in_pace(p_borrowed, joined_v, "w1"), "borrowed with share.workspaces=[w2] visible to w2")
+
+  let qm = parse_query_map("q=hello+world&limit=10&archived=true")
+  debug_assert(qm.get("q") == Some("hello world") && qm.get("limit") == Some("10") && qm.get("archived") == Some("true"), "query parsed")
+}
+
+test "P1-5/P2-1/P2-2 pace v1/v2+sinceRev distinct hour/quarter buckets, real machine_stats, and priority validation" {
+  let dir = "/tmp/sf-slice2-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.exec(station_store::core_schema_ddl() + "ALTER TABLE usage ADD COLUMN gen_ms INTEGER NOT NULL DEFAULT 0; ALTER TABLE usage ADD COLUMN gen_output INTEGER NOT NULL DEFAULT 0;")?
+    let _ = t.run(
+      "INSERT INTO sessions(key, connect, runtime, profile, scope, workspace, token, created_by, created_at, last_active_at, ws) VALUES('s_w1', 'chat', 'claude', 'p1', 'chat', ?1, 'tok1', 'alice@example.com', 1000, 1000, 'w1')",
+      [base_codec::json_str(dir)],
+    )?
+    let _ = t.run(
+      "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log) VALUES('job_w1', 's_w1', 'build', 'sleep 10', ?1, 'jtok1', 'running', 1000, '/tmp/j.log')",
+      [base_codec::json_str(dir)],
+    )?
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic("ddl/seed failed: " + e.message) }
+  // Insert usage rows in TWO different 15-minute quarters of the same hour.
+  let base_ms = 1700000000000L
+  let hr_start = (base_ms / 3600000L) * 3600000L
+  match db.run(
+    "INSERT INTO usage(id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls, gen_output, gen_ms) VALUES('u1', ?1, 's_w1', 'p1', 'claude', 'claude-opus-5-5', 100, 50, 10, 0, 40, 1, 200, 1000), ('u2', ?2, 's_w1', 'p1', 'claude', 'claude-opus-5-5', 100, 0, 0, 0, 60, 1, 300, 1500)",
+    [sql_db::int64_to_json(hr_start + 1000L), sql_db::int64_to_json(hr_start + 901000L)],
+  ) { Ok(_) => (); Err(e) => panic("insert usage failed: " + e.message) }
+  // Verify distinct hour (1 bucket) vs quarter (2 buckets) speed aggregation!
+  let hr_cnt = match db.first("SELECT COUNT(*) AS n FROM (SELECT CAST(at/3600000 AS INTEGER) AS hr FROM usage WHERE profile='p1' GROUP BY hr)", []) {
+    Ok(Some(r)) => sql_int64_col(r, "n")
+    _ => 0L
+  }
+  let qtr_cnt = match db.first("SELECT COUNT(*) AS n FROM (SELECT CAST(at/900000 AS INTEGER) AS q FROM usage WHERE profile='p1' GROUP BY q)", []) {
+    Ok(Some(r)) => sql_int64_col(r, "n")
+    _ => 0L
+  }
+  debug_assert(hr_cnt == 1L && qtr_cnt == 2L, "hour vs 15-min quarter buckets must be distinct")
+
+  // P2-1: cross-platform native machine_stats_json returns non-zero memory and >=1 cpu.
+  let stats = match base_codec::json_parse(station_sys::machine_stats_json()) { Ok(v) => v; Err(e) => panic(e) }
+  let mem_tot = match base_codec::json_get(stats, "totalmem") { Some(Num(d, _)) => d.to_int64(); _ => 0L }
+  debug_assert(mem_tot > 0L, "native machine_stats_json must report non-zero totalmem")
+
+  // P2-2: validate workspace id helper and priority integer check.
+  debug_assert(valid_ws_id("ws_1-abc") && !valid_ws_id("") && !valid_ws_id("bad space"), "ws id validator")
+  // P2-1 & P2-2 R4: catalog_price4_for tuple is (input, output, cacheRead, cacheWrite) and PACE_HOURS_WINDOW == 192.
+  debug_assert(PACE_HOURS_WINDOW == 192L, "PACE_HOURS_WINDOW must be 192h")
+  let opus_price = Some((4.0, 20.0, 0.2, 5.0))
+  let w_out = pace_spend_weight_for(opus_price, 0L, 0L, 1000000L, 0L, 0L, 0L)
+  let w_out_fast = pace_spend_weight_for(opus_price, 1L, 0L, 1000000L, 0L, 0L, 0L)
+  let w_cr = pace_spend_weight_for(opus_price, 0L, 0L, 0L, 1000000L, 0L, 0L)
+  debug_assert(w_out > 19.9 && w_out < 20.1, "opus-5-5 1M output must be ~20.0")
+  debug_assert(w_out_fast > 39.9 && w_out_fast < 40.1, "opus-5-5 1M output fast must be ~40.0")
+  debug_assert(w_cr > 0.19 && w_cr < 0.21, "opus-5-5 1M cacheRead must be ~0.2")
+  // A five-minute cache write at the catalog's own price (kimi's 1.0× input), not 1.25× input.
+  let w_cw = pace_spend_weight_for(Some((1.0, 4.0, 0.1, 1.0)), 0L, 0L, 0L, 0L, 1000000L, 0L)
+  debug_assert(w_cw > 0.99 && w_cw < 1.01, "catalog cacheWrite 1.0 must weigh 1M five-minute writes at ~1.0")
+  // P1-3 R4: unique_id_in_profiles avoids existing directories on disk under homes/.
+  let _ = station_sys::mkdir_p(dir + "/homes/taken-on-disk")
+  debug_assert(unique_id_in_profiles(dir, [], "taken-on-disk") == "taken-on-disk-2", "must skip existing disk dir")
+  // P1-4 & P2 R5: append_profile_manager_fields persists withheld (and omits enabled) on machine profile.
+  let mfields : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("machine-claude"))]
+  let mbody = match base_codec::json_parse("{\"runtime\":\"claude\",\"enabled\":false,\"withheld\":[\"w2\"]}") { Ok(v) => v; Err(e) => panic(e) }
+  append_profile_manager_fields(mfields, mbody)
+  let mobj = base_codec::json_obj(mfields)
+  debug_assert(base_codec::json_get(mobj, "enabled").is_none(), "enabled omitted on machine profile")
+  debug_assert(prop(mobj, "withheld") is Arr(_), "withheld persisted on machine profile")
+  // P1-1 R6: codex_auth_matches_source accepts live symlink to exact source, rejects regular file, wrong target, and broken symlink.
+  let cdir = dir + "/codex-auth-check"
+  debug_assert(station_sys::mkdir_p(cdir), "mkdir cdir")
+  let src_a = cdir + "/src-a.json"
+  let src_b = cdir + "/src-b.json"
+  debug_assert(station_sys::write_file_atomic(src_a, "{}".to_bytes(), mode=384), "write src_a")
+  debug_assert(station_sys::write_file_atomic(src_b, "{}".to_bytes(), mode=384), "write src_b")
+  let link_ok = cdir + "/ok.json"
+  let link_wrong = cdir + "/wrong.json"
+  let link_broken = cdir + "/broken.json"
+  debug_assert(station_sys::symlink(src_a, link_ok), "symlink ok")
+  debug_assert(station_sys::symlink(src_b, link_wrong), "symlink wrong")
+  debug_assert(station_sys::symlink(cdir + "/missing.json", link_broken), "symlink broken")
+  debug_assert(codex_auth_matches_source(link_ok, src_a), "live symlink to same source matches")
+  debug_assert(!codex_auth_matches_source(src_a, src_a), "regular file must not match")
+  debug_assert(!codex_auth_matches_source(link_wrong, src_a), "symlink to different source must not match")
+  debug_assert(!codex_auth_matches_source(link_broken, src_a), "broken symlink must not match")
+  db.close()
+}
+
+test "model cache: a viewer's own workspace alone, prices by the model's key, and deltas of what a rev held" {
+  // Prices: a model however spelled is priced by its key (usage.ts `price`).
+  debug_assert(catalog_price4_in(None, "anthropic/claude-opus-5.5") == Some((4.0, 20.0, 0.2, 5.0)), "anthropic/claude-opus-5.5 priced as claude-opus-5-5")
+  debug_assert(catalog_price4_in(None, "claude-opus-5-5[1m]") == Some((4.0, 20.0, 0.2, 5.0)), "a context in brackets")
+  debug_assert(catalog_price4_in(None, "no-such-model").is_none(), "unknown: none")
+  let acme = match base_codec::json_parse("{\"acme-model\":{\"cost\":{\"input\":2,\"output\":8,\"cacheRead\":0.2}}}") { Ok(v) => Some(v); Err(e) => panic(e) }
+  debug_assert(catalog_price4_in(acme, "vendor/acme-model[1m]") == Some((2.0, 8.0, 0.2, 2.5)), "the catalog's by the key less its context")
+  let acme2 = match base_codec::json_parse("{\"acme-model\":{\"cost\":{\"input\":2,\"output\":8,\"cacheRead\":0.2}},\"acme-model[1m]\":{\"cost\":{\"input\":7,\"output\":8}}}") { Ok(v) => Some(v); Err(e) => panic(e) }
+  debug_assert(catalog_price4_in(acme2, "vendor/acme-model[1m]") == Some((2.0, 8.0, 0.2, 2.5)), "the base key's, as catalog.ts facts takes it")
+  // (a catalog entry of the model's own with no cost is its word: never the price of the model it is a tier of)
+  let tiers = match base_codec::json_parse("{\"gemini-4-hydrogen-high\":{\"name\":\"High\"},\"gemini-4-hydrogen\":{\"cost\":{\"input\":123,\"output\":456}}}") { Ok(v) => Some(v); Err(e) => panic(e) }
+  match catalog_price4_in(tiers, "gemini-4-hydrogen-high") {
+    Some((i, o, _, _)) => debug_assert(i != 123.0 && o != 456.0, "not the base model's catalog price")
+    None => ()
+  }
+  match catalog_price4_in(tiers, "gemini-4-hydrogen-low") {
+    Some((i, o, _, _)) => debug_assert(i == 123.0 && o == 456.0, "a tier with no entry of its own: the base model's")
+    None => panic("a tier with no entry of its own is priced")
+  }
+  // Scope: an account two workspaces share says to each only its own calls.
+  let dir = "/tmp/sf-cache-scope-test-" + station_sys::random_hex(6).unwrap_or("t")
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) { Ok(_) => (); Err(e) => panic("ddl failed: " + e.message) }
+  match station_store::install_usage_15m(db, 1L) { Ok(_) => (); Err(e) => panic("15m: " + e.message) }
+  match builders_usage::install_usage_cache_in(db, 1L) { Ok(_) => (); Err(e) => panic("cache: " + e.message) }
+  match db.run("INSERT INTO usage_cache_15m (scope, quarter, session, profile, runtime, model, fast, records, calls, total_in, cache_read, cont, drop_count, drop_hot, drop_ttl, drop_switch, expected_tok, lost_tok, lost_1h, lost_5m, lost_in) VALUES ('wsA', 8, 'sA', 'shared', 'claude', 'claude-opus-5-5', 0, 2, 2, 81000, 0, 1, 1, 1, 0, 0, 40000, 40000, 0, 40000, 0)", []) {
+    Ok(_) => ()
+    Err(e) => panic("insert: " + e.message)
+  }
+  let rows = fn(ws : String, home : Int64) -> Int {
+    match db.all(PACE_CACHE_HOURS_SQL, [base_codec::json_str("shared"), sql_db::int64_to_json(0L), base_codec::json_str(ws), sql_db::int64_to_json(home), base_codec::json_str("[]")]) {
+      Ok(r) => r.length()
+      Err(e) => panic(e.message)
+    }
+  }
+  debug_assert(rows("wsA", 0L) == 1, "A sees its calls")
+  debug_assert(rows("wsB", 0L) == 0, "B sees none of A's")
+  debug_assert(rows("wsB", 1L) == 0, "B's home view sees only the home's ('')")
+  // A session noted and not made again yet reads as it will once made (profile-hours.ts `readCacheBuckets`).
+  for c in [("c1", 1000000L, 0L, 40000L), ("c2", 1060000L, 40000L, 0L)] {
+    match db.run("INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, context) VALUES (?1, ?2, 's9', 'shared', 'claude', 'anthropic/claude-opus-5.5', 10, ?3, ?4, 0, 1, 40000)", [base_codec::json_str(c.0), sql_db::int64_to_json(c.1), sql_db::int64_to_json(c.2), sql_db::int64_to_json(c.3)]) {
+      Ok(_) => ()
+      Err(e) => panic("usage: " + e.message)
+    }
+  }
+  let read = fn() -> String {
+    let (noted, made) = match builders_usage::usage_cache_dirty(db, 0L) { Ok(d) => d; Err(e) => panic(e.message) }
+    let kept = match db.all(PACE_CACHE_HOURS_SQL, [base_codec::json_str("shared"), sql_db::int64_to_json(0L), base_codec::json_str("wsB"), sql_db::int64_to_json(1L), builders_usage::usage_cache_noted_arg(made)]) { Ok(r) => r; Err(e) => panic(e.message) }
+    let out = StringBuilder::new()
+    for r in pace_cache_merged(kept, noted, "shared", "wsB", true, 0L, true) {
+      out.write_string(sql_int64_col(r, "at").to_string() + "|" + text_column(r, "m") + "|" + sql_int64_col(r, "ti").to_string() + "|" + sql_int64_col(r, "ct").to_string() + "|" + sql_int64_col(r, "ex").to_string() + ";")
+    }
+    out.to_string()
+  }
+  let noted_read = read()
+  debug_assert(noted_read == "0|anthropic/claude-opus-5.5|80020|1|40000;", "noted, made in memory: " + noted_read)
+  match station_store::usage_cache_step(db, 2000000L) { Ok(done) => debug_assert(done, "made again"); Err(e) => panic(e.message) }
+  debug_assert(read() == noted_read, "the same once made again")
+  match db.first("SELECT COUNT(*) AS n FROM usage_cache_dirty", []) { Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 0L, "none left noted"); _ => panic("dirty") }
+  // Also works when called inside an already-open outer transaction (savepoint fallback path).
+  match db.run("INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, context) VALUES ('c3', 1120000, 's9', 'shared', 'claude', 'anthropic/claude-opus-5.5', 10, 40000, 0, 0, 1, 40000)", []) {
+    Ok(_) => ()
+    Err(e) => panic("usage c3: " + e.message)
+  }
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    station_store::usage_cache_step(t, 2000000L)
+  }) {
+    Ok(done) => debug_assert(done, "made again inside outer tx")
+    Err(e) => panic("nested usage_cache_step: " + e.message)
+  }
+  match db.first("SELECT COUNT(*) AS n FROM usage_cache_dirty", []) { Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 0L, "none left noted after nested step"); _ => panic("dirty after nested") }
+  // The pace's reads are one snapshot (`profile_pace_v1_snapshot`): what another connection commits in the middle of
+  // them is not seen by those after it.
+  match db.exec("PRAGMA journal_mode = WAL") { Ok(_) => (); Err(e) => panic(e.message) }
+  let other = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let calls_now = fn() -> Int64 { match db.first("SELECT SUM(calls) AS n FROM usage", []) { Ok(Some(r)) => sql_int64_col(r, "n"); _ => panic("calls") } }
+  let seen = match pace_in_snapshot(db, fn() -> Result[(Int64, Int64), String] {
+    let before = calls_now()
+    match other.run("UPDATE usage SET calls = 2 WHERE session = 's9'", []) { Ok(_) => (); Err(e) => return Err(e.message) }
+    Ok((before, calls_now()))
+  }) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  debug_assert(seen.0 == 3L && seen.1 == 3L, "the snapshot's: " + seen.0.to_string() + ", " + seen.1.to_string())
+  debug_assert(calls_now() == 6L, "and the next read sees it")
+  other.close()
+  db.close()
+  // A snapshot that cannot be begun (here, of a connection closed) is a failure, never reads outside one.
+  match pace_in_snapshot(db, fn() -> Result[Int, String] { Ok(1) }) {
+    Ok(_) => panic("no snapshot: no answer")
+    Err(_) => ()
+  }
+  // Deltas: a rev says what it held; what moved is said, what did not is kept.
+  let v1 = fn(p2 : Int64, cache : Int64) -> base_codec::Json {
+    base_codec::json_obj([
+      ("nowAt", sql_db::int64_to_json(1L)),
+      ("fromHour", sql_db::int64_to_json(0L)),
+      ("profiles", base_codec::json_obj([("p1", base_codec::json_obj([("spend", base_codec::json_arr([]))])), ("p2", base_codec::json_obj([("spend", base_codec::json_arr([sql_db::int64_to_json(p2)]))]))])),
+      ("speedHours", base_codec::json_arr([])),
+      ("speedQuarters", base_codec::json_arr([])),
+      ("cacheHours", base_codec::json_arr([sql_db::int64_to_json(cache)])),
+      ("cacheQuarters", base_codec::json_arr([])),
+    ])
+  }
+  let first = pace_v2_answer(v1(1L, 1L), "")
+  let rev1 = match base_codec::json_get(first, "rev") { Some(Str(r)) => r; _ => panic("rev") }
+  debug_assert(prop(pace_v2_answer(v1(1L, 1L), rev1), "unchanged") is Bool(true), "the same: unchanged")
+  let d = pace_v2_answer(v1(2L, 1L), rev1)
+  debug_assert(prop(d, "delta") is Bool(true), "a delta")
+  debug_assert(base_codec::json_stringify(prop(d, "keep")) == "[\"p1\"]", "p1 kept")
+  debug_assert(base_codec::json_get(prop(d, "profiles"), "p2").is_some(), "p2 said")
+  debug_assert(base_codec::json_get(d, "cacheHours").is_none(), "cacheHours not said: the same")
+  let d2 = pace_v2_answer(v1(1L, 5L), rev1)
+  debug_assert(base_codec::json_get(d2, "cacheHours").is_some(), "cacheHours said: it moved")
+  // (two cache sections a 24-bit digest took for one, 4052 and 4442 in, told apart: the delta says the newer)
+  let c1 = pace_v2_answer(v1(1L, 4052L), "")
+  let rev_c = match base_codec::json_get(c1, "rev") { Some(Str(r)) => r; _ => panic("rev") }
+  let d3 = pace_v2_answer(v1(1L, 4442L), rev_c)
+  debug_assert(base_codec::json_stringify(prop(d3, "cacheHours")) == base_codec::json_stringify(prop(v1(1L, 4442L), "cacheHours")), "the delta's sections are the whole's")
+  debug_assert(prop(pace_v2_answer(v1(1L, 1L), "not-a-rev"), "delta") is Null, "a rev not ours: whole")
+}

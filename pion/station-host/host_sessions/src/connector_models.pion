@@ -1,0 +1,33 @@
+import "base_codec"
+import "station_sessions"
+
+// Workspace-scoped Slack model choices, normalized like the account catalog.
+fn connector_models(cfg : base_codec::Json, cloud : base_codec::Json, statuses : Map[String, (base_codec::Json, base_codec::Json)]) -> base_codec::Json {
+  let home = field(cloud, "workspace")
+  let workspaces : Array[String] = []
+  if home != "" { workspaces.push(home) }
+  match prop(cloud, "joined") {
+    Arr(joined) => {
+      for entry in joined {
+        let ws = field(entry, "workspace")
+        if ws != "" && !workspaces.contains(ws) { workspaces.push(ws) }
+      }
+    }
+    _ => ()
+  }
+  let catalogs : Array[(String, base_codec::Json)] = []
+  for ws in workspaces {
+    let models : Array[base_codec::Json] = []
+    let named : Array[base_codec::Json] = []
+    for c in model_candidates(cfg, Some(ws), optional(home), statuses, None, leads=false) {
+      let value = match c.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
+      models.push(base_codec::json_obj([("runtime", base_codec::json_str(c.runtime)), ("model", value)]))
+    }
+    for c in model_named_candidates(cfg, Some(ws), optional(home), statuses) {
+      let value = match c.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
+      named.push(base_codec::json_obj([("runtime", base_codec::json_str(c.runtime)), ("model", value)]))
+    }
+    catalogs.push((ws, base_codec::json_obj([("models", base_codec::json_arr(models)), ("namedModels", base_codec::json_arr(named))])))
+  }
+  base_codec::json_obj(catalogs)
+}

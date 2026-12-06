@@ -22,20 +22,20 @@ import { type Entry, Signer, entryHash, next, signedBytes } from "../src/lock.ts
 import { bodyHash, wsTag } from "../src/lock-moved.ts";
 import { base64url, hex, utf8 } from "../src/util.ts";
 import {
-  type BoxCert, type Item, type Request, type Vault, TAG, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, keyContext,
+  type BoxCert, type Item, type KeyAsk, type Request, type Vault, TAG, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, keyContext,
   openSeal, recoveryPair, rulesCrypto, saveContext, sealWith, sign, signedOk, toWords, verifies,
 } from "../src/vault/crypto.ts";
 import { checkLock } from "../src/vault/lock-check.ts";
 import { OAUTH_WAIT_MS, SLACK, handedTo, stateOf as oauthState } from "../src/vault/oauth.ts";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { checkWith, forgetVerifiedHere, keepVerified } from "../src/vault/verified.ts";
-import { BOX_KEY, BOX_PUB, UNLOCK_MS, askAnswers, levelVaults, pairBoxCerts, readStation, spread, tookOut, vaultCome, vaultsView, waitingAs, waitingChecks } from "../src/views/vault.ts";
-import { handOver, inForceOf, leftIn, pairs, pendingHeld, read as readLock, roster, signerKnown } from "../src/views/lock.ts";
+import { BOX_KEY, BOX_PUB, UNLOCK_MS, askAnswers, levelVaults, pairBoxCerts, readStation, spread, tookOut, vaultAsks, vaultCome, vaultsView, waitingAs, waitingChecks } from "../src/views/vault.ts";
+import { handOver, inForceOf, leftIn, pairs, pendingHeld, read as readLock, roster, signerKnown, signerOf } from "../src/views/lock.ts";
 import { type Duplex, dialer, personalBegin, personalProve, serveTrusted } from "../src/views/pair.ts";
 import { PERSONAL_KEY } from "../src/personal-lock.ts";
 import { Queue } from "effect";
 import { world as pairWorld } from "./lock-pair-world.ts";
-import { MbLockStation } from "./mb-lock-station.ts";
+import { LockStation } from "./lock-station.ts";
 import { subscribe, call } from "./helpers.ts";
 import { withoutMesh } from "./lock-rig.ts";
 import { type Answers, Status, base, entry, started, stationLater, stationReplies, status } from "./station-fixture.ts";
@@ -179,6 +179,7 @@ function fakeStation() {
   const vaults = new Map<string, Vault>();
   const items = new Map<string, Item>();
   const boxes = new Map<string, BoxCert>();
+  const asks = new Map<string, KeyAsk>();
   const requests: Request[] = [];
   const grants: unknown[] = [];
   const denials: unknown[] = [];
@@ -276,6 +277,19 @@ function fakeStation() {
         if (!signedOk(body, TAG.box)) return status(400, { error: "signature", code: "vault_invalid" });
         boxes.set(body.device, body);
         return { box: body };
+      case "GET /vault/asks":
+        return { asks: [...asks.values()] };
+      case "PUT /vault/asks": {
+        if (!signedOk(body, TAG.ask)) return status(400, { error: "signature", code: "vault_invalid" });
+        const v = vaults.get(body.vault);
+        if (!v || v.deleted) return status(404, { error: "no vault", code: "vault_unknown" });
+        if (v.keys.some((k) => k.cert.device === body.device && k.cert.box === body.box)) return { ask: body };
+        const askKey = `${body.vault}/${body.device}`;
+        const prev = asks.get(askKey);
+        if (prev && prev.at >= body.at) return { ask: prev };
+        asks.set(askKey, body);
+        return { ask: body };
+      }
       case "GET /vault/requests":
         return { requests };
       case "POST /vault/grants": {
@@ -323,7 +337,7 @@ function fakeStation() {
     }
     return status(404, { error: `no route ${key}` });
   };
-  return { vaults, items, boxes, requests, grants, denials, keepers, locked, plain, plainGrants, plainLasts, uses, plainLock, saves, described, removed, plainSaves, readsOff, down, reply };
+  return { vaults, items, boxes, asks, requests, grants, denials, keepers, locked, plain, plainGrants, plainLasts, uses, plainLock, saves, described, removed, plainSaves, readsOff, down, reply };
 }
 
 /// A core on an app's host (keys kept, secure storage), reaching `ws/st` (the fake station); its lock put in place.
@@ -955,7 +969,7 @@ test("a lock that does not check out on this device is never the plain library: 
   const page = await r.watch(3, { topic: "vaults", workspace: "ws" });
   assert.deepEqual([page().locked, page().plain ?? false, page().canSign, page().stateText ?? null], [true, false, false, null], JSON.stringify(page()).slice(0, 300));
   const chat = await r.watch(2, { topic: "chat", station: "ws/st", thread: 7 });
-  assert.deepEqual(chat().messages.filter((m: any) => m.card?.vaultAsk).map((m: any) => m.card.vaultAsk.answer), ["approve", "setUp"]);
+  assert.deepEqual(chat().messages.filter((m: any) => m.card?.vaultAsk).map((m: any) => m.card.vaultAsk.answer), ["noKey", "noKey"]);
   // Nothing read of the plain library, nothing written to it.
   const plainItems = await r.watch(4, { topic: "vaultItems", workspace: "ws", vault: "plain" });
   assert.deepEqual(plainItems().items, []);
@@ -1257,6 +1271,49 @@ test("vault calls: a Slack account an agent asks the person to sign in for: the 
   r.core.close();
 });
 
+test("lock_prompts_asks_walk_no_lock_certificates_or_items_where_no_device_asked_and_count_items_once_for_a_vault_asked_for", async () => {
+  // `lockPrompts` is open on every page and made again as any vault record changes (185 ms of a phone's core.flush):
+  // with no ask kept for any vault, none of a workspace's lock, certificates or items is read for it; with one, the
+  // items of that vault alone, once, the row as before.
+  const r = await rig();
+  r.putLock();
+  const { made: id } = await r.ask("vault.setup", {});
+  const other = await r.ask("vault.create", { name: "Other" });
+  for (const v of [id, other.id]) {
+    for (const name of ["a", "b"]) await r.ask("vault.putItem", { vault: v, plain: { kind: "token", name, fields: { value: name } } });
+  }
+  const prompts = await r.watch(2, { topic: "lockPrompts" });
+  assert.deepEqual(prompts().asks, []);
+  const data = r.core.inner.data;
+  const record = data.record.bind(data);
+  const reads = new Map<string, number>();
+  data.record = (table: string, k: string) => {
+    reads.set(table, (reads.get(table) ?? 0) + 1);
+    return record(table, k);
+  };
+  try {
+    assert.deepEqual(vaultAsks(r.core.inner), []);
+    assert.deepEqual([reads.get("vaultItems") ?? 0, reads.get("lock") ?? 0], [0, 0], "no items, no lock read");
+    const phoneBox = fill(9);
+    const phoneCert = sign({ v: 1 as const, ws: "ws", device: r.phone.hex, box: boxPublic(phoneBox), at: 2150 }, TAG.box, r.phone);
+    r.st.boxes.set(r.phone.hex, phoneCert);
+    r.push("vault-box", phoneCert);
+    await r.ask("vault.lock", {});
+    const ask = sign({ v: 1 as const, ws: "ws", vault: id, device: r.phone.hex, box: boxPublic(phoneBox), at: 2200 }, TAG.ask, r.phone);
+    r.st.asks.set(`${id}/${r.phone.hex}`, ask);
+    r.push("vault-ask", ask);
+    await r.host.time.pass(500);
+    r.take();
+    reads.clear();
+    const rows = vaultAsks(r.core.inner);
+    assert.deepEqual(rows.map((a) => [a.vault, a.device, a.vaultItems, a.at]), [[id, r.phone.hex, 2, 2200]]);
+    assert.equal(reads.get("vaultItems"), 1, "the items of the vault asked for alone, once");
+  } finally {
+    data.record = record;
+  }
+  r.core.close();
+});
+
 test("one vault of one's own: a device set up later makes none, and is given its key as soon as one of the owner's devices has it in hand: at once, or as it next unseals it; till then it waits on that device, which it may ask again", async () => {
   const r = await rig();
   r.putLock();
@@ -1316,25 +1373,31 @@ test("one vault of one's own: a device set up later makes none, and is given its
   await r.host.time.pass(500);
   r.take();
   assert.deepEqual([vaults().vaults[0].missing, r.st.vaults.get(id)!.seq, prompts().asks.length], [0, 2, 0], "another member's device: no key of this vault for it");
-  // The phone installed anew with a new box key: no key, waiting on this device.
+  // The phone installed anew with a new box key, published by itself (`autoBox`: nobody pressed 申请授权 there): no
+  // key, and nothing put up here (only a person's press asks).
   const phoneBox3 = fill(9);
-  const phoneCert3 = sign({ v: 1 as const, ws: "ws", device: r.phone.hex, box: boxPublic(phoneBox3), at: 2200 }, TAG.box, phone2);
-  r.st.boxes.set(r.phone.hex, phoneCert3);
-  r.push("vault-box", phoneCert3);
+  const phoneAuto = sign({ v: 1 as const, ws: "ws", device: r.phone.hex, box: boxPublic(phoneBox3), at: 2150 }, TAG.box, phone2);
+  r.st.boxes.set(r.phone.hex, phoneAuto);
+  r.push("vault-box", phoneAuto);
+  await r.host.time.pass(500);
+  r.take();
+  assert.deepEqual([vaults().vaults[0].missing, prompts().asks.length], [1, 0], "set up by itself: no prompt for it");
+  // 申请授权 pressed there (`vault.ask`: standalone signed `KeyAsk` under TAG.ask): waiting on this device.
+  const phoneAsk1 = sign({ v: 1 as const, ws: "ws", vault: id, device: r.phone.hex, box: boxPublic(phoneBox3), at: 2200 }, TAG.ask, phone2);
+  r.st.asks.set(`${id}/${r.phone.hex}`, phoneAsk1);
+  r.push("vault-ask", phoneAsk1);
   await r.host.time.pass(500);
   r.take();
   assert.deepEqual([vaults().vaults[0].missing, r.st.vaults.get(id)!.seq], [1, 2]);
   assert.equal(prompts().asks.length, 1);
   const ask = prompts().asks[0];
   assert.deepEqual([ask.workspace, ask.vault, ask.device, ask.deviceText, ask.at], ["ws", id, r.phone.hex, "phone again", 2200]);
-  // Put away (the one shown, by its date): shown no more, till the phone asks again (its certificate published anew,
-  // dated later).
-  await r.ask("vault.hidePrompt", { device: r.phone.hex, at: ask.at });
+  // Put away (the one shown, by its vault and date): shown no more, till the phone asks for this vault again.
+  await r.ask("vault.hidePrompt", { vault: id, device: r.phone.hex, at: ask.at });
   assert.equal(prompts().asks.length, 0);
-  const { sig: _q, ...phoneRest3 } = phoneCert3;
-  const phoneCert4 = sign({ ...phoneRest3, at: 2300 }, TAG.box, phone2);
-  r.st.boxes.set(r.phone.hex, phoneCert4);
-  r.push("vault-box", phoneCert4);
+  const phoneAsk2 = sign({ v: 1 as const, ws: "ws", vault: id, device: r.phone.hex, box: boxPublic(phoneBox3), at: 2300 }, TAG.ask, phone2);
+  r.st.asks.set(`${id}/${r.phone.hex}`, phoneAsk2);
+  r.push("vault-ask", phoneAsk2);
   await r.host.time.pass(500);
   r.take();
   assert.equal(prompts().asks.length, 1);
@@ -1354,11 +1417,12 @@ test("one vault of one's own: a device set up later makes none, and is given its
   await r.ask("vault.lock", {});
   const again = await r.ask("vault.setup", {});
   assert.deepEqual([again.made, r.st.vaults.size], [null, 1]);
-  // Asking for the key (`vault.ask`): this device's certificate published anew, dated later, so that the owner's
-  // devices hearing of it give the key or prompt for it again.
+  // Asking for the key (`vault.ask`): standalone KeyAsk published for the unkeyed vault, without altering BoxCert.
   const at = r.st.boxes.get("ab".repeat(32))!.at;
   assert.deepEqual(await r.ask("vault.ask", {}), { asked: 1 });
-  assert.ok(r.st.boxes.get("ab".repeat(32))!.at > at);
+  assert.equal(r.st.boxes.get("ab".repeat(32))!.at, at, "BoxCert stays untouched on vault.ask");
+  const sentAsk = r.st.asks.get(`${id}/${"ab".repeat(32)}`)!;
+  assert.ok(sentAsk !== undefined && signedOk(sentAsk, TAG.ask), "standalone KeyAsk published and signed under TAG.ask");
   const box = r.st.boxes.get("ab".repeat(32))!.box;
   const rid = "r_k";
   const save: Request = {
@@ -1430,21 +1494,57 @@ test("a device let in after another of the person's turned the vault on is set u
   d2.core.close();
 });
 
-test("a device let in after another of the person's turned the vault on, that one's key locked away: set up by itself all the same, and waiting on it there (`lockPrompts` `asks`)", async () => {
+test("a device let in after another of the person's turned the vault on, that one's key locked away: set up by itself all the same, prompting nobody there till its person presses 申请授权 (`lockPrompts` `asks`)", async () => {
   const d1 = await rig();
   d1.putLock();
   const setup = await d1.ask("vault.setup", {});
+  const second = await d1.ask("vault.create", { name: "Second vault" });
   await d1.ask("vault.lock", {});
   const prompts = await d1.watch(2, { topic: "lockPrompts" });
   const d2 = await secondDevice(d1);
   const vaults = await d2.watch(1, { topic: "vaults", workspace: "ws" });
   assert.equal(vaults().setUp, true, "never 密钥库未开启");
   const cert = d2.st.boxes.get(d1.phone.hex)!;
+  assert.equal("asks" in cert, false, "BoxCert carries no asks field");
   d1.push("vault-box", cert);
+  await d1.host.time.pass(500);
+  d1.take();
+  assert.deepEqual(prompts().asks, [], "set up by itself: nothing put up on the other device");
+  // Its person presses 申请授权 for vault A only: standalone KeyAsk recorded for A; vault B must NOT prompt.
+  await d2.ask("vault.ask", { vault: setup.made });
+  assert.equal(d2.st.boxes.get(d1.phone.hex)!.at, cert.at, "vault.ask leaves BoxCert pure and untouched");
+  const asked = d2.st.asks.get(`${setup.made}/${d1.phone.hex}`)!;
+  assert.ok(asked !== undefined && signedOk(asked, TAG.ask));
+  assert.equal(d2.st.asks.get(`${second.id}/${d1.phone.hex}`), undefined, "asking for A does not mark B");
+  d1.push("vault-ask", asked);
   await d1.host.time.pass(500);
   d1.take();
   assert.deepEqual(prompts().asks.map((a: any) => [a.vault, a.device]), [[setup.made, d1.phone.hex]]);
   assert.equal(d1.st.vaults.get(setup.made)!.seq, 0, "no key given: none in hand there");
+
+  // Dismissing A (`hidePrompt {vault: A}`) hides A only; asking for B prompts B without re-opening A.
+  const askA = prompts().asks[0];
+  await d1.ask("vault.hidePrompt", { vault: setup.made, device: d1.phone.hex, at: askA.at });
+  assert.deepEqual(prompts().asks, [], "A hidden");
+  await d2.ask("vault.ask", { vault: second.id });
+  const askedB = d2.st.asks.get(`${second.id}/${d1.phone.hex}`)!;
+  assert.ok(askedB !== undefined && signedOk(askedB, TAG.ask));
+  assert.equal(d2.st.asks.get(`${setup.made}/${d1.phone.hex}`)!.at, asked.at, "A ask untouched when asking for B");
+  d1.push("vault-ask", askedB);
+  await d1.host.time.pass(500);
+  d1.take();
+  assert.deepEqual(prompts().asks.map((a: any) => a.vault), [second.id], "only B prompts; A stays hidden");
+
+  // Giving A's key embeds pure BoxCert (no asks field) and prunes A's satisfied ask on client.
+  await d1.ask("vault.addDevice", { vault: setup.made, device: d1.phone.hex });
+  const keyedA = d1.st.vaults.get(setup.made)!;
+  assert.ok(keyedA.keys.every((k) => !("asks" in k.cert)), "Vault.keys embeds pure BoxCert with zero asks");
+  d2.push("vault", keyedA);
+  await d2.host.time.pass(500);
+  assert.equal((d2.core.inner.data.record("vault", "ws") as { asks?: Record<string, Record<string, KeyAsk>> }).asks?.[setup.made]?.[d1.phone.hex], undefined, "satisfied ask pruned on client when keyed");
+
+  // Invalid vault id rejected cleanly.
+  await fails(d2.ask("vault.ask", { vault: "v_01JANOTAVALIDVAULT00000000" }), "invalid_params");
   d1.core.close();
   d2.core.close();
 });
@@ -2794,7 +2894,7 @@ test("turning the lock off: asked once, for the entry alone; nobody's vault open
 /// log as kept there.
 async function lockStation(r: Awaited<ReturnType<typeof rig>>, locked = true) {
   const data = mkdtempSync(join(tmpdir(), "vault-lock-"));
-  const c = await MbLockStation.create(data, { origin: "https://stillfail.test", station: S, workspace: "ws", workspace_name: "W", name: "studio", relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [{ id: S, name: "studio" }], revocations: [] }, () => r.host.nowMs());
+  const c = await LockStation.create(data, { origin: "https://stillfail.test", station: S, workspace: "ws", workspace_name: "W", name: "studio", relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [{ id: S, name: "studio" }], revocations: [] }, () => r.host.nowMs());
   if (locked) await c.takeLock(r.lock.entries);
   const viewer = { sub: "s1", email: "a@x.com", name: "s1", role: "owner", workspace: "ws", device: "ab".repeat(32) };
   const routed = (req: HttpRequest): Promise<HttpResponse> | undefined => {
@@ -5282,4 +5382,699 @@ test("Direction 2A R5: migrate() threads entry snapshot into unsealOwn so mid-un
   assert.equal(plainDeletes, 0, "stale unsealOwn must perform 0 deletePlain writes");
   assert.equal(r.st.plain.get(plainId).deleted, undefined, "plain item on station must remain undeleted");
   r.core.close();
+});
+
+test("vault.ask & standalone KeyAsk hardening: concurrent asks independent, clock rollback monotonic, already-keyed skipped, invalid/multi-vault omitted rejected, unverified cache & far-future guarded", async () => {
+  const d1 = await rig();
+  d1.putLock();
+  const setup = await d1.ask("vault.setup", {});
+  const second = await d1.ask("vault.create", { name: "Second vault" });
+  const third = await d1.ask("vault.create", { name: "Third vault" });
+  await d1.ask("vault.lock", {});
+  const prompts = await d1.watch(2, { topic: "lockPrompts" });
+
+  const d2 = await secondDevice(d1);
+  await d2.watch(1, { topic: "vaults", workspace: "ws" });
+  const d2Cert = d2.st.boxes.get(d1.phone.hex)!;
+  d1.push("vault-box", d2Cert);
+  await d1.host.time.pass(200);
+  d1.take();
+
+  // 1. Invalid vault params rejected, including prototype keys and omitting vault when multiple vaults lack keys.
+  await fails(d2.ask("vault.ask", { vault: "" }), "invalid_params");
+  await fails(d2.ask("vault.ask", { vault: 123 as never }), "invalid_params");
+  await fails(d2.ask("vault.ask", { vault: "toString" }), "invalid_params");
+  await fails(d2.ask("vault.ask", { vault: "__proto__" }), "invalid_params");
+  await fails(d2.ask("vault.ask", {}), "invalid_params");
+
+  // 2. Concurrent ask(A) + ask(B) with delayed first PUT /vault/asks preserves BOTH independent KeyAsk records.
+  const gate: { hold: boolean; letGo: (() => void) | null } = { hold: true, letGo: null };
+  stationLater(d2.host, (req) => {
+    if (gate.hold && req.method === "PUT" && req.url.includes("/vault/asks")) {
+      gate.hold = false;
+      return new Promise((resolve) => {
+        gate.letGo = () => resolve(jsonResponse(200, d2.st.reply(req)));
+      });
+    }
+    return undefined;
+  });
+  const pA = d2.ask("vault.ask", { vault: setup.made });
+  const pB = d2.ask("vault.ask", { vault: second.id });
+  await d2.host.time.pass(50);
+  assert.ok(gate.letGo !== null, "first PUT /vault/asks held in flight");
+  gate.letGo!();
+  stationLater(d2.host, () => undefined);
+  await Promise.all([pA, pB]);
+  const askA = d2.st.asks.get(`${setup.made}/${d1.phone.hex}`)!;
+  const askB = d2.st.asks.get(`${second.id}/${d1.phone.hex}`)!;
+  assert.ok(askA !== undefined && signedOk(askA, TAG.ask), "A preserved after concurrent ask(A)+ask(B)");
+  assert.ok(askB !== undefined && signedOk(askB, TAG.ask), "B preserved after concurrent ask(A)+ask(B)");
+  assert.equal(d2.st.asks.get(`${third.id}/${d1.phone.hex}`), undefined, "C not asked");
+  assert.equal(d2.st.boxes.get(d1.phone.hex)!.at, d2Cert.at, "BoxCert untouched by vault.ask");
+
+  // 3. Clock rollback: even if host clock moves backward before previous ask.at, KeyAsk.at advances monotonically.
+  const prevSecondAsk = askB.at;
+  d2.host.nowMs = () => 1_000;
+  await d2.ask("vault.ask", { vault: second.id });
+  const rolledAsk = d2.st.asks.get(`${second.id}/${d1.phone.hex}`)!;
+  assert.ok(rolledAsk.at > prevSecondAsk, "KeyAsk.at strictly increases despite clock rollback");
+
+  // 4. Legacy per-device hidden[device] (vault omitted) hides prompts dated <= hiddenAt, and a newer ask re-shows them.
+  d1.push("vault-ask", askA);
+  d1.push("vault-ask", rolledAsk);
+  await d1.host.time.pass(500);
+  d1.take();
+  assert.deepEqual(prompts().asks.map((a: any) => a.vault).sort(), [setup.made, second.id].sort());
+  const hideAt = Math.max(askA.at, rolledAsk.at);
+  await d1.ask("vault.hidePrompt", { device: d1.phone.hex, at: hideAt });
+  assert.deepEqual(prompts().asks, [], "legacy per-device hidden[device] suppresses all vaults up to hiddenAt");
+  await d2.ask("vault.ask", { vault: second.id });
+  const newerAskB = d2.st.asks.get(`${second.id}/${d1.phone.hex}`)!;
+  d1.push("vault-ask", newerAskB);
+  await d1.host.time.pass(500);
+  d1.take();
+  assert.deepEqual(prompts().asks.map((a: any) => a.vault), [second.id], "only re-asked vault B reappears above legacy hiddenAt");
+
+  // 5. Already-keyed target vault: calling vault.ask({vault}) is a no-op (asked: 0) and writes no KeyAsk.
+  await d1.ask("vault.addDevice", { vault: setup.made, device: d1.phone.hex });
+  d2.st.asks.delete(`${setup.made}/${d1.phone.hex}`);
+  d2.push("vault", d1.st.vaults.get(setup.made)!);
+  await d2.host.time.pass(500);
+  assert.deepEqual(await d2.ask("vault.ask", { vault: setup.made }), { asked: 0 });
+  assert.equal(d2.st.asks.get(`${setup.made}/${d1.phone.hex}`), undefined, "already-keyed vault writes no KeyAsk");
+
+  // 6. Malformed/forged KeyAsk (extra fields, wrong tag, invalid sig) is never cached; unverified cached ask with BOTH
+  // normal-range high `at` (< MAX_SAFE_INTEGER) and `MAX_SAFE_INTEGER` does NOT poison Vaults.ask() signing timestamp.
+  const badExtra = sign({ v: 1 as const, ws: "ws", vault: third.id, device: d1.phone.hex, box: d2Cert.box, extra: "junk", at: newerAskB.at + 10 }, TAG.ask, d1.phone);
+  const badTag = sign({ v: 1 as const, ws: "ws", vault: third.id, device: d1.phone.hex, box: d2Cert.box, at: newerAskB.at + 10 }, TAG.box, d1.phone);
+  d1.push("vault-ask", badExtra);
+  d1.push("vault-ask", badTag);
+  await d1.host.time.pass(200);
+  d1.take();
+  assert.equal((d1.core.inner.data.record("vault", "ws") as { asks?: Record<string, Record<string, KeyAsk>> }).asks?.[third.id]?.[d1.phone.hex], undefined, "malformed/wrong-tag KeyAsk never cached");
+  const h2Asks = d2.core.inner.data.record("vault", "ws") as { asks?: Record<string, Record<string, KeyAsk>> };
+  const forgedNormalAt = newerAskB.at + 500_000;
+  const forgedNormal = { ...newerAskB, at: forgedNormalAt, sig: { key: "ed25519:00", alg: "Ed25519" as const, sig: "00" } };
+  d2.core.inner.data.put("vault", "ws", { ...h2Asks, asks: { ...(h2Asks.asks ?? {}), [second.id]: { [d1.phone.hex]: forgedNormal } } });
+  await d2.ask("vault.ask", { vault: second.id });
+  assert.ok(d2.st.asks.get(`${second.id}/${d1.phone.hex}`)!.at < forgedNormalAt, "unverified cached ask with normal-range high `at` must be ignored by signature check");
+  const forgedMax = { ...newerAskB, at: Number.MAX_SAFE_INTEGER, sig: { key: "ed25519:00", alg: "Ed25519" as const, sig: "00" } };
+  const h2Asks2 = d2.core.inner.data.record("vault", "ws") as { asks?: Record<string, Record<string, KeyAsk>> };
+  d2.core.inner.data.put("vault", "ws", { ...h2Asks2, asks: { ...(h2Asks2.asks ?? {}), [second.id]: { [d1.phone.hex]: forgedMax } } });
+  await d2.ask("vault.ask", { vault: second.id });
+  assert.ok(Number.isSafeInteger(d2.st.asks.get(`${second.id}/${d1.phone.hex}`)!.at) && d2.st.asks.get(`${second.id}/${d1.phone.hex}`)!.at < Number.MAX_SAFE_INTEGER, "unverified cached ask at MAX_SAFE_INTEGER must not poison next signed `at`");
+
+  // 7. Explicit ask({vault: B}) is not disrupted by an unrelated malformed vault entry missing `members` in h.vaults.
+  const h2 = d2.core.inner.data.record("vault", "ws") as { vaults: Record<string, unknown> };
+  d2.core.inner.data.put("vault", "ws", { ...h2, vaults: { ...h2.vaults, v_01JAMALFORMED0000000000001: { id: "v_01JAMALFORMED0000000000001" } } });
+  await d2.ask("vault.ask", { vault: second.id });
+  assert.equal(typeof d2.st.asks.get(`${second.id}/${d1.phone.hex}`)?.at, "number");
+
+  // 8. Far-future KeyAsk timestamp sorts strictly BEHIND a real past ask (nowSec - 60), while preserving exact `at` for hidePrompt.
+  await d1.host.time.pass(120_000, 10_000);
+  const nowSec = Math.floor(d1.host.nowMs() / 1000);
+  const pastAt = nowSec - 60;
+  const futureAt = nowSec + 86_400;
+  const skewedFuture = sign({ v: 1 as const, ws: "ws", vault: second.id, device: d1.phone.hex, box: d2Cert.box, at: futureAt }, TAG.ask, d1.phone);
+  const realPast = sign({ v: 1 as const, ws: "ws", vault: third.id, device: d1.phone.hex, box: d2Cert.box, at: pastAt }, TAG.ask, d1.phone);
+  d1.push("vault-ask", skewedFuture);
+  d1.push("vault-ask", realPast);
+  await d1.host.time.pass(200);
+  d1.take();
+  assert.deepEqual(
+    prompts().asks.map((a: any) => [a.vault, a.at]),
+    [[third.id, pastAt], [second.id, futureAt]],
+    "far-future ask sorts strictly behind real past ask (sortAt = 0), while exact signed `at` is preserved",
+  );
+  await d1.ask("vault.hidePrompt", { vault: second.id, device: d1.phone.hex, at: futureAt });
+  assert.deepEqual(prompts().asks.map((a: any) => a.vault), [third.id], "hidePrompt matches exact signed `at` of far-future ask");
+
+  // 9. Distinguish pre-/vault/asks 404 (vault_station_old) from 404 vault_unknown & offline 503 (vault_ask_unsent).
+  stationLater(d2.host, (req) => {
+    if (req.method === "PUT" && req.url.includes("/vault/asks")) return Promise.resolve(jsonResponse(404, { error: "not found" }));
+    return undefined;
+  });
+  await fails(d2.ask("vault.ask", { vault: third.id }), "vault_station_old");
+  stationLater(d2.host, (req) => {
+    if (req.method === "PUT" && req.url.includes("/vault/asks")) return Promise.resolve(jsonResponse(404, { error: "no vault", code: "vault_unknown" }));
+    return undefined;
+  });
+  await fails(d2.ask("vault.ask", { vault: third.id }), "vault_ask_unsent");
+  // A station that answers and refuses this device (not on the lock it goes by) is told as such, not as offline.
+  stationLater(d2.host, (req) => {
+    if (req.method === "PUT" && req.url.includes("/vault/asks")) return Promise.resolve(jsonResponse(403, { error: "a device publishes its own key ask", code: "vault_not_device" }));
+    return undefined;
+  });
+  await fails(d2.ask("vault.ask", { vault: third.id }), "vault_ask_refused");
+  stationLater(d2.host, (req) => {
+    if (req.method === "PUT" && req.url.includes("/vault/asks")) return Promise.resolve(jsonResponse(403, { error: "not trusted", code: "lock_unconfirmed" }));
+    return undefined;
+  });
+  await fails(d2.ask("vault.ask", { vault: third.id }), "vault_ask_refused");
+  stationLater(d2.host, (req) => {
+    if (req.method === "PUT" && req.url.includes("/vault/asks")) return Promise.resolve(jsonResponse(400, { error: "unknown signer", code: "vault_invalid" }));
+    return undefined;
+  });
+  await fails(d2.ask("vault.ask", { vault: third.id }), "vault_ask_refused");
+  stationLater(d2.host, (req) => {
+    if (req.method === "PUT" && req.url.includes("/vault/asks")) return Promise.resolve(jsonResponse(403, { error: "permission denied", code: "forbidden" }));
+    return undefined;
+  });
+  await fails(d2.ask("vault.ask", { vault: third.id }), "forbidden");
+  stationLater(d2.host, () => undefined);
+  d2.st.down.on = true;
+  await fails(d2.ask("vault.ask", { vault: third.id }), "vault_ask_unsent");
+  d2.st.down.on = false;
+
+  // 10. Short-disconnect SSE `resumed` hook backfills already-accepted KeyAsk to a station that missed it.
+  await d2.ask("vault.ask", { vault: third.id });
+  const thirdAsk = d2.st.asks.get(`${third.id}/${d1.phone.hex}`)!;
+  assert.ok(thirdAsk !== undefined);
+  d2.st.asks.delete(`${third.id}/${d1.phone.hex}`);
+  for (const hook of d2.core.inner.stations.also) {
+    if (hook.resumed) d2.core.inner.runner.fork(Effect.ignore(hook.resumed("ws/st")));
+  }
+  await d2.host.time.pass(300);
+  assert.deepEqual(d2.st.asks.get(`${third.id}/${d1.phone.hex}`), thirdAsk, "resumed hook backfills accepted KeyAsk after short disconnect");
+
+  d1.core.close();
+  d2.core.close();
+});
+
+test("Direction 2A R5b: unsealOwn() post-#ready() capability check intercepts revocation before BOX_KEY read during migrate()", async () => {
+  for (const trigger of ["bumpVault", "bumpWorkspace", "vault.lock"] as const) {
+    const r = await rig();
+    r.putLock();
+    const { made: ownId } = await r.ask("vault.setup", {});
+    await r.ask("vault.putItem", {
+      vault: ownId,
+      plain: { kind: "token", name: "ExistingReady", fields: { value: "existing_ready_val" } },
+      listing: { name: "existing_ready", kind: "token", modes: ["proxy"], hosts: ["er.example.com"] },
+    });
+    const plainId = "i_01JAPLAIN000000000000MIG3";
+    r.st.plain.set(plainId, {
+      id: plainId,
+      version: 0,
+      kind: "token",
+      name: "PlainThree",
+      fields: { value: "plain_val_3" },
+      notes: "",
+      listing: { name: "plain_three", kind: "token", modes: ["proxy"], hosts: ["p3.example.com"] },
+      at: 1000,
+      owner: "a@x.com",
+    });
+    // Restart so mem.keys is cold and any unseal attempt would have to read BOX_KEY via secureGet.
+    await r.restart();
+    await r.core.inner.runner.run(readStation(r.core.inner, "ws/st"));
+    await r.host.time.pass(200);
+    r.take();
+
+    const vaults = await r.watch(1, { topic: "vaults", workspace: "ws" });
+    assert.equal(vaults().vaults.find((v: any) => v.id === ownId)?.open, false, `${trigger}: vault starts locked after restart`);
+
+    // Explicitly observe migrate()'s `wsCap.narrowVault(ownId)` boundary (which runs strictly after
+    // migrate()'s own #ready() and immediately before entering unsealOwn()) so suspension inside
+    // unsealOwn()'s #ready() does not rely on fragile Signer.KEY call-count assumptions.
+    let migrateReadyCompleted = false;
+    let narrowCalls = 0;
+    const origWsCap = r.core.inner.store.authGen.vaultWorkspaceCapability.bind(r.core.inner.store.authGen);
+    r.core.inner.store.authGen.vaultWorkspaceCapability = (ws, opts) => {
+      const cap = origWsCap(ws, opts);
+      const origNarrow = cap.narrowVault.bind(cap);
+      cap.narrowVault = (vaultId) => {
+        narrowCalls++;
+        if (vaultId === ownId && narrowCalls === 1) {
+          migrateReadyCompleted = true;
+        }
+        return origNarrow(vaultId);
+      };
+      return cap;
+    };
+
+    const enteredUnsealOwnReady = Deferred.makeUnsafe<void>();
+    const releaseUnsealOwnReady = Deferred.makeUnsafe<void>();
+    let signerLoadsBeforeUnsealOwn = 0;
+    let signerLoadsInUnsealOwn = 0;
+    let boxKeyReads = 0;
+    const origSecGet = r.host.secureGet!.bind(r.host);
+    r.host.secureGet = (k, reason) => {
+      if (k === Signer.KEY) {
+        return Effect.gen(function* () {
+          if (!migrateReadyCompleted) {
+            signerLoadsBeforeUnsealOwn++;
+          } else {
+            signerLoadsInUnsealOwn++;
+            if (signerLoadsInUnsealOwn === 1) {
+              yield* Deferred.succeed(enteredUnsealOwnReady, undefined);
+              yield* Deferred.await(releaseUnsealOwnReady);
+            }
+          }
+          return yield* origSecGet(k, reason);
+        });
+      }
+      if (k === BOX_KEY) {
+        return Effect.gen(function* () {
+          boxKeyReads++;
+          return yield* origSecGet(k, reason);
+        });
+      }
+      return origSecGet(k, reason);
+    };
+
+    let itemWrites = 0;
+    let plainDeletes = 0;
+    stationReplies(r.host, (req) => {
+      if (req.method === "PUT" && req.url.includes("/vault/items")) itemWrites++;
+      if (req.method === "PUT" && req.url.includes("/vault/plain")) {
+        const body = JSON.parse(new TextDecoder().decode(req.body ?? new Uint8Array())) as { deleted?: boolean };
+        if (body.deleted) plainDeletes++;
+      }
+      return r.st.reply(req);
+    });
+
+    const migratePromise = r.ask("vault.migrate", {});
+    await Effect.runPromise(Deferred.await(enteredUnsealOwnReady));
+    assert.equal(migrateReadyCompleted, true, `${trigger}: migrate()'s first #ready() must have completed and narrowed ownCap`);
+    assert.equal(narrowCalls, 1, `${trigger}: must be suspended inside unsealOwn()'s #ready() before its per-vault narrowVault loop`);
+    assert.ok(signerLoadsBeforeUnsealOwn >= 1, `${trigger}: migrate()'s own #ready() must have loaded Signer.KEY`);
+    assert.equal(signerLoadsInUnsealOwn, 1, `${trigger}: suspended on unsealOwn()'s #ready() Signer.KEY load`);
+    assert.equal(boxKeyReads, 0, `${trigger}: must not read BOX_KEY while suspended inside unsealOwn()'s #ready()`);
+
+    // Revoke capability while unsealOwn() is suspended inside its #ready().
+    if (trigger === "bumpVault") {
+      r.core.inner.store.authGen.bumpVault("ws", ownId);
+    } else if (trigger === "bumpWorkspace") {
+      r.core.inner.store.authGen.bumpWorkspace("ws");
+    } else {
+      await r.ask("vault.lock", {});
+    }
+    Effect.runSync(Deferred.succeed(releaseUnsealOwnReady, undefined));
+
+    await fails(migratePromise, "auth_stale");
+    assert.equal(boxKeyReads, 0, `${trigger}: unsealOwn() post-#ready() capability check must intercept before #key()/BOX_KEY read`);
+    assert.equal(signerLoadsInUnsealOwn, 1, `${trigger}: unsealOwn() must fail immediately without retrying #ready()`);
+    assert.equal(vaults().vaults.find((v: any) => v.id === ownId)?.open, false, `${trigger}: vault must remain locked`);
+    assert.equal(itemWrites, 0, `${trigger}: stale migrate/unsealOwn must perform 0 item writes`);
+    assert.equal(plainDeletes, 0, `${trigger}: stale migrate/unsealOwn must perform 0 deletePlain writes`);
+    assert.equal(r.st.plain.get(plainId).deleted, undefined, `${trigger}: plain item on station must remain undeleted`);
+    r.core.close();
+  }
+});
+
+test("vault.setup reads the station that accepted PUT /vault/boxes even while its SSE link is in offline backoff, avoiding duplicate personal vaults", async () => {
+  const d1 = await rig();
+  d1.putLock();
+  const first = await d1.ask("vault.setup", {});
+  assert.ok(typeof first.made === "string" && first.made.length > 0, "first device creates personal vault");
+  assert.equal(d1.st.vaults.size, 1);
+
+  // Simulate a newly admitted second device whose SSE link just disconnected into backoff (`reachable === false`)
+  // before background vault sync ran, while direct mesh RPCs to the station still succeed (`200 OK`).
+  const d2 = await rig(false, false, {}, undefined, { twin: d1, seed: fill(2) });
+  d2.putLock();
+  // Ensure d2 has not cached the existing vault yet and its link is momentarily marked offline (backoff).
+  d2.core.inner.data.forgetRecord("vault", "ws");
+  const origReachable = d2.core.inner.stations.reachable.bind(d2.core.inner.stations);
+  d2.core.inner.stations.reachable = (addr: string) => (addr === "ws/st" ? false : origReachable(addr));
+
+  // Background readStation without force still respects offline link state.
+  let vaultGets = 0;
+  stationReplies(d2.host, (req) => {
+    if (req.method === "GET" && req.url.includes("/vault/vaults")) vaultGets++;
+    return d2.st.reply(req);
+  });
+  await Effect.runPromise(readStation(d2.core.inner, "ws/st"));
+  assert.equal(vaultGets, 0, "default readStation must still skip offline stations");
+
+  // Explicit vault.setup publishes BoxCert to "st" (`200 OK`) and MUST force-read "st" to discover `first.made`.
+  const setup2 = await d2.ask("vault.setup", {});
+  assert.ok(vaultGets >= 1, "vault.setup must force-read the station that accepted PUT /vault/boxes");
+  assert.equal(setup2.made, null, "vault.setup must NOT create a duplicate personal vault when the station already holds one");
+  assert.equal(d1.st.vaults.size, 1, "station must still hold only the single original personal vault");
+  const h2 = d2.core.inner.data.record("vault", "ws") as { vaults?: Record<string, Vault> } | undefined;
+  assert.ok(h2?.vaults?.[first.made] !== undefined, "d2 must hold the existing vault discovered from the station");
+
+  // Forced readStation also propagates force to backfillAsks while SSE link is in offline backoff.
+  await d2.ask("vault.ask", { vault: first.made });
+  const askedRecord = d1.st.asks.get(`${first.made}/${d1.phone.hex}`);
+  assert.ok(askedRecord !== undefined, "vault.ask persisted KeyAsk on station");
+  d1.st.asks.delete(`${first.made}/${d1.phone.hex}`);
+  await Effect.runPromise(readStation(d2.core.inner, "ws/st", { force: true }));
+  assert.deepEqual(d1.st.asks.get(`${first.made}/${d1.phone.hex}`), askedRecord, "forced readStation backfills accepted KeyAsk while offline");
+
+  // Also verify unlinked workspaces (link === undefined, e.g. non-focused workspace on a phone):
+  // default readStation skips, while vault.setup still force-reads the station that accepted PUT /vault/boxes.
+  d2.core.inner.data.forgetRecord("vault", "ws");
+  const origLink = d2.core.inner.stations.link.bind(d2.core.inner.stations);
+  d2.core.inner.stations.link = (addr: string) => (addr === "ws/st" ? undefined : origLink(addr));
+  const beforeUnlinked = vaultGets;
+  await Effect.runPromise(readStation(d2.core.inner, "ws/st"));
+  assert.equal(vaultGets, beforeUnlinked, "default readStation must still skip unlinked stations");
+  const setup3 = await d2.ask("vault.setup", {});
+  assert.ok(vaultGets > beforeUnlinked, "vault.setup must force-read even when no SSE link is open for that workspace");
+  assert.equal(setup3.made, null, "vault.setup must NOT create a duplicate personal vault when unlinked");
+  assert.equal(d1.st.vaults.size, 1, "station must still hold only the single original personal vault");
+
+  // Also verify that if PUT /vault/boxes succeeds but the follow-up vault read fails (500 on /vault/vaults
+  // or 500 on /vault/items), vault.setup does NOT blindly create a duplicate personal vault.
+  for (const failPath of ["/vault/vaults", "/vault/items"] as const) {
+    d2.core.inner.data.forgetRecord("vault", "ws");
+    stationReplies(d2.host, (req) => {
+      if (req.method === "GET" && req.url.includes(failPath)) return status(500, { error: "transient_error" });
+      return d2.st.reply(req);
+    });
+    const setupFail = await d2.ask("vault.setup", {});
+    assert.deepEqual(setupFail.stations, ["st"], `${failPath}: PUT /vault/boxes succeeded`);
+    assert.equal(setupFail.made, null, `${failPath}: failed readStation must NOT trigger duplicate personal vault creation`);
+    assert.equal(d1.st.vaults.size, 1, `${failPath}: station must still hold only the single original personal vault`);
+  }
+
+  d1.core.close();
+  d2.core.close();
+});
+
+test("outside personal-lock device gets noKey (not setUp/approve/elsewhere) in askAnswers, can deny save and use without safe mode, and still cannot approve", async () => {
+  const st = fakeStation();
+  const personalCloud: { entries: Entry[] } = { entries: [] };
+  const D1 = "31".repeat(32);
+  const D2 = "32".repeat(32);
+  const makeDevice = async (devId: string) => {
+    const s = await started(undefined, 0, undefined, (x) => {
+      x.host.appKeys = true;
+      stationReplies(x.host, (req) => {
+        if (req.url.includes("/v1/me/personal-lock")) {
+          if (req.method === "GET") return { entries: personalCloud.entries };
+          const body = req.body ? JSON.parse(new TextDecoder().decode(req.body)) : {};
+          const incoming = Array.isArray(body.entries) ? (body.entries as Entry[]) : [];
+          for (const e of incoming) if (e.seq === personalCloud.entries.length) personalCloud.entries = [...personalCloud.entries, e];
+          return { entries: personalCloud.entries };
+        }
+        return st.reply(req);
+      });
+    });
+    s.core.inner.mesh = () => withoutMesh(devId);
+    const ui = s.core.connect();
+    let reqId = 200;
+    const callRaw = async (callName: string, params: Record<string, unknown> = {}) => {
+      const id = ++reqId;
+      s.host.takeEmitted();
+      call(s.core, ui, id, callName, { workspace: "ws", ...params });
+      let found: any = undefined;
+      for (let i = 0; i < 60 && found === undefined; i++) {
+        await s.host.time.pass(50);
+        for (const [, m] of s.host.takeEmitted()) {
+          const rec = m as any;
+          if (rec.id === id && ("ok" in rec || "error" in rec)) found = rec;
+        }
+      }
+      assert.ok(found !== undefined, `${callName}: no answer`);
+      return found;
+    };
+    return { ...s, callRaw };
+  };
+
+  const d1 = await makeDevice(D1);
+  const setup1 = await d1.callRaw("vault.setup", {});
+  assert.equal(setup1.error, undefined);
+  const vaultId = setup1.ok.made as string;
+  assert.ok(vaultId);
+
+  // d2 starts fresh, learns d1's personal lock from cloud -> standing === "outside".
+  const d2 = await makeDevice(D2);
+  await runOn(d2.host, d2.core.inner, d2.core.inner.adb.personal().refresh("s1"));
+  assert.equal(d2.core.inner.adb.personal().standing("s1"), "outside");
+
+  const reqBox = boxPublic(fill(9));
+  const rSave: Request = { id: "r_out_save", ws: "ws", vault: vaultId, item: "i_out_1", session: "k1", chat: "7", mode: "env", hosts: [], reason: "save", box: reqBox, at: 10, status: "pending", owner: "a@x.com", save: { kind: "token", name: "Tok", modes: ["env"], hosts: [], typed: true } };
+  const rUse: Request = { id: "r_out_use", ws: "ws", vault: vaultId, item: "i_out_2", session: "k1", chat: "7", mode: "proxy", hosts: ["api.github.com"], reason: "use", box: reqBox, at: 11, status: "pending", owner: "a@x.com" };
+  const rDesc: Request = { id: "r_out_desc", ws: "ws", vault: vaultId, item: "i_out_2", session: "k1", chat: "7", mode: "proxy", hosts: [], reason: "rename", box: reqBox, at: 12, status: "pending", owner: "a@x.com", describe: { name: "Tok2", about: "", was: { name: "Tok", about: "" } } };
+  const rRem: Request = { id: "r_out_rem", ws: "ws", vault: vaultId, item: "i_out_2", session: "k1", chat: "7", mode: "proxy", hosts: [], reason: "delete", box: reqBox, at: 13, status: "pending", owner: "a@x.com", remove: { name: "Tok" } };
+  const rBrowse: Request = { id: "r_out_browse", ws: "ws", vault: "", item: "", session: "k1", chat: "7", mode: "browse", hosts: [], reason: "browse", box: "", at: 14, status: "pending", owner: "a@x.com", browse: {} };
+  const rCross: Request = { id: "r_out_cross", ws: "ws", vault: vaultId, item: "i_out_2", session: "k1", chat: "7", mode: "proxy", hosts: ["api.github.com"], reason: "cross", box: reqBox, at: 15, status: "pending", owner: "a@x.com", cross: { workspace: "wsOther", workspaceName: "Other", vaultName: "Personal" } };
+  for (const req of [rSave, rUse, rDesc, rRem, rBrowse, rCross]) {
+    st.requests.push(req);
+    d2.push("vault-request", req);
+  }
+  await d2.host.time.pass(500);
+  d2.host.takeEmitted();
+
+  // All 6 request types report noKey on an outside device (never setUp, approve, or elsewhere).
+  assert.deepEqual(
+    askAnswers(d2.core.inner, "ws", [
+      { request: "r_out_save", save: true },
+      { request: "r_out_use", save: false },
+      { request: "r_out_desc", save: true },
+      { request: "r_out_rem", save: true },
+      { request: "r_out_browse", save: false, browse: true },
+      { request: "r_out_cross", save: false, crossWs: "wsOther" },
+    ]),
+    [
+      { answer: "noKey" },
+      { answer: "noKey", lasts: "chat" },
+      { answer: "noKey" },
+      { answer: "noKey" },
+      { answer: "noKey", browseWorkspaces: 0, browseItems: 0 },
+      { answer: "noKey", lasts: "chat" },
+    ],
+  );
+
+  // Approving save on an outside device MUST still fail with vault_personal_outside.
+  const badApprove = await d2.callRaw("vault.approve", { request: "r_out_save", scope: "once", typed: { secret: "sk_secret" } });
+  assert.equal(badApprove.error?.code, "vault_personal_outside");
+
+  // Denying save AND use on an outside device MUST succeed in non-security mode.
+  const denySave = await d2.callRaw("vault.deny", { request: "r_out_save" });
+  assert.equal(denySave.error, undefined, `deny save failed: ${JSON.stringify(denySave.error)}`);
+  assert.equal(denySave.ok.request, "r_out_save");
+
+  const denyUse = await d2.callRaw("vault.deny", { request: "r_out_use" });
+  assert.equal(denyUse.error, undefined, `deny use failed: ${JSON.stringify(denyUse.error)}`);
+  assert.equal(denyUse.ok.request, "r_out_use");
+  assert.deepEqual(st.denials.map((d: any) => d.request), ["r_out_save", "r_out_use"]);
+
+  d1.core.close();
+  d2.core.close();
+});
+
+function signOwnEntry(seed: Uint8Array, e: Omit<Entry, "sig">): Entry {
+  const k = key(seed);
+  return { ...e, sig: { key: k.id, alg: "Ed25519", sig: k.signBytes(signedBytes(entryHash(e))) } };
+}
+
+test("FB-106: member on personal lock without local lock-signer surfaces confirmSigner instead of blank personal-lock dead end, and confirmSigner creates signer and unblocks vault setup", async () => {
+  const st = fakeStation();
+  const D1 = "41".repeat(32);
+  const pSeed = fill(0x61);
+  const pSigner = key(pSeed);
+  const genesis = signOwnEntry(pSeed, {
+    v: 1,
+    ws: "person:s1",
+    seq: 0,
+    prev: null,
+    at: 100,
+    kind: "genesis",
+    body: { sub: "s1", device: { key: pSigner.id, id: D1, label: "Mac" } },
+  });
+  const personalCloud: { entries: Entry[] } = { entries: [genesis] };
+  const s = await started(undefined, 0, undefined, (x) => {
+    x.host.appKeys = true;
+    x.host.storage.set(`personal-lock-${hex(utf8("s1"))}`, utf8(JSON.stringify([genesis])));
+    x.host.storage.set("personal-signer-id", utf8(pSigner.id));
+    x.host.secure.set("personal-signer", { value: pSeed, user: true });
+    stationReplies(x.host, (req) => {
+      if (req.url.includes("/v1/me/personal-lock")) {
+        if (req.method === "GET") return { entries: personalCloud.entries };
+        const body = req.body ? JSON.parse(new TextDecoder().decode(req.body)) : {};
+        const incoming = Array.isArray(body.entries) ? (body.entries as Entry[]) : [];
+        for (const e of incoming) if (e.seq === personalCloud.entries.length) personalCloud.entries = [...personalCloud.entries, e];
+        return { entries: personalCloud.entries };
+      }
+      return st.reply(req);
+    });
+  });
+  s.core.inner.mesh = () => withoutMesh(D1);
+  await runOn(s.host, s.core.inner, s.core.inner.adb.personal().whenLoaded("s1"));
+  assert.equal(s.core.inner.adb.personal().standing("s1"), "member");
+  assert.equal(signerOf(s.core.inner), null);
+
+  // Agent posts a secret_save request while vault is not set up.
+  const rSave: Request = {
+    id: "r_fb106_save",
+    ws: "ws",
+    vault: "",
+    item: "",
+    session: "k1",
+    chat: "7",
+    mode: "env",
+    hosts: [],
+    reason: "save login",
+    box: boxPublic(fill(11)),
+    at: 101,
+    status: "pending",
+    owner: "a@x.com",
+    save: { kind: "login", name: "AppLogin", modes: ["env"], hosts: [], typed: true },
+  };
+  st.requests.push(rSave);
+  s.push("vault-request", rSave);
+  await s.host.time.pass(500);
+
+  // Before confirming signer: sidebar shows 1 pending, and vaultsView MUST surface stateText + confirmText (never blank personal-lock).
+  const vBefore = vaultsView(s.core.inner, "ws");
+  assert.equal(vBefore.locked, false);
+  assert.equal(vBefore.canSign, false);
+  assert.equal(vBefore.requests.length, 1);
+  assert.equal(vBefore.statusBad, true);
+  assert.equal(vBefore.stateText, UNSAID, "must surface confirm-signer guidance instead of blank personal-lock");
+  assert.equal(vBefore.confirmText, "验证");
+
+  // Calling lock.confirmSigner creates lock-signer (no extra prompt) and writes sign_key onto personal lock.
+  const ui = s.core.connect();
+  let reqId = 300;
+  const callRaw = async (callName: string, params: Record<string, unknown> = {}) => {
+    const id = ++reqId;
+    s.host.takeEmitted();
+    call(s.core, ui, id, callName, { workspace: "ws", ...params });
+    let found: any = undefined;
+    for (let i = 0; i < 60 && found === undefined; i++) {
+      await s.host.time.pass(50);
+      for (const [, m] of s.host.takeEmitted()) {
+        const rec = m as any;
+        if (rec.id === id && ("ok" in rec || "error" in rec)) found = rec;
+      }
+    }
+    assert.ok(found !== undefined, `${callName}: no answer`);
+    return found;
+  };
+  const confirmed = await callRaw("lock.confirmSigner");
+  assert.equal(confirmed.error, undefined, `confirmSigner failed: ${JSON.stringify(confirmed.error)}`);
+  assert.ok(signerOf(s.core.inner) !== null, "confirmSigner must create local lock-signer");
+
+  const vAfter = vaultsView(s.core.inner, "ws");
+  assert.equal(vAfter.canSign, true, "after confirmSigner, device canSign and reaches vault setup");
+  assert.equal(vAfter.stateText, undefined);
+  assert.equal(vAfter.confirmText, undefined);
+  assert.equal(vAfter.setUp, false);
+  assert.equal(vAfter.requests.length, 1);
+
+  // Now vault.setup succeeds seamlessly.
+  const setupRes = await callRaw("vault.setup");
+  assert.equal(setupRes.error, undefined, `vault.setup failed: ${JSON.stringify(setupRes.error)}`);
+  assert.ok(setupRes.ok?.made);
+
+  s.core.close();
+});
+
+test("FB-106: beginQuietly creates lock-signer and records sign_key in genesis so vaultsView starts with canSign=true", async () => {
+  const st = fakeStation();
+  const personalCloud: { entries: Entry[] } = { entries: [] };
+  const D1 = "42".repeat(32);
+  const s = await started(undefined, 0, undefined, (x) => {
+    x.host.appKeys = true;
+    stationReplies(x.host, (req) => {
+      if (req.url.includes("/v1/me/personal-lock")) {
+        if (req.method === "GET") return { entries: personalCloud.entries };
+        const body = req.body ? JSON.parse(new TextDecoder().decode(req.body)) : {};
+        const incoming = Array.isArray(body.entries) ? (body.entries as Entry[]) : [];
+        for (const e of incoming) if (e.seq === personalCloud.entries.length) personalCloud.entries = [...personalCloud.entries, e];
+        return { entries: personalCloud.entries };
+      }
+      return st.reply(req);
+    });
+  });
+  s.core.inner.mesh = () => withoutMesh(D1);
+  assert.equal(signerOf(s.core.inner), null);
+
+  const read = await runOn(s.host, s.core.inner, s.core.inner.adb.personal().refresh("s1"));
+  const begun = await runOn(s.host, s.core.inner, s.core.inner.adb.personal().beginQuietly("s1", true, read));
+  assert.equal(begun, true);
+  assert.ok(signerOf(s.core.inner) !== null, "beginQuietly must create lock-signer");
+  assert.equal(s.core.inner.adb.personal().signerUnsaid("s1"), false);
+  const v = vaultsView(s.core.inner, "ws");
+  assert.equal(v.canSign, true);
+  assert.equal(v.stateText, undefined);
+
+  s.core.close();
+});
+
+test("FB-106: personalChecked preserves this device's sign_key when another active personal key shares the same device id without sign_key", async () => {
+  const st = fakeStation();
+  const D1 = "43".repeat(32);
+  const devSeed = fill(0x64);
+  const devSigner = key(devSeed);
+  const pSeed1 = fill(0x62);
+  const pSigner1 = key(pSeed1);
+  const pSigner2 = key(fill(0x63));
+  const e0 = signOwnEntry(pSeed1, {
+    v: 1,
+    ws: "person:s1",
+    seq: 0,
+    prev: null,
+    at: 100,
+    kind: "genesis",
+    body: { sub: "s1", device: { key: pSigner1.id, id: D1, label: "Mac", sign_key: devSigner.id } },
+  });
+  const e1 = signOwnEntry(pSeed1, {
+    v: 1,
+    ws: "person:s1",
+    seq: 1,
+    prev: entryHash(e0),
+    at: 101,
+    kind: "device",
+    body: { key: pSigner2.id, id: D1, label: "Mac-legacy" },
+  });
+  const personalCloud: { entries: Entry[] } = { entries: [e0, e1] };
+  const s = await started(undefined, 0, undefined, (x) => {
+    x.host.appKeys = true;
+    x.host.secure.set(Signer.KEY, { value: devSeed, user: false });
+    x.host.storage.set(`personal-lock-${hex(utf8("s1"))}`, utf8(JSON.stringify([e0, e1])));
+    x.host.storage.set("personal-signer-id", utf8(pSigner1.id));
+    x.host.secure.set("personal-signer", { value: pSeed1, user: true });
+    stationReplies(x.host, (req) => {
+      if (req.url.includes("/v1/me/personal-lock")) {
+        return { entries: personalCloud.entries };
+      }
+      return st.reply(req);
+    });
+  });
+  s.core.inner.mesh = () => withoutMesh(D1);
+  await runOn(s.host, s.core.inner, s.core.inner.adb.personal().whenLoaded("s1"));
+  assert.equal(s.core.inner.adb.personal().standing("s1"), "member");
+  assert.equal(signerOf(s.core.inner), devSigner.id);
+
+  const v = vaultsView(s.core.inner, "ws");
+  assert.equal(v.canSign, true, "sibling key without sign_key must not clobber this device's sign_key");
+  s.core.close();
+});
+
+test("FB-106: web host (!appKeys) does not falsely report signerUnsaid when signKey is null", async () => {
+  const st = fakeStation();
+  const D1 = "44".repeat(32);
+  const pSeed = fill(0x65);
+  const pSigner = key(pSeed);
+  const genesis = signOwnEntry(pSeed, {
+    v: 1,
+    ws: "person:s1",
+    seq: 0,
+    prev: null,
+    at: 100,
+    kind: "genesis",
+    body: { sub: "s1", device: { key: pSigner.id, id: D1, label: "Web" } },
+  });
+  const s = await started(undefined, 0, undefined, (x) => {
+    x.host.appKeys = false;
+    x.host.storage.set(`personal-lock-${hex(utf8("s1"))}`, utf8(JSON.stringify([genesis])));
+    x.host.storage.set("personal-signer-id", utf8(pSigner.id));
+    x.host.secure.set("personal-signer", { value: pSeed, user: true });
+    stationReplies(x.host, (req) => {
+      if (req.url.includes("/v1/me/personal-lock")) return { entries: [genesis] };
+      return st.reply(req);
+    });
+  });
+  s.core.inner.mesh = () => withoutMesh(D1);
+  await runOn(s.host, s.core.inner, s.core.inner.adb.personal().whenLoaded("s1"));
+  assert.equal(s.core.inner.adb.personal().signerUnsaid("s1"), false);
+  const v = vaultsView(s.core.inner, "ws");
+  assert.equal(v.available, false);
+  assert.equal(v.confirmText, undefined);
+  s.core.close();
 });

@@ -1,5 +1,5 @@
-// The export as the station did it in TypeScript before it was the MoonBit program's (station/mb src/replica
-// export.mbt, started by src/replica/runner.ts `exportThread`): the tests' only, their own stations' export
+// The export as the station did it in TypeScript before it was the reader's (stillfail-pion
+// stillfail-pion, started by src/replica/runner.ts `exportThread`): the tests' only, their own stations' export
 // (replica-work.ts `InlineRunner`) and what mb-replica.test.ts holds the program to, line for line.
 //
 // The export (replica/AGENTS.md): what must survive of this station's conversations, read from stillfail.db over a
@@ -292,12 +292,13 @@ export const READS = {
   threadCards: "SELECT * FROM closed_cards WHERE thread = ?",
   threadEntryProposals: "SELECT * FROM entry_proposals WHERE thread = ?",
   threadProposals: "SELECT * FROM proposal_outcomes WHERE thread = ?",
+  threadDeferredFiles: "SELECT * FROM deferred_files WHERE thread = ?",
   threadEntries: "SELECT rowid AS _rowid, * FROM entries WHERE thread = ? AND n > ? ORDER BY n LIMIT ?",
   threadLetters: "SELECT rowid AS _rowid, * FROM letters WHERE thread = ? AND n > ? ORDER BY n LIMIT ?",
 } as const;
 
 /// The small tables read whole as the exporter starts, a page at a time by rowid.
-export const SMALL = ["sessions", "threads", "thread_sessions", "runtime_sessions", "closed_cards", "entry_proposals", "proposal_outcomes", "reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed", "pins", "opened_chats"] as const;
+export const SMALL = ["sessions", "threads", "thread_sessions", "runtime_sessions", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed", "pins", "opened_chats", "shown_chats"] as const;
 export const pageOf = (table: string) => `SELECT rowid AS _rowid, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`;
 /// A viewer's marks of one thread (or pins of one session): the table's viewers one by one (a few), each its row by key.
 export const marksOf = (table: string, column: string) => `WITH RECURSIVE viewers(viewer) AS (
@@ -307,7 +308,7 @@ export const marksOf = (table: string, column: string) => `WITH RECURSIVE viewer
 export const byKey = (table: string, cols: readonly string[]) => `SELECT * FROM ${table} WHERE ${cols.map((c) => `${c} = ?`).join(" AND ")}`;
 
 /// The marks a viewer keeps of a thread, and of a session.
-const THREAD_MARKS = ["reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed"];
+const THREAD_MARKS = ["reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed", "shown_chats"];
 
 const digest = (row: Row) => createHash("sha1").update(JSON.stringify(row)).digest("hex").slice(0, 16);
 const strip = (row: Row): Row => {
@@ -368,6 +369,8 @@ export class Exporter {
   #known = false;
   /// Whether a transcript scan was deferred or truncated by budget and must continue in the next pass.
   #transcriptsPending = false;
+  /// No place wants the transcripts (`Told.noTranscripts`, the last word said): none packed, what was packed let go of.
+  #noTranscripts = false;
   readonly #tfCache = new Map<string, Record<string, number>>();
   /// Where a transcript sweep cut short by the pass budget goes on, by workspace: the first path it did not get to.
   readonly #transcriptCursor = new Map<string, string>();
@@ -533,6 +536,7 @@ export class Exporter {
     // A pass that fails leaves what it was to do as it found it: it may have said the transcripts were done.
     const known = this.#known;
     const pending = this.#transcriptsPending;
+    const noTranscripts = this.#noTranscripts;
     const prevSeenHead = new Map(this.#seenHead);
     this.#state.exec("BEGIN IMMEDIATE");
     try {
@@ -549,6 +553,7 @@ export class Exporter {
       this.#seenHead = prevSeenHead;
       this.#known = known;
       this.#transcriptsPending = pending;
+      this.#noTranscripts = noTranscripts;
       throw e;
     }
   }
@@ -713,6 +718,9 @@ export class Exporter {
       if (this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'proposal_outcomes'").get() !== undefined) {
         for (const r of all(READS.threadProposals, thread)) changed(ws, "proposal_outcomes", r);
       }
+      if (this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deferred_files'").get() !== undefined) {
+        for (const r of all(READS.threadDeferredFiles, thread)) changed(ws, "deferred_files", r);
+      }
       for (const table of THREAD_MARKS) for (const r of all(marksOf(table, "thread"), thread)) changed(ws, table, r);
     };
     // (its logs up to there a page at a time, in this pass and those after it, as a batch has room: `entering`)
@@ -763,6 +771,12 @@ export class Exporter {
     };
     let more = false;
     const wantTranscripts = told.transcripts === true;
+    if (typeof told.noTranscripts === "boolean" && told.noTranscripts !== this.#noTranscripts) {
+      // (a sweep of their own: every transcript packed again, or every one let go of)
+      this.#noTranscripts = told.noTranscripts;
+      this.#forgetSweep();
+      this.#transcriptsPending = true;
+    }
     const scanTranscripts = !this.#known || wantTranscripts || this.#transcriptsPending;
     const sessRows: Row[] = [];
     const runRows = new Map<string, Row[]>();
@@ -785,8 +799,12 @@ export class Exporter {
       }
       // The small tables whole, once a run: what changed while no exporter ran, and what went.
       if (!this.#known) {
+        const hasEntryProposals = this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry_proposals'").get() !== undefined;
+        const hasProposalOutcomes = this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'proposal_outcomes'").get() !== undefined;
+        const hasDeferredFiles = this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deferred_files'").get() !== undefined;
         const seen = new Map<string, Set<string>>();
         for (const table of SMALL) {
+          if ((table === "entry_proposals" && !hasEntryProposals) || (table === "proposal_outcomes" && !hasProposalOutcomes) || (table === "deferred_files" && !hasDeferredFiles)) continue;
           for (let after = 0; ; ) {
             const rows = all(pageOf(table), after, PAGE);
             for (const r of rows) {
@@ -919,8 +937,11 @@ export class Exporter {
         // The sessions the transcripts are found by, read only once the logs are caught up and outside the pass's row
         // budget: read before, on a station with more sessions than PASS_ROWS, they used up every pass's budget ahead
         // of the logs, so `more` never came false and nothing after them (logs, transcripts) was exported again.
-        if (!loadedTranscriptSessions) this.#transcriptSessions(sessRows, runRows);
-        const transcriptsMore = this.#exportTranscripts(outs, sessRows, runRows, wsOfSession, say);
+        if (!loadedTranscriptSessions && !this.#noTranscripts) this.#transcriptSessions(sessRows, runRows);
+        // (none wanted: a sweep that finds nothing, so every one packed is let go of, as many a pass as ever)
+        const transcriptsMore = this.#noTranscripts
+          ? this.#exportTranscripts(outs, [], new Map(), wsOfSession, say)
+          : this.#exportTranscripts(outs, sessRows, runRows, wsOfSession, say);
         if (transcriptsMore) {
           this.#transcriptsPending = true;
           more = true;
@@ -1293,32 +1314,50 @@ export class Exporter {
       }
       return null;
     };
+    const isFile = (p: string): boolean => {
+      try {
+        return statSync(p).isFile(); // sync: in the export's own thread (worker.ts)
+      } catch {
+        return false;
+      }
+    };
+    const isStored = (p: string): boolean => isFile(p) || isFile(`${p}.zst`);
+    const listNames = (dir: string): string[] | null => {
+      try {
+        this.#o.testFaults?.onReaddir?.(dir);
+        const faultErr = this.#o.testFaults?.finderReaddirError?.(dir) ?? this.#o.testFaults?.readdirError?.(dir);
+        if (faultErr) throw faultErr;
+        return readdirSync(dir); // sync: in the export's own thread (worker.ts)
+      } catch (e) {
+        if (!isMissingError(e)) onUnreadableDir(dir);
+        return null;
+      }
+    };
     const answer = (look: Look): unknown => {
       switch (look.ask) {
         case "there":
           return existsSync(look.path); // sync: in the export's own thread (worker.ts)
         case "file":
-          try {
-            return statSync(look.path).isFile(); // sync: in the export's own thread (worker.ts)
-          } catch {
-            return false;
-          }
+          return isFile(look.path);
+        case "stored":
+          return isStored(look.path);
         case "names":
-          try {
-            this.#o.testFaults?.onReaddir?.(look.path);
-            const faultErr = this.#o.testFaults?.finderReaddirError?.(look.path) ?? this.#o.testFaults?.readdirError?.(look.path);
-            if (faultErr) throw faultErr;
-            return readdirSync(look.path); // sync: in the export's own thread (worker.ts)
-          } catch (e) {
-            if (!isMissingError(e)) onUnreadableDir(look.path);
-            return null;
-          }
+          return listNames(look.path);
         case "real":
           try {
             return realpathSync(look.path); // sync: in the export's own thread (worker.ts)
           } catch {
             return null;
           }
+        case "claudeProject": {
+          const projects = listNames(look.path);
+          if (projects === null) return undefined;
+          for (const project of projects) {
+            const p = join(look.path, project, `${look.id}.jsonl`);
+            if (isStored(p)) return p;
+          }
+          return null;
+        }
         case "rollout":
           return rolloutUnder(look.path, look.id);
       }

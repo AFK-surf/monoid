@@ -1,0 +1,331 @@
+import "base_codec"
+import "builders_vault"
+import "host_runtime"
+import "net"
+import "sql_db"
+
+pub struct VaultActor {
+  reads : host_runtime::Mailbox[Read]
+  path : String
+  stop : host_runtime::CancelToken
+  held : Mutex[Map[String, Held]]
+  unsaved : Mutex[Map[String, String]]
+  browser_changes : Mutex[Map[String,(String,String,String,String)]]
+}
+
+// Run on a request thread. The member door checks its current lock and vault
+// membership again after the worker returns, before releasing the page.
+pub fn VaultActor::uses(self : VaultActor, q : UsesQuery, token : host_runtime::CancelToken, member_allowed : () -> Bool) -> VaultReply {
+  match validate_query(q, member_allowed) {
+    Some(early) => return early
+    None => ()
+  }
+  let result : Channel[VaultReply] = Channel::new(1)
+  if !self.reads.send(Read::{
+    query: q, cancel: token, result: ReplyTo::Direct(result)
+  }) {
+    return reply(499, "vault stopped")
+  }
+  let page = result.recv().unwrap_or(reply(499, "vault stopped"))
+  if q.vault != "plain" && !member_allowed() { return empty_page() }
+  page
+}
+
+// Enqueue bounded background preparation of `vault_pending_*` indexes for `ws`
+// on the existing `write_indexes` worker (non-blocking, cancellable, zero `host_shim::wait`).
+fn VaultActor::prepare_pending(self : VaultActor, ws : String, locked : Bool) -> Unit {
+  if ws == "" || host_runtime::cancelled(self.stop) { return }
+  let key = (if locked { "pending:1:" } else { "pending:0:" }) + ws
+  let _ = self.reads.send(Read::{
+    query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 },
+    cancel: self.stop,
+    result: ReplyTo::Direct(Channel::new(1)),
+  })
+}
+
+fn parse_pending_prep_key(raw : String) -> Option[(String, Bool)] {
+  if raw.starts_with("pending:1:") {
+    Some((raw.slice(10, raw.length()), true))
+  } else if raw.starts_with("pending:0:") {
+    Some((raw.slice(10, raw.length()), false))
+  } else {
+    None
+  }
+}
+
+fn write_indexes(path : String, queue : Channel[String], done_box : host_runtime::Mailbox[PrepareDone], ready : Channel[Bool]) -> Unit {
+  let db = match sql_db::Db::create(path, wait_ms=2000) {
+    Ok(db) => db
+    Err(_) => {
+      let _ = ready.send(false)
+      return
+    }
+  }
+  let installed = ensure_vault_use_index_schema(db).is_ok()
+  let _ = ready.send(installed)
+  if installed {
+    // Hot startup may overlap the previous host's WAL writer. Probe after
+    // readiness and retry a busy upgrade on the next preparation request.
+    let mut checked_triggers = match has_legacy_lookup_triggers(db) {
+      Ok(false) => true
+      Ok(true) => db.tx(upgrade_lookup_triggers).is_ok()
+      Err(_) => false
+    }
+    while true {
+      let ws = match queue.recv() {
+        None => break
+        Some(ws) => ws
+      }
+      if !checked_triggers {
+        match db.tx(upgrade_lookup_triggers) {
+          Ok(_) => checked_triggers = true
+          Err(e) => { let _ = done_box.send(PrepareDone::{ ws, retryable: sql_db::is_busy(e) }); continue }
+        }
+      }
+      let retryable = match parse_pending_prep_key(ws) {
+        Some((target_ws, locked)) => match builders_vault::backfill_pending_preparation(db, base_codec::json_str(target_ws), locked, true) {
+          Ok(_) => true
+          Err(Sql(e)) => sql_db::is_busy(e)
+          _ => false
+        }
+        None => match builders_vault::backfill_use_preparation(db, base_codec::json_str(ws)) {
+          Ok(_) => true
+          Err(Sql(e)) => sql_db::is_busy(e)
+          _ => false
+        }
+      }
+      let _ = done_box.send(PrepareDone::{ ws, retryable })
+    }
+  }
+  db.close()
+}
+
+struct VaultReader {
+  waiting : Map[String, Array[Read]]
+  pending_ws : Array[String]
+  mut active_ws : String
+}
+
+fn VaultReader::new() -> VaultReader {
+  VaultReader::{ waiting: Map::new(), pending_ws: [], active_ws: "" }
+}
+
+fn VaultReader::next_to_prepare(self : VaultReader) -> Option[String] {
+  if self.active_ws != "" || self.pending_ws.length() == 0 {
+    return None
+  }
+  let next_ws = self.pending_ws[0]
+  let rest : Array[String] = []
+  for i in 1..<self.pending_ws.length() { rest.push(self.pending_ws[i]) }
+  self.pending_ws.clear()
+  for x in rest { self.pending_ws.push(x) }
+  self.active_ws = next_ws
+  Some(next_ws)
+}
+
+fn VaultReader::fail_ws(self : VaultReader, ws : String) -> Unit {
+  if self.active_ws == ws { self.active_ws = "" }
+  match self.waiting.get(ws) {
+    Some(jobs) => {
+      self.waiting.remove(ws)
+      for j in jobs { deliver(j, reply(500, "cannot prepare vault use history")) }
+    }
+    None => ()
+  }
+}
+
+fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : host_runtime::CancelToken) -> Option[String] {
+  if job.query.vault == "__pending_prep__" {
+    if host_runtime::cancelled(stop) { return None }
+    let key = job.query.workspace
+    match parse_pending_prep_key(key) {
+      Some((ws, locked)) => {
+        if pending_prep_ready_in_db(db, ws, locked) { return None }
+        if key != self.active_ws && !self.pending_ws.contains(key) {
+          self.pending_ws.push(key)
+        }
+        return self.next_to_prepare()
+      }
+      None => return None
+    }
+  }
+  match try_read_page_now(db, job, stop) {
+    Ready(page) => {
+      deliver(job, page)
+      None
+    }
+    NeedsBackfill => {
+      let ws = job.query.workspace
+      match self.waiting.get(ws) {
+        Some(jobs) => jobs.push(job)
+        None => self.waiting.set(ws, [job])
+      }
+      if ws != self.active_ws && !self.pending_ws.contains(ws) {
+        self.pending_ws.push(ws)
+      }
+      self.next_to_prepare()
+    }
+  }
+}
+
+fn VaultReader::on_prepare_done(self : VaultReader, db : sql_db::Db, done : PrepareDone, stop : host_runtime::CancelToken) -> Option[String] {
+  if done.ws == self.active_ws { self.active_ws = "" }
+  match parse_pending_prep_key(done.ws) {
+    Some((ws, locked)) => {
+      if done.retryable && !host_runtime::cancelled(stop) && !pending_prep_ready_in_db(db, ws, locked) {
+        if !self.pending_ws.contains(done.ws) {
+          self.pending_ws.push(done.ws)
+        }
+      }
+      return self.next_to_prepare()
+    }
+    None => ()
+  }
+  let mut dispatched : Option[String] = None
+  match self.waiting.get(done.ws) {
+    Some(jobs) => {
+      self.waiting.remove(done.ws)
+      for job in jobs {
+        if host_runtime::cancelled(stop) || host_runtime::cancelled(job.cancel) {
+          deliver(job, reply(499, "vault read cancelled"))
+        } else if !done.retryable {
+          deliver(job, reply(500, "cannot prepare vault use history"))
+        } else {
+          match self.on_read(db, job, stop) {
+            Some(w) => if dispatched.is_none() { dispatched = Some(w) }
+            None => ()
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  if dispatched.is_some() { dispatched } else { self.next_to_prepare() }
+}
+
+fn VaultReader::drain_stopped(self : VaultReader) -> Unit {
+  for ws in self.waiting.keys() {
+    match self.waiting.get(ws) {
+      Some(jobs) => {
+        for job in jobs { deliver(job, reply(499, "vault stopped")) }
+      }
+      None => ()
+    }
+  }
+  self.waiting.clear()
+  self.pending_ws.clear()
+  self.active_ws = ""
+}
+
+fn reader(w : World, path : String, box : host_runtime::Mailbox[Read], done_box : host_runtime::Mailbox[PrepareDone], writer : Channel[String], stop : host_runtime::CancelToken, ready : Channel[Bool]) -> Unit {
+  let db = match sql_db::Db::attach(path) {
+    Ok(db) => db
+    Err(_) => {
+      let _ = ready.send(false)
+      return
+    }
+  }
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(_) => {
+      db.close()
+      let _ = ready.send(false)
+      return
+    }
+  }
+  let installed = db.exec("PRAGMA query_only = ON").is_ok() && reactor.add(w, box.fd, 0, net::EV_READ) && reactor.add(w, done_box.fd, 1, net::EV_READ)
+  let _ = ready.send(installed)
+  let state = VaultReader::new()
+  let dispatch = fn(first : Option[String]) -> Unit {
+    let mut cur = first
+    while true {
+      match cur {
+        None => break
+        Some(ws) => {
+          if writer.send(ws) { break }
+          state.fail_ws(ws)
+          cur = state.next_to_prepare()
+        }
+      }
+    }
+  }
+  if installed {
+    while !host_runtime::cancelled(stop) {
+      let batch = match reactor.wait(w, -1) {
+        Ok(xs) => xs
+        Err(_) => break
+      }
+      for event in batch {
+        match event {
+          Source(0, _) => {
+            while true {
+              match box.receive() {
+                Some(job) => dispatch(state.on_read(db, job, stop))
+                None => break
+              }
+            }
+          }
+          Source(1, _) => {
+            while true {
+              match done_box.receive() {
+                Some(done) => dispatch(state.on_prepare_done(db, done, stop))
+                None => break
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  box.stop()
+  done_box.stop()
+  state.drain_stopped()
+  while true {
+    match box.receive() {
+      Some(job) => { deliver(job, reply(499, "vault stopped")) }
+      None => break
+    }
+  }
+  reactor.close(w)
+  db.close()
+}
+
+// The workers open their own SQLite connections. Closing the scope joins them
+// before the mailbox descriptor is released.
+pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit) -> Result[Unit, String] {
+  let opened : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(32)
+  let box = opened?
+  let done_opened : Result[host_runtime::Mailbox[PrepareDone], String] = host_runtime::Mailbox::new(32)
+  let done_box = match done_opened {
+    Ok(b) => b
+    Err(e) => {
+      box.release(w)
+      return Err(e)
+    }
+  }
+  let writer : Channel[String] = Channel::new(1)
+  let ready : Channel[Bool] = Channel::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let started = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { write_indexes(path, writer, done_box, ready) })
+    if ready.recv() == Some(true) {
+      scope(w, fn(rs : Scope) -> Unit {
+        spawn(rs, fn() -> Unit { reader(w, path, box, done_box, writer, stop, ready) })
+        if ready.recv() == Some(true) {
+          let actor = VaultActor::{ reads: box, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()) }
+          spawn(rs, fn() -> Unit { recover_grants(w, actor, stop) })
+          started.store(1)
+          run(actor)
+        }
+        host_runtime::cancel(stop)
+      })
+    }
+    writer.close()
+  })
+  box.release(w)
+  done_box.release(w)
+  if started.load() == 1 { Ok(()) } else { Err("cannot start vault actor") }
+}

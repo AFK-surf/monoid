@@ -1,7 +1,7 @@
 
 
 /** The agent runtimes a mark is drawn for (still.fail's RuntimeKind). */
-type RuntimeMarkKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot";
+type RuntimeMarkKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro";
 /** A mark stands on its own: no baseline room under it, never squeezed in a row. */
 const BLOCK = { display: "block", flex: "none" } as const;
 
@@ -30,6 +30,16 @@ export function FeishuLogo({ size = 16 }: { size?: number; strokeWidth?: number 
   );
 }
 
+/** WeChat's mark in its own green: two overlapping speech bubbles. */
+export function WeixinLogo({ size = 16 }: { size?: number; strokeWidth?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className="weixin-logo">
+      <path fill="#07C160" d="M8.691 2.188C3.891 2.188 0 5.476 0 9.53c0 2.212 1.17 4.203 3.002 5.55a.59.59 0 0 1 .213.665l-.39 1.48c-.019.07-.048.141-.048.213 0 .163.13.295.29.295a.326.326 0 0 0 .167-.054l1.903-1.114a.864.864 0 0 1 .717-.098 10.16 10.16 0 0 0 2.837.403c.276 0 .543-.027.811-.05-.857-2.578.157-4.972 1.932-6.446 1.703-1.415 3.882-1.98 5.853-1.838-.576-3.583-4.196-6.348-8.596-6.348zM5.785 5.991c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178A1.17 1.17 0 0 1 4.623 7.17c0-.651.52-1.18 1.162-1.18zm5.813 0c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178 1.17 1.17 0 0 1-1.162-1.178c0-.651.52-1.18 1.162-1.18z" />
+      <path fill="#07C160" d="M23.763 14.413c0-3.363-3.255-6.086-7.269-6.086-4.015 0-7.27 2.723-7.27 6.086 0 3.363 3.255 6.086 7.27 6.086.835 0 1.637-.117 2.385-.336a.72.72 0 0 1 .598.082l1.585.928a.272.272 0 0 0 .14.045.246.246 0 0 0 .242-.246c0-.06-.024-.119-.04-.178l-.325-1.233a.492.492 0 0 1 .178-.554c1.527-1.123 2.496-2.78 2.496-4.594zm-9.69-1.012c-.535 0-.969-.44-.969-.983a.976.976 0 0 1 .969-.983c.535 0 .969.44.969.983a.976.976 0 0 1-.969.983zm4.843 0c-.535 0-.969-.44-.969-.983a.976.976 0 0 1 .969-.983c.535 0 .969.44.969.983a.976.976 0 0 1-.969.983z" />
+    </svg>
+  );
+}
+
 /**
  * The agent runtimes' marks: Claude's in its orange, OpenAI's (Codex), DeepSeek Harness's, xAI's (Grok Build), Cursor's and
  * Devin's in the text colour. Claude's, OpenAI's and Cursor's paths from simple-icons (CC0); DeepSeek Harness's from its
@@ -37,6 +47,9 @@ export function FeishuLogo({ size = 16 }: { size?: number; strokeWidth?: number 
  * lowercase π of our own (apps/mbui's maker_pi.xml) in the text colour.
  */
 export function RuntimeLogo({ runtime, size = 16, className }: { runtime: RuntimeMarkKind; size?: number; className?: string }) {
+  if (runtime === "kiro") return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-label="Kiro" role="img" style={BLOCK} className={className}><path fill="currentColor" fillRule="evenodd" d="M12 2.5C7.58 2.5 4 6.08 4 10.5v8.7c0 1.4 1.65 2.15 2.72 1.24l2.23-1.89c.53-.45 1.32-.45 1.85 0L12 19.55l1.2-1c.53-.45 1.32-.45 1.85 0l2.23 1.89c1.07.91 2.72.16 2.72-1.24v-8.7C20 6.08 16.42 2.5 12 2.5ZM9.5 8.5c.55 0 1 .45 1 1v2c0 .55-.45 1-1 1s-1-.45-1-1v-2c0-.55.45-1 1-1Zm5 0c.55 0 1 .45 1 1v2c0 .55-.45 1-1 1s-1-.45-1-1v-2c0-.55.45-1 1-1Z" /></svg>
+  );
   if (runtime === "copilot") return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" style={BLOCK} className={className}>
       <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />

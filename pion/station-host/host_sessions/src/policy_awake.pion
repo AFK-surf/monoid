@@ -1,0 +1,748 @@
+import "base_codec"
+import "builders_core"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "proc"
+import "readops_chats"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn read_config_obj(w : World, data : String) -> Array[(String, base_codec::Json)] {
+  match fs_read(w, data + "/config.json") {
+    Ok(text) => match base_codec::json_parse(text) {
+      Ok(Obj(fs)) => fs
+      _ => []
+    }
+    Err(_) => []
+  }
+}
+
+fn read_archiving_json(w : World, data : String) -> base_codec::Json {
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  let days = match base_codec::json_get(cfg, "autoArchiveDays") {
+    Some(Num(d, _)) => d
+    _ => 30.0
+  }
+  let slack_days = match base_codec::json_get(cfg, "slackArchiveDays") {
+    Some(Num(d, _)) => d
+    _ => 7.0
+  }
+  let reviewed = match base_codec::json_get(cfg, "autoArchiveReviewed") {
+    Some(Bool(b)) => b
+    _ => false
+  }
+  base_codec::json_obj([
+    ("days", base_codec::json_num(days)),
+    ("slackDays", base_codec::json_num(slack_days)),
+    ("reviewed", base_codec::json_bool(reviewed)),
+  ])
+}
+
+fn admin_put_archiving(w : World, data : String, body : String) -> host_http::Reply {
+  let j = match base_codec::json_parse(body) {
+    Ok(Obj(fs)) => base_codec::json_obj(fs)
+    _ => return reply(400, "{\"error\":\"invalid JSON\"}")
+  }
+  // (validated whole first, then written in config.json's turn)
+  let fields : Array[(String, base_codec::Json)] = []
+  match base_codec::json_get(j, "days") {
+    Some(Num(d, _)) => {
+      if d < 0.0 || d > 36500.0 { return reply(400, "{\"error\":\"days must be non-negative\"}") }
+      base_codec::json_obj_set(fields, "autoArchiveDays", base_codec::json_num(d))
+    }
+    Some(_) => return reply(400, "{\"error\":\"days must be a number\"}")
+    None => ()
+  }
+  match base_codec::json_get(j, "slackDays") {
+    Some(Num(d, _)) => {
+      if d < 0.0 || d > 36500.0 { return reply(400, "{\"error\":\"slackDays must be non-negative\"}") }
+      base_codec::json_obj_set(fields, "slackArchiveDays", base_codec::json_num(d))
+    }
+    Some(_) => return reply(400, "{\"error\":\"slackDays must be a number\"}")
+    None => ()
+  }
+  match base_codec::json_get(j, "reviewed") {
+    Some(Bool(b)) => base_codec::json_obj_set(fields, "autoArchiveReviewed", base_codec::json_bool(b))
+    Some(_) => return reply(400, "{\"error\":\"reviewed must be a boolean\"}")
+    None => ()
+  }
+  let saved = host_upkeep::update_config(w, data, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    for kv in fields { let (k, v) = kv; base_codec::json_obj_set(cfg, k, v) }
+    Ok(true)
+  })
+  if saved.is_err() {
+    return reply(500, "{\"error\":\"cannot save config\"}")
+  }
+  reply(200, base_codec::json_stringify(base_codec::json_obj([("archiving", read_archiving_json(w, data))])))
+}
+
+fn default_policy_json() -> (String, Array[base_codec::Json]) {
+  (
+    "Archive completed chats when nothing is left.",
+    [
+      base_codec::json_obj([
+        ("id", base_codec::json_str("archive")),
+        ("name", base_codec::json_str("Archive")),
+        ("rubric", base_codec::json_str("Work is finished")),
+        ("archive", base_codec::json_bool(true)),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("keep")),
+        ("name", base_codec::json_str("Keep")),
+        ("rubric", base_codec::json_str("Work is still open")),
+        ("archive", base_codec::json_bool(false)),
+      ]),
+    ],
+  )
+}
+
+fn ensure_archive_policy_table(db : sql_db::Db) -> Unit {
+  let _ = db.run(
+    "CREATE TABLE IF NOT EXISTS archive_policy (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, policy TEXT NOT NULL, author TEXT NOT NULL, summary TEXT NOT NULL, ws TEXT)",
+    [],
+  )
+}
+
+fn policy_ws_key(w : World, data : String, ws : Option[String]) -> Option[String] {
+  let home = home_workspace(w, data)
+  match ws {
+    None => None
+    Some("") => None
+    Some(s) => match home {
+      Some(h) if h == s => None
+      _ => Some(s)
+    }
+  }
+}
+
+fn read_decision_policy(w : World, db : sql_db::Db, data : String, ws : Option[String]) -> (String, Array[base_codec::Json]) {
+  ensure_archive_policy_table(db)
+  let key = policy_ws_key(w, data, ws)
+  let ws_param = match key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  let policy_sql = match station_store::has_legacy_archive_policy(db) {
+    Ok(true) => station_store::LEGACY_ARCHIVE_POLICY_SQL
+    _ => station_store::ARCHIVE_POLICY_SQL
+  }
+  match db.first(policy_sql, [ws_param]) {
+    Ok(Some(row)) => {
+      let raw = text_column(row, "policy")
+      match base_codec::json_parse(raw) {
+        Ok(j) => {
+          let ptext = field(j, "policy")
+          let opts = match base_codec::json_get(j, "options") {
+            Some(Arr(xs)) if xs.length() > 0 => xs
+            _ => default_policy_json().1
+          }
+          return (if ptext != "" { ptext } else { default_policy_json().0 }, opts)
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  default_policy_json()
+}
+
+fn save_decision_policy(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  ws : Option[String],
+  text : String,
+  options : Array[base_codec::Json],
+  author : base_codec::Json,
+  summary : String,
+) -> Bool {
+  ensure_archive_policy_table(db)
+  let key = policy_ws_key(w, data, ws)
+  let ws_param = match key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  let policy_json = base_codec::json_stringify(base_codec::json_obj([
+    ("policy", base_codec::json_str(text)),
+    ("options", base_codec::json_arr(options)),
+  ]))
+  let author_json = base_codec::json_stringify(author)
+  let now = clock_now_ms(w)
+  match db.run(
+    "INSERT INTO archive_policy(at, policy, author, summary, ws) VALUES(?1, ?2, ?3, ?4, ?5)",
+    [base_codec::json_int64(now), base_codec::json_str(policy_json), base_codec::json_str(author_json), base_codec::json_str(summary), ws_param],
+  ) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+fn validate_policy_options(raw : Array[base_codec::Json]) -> Result[Array[base_codec::Json], String] {
+  if raw.length() == 0 { return Err("options must not be empty") }
+  let out : Array[base_codec::Json] = []
+  for item in raw {
+    let id = field(item, "id").trim()
+    let name = field(item, "name").trim()
+    let rubric = field(item, "rubric").trim()
+    if id == "" || name == "" || rubric == "" { return Err("each option requires id, name, and rubric") }
+    let arch = match base_codec::json_get(item, "archive") { Some(Bool(b)) => b; _ => false }
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str(name)),
+      ("rubric", base_codec::json_str(rubric)),
+      ("archive", base_codec::json_bool(arch)),
+    ]))
+  }
+  Ok(out)
+}
+
+fn admin_put_decision_policy(w : World, db : sql_db::Db, data : String, ws : Option[String], body : String) -> host_http::Reply {
+  let j = match base_codec::json_parse(body) {
+    Ok(Obj(fs)) => base_codec::json_obj(fs)
+    _ => return reply(400, "{\"error\":\"invalid JSON\"}")
+  }
+  let policy = field(j, "policy").trim()
+  if policy == "" { return reply(400, "{\"error\":\"policy must not be empty\"}") }
+  let raw_opts = match base_codec::json_get(j, "options") {
+    Some(Arr(xs)) => xs
+    _ => return reply(400, "{\"error\":\"options must be a non-empty array\"}")
+  }
+  let opts = match validate_policy_options(raw_opts) {
+    Ok(o) => o
+    Err(e) => return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+  }
+  let author = base_codec::json_obj([("kind", base_codec::json_str("person")), ("email", base_codec::json_str("local-admin"))])
+  if !save_decision_policy(w, db, data, ws, policy, opts, author, "policy updated") {
+    return reply(500, "{\"error\":\"cannot save policy\"}")
+  }
+  reply(200, base_codec::json_stringify(base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("policy", base_codec::json_obj([
+      ("text", base_codec::json_str(policy)),
+      ("options", base_codec::json_arr(opts)),
+    ])),
+  ])))
+}
+
+fn is_rig_station(w : World, data : String) -> Bool {
+  match fs_read(w, data + "/mesh/cloud.json") {
+    Ok(text) => match base_codec::json_parse(text) {
+      Ok(j) => match base_codec::json_get(j, "rig") {
+        Some(Obj(_)) => true
+        _ => false
+      }
+      _ => false
+    }
+    Err(_) => false
+  }
+}
+
+fn admin_get_overview(w : World, db : sql_db::Db, data : String, ws : Option[String]) -> host_http::Reply {
+  if is_rig_station(w, data) { return reply(404, "unknown path\n") }
+  let (ptext, popts) = read_decision_policy(w, db, data, ws)
+  let body = base_codec::json_obj([
+    ("archiving", read_archiving_json(w, data)),
+    ("automaticDecisions", base_codec::json_obj([
+      ("policy", base_codec::json_obj([
+        ("text", base_codec::json_str(ptext)),
+        ("options", base_codec::json_arr(popts)),
+      ])),
+    ])),
+  ])
+  reply(200, base_codec::json_stringify(body))
+}
+
+fn mcp_archive_policy(w : World, db : sql_db::Db, data : String, session : String, workspace : Option[String], args : base_codec::Json) -> base_codec::Json {
+  let (cur_text, cur_opts) = read_decision_policy(w, db, data, workspace)
+  let new_text_opt = match base_codec::json_get(args, "policy") {
+    Some(Str(s)) => Some(s.trim())
+    Some(Null) | None => None
+    _ => return text_result("policy must be a string", true)
+  }
+  let new_opts_opt = match base_codec::json_get(args, "options") {
+    Some(Arr(xs)) => Some(xs)
+    Some(Null) | None => None
+    _ => return text_result("options must be an array", true)
+  }
+  if new_text_opt.is_none() && new_opts_opt.is_none() {
+    return text_result(base_codec::json_stringify(base_codec::json_obj([
+      ("policy", base_codec::json_str(cur_text)),
+      ("options", base_codec::json_arr(cur_opts)),
+    ])), false)
+  }
+  let next_text = match new_text_opt {
+    Some("") => return text_result("policy must not be empty", true)
+    Some(s) => s
+    None => cur_text
+  }
+  let next_opts = match new_opts_opt {
+    Some(xs) => match validate_policy_options(xs) { Ok(o) => o; Err(e) => return text_result(e, true) }
+    None => cur_opts
+  }
+  let same_opts = base_codec::json_stringify(base_codec::json_arr(cur_opts)) == base_codec::json_stringify(base_codec::json_arr(next_opts))
+  if next_text == cur_text && same_opts {
+    return text_result("Nothing changed: the policy is already so.", false)
+  }
+  let author = base_codec::json_obj([("kind", base_codec::json_str("agent")), ("session", base_codec::json_str(session))])
+  if !save_decision_policy(w, db, data, workspace, next_text, next_opts, author, "policy updated") {
+    return text_result("cannot save archive policy", true)
+  }
+  text_result("Saved (" + next_opts.length().to_string() + " options).", false)
+}
+
+let EXPIRE_ARCHIVED_PAGE_SIZE : Int = 64
+let EXPIRE_ARCHIVED_MAX_WAIT_MS : Int64 = 3600000L
+
+struct ExpireArchivedCursor {
+  mut active : Bool
+  mut at : Int64
+  mut key : String
+}
+
+fn ExpireArchivedCursor::new() -> ExpireArchivedCursor {
+  ExpireArchivedCursor::{ active: false, at: 0L, key: "" }
+}
+
+fn ExpireArchivedCursor::reset(self : ExpireArchivedCursor) -> Unit {
+  self.active = false
+  self.at = 0L
+  self.key = ""
+}
+
+fn archived_workspace_days_from_cfg(cfg : base_codec::Json) -> Double {
+  match base_codec::json_get(cfg, "archivedWorkspaceDays") {
+    Some(Num(d, _)) => if d > 0.0 { d } else { 0.0 }
+    _ => 7.0
+  }
+}
+
+fn next_expire_archived_at(now : Int64, due : Option[Int64]) -> Int64 {
+  let cap = now + EXPIRE_ARCHIVED_MAX_WAIT_MS
+  match due {
+    Some(x) => if x < cap { x } else { cap }
+    None => cap
+  }
+}
+
+fn expire_archived_workspaces_step_with_days(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  data : String,
+  days : Double,
+  now : Int64,
+  cursor : ExpireArchivedCursor,
+  empty_room : (String, String) -> Unit,
+) -> Option[Int64] {
+  if days <= 0.0 {
+    cursor.reset()
+    return None
+  }
+  let after_ms = (days * 86400000.0).to_int64()
+  if after_ms <= 0L {
+    cursor.reset()
+    return None
+  }
+  let cutoff = now - after_ms
+  let idx_clause = if db.has_schema("index", "sessions_put_away").unwrap_or(false) {
+    " INDEXED BY sessions_put_away"
+  } else {
+    ""
+  }
+  let first_page_sql = "SELECT key, workspace, archived_at FROM sessions" + idx_clause +
+  " WHERE archived_at IS NOT NULL AND archived_at <= ?1 ORDER BY archived_at ASC, key ASC LIMIT 64"
+  let next_page_sql = "SELECT key, workspace, archived_at FROM sessions" + idx_clause +
+  " WHERE archived_at IS NOT NULL AND archived_at <= ?1 AND (archived_at, key) > (?2, ?3) ORDER BY archived_at ASC, key ASC LIMIT 64"
+  let prev_active = cursor.active
+  let prev_at = cursor.at
+  let prev_key = cursor.key
+  let rows = if prev_active {
+    match db.all(next_page_sql, [
+      base_codec::json_int64(cutoff),
+      base_codec::json_int64(prev_at),
+      base_codec::json_str(prev_key),
+    ]) {
+      Ok(rs) => rs
+      Err(_) => {
+        cursor.reset()
+        return None
+      }
+    }
+  } else {
+    match db.all(first_page_sql, [base_codec::json_int64(cutoff)]) {
+      Ok(rs) => rs
+      Err(_) => {
+        cursor.reset()
+        return None
+      }
+    }
+  }
+  let mut last_at = prev_at
+  let mut last_key = prev_key
+  for r in rows {
+    let key = text_column(r, "key")
+    let ws = text_column(r, "workspace")
+    let archived_at = match sql_db::row_val(r, "archived_at") { Num(v, _) => v.to_int64(); _ => -1L }
+    last_at = archived_at
+    last_key = key
+    if key == "" || archived_at < 0L { continue }
+    if !lease_room(db, jobs, owner, key, archived_at, true) { continue }
+    if exclusive_paths(db, key) {
+      match session_room_under_data(data, ws) {
+        Some(room) => empty_room(room, ws)
+        None => ()
+      }
+    }
+    owner.rooms.end(key)
+  }
+  let advanced = !prev_active || last_at > prev_at || (last_at == prev_at && last_key > prev_key)
+  if rows.length() == EXPIRE_ARCHIVED_PAGE_SIZE && advanced {
+    cursor.active = true
+    cursor.at = last_at
+    cursor.key = last_key
+    return Some(now)
+  }
+  cursor.reset()
+  let next_sql = "SELECT archived_at FROM sessions" + idx_clause +
+  " WHERE archived_at > ?1 ORDER BY archived_at ASC, key ASC LIMIT 1"
+  match db.first(next_sql, [base_codec::json_int64(cutoff)]) {
+    Ok(Some(row)) => match sql_db::row_val(row, "archived_at") {
+      Num(v, _) => Some(v.to_int64() + after_ms)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn expire_archived_workspaces(
+  w : World,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  data : String,
+  now : Int64,
+  cursor : ExpireArchivedCursor,
+) -> Option[Int64] {
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  let days = archived_workspace_days_from_cfg(cfg)
+  expire_archived_workspaces_step_with_days(db, jobs, owner, data, days, now, cursor, fn(room : String, ws : String) -> Unit {
+    let ws_dir = room + "/workspace"
+    let canonical_ok = match station_sys::realpath(ws) {
+      Some(real_ws) => real_ws == ws_dir
+      None => !fs_exists(w, ws_dir)
+    }
+    if canonical_ok {
+      if fs_exists(w, ws_dir) {
+        let real_data = station_sys::realpath(data).unwrap_or(data)
+        let mount_tok = host_runtime::CancelToken::new()
+        for entry in fs_list_dir(w, ws_dir) {
+          let target = ws_dir + "/" + entry
+          let rm_root = if target.starts_with(real_data + "/") { real_data } else { data }
+          if host_upkeep::check_mounts(w, mount_tok, target).is_err() {
+            io_eprintln(w, "expire_archived_workspaces: refusing mount point " + target)
+          } else if host_upkeep::remove_tree_under_root(rm_root, target).is_err() {
+            io_eprintln(w, "expire_archived_workspaces: failed to remove " + target)
+          }
+        }
+      }
+      let archive = room + "/workspace.tar.zst"
+      if fs_exists(w, archive) && !fs_remove(w, archive) {
+        io_eprintln(w, "expire_archived_workspaces: failed to remove " + archive)
+      }
+    }
+  })
+}
+
+fn autoarchive_interval_ms(w : World, data : String) -> Int64 {
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  match base_codec::json_get(cfg, "autoArchiveDays") {
+    Some(Num(d, _)) if d > 0.0 => {
+      if d < 0.01 { 500L } else { 5000L }
+    }
+    _ => -1L
+  }
+}
+
+fn archive_pin_index_ready(db : sql_db::Db) -> Bool {
+  match db.has_schema("table", "archive_pin_rows") {
+    Ok(true) => match readops_chats::archive_marks_ready(db) {
+      Ok(true) => true
+      _ => false
+    }
+    _ => false
+  }
+}
+
+fn session_is_pinned_for_archive(db : sql_db::Db, key : String) -> Bool {
+  if archive_pin_index_ready(db) {
+    return match db.first("SELECT 1 FROM archive_pin_rows WHERE session = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(_)) => true
+      _ => false
+    }
+  }
+  let has_pins = match db.has_schema("table", "pins") { Ok(v) => v, Err(_) => false }
+  if !has_pins {
+    return false
+  }
+  match db.first("SELECT 1 FROM pins WHERE session = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+fn autoarchive_config(w : World, data : String) -> (Double, Bool) {
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  let days = match base_codec::json_get(cfg, "autoArchiveDays") {
+    Some(Num(d, _)) if d > 0.0 => d
+    _ => 0.0
+  }
+  let reviewed = match base_codec::json_get(cfg, "autoArchiveReviewed") {
+    Some(Bool(b)) => b
+    _ => false
+  }
+  (days, reviewed)
+}
+
+fn autoarchive_pass_with_days(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, days : Double, reviewed : Bool, now : Int64) -> Unit {
+  autoarchive_pass_with_hooks(db, jobs, owner, days, reviewed, now, fn() -> Unit { enqueue_session_bindings() })
+}
+
+pub fn autoarchive_pass_with_hooks(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  days : Double,
+  reviewed : Bool,
+  now : Int64,
+  on_need_bindings : () -> Unit,
+) -> Unit {
+  let _ = autoarchive_pass_core(db, jobs, owner, days, reviewed, now, on_need_bindings)
+}
+
+fn autoarchive_pass_core(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  days : Double,
+  reviewed : Bool,
+  now : Int64,
+  on_need_prep : () -> Unit,
+) -> Bool {
+  if days <= 0.0 || reviewed { return false }
+  if !archive_pin_index_ready(db) {
+    let _ = station_store::install_archive_mark_index(db)
+    if !archive_pin_index_ready(db) {
+      let _ = builders_core::archive_marks_step(db, limit=256)
+      if !archive_pin_index_ready(db) {
+        on_need_prep()
+        return false
+      }
+    }
+  }
+  let cutoff = now - (days * 86400000.0).to_int64()
+  // Wait for session_binding_rows before archiving sessions so we never guess which sessions are bound.
+  if !(db.has_schema("table", "session_binding_meta").unwrap_or(false)) {
+    let _ = station_store::install_session_binding_index(db)
+  }
+  let bindings_ready = match station_store::session_bindings_ready(db) {
+    Ok(true) => true
+    Ok(false) => { on_need_prep(); false }
+    Err(_) => false
+  }
+  let first_page_sql = "SELECT key, last_active_at FROM sessions WHERE archived_at IS NULL AND COALESCE(running,0)=0 AND last_active_at <= ?1 AND COALESCE(shown_at,0) <= ?1 AND NOT EXISTS (SELECT 1 FROM archive_pin_rows p WHERE p.session = sessions.key) ORDER BY last_active_at ASC, key ASC LIMIT 32"
+  let next_page_sql = "SELECT key, last_active_at FROM sessions WHERE archived_at IS NULL AND COALESCE(running,0)=0 AND last_active_at <= ?1 AND COALESCE(shown_at,0) <= ?1 AND (last_active_at > ?2 OR (last_active_at = ?2 AND key > ?3)) AND NOT EXISTS (SELECT 1 FROM archive_pin_rows p WHERE p.session = sessions.key) ORDER BY last_active_at ASC, key ASC LIMIT 32"
+  let seen_anchors : Map[String, Bool] = Map::new()
+  let mut archived_count = 0
+  let mut more = false
+  let mut has_cursor = false
+  let mut cursor_at = 0L
+  let mut cursor_key = ""
+  if bindings_ready {
+    for _page in 0..<AUTO_ARCHIVE_MAX_PAGES {
+      if more { break }
+      let rows = if has_cursor {
+        match db.all(next_page_sql, [base_codec::json_int64(cutoff), base_codec::json_int64(cursor_at), base_codec::json_str(cursor_key)]) {
+          Ok(rs) => rs
+          Err(_) => break
+        }
+      } else {
+        match db.all(first_page_sql, [base_codec::json_int64(cutoff)]) {
+          Ok(rs) => rs
+          Err(_) => break
+        }
+      }
+      if rows.length() == 0 { break }
+      for r in rows {
+        let key = text_column(r, "key")
+        let row_at = match sql_db::row_val(r, "last_active_at") { Num(v, _) => v.to_int64(); _ => cursor_at }
+        has_cursor = true
+        cursor_at = row_at
+        cursor_key = key
+        if key == "" { continue }
+        let anchor = match station_store::conversation_of(db, key) { Ok(a) => a; Err(_) => continue }
+        if seen_anchors.contains(anchor) { continue }
+        seen_anchors.set(anchor, true)
+        let members = match station_store::members_of(db, anchor) { Ok(ms) => ms; Err(_) => continue }
+        if members.length() == 0 { continue }
+        let mut all_ok = true
+        for m in members {
+          if !autoarchive_member_eligible(db, jobs, owner, m, cutoff) { all_ok = false; break }
+        }
+        if !all_ok { continue }
+        if archived_count >= AUTO_ARCHIVE_PER_PASS { more = true; break }
+        let archived_tx = db.tx(fn(t : sql_db::Db) -> Result[Option[station_store::ArchiveOutcome], sql_db::SqlError] {
+          autoarchive_commit_tx(t, anchor, members, cutoff, now)
+        })
+        match archived_tx {
+          Ok(Some(outcome)) => {
+            archived_count += 1
+            for ak in outcome.sessions { told_session(owner, ak); owner.archived.push(ak) }
+            if outcome.home_threads.length() > 0 {
+              match owner.told { Some(tell) => tell(thread_ids_json(outcome.home_threads)); None => () }
+            }
+          }
+          _ => ()
+        }
+      }
+      if rows.length() < AUTO_ARCHIVE_PAGE_SIZE { break }
+    }
+  }
+  if !more {
+    let (_, own_more) = autoarchive_hide_own_threads(db, jobs, owner, cutoff, now, archived_count)
+    if own_more { more = true }
+  }
+  more
+}
+
+extern "C" fn host_awake_spawn(use_systemd : Int) -> Int
+extern "C" fn host_awake_release(pid : Int) -> Unit
+
+struct AwakeHolder {
+  mut pid : Int
+  mut last_work_ms : Option[Int64]
+  mut last_check_mono_ms : Option[Int64]
+  mut last_unheld_mono_ms : Option[Int64]
+  mut unheld : Bool
+}
+
+fn AwakeHolder::new() -> AwakeHolder {
+  AwakeHolder::{ pid: 0, last_work_ms: None, last_check_mono_ms: None, last_unheld_mono_ms: None, unheld: false }
+}
+
+// The jobs whose process runs now (jobs.ts `runningCount`).
+fn running_jobs(jobs : station_jobs::JobManager) -> Int {
+  let mut n = 0
+  for j in jobs.list() { if station_jobs::job_state_is_up(j.state) { n += 1 } }
+  n
+}
+
+fn AwakeHolder::sync_step(
+  self : AwakeHolder,
+  now_ms : Int64,
+  working : Bool,
+  hold : () -> Int,
+  release : (Int) -> Unit,
+) -> Bool {
+  if working {
+    self.last_work_ms = Some(now_ms)
+  }
+  let wanted = match self.last_work_ms {
+    Some(lw) => now_ms - lw < AWAKE_LINGER_MS
+    None => false
+  }
+  if wanted && self.pid <= 0 {
+    let pid = hold()
+    if pid > 0 {
+      self.pid = pid
+      self.unheld = false
+      self.last_unheld_mono_ms = None
+    } else {
+      self.unheld = true
+    }
+  } else if !wanted && self.pid > 0 {
+    release(self.pid)
+    self.pid = 0
+  }
+  self.pid > 0
+}
+
+fn AwakeHolder::sync_with_clocks(
+  self : AwakeHolder,
+  wall_ms : Int64,
+  mono_ms : Int64,
+  active_count : Int,
+  check_jobs : (Int64) -> Bool,
+  hold : () -> Int,
+  release : (Int) -> Unit,
+) -> Bool {
+  // Match Node `Awake` (`EVERY = 20_000`) on monotonic clock so wall-clock jumps never freeze
+  // background checks, and never open a second SQLite connection on tick 0 or every actor tick.
+  let needed = if active_count > 0 {
+    self.last_check_mono_ms = Some(mono_ms)
+    if self.pid <= 0 && self.unheld {
+      self.last_work_ms = Some(wall_ms)
+      match self.last_unheld_mono_ms {
+        Some(prev) if mono_ms - prev < AWAKE_CHECK_EVERY_MS => return false
+        _ => ()
+      }
+    }
+    true
+  } else {
+    match self.last_check_mono_ms {
+      None => {
+        self.last_check_mono_ms = Some(mono_ms)
+        return self.pid > 0
+      }
+      Some(prev) if mono_ms - prev < AWAKE_CHECK_EVERY_MS => return self.pid > 0
+      _ => {
+        self.last_check_mono_ms = Some(mono_ms)
+        check_jobs(wall_ms)
+      }
+    }
+  }
+  let held = self.sync_step(wall_ms, needed, hold, release)
+  if !held && self.unheld {
+    self.last_unheld_mono_ms = Some(mono_ms)
+  }
+  held
+}
+
+fn AwakeHolder::sync(self : AwakeHolder, w : World, data : String, jobs : station_jobs::JobManager, owner : TurnOwner) -> Unit {
+  let wall_ms = clock_now_ms(w)
+  let mono_ms = clock_monotonic_us() / 1000L
+  let _ = self.sync_with_clocks(
+    wall_ms,
+    mono_ms,
+    owner.active.length(),
+    fn(now : Int64) -> Bool {
+      awake_check_needs_hold(jobs, owner, now, fn(msg : String) -> Unit {
+        io_eprintln(w, "awake check failed: " + msg)
+      })
+    },
+    fn() -> Int {
+      // (Windows holds it by a power request of the process's own, runner_socket.c: no program to find)
+      let use_systemd = if station_sys::os_name() == "win32" {
+        0
+      } else if program_on_path(w, "systemd-inhibit") {
+        1
+      } else if program_on_path(w, "caffeinate") {
+        0
+      } else {
+        return 0
+      }
+      let pid = host_awake_spawn(use_systemd)
+      if pid > 0 {
+        let msg = "holding the machine awake while agents work\n"
+        io_eprintln(w, "holding the machine awake while agents work")
+        let _ = station_sys::write_file_mode(data + "/stillfail.log", msg.to_bytes(), 384, true)
+      }
+      pid
+    },
+    fn(pid : Int) -> Unit { host_awake_release(pid) },
+  )
+}
+
+fn AwakeHolder::release(self : AwakeHolder, _w : World) -> Unit {
+  if self.pid > 0 {
+    host_awake_release(self.pid)
+    self.pid = 0
+  }
+}

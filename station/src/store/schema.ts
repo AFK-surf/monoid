@@ -1,5 +1,6 @@
 // The store's schema (once the Rust station's store.rs `// ── schema`): the tables as CREATE … IF NOT EXISTS, and the
 // columns that came after, added in place on open (add_*_columns).
+import { createHash } from "node:crypto";
 import { ENROLLMENT_TABLES, ANNOUNCEMENT_TABLE, RELAY_RECORD_TABLE } from "./mesh-schema.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { hasLegacySaid, installLegacySaid } from "./legacy-said-build.ts";
@@ -11,6 +12,26 @@ import { COMPACTED_FROM, FORMER_OWN_NAMES, STILLFAIL_CONNECT, STILLFAIL_SURFACE 
 import { CC_SESSION_ORDER } from "./cc-thread-index.ts";
 import { systemCardSql } from "./card-kinds.ts";
 import { incrementalTotalsDecided } from "./usage-totals-source.ts";
+
+/// Deterministic, path-safe filename inside `<workspace>/uploads` for a platform file `(id, name)`.
+export function safeUploadName(id: string, name: string): string {
+  const clean = (s: string) => Array.from(s).map((c) => (c === "\\" || c === "/" || c.codePointAt(0)! < 0x20 ? "_" : c)).join("");
+  const stem = clean(id) || "file";
+  const safeName = clean(name) || "attachment";
+  const full = `${stem}-${safeName}`;
+  if (Buffer.byteLength(full, "utf8") <= 200) return full;
+  const dot = safeName.lastIndexOf(".");
+  const ext = dot > 0 && Buffer.byteLength(safeName.slice(dot), "utf8") <= 24 ? safeName.slice(dot) : "";
+  const hashTag = createHash("sha256").update(full).digest("hex").slice(0, 12);
+  const prefix = `${stem.slice(0, 48)}-${hashTag}`;
+  const room = Math.max(0, 196 - Buffer.byteLength(prefix + ext, "utf8"));
+  let cut = "";
+  for (const ch of safeName.slice(0, dot > 0 ? dot : safeName.length)) {
+    if (Buffer.byteLength(cut + ch, "utf8") > room) break;
+    cut += ch;
+  }
+  return cut ? `${prefix}-${cut}${ext}` : `${prefix}${ext}`;
+}
 
 /// Bump on a change a station before it cannot open. 12 is the Rust station's, brought up on open (store.ts
 /// `#upgradeFrom12`); a database of another version is refused.
@@ -105,6 +126,7 @@ CREATE TABLE IF NOT EXISTS threads (
   project TEXT,
   project_locked INTEGER NOT NULL DEFAULT 0,
   tags TEXT,
+  default_hidden INTEGER NOT NULL DEFAULT 0,
   UNIQUE (surface, channel, thread_ts)
 );
 CREATE TABLE IF NOT EXISTS thread_sessions (
@@ -165,6 +187,37 @@ CREATE TABLE IF NOT EXISTS proposal_outcomes (
 CREATE UNIQUE INDEX IF NOT EXISTS entries_ts ON entries (thread, ts) WHERE ts IS NOT NULL;
 -- The first person to answer a card is found by its entry number, without reading intervening agent messages.
 CREATE INDEX IF NOT EXISTS entries_people_by_n ON entries (thread, n) WHERE author_kind = 'person' AND kind = 'message';
+-- Platform files (Slack, Feishu, group, Comma) received with a message and fetched on demand by the agent or viewer.
+CREATE TABLE IF NOT EXISTS deferred_files (
+  thread INTEGER NOT NULL,
+  n INTEGER NOT NULL,
+  file_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  url TEXT,
+  ord INTEGER NOT NULL,
+  resolved_at INTEGER,
+  thumb_url TEXT,
+  width INTEGER,
+  height INTEGER,
+  upload_name TEXT,
+  PRIMARY KEY (thread, n, file_id)
+);
+CREATE INDEX IF NOT EXISTS deferred_files_by_id ON deferred_files (thread, file_id, n, ord);
+CREATE INDEX IF NOT EXISTS deferred_files_unresolved ON deferred_files (thread, n, ord) WHERE resolved_at IS NULL;
+-- deferred_files_by_upload_name and deferred_files_by_file_id are created by addDeferredFileColumns(db) after adding
+-- upload_name, so opening a pre-#9313 database with an existing deferred_files table does not fail on CREATE INDEX.
+-- Station-wide index of platform files already downloaded into a session's uploads, keyed by workspace+surface and file_id.
+CREATE TABLE IF NOT EXISTS downloaded_files (
+  scope TEXT NOT NULL,
+  file_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (scope, file_id)
+);
+CREATE INDEX IF NOT EXISTS downloaded_files_at ON downloaded_files (at);
 -- The Router's idempotency key is committed with its message. Targets are kept only until delivery has been handed on.
 CREATE TABLE IF NOT EXISTS comma_router_once (
   -- A retry may still be finishing while an expired key is reused. Never reuse its identity.
@@ -218,6 +271,13 @@ CREATE TABLE IF NOT EXISTS reads (
 );
 -- A viewer's personal list visibility; this is independent of the thread's archived state.
 CREATE TABLE IF NOT EXISTS hidden_chats (
+  viewer TEXT NOT NULL,
+  thread INTEGER NOT NULL,
+  PRIMARY KEY (viewer, thread)
+);
+-- A viewer's own showing of a chat its connect hid from the list by default (threads.default_hidden): its list
+-- visibility is theirs again (addDefaultHidden).
+CREATE TABLE IF NOT EXISTS shown_chats (
   viewer TEXT NOT NULL,
   thread INTEGER NOT NULL,
   PRIMARY KEY (viewer, thread)
@@ -285,7 +345,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   queued INTEGER,
   screen INTEGER,
   size TEXT,
-  small INTEGER
+  small INTEGER,
+  ran_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS jobs_by_session ON jobs (session_key);
 -- The jobs running (store.ts runningJobs, JOBS_RUNNING: every station_list that asks how busy this one is, the
@@ -439,13 +500,15 @@ CREATE TABLE IF NOT EXISTS opened_chats (
 );
 CREATE INDEX IF NOT EXISTS opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station);
 -- Chats shared with other workspaces (xshare/), by the session key their links name: to whom
--- (to: JSON [{workspace, name}]), whether they may write in it, who changed it last and when.
+-- (to: JSON [{workspace, name}]), whether they may write in it, who changed it last and when, and the one chat
+-- (thread) it gives (null: shared before it was kept, taken where a single chat goes by the key).
 CREATE TABLE IF NOT EXISTS chat_shares (
   session TEXT PRIMARY KEY,
   shared TEXT NOT NULL,
   write INTEGER NOT NULL DEFAULT 0,
   by TEXT NOT NULL,
-  at INTEGER NOT NULL
+  at INTEGER NOT NULL,
+  thread INTEGER
 );
 -- Chats published as snapshots, gone with public sharing.
 DROP TABLE IF EXISTS published;
@@ -518,6 +581,12 @@ CREATE TABLE IF NOT EXISTS progress_prefs (
   PRIMARY KEY (ws, sub)
 );
 CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);
+-- Workspace-wide shared settings carried across a workspace's stations and devices (api/routes/workspace-settings.ts;
+-- JSON, the WorkspaceSettings of core-ts/src/workspace-settings.ts): one row per workspace.
+CREATE TABLE IF NOT EXISTS workspace_settings (
+  ws TEXT PRIMARY KEY,
+  json TEXT NOT NULL
+);
 -- A person's default project preference per preset in a workspace, as their devices carry them
 -- (api/routes/preset-projects.ts; PresetProjects JSON of core-ts/src/preset-records.ts).
 CREATE TABLE IF NOT EXISTS preset_projects (
@@ -592,6 +661,19 @@ CREATE TABLE IF NOT EXISTS handover_in (
   id TEXT PRIMARY KEY,
   ctx TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS host_15m (
+  quarter INTEGER PRIMARY KEY,
+  cpu_last_at INTEGER NOT NULL,
+  cpu_up_ms INTEGER NOT NULL,
+  cpu_core_ms INTEGER NOT NULL,
+  cpu_peak_milli INTEGER NOT NULL,
+  mem_last_at INTEGER NOT NULL,
+  mem_up_ms INTEGER NOT NULL,
+  mem_kib_ms INTEGER NOT NULL,
+  mem_peak_kib INTEGER NOT NULL,
+  cpus INTEGER NOT NULL,
+  mem_total_kib INTEGER NOT NULL
+) WITHOUT ROWID;
 `;
 
 /// Each message as it reads now: its latest edit's words, files and quotes.
@@ -740,6 +822,9 @@ export function addClientColumn(db: DatabaseSync): void {
   // How a session ran before a notice of its change and how it runs after (rows.ts RunChange); the `merged` view has no
   // need of it.
   if (!has(db, "entries", "change")) db.exec("ALTER TABLE entries ADD COLUMN change TEXT");
+  // The station's own words of a notice as a code (ops/notice-code.ts), said by a client in its reader's language; the
+  // `merged` view has no need of it.
+  if (!has(db, "entries", "notice")) db.exec("ALTER TABLE entries ADD COLUMN notice TEXT");
   // A chat's latest card is looked for on every list of chats: only its posts with one are read.
   db.exec("CREATE INDEX IF NOT EXISTS entries_options ON entries (thread, n) WHERE options IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS entries_cards ON entries (thread, n) WHERE card IS NOT NULL");
@@ -826,6 +911,22 @@ export function addThreadLinksColumn(db: DatabaseSync): void {
   if (!has(db, "threads", "links")) db.exec("ALTER TABLE threads ADD COLUMN links TEXT");
 }
 
+/// A chat a connect hid from the list by default (`threads.default_hidden`, sessions/visibility.ts) and a viewer's own
+/// showing of one (`shown_chats`): hidden for a viewer who hid it (`hidden_chats`) or, by default, unless they showed it.
+export function addDefaultHidden(db: DatabaseSync): void {
+  if (!has(db, "threads", "default_hidden")) db.exec("ALTER TABLE threads ADD COLUMN default_hidden INTEGER NOT NULL DEFAULT 0");
+  db.exec(`CREATE TABLE IF NOT EXISTS shown_chats (viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread));
+    ${DEFAULT_HIDDEN_ASKED}`);
+}
+
+/// A card posted in a chat its connect hid (a question, a login, an approval) shows it again for everyone, as it goes
+/// into 待处理: never a card no one sees in a list. A turn ending need_human does the same (store.ts `surfaceAsked`).
+/// Pion: station_store `schema.pion` (the same words).
+export const DEFAULT_HIDDEN_ASKED = `CREATE TRIGGER IF NOT EXISTS default_hidden_asked AFTER INSERT ON entries
+WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) BEGIN
+  UPDATE threads SET default_hidden = 0 WHERE id = NEW.thread AND default_hidden = 1;
+END;`;
+
 /// add_watch_column: the column watching jobs came with (jobs.watch).
 export function addWatchColumn(db: DatabaseSync): void {
   if (!has(db, "jobs", "watch")) db.exec("ALTER TABLE jobs ADD COLUMN watch INTEGER NOT NULL DEFAULT 0");
@@ -841,6 +942,11 @@ export function addQueueColumns(db: DatabaseSync): void {
 /// A job that asked for the single small-work slot (added after jobs.size on older stores too).
 export function addSmallJobColumn(db: DatabaseSync): void {
   if (!has(db, "jobs", "small")) db.exec("ALTER TABLE jobs ADD COLUMN small INTEGER");
+}
+
+/// Forward timestamp recorded when a job actually spawns a process (`jobStarted`), distinct from `started_at` queue time.
+export function addJobRanAtColumn(db: DatabaseSync): void {
+  if (!has(db, "jobs", "ran_at")) db.exec("ALTER TABLE jobs ADD COLUMN ran_at INTEGER");
 }
 
 /// The column saying a wait is its session's watch came with (turns.wait_watch, chat_state waiting `watch`): 1 it is, 0
@@ -862,6 +968,11 @@ export function addLedColumn(db: DatabaseSync): void {
 }
 
 /// The column leaving a thread came with (thread_sessions.left_at, chat_leave): NULL for a session that hears it.
+/// The one chat a share gives (chat_shares.thread), kept from when it is shared so it never moves to another chat.
+export function addShareThreadColumn(db: DatabaseSync): void {
+  if (!has(db, "chat_shares", "thread")) db.exec("ALTER TABLE chat_shares ADD COLUMN thread INTEGER");
+}
+
 export function addLeftColumn(db: DatabaseSync): void {
   if (!has(db, "thread_sessions", "left_at")) db.exec("ALTER TABLE thread_sessions ADD COLUMN left_at INTEGER");
 }
@@ -1862,6 +1973,34 @@ export function addProjectColumns(db: DatabaseSync): void {
         WHERE po.thread IS NULL AND json_valid(ep.proposal) AND json_extract(ep.proposal, '$.status') = 'pending';
         INSERT OR REPLACE INTO _project_index_meta (key, val) VALUES ('open_proposals_v2', '1');
       `);
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+}
+
+/// Forward-only metadata columns for `deferred_files` (platform thumbnail/poster URLs, intrinsic dimensions, and
+/// deterministic `upload_name` for O(1) session-scoped on-demand client file serving).
+export function addDeferredFileColumns(db: DatabaseSync): void {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deferred_files'").get() === undefined) return;
+  if (!has(db, "deferred_files", "thumb_url")) db.exec("ALTER TABLE deferred_files ADD COLUMN thumb_url TEXT");
+  if (!has(db, "deferred_files", "width")) db.exec("ALTER TABLE deferred_files ADD COLUMN width INTEGER");
+  if (!has(db, "deferred_files", "height")) db.exec("ALTER TABLE deferred_files ADD COLUMN height INTEGER");
+  if (!has(db, "deferred_files", "upload_name")) db.exec("ALTER TABLE deferred_files ADD COLUMN upload_name TEXT");
+  db.exec(`CREATE INDEX IF NOT EXISTS deferred_files_by_upload_name ON deferred_files (upload_name);
+    CREATE INDEX IF NOT EXISTS deferred_files_by_file_id ON deferred_files (file_id);`);
+  const missingNames = db
+    .prepare("SELECT thread, n, file_id, name FROM deferred_files WHERE upload_name IS NULL LIMIT 5000")
+    .all() as { thread: number; n: number; file_id: string; name: string }[];
+  if (missingNames.length > 0) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const upd = db.prepare("UPDATE deferred_files SET upload_name = ? WHERE thread = ? AND n = ? AND file_id = ? AND upload_name IS NULL");
+      for (const r of missingNames) {
+        upd.run(safeUploadName(String(r.file_id), String(r.name)), r.thread, r.n, r.file_id);
+      }
       db.exec("COMMIT");
     } catch (e) {
       db.exec("ROLLBACK");

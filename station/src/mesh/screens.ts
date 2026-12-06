@@ -21,18 +21,18 @@
 // "finished"`), the source goes (`"gone"`, also when it has no more frames), the station stops (`"stopping"`), or the
 // stream or its connection breaks (nothing more is written then); its source's capture stops with it.
 import { realpath } from "node:fs/promises";
-import { type Clock, Duration, Effect } from "effect";
+import { type Clock, Duration, Effect, Fiber } from "effect";
 import { langOfCore } from "../api/request.ts";
 import { liveClock } from "../ops/fibers.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { type Platform, platform } from "../platform/index.ts";
-import { type AccessShown, type ScreenHub, ScreenRefused, accessShown, addressShown } from "../screens/hub.ts";
+import { type AccessShown, type ScreenHub, ScreenRefused, type Watcher, accessShown, addressShown } from "../screens/hub.ts";
 import { type Clip, type ClipType, type Codec, type Frame, type FrameConfig, type LoginFill, type PasskeyAnswer, type Region, type ScreenCursor, type ScreenInput, type ScreenMic, type ScreenSource, type ScreenView, type ViewFit, CLIP_PNG_MAX, CURSOR_IMAGES_MOST, GAMEPAD_BUTTONS, GAMEPADS_MOST, PRIVACY_CODE, clipFits, gamepadReleased, MIC_PCM_MAX, privacyOf, regionOf } from "../screens/source.ts";
 import { type Viewer, readOnly } from "./credential.ts";
 import type { Connection } from "./endpoint.ts";
 import type { Stream } from "./native.ts";
-import { type Fps, FrameLatency, LOSS_EVERY_MS, LinkLoss, MAX_USER_BITRATE, MIN_USER_BITRATE, Pacer, QUALITIES, type Quality, STILL_MS, START_RATE, Sharpener, Sizer, isFps, loopStall, ownRate, rateCeiling, startRate } from "./screen-pace.ts";
+import { type Fps, FrameLatency, LOSS_EVERY_MS, LinkLoss, MAX_USER_BITRATE, MIN_USER_BITRATE, Pacer, QUALITIES, type Quality, STILL_MS, START_RATE, Sharpener, Sizer, ackLostMs, isFps, loopStall, ownRate, rateCeiling, startRate } from "./screen-pace.ts";
 import { writeLine } from "./serve.ts";
 
 export const SCREEN_TYPE = "application/x-stillfail-screen";
@@ -114,11 +114,19 @@ export function parseScale(v: any): number | null {
   return v !== null && typeof v === "object" && v.t === "scale" && Number.isInteger(v.percent) && v.percent >= 100 && v.percent <= 500 ? v.percent : null;
 }
 
-/// What a client's input frame asks of the display's resolution (`{t: "resolution", width, height}`): the size, or null
-/// when it is not that.
-export function parseResolution(v: any): { width: number; height: number } | null {
-  const n = (x: unknown) => Number.isInteger(x) && (x as number) >= 640 && (x as number) <= 16384;
-  return v !== null && typeof v === "object" && v.t === "resolution" && n(v.width) && n(v.height) ? { width: v.width, height: v.height } : null;
+/// What a client's input frame asks of the display's resolution (`{t: "resolution", width, height, hz?}`): the size
+/// (an upright phone's too, 390×844) and the rate (60 or 120) where asked, or null when it is not that.
+export function parseResolution(v: any): { width: number; height: number; hz?: 60 | 120 } | null {
+  const n = (x: unknown) => Number.isInteger(x) && (x as number) >= 360 && (x as number) <= 16384;
+  if (v === null || typeof v !== "object" || v.t !== "resolution" || !n(v.width) || !n(v.height)) return null;
+  if (v.hz !== undefined && v.hz !== 60 && v.hz !== 120) return null;
+  return { width: v.width, height: v.height, ...(v.hz !== undefined ? { hz: v.hz as 60 | 120 } : {}) };
+}
+
+/// What a client's input frame asks of the privacy curtain (`{t: "curtain", on}`): up or not, or null when it is not
+/// that.
+export function parseCurtain(v: any): boolean | null {
+  return v !== null && typeof v === "object" && v.t === "curtain" && typeof v.on === "boolean" ? v.on : null;
 }
 
 /// What a client's input frame asks of the device's media volume (`{t: "volume"}` to read it again, `{t: "volume",
@@ -214,14 +222,20 @@ export function parseLook(payload: Buffer, own: { maxWidth: number; maxHeight: n
 
 /// Frames from a stream, after what came with its head line.
 export class FrameIn {
-  #carry: Buffer;
   readonly #stream: Stream;
   readonly #limit: (kind: number) => number;
+  readonly #header = Buffer.alloc(5);
+  #headerBytes = 0;
+  #bodyLen = 0;
+  #bodyLeft = 0;
+  readonly #bodyParts: Buffer[] = [];
+  #tail: Buffer;
+  #tailAt = 0;
   /// `limit`: the largest frame taken, or by its kind (the station takes a client's input frames and its clipboard;
   /// a client reads video frames).
   constructor(stream: Stream, carry: Buffer = Buffer.alloc(0), limit: number | ((kind: number) => number) = limitIn) {
     this.#stream = stream;
-    this.#carry = carry;
+    this.#tail = carry;
     this.#limit = typeof limit === "number" ? () => limit : limit;
   }
 
@@ -229,22 +243,62 @@ export class FrameIn {
   /// larger than its limit.
   async next(): Promise<{ kind: number; payload: Buffer } | null> {
     for (;;) {
-      if (this.#carry.length >= 5) {
-        const length = this.#carry.readUInt32BE(1);
-        if (length > this.#limit(this.#carry[0]!)) throw new Error("screen frame too large");
-        if (this.#carry.length >= 5 + length) {
-          const kind = this.#carry[0]!;
-          const payload = this.#carry.subarray(5, 5 + length);
-          this.#carry = this.#carry.subarray(5 + length);
-          return { kind, payload };
+      if (this.#tailAt < this.#tail.length) {
+        if (this.#headerBytes < this.#header.length) {
+          const got = this.#tail.copy(this.#header, this.#headerBytes, this.#tailAt);
+          this.#headerBytes += got;
+          this.#tailAt += got;
+          if (this.#headerBytes < this.#header.length) {
+            this.#tail = Buffer.alloc(0);
+            this.#tailAt = 0;
+            continue;
+          }
+          this.#bodyLen = this.#header.readUInt32BE(1);
+          if (this.#bodyLen > this.#limit(this.#header[0]!)) throw new Error("screen frame too large");
+          this.#bodyLeft = this.#bodyLen;
         }
+        let payload: Buffer | null = null;
+        if (this.#bodyLeft === 0) {
+          payload = this.#bodyParts.length > 0 ? Buffer.concat(this.#bodyParts, this.#bodyLen) : Buffer.alloc(0);
+        } else {
+          // Join multi-chunk frames once when the final piece arrives.
+          const part = this.#tail.subarray(this.#tailAt, this.#tailAt + this.#bodyLeft);
+          this.#tailAt += part.length;
+          this.#bodyLeft -= part.length;
+          if (this.#bodyLeft === 0) {
+            if (this.#bodyParts.length > 0) {
+              this.#bodyParts.push(part);
+              payload = Buffer.concat(this.#bodyParts, this.#bodyLen);
+            } else {
+              payload = part;
+            }
+          } else if (part.length > 0) {
+            this.#bodyParts.push(part);
+          }
+        }
+        if (this.#tailAt >= this.#tail.length) {
+          this.#tail = Buffer.alloc(0);
+          this.#tailAt = 0;
+        }
+        if (payload !== null) {
+          this.#bodyParts.length = 0;
+          this.#headerBytes = 0;
+          return { kind: this.#header[0]!, payload };
+        }
+      }
+      if (this.#headerBytes === this.#header.length && this.#bodyLeft === 0) {
+        this.#bodyParts.length = 0;
+        this.#headerBytes = 0;
+        return { kind: this.#header[0]!, payload: Buffer.alloc(0) };
       }
       const more = await this.#stream.read();
       if (more === null) {
-        if (this.#carry.length === 0) return null;
+        if (this.#headerBytes === 0) return null;
         throw new Error("stream ended inside a screen frame");
       }
-      this.#carry = this.#carry.length === 0 ? more : Buffer.concat([this.#carry, more]);
+      if (more.length === 0) continue;
+      this.#tail = more;
+      this.#tailAt = 0;
     }
   }
 }
@@ -380,8 +434,11 @@ export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer
   // take input (a Mac without the Accessibility grant): said once it is open, when the source has looked again (what it
   // said before may be from before the grant was given).
   const name = viewer.name || viewer.email;
+  // Canonical device identity across mesh paths (main, LAN, tailnet, pinned relays each have a distinct endpoint ID
+  // `viewer.device`, while `viewer.lockId` is the verified base/lock device ID shared across all of them).
+  const device = viewer.lockId || viewer.device;
   const drives = ask.control && !readOnly(viewer);
-  const driven = drives ? hub.drive(id, viewer.device, ask.taken === true, name) : { control: false, took: [], release: () => {} };
+  const driven = drives ? hub.drive(id, device, ask.taken === true, name) : { control: false, took: [], release: () => {} };
   try {
     // Asked once before the view opens: a front's connection reads its paths anew as it is asked, so what the view's loss
     // is counted from is the link's as the view begins, not as it was when last asked.
@@ -427,7 +484,13 @@ export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer
     const pacer = new Pacer(now, initialRate, ask.fps, stall.stalled);
     const sizer = new Sizer(now, { maxWidth: ask.maxWidth, maxHeight: ask.maxHeight }, ask.quality);
     const sleep = (ms: number) => Effect.runPromise(clock.sleep(Duration.millis(ms)));
-    await new ViewSession({ hub, id, source, view, stream, frames: new FrameIn(stream, carry), name, device: viewer.device, ...(ask.self ? { self: ask.self } : {}), ...(ask.client ? { client: ask.client } : {}), ...(ask.app ? { app: ask.app } : {}), control, took, ...(driven.takenToken !== undefined ? { takenToken: driven.takenToken } : {}), peek: ask.peek, audio: ask.audio, access, lang, pacer, sizer, bounds: { maxWidth: ask.maxWidth, maxHeight: ask.maxHeight }, ...(ask.quality ? { quality: ask.quality } : {}), ...(ask.bitrate !== undefined ? { bitrate: ask.bitrate } : {}), ...(ask.fps ? { fps: ask.fps } : {}), now, sleep, ...(conn?.paths ? { conn } : {}), startRate: initialRate, binaryCursor: ask.binaryCursor === true, customCursor: ask.customCursor === true, privateClip: ask.privateClip === true })
+    // (`f` once `ms` went on the view's clock, unless the returned function is called first: a deadline let go of as
+    // soon as what it waits for comes)
+    const after = (ms: number, f: () => void) => {
+      const fiber = Effect.runFork(Effect.andThen(clock.sleep(Duration.millis(ms)), Effect.sync(f)));
+      return () => void Effect.runFork(Fiber.interrupt(fiber));
+    };
+    await new ViewSession({ hub, id, source, view, stream, frames: new FrameIn(stream, carry), name, device, ...(ask.self ? { self: ask.self } : {}), ...(ask.client ? { client: ask.client } : {}), ...(ask.app ? { app: ask.app } : {}), control, took, ...(driven.takenToken !== undefined ? { takenToken: driven.takenToken } : {}), peek: ask.peek, audio: ask.audio, access, lang, pacer, sizer, bounds: { maxWidth: ask.maxWidth, maxHeight: ask.maxHeight }, ...(ask.quality ? { quality: ask.quality } : {}), ...(ask.bitrate !== undefined ? { bitrate: ask.bitrate } : {}), ...(ask.fps ? { fps: ask.fps } : {}), now, sleep, after, ...(conn?.paths ? { conn } : {}), startRate: initialRate, binaryCursor: ask.binaryCursor === true, customCursor: ask.customCursor === true, privateClip: ask.privateClip === true })
       .run()
       .finally(stall.done);
   } finally {
@@ -446,6 +509,10 @@ class ViewSession {
   #inputs: Promise<void> = Promise.resolve();
   #pendingMove: { buttons: number; run: () => Promise<void> } | null = null;
   #wake: () => void = () => {};
+  /// When the client's last acknowledgement came (`now`), and how many times in a row the frames on the way were taken
+  /// as never to be acknowledged (`#unheard`) with none coming between.
+  #ackedAt = -Infinity;
+  #unheardRun = 0;
   /// The source's next frame, asked while the last one was being written (`#pump`): at most one.
   #ahead: Promise<Frame | null> | null = null;
   /// Whether the link's round trip is known (the first frame acknowledged): the sound waits for it.
@@ -476,6 +543,9 @@ class ViewSession {
   #unpoint: () => void = () => {};
   #unturn: () => void = () => {};
   #unwindows: () => void = () => {};
+  /// Hearing the curtain go by itself; and this view as the hub knows it (`#letGo`).
+  #uncurtain: () => void = () => {};
+  #watcher: Watcher | null = null;
   #title: string;
   #site: string | undefined;
   #address: string | undefined;
@@ -495,6 +565,7 @@ class ViewSession {
   #stillWait = false;
   readonly #now: () => number;
   readonly #sleep: (ms: number) => Promise<void>;
+  readonly #after: (ms: number, f: () => void) => () => void;
   readonly #lang: Lang;
 
   readonly hub: ScreenHub;
@@ -540,7 +611,7 @@ class ViewSession {
   readonly #own: { maxWidth: number; maxHeight: number };
   #region: Region | null = null;
 
-  constructor(o: { hub: ScreenHub; id: string; source: ScreenSource; view: ScreenView; stream: Stream; frames: FrameIn; name: string; device: string; self?: string; client?: string; app?: string; control: boolean; took?: string[]; takenToken?: symbol; peek?: boolean; audio?: boolean; access: AccessShown | undefined; lang: Lang; pacer: Pacer; sizer: Sizer; bounds: { maxWidth: number; maxHeight: number }; quality?: Quality; bitrate?: number; fps?: number; now: () => number; sleep: (ms: number) => Promise<void>; conn?: Pick<Connection, "paths">; startRate?: number; binaryCursor?: boolean; customCursor?: boolean; privateClip?: boolean }) {
+  constructor(o: { hub: ScreenHub; id: string; source: ScreenSource; view: ScreenView; stream: Stream; frames: FrameIn; name: string; device: string; self?: string; client?: string; app?: string; control: boolean; took?: string[]; takenToken?: symbol; peek?: boolean; audio?: boolean; access: AccessShown | undefined; lang: Lang; pacer: Pacer; sizer: Sizer; bounds: { maxWidth: number; maxHeight: number }; quality?: Quality; bitrate?: number; fps?: number; now: () => number; sleep: (ms: number) => Promise<void>; after: (ms: number, f: () => void) => () => void; conn?: Pick<Connection, "paths">; startRate?: number; binaryCursor?: boolean; customCursor?: boolean; privateClip?: boolean }) {
     this.hub = o.hub;
     this.id = o.id;
     this.source = o.source;
@@ -566,6 +637,7 @@ class ViewSession {
     this.#own = o.bounds;
     this.#now = o.now;
     this.#sleep = o.sleep;
+    this.#after = o.after;
     this.#lang = o.lang;
     this.#conn = o.conn;
     this.#startRate = o.startRate ?? START_RATE;
@@ -635,6 +707,7 @@ class ViewSession {
     this.#unpoint();
     this.#unturn();
     this.#unwindows();
+    this.#curtainDown();
     this.view.close();
     this.#leave();
     this.#unwatch();
@@ -650,10 +723,19 @@ class ViewSession {
       .finally(() => this.#done());
   }
 
+  /// The curtain this view holds taken away, the screen locked first (it ends, or only watches now), and no more heard
+  /// of.
+  #curtainDown() {
+    this.#uncurtain();
+    this.#uncurtain = () => {};
+    this.source.dropCurtain?.(this);
+  }
+
   /// Another member made it only look (`by`: took it): what is a driver's alone goes, the pictures go on.
   #watchOnly(by?: string) {
     if (this.#closed || !this.control) return;
     this.control = false;
+    this.#curtainDown();
     this.#unclip();
     this.#unlock();
     this.#micOn = false;
@@ -675,7 +757,7 @@ class ViewSession {
     this.#pads.clear();
     for (const e of held) this.#then(() => this.view.input(e));
     // (an app's hold on the pointer is a driver's: said gone, to a view that was told it)
-    void this.#state({ control: false, login: null, passkey: null, ...(this.view.watchPointerLock ? { pointerLock: false } : {}), ...(this.view.watchMic ? { mic: null } : {}), ...(this.view.watchGamepad ? { gamepad: null } : {}), ...(by !== undefined ? { takenBy: by } : {}) });
+    void this.#state({ control: false, login: null, passkey: null, ...(this.view.watchPointerLock ? { pointerLock: false } : {}), ...(this.view.watchMic ? { mic: null } : {}), ...(this.view.watchGamepad ? { gamepad: null } : {}), ...(this.source.curtain ? { curtain: null } : {}), ...(by !== undefined ? { takenBy: by } : {}) });
   }
 
   async run(): Promise<void> {
@@ -693,7 +775,7 @@ class ViewSession {
       ...(this.access ? { access: this.access } : {}),
       ...(video ? { video } : {}),
     });
-    if (!this.peek) this.#leave = this.hub.join(this.id, { name: this.name, device: this.device, ...(this.self ? { self: this.self } : {}), ...(this.client ? { client: this.client } : {}), ...(this.app ? { app: this.app } : {}), control: this.control, ...(this.#takenToken !== undefined ? { takenToken: this.#takenToken } : {}), tell: (people) => void this.#state(people), end: (by) => this.#stop(tr(this.#lang, "station.screen.endedBy", { by })), watchOnly: (by) => this.#watchOnly(by) });
+    if (!this.peek) this.#leave = this.hub.join(this.id, (this.#watcher = { name: this.name, device: this.device, ...(this.self ? { self: this.self } : {}), ...(this.client ? { client: this.client } : {}), ...(this.app ? { app: this.app } : {}), control: this.control, ...(this.#takenToken !== undefined ? { takenToken: this.#takenToken } : {}), tell: (people) => void this.#state(people), end: (by) => this.#stop(tr(this.#lang, "station.screen.endedBy", { by })), watchOnly: (by) => this.#watchOnly(by) }));
     const unwatch = this.hub.watch(() => {
       if (this.hub.get(this.id) !== this.source) return this.#stop("gone");
       const title = this.source.title();
@@ -811,6 +893,21 @@ class ViewSession {
         if (resolution !== null && !this.#closed) void this.#state({ resolution });
       });
     }
+    // Its privacy curtain (the Mac's, where its helper has one), and its going by itself, to a person who drives it.
+    if (this.control && this.source.curtain) {
+      void this.source.curtain().then((curtain) => {
+        if (curtain !== null && !this.#closed && this.control) void this.#state({ curtain });
+      });
+      if (this.source.watchCurtain) {
+        this.#uncurtain = this.source.watchCurtain((curtain) => {
+          if (curtain.on || this.#closed || !this.control) return;
+          void this.#state({ curtain });
+          // The Mac's own person ended it (Esc twice, the screen locked): this view drives no more, held from driving
+          // again by itself, so the session they ended does not go on.
+          if (curtain.reason === "escape" && this.#watcher !== null) this.hub.letGo(this.id, this.#watcher);
+        });
+      }
+    }
     void this.stream.stopped().then(
       () => this.#stop(null),
       () => this.#stop(null),
@@ -910,7 +1007,23 @@ class ViewSession {
     while (!this.#closed) {
       if (!this.pacer.may()) {
         this.#pace();
-        await new Promise<void>((resolve) => (this.#wake = resolve));
+        // Woken by an acknowledgement, a key frame asked, the view ending; or, none of them coming, once the frames on
+        // the way have gone `ackLostMs` with no acknowledgement at all: never held for good on acknowledgements that
+        // will not come (FB-101).
+        const quiet = Math.min(this.pacer.oldestWaited(), this.#now() - this.#ackedAt);
+        const lost = ackLostMs(this.pacer.rtt());
+        if (quiet >= lost) {
+          this.#unheard(quiet);
+          continue;
+        }
+        // (the deadline let go of as soon as anything else wakes it: at 60 frames a second the pace holds and is woken
+        // tens of times a second, and a deadline left behind each time piled up)
+        let cancel = () => {};
+        await new Promise<void>((resolve) => {
+          this.#wake = resolve;
+          cancel = this.#after(lost - quiet, resolve); // timer: a deadline (the acknowledgements of the frames on the way stopped)
+        });
+        cancel();
         continue;
       }
       // No sooner than the 帧率 asked lets it (the source asked it too, where it captures at a rate).
@@ -977,6 +1090,18 @@ class ViewSession {
     }
   }
 
+  /// The frames on the way went `quiet` ms with no acknowledgement: taken as never to be acknowledged, said, and the
+  /// next frames let go. A link that carries them slowly still acknowledges some; one whose acknowledgements stopped
+  /// (lost datagrams, a client that drops them) goes on a burst at a time instead of standing still with nothing said.
+  #unheard(quiet: number) {
+    const unacked = this.pacer.unheard();
+    this.latency.lost();
+    this.#unheardRun++;
+    const fields = { screen: this.id, unacked, quietMs: Math.round(quiet), rttMs: this.pacer.rtt(), times: this.#unheardRun };
+    if (this.#unheardRun === 1) log.warn("screens", "a view's frames went unacknowledged; going on without their acknowledgements", fields);
+    else log.info("screens", "a view's frames went unacknowledged again", fields);
+  }
+
   /// What the client asks of the source, after what it asked before (a paste comes after the keys before it); unsent
   /// pointer moves of the same buttons coalesce to the latest so a slow dispatch never builds a move backlog ahead of a click.
   #then(f: () => Promise<void>, move: number | null = null) {
@@ -1016,6 +1141,8 @@ class ViewSession {
             if (got.payload.length < 8) break;
             const acked = Number(got.payload.readBigUInt64BE(0));
             const waitUs = got.payload.length >= 12 ? got.payload.readUInt32BE(8) : 0;
+            this.#ackedAt = this.#now();
+            this.#unheardRun = 0;
             this.pacer.acked(acked, waitUs / 1000);
             if (this.pacer.rtt() !== null) this.#timed = true;
             this.latency.acked(acked, this.pacer.rtt() ?? 0);
@@ -1080,9 +1207,36 @@ class ViewSession {
               const source = this.source;
               if (source.setResolution) {
                 this.#then(() =>
-                  source.setResolution!(size.width, size.height).then(
+                  source.setResolution!(size.width, size.height, size.hz).then(
                     (resolution) => void this.#state({ resolution }),
                     (error) => log.info("screens", "the display's resolution was not set", { screen: this.id, ...size, error: (error as Error).message }),
+                  ),
+                );
+              }
+              break;
+            }
+            const curtain = parseCurtain(raw);
+            if (curtain !== null) {
+              // Only a person's view that drives it (above: never one that only watches; an agent's never comes here).
+              const source = this.source;
+              if (source.setCurtain) {
+                this.#then(() =>
+                  // (asked while it drove, done only while it still does)
+                  !this.control || this.#closed
+                    ? Promise.resolve()
+                    : source.setCurtain!(curtain, this).then(
+                    (said) => {
+                      // (put up as this view drove: taken away as it stops driving, whatever came between)
+                      if (!this.control || this.#closed) {
+                        if (said.on) source.dropCurtain?.(this);
+                        return;
+                      }
+                      void this.#state({ curtain: said });
+                    },
+                    (error) => {
+                      log.info("screens", "the curtain was not set", { screen: this.id, on: curtain, error: (error as Error).message });
+                      if (!this.#closed && this.control && source.curtain) void source.curtain().then((now) => void (now !== null && this.#state({ curtain: now })));
+                    },
                   ),
                 );
               }

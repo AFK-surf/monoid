@@ -3,7 +3,7 @@ import { map, opt, struct, vec, words, type Shape } from "./dsl.ts";
 
 export const COMMON_SHAPES: Record<string, Shape> = {
   BoardStage: words(["wait","watch","run","done"], { doc: "A chat's column on the board for its viewer (chat-stage.ts): 等你处理, 监控中, 进行中, 待收口." }),
-  RuntimeKind: words(["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot"], { doc: "A runtime: Claude Code, Codex, DeepSeek Harness, Grok Build, Cursor, Devin, Hermes Agent, Antigravity CLI, Pi or GitHub Copilot.", open: true }),
+  RuntimeKind: words(["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro"], { doc: "A runtime: Claude Code, Codex, DeepSeek Harness, Grok Build, Cursor, Devin, Hermes Agent, Antigravity CLI, Pi, GitHub Copilot or Kiro.", open: true }),
   AccessKind: words(["subscription","opencode-go","anthropic-api","env","api-provider","service"], { doc: "Whose account a profile runs on." }),
   ConnectMode: words(["multi-session","single-session"], { doc: "How a connect's conversations become sessions." }),
   Tone: words(["accent","green","blue","red","amber","neutral"], { doc: "A colour of meaning." }),
@@ -37,7 +37,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["id", "String"],
     ["name", "String", { said: true }],
     ["email", opt("String")],
-    ["via", "String", { doc: "local | cloud | slack | feishu" }],
+    ["via", "String", { doc: "local | cloud | slack | feishu | weixin" }],
     ["picture", opt("String"), { doc: "A Slack person's picture, as their Slack shows it; absent for others and from a station that does not say." }],
     ["shown", opt("PersonShown"), { doc: "As the core names them." }],
   ], { doc: "Who started a session or chat, or added a connect: an email, or \"slack:<connect>:<user>\"; \"local\" in records from\na station's own page, before it went." }),
