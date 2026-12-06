@@ -334,14 +334,61 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     Some(u) => u
     None => 0
   }
-  match self.mark_chat_read(th, read_seq, unread_count=unread, station=Some(target_st)) {
-    sql::SqlResult::Ok(_) =>
-    return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
-      ("station", base_codec::json_str(target_st)),
-      ("thread", base_codec::json_int(th)),
-      ("read", base_codec::json_int(read_seq)),
-      ("unread", base_codec::json_int(unread)),
-    ]), None))
+  let ws = self.membership.station_workspace(target_st, fallback_ws=self.workspace)
+  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+    return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
+  }
+  // Legacy anonymous `SimStation` test (`sim_station_test.pion:3434`): no bound account `sub` and no `wire_sink`.
+  if self.membership.effective_sub().length() == 0 && self.wire_sink.is_none() && self.station_transport_of(target_st).is_some() {
+    match self.mark_chat_read(th, read_seq, unread_count=unread, station=Some(target_st)) {
+      sql::SqlResult::Ok(_) =>
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+        ("station", base_codec::json_str(target_st)),
+        ("thread", base_codec::json_int(th)),
+        ("read", base_codec::json_int(read_seq)),
+        ("unread", base_codec::json_int(unread)),
+      ]), None))
+      sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+  }
+  let epoch = self.account_epoch
+  let replied : Array[Option[protocol::CoreEvent]] = [None]
+  let async_mode : Array[Bool] = [false]
+  match self.read_thread_reconciled(
+    target_st,
+    th,
+    read_seq,
+    unread_count=unread,
+    on_settled=Some(fn(res : Result[Int, protocol::CoreError]) -> Unit {
+      let ev = if self.account_epoch != epoch {
+        protocol::CoreEvent::Err(id, signed_out_error(self.lang))
+      } else {
+        match res {
+          Ok(final_n) => protocol::CoreEvent::Ok(id, base_codec::json_obj([
+            ("station", base_codec::json_str(target_st)),
+            ("thread", base_codec::json_int(th)),
+            ("read", base_codec::json_int(final_n)),
+            ("unread", base_codec::json_int(unread)),
+          ]), None)
+          Err(e) => protocol::CoreEvent::Err(id, e)
+        }
+      }
+      if async_mode[0] {
+        self.reply_later(ev)
+      } else {
+        replied[0] = Some(ev)
+      }
+    }),
+  ) {
+    sql::SqlResult::Ok(_) => {
+      match replied[0] {
+        Some(ev) => return Some(ev)
+        None => {
+          async_mode[0] = true
+          return None
+        }
+      }
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

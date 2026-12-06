@@ -1,9 +1,9 @@
-// Chat opening sync, visited-chat jump & silent older backfill, stream-resume retry, F2a catching priority,
-// and live `said: true` motion / stable `unreadLine` (`client/core-ts/src/station/topics.ts` `#opening`, `#thread`,
-// `client/core-ts/src/station/sync.ts` `prioritizeOpenedThread`, and `client/core-ts/src/attend.ts` `attended`).
+// Chat opening sync, visited-chat jump & silent older backfill, stream-resume retry, and F2a catching priority
+// (`client/core-ts/src/station/topics.ts` `#opening`, `#thread` & `client/core-ts/src/station/sync.ts` `prioritizeOpenedThread`).
 
 import "base_codec"
 import "effect"
+import "mesh"
 import "present"
 import "protocol"
 import "sql"
@@ -11,51 +11,68 @@ import "store"
 import "wire"
 
 struct ChatOpenSlot {
+  slot_id : Int64
   station : String
   thread : Int
   mut opened : Bool
-  mut cold_in_flight : Bool
+  mut cold_req : Int64
+  mut cold_cancel : Option[() -> Unit]
   mut cold_done : Bool
-  mut range_in_flight : Option[(Int, Int)]
-  mut after_in_flight : Option[Int]
-  mut backfill_in_flight : Bool
+  mut range_in_flight : Option[(Int, Int, Int64)]
+  mut after_in_flight : Option[(Int, Int64)]
+  mut backfill_req : Int64
+  mut retry_req : Int64
   mut retry_fiber : Option[effect::Fiber[Unit]]
   mut retry_attempt : Int
   mut capped_offline : Bool
   mut f2a_boosted_epoch : Int
-  // `attend.ts` visit state while this chat stays subscribed
+  // `attend.ts` visit & live-entry state while this chat stays subscribed (`cc_chat_attend.pion`)
+  mut view_rendered : Bool
+  mut view_shown_newest : Int
+  mut view_short : Bool
+  mut view_initial_unread_candidate : Option[Int]
   mut visit_started : Bool
   mut visit_visible : Bool
   mut visit_again : Bool
   mut visit_top : Int
   mut initial_unread_line : Option[Int]
   said_seqs : Map[Int, Bool]
+  live_seqs : Map[Int, Bool]
 }
 
-fn ChatOpenSlot::new(station : String, thread : Int) -> ChatOpenSlot {
+fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpenSlot {
   ChatOpenSlot::{
+    slot_id,
     station,
     thread,
     opened: false,
-    cold_in_flight: false,
+    cold_req: 0L,
+    cold_cancel: None,
     cold_done: false,
     range_in_flight: None,
     after_in_flight: None,
-    backfill_in_flight: false,
+    backfill_req: 0L,
+    retry_req: 0L,
     retry_fiber: None,
     retry_attempt: 0,
     capped_offline: false,
     f2a_boosted_epoch: 0,
+    view_rendered: false,
+    view_shown_newest: 0,
+    view_short: false,
+    view_initial_unread_candidate: None,
     visit_started: false,
     visit_visible: true,
     visit_again: false,
     visit_top: 0,
     initial_unread_line: None,
     said_seqs: Map::new(),
+    live_seqs: Map::new(),
   }
 }
 
 fn ChatOpenSlot::cancel_retry(self : ChatOpenSlot) -> Unit {
+  self.retry_req = 0L
   match self.retry_fiber {
     Some(f) => {
       self.retry_fiber = None
@@ -65,21 +82,33 @@ fn ChatOpenSlot::cancel_retry(self : ChatOpenSlot) -> Unit {
   }
 }
 
+fn ChatOpenSlot::cancel_all(self : ChatOpenSlot) -> Unit {
+  self.cancel_retry()
+  let cancel_cold = self.cold_cancel
+  self.cold_cancel = None
+  self.cold_req = 0L
+  self.range_in_flight = None
+  self.after_in_flight = None
+  self.backfill_req = 0L
+  self.live_seqs.clear()
+  self.said_seqs.clear()
+  match cancel_cold {
+    Some(stop) => stop()
+    None => ()
+  }
+}
+
 pub struct ChatOpenSyncState {
   slots : Map[String, ChatOpenSlot]
-  /// Entries that arrived via live (non-resumed) SSE `event: thread` in this run, keyed by `station + "\u{01}" + thread + ":" + seq`.
-  live_entries : Map[String, Bool]
-  /// Whether `client.focus`'s `chat` currently reports `end == true` for `(station, thread)`.
-  mut focus_chat_end : Bool
-  mut epoch : Int64
+  mut next_slot_id : Int64
+  mut next_req_gen : Int64
 }
 
 pub fn ChatOpenSyncState::new() -> ChatOpenSyncState {
   ChatOpenSyncState::{
     slots: Map::new(),
-    live_entries: Map::new(),
-    focus_chat_end: false,
-    epoch: 1L,
+    next_slot_id: 1L,
+    next_req_gen: 1L,
   }
 }
 
@@ -87,16 +116,14 @@ pub fn ChatOpenSyncState::clear(self : ChatOpenSyncState) -> Unit {
   let ks = self.slots.keys()
   for i in 0..<ks.length() {
     match self.slots.get(ks[i]) {
-      Some(s) => s.cancel_retry()
+      Some(s) => s.cancel_all()
       None => ()
     }
   }
   self.slots.clear()
-  self.live_entries.clear()
-  self.focus_chat_end = false
-  self.epoch += 1L
 }
 
+/// Drop open-chat slots ONLY for the given `stations` without disturbing other workspaces' open slots!
 pub fn ChatOpenSyncState::drop_stations(self : ChatOpenSyncState, stations : Array[String]) -> Unit {
   for i in 0..<stations.length() {
     let pref = stations[i] + "\u{01}"
@@ -104,186 +131,52 @@ pub fn ChatOpenSyncState::drop_stations(self : ChatOpenSyncState, stations : Arr
     for j in 0..<sks.length() {
       if sks[j].starts_with(pref) {
         match self.slots.get(sks[j]) {
-          Some(s) => s.cancel_retry()
+          Some(s) => s.cancel_all()
           None => ()
         }
         self.slots.remove(sks[j])
       }
     }
-    let lks = self.live_entries.keys()
-    for j in 0..<lks.length() {
-      if lks[j].starts_with(pref) {
-        self.live_entries.remove(lks[j])
-      }
-    }
   }
-  self.epoch += 1L
 }
 
 fn cos_slot_key(station : String, thread : Int) -> String {
   station + "\u{01}" + thread.to_string()
 }
 
-fn cos_live_key(station : String, thread : Int, seq : Int) -> String {
-  station + "\u{01}" + thread.to_string() + ":" + seq.to_string()
+fn ClientCore::alloc_chat_open_req_gen(self : ClientCore) -> Int64 {
+  let g = self.chat_open_sync.next_req_gen
+  self.chat_open_sync.next_req_gen = g + 1L
+  g
 }
 
-/// Record live (non-resumed) SSE `event: thread` entry sequence numbers (`attend.ts` `told` without `again`).
-pub fn ClientCore::note_live_thread_entries(self : ClientCore, station : String, thread : Int, seqs : Array[Int]) -> Unit {
-  for i in 0..<seqs.length() {
-    self.chat_open_sync.live_entries.set(cos_live_key(station, thread, seqs[i]), true)
+fn ClientCore::chat_open_slot_for(self : ClientCore, st : String, th : Int) -> ChatOpenSlot {
+  let key = cos_slot_key(st, th)
+  match self.chat_open_sync.slots.get(key) {
+    Some(s) => s
+    None => {
+      let sid = self.chat_open_sync.next_slot_id
+      self.chat_open_sync.next_slot_id = sid + 1L
+      let s = ChatOpenSlot::new(sid, st, th)
+      s.visit_visible = self.attend_shown()
+      self.chat_open_sync.slots.set(key, s)
+      s
+    }
   }
 }
 
-/// Drop open-sync slot when the last `chat` subscription for `(station, thread)` unsubscribes.
+/// Drop open-sync slot (and all its bounded `live_seqs` / `said_seqs` / in-flight handles) when the last
+/// `chat` subscription for `(station, thread)` unsubscribes.
 pub fn ClientCore::close_chat_open_slot(self : ClientCore, station : String, thread : Int) -> Unit {
   let key = cos_slot_key(station, thread)
   match self.chat_open_sync.slots.get(key) {
     Some(s) => {
-      s.cancel_retry()
       self.chat_open_sync.slots.remove(key)
+      s.cancel_all()
       self.sync_page_waiting_hook(station)
     }
     None => ()
   }
-}
-
-/// Whether any window in `notices.windows` currently points at `(station, thread, session)` (`attend.ts` `#showing`),
-/// returning `(any_showing, any_visible)`.
-pub fn ClientCore::focus_showing_chat(
-  self : ClientCore,
-  station : String,
-  thread : Int,
-  session : Option[String],
-) -> (Bool, Bool) {
-  let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
-  let mut any_showing = false
-  let mut any_visible = false
-  for f in self.focus_windows_all() {
-    match f.chat {
-      Some(c) => {
-        let c_canon = self.membership.canonicalize(c.station, fallback_ws=self.workspace)
-        let st_match = c.station == station || c_canon == canon
-        let matched = if st_match {
-          present::attend_is(c, c.station, Some(thread.to_int64()), session)
-        } else {
-          false
-        }
-        if matched {
-          any_showing = true
-          if f.visible {
-            any_visible = true
-          }
-        }
-      }
-      None => ()
-    }
-  }
-  (any_showing, any_visible)
-}
-
-/// Update `focus_chat_end` and visit visibility when `client.focus` arrives (`attend.ts:292-325`).
-pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::Json, _prev_shown : Bool) -> Unit {
-  let front_chats = self.focus_front_chats()
-  match base_codec::json_get(params, "left") {
-    Some(_) => if front_chats.length() == 0 { self.chat_open_sync.focus_chat_end = false }
-    None => ()
-  }
-  match base_codec::json_get(params, "chat") {
-    Some(base_codec::Json::Null) => self.chat_open_sync.focus_chat_end = false
-    Some(c) => {
-      self.chat_open_sync.focus_chat_end = match base_codec::json_get(c, "end") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => false
-      }
-      // If a window focuses a chat that already has an active `"chat"` subscription, ensure its open slot exists.
-      match nc_chat_of(c) {
-        Some(ac) => match ac.thread {
-          Some(th_i64) => {
-            let th = th_i64.to_int()
-            let st_c = self.membership.canonicalize(ac.station, fallback_ws=self.workspace)
-            let has_sub = self.chat_pages.get(chat_page_key(st_c, th)).is_some() || self.chat_pages.get(chat_page_key(ac.station, th)).is_some()
-            if has_sub {
-              let _ = self.chat_open_slot_for(st_c, th)
-            }
-          }
-          None => ()
-        }
-        None => ()
-      }
-    }
-    None => ()
-  }
-  let mut cleared_any_said = false
-  let ks = self.chat_open_sync.slots.keys()
-  for i in 0..<ks.length() {
-    match self.chat_open_sync.slots.get(ks[i]) {
-      Some(slot) => {
-        let (showing, visible) = self.focus_showing_chat(slot.station, slot.thread, None)
-        if !showing {
-          if slot.visit_started {
-            if slot.said_seqs.length() > 0 {
-              cleared_any_said = true
-              slot.said_seqs.clear()
-            }
-            slot.visit_started = false
-            slot.visit_again = false
-            slot.initial_unread_line = None
-          }
-        } else if !slot.visit_started {
-          slot.visit_started = true
-          slot.visit_visible = visible
-          slot.visit_again = false
-          slot.visit_top = self.chat_latest(slot.station, slot.thread)
-        } else if visible != slot.visit_visible {
-          if slot.said_seqs.length() > 0 {
-            cleared_any_said = true
-            slot.said_seqs.clear()
-          }
-          if visible {
-            let cur_latest = self.chat_latest(slot.station, slot.thread)
-            if cur_latest > slot.visit_top {
-              slot.visit_top = cur_latest
-            }
-            slot.visit_again = true
-          } else {
-            slot.visit_again = false
-          }
-          slot.visit_visible = visible
-        }
-      }
-      None => ()
-    }
-  }
-  if cleared_any_said {
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
-  }
-  // Re-check due auto-read whenever focus or chat scroll-end changes (`attend.ts` `#check`).
-  for i in 0..<front_chats.length() {
-    let ac = front_chats[i]
-    match ac.thread {
-      Some(th_i64) => {
-        let th = th_i64.to_int()
-        let st_c = self.membership.canonicalize(ac.station, fallback_ws=self.workspace)
-        let newest = self.chat_latest(st_c, th)
-        self.attend_check_due_read(st_c, th, newest)
-      }
-      None => ()
-    }
-  }
-}
-
-pub fn ClientCore::focus_chat_at_end(self : ClientCore, station : String, thread : Int) -> Bool {
-  if !self.chat_open_sync.focus_chat_end {
-    return false
-  }
-  let front_chats = self.focus_front_chats()
-  for i in 0..<front_chats.length() {
-    if present::attend_is(front_chats[i], station, Some(thread.to_int64()), None) {
-      return true
-    }
-  }
-  false
 }
 
 /// Whether `chat` topic evaluation has a live running station sync (as opposed to pure-SQLite or stood-in offline unit tests).
@@ -315,19 +208,6 @@ fn ClientCore::sync_page_waiting_hook(self : ClientCore, st : String) -> Unit {
   }
 }
 
-fn ClientCore::chat_open_slot_for(self : ClientCore, st : String, th : Int) -> ChatOpenSlot {
-  let key = cos_slot_key(st, th)
-  match self.chat_open_sync.slots.get(key) {
-    Some(s) => s
-    None => {
-      let s = ChatOpenSlot::new(st, th)
-      s.visit_visible = self.attend_shown()
-      self.chat_open_sync.slots.set(key, s)
-      s
-    }
-  }
-}
-
 fn ClientCore::refresh_open_chat_subs(self : ClientCore, st : String, th : Int) -> Unit {
   self.outbox.tell(CoreEvent::OverlayApplied(st, th.to_string(), "chat_window"))
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
@@ -356,6 +236,56 @@ pub fn ClientCore::has_waiting_chat_open(self : ClientCore, station : String) ->
   false
 }
 
+/// O(log N) 1-row PK lookup of the highest locally held `entry` sequence for `(st, th)` (`0` when empty),
+/// never scanning or copying full `0..INT_MAX` entry lists!
+fn ClientCore::held_entry_max_n(self : ClientCore, st : String, th : Int) -> Int {
+  let max_n = match store::log_max_n(self.db, "entry", st, th) {
+    sql::SqlResult::Ok(n) => n
+    _ => 0
+  }
+  if max_n > 0 {
+    return max_n
+  }
+  match self.db.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", params=[
+    base_codec::json_str(st),
+    base_codec::json_int(th),
+    base_codec::json_int(1),
+  ]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
+      let top_n = sql::col_int(rows[0], 0)
+      if top_n > 0 { return top_n }
+    }
+    _ => ()
+  }
+  let win = self.entry_window_numbers(st, th, 0, 2147483647, true)
+  if win.length() > 0 { win[win.length() - 1] } else { 0 }
+}
+
+fn ClientCore::held_entry_min_n(self : ClientCore, st : String, th : Int) -> Int {
+  match self.db.all("SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n ASC LIMIT 1", params=[
+    base_codec::json_str(st),
+    base_codec::json_int(th),
+  ]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
+      let min_n = sql::col_int(rows[0], 0)
+      if min_n > 0 { return min_n }
+    }
+    _ => ()
+  }
+  let all_nums = self.entry_window_numbers(st, th, 0, 2147483647, true)
+  if all_nums.length() > 0 { all_nums[0] } else { 1 }
+}
+
+fn ClientCore::has_unboosted_catching_epoch(self : ClientCore, st : String, th : Int, slot : ChatOpenSlot) -> Bool {
+  match self.history.links.get(st) {
+    Some(link) => match link.catching {
+      Some(c) => slot.f2a_boosted_epoch != c.epoch && c.boosted.get(th) != Some(true)
+      None => false
+    }
+    None => false
+  }
+}
+
 /// Coordinate cold-open fetch, unread-around jump, visited-chat `>= 1` page jump + silent backfill, `< 1` page
 /// immediate open + `after=` catch-up, offline fallback, and F2a catching priority (`topics.ts` `#opening`, `#thread`).
 /// Returns `Some(Waiting(id))` while waiting for initial entries to arrive, or `None` when ready to project `ChatView`.
@@ -372,6 +302,41 @@ pub fn ClientCore::prepare_chat_open_sync(
     return None
   }
   let slot = self.chat_open_slot_for(st, th)
+
+  // Fast path: once opened in this subscription lifecycle, perform ZERO SQL scans on refreshes unless
+  // recovering from `capped_offline` or boosting a newly started `catching` epoch (`P1-5`).
+  if slot.opened {
+    if online && self.has_unboosted_catching_epoch(st, th, slot) {
+      let has_summary = match store::get_thread(self.db, st, th) {
+        sql::SqlResult::Ok(Some(_)) => true
+        _ => false
+      }
+      if has_summary {
+        let span_max = self.held_entry_max_n(st, th)
+        let latest = self.chat_latest(st, th)
+        let latest_page_start = if latest > CHAT_PAGE { latest - CHAT_PAGE + 1 } else { 1 }
+        let jumping_to_latest = span_max > 0 && span_max < latest_page_start
+        self.maybe_prioritize_catching_thread(st, th, slot, span_max > 0 && !jumping_to_latest)
+      }
+    }
+    if online && slot.capped_offline {
+      slot.capped_offline = false
+      match self.chat_pages.get(chat_page_key(st, th)) {
+        Some(p) => {
+          p.last = None
+          p.entries = None
+        }
+        None => ()
+      }
+      let span_max = self.held_entry_max_n(st, th)
+      let latest = self.chat_latest(st, th)
+      if span_max > 0 && span_max < latest {
+        self.schedule_chat_open_after(st, th, span_max)
+      }
+    }
+    return None
+  }
+
   let summary_rec = match store::get_thread(self.db, st, th) {
     sql::SqlResult::Ok(r) => r
     _ => None
@@ -380,24 +345,8 @@ pub fn ClientCore::prepare_chat_open_sync(
     sql::SqlResult::Ok(Some(_)) => true
     _ => false
   })
-  let mut held_nums = self.entry_window_numbers(st, th, 0, 2147483647, true)
-  if held_nums.length() == 0 {
-    match self.db.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", params=[
-      base_codec::json_str(st),
-      base_codec::json_int(th),
-      base_codec::json_int(1),
-    ]) {
-      sql::SqlResult::Ok(rows) if rows.length() > 0 => {
-        let top_n = sql::col_int(rows[0], 0)
-        if top_n > 0 {
-          held_nums = [top_n]
-        }
-      }
-      _ => ()
-    }
-  }
-  let has_span = held_nums.length() > 0
-  let span_max = if has_span { held_nums[held_nums.length() - 1] } else { 0 }
+  let span_max = self.held_entry_max_n(st, th)
+  let has_span = span_max > 0
   let latest = self.chat_latest(st, th)
   let eff_read = self.effective_read_position(st, th)
   let summary_unread = match summary_rec {
@@ -428,24 +377,6 @@ pub fn ClientCore::prepare_chat_open_sync(
     let latest_page_start = if latest > CHAT_PAGE { latest - CHAT_PAGE + 1 } else { 1 }
     let jumping_to_latest = has_span && span_max < latest_page_start
     self.maybe_prioritize_catching_thread(st, th, slot, has_span && !jumping_to_latest)
-  }
-
-  // If already opened in this subscription lifecycle, handle offline/online transitions without resetting scroll window.
-  if slot.opened {
-    if online && slot.capped_offline {
-      slot.capped_offline = false
-      match self.chat_pages.get(chat_page_key(st, th)) {
-        Some(p) => {
-          p.last = None
-          p.entries = None
-        }
-        None => ()
-      }
-      if span_max < latest {
-        self.schedule_chat_open_after(st, th, span_max)
-      }
-    }
-    return None
   }
 
   // Branch 1: Opening at unread / saved place `n` (`chat-reconnect.test.ts` `[5]`).
@@ -535,7 +466,7 @@ pub fn ClientCore::prepare_chat_open_sync(
     slot.capped_offline = true
     let first_from = if span_max > CHAT_PAGE { span_max - CHAT_PAGE + 1 } else { 1 }
     let first_held = self.entry_window_numbers(st, th, first_from, span_max, false)
-    let first_n = if first_held.length() > 0 { first_held[0] } else { held_nums[0] }
+    let first_n = if first_held.length() > 0 { first_held[0] } else { self.held_entry_min_n(st, th) }
     self.md_store_for(st).note_opened("entry", th.to_string(), self.rt.now())
     let page = ChatPage::new(weighted)
     page.first = Some(first_n)
@@ -569,7 +500,7 @@ pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : Strin
         slot.retry_attempt = 0
         if !slot.opened {
           // Force immediate retry on stream resume if no request is currently in flight!
-          if !slot.cold_in_flight && slot.range_in_flight.is_none() {
+          if slot.cold_req == 0L && slot.range_in_flight.is_none() {
             self.refresh_open_chat_subs(st, slot.thread)
           }
         } else if slot.capped_offline {
@@ -581,30 +512,33 @@ pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : Strin
   }
 }
 
-fn ClientCore::schedule_chat_open_retry(self : ClientCore, st : String, th : Int) -> Unit {
+fn ClientCore::schedule_chat_open_retry(self : ClientCore, st : String, th : Int, slot_id : Int64) -> Unit {
   let key = cos_slot_key(st, th)
   let slot = match self.chat_open_sync.slots.get(key) {
-    Some(s) => s
-    None => return
+    Some(s) if s.slot_id == slot_id => s
+    _ => return
   }
   slot.cancel_retry()
   let delay = retry_after_ms(slot.retry_attempt)
   slot.retry_attempt += 1
-  let my_epoch = self.chat_open_sync.epoch
+  let my_req = self.alloc_chat_open_req_gen()
+  slot.retry_req = my_req
   let acct = self.account_epoch
   slot.retry_fiber = Some(
     self.rt.fork_quiet_named("chat-open-retry:" + st + ":" + th.to_string(), fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // timer: exponential retry after a failed chat-open read (`READ_RETRY_MS`)
       effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
         match sex {
           effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
           _ => {
-            if self.account_epoch == acct && self.chat_open_sync.epoch == my_epoch {
+            if self.account_epoch == acct {
               match self.chat_open_sync.slots.get(key) {
-                Some(cur) => {
+                Some(cur) if cur.slot_id == slot_id && cur.retry_req == my_req => {
+                  cur.retry_req = 0L
                   cur.retry_fiber = None
                   self.refresh_open_chat_subs(st, th)
                 }
-                None => ()
+                _ => ()
               }
             }
             fk(effect::Exit::Succeeded(()))
@@ -615,11 +549,30 @@ fn ClientCore::schedule_chat_open_retry(self : ClientCore, st : String, th : Int
   )
 }
 
+fn ClientCore::chat_open_cold_stands(
+  self : ClientCore,
+  st : String,
+  th : Int,
+  ws : String,
+  acct : Int64,
+  gen : Int,
+  slot_id : Int64,
+  req_gen : Int64,
+) -> Bool {
+  if self.account_epoch != acct || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
+    return false
+  }
+  match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(cur) => cur.slot_id == slot_id && cur.cold_req == req_gen
+    None => false
+  }
+}
+
 /// Cold-open fetch (`GET /threads/<th>/entries?limit=50` + optional `GET /threads/<th>`, via `POST /batch` unless
 /// `batch_refused` is active, falling back cleanly on `404 no route`, 1:1 with `chat-reconnect.test.ts` `[1]-[4]`).
 fn ClientCore::schedule_chat_open_cold(self : ClientCore, st : String, th : Int, need_summary : Bool) -> Unit {
   let slot = self.chat_open_slot_for(st, th)
-  if slot.cold_in_flight || slot.retry_fiber.is_some() {
+  if slot.cold_req != 0L || slot.retry_fiber.is_some() {
     return
   }
   let link = self.history_link(st)
@@ -627,49 +580,64 @@ fn ClientCore::schedule_chat_open_cold(self : ClientCore, st : String, th : Int,
     Some(at) => self.rt.now() - at >= CHANGES_RETRY_MS
     None => true
   }
-  slot.cold_in_flight = true
+  let my_slot_id = slot.slot_id
+  let my_req = self.alloc_chat_open_req_gen()
+  slot.cold_req = my_req
   let entries_p = entries_path(th, TRead::Latest)
   let summary_p = "/threads/" + th.to_string()
-  let my_epoch = self.chat_open_sync.epoch
   let acct = self.account_epoch
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let gen = self.auth.workspace_auth_gen(ws)
   let finish = fn(ok : Bool) -> Unit {
-    if self.account_epoch != acct || self.chat_open_sync.epoch != my_epoch || self.auth.workspace_auth_gen(ws) != gen {
+    if self.account_epoch != acct {
       return
     }
-    match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
-      Some(cur) => {
-        cur.cold_in_flight = false
-        if ok {
-          cur.cancel_retry()
-          cur.retry_attempt = 0
-          cur.cold_done = true
-          cur.opened = true
-          self.sync_page_waiting_hook(st)
-          self.refresh_open_chat_subs(st, th)
-        } else if !self.station_down(st) {
-          self.schedule_chat_open_retry(st, th)
-        } else {
-          self.refresh_open_chat_subs(st, th)
-        }
+    let cur = match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+      Some(s) if s.slot_id == my_slot_id => s
+      _ => return
+    }
+    if cur.cold_req != my_req {
+      return
+    }
+    // Always release this request's own `cold_req` token so transient auth/read-gate transitions
+    // NEVER leave `cold_req` deadlocked on `Waiting` (`P1-1`).
+    cur.cold_req = 0L
+    cur.cold_cancel = None
+    let auth_still_same = self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st)
+    if ok && auth_still_same {
+      cur.cancel_retry()
+      cur.retry_attempt = 0
+      cur.cold_done = true
+      cur.opened = true
+      self.sync_page_waiting_hook(st)
+      self.refresh_open_chat_subs(st, th)
+    } else if !auth_still_same {
+      if self.station_read_open(st) && !self.station_down(st) {
+        self.refresh_open_chat_subs(st, th)
       }
-      None => ()
+    } else if !self.station_down(st) {
+      self.schedule_chat_open_retry(st, th, my_slot_id)
+    } else {
+      self.refresh_open_chat_subs(st, th)
     }
   }
   if use_batch {
     let paths : Array[String] = if need_summary { [summary_p, entries_p] } else { [entries_p] }
-    self.run_chat_open_batch_k(st, th, paths, fn(outcome : ChatOpenBatchResult) -> Unit {
+    self.run_chat_open_batch_k(st, th, ws, acct, gen, my_slot_id, my_req, paths, fn(outcome : ChatOpenBatchResult) -> Unit {
       match outcome {
         ChatOpenBatchResult::NoRoute => {
+          if !self.chat_open_cold_stands(st, th, ws, acct, gen, my_slot_id, my_req) {
+            finish(false)
+            return
+          }
           link.batch_refused = Some(self.rt.now())
-          self.run_chat_open_direct_cold_k(st, th, need_summary, finish)
+          self.run_chat_open_direct_cold_k(st, th, ws, acct, gen, my_slot_id, my_req, need_summary, finish)
         }
         ChatOpenBatchResult::Done(ok) => finish(ok)
       }
     })
   } else {
-    self.run_chat_open_direct_cold_k(st, th, need_summary, finish)
+    self.run_chat_open_direct_cold_k(st, th, ws, acct, gen, my_slot_id, my_req, need_summary, finish)
   }
 }
 
@@ -682,6 +650,11 @@ fn ClientCore::run_chat_open_batch_k(
   self : ClientCore,
   st : String,
   th : Int,
+  ws : String,
+  acct : Int64,
+  gen : Int,
+  slot_id : Int64,
+  req_gen : Int64,
   paths : Array[String],
   k : (ChatOpenBatchResult) -> Unit,
 ) -> Unit {
@@ -703,17 +676,40 @@ fn ClientCore::run_chat_open_batch_k(
     ("stillfail-no-hedge", "1"),
     ("accept", BATCH_LINES + ", application/json"),
   ]
-  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  let gen = self.auth.workspace_auth_gen(ws)
-  let acct = self.account_epoch
   let status_box : Array[Int] = [0]
   let lines_box : Array[Bool] = [false]
   let raw_carry = wire::Carry::new()
   let line_carry = wire::Carry::new()
   let entries_ok : Array[Bool] = [false]
   let idx_box : Array[Int] = [0]
+  let bad : Array[Bool] = [false]
+  let ended : Array[Bool] = [false]
+  let reading : Array[Option[effect::Fiber[Unit]]] = [None]
+  let stands = fn() -> Bool {
+    self.chat_open_cold_stands(st, th, ws, acct, gen, slot_id, req_gen)
+  }
+  let finish_once = fn(outcome : ChatOpenBatchResult) -> Unit {
+    if ended[0] {
+      return
+    }
+    ended[0] = true
+    let f_opt = reading[0]
+    reading[0] = None
+    match f_opt {
+      Some(fiber) => if !fiber.is_done() { fiber.interrupt() }
+      None => ()
+    }
+    k(outcome)
+  }
+  match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(s) if s.slot_id == slot_id && s.cold_req == req_gen => {
+      s.cold_cancel = Some(fn() -> Unit { finish_once(ChatOpenBatchResult::Done(false)) })
+    }
+    _ => ()
+  }
   let apply_item = fn(idx : Int, item_j : base_codec::Json) -> Unit {
-    if idx < 0 || idx >= paths.length() {
+    if idx < 0 || idx >= paths.length() || !stands() {
+      bad[0] = true
       return
     }
     let st_code = match base_codec::json_get(item_j, "status") {
@@ -738,9 +734,9 @@ fn ClientCore::run_chat_open_batch_k(
             }
             entries_ok[0] = true
           }
-          sql::SqlResult::Err(_) => ()
+          sql::SqlResult::Err(_) => bad[0] = true
         }
-        None => ()
+        None => bad[0] = true
       }
     } else {
       match self.station_events(st) {
@@ -749,8 +745,9 @@ fn ClientCore::run_chat_open_batch_k(
       }
     }
   }
-  let _ = self.rt.fork_quiet_named("chat-open-batch:" + st + ":" + th.to_string(), fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (streams.read_k)(
+  let fiber = self.rt.fork_quiet_named("chat-open-batch:" + st + ":" + th.to_string(), fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    read_within_k(
+      streams,
       "POST",
       "/batch",
       headers,
@@ -758,37 +755,84 @@ fn ClientCore::run_chat_open_batch_k(
       fn(s : Int, h : Array[(String, String)]) -> Unit {
         status_box[0] = s
         for i in 0..<h.length() {
-          if se_ascii_lower(h[i].0) == "content-type" && (h[i].1.contains(BATCH_LINES) || h[i].1.contains(NDJSON)) {
-            lines_box[0] = true
+          if se_ascii_lower(h[i].0) == "content-type" {
+            let media = se_ascii_lower(media_type_of(h[i].1))
+            if media == BATCH_LINES || media == NDJSON || h[i].1.contains(BATCH_LINES) || h[i].1.contains(NDJSON) {
+              lines_box[0] = true
+            }
           }
         }
       },
       fn(piece : Bytes) -> Unit {
+        if ended[0] || bad[0] {
+          return
+        }
+        if !stands() {
+          bad[0] = true
+          finish_once(ChatOpenBatchResult::Done(false))
+          return
+        }
         if lines_box[0] && status_box[0] >= 200 && status_box[0] < 300 {
           line_carry.push(piece)
           while true {
             match line_carry.line() {
               Some(line) => {
+                if !stands() {
+                  bad[0] = true
+                  finish_once(ChatOpenBatchResult::Done(false))
+                  return
+                }
+                if line.length() == 0 {
+                  bad[0] = true
+                  finish_once(ChatOpenBatchResult::Done(false))
+                  return
+                }
                 let trimmed = line.trim()
-                if trimmed.length() > 0 {
-                  match base_codec::json_parse(trimmed) {
-                    base_codec::JsonParseResult::Ok(j) => {
-                      apply_item(idx_box[0], j)
-                      idx_box[0] += 1
+                if trimmed.length() == 0 {
+                  bad[0] = true
+                  finish_once(ChatOpenBatchResult::Done(false))
+                  return
+                }
+                match base_codec::json_parse(trimmed) {
+                  base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+                    apply_item(idx_box[0], base_codec::Json::Obj(fs))
+                    idx_box[0] += 1
+                    if ended[0] {
+                      return
                     }
-                    base_codec::JsonParseResult::Err(_) => idx_box[0] += 1
+                    if bad[0] {
+                      finish_once(ChatOpenBatchResult::Done(false))
+                      return
+                    }
+                  }
+                  _ => {
+                    bad[0] = true
+                    finish_once(ChatOpenBatchResult::Done(false))
+                    return
                   }
                 }
               }
               None => break
             }
           }
-        } else if raw_carry.length() < 1048576 {
+        } else {
+          // Whole-JSON or error body (`requests.ts:421-425`): accept up to `mesh::max_body` (16 MiB)
+          // and fail deterministically on overflow rather than silently truncating at 1 MiB (`P2-3`).
+          if piece.length() > mesh::max_body - raw_carry.length() {
+            bad[0] = true
+            finish_once(ChatOpenBatchResult::Done(false))
+            return
+          }
           raw_carry.push(piece)
         }
       },
       fn(ex : effect::Exit[Unit]) -> Unit {
-        if self.account_epoch != acct || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
+        if ended[0] {
+          fk(effect::Exit::Succeeded(()))
+          return
+        }
+        if !stands() {
+          finish_once(ChatOpenBatchResult::Done(false))
           fk(effect::Exit::Succeeded(()))
           return
         }
@@ -797,60 +841,92 @@ fn ClientCore::run_chat_open_batch_k(
             if status_box[0] == 404 {
               let err_s = bytes_to_str(raw_carry.take())
               if err_s.contains("no route") || err_s.contains("Not Found") || err_s.length() == 0 {
-                k(ChatOpenBatchResult::NoRoute)
+                finish_once(ChatOpenBatchResult::NoRoute)
                 fk(effect::Exit::Succeeded(()))
                 return
               }
             }
-            if status_box[0] < 200 || status_box[0] >= 300 {
-              k(ChatOpenBatchResult::Done(false))
+            if status_box[0] < 200 || status_box[0] >= 300 || bad[0] {
+              finish_once(ChatOpenBatchResult::Done(false))
               fk(effect::Exit::Succeeded(()))
               return
             }
             if lines_box[0] {
-              let rem = bytes_to_str(line_carry.take()).trim()
-              if rem.length() > 0 {
-                match base_codec::json_parse(rem) {
-                  base_codec::JsonParseResult::Ok(j) => {
-                    apply_item(idx_box[0], j)
-                    idx_box[0] += 1
-                  }
-                  base_codec::JsonParseResult::Err(_) => ()
-                }
+              if line_carry.length() > 0 || idx_box[0] != paths.length() {
+                finish_once(ChatOpenBatchResult::Done(false))
+                fk(effect::Exit::Succeeded(()))
+                return
               }
             } else {
               match base_codec::json_parse(bytes_to_str(raw_carry.take())) {
                 base_codec::JsonParseResult::Ok(j) => {
-                  let arr = match j {
-                    base_codec::Json::Arr(xs) => xs
-                    _ => present::hw_arr(j, "answers")
+                  let has_answers = match base_codec::json_get(j, "answers") {
+                    Some(base_codec::Json::Arr(_)) => true
+                    _ => false
+                  }
+                  let arr = present::hw_arr(j, "answers")
+                  if !has_answers || arr.length() != paths.length() {
+                    finish_once(ChatOpenBatchResult::Done(false))
+                    fk(effect::Exit::Succeeded(()))
+                    return
                   }
                   for i in 0..<arr.length() {
+                    if !stands() {
+                      finish_once(ChatOpenBatchResult::Done(false))
+                      fk(effect::Exit::Succeeded(()))
+                      return
+                    }
                     apply_item(i, arr[i])
+                    if bad[0] {
+                      finish_once(ChatOpenBatchResult::Done(false))
+                      fk(effect::Exit::Succeeded(()))
+                      return
+                    }
                   }
                 }
-                base_codec::JsonParseResult::Err(_) => ()
+                base_codec::JsonParseResult::Err(_) => {
+                  finish_once(ChatOpenBatchResult::Done(false))
+                  fk(effect::Exit::Succeeded(()))
+                  return
+                }
               }
             }
-            k(ChatOpenBatchResult::Done(entries_ok[0]))
+            finish_once(ChatOpenBatchResult::Done(entries_ok[0] && !bad[0]))
           }
-          _ => k(ChatOpenBatchResult::Done(false))
+          _ => finish_once(ChatOpenBatchResult::Done(false))
         }
         fk(effect::Exit::Succeeded(()))
       },
+      json=true,
+      may=stands,
     )
   })
+  if ended[0] {
+    if !fiber.is_done() {
+      fiber.interrupt()
+    }
+  } else if !fiber.is_done() {
+    reading[0] = Some(fiber)
+  }
 }
 
 fn ClientCore::run_chat_open_direct_cold_k(
   self : ClientCore,
   st : String,
   th : Int,
+  ws : String,
+  acct : Int64,
+  gen : Int,
+  slot_id : Int64,
+  req_gen : Int64,
   need_summary : Bool,
   finish : (Bool) -> Unit,
 ) -> Unit {
   if need_summary {
     let _ = self.station_get_k(st, "/threads/" + th.to_string(), "chat-open-thread", fn(got : StationGot) -> Unit {
+      if !self.chat_open_cold_stands(st, th, ws, acct, gen, slot_id, req_gen) {
+        return
+      }
       match got {
         StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => match self.station_events(st) {
           Some(ev) => { let _ = ev.put_thread_one(body) }
@@ -860,7 +936,19 @@ fn ClientCore::run_chat_open_direct_cold_k(
       }
     })
   }
+  let settled : Array[Bool] = [false]
+  let settle_once = fn(ok : Bool) -> Unit {
+    if settled[0] {
+      return
+    }
+    settled[0] = true
+    finish(ok)
+  }
   let sent = self.station_get_k(st, entries_path(th, TRead::Latest), "chat-open-entries", fn(got : StationGot) -> Unit {
+    if !self.chat_open_cold_stands(st, th, ws, acct, gen, slot_id, req_gen) {
+      settle_once(false)
+      return
+    }
     match got {
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
         let applied = match self.station_events(st) {
@@ -876,13 +964,13 @@ fn ClientCore::run_chat_open_direct_cold_k(
             _ => ()
           }
         }
-        finish(applied)
+        settle_once(applied)
       }
-      _ => finish(false)
+      _ => settle_once(false)
     }
-  }, on_drop=fn() -> Unit { finish(false) })
+  }, on_drop=fn() -> Unit { settle_once(false) })
   if !sent {
-    finish(false)
+    settle_once(false)
   }
 }
 
@@ -895,27 +983,47 @@ fn ClientCore::schedule_chat_open_range(
   from : Int,
   to : Int,
   weighted : Bool,
-  at : Option[Int],
-  at_offset : Option[Double],
+  _at : Option[Int],
+  _at_offset : Option[Double],
   jump_to_latest : Bool,
 ) -> Unit {
   let slot = self.chat_open_slot_for(st, th)
-  if slot.range_in_flight == Some((from, to)) || slot.retry_fiber.is_some() {
+  match slot.range_in_flight {
+    Some((rf, rt, _)) if rf == from && rt == to => return
+    _ => ()
+  }
+  if slot.retry_fiber.is_some() {
     return
   }
-  slot.range_in_flight = Some((from, to))
-  let my_epoch = self.chat_open_sync.epoch
+  let my_slot_id = slot.slot_id
+  let my_req = self.alloc_chat_open_req_gen()
+  slot.range_in_flight = Some((from, to, my_req))
   let acct = self.account_epoch
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let gen = self.auth.workspace_auth_gen(ws)
   let path = entries_path(th, TRead::Range(from, to, false))
   let sent = self.station_get_k(st, path, "chat-open-range", fn(got : StationGot) -> Unit {
-    if self.account_epoch != acct || self.chat_open_sync.epoch != my_epoch {
+    if self.account_epoch != acct {
       return
     }
     let cur = match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
-      Some(s) => s
-      None => return
+      Some(s) if s.slot_id == my_slot_id => s
+      _ => return
+    }
+    let still_mine = match cur.range_in_flight {
+      Some((_, _, rg)) => rg == my_req
+      None => false
+    }
+    if !still_mine {
+      return
     }
     cur.range_in_flight = None
+    if self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
+      if self.station_read_open(st) && !self.station_down(st) {
+        self.refresh_open_chat_subs(st, th)
+      }
+      return
+    }
     match got {
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
         let applied = match self.station_events(st) {
@@ -932,7 +1040,6 @@ fn ClientCore::schedule_chat_open_range(
           }
           cur.cancel_retry()
           cur.retry_attempt = 0
-          let latest = self.chat_latest(st, th)
           if jump_to_latest {
             self.md_store_for(st).note_opened("entry", th.to_string(), self.rt.now())
             let page = ChatPage::new(weighted)
@@ -944,39 +1051,50 @@ fn ClientCore::schedule_chat_open_range(
             self.start_silent_older_backfill(st, th)
           } else {
             // Unread jump (`at` is `Some(n)`): let `prepare_chat_open_sync` compute exact unbroken `[first..last]`!
-            let _ = latest
             self.refresh_open_chat_subs(st, th)
           }
         } else if !self.station_down(st) {
-          self.schedule_chat_open_retry(st, th)
+          self.schedule_chat_open_retry(st, th, my_slot_id)
         } else {
           self.refresh_open_chat_subs(st, th)
         }
       }
       _ => {
         if !self.station_down(st) {
-          self.schedule_chat_open_retry(st, th)
+          self.schedule_chat_open_retry(st, th, my_slot_id)
         } else {
           self.refresh_open_chat_subs(st, th)
         }
       }
     }
   }, on_drop=fn() -> Unit {
+    if self.account_epoch != acct {
+      return
+    }
     match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
-      Some(s) => s.range_in_flight = None
-      None => ()
+      Some(cur) if cur.slot_id == my_slot_id => match cur.range_in_flight {
+        Some((_, _, rg)) if rg == my_req => cur.range_in_flight = None
+        _ => ()
+      }
+      _ => ()
     }
   })
   if !sent {
-    slot.range_in_flight = None
+    match slot.range_in_flight {
+      Some((_, _, rg)) if rg == my_req => slot.range_in_flight = None
+      _ => ()
+    }
   }
 }
 
 /// Silently backfill missing older gap pages (`fill_next`) after jumping to the latest page of a visited chat
 /// (`visited-chat-open.test.ts` `[1]`): never invalidates or re-emits `ChatView` for entries `< page.first`.
 fn ClientCore::start_silent_older_backfill(self : ClientCore, st : String, th : Int) -> Unit {
-  let slot = self.chat_open_slot_for(st, th)
-  if slot.backfill_in_flight || self.station_down(st) {
+  let slot = match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(s) => s
+    None => return
+  }
+  if slot.backfill_req != 0L || self.station_down(st) {
     return
   }
   let held = self.entry_window_numbers(st, th, 0, 2147483647, true)
@@ -985,19 +1103,28 @@ fn ClientCore::start_silent_older_backfill(self : ClientCore, st : String, th : 
     Some(r) => r
     None => return
   }
-  slot.backfill_in_flight = true
-  let my_epoch = self.chat_open_sync.epoch
+  let my_slot_id = slot.slot_id
+  let my_req = self.alloc_chat_open_req_gen()
+  slot.backfill_req = my_req
   let acct = self.account_epoch
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let gen = self.auth.workspace_auth_gen(ws)
   let path = entries_path(th, next_read)
   let sent = self.station_get_k(st, path, "chat-open-backfill", fn(got : StationGot) -> Unit {
-    if self.account_epoch != acct || self.chat_open_sync.epoch != my_epoch {
+    if self.account_epoch != acct {
       return
     }
     let cur = match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
-      Some(s) => s
-      None => return
+      Some(s) if s.slot_id == my_slot_id => s
+      _ => return
     }
-    cur.backfill_in_flight = false
+    if cur.backfill_req != my_req {
+      return
+    }
+    cur.backfill_req = 0L
+    if self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
+      return
+    }
     match got {
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
         let came = present::hw_arr(body, "entries").length()
@@ -1016,33 +1143,51 @@ fn ClientCore::start_silent_older_backfill(self : ClientCore, st : String, th : 
       _ => ()
     }
   }, on_drop=fn() -> Unit {
+    if self.account_epoch != acct {
+      return
+    }
     match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
-      Some(s) => s.backfill_in_flight = false
-      None => ()
+      Some(cur) if cur.slot_id == my_slot_id && cur.backfill_req == my_req => cur.backfill_req = 0L
+      _ => ()
     }
   })
-  if !sent {
-    slot.backfill_in_flight = false
+  if !sent && slot.backfill_req == my_req {
+    slot.backfill_req = 0L
   }
 }
 
 /// `< 1` page behind catch-up read (`GET /threads/<th>/entries?after=<span_max>&limit=50`, `visited-chat-open.test.ts` `[2]`).
 fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int, after_seq : Int) -> Unit {
   let slot = self.chat_open_slot_for(st, th)
-  if slot.after_in_flight == Some(after_seq) {
-    return
+  match slot.after_in_flight {
+    Some((a_seq, _)) if a_seq == after_seq => return
+    _ => ()
   }
-  slot.after_in_flight = Some(after_seq)
-  let my_epoch = self.chat_open_sync.epoch
+  let my_slot_id = slot.slot_id
+  let my_req = self.alloc_chat_open_req_gen()
+  slot.after_in_flight = Some((after_seq, my_req))
   let acct = self.account_epoch
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let gen = self.auth.workspace_auth_gen(ws)
   let path = entries_path(th, TRead::After(after_seq))
   let sent = self.station_get_k(st, path, "chat-open-after", fn(got : StationGot) -> Unit {
-    if self.account_epoch != acct || self.chat_open_sync.epoch != my_epoch {
+    if self.account_epoch != acct {
       return
     }
-    match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
-      Some(s) => s.after_in_flight = None
-      None => return
+    let cur = match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+      Some(s) if s.slot_id == my_slot_id => s
+      _ => return
+    }
+    let still_mine = match cur.after_in_flight {
+      Some((_, rg)) => rg == my_req
+      None => false
+    }
+    if !still_mine {
+      return
+    }
+    cur.after_in_flight = None
+    if self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
+      return
     }
     match got {
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
@@ -1072,13 +1217,22 @@ fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int
       _ => ()
     }
   }, on_drop=fn() -> Unit {
+    if self.account_epoch != acct {
+      return
+    }
     match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
-      Some(s) => s.after_in_flight = None
-      None => ()
+      Some(cur) if cur.slot_id == my_slot_id => match cur.after_in_flight {
+        Some((_, rg)) if rg == my_req => cur.after_in_flight = None
+        _ => ()
+      }
+      _ => ()
     }
   })
   if !sent {
-    slot.after_in_flight = None
+    match slot.after_in_flight {
+      Some((_, rg)) if rg == my_req => slot.after_in_flight = None
+      _ => ()
+    }
   }
 }
 
@@ -1108,18 +1262,28 @@ fn ClientCore::maybe_prioritize_catching_thread(
   }
   slot.f2a_boosted_epoch = c.epoch
   c.boosted.set(th, true)
-  let my_epoch = self.chat_open_sync.epoch
+  let my_slot_id = slot.slot_id
   let acct = self.account_epoch
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let gen = self.auth.workspace_auth_gen(ws)
+  let slot_alive = fn() -> Bool {
+    match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+      Some(cur) => cur.slot_id == my_slot_id
+      None => false
+    }
+  }
   let lane_key = st + ":f2a:" + th.to_string()
   let _ = self.rt.fork_quiet_named(lane_key, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sy.lane.run_k(lane_key, effect::priority_focused(), fn(_preempt : effect::Preempt, tk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      if self.account_epoch != acct || self.chat_open_sync.epoch != my_epoch || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
+      if self.account_epoch != acct || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) || !slot_alive() {
         tk(effect::Exit::Succeeded(()))
         return
       }
       let sent = self.station_get_k(st, "/threads/" + th.to_string(), "f2a-thread", fn(got : StationGot) -> Unit {
+        if self.account_epoch != acct || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) || !slot_alive() {
+          tk(effect::Exit::Succeeded(()))
+          return
+        }
         match got {
           StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
             match self.station_events(st) {
@@ -1127,8 +1291,10 @@ fn ClientCore::maybe_prioritize_catching_thread(
               None => ()
             }
             if catch_up_entries {
-              self.run_f2a_continuation_k(st, th, acct, my_epoch, ws, gen, 0, fn() -> Unit {
-                self.refresh_open_chat_subs(st, th)
+              self.run_f2a_continuation_k(st, th, acct, my_slot_id, ws, gen, 0, fn() -> Unit {
+                if self.account_epoch == acct && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) && slot_alive() {
+                  self.refresh_open_chat_subs(st, th)
+                }
                 tk(effect::Exit::Succeeded(()))
               })
               return
@@ -1153,20 +1319,24 @@ fn ClientCore::run_f2a_continuation_k(
   st : String,
   th : Int,
   acct : Int64,
-  my_epoch : Int64,
+  slot_id : Int64,
   ws : String,
   gen : Int,
   pages_done : Int,
   done : () -> Unit,
 ) -> Unit {
-  if pages_done >= 20 || self.account_epoch != acct || self.chat_open_sync.epoch != my_epoch || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
+  let cur_slot = match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+    Some(s) if s.slot_id == slot_id => s
+    _ => {
+      done()
+      return
+    }
+  }
+  if pages_done >= 20 || self.account_epoch != acct || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
     done()
     return
   }
-  let held_max = match store::log_max_n(self.db, "entry", st, th) {
-    sql::SqlResult::Ok(m) => m
-    _ => 0
-  }
+  let held_max = self.held_entry_max_n(st, th)
   let target_last = self.chat_latest(st, th)
   if held_max <= 0 || held_max >= target_last {
     self.history_caught_up(st, th, false)
@@ -1174,8 +1344,8 @@ fn ClientCore::run_f2a_continuation_k(
     return
   }
   // Avoid duplicating an identical `after=` read already in flight from `schedule_chat_open_after`.
-  match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
-    Some(s) if s.after_in_flight == Some(held_max) => {
+  match cur_slot.after_in_flight {
+    Some((a_seq, _)) if a_seq == held_max => {
       done()
       return
     }
@@ -1183,6 +1353,17 @@ fn ClientCore::run_f2a_continuation_k(
   }
   let path = entries_path(th, TRead::After(held_max))
   let sent = self.station_get_k(st, path, "f2a-entries", fn(got : StationGot) -> Unit {
+    if self.account_epoch != acct || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
+      done()
+      return
+    }
+    match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
+      Some(s) if s.slot_id == slot_id => ()
+      _ => {
+        done()
+        return
+      }
+    }
     match got {
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
         let came = present::hw_arr(body, "entries").length()
@@ -1202,7 +1383,7 @@ fn ClientCore::run_f2a_continuation_k(
             Some(p) => if p.last.is_none() { p.entries = None }
             None => ()
           }
-          self.run_f2a_continuation_k(st, th, acct, my_epoch, ws, gen, pages_done + 1, done)
+          self.run_f2a_continuation_k(st, th, acct, slot_id, ws, gen, pages_done + 1, done)
           return
         }
         self.history_caught_up(st, th, false)
@@ -1214,128 +1395,4 @@ fn ClientCore::run_f2a_continuation_k(
   if !sent {
     done()
   }
-}
-
-/// Apply `Attend` live-message motion (`said: true`), stable `unreadLine` preservation across open-visit updates,
-/// and focus-driven auto-read check (`attend.ts:338-466`, `said-live.test.ts` `[1]-[3]`, `f2a-catching-priority.test.ts`).
-pub fn ClientCore::attend_chat_view(
-  self : ClientCore,
-  st : String,
-  th : Int,
-  sess : Option[String],
-  view : base_codec::Json,
-) -> base_codec::Json {
-  let (showing, visible) = self.focus_showing_chat(st, th, sess)
-  if !showing {
-    match self.chat_open_sync.slots.get(cos_slot_key(st, th)) {
-      Some(s) if s.visit_started => {
-        s.visit_started = false
-        s.visit_again = false
-        s.said_seqs.clear()
-        s.initial_unread_line = None
-      }
-      _ => ()
-    }
-    return view
-  }
-  let msgs = present::cj_arr(view, "messages")
-  let mut max_msg_seq = 0
-  for i in 0..<msgs.length() {
-    match base_codec::json_get(msgs[i], "seq") {
-      Some(base_codec::Json::Num(n, _)) => {
-        let s = n.to_int()
-        if s > max_msg_seq {
-          max_msg_seq = s
-        }
-      }
-      _ => ()
-    }
-  }
-  let last_entry = match base_codec::json_get(view, "lastEntry") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => 0
-  }
-  let newest = if last_entry > max_msg_seq { last_entry } else { max_msg_seq }
-  let slot = self.chat_open_slot_for(st, th)
-  if !slot.visit_started {
-    slot.visit_started = true
-    slot.visit_visible = visible
-    slot.visit_again = false
-    slot.visit_top = newest
-    slot.initial_unread_line = match base_codec::json_get(view, "unreadLine") {
-      Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-      _ => None
-    }
-    self.attend_check_due_read(st, th, newest)
-    return view
-  }
-  if slot.visit_again {
-    if newest > slot.visit_top {
-      slot.visit_top = newest
-    }
-    slot.visit_again = false
-  }
-  if slot.visit_visible {
-    for i in 0..<msgs.length() {
-      match base_codec::json_get(msgs[i], "seq") {
-        Some(base_codec::Json::Num(n, _)) => {
-          let seq = n.to_int()
-          if seq > slot.visit_top && self.chat_open_sync.live_entries.get(cos_live_key(st, th, seq)) == Some(true) {
-            slot.said_seqs.set(seq, true)
-          }
-        }
-        _ => ()
-      }
-    }
-  }
-  if newest > slot.visit_top {
-    slot.visit_top = newest
-  }
-  let mut out = view
-  if slot.said_seqs.length() > 0 && msgs.length() > 0 {
-    let mut changed = false
-    let next_msgs : Array[base_codec::Json] = []
-    for i in 0..<msgs.length() {
-      let m = msgs[i]
-      let mark_said = match base_codec::json_get(m, "seq") {
-        Some(base_codec::Json::Num(n, _)) => slot.said_seqs.get(n.to_int()) == Some(true)
-        _ => false
-      }
-      if mark_said {
-        changed = true
-        next_msgs.push(present::cj_with(m, "said", base_codec::json_bool(true)))
-      } else {
-        next_msgs.push(m)
-      }
-    }
-    if changed {
-      out = present::cj_with(out, "messages", base_codec::json_arr(next_msgs))
-    }
-  }
-  match slot.initial_unread_line {
-    Some(ul) if ul > 0 && ul <= newest => {
-      let mut has_ul_msg = false
-      for i in 0..<msgs.length() {
-        match base_codec::json_get(msgs[i], "seq") {
-          Some(base_codec::Json::Num(n, _)) if n.to_int() == ul => {
-            has_ul_msg = true
-            break
-          }
-          _ => ()
-        }
-      }
-      if has_ul_msg {
-        let cur_ul = match base_codec::json_get(out, "unreadLine") {
-          Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-          _ => None
-        }
-        if cur_ul.is_none() {
-          out = present::cj_with(out, "unreadLine", base_codec::json_int(ul))
-        }
-      }
-    }
-    _ => ()
-  }
-  self.attend_check_due_read(st, th, newest)
-  out
 }

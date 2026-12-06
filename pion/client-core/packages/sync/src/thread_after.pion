@@ -51,7 +51,7 @@ pub fn thread_after(
     }
   }
   if said.length() == 0 {
-    return Some(held)
+    return None
   }
   let orig_last = match j_opt_u64(held, "last") {
     Some(v) => v

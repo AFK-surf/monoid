@@ -107,6 +107,23 @@ pub fn ClientCore::confirm_station_auth_key(
     return false
   }
   if self.membership.confirm_station_auth_key(ws, resource_key, read_gen, admitted_cred_epoch) {
+    if resource_key.starts_with("chat:") {
+      let body_key = resource_key.slice(5, resource_key.length())
+      let mut last_slash = -1
+      for si in 0..<body_key.length() {
+        if body_key.code_unit_at(si) == 47 {
+          last_slash = si
+        }
+      }
+      if last_slash > 0 {
+        let st_part = body_key.slice(0, last_slash)
+        let th_part = body_key.slice(last_slash + 1, body_key.length())
+        match base_codec::parse_int64_str(th_part) {
+          Some(th_i64) => self.mark_chat_cold_done(st_part, th_i64.to_int())
+          None => ()
+        }
+      }
+    }
     self.refresh_subs_for_confirmed_key(ws, resource_key)
     // (its downloads waiting on the confirmation go on)
     if resource_key.starts_with("chats:") {
