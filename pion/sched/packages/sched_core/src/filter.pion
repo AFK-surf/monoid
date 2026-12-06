@@ -1,7 +1,8 @@
 ///| Hard filters: what may never run where. Each check is a blocker function answering `(code, detail)` (`("", "")`
 ///| when it passes), so a fresh placement and a session keeping its account judge by the same facts. Every refusal
-///| is counted for control flow (`codes`, never deduplicated or cut) and shown in the trace's `filteredOut` (an
-///| account refused for itself once a tier, at most `max_filtered` entries, `filteredOutTruncated` past that).
+///| feeds the spillover reason of the branch being tried (four flags, reset as each branch starts: constant memory,
+///| never the deduplicated or cut trace) and is shown in the trace's `filteredOut` (an account refused for itself once
+///| a tier, at most `max_filtered` entries, `filteredOutTruncated` past that).
 
 import "form"
 
@@ -18,13 +19,27 @@ pub struct Ctx {
   swarm : form::Json
   hooks : PluginHooks
   filtered : Array[form::Json]
-  codes : Array[String]
   mut truncated : Bool
+  mut spill_any : Bool
+  mut spill_all_offline : Bool
+  mut spill_capacity : Bool
+  mut spill_circuit : Bool
   tiers_trace : Array[form::Json]
 }
 
 pub fn Ctx::refuse(self : Ctx, target_id : String, account_id : String, tier : String, code : String, detail : String) -> Unit {
-  self.codes.push(code)
+  self.spill_any = true
+  if code != "TARGET_OFFLINE" && code != "TARGET_SLEEPING" {
+    self.spill_all_offline = false
+  }
+  if code == "CAPACITY_FULL" || code == "GLOBAL_CAP_REACHED" || code == "CPU_SLOTS_FULL" || code == "MEMORY_CRITICAL" ||
+  code == "SCREEN_HELD" ||
+  code == "QUEUE_HEAD" {
+    self.spill_capacity = true
+  }
+  if code == "CIRCUIT_OPEN" {
+    self.spill_circuit = true
+  }
   // An account refused for itself ("*") is said once a tier, however many of its pools are tried.
   if target_id == "*" {
     let mut i = 0
@@ -48,6 +63,14 @@ pub fn Ctx::refuse(self : Ctx, target_id : String, account_id : String, tier : S
     ("code", form::Json::Str(code)),
     ("detail", form::Json::Str(detail)),
   ]))
+}
+
+///| Starts counting a branch's refusals afresh.
+pub fn Ctx::reset_spill(self : Ctx) -> Unit {
+  self.spill_any = false
+  self.spill_all_offline = true
+  self.spill_capacity = false
+  self.spill_circuit = false
 }
 
 fn pass() -> (String, String) {
@@ -379,7 +402,7 @@ fn Ctx::task_hardware_blocker(self : Ctx, t : Target, tier : Tier, tols : Array[
   if disk > 0.0 && t.disk_gib < disk {
     return ("REQUIRE_DISK", "needs " + num_text(disk) + " GiB disk, " + t.id + " has " + num_text(t.disk_gib))
   }
-  if (t.cpus > 0.0 && t.cpus < self.req.cpus) || (t.cpu_slots > 0.0 && t.cpu_slots < self.req.cpus) {
+  if (t.cpus > 0.0 && t.cpus < self.req.cpus) || ((t.has_cpu_slots || t.cpu_slots > 0.0) && t.cpu_slots < self.req.cpus) {
     return (
       "REQUIRE_CPUS",
       "needs " + num_text(self.req.cpus) + " cores, " + t.id + " has " + num_text(t.cpus) + " (" + num_text(t.cpu_slots) +

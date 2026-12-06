@@ -16,12 +16,20 @@ import "sched_core"
 
 extern "C" fn exit(code : Int) -> Unit
 
-fn read_stdin(w : World) -> String {
+///| The most stdin a command reads (4 MiB): a bigger input is refused, never held whole.
+let max_stdin : Int = 4194304
+
+fn read_stdin(w : World) -> Option[String] {
   let sb = StringBuilder::new()
+  let mut size = 0
   let mut first = true
   while true {
     match io_read_line(w) {
       Some(line) => {
+        size = size + line.length() + 1
+        if size > max_stdin {
+          return None
+        }
         if !first {
           sb.write_string("\n")
         }
@@ -31,7 +39,7 @@ fn read_stdin(w : World) -> String {
       None => break
     }
   }
-  sb.to_string()
+  Some(sb.to_string())
 }
 
 fn finish(w : World, out : form::Json) -> Unit {
@@ -83,7 +91,14 @@ fn main(w : World) -> Unit {
     }
     return
   }
-  let input = match form::parse_json(read_stdin(w)) {
+  let text = match read_stdin(w) {
+    Some(t) => t
+    None => {
+      bad(w, "stdin is longer than " + max_stdin.to_string() + " bytes")
+      return
+    }
+  }
+  let input = match form::parse_json(text) {
     Ok(v) => v
     Err(e) => {
       bad(w, "stdin is not JSON: " + e)

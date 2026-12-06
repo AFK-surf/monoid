@@ -84,8 +84,11 @@ pub fn decide_json_with_hooks(input : form::Json, hooks : PluginHooks) -> form::
     swarm: jfield(world, "swarmAssignments"),
     hooks: hooks,
     filtered: [],
-    codes: [],
     truncated: false,
+    spill_any: false,
+    spill_all_offline: true,
+    spill_capacity: false,
+    spill_circuit: false,
     tiers_trace: [],
   }
   if policy.mode == "off" {
@@ -267,37 +270,14 @@ pub fn Ctx::branches(self : Ctx, tier : Tier) -> Array[String] {
   out
 }
 
-///| Why the refusals counted since `from` (`codes`, every one, never the trace's cut list) left nothing: "offline"
-///| (all of them a sleeping or offline target), "capacity" (any full slot or cap), "circuit_open", else
-///| "no_candidate".
-pub fn Ctx::spill_reason(self : Ctx, from : Int) -> String {
-  let mut all_offline = true
-  let mut capacity = false
-  let mut circuit = false
-  let mut any = false
-  let mut i = from
-  while i < self.codes.length() {
-    let code = self.codes[i]
-    any = true
-    if code != "TARGET_OFFLINE" && code != "TARGET_SLEEPING" {
-      all_offline = false
-    }
-    if code == "CAPACITY_FULL" || code == "GLOBAL_CAP_REACHED" || code == "CPU_SLOTS_FULL" || code ==
-    "MEMORY_CRITICAL" ||
-    code == "SCREEN_HELD" ||
-    code == "QUEUE_HEAD" {
-      capacity = true
-    }
-    if code == "CIRCUIT_OPEN" {
-      circuit = true
-    }
-    i = i + 1
-  }
-  if any && all_offline {
+///| Why the refusals since the branch began (`reset_spill`) left nothing: "offline" (all of them a sleeping or
+///| offline target), "capacity" (any full slot or cap), "circuit_open", else "no_candidate".
+pub fn Ctx::spill_reason(self : Ctx) -> String {
+  if self.spill_any && self.spill_all_offline {
     "offline"
-  } else if capacity {
+  } else if self.spill_capacity {
     "capacity"
-  } else if circuit {
+  } else if self.spill_circuit {
     "circuit_open"
   } else {
     "no_candidate"
@@ -480,7 +460,7 @@ fn Ctx::place(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
     let reasons : Array[String] = []
     let mut bi = 0
     while bi < pools.length() {
-      let from = self.codes.length()
+      self.reset_spill()
       let found = self.place_in(tier, pools[bi], tols, cs, scorers, fair.penalty, rule.strict_metered_priority)
       if found.length() > 0 {
         self.trace_tier(tier, pools[bi], "matched", "")
@@ -488,7 +468,7 @@ fn Ctx::place(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
         let top = found[0]
         return self.result(rule.id, admit_action(top), Some(top), false, found, found, form::Json::Null, fair.trace)
       }
-      let reason = self.spill_reason(from)
+      let reason = self.spill_reason()
       reasons.push(reason)
       self.trace_tier(tier, pools[bi], "spilled", reason)
       bi = bi + 1

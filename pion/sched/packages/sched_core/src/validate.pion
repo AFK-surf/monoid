@@ -165,6 +165,17 @@ fn Checker::nonneg_field(self : Checker, v : form::Json, path : String, key : St
   }
 }
 
+///| `nonneg_field` with an upper bound.
+fn Checker::capped_field(self : Checker, v : form::Json, path : String, key : String, dflt : Double, most : Double) -> Double {
+  let n = self.nonneg_field(v, path, key, dflt)
+  if n > most {
+    self.err(at(path, key), "E_NUMBER", key + " is at most " + form::json_stringify(form::Json::Num(most)))
+    dflt
+  } else {
+    n
+  }
+}
+
 fn Checker::str_list(self : Checker, v : form::Json, path : String) -> Array[String] {
   match v {
     form::Json::Null => []
@@ -512,13 +523,14 @@ fn Checker::fair_share(self : Checker, v : form::Json) -> form::Json {
   form::Json::Obj([
     ("perRequesterMaxShare", form::Json::Num(share)),
     ("action", form::Json::Str(action)),
-    ("penalty", form::Json::Num(self.nonneg_field(v, p, "penalty", 100.0))),
+    ("penalty", form::Json::Num(self.capped_field(v, p, "penalty", 100.0, 1000000.0))),
   ])
 }
 
 fn Checker::account_policies(self : Checker, v : form::Json) -> form::Json {
   let xs = self.list(v, "accountPolicies")
   let out : Array[form::Json] = []
+  let ids : Array[String] = []
   let mut i = 0
   while i < xs.length() {
     let p = idx("accountPolicies", i)
@@ -527,7 +539,10 @@ fn Checker::account_policies(self : Checker, v : form::Json) -> form::Json {
     let id = self.str_field(x, p, "profileId", "")
     if id == "" {
       self.err(at(p, "profileId"), "E_REQUIRED", "an account policy names a profileId")
+    } else if has_str(ids, id) {
+      self.err(at(p, "profileId"), "E_DUPLICATE_ID", "profile '" + id + "' has two account policies")
     }
+    ids.push(id)
     let e : Array[(String, form::Json)] = [("profileId", form::Json::Str(id))]
     let billing = self.str_field(x, p, "billing", "")
     if billing != "" && billing != "prepaid" && billing != "local" && billing != "metered" {

@@ -101,6 +101,9 @@ pub fn is_finite(d : Double) -> Bool {
 pub fn round4(d : Double) -> Double {
   if !is_finite(d) {
     0.0
+  } else if d >= 100000000000.0 || d <= -100000000000.0 {
+    // (past 1e11, `d * 10000` nears where a double holds no fraction: it is whole enough as it is)
+    d
   } else if d >= 0.0 {
     (d * 10000.0 + 0.5).floor() / 10000.0
   } else {
@@ -356,6 +359,8 @@ pub struct Target {
   mem_pressure : String
   free_cpu_slots : Double
   cpu_slots : Double
+  ///| Whether `capacity.cpuSlots` was given (`0` then means no slot at all).
+  has_cpu_slots : Bool
   reserved_cpu_slots : Double
   queued_tasks : Double
   screen_held_by : String
@@ -400,6 +405,7 @@ pub fn target_of(v : form::Json) -> Target {
     mem_pressure: jstr(usage, "memPressure", "ok"),
     free_cpu_slots: jnum(usage, "freeCpuSlots", slots),
     cpu_slots: slots,
+    has_cpu_slots: jget(cap, "cpuSlots") is Some(form::Json::Num(_)),
     reserved_cpu_slots: jnum(usage, "reservedCpuSlots", 0.0),
     queued_tasks: jnum(usage, "queuedTasks", 0.0),
     screen_held_by: held,
@@ -445,20 +451,23 @@ pub fn account_of(v : form::Json) -> Account {
   let h = jfield(v, "health")
   let id = jstr(v, "id", "")
   let (all, auto, stations) = share_scope_of(jfield(v, "shareScope"))
+  let billing = jstr(v, "billing", "prepaid")
+  let priority = jnum(v, "priority", -1.0)
+  let taints = taints_of(jfield(v, "taints"))
   Account::{
-    raw: v,
+    raw: effective_raw(v, billing, priority, all, auto, stations, taints),
     id: id,
     profile_id: jstr(v, "profileId", id),
     runtime: jstr(v, "runtime", ""),
     models: jstrs(v, "models"),
-    billing: jstr(v, "billing", "prepaid"),
-    priority: jnum(v, "priority", -1.0),
+    billing: billing,
+    priority: if priority >= 0.0 { priority } else { -1.0 },
     host: jstr(v, "hostStationId", ""),
     egress: jstr(v, "egressGroup", ""),
     share_all: all,
     share_auto: auto,
     share_stations: stations,
-    taints: taints_of(jfield(v, "taints")),
+    taints: taints,
     circuit: jstr(h, "circuit", "closed"),
     quota_exhausted: jbool(h, "quotaExhausted", false),
     quota_unavailable: jbool(h, "quotaUnavailable", false),
@@ -797,12 +806,7 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
       }
       let billing = if p.billing != "" { p.billing } else { a.billing }
       let priority = if p.priority >= 0.0 { p.priority } else { a.priority }
-      let raw = with_fields(a.raw, [
-        ("billing", form::Json::Str(billing)),
-        ("priority", if priority >= 0.0 { form::Json::Num(priority) } else { form::Json::Null }),
-        ("shareScope", share_scope_json(all, auto, stations)),
-        ("taints", taints_json(taints)),
-      ])
+      let raw = effective_raw(a.raw, billing, priority, all, auto, stations, taints)
       return Account::{
         raw: raw,
         id: a.id,
@@ -853,6 +857,18 @@ pub fn with_fields(v : form::Json, fields : Array[(String, form::Json)]) -> form
     j = j + 1
   }
   form::Json::Obj(out)
+}
+
+///| The account as CEL and plugins read it: its own JSON with the fields the filters judge by (billing, priority,
+///| share scope, taints) written as they are in force, defaults and policy included, so an account that leaves
+///| `billing` out and one a policy sets to its default read the same.
+pub fn effective_raw(v : form::Json, billing : String, priority : Double, all : Bool, auto : Bool, stations : Array[String], taints : Array[Taint]) -> form::Json {
+  with_fields(v, [
+    ("billing", form::Json::Str(billing)),
+    ("priority", if priority >= 0.0 { form::Json::Num(priority) } else { form::Json::Null }),
+    ("shareScope", share_scope_json(all, auto, stations)),
+    ("taints", taints_json(taints)),
+  ])
 }
 
 pub fn taints_json(ts : Array[Taint]) -> form::Json {

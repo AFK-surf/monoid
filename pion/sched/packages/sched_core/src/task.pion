@@ -41,7 +41,7 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
     let reasons : Array[String] = []
     let mut bi = 0
     while bi < pools.length() {
-      let from = self.codes.length()
+      self.reset_spill()
       let ready : Array[Candidate] = []
       let mut i = 0
       while i < self.targets.length() {
@@ -68,7 +68,7 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
         self.skip_rest(rule, ti)
         return self.result(rule.id, admit_action(best[0]), Some(best[0]), false, best, best, form::Json::Null, fair.trace)
       }
-      let reason = self.spill_reason(from)
+      let reason = self.spill_reason()
       reasons.push(reason)
       self.trace_tier(tier, pools[bi], "spilled", reason)
       bi = bi + 1

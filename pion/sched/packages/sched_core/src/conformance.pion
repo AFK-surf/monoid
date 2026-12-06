@@ -87,6 +87,13 @@ pub fn check_asserts(out : form::Json, asserts : Array[form::Json]) -> Array[Str
   while i < asserts.length() {
     let a = asserts[i]
     let path = jstr(a, "path", "")
+    let checks = (jget(a, "eq") is Some(_)) || (jget(a, "has") is Some(_)) || (jget(a, "lacks") is Some(_)) ||
+    (jget(a, "count") is Some(_))
+    if path == "" || !checks {
+      fails.push("assert " + i.to_string() + " is not {path, eq | has | lacks | count}: " + form::json_stringify(a))
+      i = i + 1
+      continue
+    }
     let got = json_path(out, path)
     let shown = form::json_stringify(form::Json::Arr(got))
     match jget(a, "eq") {

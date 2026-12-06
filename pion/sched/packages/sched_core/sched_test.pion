@@ -290,3 +290,48 @@ test "conformance refuses an empty or misshapen vectors file" {
   sched_must(path_str(run_conformance(parse("{\"version\":1,\"cases\":[]}"), false), "ok") == "false", "zero cases")
   sched_must(path_str(run_conformance(parse("{\"version\":2,\"cases\":[{}]}"), false), "ok") == "false", "version")
 }
+
+test "cel spends steps on object keys and long strings" {
+  let sb = StringBuilder::new()
+  sb.write_string("{")
+  let mut i = 0
+  while i < 600 {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string("\"k" + i.to_string() + "\":" + i.to_string())
+    i = i + 1
+  }
+  sb.write_string("}")
+  let env = [("target", parse("{\"wide\":" + sb.to_string() + "}"))]
+  match cel_holds("target.wide.k599 == 599", env) {
+    Err(e) => sched_must(e.contains("steps"), "a 600-key lookup spends steps: " + e)
+    Ok(_) => panic("looking 600 keys through cost nothing")
+  }
+  sched_must(cel_holds("target.wide.k3 == 3", env) is Ok(true), "a near key is found")
+  let long = StringBuilder::new()
+  i = 0
+  while i < 5000 {
+    long.write_string("y")
+    i = i + 1
+  }
+  let env2 = [("target", parse("{\"id\":\"" + long.to_string() + "\"}"))]
+  match cel_holds("startsWith(target.id, \"y\")", env2) {
+    Err(e) => sched_must(e.contains("4096"), "a 5000-byte scan is refused: " + e)
+    Ok(_) => panic("a 5000-byte string was scanned")
+  }
+  sched_must(cel_holds("contains(target.id, \"z\")", env2) is Err(_), "contains refuses it too")
+}
+
+test "conformance refuses an assert that checks nothing" {
+  let vectors = parse("{\"version\":1,\"cases\":[{\"name\":\"empty\",\"fn\":\"cel_check\",\"input\":{\"expr\":\"nowMs > 0\"},\"assert\":[{}],\"expect\":{\"ok\":true}}]}")
+  let report = run_conformance(vectors, false)
+  sched_must(path_str(report, "ok") == "false", "an empty assert fails its case")
+  let no_check = parse("{\"version\":1,\"cases\":[{\"name\":\"bare\",\"fn\":\"cel_check\",\"input\":{\"expr\":\"nowMs > 0\"},\"assert\":[{\"path\":\"ok\"}],\"expect\":{\"ok\":true}}]}")
+  sched_must(path_str(run_conformance(no_check, false), "ok") == "false", "a path with no check fails its case")
+}
+
+test "round4 keeps very large scores finite" {
+  sched_must(round4(100000000000000000000.0) == 100000000000000000000.0, "1e20 stays")
+  sched_must(round4(-100000000000000000000.0) == -100000000000000000000.0, "-1e20 stays")
+}

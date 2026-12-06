@@ -714,6 +714,38 @@ struct Eval {
   mut steps : Int
 }
 
+///| An object's field, spending a step on every key looked at.
+fn Eval::obj_get(self : Eval, e : Array[(String, form::Json)], key : String) -> Result[Option[form::Json], String] {
+  let mut i = 0
+  while i < e.length() {
+    match self.step() {
+      Ok(_) => ()
+      Err(x) => return Err(x)
+    }
+    if e[i].0 == key {
+      return Ok(Some(e[i].1))
+    }
+    i = i + 1
+  }
+  Ok(None)
+}
+
+///| What reading two strings through costs: refused past `cel_max_string` bytes, else a step per 64 bytes.
+fn Eval::scan(self : Eval, a : String, b : String) -> Result[Unit, String] {
+  if a.length() > cel_max_string || b.length() > cel_max_string {
+    return Err("a string longer than " + cel_max_string.to_string() + " bytes")
+  }
+  let mut n = (a.length() + b.length()) / 64 + 1
+  while n > 0 {
+    match self.step() {
+      Ok(_) => ()
+      Err(x) => return Err(x)
+    }
+    n = n - 1
+  }
+  Ok(())
+}
+
 fn Eval::step(self : Eval) -> Result[Unit, String] {
   self.steps = self.steps + 1
   if self.steps > cel_max_steps {
@@ -818,9 +850,10 @@ fn Eval::run(self : Eval, i : Int) -> Result[form::Json, String] {
   }
   if n.kind == nk_member {
     return match a {
-      form::Json::Obj(e) => match form::json_obj_get(e, n.text) {
-        Some(v) => Ok(v)
-        None => Ok(form::Json::Null)
+      form::Json::Obj(e) => match self.obj_get(e, n.text) {
+        Ok(Some(v)) => Ok(v)
+        Ok(None) => Ok(form::Json::Null)
+        Err(x) => Err(x)
       }
       form::Json::Null => Ok(form::Json::Null)
       _ => Err("'." + n.text + "' of a " + kind_of(a))
@@ -844,9 +877,10 @@ fn Eval::run(self : Eval, i : Int) -> Result[form::Json, String] {
   }
   if n.kind == nk_index {
     return match (a, b) {
-      (form::Json::Obj(e), form::Json::Str(k)) => match form::json_obj_get(e, k) {
-        Some(v) => Ok(v)
-        None => Ok(form::Json::Null)
+      (form::Json::Obj(e), form::Json::Str(k)) => match self.obj_get(e, k) {
+        Ok(Some(v)) => Ok(v)
+        Ok(None) => Ok(form::Json::Null)
+        Err(x) => Err(x)
       }
       (form::Json::Null, _) => Ok(form::Json::Null)
       (form::Json::Arr(xs), form::Json::Num(d)) =>
@@ -864,20 +898,29 @@ fn Eval::run(self : Eval, i : Int) -> Result[form::Json, String] {
 fn Eval::call(self : Eval, name : String, x : form::Json, y : form::Json) -> Result[form::Json, String] {
   if name == "has" {
     return match (x, y) {
-      (form::Json::Obj(e), form::Json::Str(k)) => Ok(form::Json::Bool(form::json_obj_get(e, k) is Some(_)))
+      (form::Json::Obj(e), form::Json::Str(k)) => match self.obj_get(e, k) {
+        Ok(found) => Ok(form::Json::Bool(found is Some(_)))
+        Err(x) => Err(x)
+      }
       (form::Json::Null, form::Json::Str(_)) => Ok(form::Json::Bool(false))
       _ => Err("has(object, string) of a " + kind_of(x) + " and a " + kind_of(y))
     }
   }
   if name == "startsWith" {
     return match (x, y) {
-      (form::Json::Str(s), form::Json::Str(q)) => Ok(form::Json::Bool(s.starts_with(q)))
+      (form::Json::Str(s), form::Json::Str(q)) => match self.scan(s, q) {
+        Ok(_) => Ok(form::Json::Bool(s.starts_with(q)))
+        Err(x) => Err(x)
+      }
       _ => Err("startsWith(string, string) of a " + kind_of(x) + " and a " + kind_of(y))
     }
   }
   if name == "contains" {
     return match (x, y) {
-      (form::Json::Str(s), form::Json::Str(q)) => Ok(form::Json::Bool(s.contains(q)))
+      (form::Json::Str(s), form::Json::Str(q)) => match self.scan(s, q) {
+        Ok(_) => Ok(form::Json::Bool(s.contains(q)))
+        Err(x) => Err(x)
+      }
       (form::Json::Arr(xs), _) => self.member_of(y, xs)
       _ => Err("contains(string|list, value) of a " + kind_of(x) + " and a " + kind_of(y))
     }
@@ -916,18 +959,23 @@ fn Eval::eq(self : Eval, a : form::Json, b : form::Json, depth : Int) -> Result[
       }
       let mut i = 0
       while i < xs.length() {
-        match form::json_obj_get(ys, xs[i].0) {
-          Some(y) => match self.eq(xs[i].1, y, depth + 1) {
+        match self.obj_get(ys, xs[i].0) {
+          Ok(Some(y)) => match self.eq(xs[i].1, y, depth + 1) {
             Ok(true) => ()
             other => return other
           }
-          None => return Ok(false)
+          Ok(None) => return Ok(false)
+          Err(e) => return Err(e)
         }
         i = i + 1
       }
       Ok(true)
     }
     (form::Json::Arr(_), _) | (form::Json::Obj(_), _) | (_, form::Json::Arr(_)) | (_, form::Json::Obj(_)) => Ok(false)
+    (form::Json::Str(x), form::Json::Str(y)) => match self.scan(x, y) {
+      Ok(_) => Ok(x == y)
+      Err(e) => Err(e)
+    }
     _ => Ok(form::json_eq(a, b))
   }
 }
@@ -968,7 +1016,10 @@ fn Eval::binary(self : Eval, op : String, a : form::Json, b : form::Json) -> Res
     return match b {
       form::Json::Arr(xs) => self.member_of(a, xs)
       form::Json::Obj(e) => match a {
-        form::Json::Str(k) => Ok(form::Json::Bool(form::json_obj_get(e, k) is Some(_)))
+        form::Json::Str(k) => match self.obj_get(e, k) {
+          Ok(found) => Ok(form::Json::Bool(found is Some(_)))
+          Err(x) => Err(x)
+        }
         _ => Err("'in' an object by a " + kind_of(a))
       }
       form::Json::Null => Ok(form::Json::Bool(false))

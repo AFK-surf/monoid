@@ -193,30 +193,33 @@ fn add_part(parts : Array[(String, Double)], name : String, v : Double) -> Unit 
   parts.push((name, v))
 }
 
-///| Where an account stands before any score when metered priority is strict: 0 for one paid for already, else
-///| 1 + its `priority` (unset after every set one).
-fn billing_class(c : Candidate) -> Double {
+///| Where an account stands before any score when metered priority is strict: bucket 0 paid for already, 1 metered
+///| with a `priority` (smaller first), 2 metered with none.
+fn strict_bucket(c : Candidate) -> Int {
   match c.account {
     Some(a) =>
     if a.billing != "metered" {
-      0.0
+      0
     } else if a.priority >= 0.0 {
-      1.0 + a.priority
+      1
     } else {
-      1.0e15
+      2
     }
-    None => 0.0
+    None => 0
   }
 }
 
 pub fn candidate_cmp_strict(x : Candidate, y : Candidate) -> Int {
-  let bx = billing_class(x)
-  let by = billing_class(y)
-  if bx < by {
-    return -1
+  let bx = strict_bucket(x)
+  let by = strict_bucket(y)
+  if bx != by {
+    return if bx < by { -1 } else { 1 }
   }
-  if bx > by {
-    return 1
+  if bx == 1 {
+    match (x.account, y.account) {
+      (Some(a), Some(b)) => if a.priority != b.priority { return if a.priority < b.priority { -1 } else { 1 } }
+      _ => ()
+    }
   }
   candidate_cmp(x, y)
 }
