@@ -93,23 +93,23 @@ fn fit_in(bw : Double, bh : Double, fw : Double, fh : Double) -> SRect {
 
 ///|
 fn pointer_input(kind : String, at : (Double, Double), buttons : Int) -> codec::Json {
-  codec::Json::Object(({ let __mbt_pairs_82_16 : Array[(String, codec::Json)] = [("t", codec::Json::String("pointer")), ("kind", codec::Json::String(kind)), ("x", codec::Json::Number(at.0, Option::None)), ("y", codec::Json::Number(at.1, Option::None)), ("buttons", codec::Json::Number(buttons.to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_82_16) }))
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("pointer")), ("kind", codec::Json::String(kind)), ("x", codec::Json::Number(at.0, Option::None)), ("y", codec::Json::Number(at.1, Option::None)), ("buttons", codec::Json::Number(buttons.to_double(), Option::None))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 /// A wheel at `at`, `dx`/`dy` in CSS pixels (positive: scrolls right / down).
 fn wheel_input(at : (Double, Double), dx : Double, dy : Double) -> codec::Json {
-  codec::Json::Object(({ let __mbt_pairs_94_16 : Array[(String, codec::Json)] = [("t", codec::Json::String("wheel")), ("x", codec::Json::Number(at.0, Option::None)), ("y", codec::Json::Number(at.1, Option::None)), ("dx", codec::Json::Number(dx, Option::None)), ("dy", codec::Json::Number(dy, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_94_16) }))
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("wheel")), ("x", codec::Json::Number(at.0, Option::None)), ("y", codec::Json::Number(at.1, Option::None)), ("dx", codec::Json::Number(dx, Option::None)), ("dy", codec::Json::Number(dy, Option::None))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 fn key_input(kind : String, key : String, code : String, mods : Int) -> codec::Json {
-  codec::Json::Object(({ let __mbt_pairs_105_16 : Array[(String, codec::Json)] = [("t", codec::Json::String("key")), ("kind", codec::Json::String(kind)), ("key", codec::Json::String(key)), ("code", codec::Json::String(code)), ("mods", codec::Json::Number(mods.to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_105_16) }))
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("key")), ("kind", codec::Json::String(kind)), ("key", codec::Json::String(key)), ("code", codec::Json::String(code)), ("mods", codec::Json::Number(mods.to_double(), Option::None))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 fn text_input(words : String) -> codec::Json {
-  codec::Json::Object(({ let __mbt_pairs_116_16 : Array[(String, codec::Json)] = [("t", codec::Json::String("text")), ("text", codec::Json::String(words))]; collections::ordered_map_from_array(__mbt_pairs_116_16) }))
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("text")), ("text", codec::Json::String(words))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -435,7 +435,7 @@ fn code_of(ch : Char) -> String {
 fn type_words(send : (codec::Json) -> Unit, held : HeldKeys, words : String) -> Unit {
   let mods = held.take()
   if mods != 0 {
-    { let __mbt_s_436 = words; let __mbt_sn_436 = __mbt_s_436.length(); let mut __mbt_sp_436 = 0; while __mbt_sp_436 < __mbt_sn_436 { let (__mbt_ch_436, __mbt_spn_436) = utf16::cursor_step(__mbt_s_436, __mbt_sp_436); __mbt_sp_436 = __mbt_spn_436; let ch = __mbt_ch_436;
+    { let s = words; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
       if ch == '\n' {
         stroke(send, "Enter", "Enter", mods)
       } else {
@@ -505,7 +505,7 @@ fn ScreenUi::part_in_sight_at(self : ScreenUi, at : Double, foot : Double) -> Op
   if x1 <= x0 || y1 <= y0 {
     Option::None
   } else {
-    Some(({ let __mbt_asc_1 : Part = Part::{ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }; __mbt_asc_1 }))
+    Some(({ let v : Part = Part::{ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }; v }))
   }
 }
 
@@ -556,7 +556,7 @@ fn pad_gain(dp_per_ms : Double) -> Double {
 /// The pace `was` (dp per ms) smoothed with a move of `dist` dp over `dt` ms: each move counts by how long it took
 /// (1 - e^(-dt/τ)), so as many samples a second as come give the same pace. None before: the move's own.
 fn pad_speed(was : Option[Double], dist : Double, dt : Double, tau? : Double) -> Double {
-  let tau = match tau { Some(__mbt_v) => __mbt_v, None => pad_speed_tau }
+  let tau = match tau { Some(x) => x, None => pad_speed_tau }
 
   let now = dist / dt
   match was {

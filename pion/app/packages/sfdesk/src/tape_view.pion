@@ -390,7 +390,7 @@ fn tape_drawn_at(n : view::View) -> Double {
 /// had pulled it), to where the state `change` leaves has it; one way, as long as the furthest goes (a Move: @ui.move_ms),
 /// its end a moment of the tree's timeline.
 fn tape_moves_from(at : Double, change : () -> Unit, velocity_px? : Double) -> Unit {
-  let velocity_px = match velocity_px { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let velocity_px = match velocity_px { Some(v) => v, None => 0.0 }
 
   signals::untracked(fn() {
     let x = tape_x_at(tape_room_now(), at)
@@ -508,7 +508,7 @@ fn tape_left() -> Unit {
 /// `p` brought over at `at`, from where the tape is drawn then: no longer what a finger pulled (if it was), the field of
 /// the page no more in use letting go of the keyboard (what shows of it takes nothing).
 fn tape_to(p : TapePane, at : Double, velocity_px? : Double) -> Unit {
-  let velocity_px = match velocity_px { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let velocity_px = match velocity_px { Some(x) => x, None => 0.0 }
 
   tape_moves_from(at, fn() {
     wide.tape_at.set(p)
@@ -1433,7 +1433,7 @@ fn tape_side_geom(side : view::View) -> SideAt {
   let s = sf::dmax(0.0, col - rail_left() - bar_in_now() - bar_gap_now() - rail_more())
   let top = if side_full_height(false) { 0.0 } else { r.top }
   // (its top row the tape's, its band the bar's, as tape_under says them: side_brand_h)
-  { let __mbt_su_b_1 : SideAt = dock_side_at(false, false, s, col, top, r.foot, 0.0, side.window_h(), Option::None); SideAt::{ box: __mbt_su_b_1.box, laid_w: __mbt_su_b_1.laid_w, rail_w: __mbt_su_b_1.rail_w, block: __mbt_su_b_1.block, ground: apart_ground(), shadow: __mbt_su_b_1.shadow, links: __mbt_su_b_1.links, round: __mbt_su_b_1.round, edge: __mbt_su_b_1.edge, shown: __mbt_su_b_1.shown, brand: side_brand_h(false, r.top), band: 1.0, list_brand: side_brand_h(false, r.top), list_band: 1.0, bar: __mbt_su_b_1.bar, tape: true, glass: __mbt_su_b_1.glass, seen: __mbt_su_b_1.seen } }
+  SideAt::{ ..dock_side_at(false, false, s, col, top, r.foot, 0.0, side.window_h(), Option::None), ground: apart_ground(), brand: side_brand_h(false, r.top), band: 1.0, list_brand: side_brand_h(false, r.top), list_band: 1.0, tape: true }
 }
 
 ///|
@@ -1467,7 +1467,7 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
   let entry_for = fn(r : sfbase::ChatRef) -> Option[(Int, sfbase::Source)] {
     tape_chat_entries_rev.get() |> ignore
     let mut kept : Option[(Int, sfbase::Source)] = Option::None
-    { let __mbt_mit_1461 = collections::ordered_map_iter_lazy(tape_chat_entries); while true { match (__mbt_mit_1461.next)() { Some((k, e)) => {
+    { let it = collections::ordered_map_iter_lazy(tape_chat_entries); while true { match (it.next)() { Some((k, e)) => {
       if e.0.station == r.station && e.0.session == r.session {
         if !sfbase::app.nav.is_kept_left(k) {
           return Some((k, e.1))
@@ -1498,7 +1498,7 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
   let kept_keys = fn() -> Array[String] {
     tape_chat_entries_rev.get() |> ignore
     let ks : Array[String] = []
-    { let __mbt_mit_1492 = collections::ordered_map_iter_lazy(tape_chat_entries); while true { match (__mbt_mit_1492.next)() { Some((k, _)) => {
+    { let it = collections::ordered_map_iter_lazy(tape_chat_entries); while true { match (it.next)() { Some((k, _)) => {
       if sfbase::app.nav.page_of(k) is Some((.Chat(_), _)) {
         ks.push("e:" + k.to_string())
       }
@@ -1510,7 +1510,7 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
     let id = id_sig.untracked()
     let shown = if id.starts_with("e:") {
       let mut found : Option[(sfbase::ChatRef, sfbase::Source)] = Option::None
-      { let __mbt_mit_1504 = collections::ordered_map_iter_lazy(tape_chat_entries); while true { match (__mbt_mit_1504.next)() { Some((k, e)) => {
+      { let it = collections::ordered_map_iter_lazy(tape_chat_entries); while true { match (it.next)() { Some((k, e)) => {
         if "e:" + k.to_string() == id {
           found = Some(e)
         }

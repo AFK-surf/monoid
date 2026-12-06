@@ -17,10 +17,10 @@ import "view"
 /// made, once it has faded out.
 
 pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, mark : Double, syncing : () -> Option[String], delay_ms? : Double, grace_until? : () -> Double, along_row? : Bool, reset_on? : () -> String, loc~ : String = "") -> Unit {
-  let delay_ms = match delay_ms { Some(__mbt_v) => __mbt_v, None => sf::later_ms }
-  let grace_until = match grace_until { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let along_row = match along_row { Some(__mbt_v) => __mbt_v, None => false }
-  let reset_on = match reset_on { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let delay_ms = match delay_ms { Some(x) => x, None => sf::later_ms }
+  let grace_until = match grace_until { Some(x) => x, None => fn() { 0.0 } }
+  let along_row = match along_row { Some(x) => x, None => false }
+  let reset_on = match reset_on { Some(x) => x, None => fn() { "" } }
 
   let mount = fn(host : view::View, on_reset : (Bool) -> Unit, render_slot : (view::View, signals::Signal[String], () -> Bool, motion::NodeWay, motion::NodeWay, motion::NodeWay, signals::Signal[Option[(SyncRest, Double)]]) -> Unit) {
     // (what it said last while it went on: its words once all is here)

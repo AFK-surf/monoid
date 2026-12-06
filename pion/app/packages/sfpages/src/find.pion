@@ -292,7 +292,7 @@ fn find_ask(src : sfbase::Source, station : String, thread : Double, key : Strin
     finding.bringing.set(false)
     return
   }
-  ask_bringing(src, "chat.find", ({ let __mbt_pairs_304_5 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None)), ("query", codec::Json::String(q))]; collections::ordered_map_from_array(__mbt_pairs_304_5) }), // (typed on since, or closed: an answer to what is no longer asked)
+  ask_bringing(src, "chat.find", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None)), ("query", codec::Json::String(q))]; collections::ordered_map_from_array(pairs) }), // (typed on since, or closed: an answer to what is no longer asked)
     fn() { finding.asked.get() == query && finding.chat.untracked() == key }, fn(j, bring) {
       let f = found_of(j)
       // where the reader was, as a message of what is found now (gone: none)
@@ -327,12 +327,12 @@ fn find_ask(src : sfbase::Source, station : String, thread : Double, key : Strin
 /// `answer` (with whether it was the one that brought the rest) while `still()` holds (typed on since, or closed: an
 /// answer to what is no longer asked, let be); `failed` as one fails (its station away, the core an older one).
 pub fn ask_bringing(src : sfbase::Source, call : String, params : collections::OrderedMap[String, codec::Json], still : () -> Bool, answer : (codec::Json, Bool) -> Unit, bringing? : () -> Unit, failed? : () -> Unit) -> Unit {
-  let bringing = match bringing { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let bringing = match bringing { Some(v) => v, None => fn() { } }
+  let failed = match failed { Some(v) => v, None => fn() { } }
 
-  let __mbt_cap_1_answer = answer; let __mbt_cap_1_bringing = bringing; let __mbt_cap_1_call = call; let __mbt_cap_1_failed = failed; let __mbt_cap_1_params = params; let __mbt_cap_1_src = src; let __mbt_cap_1_still = still; ()
+  let still_ = still; ()
 
-  __mbt_local_ask_bringing_ask_1(__mbt_cap_1_answer, __mbt_cap_1_bringing, __mbt_cap_1_call, __mbt_cap_1_failed, __mbt_cap_1_params, __mbt_cap_1_src, __mbt_cap_1_still, false)
+  ask_bringing_ask(answer, bringing, call, failed, params, src, still_, false)
 }
 
 ///|
@@ -379,22 +379,22 @@ pub fn find_position() -> (Int, Int) {
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: find_meta
 
-fn __mbt_local_ask_bringing_ask_1(__mbt_cap_1_answer : (codec::Json, Bool) -> Unit, __mbt_cap_1_bringing : () -> Unit, __mbt_cap_1_call : String, __mbt_cap_1_failed : () -> Unit, __mbt_cap_1_params : collections::OrderedMap[String, codec::Json], __mbt_cap_1_src : sfbase::Source, __mbt_cap_1_still : () -> Bool, bring : Bool) -> Unit {
-  let p = __mbt_cap_1_params.copy()
+fn ask_bringing_ask(answer : (codec::Json, Bool) -> Unit, bringing : () -> Unit, call_ : String, failed : () -> Unit, params : collections::OrderedMap[String, codec::Json], src : sfbase::Source, still : () -> Bool, bring : Bool) -> Unit {
+  let p = params.copy()
   p.set("bring", (if bring { codec::Json::True } else { codec::Json::False }))
-  (__mbt_cap_1_src.call)(__mbt_cap_1_call, codec::Json::Object(p), fn(res) {
-    if !__mbt_cap_1_still() {
+  (src.call)(call_, codec::Json::Object(p), fn(res) {
+    if !still() {
       return
     }
     match res {
       Ok(j) => {
-        __mbt_cap_1_answer(j, bring)
+        answer(j, bring)
         if !bring && !settings::flag(Some(j), "whole") {
-          __mbt_cap_1_bringing()
-          __mbt_local_ask_bringing_ask_1(__mbt_cap_1_answer, __mbt_cap_1_bringing, __mbt_cap_1_call, __mbt_cap_1_failed, __mbt_cap_1_params, __mbt_cap_1_src, __mbt_cap_1_still, true)
+          bringing()
+          ask_bringing_ask(answer, bringing, call_, failed, params, src, still, true)
         }
       }
-      Err(_) => __mbt_cap_1_failed()
+      Err(_) => failed()
     }
   })
 }

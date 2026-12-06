@@ -5,20 +5,20 @@
 
 ///|
 test "read up on a chat's page made as nodes, 大屏, the core 120 ms late: the side panel opened and closed; the message read stays where it is in every frame" {
-  { let __mbt_aa_1 = rs_side(120.0, false); if !(__mbt_aa_1 == []) { panic("assert_eq failed at chat_nodes_read_stays_side_wbtest.mbt:8") } }
+  if !(rs_side(120.0, false) == []) { panic("assert_eq failed at chat_nodes_read_stays_side_wbtest.mbt:8") }
 }
 
 ///|
 test "read up on a chat's page made as nodes, 大屏, the core 400 ms late: the side panel opened and closed; the message read stays where it is in every frame" {
-  { let __mbt_aa_2 = rs_side(400.0, false); if !(__mbt_aa_2 == []) { panic("assert_eq failed at chat_nodes_read_stays_side_wbtest.mbt:13") } }
+  if !(rs_side(400.0, false) == []) { panic("assert_eq failed at chat_nodes_read_stays_side_wbtest.mbt:13") }
 }
 
 ///|
 test "at the end of a chat's page made as nodes, 大屏, the core 120 ms late: the side panel opened and closed; the last row stays over the composer in every frame" {
-  { let __mbt_aa_3 = rs_side(120.0, true); if !(__mbt_aa_3 == []) { panic("assert_eq failed at chat_nodes_read_stays_side_wbtest.mbt:18") } }
+  if !(rs_side(120.0, true) == []) { panic("assert_eq failed at chat_nodes_read_stays_side_wbtest.mbt:18") }
 }
 
 ///|
 test "at the end of a chat's page made as nodes, 大屏, the core 400 ms late: the side panel opened and closed; the last row stays over the composer in every frame" {
-  { let __mbt_aa_4 = rs_side(400.0, true); if !(__mbt_aa_4 == []) { panic("assert_eq failed at chat_nodes_read_stays_side_wbtest.mbt:23") } }
+  if !(rs_side(400.0, true) == []) { panic("assert_eq failed at chat_nodes_read_stays_side_wbtest.mbt:23") }
 }

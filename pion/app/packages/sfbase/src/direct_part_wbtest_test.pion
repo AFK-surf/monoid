@@ -12,10 +12,10 @@ test "direct_part: the app's part call, its offset and length each read's own" {
   drive_keep(p, "played", 5.0, 9000.0)
   p.set("offset", codec::Json::Number(4096.0, Option::None))
   p.set("length", codec::Json::Number(1024.0, Option::None))
-  let said = match codec::parse_json(direct_part("drive.read", p, 9000.0)) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => panic() }
-  { let __mbt_aa_1 = said; let __mbt_aa_2 = codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("drive.read")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String("r")), ("path", codec::Json::String("a.mp4")), ("keep", codec::Json::String("played")), ("mtime", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("size", codec::Json::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None)), ("stream", codec::Json::True)]))), ("size", codec::Json::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None))])); if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at direct_part_wbtest.mbt:11") } }
+  let said = match codec::parse_json(direct_part("drive.read", p, 9000.0)) { Ok(v) => v, Err(_) => panic() }
+  if !(said == codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("drive.read")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String("r")), ("path", codec::Json::String("a.mp4")), ("keep", codec::Json::String("played")), ("mtime", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("size", codec::Json::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None)), ("stream", codec::Json::True)]))), ("size", codec::Json::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None))]))) { panic("assert_eq failed at direct_part_wbtest.mbt:11") }
   // (the part's own params untouched: the app's reader goes on with them)
-  { let __mbt_aa_3 = collections::ordered_map_get_mapkey(p, "offset"); let __mbt_aa_4 = Some(codec::Json::Number(4096.0, Option::None)); if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at direct_part_wbtest.mbt:28") } }
+  if !(collections::ordered_map_get_mapkey(p, "offset") == Some(codec::Json::Number(4096.0, Option::None))) { panic("assert_eq failed at direct_part_wbtest.mbt:28") }
 }
 
 ///|
@@ -30,7 +30,7 @@ test "first_player: the host told the chat's part call, kept with the chat, each
     .views())
   .find_first(fn(l) { l.starts_with("settings \{n.id()} ") }), fn(l) { utf16::exact_view(l, start=utf16::len(("settings \{n.id()} "))) })
 
-  let direct = match codec::parse_json(said.unwrap_or("")) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => panic() }
-  { let __mbt_aa_5 = direct; let __mbt_aa_6 = codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("station.file.part")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String("s1")), ("name", codec::Json::String("clip.mp4")), ("keep", codec::Json::True), ("size", codec::Json::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None)), ("stream", codec::Json::True)]))), ("size", codec::Json::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None))])); if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at direct_part_wbtest.mbt:44") } }
+  let direct = match codec::parse_json(said.unwrap_or("")) { Ok(v) => v, Err(_) => panic() }
+  if !(direct == codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("station.file.part")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String("s1")), ("name", codec::Json::String("clip.mp4")), ("keep", codec::Json::True), ("size", codec::Json::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None)), ("stream", codec::Json::True)]))), ("size", codec::Json::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None))]))) { panic("assert_eq failed at direct_part_wbtest.mbt:44") }
   n.close()
 }

@@ -27,15 +27,15 @@ fn kept(call : String) -> collections::OrderedMap[String, codec::Json] {
       // an answer a line: [call, key, answer]
       let t : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       for line in kept_answers.split("\n") {
-        match (match codec::parse_json(line) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => codec::Json::Null }) {
-          __mbt_mc_5 => match __mbt_mc_5 { codec::Json::Array(__mbt_ap_4) => if __mbt_ap_4.length() == 3 { let __mbt_el_6 = __mbt_ap_4[0]; let __mbt_el_7 = __mbt_ap_4[1]; let __mbt_el_8 = __mbt_ap_4[2]; match (__mbt_el_6, __mbt_el_7, __mbt_el_8) { (codec::Json::String(__mbt_pb_call_1), codec::Json::String(__mbt_pb_key_2), __mbt_pb_answer_3) => { let call = __mbt_pb_call_1; let key = __mbt_pb_key_2; let answer = __mbt_pb_answer_3; match t.get(call) {
+        match (match codec::parse_json(line) { Ok(x) => x, Err(_) => codec::Json::Null }) {
+          j => match j { codec::Json::Array(xs) => if xs.length() == 3 { let el = xs[0]; let item = xs[1]; let first = xs[2]; match (el, item, first) { (codec::Json::String(call0), codec::Json::String(key0), answer0) => { let call = call0; let key = key0; let answer = answer0; match t.get(call) {
             Some(codec::Json::Object(m)) => m.set(key, answer)
             _ => {
               let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
               m.set(key, answer)
               t.set(call, codec::Json::Object(m))
             }
-          } }, _ => match __mbt_mc_5 { _ => () } } } else { match __mbt_mc_5 { _ => () } }, _ => match __mbt_mc_5 { _ => () } }
+          } }, _ => match j { _ => () } } } else { match j { _ => () } }, _ => match j { _ => () } }
         }
       }
       table.v = Some(t)
@@ -134,14 +134,14 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
       let key = params.stringify()
       match collections::ordered_map_get_mapkey(kept("railView"), key) {
         Some(v) => Some(Ok((v, Option::None)))
-        Option::None => not_kept(({ let __mbt_pairs_128_26 : Array[(String, codec::Json)] = [("call", codec::Json::String("railView")), ("prefs", params)]; collections::ordered_map_from_array(__mbt_pairs_128_26) }))
+        Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("railView")), ("prefs", params)]; collections::ordered_map_from_array(pairs) }))
       }
     }
     "markdown" => {
       let text = word(params, "text")
       match collections::ordered_map_get_mapkey(kept("markdown"), text) {
         Some(md) => Some(Ok((codec::Json::Object(collections::ordered_map_from_array([("md", md)])), Option::None)))
-        Option::None => not_kept(({ let __mbt_pairs_135_26 : Array[(String, codec::Json)] = [("call", codec::Json::String("markdown")), ("text", codec::Json::String(text))]; collections::ordered_map_from_array(__mbt_pairs_135_26) }))
+        Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("markdown")), ("text", codec::Json::String(text))]; collections::ordered_map_from_array(pairs) }))
       }
     }
     "code.ink" => {
@@ -149,7 +149,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
       let lang = word(params, "lang")
       match collections::ordered_map_get_mapkey(kept("code.ink"), lang + "\u{1}" + code) {
         Some(ink) => Some(Ok((codec::Json::Object(collections::ordered_map_from_array([("ink", ink)])), Option::None)))
-        Option::None => not_kept(({ let __mbt_pairs_143_26 : Array[(String, codec::Json)] = [("call", codec::Json::String("code.ink")), ("code", codec::Json::String(code)), ("lang", codec::Json::String(lang))]; collections::ordered_map_from_array(__mbt_pairs_143_26) }))
+        Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("code.ink")), ("code", codec::Json::String(code)), ("lang", codec::Json::String(lang))]; collections::ordered_map_from_array(pairs) }))
       }
     }
     "reader.book" => {
@@ -168,7 +168,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
           let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
           match collections::ordered_map_get_mapkey(entry, "answer") {
             Some(codec::Json::Object(a)) =>
-            { { let __mbt_mit_169 = collections::ordered_map_iter_lazy(a); while true { match (__mbt_mit_169.next)() { Some((k, v)) => {
+            { { let it = collections::ordered_map_iter_lazy(a); while true { match (it.next)() { Some((k, v)) => {
               if k != "md" || flag(params, "tree") {
                 out.set(k, v)
               }
@@ -181,7 +181,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
           }
           Some(Ok((codec::Json::Object(out), Option::None)))
         }
-        _ => not_kept(({ let __mbt_pairs_175_23 : Array[(String, codec::Json)] = [("call", codec::Json::String("reader.book")), ("markdown", (if markdown { codec::Json::True } else { codec::Json::False })), ("text", codec::Json::String(text))]; collections::ordered_map_from_array(__mbt_pairs_175_23) }))
+        _ => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("reader.book")), ("markdown", (if markdown { codec::Json::True } else { codec::Json::False })), ("text", codec::Json::String(text))]; collections::ordered_map_from_array(pairs) }))
       }
     }
     // what ⌘K lists of what the app offers (the made-up core says in which language: `lang`), by what is asked as said
@@ -190,7 +190,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
       let key = params.stringify()
       match collections::ordered_map_get_mapkey(kept("commands.find"), key) {
         Some(found) => Some(Ok((found, Option::None)))
-        Option::None => not_kept(({ let __mbt_pairs_183_26 : Array[(String, codec::Json)] = [("call", codec::Json::String("commands.find")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_183_26) }))
+        Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("commands.find")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       }
     }
     // a chat's side panel's tabs (chat-tabs.ts) for a made-up core that keeps them: those shown for what is kept
@@ -201,7 +201,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
       let key = params.stringify()
       match collections::ordered_map_get_mapkey(kept("chat.tabs"), key) {
         Some(v) => Some(Ok((v, Option::None)))
-        Option::None => not_kept(({ let __mbt_pairs_192_26 : Array[(String, codec::Json)] = [("call", codec::Json::String("chat.tabs")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_192_26) }))
+        Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("chat.tabs")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       }
     }
     "browse" => browse_answer(params)
@@ -211,7 +211,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
       let key = params.stringify()
       match collections::ordered_map_get_mapkey(kept("history.tool"), key) {
         Some(v) => Some(Ok((v, Option::None)))
-        Option::None => not_kept(({ let __mbt_pairs_201_26 : Array[(String, codec::Json)] = [("call", codec::Json::String("history.tool")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_201_26) }))
+        Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("history.tool")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       }
     }
     // where a chat's find goes (chat-find.ts): from what was found and where the reader is, which way, what shows
@@ -233,14 +233,14 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
       let key = codec::Json::Object(ask).stringify()
       match collections::ordered_map_get_mapkey(kept("words"), key) {
         Some(v) => Some(Ok((v, Option::None)))
-        Option::None => not_kept(({ let __mbt_pairs_220_26 : Array[(String, codec::Json)] = [("call", codec::Json::String("words")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_220_26) }))
+        Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("words")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       }
     }
     "chat.find.go" => {
       let key = params.stringify()
       match collections::ordered_map_get_mapkey(kept("chat.find.go"), key) {
         Some(v) => Some(Ok((v, Option::None)))
-        Option::None => not_kept(({ let __mbt_pairs_227_26 : Array[(String, codec::Json)] = [("call", codec::Json::String("chat.find.go")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_227_26) }))
+        Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("chat.find.go")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       }
     }
     // what a chat's relay picker shows (relay-pick.ts): from the connects read, what was typed, the bot picked
@@ -249,7 +249,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
       let key = params.stringify()
       match collections::ordered_map_get_mapkey(kept("chat.relayView"), key) {
         Some(v) => Some(Ok((v, Option::None)))
-        Option::None => not_kept(({ let __mbt_pairs_235_26 : Array[(String, codec::Json)] = [("call", codec::Json::String("chat.relayView")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_235_26) }))
+        Option::None => not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("chat.relayView")), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       }
     }
     "reader.text" =>
@@ -273,7 +273,7 @@ pub fn answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Opt
                 Some(m) => (m == "md", utf16::exact_view(key, start=utf16::len(m) + 1))
                 None => (false, key)
               }
-              not_kept(({ let __mbt_pairs_259_28 : Array[(String, codec::Json)] = [("call", codec::Json::String("reader.search")), ("markdown", (if markdown { codec::Json::True } else { codec::Json::False })), ("text", codec::Json::String(text)), ("query", codec::Json::String(query))]; collections::ordered_map_from_array(__mbt_pairs_259_28) }))
+              not_kept(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String("reader.search")), ("markdown", (if markdown { codec::Json::True } else { codec::Json::False })), ("text", codec::Json::String(text)), ("query", codec::Json::String(query))]; collections::ordered_map_from_array(pairs) }))
             }
           }
           _ => Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid")), ("message", codec::Json::String("no such book"))]))))

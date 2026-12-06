@@ -363,9 +363,9 @@ pub fn pending_said(answer : codec::Json) -> String {
 /// with a change of a lock no station took yet (its `pending` row: lock-pending.ts), that row's sentence is said in
 /// `done`'s place, whatever the caller's words, with nothing felt: it is not done yet, and says what it waits for.
 pub fn act(core : Core, what : String, name : String, params : codec::Json, done? : String, then? : (codec::Json) -> Unit, failed? : () -> Unit) -> Unit {
-  let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
-  let then = match then { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let done = match done { Some(x) => x, None => "" }
+  let then = match then { Some(x) => x, None => fn(_) { } }
+  let failed = match failed { Some(x) => x, None => fn() { } }
 
   (core.call)(name, params, fn(r) {
     match r {
@@ -402,7 +402,7 @@ pub fn act(core : Core, what : String, name : String, params : codec::Json, done
 ///|
 /// The workspace's view (`workspace`, still.fail cloud's: its role, members, stations, added, invitations, relays).
 pub fn workspace_view(core : Core, here : Here) -> Read {
-  (core.topic)("workspace", ({ let __mbt_pairs_501_29 : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_501_29) })).get()
+  (core.topic)("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(pairs) })).get()
 }
 
 ///|
@@ -411,7 +411,7 @@ pub fn workspace_view(core : Core, here : Here) -> Read {
 /// row does not carry is one station's page (station_of) or a part of its overview (station_part): a list never holds
 /// each station whole (the user, 2026-11-10: only what the UI shows or may show is subscribed to).
 pub fn stations_of(core : Core, here : Here) -> Read {
-  (core.topic)("stations", ({ let __mbt_pairs_510_28 : Array[(String, codec::Json)] = [("scope", str(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_510_28) })).get()
+  (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(here.workspace))]; collections::ordered_map_from_array(pairs) })).get()
 }
 
 ///|
@@ -719,7 +719,7 @@ fn int_of(s : String, or_else : Int) -> Int {
     return or_else
   }
   let mut n = 0
-  { let __mbt_s_705 = s; let __mbt_sn_705 = __mbt_s_705.length(); let mut __mbt_sp_705 = 0; while __mbt_sp_705 < __mbt_sn_705 { let (__mbt_ch_705, __mbt_spn_705) = utf16::cursor_step(__mbt_s_705, __mbt_sp_705); __mbt_sp_705 = __mbt_spn_705; let ch = __mbt_ch_705;
+  { let str = s; let len = str.length(); let mut at = 0; while at < len { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     if ch < '0' || ch > '9' {
       return or_else
     }
@@ -732,7 +732,7 @@ fn int_of(s : String, or_else : Int) -> Int {
 /// `core` as what a page will show is drawn over it in its bones (@sf.waiting's `sample`: made of made-up words): its
 /// topics say nothing and its calls are never answered, so what is only shown asks the real core for nothing.
 pub fn Core::quiet(self : Core) -> Core {
-  { let __mbt_su_b_1 : Core = self; Core::{ topic: fn(_, _) { signals::computed(fn(_) { Read::{ value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/core.mbt:818:23-818:92@stillfail") }, generation: fn(_, _) { (0, true) }, call: fn(_, _, _) { }, push: __mbt_su_b_1.push, pop: __mbt_su_b_1.pop, in_place: __mbt_su_b_1.in_place, home: __mbt_su_b_1.home, open_chat: __mbt_su_b_1.open_chat, open_drive: __mbt_su_b_1.open_drive, open_folder: __mbt_su_b_1.open_folder, sign_in: __mbt_su_b_1.sign_in, say: __mbt_su_b_1.say, picture: fn(_, _) { "" }, notify_ask: __mbt_su_b_1.notify_ask, push_sync: __mbt_su_b_1.push_sync, under: __mbt_su_b_1.under, version_now: __mbt_su_b_1.version_now, version_tap: __mbt_su_b_1.version_tap, version_check: __mbt_su_b_1.version_check, update_auto_on: __mbt_su_b_1.update_auto_on, local_install: __mbt_su_b_1.local_install, open_link: __mbt_su_b_1.open_link, vault_oauth: __mbt_su_b_1.vault_oauth, open_screen: __mbt_su_b_1.open_screen, pick_picture: __mbt_su_b_1.pick_picture, bars: __mbt_su_b_1.bars, set_bars: __mbt_su_b_1.set_bars, reporting: __mbt_su_b_1.reporting, set_reporting: __mbt_su_b_1.set_reporting, share_card: __mbt_su_b_1.share_card, face_preview: __mbt_su_b_1.face_preview, face_here: __mbt_su_b_1.face_here, face_failed: __mbt_su_b_1.face_failed, own_code_face: __mbt_su_b_1.own_code_face, now: __mbt_su_b_1.now, read_only: __mbt_su_b_1.read_only, devices_on: __mbt_su_b_1.devices_on, move_on: __mbt_su_b_1.move_on, workspaces_on: __mbt_su_b_1.workspaces_on, terminals_on: __mbt_su_b_1.terminals_on } }
+  Core::{ ..self, topic: fn(_, _) { signals::computed(fn(_) { Read::{ value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/core.mbt:818:23-818:92@stillfail") }, generation: fn(_, _) { (0, true) }, call: fn(_, _, _) { }, picture: fn(_, _) { "" } }
 }
 
 ///|

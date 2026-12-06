@@ -60,9 +60,9 @@ pub struct LoginStep {
 /// beside it; then `body` (what it shows now) in the card.
 
 pub fn login_step_card_node(parent : view::View, title : () -> String, body : (view::View) -> Unit, in_sheet? : Bool, glass? : Bool, marked? : Bool, cancel? : (() -> Bool, () -> Unit), loc~ : String = "") -> Unit {
-  let in_sheet = match in_sheet { Some(__mbt_v) => __mbt_v, None => false }
-  let glass = match glass { Some(__mbt_v) => __mbt_v, None => true }
-  let marked = match marked { Some(__mbt_v) => __mbt_v, None => false }
+  let in_sheet = match in_sheet { Some(v) => v, None => false }
+  let glass = match glass { Some(v) => v, None => true }
+  let marked = match marked { Some(v) => v, None => false }
 
   let use_glass = glass && !in_sheet
   parent.box(made_for=loc, fn(room) {

@@ -24,10 +24,10 @@ import "view"
 /// block each, a piece of their card (read the first time: the page as it is while the lock is off, in its bones).
 /// `stint`: the page's time on top, what a station's and a person's picture is asked for on.
 pub fn security_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, stint? : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
-  let stint = match stint { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
+  let stint = match stint { Some(x) => x, None => fn() { 0 } }
 
   let ws = fn() { here().workspace }
-  let topic = fn() { (core.topic)("lock", ({ let __mbt_pairs_27_43 : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_27_43) })).get() }
+  let topic = fn() { (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
   let lock = fn() { topic().value }
   // (the viewer's own devices and the other members, each by its key and where it stands: one computed each for what
   // their blocks read)
@@ -117,7 +117,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       "replaced" => replaced_node(b, core, ws, lock)
       "upgrade" => sf::section_heading_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "titleText") }, loc="src/sfpages/security.mbt:128:22-128:103@stillfail")
       k if k.starts_with(upgrade_key) =>
-      upgrade_line_node(b, core, lock, match utf16::parse_int(({ let __mbt_sl_1 = k; utf16::slice(__mbt_sl_1, utf16::len(upgrade_key), utf16::len(__mbt_sl_1)) })) { Ok(__mbt_ok_160) => __mbt_ok_160, Err(_) => 0 })
+      upgrade_line_node(b, core, lock, match utf16::parse_int(({ let xs = k; utf16::slice(xs, utf16::len(upgrade_key), utf16::len(xs)) })) { Ok(x) => x, Err(_) => 0 })
       "pending" => sf::section_heading_node(b, fn() { settings::text(lock(), "pendingText") }, loc="src/sfpages/security.mbt:131:22-131:87@stillfail")
       k if k.starts_with(pending_key) => pending_node(b, core, ws, lock, utf16::substr(k, start=utf16::len(pending_key), end=utf16::len(k)))
       "mixed-brands" => mixed_brands_node(b)
@@ -511,7 +511,7 @@ fn sec_pending_node(parent : view::View, core : settings::Core, ws : () -> Strin
 /// now, whole on as many lines as it takes: its mark (`icon`, in `ink`) on its first line, why under it (`note`, where it
 /// says one), and what it does under them from where its words start (`acts`, while `acts_shown` says), at either width.
 fn sec_said_line_node(parent : view::View, title : () -> String, icon : () -> String, ink : () -> Int64, note? : () -> String, acts~ : (view::View) -> Unit, acts_shown~ : () -> Bool) -> Unit {
-  let note = match note { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let note = match note { Some(v) => v, None => fn() { "" } }
 
   sf::said_line_node(parent, title, icon, ink, note=note, acts=acts, acts_shown=acts_shown, loc="src/sfpages/security.mbt:624:3-624:74@stillfail")
 }
@@ -575,7 +575,7 @@ fn sec_keyed_at(list : () -> Array[codec::Json], key : (codec::Json) -> String) 
 /// card where it is its foot (card_piece_node's); `under`: what is under the piece in its block instead, by the piece it
 /// is now (the viewer's devices': that room but where the web's note keeps it, sec_web_note_node).
 fn sec_piece_node(b : view::View, at : () -> (Array[codec::Json], collections::OrderedMap[String, Int]), id : String, foot? : Bool, under? : (view::View, () -> sf::CardPiece) -> Unit, make : (view::View, () -> Option[codec::Json], () -> Int) -> Unit) -> Unit {
-  let foot = match foot { Some(__mbt_v) => __mbt_v, None => true }
+  let foot = match foot { Some(x) => x, None => true }
 
   let last : signals::Ref[Option[(sf::CardPiece, codec::Json, Int)]] = signals::ref_new(Option::None)
   let now = fn() {
@@ -727,7 +727,7 @@ fn sec_web_note_node(b : view::View) -> Unit {
 /// of the viewer's own that this device may do something about (`menu`: 续期 where it signs, `can_renew`, a web page's;
 /// 移除, asked first, another of their own) opens a menu of those beside it, a ring at its end while one goes.
 fn sec_device_row_node(row : view::View, core : settings::Core, ws : () -> String, d : () -> Option[codec::Json], can_renew : () -> Bool, menu? : Bool) -> Unit {
-  let menu = match menu { Some(__mbt_v) => __mbt_v, None => false }
+  let menu = match menu { Some(v) => v, None => false }
 
   let id = fn() { settings::text(d(), "id") }
   let name = fn() { settings::text(d(), "nameText") }
@@ -943,7 +943,7 @@ fn turn_off_node(parent : view::View, core : settings::Core, ws : () -> String, 
 /// (`lock.open`); back to 安全 once it is on. Read the first time, a draft made up in its bones.
 pub fn security_open_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let ws = fn() { here().workspace }
-  let topic = fn() { (core.topic)("lockDraft", ({ let __mbt_pairs_1147_48 : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_1147_48) })).get() }
+  let topic = fn() { (core.topic)("lockDraft", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
   let draft = fn() { topic().value }
   let read = fn() { !(draft() is None || settings::flag(draft(), "loading")) }
   sf::page_node(v, fn() { sf::t("web-pages.security.openTitle") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.security.openLead") }, fn() { if read() { ["members", "devices", "stations", "foot"] } else { ["waiting"] } }, fn(b, key) {

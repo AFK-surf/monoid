@@ -46,9 +46,9 @@ import "utf16"
 /// frames drawn as a host draws them; at rest, its frames from then a host's, `period` apart. Its opening's most frame
 /// (made, laid, measured: the gate's `phone home`) printed.
 fn home_again_open(tag : String, period : Double, reduced? : Bool, checks? : Bool, win? : (String, Double, Double, Int, String)) -> (ui::Tester, sfrealsize::RealSizeChanging, sfbase::Source) {
-  let reduced = match reduced { Some(__mbt_v) => __mbt_v, None => false }
-  let checks = match checks { Some(__mbt_v) => __mbt_v, None => true }
-  let win = match win { Some(__mbt_v) => __mbt_v, None => home_again_window }
+  let reduced = match reduced { Some(v2) => v2, None => false }
+  let checks = match checks { Some(v2) => v2, None => true }
+  let win = match win { Some(v2) => v2, None => home_again_window }
 
   let c = sfrealsize::RealSizeChanging::new()
   let (_, w, h, platform, _) = win
@@ -96,7 +96,7 @@ fn home_again_open(tag : String, period : Double, reduced? : Bool, checks? : Boo
 /// frame that did anything printed (from the act, made, let go, laid out, measured, why it was built), then the peak
 /// (the frame most made and laid out), how many frames after it laid out anything, and whether the app was at rest.
 fn home_again_measure(t : ui::Tester, name : String, act : () -> Unit, span? : Double) -> Unit {
-  let span = match span { Some(__mbt_v) => __mbt_v, None => 1500.0 }
+  let span = match span { Some(v2) => v2, None => 1500.0 }
 
   home_again_peak.v = (0, 0, 0)
   t.tree_frames_from_now()
@@ -164,7 +164,7 @@ fn home_again_way(c : sfrealsize::RealSizeChanging, name : String, scope_ : Stri
 /// The bar's places' middles in the phone's window with the notch open (the chats' pages, newchat_wbtest's
 /// bar_places_at's), and its middle's height.
 fn home_again_bar(win? : (String, Double, Double, Int, String)) -> (Array[Double], Double) {
-  let win = match win { Some(__mbt_v) => __mbt_v, None => home_again_window }
+  let win = match win { Some(v) => v, None => home_again_window }
 
   let (_, w, h, _, _) = win
   (collections::arr_map(sfapp::bar_centres(w - 44.0, 1.0, 4), fn(x) { x + 22.0 }), h - 22.0 - 28.0)
@@ -190,7 +190,7 @@ test "home again: a place of the bar tapped from Home at rest, and Home tapped a
         let (xs, y) = home_again_bar()
         let i = if place == "profiles" { 1 } else { 2 }
         home_again_measure(t, "\{tag} home→\{place}", fn() { t.tap(xs[i], y) })
-        halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }} (asked \{place})").to_string())
+        halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked \{place})").to_string())
         // (three-tier list replaces inline 多选 + 账号|概览 segment with 概览/批量管理 collection card -> made=546, laid=419;
         // PR-B4 fill_chip_node + quota_chips_node flattening lowers profiles further -> made=522, laid=395;
         // compact grouped Profiles & Connects rows fit more visible rows with equal-width fill_chip_node(small=true)
@@ -198,12 +198,12 @@ test "home again: a place of the bar tapped from Home at rest, and Home tapped a
         // phone home→connects (366→475 +29.8% made, 257→329 +28.0% laid);
         // station line on workspace profile rows trims initial visible rows in 360×740: phone home→profiles (560→508 made, 405→358 laid);
         // splitting non-window credits/detail onto Line 3 drops empty inline pick boxes (-5 laid, +1 made for sub-foot anchor: 508→509 made, 358→353 laid))
-        { let __mbt_aa_1 = home_again_peak.v; let __mbt_aa_2 = if place == "profiles" { (509, 0, 353) } else { (475, 0, 329) }; let __mbt_aa_3 : String = "\{tag} home→\{place}"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at home_again_test.mbt:196" + ": " + __mbt_aa_3) } }
+        if !(home_again_peak.v == (if place == "profiles" { (509, 0, 353) } else { (475, 0, 329) })) { panic("assert_eq failed at home_again_test.mbt:196: \{tag} home→\{place}") }
         t.run_for(sfapptest::kept_switch_over_ms)
         home_again_measure(t, "\{tag} \{place}→home", fn() { t.tap(xs[0], y) })
-        halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }} (asked chats)").to_string())
+        halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
         // (Home taken back: nothing made; the place put by, 额度 as 连接)
-        { let __mbt_aa_4 = home_again_peak.v; let __mbt_aa_5 = (0, 1, 6); let __mbt_aa_6 : String = "\{tag} \{place}→home"; if !(__mbt_aa_4 == __mbt_aa_5) { panic("assert_eq failed at home_again_test.mbt:201" + ": " + __mbt_aa_6) } }
+        if !(home_again_peak.v == (0, 1, 6)) { panic("assert_eq failed at home_again_test.mbt:201: \{tag} \{place}→home") }
       }
     }
   }
@@ -216,16 +216,16 @@ test "home again: another workspace switched to from Home at rest, and back" {
     let (t, _, src) = home_again_open(tag, rate.1)
     let ws = fn() { signals::untracked(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }) }) }
     let names = signals::untracked(fn() { collections::arr_map(sfbase::workspace_in_view(src).1, fn(w) { w.id }) })
-    halt::println(("home-again \{tag}: workspaces \{names.join(", ")}, in view \{match (ws()) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }}").to_string())
+    halt::println(("home-again \{tag}: workspaces \{names.join(", ")}, in view \{match (ws()) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}").to_string())
     home_again_measure(t, "\{tag} ws1→ws2", fn() {
       collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfpages::switch_workspace(src, "ws2") })
     })
-    halt::println(("home-again \{tag}: in view \{match (ws()) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }}").to_string())
+    halt::println(("home-again \{tag}: in view \{match (ws()) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}").to_string())
     t.run_for(sfapptest::kept_switch_over_ms)
     home_again_measure(t, "\{tag} ws2→ws1", fn() {
       collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfpages::switch_workspace(src, "ws1") })
     })
-    halt::println(("home-again \{tag}: in view \{match (ws()) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }}").to_string())
+    halt::println(("home-again \{tag}: in view \{match (ws()) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}").to_string())
   }
 }
 
@@ -258,35 +258,35 @@ test "home again: the whole chats value arriving again at rest, the same and wit
     let asked = c.ways()[at].1
     let whole = collections::opt_unwrap(sfrealsize::real_size_value("chats", asked))
     // (as a device has it: the core's words parsed anew, every object another with the same in it)
-    let anew = fn() { match codec::parse_json(whole.stringify()) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => whole } }
+    let anew = fn() { match codec::parse_json(whole.stringify()) { Ok(v) => v, Err(_) => whole } }
     home_again_measure(t, "\{tag} chats whole, the same", fn() {
-      home_again_post(t, c, at, codec::Json::Object(({ let __mbt_pairs_258_46 : Array[(String, codec::Json)] = [("value", anew())]; collections::ordered_map_from_array(__mbt_pairs_258_46) })))
+      home_again_post(t, c, at, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("value", anew())]; collections::ordered_map_from_array(pairs) })))
     })
     t.run_for(sfapptest::kept_switch_over_ms)
     // (the pinned day's second row, in view: its title, the keys and order as they were)
     let ops = match codec::parse_json((
       #|[{"path":["days"],"key":["daysAgo"],"patch":-1,"ops":[{"path":["items"],"key":["station","id"],"patch":["ws1/st2","k-willow-3"],"ops":[{"path":["title"],"set":"换了一个标题：升级测试都过了"}]}]}]
-    )) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => codec::Json::Array([]) }
+    )) { Ok(v) => v, Err(_) => codec::Json::Array([]) }
     let changed = match ops {
       codec::Json::Array(o) => core::apply_delta(anew(), o)
       _ => anew()
     }
     home_again_measure(t, "\{tag} chats whole, a row's words", fn() {
-      home_again_post(t, c, at, codec::Json::Object(({ let __mbt_pairs_271_46 : Array[(String, codec::Json)] = [("value", changed)]; collections::ordered_map_from_array(__mbt_pairs_271_46) })))
+      home_again_post(t, c, at, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("value", changed)]; collections::ordered_map_from_array(pairs) })))
     })
     t.run_for(sfapptest::kept_switch_over_ms)
     home_again_measure(t, "\{tag} chats whole, the same again", fn() {
-      home_again_post(t, c, at, codec::Json::Object(({ let __mbt_pairs_275_46 : Array[(String, codec::Json)] = [("value", anew())]; collections::ordered_map_from_array(__mbt_pairs_275_46) })))
+      home_again_post(t, c, at, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("value", anew())]; collections::ordered_map_from_array(pairs) })))
     })
     t.run_for(sfapptest::kept_switch_over_ms)
     // (the list in its bones, as it is before the core has said it (a workspace or a filter come to before it is
     // answered), then the value whole: its rows in the bones' place)
     home_again_measure(t, "\{tag} chats none (bones)", fn() {
-      home_again_post(t, c, at, codec::Json::Object(({ let __mbt_pairs_281_46 : Array[(String, codec::Json)] = [("value", codec::Json::Null)]; collections::ordered_map_from_array(__mbt_pairs_281_46) })))
+      home_again_post(t, c, at, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("value", codec::Json::Null)]; collections::ordered_map_from_array(pairs) })))
     })
     t.run_for(sfapptest::kept_switch_over_ms)
     home_again_measure(t, "\{tag} chats whole after bones", fn() {
-      home_again_post(t, c, at, codec::Json::Object(({ let __mbt_pairs_285_46 : Array[(String, codec::Json)] = [("value", anew())]; collections::ordered_map_from_array(__mbt_pairs_285_46) })))
+      home_again_post(t, c, at, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("value", anew())]; collections::ordered_map_from_array(pairs) })))
     })
     t.run_for(sfapptest::kept_switch_over_ms)
     // (the gate's own: the core's rig's message in the chat, a delta on a row in place)
@@ -308,7 +308,7 @@ fn home_again_moved(st : String, id : String, before : (String, String)) -> code
   let ahead = codec::Json::Array([codec::Json::String(before.0), codec::Json::String(before.1)])
   let key = codec::Json::Array([codec::Json::String("station"), codec::Json::String("id")])
   let items = codec::Json::Array([codec::Json::String("items")])
-  codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_308_18 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("days")])), ("key", codec::Json::Array([codec::Json::String("daysAgo")])), ("patch", codec::Json::Number(0.0, Option::None)), ("ops", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_313_22 : Array[(String, codec::Json)] = [("path", items), ("key", key), ("move", row), ("before", ahead)]; collections::ordered_map_from_array(__mbt_pairs_313_22) })), codec::Json::Object(({ let __mbt_pairs_314_22 : Array[(String, codec::Json)] = [("path", items), ("key", key), ("patch", row), ("ops", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_319_26 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("last"), codec::Json::String("preview")])), ("set", codec::Json::String("好的，已经合进去了。"))]; collections::ordered_map_from_array(__mbt_pairs_319_26) })), codec::Json::Object(({ let __mbt_pairs_320_26 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("last"), codec::Json::String("seq")])), ("set", codec::Json::Number(9001.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_320_26) }))]))]; collections::ordered_map_from_array(__mbt_pairs_314_22) }))]))]; collections::ordered_map_from_array(__mbt_pairs_308_18) }))])
+  codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("days")])), ("key", codec::Json::Array([codec::Json::String("daysAgo")])), ("patch", codec::Json::Number(0.0, Option::None)), ("ops", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("path", items), ("key", key), ("move", row), ("before", ahead)]; collections::ordered_map_from_array(entries) })), codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("path", items), ("key", key), ("patch", row), ("ops", codec::Json::Array([codec::Json::Object(({ let pairs2 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("last"), codec::Json::String("preview")])), ("set", codec::Json::String("好的，已经合进去了。"))]; collections::ordered_map_from_array(pairs2) })), codec::Json::Object(({ let pairs2 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("last"), codec::Json::String("seq")])), ("set", codec::Json::Number(9001.0, Option::None))]; collections::ordered_map_from_array(pairs2) }))]))]; collections::ordered_map_from_array(entries) }))]))]; collections::ordered_map_from_array(pairs) }))])
 }
 
 ///|
@@ -318,7 +318,7 @@ test "home again: a chat not first taken to the top by a message, as a chats del
     let (t, c, _) = home_again_open(tag, rate.1)
     let at = home_again_way(c, "chats", "ws1")
     let today = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "今天" }), fn(w) { w.2.to_int() }) }
-    halt::println(("home-again \{tag}: 今天 drawn at \{repr_array(collections::arr_map(today(), fn(__mbt_dbg_x_0) { (__mbt_dbg_x_0).to_string() }))}").to_string())
+    halt::println(("home-again \{tag}: 今天 drawn at \{repr_array(collections::arr_map(today(), fn(x) { (x).to_string() }))}").to_string())
     // (today's eighth row to its top, the list at its top: the pinned day's 13 rows over both)
     home_again_measure(t, "\{tag} chats delta, today's 8th to its top (out of view)", fn() {
       home_again_post(t, c, at, home_again_moved("ws1/st3", "k-studio-1", ("ws1/st1", "k-maple-0")))
@@ -329,7 +329,7 @@ test "home again: a chat not first taken to the top by a message, as a chats del
     t.run_for(sfapptest::kept_glide_long_ms)
     t.drag(180.0, 600.0, 180.0, 300.0, steps=40)
     t.run_for(sfapptest::kept_glide_long_ms)
-    halt::println(("home-again \{tag}: 今天 drawn at \{repr_array(collections::arr_map(today(), fn(__mbt_dbg_x_0) { (__mbt_dbg_x_0).to_string() }))}").to_string())
+    halt::println(("home-again \{tag}: 今天 drawn at \{repr_array(collections::arr_map(today(), fn(x) { (x).to_string() }))}").to_string())
     home_again_measure(t, "\{tag} chats delta, today's 8th to its top (in view)", fn() {
       home_again_post(t, c, at, home_again_moved("ws1/st2", "k-willow-1", ("ws1/st3", "k-studio-1")))
     })
@@ -348,7 +348,7 @@ test "home again: Home come back to in a taller phone's window, and from a page 
       let (xs, y) = home_again_bar(win=tall)
       let i = if place == "profiles" { 1 } else if place == "connects" { 2 } else { 3 }
       home_again_measure(t, "\{tag} home→\{place}", fn() { t.tap(xs[i], y) })
-      halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }} (asked \{place})").to_string())
+      halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked \{place})").to_string())
       // (three-tier list replaces inline 多选 + 账号|概览 segment with 概览/批量管理 collection card -> made=686, laid=527;
       // PR-B4 fill_chip_node + quota_chips_node flattening lowers tall profiles further -> made=654, laid=495;
       // compact grouped Profiles & Connects rows fit more visible rows in tall viewport:
@@ -371,11 +371,11 @@ test "home again: Home come back to in a taller phone's window, and from a page 
         // the workload card into the tall phone (412×915) initial viewport ahead of rates)
         (508, 0, 423)
       }
-      { let __mbt_aa_7 = home_again_peak.v; let __mbt_aa_8 = first; let __mbt_aa_9 : String = "\{tag} home→\{place}"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at home_again_test.mbt:388" + ": " + __mbt_aa_9) } }
+      if !(home_again_peak.v == first) { panic("assert_eq failed at home_again_test.mbt:388: \{tag} home→\{place}") }
       t.run_for(sfapptest::kept_switch_over_ms)
       home_again_measure(t, "\{tag} \{place}→home", fn() { t.tap(xs[0], y) })
-      halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }} (asked chats)").to_string())
-      { let __mbt_aa_10 = home_again_peak.v; let __mbt_aa_11 = (0, 1, 6); let __mbt_aa_12 : String = "\{tag} \{place}→home"; if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at home_again_test.mbt:392" + ": " + __mbt_aa_12) } }
+      halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
+      if !(home_again_peak.v == (0, 1, 6)) { panic("assert_eq failed at home_again_test.mbt:392: \{tag} \{place}→home") }
     }
     // (the phone's window: Home put back at the stack's root by the shell itself, no finger on the bar)
     for place in ["connects", "usage"] {
@@ -385,13 +385,13 @@ test "home again: Home come back to in a taller phone's window, and from a page 
       t.run_for(sfapptest::kept_switch_over_ms)
       let (xs, y) = home_again_bar()
       home_again_measure(t, "\{tag} home→\{place}", fn() { t.tap(xs[if place == "connects" { 2 } else { 3 }], y) })
-      halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }} (asked \{place})").to_string())
+      halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked \{place})").to_string())
       t.run_for(sfapptest::kept_switch_over_ms)
       home_again_measure(t, "\{tag} \{place}→home, no tap", fn() {
         collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfapp::go_place(t.time(), "chats", [], -1) })
       })
-      halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }} (asked chats)").to_string())
-      { let __mbt_aa_13 = home_again_peak.v; let __mbt_aa_14 = (0, 1, 6); let __mbt_aa_15 : String = "\{tag} \{place}→home, no tap"; if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at home_again_test.mbt:408" + ": " + __mbt_aa_15) } }
+      halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
+      if !(home_again_peak.v == (0, 1, 6)) { panic("assert_eq failed at home_again_test.mbt:408: \{tag} \{place}→home, no tap") }
     }
   }
 }
@@ -408,7 +408,7 @@ test "home again: the bar's place already shown tapped again (no switch), on Hom
   home_again_measure(t, "\{tag} home→connects", fn() { t.tap(xs[2], y) })
   t.run_for(sfapptest::kept_switch_over_ms)
   home_again_measure(t, "\{tag} connects tapped on connects", fn() { t.tap(xs[2], y) })
-  halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }} (asked connects)").to_string())
+  halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked connects)").to_string())
   // (no finger, but from a side as the bar's tap goes: app.switch_way -1, the page coming in sliding as well as fading)
   t.run_for(sfapptest::kept_switch_over_ms)
   home_again_measure(t, "\{tag} connects→home, no tap, from a side", fn() {
@@ -416,7 +416,7 @@ test "home again: the bar's place already shown tapped again (no switch), on Hom
       sfapp::go_place(t.time(), "chats", [["chats", "profiles", "connects", "usage"]], 0)
     })
   })
-  halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }} (asked chats)").to_string())
+  halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
   // (no finger, the press's asking ahead said first as a finger down on the tab says it (bar.mbt's Pressed), then the
   // switch: which of the two lays out the page that goes)
   t.run_for(sfapptest::kept_switch_over_ms)
@@ -442,13 +442,13 @@ test "home again: the bar's place already shown tapped again (no switch), on Hom
   })
   // (a finger's switch lays out what the same switch at an event does: the page leaving is put by as it was, never
   // laid out nowhere first, nav_view's `laid_nowhere`)
-  { let __mbt_aa_16 = home_again_peak.v; let __mbt_aa_17 = (1, 0, 7); let __mbt_aa_18 : String = "home→connects, down then up"; if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at home_again_test.mbt:459" + ": " + __mbt_aa_18) } }
+  if !(home_again_peak.v == (1, 0, 7)) { panic("assert_eq failed at home_again_test.mbt:459: home→connects, down then up") }
   t.run_for(sfapptest::kept_switch_over_ms)
   home_again_measure(t, "\{tag} connects→home, down then up", fn() {
     t.press_at(xs[0], y)
     t.run_for(sfapptest::tap_held_ms)
     t.release(xs[0], y)
   })
-  { let __mbt_aa_19 = home_again_peak.v; let __mbt_aa_20 = (0, 1, 6); let __mbt_aa_21 : String = "connects→home, down then up"; if !(__mbt_aa_19 == __mbt_aa_20) { panic("assert_eq failed at home_again_test.mbt:466" + ": " + __mbt_aa_21) } }
-  halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(__mbt_dbg_o_0) => repr_some(utf16::debug_quote(__mbt_dbg_o_0)), None => "None" }} (asked chats)").to_string())
+  if !(home_again_peak.v == (0, 1, 6)) { panic("assert_eq failed at home_again_test.mbt:466: connects→home, down then up") }
+  halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
 }

@@ -36,7 +36,7 @@ fn browse_answer(ask : codec::Json) -> Option[Result[(codec::Json, Option[Bytes]
       let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("call", codec::Json::String("browse")), ("key", codec::Json::String(key))])
       match ask {
         codec::Json::Object(m) =>
-        { { let __mbt_mit_34 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_34.next)() { Some((k, v)) => {
+        { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
           o.set(k, v)
         }, None => break } } } }
         _ => ()

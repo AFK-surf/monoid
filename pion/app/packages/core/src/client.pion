@@ -223,7 +223,7 @@ struct Later {
 fn Later::now(self : Later) -> Option[codec::Json] {
   let mut v = self.base
   for i, text in self.raw {
-    let msg = match codec::parse_json(text) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => {
+    let msg = match codec::parse_json(text) { Ok(x) => x, Err(_) => {
       self.base = Option::None
       self.raw.clear()
       self.whole = false
@@ -286,11 +286,11 @@ pub fn Sub::followed(self : Sub) -> Sub {
 ///|
 /// What reads it told it changed: a message for it, or its end (`ended`: -1, no version of its own).
 fn Sub::changed(self : Sub, ended? : Bool) -> Unit {
-  let ended = match ended { Some(__mbt_v) => __mbt_v, None => false }
+  let ended = match ended { Some(v) => v, None => false }
 
   if !ended && self.lists.length() > 0 {
     signals::start_batch()
-    { let __mbt_mit_287 = collections::ordered_map_iter_lazy(self.lists); while true { match (__mbt_mit_287.next)() { Some((_, l)) => {
+    { let it = collections::ordered_map_iter_lazy(self.lists); while true { match (it.next)() { Some((_, l)) => {
       match self.told {
         Some(ops) => l.take_ops(ops, self.value)
         Option::None => l.take_whole(self.value)
@@ -403,7 +403,7 @@ pub struct Client {
 /// A client whose messages go out through `send` (one JSON message each).
 /// `send_bytes` sends one with bytes beside it (by default the bytes are dropped: a client that never sends any).
 pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Unit) -> Client {
-  let send_bytes = match send_bytes { Some(__mbt_v) => __mbt_v, None => fn(s, _) { send(s) } }
+  let send_bytes = match send_bytes { Some(x) => x, None => fn(s, _) { send(s) } }
 
   Client::{
     send: send,
@@ -495,7 +495,7 @@ pub fn Client::tells_before(self : Client, f : (String, codec::Json) -> Array[(S
 /// the page's own build, which talks only to a core of that build (web/src/core/worker.ts: its channel by the build,
 /// an older build's worker retiring and its pages loaded again onto the new one).
 pub fn Client::keep(self : Client, f : (String, codec::Json) -> Int, most? : () -> Int) -> Unit {
-  let most = match most { Some(__mbt_v) => __mbt_v, None => fn() { kept_most } }
+  let most = match most { Some(v) => v, None => fn() { kept_most } }
 
   self.keeps = f
   self.kept_most = most
@@ -621,7 +621,7 @@ pub fn Client::conn_id(self : Client) -> Int64 {
 ///|
 /// Returns the current authoritative `authGen` for `workspace` (or global `authGen` when `workspace` is empty).
 pub fn Client::auth_gen_of(self : Client, workspace? : String) -> Int {
-  let workspace = match workspace { Some(__mbt_v) => __mbt_v, None => "" }
+  let workspace = match workspace { Some(v) => v, None => "" }
 
   if workspace == "" {
     self.global_auth_gen
@@ -634,7 +634,7 @@ pub fn Client::auth_gen_of(self : Client, workspace? : String) -> Int {
 ///|
 /// Returns the current authoritative `vaultGen` for `(workspace, vault)`.
 pub fn Client::vault_gen_of(self : Client, workspace : String, vault? : String) -> Int {
-  let vault = match vault { Some(__mbt_v) => __mbt_v, None => "" }
+  let vault = match vault { Some(v) => v, None => "" }
 
   let key = if vault == "" { workspace } else { workspace + "/" + vault }
   let g = collections::ordered_map_get_mapkey(self.vault_gen, key).unwrap_or(0)
@@ -651,7 +651,7 @@ fn Client::recompute_mask_watermarks(self : Client) -> Unit {
   self.masked_ws_agg_gen = 0
   self.masked_vault_gen.clear()
   self.masked_vault_global_gen = 0
-  { let __mbt_mit_638 = collections::ordered_map_iter_lazy(self.mask_entries); while true { match (__mbt_mit_638.next)() { Some((_, entry)) => {
+  { let it = collections::ordered_map_iter_lazy(self.mask_entries); while true { match (it.next)() { Some((_, entry)) => {
     let (scope_, auth_wm, vault_wm, agg_wm) = entry
     match scope_ {
       .Global =>
@@ -702,7 +702,7 @@ fn Client::is_topic_masked(self : Client, topic : codec::Json, auth_gen : Int, v
     if self.masked_ws_agg_gen > 0 && auth_gen <= self.masked_ws_agg_gen {
       return true
     }
-    { let __mbt_mit_689 = collections::ordered_map_iter_lazy(self.masked_ws_gen); while true { match (__mbt_mit_689.next)() { Some((_, wm)) => {
+    { let it = collections::ordered_map_iter_lazy(self.masked_ws_gen); while true { match (it.next)() { Some((_, wm)) => {
       if wm > 0 && auth_gen <= wm {
         return true
       }
@@ -804,7 +804,7 @@ pub fn Client::mask_scope(self : Client, scope_ : AuthScope) -> () -> Unit {
     .Global => {
       let mut m = if self.global_auth_gen > 0 { self.global_auth_gen } else { 1 }
       if self.aggregate_auth_gen > m { m = self.aggregate_auth_gen }
-      { let __mbt_mit_791 = collections::ordered_map_iter_lazy(self.workspace_auth_gen); while true { match (__mbt_mit_791.next)() { Some((_, g)) => {
+      { let it = collections::ordered_map_iter_lazy(self.workspace_auth_gen); while true { match (it.next)() { Some((_, g)) => {
         if g > m { m = g }
       }, None => break } } }
       (m, 0)
@@ -823,7 +823,7 @@ pub fn Client::mask_scope(self : Client, scope_ : AuthScope) -> () -> Unit {
     }
     .VaultAll => {
       let mut m = if self.vault_global_gen > 0 { self.vault_global_gen } else { 1 }
-      { let __mbt_mit_810 = collections::ordered_map_iter_lazy(self.vault_gen); while true { match (__mbt_mit_810.next)() { Some((_, g)) => {
+      { let it = collections::ordered_map_iter_lazy(self.vault_gen); while true { match (it.next)() { Some((_, g)) => {
         if g > m { m = g }
       }, None => break } } }
       (0, m)
@@ -894,7 +894,7 @@ fn call_matches_scope(name : String, ws : String, vault : String, scope_ : AuthS
 ///|
 fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool) -> Unit {
   let kept_drop : Array[String] = []
-  { let __mbt_mit_882 = collections::ordered_map_iter_lazy(self.kept); while true { match (__mbt_mit_882.next)() { Some((k, entry)) => {
+  { let it = collections::ordered_map_iter_lazy(self.kept); while true { match (it.next)() { Some((k, entry)) => {
     if topic_matches_scope_with(entry.3, scope_, self.device_global_policy) {
       kept_drop.push(k)
     }
@@ -906,7 +906,7 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
   // (e.g. `vault.open` after lock). NEVER fail committed write calls (`vault.lock`, `auth.signOut`,
   // `auth.deleteAccount`, `chat.send`) on boundary — Core validates writes before execution.
   let stale_calls : Array[Int] = []
-  { let __mbt_mit_894 = collections::ordered_map_iter_lazy(self.call_auth_ctx); while true { match (__mbt_mit_894.next)() { Some((id, ctx)) => {
+  { let it = collections::ordered_map_iter_lazy(self.call_auth_ctx); while true { match (it.next)() { Some((id, ctx)) => {
     if ctx.6 && call_matches_scope(ctx.1, ctx.2, ctx.3, scope_) {
       stale_calls.push(id)
     }
@@ -916,7 +916,7 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
     let was_stream = collections::ordered_map_contains_mapkey(self.progress, id)
     self.call_auth_ctx.remove(id)
     if was_stream {
-      (self.send)(codec::Json::Object(({ let __mbt_pairs_989_32 : Array[(String, codec::Json)] = [("id", codec::Json::Number(id.to_double(), Option::None)), ("cancel", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_989_32) })).stringify())
+      (self.send)(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::Number(id.to_double(), Option::None)), ("cancel", codec::Json::True)]; collections::ordered_map_from_array(pairs) })).stringify())
     }
     self.answer(id, Err(auth_stale_json()))
   }
@@ -1011,7 +1011,7 @@ fn Client::end_sub_wait(self : Client, id : Int) -> Unit {
 ///|
 fn topic_json(topic : String, params : collections::OrderedMap[String, codec::Json]) -> codec::Json {
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("topic", codec::Json::String(topic))])
-  { let __mbt_mit_999 = collections::ordered_map_iter_lazy(params); while true { match (__mbt_mit_999.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(params); while true { match (it.next)() { Some((k, v)) => {
     m.set(k, v)
   }, None => break } } }
   codec::Json::Object(m)
@@ -1034,7 +1034,7 @@ fn subscribe_key(topic : String, params : collections::OrderedMap[String, codec:
     Some(v) => part('j', v.stringify())
     Option::None => part('s', topic)
   }
-  { let __mbt_mit_1022 = collections::ordered_map_iter_lazy(params); while true { match (__mbt_mit_1022.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(params); while true { match (it.next)() { Some((k, v)) => {
     if k != "topic" {
       part('k', k)
       match v {
@@ -1078,7 +1078,7 @@ fn echo_topic(name : String) -> Option[String] {
 fn Client::echo_of(self : Client, name : String, params : codec::Json) -> Option[Sub] {
   guard echo_topic(name) is Some(topic) else { return Option::None }
   guard params is codec::Json::Object(p) else { return Option::None }
-  { let __mbt_mit_1066 = collections::ordered_map_iter_lazy(self.subs); while true { match (__mbt_mit_1066.next)() { Some((_, s)) => {
+  { let it = collections::ordered_map_iter_lazy(self.subs); while true { match (it.next)() { Some((_, s)) => {
     guard s.topic is codec::Json::Object(t) else { continue }
     if topic_name(s.topic) == topic && collections::ordered_map_get_mapkey(t, "station") == collections::ordered_map_get_mapkey(p, "station") && collections::ordered_map_get_mapkey(t, "form") == collections::ordered_map_get_mapkey(p, "form") {
       return Some(s)
@@ -1092,7 +1092,7 @@ fn Client::echo_of(self : Client, name : String, params : codec::Json) -> Option
 /// so a view can call this every frame. Repeated calls share one direct hold, not independently releasable handles;
 /// `unsubscribe` releases that direct hold, while any graph or legacy readers continue to hold the topic.
 pub fn Client::subscribe(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Sub {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   self.subscribe_as(topic, params, true)
 }
@@ -1100,7 +1100,7 @@ pub fn Client::subscribe(self : Client, topic : String, params? : collections::O
 ///|
 /// Read a topic through the signal graph or a legacy source; unlike `subscribe`, this does not hold a raw Sub.
 pub fn Client::follow_topic(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Sub {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   self.subscribe_as(topic, params, false).followed()
 }
@@ -1180,7 +1180,7 @@ fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
     }
     Option::None => {
       let mut last : Option[Sub] = Option::None
-      { let __mbt_mit_1168 = collections::ordered_map_iter_lazy(self.subs); while true { match (__mbt_mit_1168.next)() { Some((_, o)) => {
+      { let it = collections::ordered_map_iter_lazy(self.subs); while true { match (it.next)() { Some((_, o)) => {
         if o.keeping && !o.gen_expired && o.look == s.look && o.holds() &&
         o.sub_conn == self.conn_id && o.sub_auth_gen == cur_auth && o.sub_vault_gen == cur_vault &&
         collections::opt_map_or(last, true, fn(l) { l.id < o.id }) {
@@ -1211,7 +1211,7 @@ fn Client::from_of(self : Client, t : codec::Json) -> Option[Int] {
   let cur_auth = self.current_auth_gen(t)
   let cur_vault = self.current_vault_gen(t)
   let mut best : Option[Sub] = Option::None
-  { let __mbt_mit_1199 = collections::ordered_map_iter_lazy(self.subs); while true { match (__mbt_mit_1199.next)() { Some((_, s)) => {
+  { let it = collections::ordered_map_iter_lazy(self.subs); while true { match (it.next)() { Some((_, s)) => {
     guard !s.ending && !s.gen_expired && s.sub_conn == self.conn_id && s.sub_auth_gen == cur_auth && s.sub_vault_gen == cur_vault && s.value is Some(_) && s.topic is codec::Json::Object(has) && has.length() == want.length() else { continue }
     let alike = collections::ordered_map_iter_lazy(want).all(fn(kv) { kv.0 == "limit" || collections::ordered_map_get_mapkey(has, kv.0) == Some(kv.1) })
     if alike && collections::ordered_map_get_mapkey(has, "limit") is Some(_) && (best is Option::None || collections::opt_map_or(best, 0, fn(b) { b.id }) < s.id) {
@@ -1243,7 +1243,7 @@ fn Client::watch_retirement(self : Client, s : Sub) -> Unit {
 ///|
 /// Look up an existing subscription without acquiring it.
 pub fn Client::peek_topic(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Option[Sub] {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params))
 }
@@ -1251,7 +1251,7 @@ pub fn Client::peek_topic(self : Client, topic : String, params? : collections::
 ///|
 /// The core generation and whether this topic's retained value came from it. This lookup acquires no subscription.
 pub fn Client::topic_generation(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> (Int, Bool) {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   let fresh = match self.peek_topic(topic, params=params) {
     Some(s) => s.value_generation == self.generation
@@ -1295,7 +1295,7 @@ fn Client::ask(self : Client, s : Sub) -> Unit {
 ///|
 /// Ask for a fresh value while keeping the same Sub and its readers. A new wire id discards replies to the old ask.
 pub fn Client::refresh_topic(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   match collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
     Some(s) => {
@@ -1310,10 +1310,10 @@ pub fn Client::refresh_topic(self : Client, topic : String, params? : collection
       self.subs.set(id, s)
       let pending = self.echo_waits.to_array()
       for p in pending {
-        let (call, __mbt_tup_1) = p; let (sub, answered, seen) = __mbt_tup_1
+        let (call, a) = p; let (sub, answered, seen) = a
         if sub == old_id { self.echo_waits.set(call, (id, answered, seen)) }
       }
-      (self.send)(({ let __mbt_asc_2 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(old_id.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])); __mbt_asc_2 }).stringify())
+      (self.send)(({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(old_id.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])); v }).stringify())
       if s.error is Some(_) {
         s.error = Option::None
         s.changes.set(s.changes.untracked() + 1)
@@ -1344,7 +1344,7 @@ fn Client::came_from(self : Client, s : Sub) -> Unit {
     Some(o) if o.ending && !collections::ordered_map_values_iter(self.subs).any(fn(x) { x.from == Some(f) }) => {
       self.subs.remove(f)
       self.let_go(f, "topic " + topic_name(o.topic))
-      (self.send)(({ let __mbt_asc_3 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(f.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])); __mbt_asc_3 }).stringify())
+      (self.send)(({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(f.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])); v }).stringify())
     }
     _ => ()
   }
@@ -1386,7 +1386,7 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
 ///|
 /// Ends a topic if it was asked, without asking the core for a topic the page never read.
 pub fn Client::unsubscribe_topic(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   match collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
     Some(s) => {
@@ -1402,7 +1402,7 @@ pub fn Client::unsubscribe_topic(self : Client, topic : String, params? : collec
 ///|
 /// A legacy Source reader left; a direct Sub holder and other graph readers retain their interests.
 pub fn Client::leave_topic(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   match collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
     Some(s) => {
@@ -1417,7 +1417,7 @@ pub fn Client::leave_topic(self : Client, topic : String, params? : collections:
 ///|
 /// A graph-owned reader went away. Preserve any legacy untracked hold, and any other graph reader of this Sub.
 pub fn Client::release_topic(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => collections::ordered_map_new() }
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   match collections::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
     Some(s) => {
@@ -1592,8 +1592,8 @@ fn Client::focus_kept(self : Client, params : codec::Json) -> Unit {
 /// call_said), as one said unread by its name (Client::unread). One that reads it says so with an `on_done` that does
 /// something: an empty one is no reader (detlint's `empty-on-done`).
 pub fn Client::call(self : Client, name : String, params? : codec::Json, bytes? : Option[Bytes], on_done? : (Result[codec::Json, codec::Json]) -> Unit) -> Int {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => codec::Json::Object(collections::ordered_map_new()) }
-  let bytes = match bytes { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let params = match params { Some(x) => x, None => codec::Json::Object(collections::ordered_map_new()) }
+  let bytes = match bytes { Some(x) => x, None => Option::None }
 
   if name == "client.reports" {
     self.reports = Some(params)
@@ -1688,7 +1688,7 @@ pub fn Client::call(self : Client, name : String, params? : codec::Json, bytes? 
 /// Calls `name` like `call`, for a call whose answer comes with bytes beside
 /// it (a picture, a file's contents): `on_done` gets them with the answer.
 pub fn Client::call_bytes(self : Client, name : String, params? : codec::Json, on_done~ : (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit) -> Int {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => codec::Json::Object(collections::ordered_map_new()) }
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
 
   self.call(name, params=params, on_done=fn(r) {
     match r {
@@ -1703,8 +1703,8 @@ pub fn Client::call_bytes(self : Client, name : String, params? : codec::Json, o
 /// answer's head, then each piece of its body with the bytes beside it): `on_value` gets each such value and the bytes
 /// beside it, then `on_done` the answer. Returns the call's id (`cancel` stops it).
 pub fn Client::stream(self : Client, name : String, params? : codec::Json, bytes? : Option[Bytes], on_value~ : (codec::Json, Option[Bytes]) -> Unit, on_done? : (Result[codec::Json, codec::Json]) -> Unit) -> Int {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => codec::Json::Object(collections::ordered_map_new()) }
-  let bytes = match bytes { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
+  let bytes = match bytes { Some(v) => v, None => Option::None }
 
   let id = self.next_id
   self.progress.set(id, on_value)
@@ -1727,7 +1727,7 @@ pub fn Client::stream(self : Client, name : String, params? : codec::Json, bytes
 /// Calls `name` like `stream`, for a call whose answer comes with bytes beside it (`station.file` with `progress`: how
 /// much of the file has come, then the file): `on_done` gets them with the answer.
 pub fn Client::stream_bytes(self : Client, name : String, params? : codec::Json, on_value~ : (codec::Json, Option[Bytes]) -> Unit, on_done~ : (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit) -> Int {
-  let params = match params { Some(__mbt_v) => __mbt_v, None => codec::Json::Object(collections::ordered_map_new()) }
+  let params = match params { Some(v) => v, None => codec::Json::Object(collections::ordered_map_new()) }
 
   self.stream(name, params=params, on_value=on_value, on_done=fn(r) {
     match r {
@@ -2125,7 +2125,7 @@ fn Client::text_wire_check(self : Client, text : String, s : Sub) -> WireCheck {
     }
     Option::None => ()
   }
-  let parsed = match codec::parse_json(text) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => return .Corrupt }
+  let parsed = match codec::parse_json(text) { Ok(v) => v, Err(_) => return .Corrupt }
   match parsed {
     codec::Json::Object(m) => if self.msg_stale_for_resolved(m, s, is_device, is_vault) { .Stale } else { .Fresh }
     _ => .Corrupt
@@ -2250,7 +2250,7 @@ pub fn Client::receive(self : Client, text : String) -> Bool {
   if self.later(text) {
     return true
   }
-  let msg = match codec::parse_json(text) { Ok(__mbt_ok_3) => __mbt_ok_3, Err(_) => return false }
+  let msg = match codec::parse_json(text) { Ok(v) => v, Err(_) => return false }
   self.receive_json(msg)
   true
 }
@@ -2258,7 +2258,7 @@ pub fn Client::receive(self : Client, text : String) -> Bool {
 ///|
 /// One message from the core, and the bytes beside it if it has any.
 pub fn Client::receive_json(self : Client, msg : codec::Json, bytes? : Option[Bytes]) -> Unit {
-  let bytes = match bytes { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let bytes = match bytes { Some(v) => v, None => Option::None }
 
   self.beside = bytes
   self.take(msg)
@@ -2302,7 +2302,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
     self.recompute_mask_watermarks()
     match collections::ordered_map_get_mapkey(auth, "scopes") {
       Some(codec::Json::Object(scopes)) =>
-      { { let __mbt_mit_2258 = collections::ordered_map_iter_lazy(scopes); while true { match (__mbt_mit_2258.next)() { Some((ws, val_)) => {
+      { { let it = collections::ordered_map_iter_lazy(scopes); while true { match (it.next)() { Some((ws, val_)) => {
         match val_ {
           codec::Json::Number(d, _) => self.workspace_auth_gen.set(ws, d.to_int())
           _ => ()
@@ -2312,7 +2312,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
     }
     match collections::ordered_map_get_mapkey(auth, "vaults") {
       Some(codec::Json::Object(vaults)) =>
-      { { let __mbt_mit_2268 = collections::ordered_map_iter_lazy(vaults); while true { match (__mbt_mit_2268.next)() { Some((k, val_)) => {
+      { { let it = collections::ordered_map_iter_lazy(vaults); while true { match (it.next)() { Some((k, val_)) => {
         match val_ {
           codec::Json::Number(d, _) => self.vault_gen.set(k, d.to_int())
           _ => ()
@@ -2322,7 +2322,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
     }
     match collections::ordered_map_get_mapkey(auth, "vaultsAll") {
       Some(codec::Json::Object(vaults_all)) =>
-      { { let __mbt_mit_2269 = collections::ordered_map_iter_lazy(vaults_all); while true { match (__mbt_mit_2269.next)() { Some((ws, val_)) => {
+      { { let it = collections::ordered_map_iter_lazy(vaults_all); while true { match (it.next)() { Some((ws, val_)) => {
         match val_ {
           codec::Json::Number(d, _) => self.vaults_all_gen.set(ws, d.to_int())
           _ => ()
@@ -2472,7 +2472,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
       // updates still advance each dependent workspace's own vault watermark.
       match collections::ordered_map_get_mapkey(auth, "dependentVaultGens") {
         Some(codec::Json::Object(dep_vgs)) =>
-        { { let __mbt_mit_2418 = collections::ordered_map_iter_lazy(dep_vgs); while true { match (__mbt_mit_2418.next)() { Some((dep_ws, val_)) => {
+        { { let it = collections::ordered_map_iter_lazy(dep_vgs); while true { match (it.next)() { Some((dep_ws, val_)) => {
           match val_ {
             codec::Json::Number(dvg, _) => {
               let vg = dvg.to_int()
@@ -2514,7 +2514,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
   }
   match collections::ordered_map_get_mapkey(auth, "scopes") {
     Some(codec::Json::Object(scopes)) =>
-    { { let __mbt_mit_2460 = collections::ordered_map_iter_lazy(scopes); while true { match (__mbt_mit_2460.next)() { Some((ws, val_)) => {
+    { { let it = collections::ordered_map_iter_lazy(scopes); while true { match (it.next)() { Some((ws, val_)) => {
       match val_ {
         codec::Json::Number(d, _) => {
           let ag = d.to_int()
@@ -2536,7 +2536,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
   }
   match collections::ordered_map_get_mapkey(auth, "vaultsAll") {
     Some(codec::Json::Object(vaults_all)) =>
-    { { let __mbt_mit_2483 = collections::ordered_map_iter_lazy(vaults_all); while true { match (__mbt_mit_2483.next)() { Some((ws, val_)) => {
+    { { let it = collections::ordered_map_iter_lazy(vaults_all); while true { match (it.next)() { Some((ws, val_)) => {
       match val_ {
         codec::Json::Number(d, _) => {
           let vg = d.to_int()
@@ -2558,7 +2558,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
   }
   match collections::ordered_map_get_mapkey(auth, "vaults") {
     Some(codec::Json::Object(vaults)) =>
-    { { let __mbt_mit_2482 = collections::ordered_map_iter_lazy(vaults); while true { match (__mbt_mit_2482.next)() { Some((k, val_)) => {
+    { { let it = collections::ordered_map_iter_lazy(vaults); while true { match (it.next)() { Some((k, val_)) => {
       match val_ {
         codec::Json::Number(d, _) => {
           let vg = d.to_int()
@@ -2570,7 +2570,7 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
             }
             if !first_handshake && !(first_full && prev == 0) {
               match utf16::find(k, "/") {
-                Some(i) => self.invalidate_scope(AuthScope::Vault(utf16::slice(k, 0, i), ({ let __mbt_sl_4 = k; utf16::slice(__mbt_sl_4, i + 1, utf16::len(__mbt_sl_4)) })))
+                Some(i) => self.invalidate_scope(AuthScope::Vault(utf16::slice(k, 0, i), ({ let xs = k; utf16::slice(xs, i + 1, utf16::len(xs)) })))
                 None => self.invalidate_scope(AuthScope::VaultWorkspace(k))
               }
             }
@@ -2591,7 +2591,7 @@ fn Client::finish_first_handshake(self : Client) -> Unit {
   // First handshake records baseline connection/generations; for any non-device-global sub that already
   // holds a non-kept (`version != -2`) pre-handshake value, clear and re-ask it under the authoritative
   // `conn_id` rather than silently stamping untrusted pre-handshake data as belonging to this connection.
-  { let __mbt_mit_2515 = collections::ordered_map_iter_lazy(self.subs); while true { match (__mbt_mit_2515.next)() { Some((_, s)) => {
+  { let it = collections::ordered_map_iter_lazy(self.subs); while true { match (it.next)() { Some((_, s)) => {
     if !s.ending {
       s.sub_conn = self.conn_id
       s.sub_auth_gen = self.current_auth_gen(s.topic)
@@ -2757,7 +2757,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
         self.end_sub_wait(id)
       }
       // (in the app's words; the reason is the core's own, on_failed)
-      let err = codec::Json::Object(({ let __mbt_pairs_2806_30 : Array[(String, codec::Json)] = [("code", codec::Json::String("core_restarted")), ("message", codec::Json::String(restarted_text.v))]; collections::ordered_map_from_array(__mbt_pairs_2806_30) }))
+      let err = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("code", codec::Json::String("core_restarted")), ("message", codec::Json::String(restarted_text.v))]; collections::ordered_map_from_array(pairs) }))
       for c in calls {
         (c.1)(Err(err))
       }
@@ -3062,7 +3062,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
             _ => ()
           }
           if stale {
-            (self.send)(codec::Json::Object(({ let __mbt_pairs_3111_42 : Array[(String, codec::Json)] = [("id", codec::Json::Number(id.to_double(), Option::None)), ("cancel", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_3111_42) })).stringify())
+            (self.send)(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::Number(id.to_double(), Option::None)), ("cancel", codec::Json::True)]; collections::ordered_map_from_array(pairs) })).stringify())
             self.answer(id, Err(auth_stale_json()))
           } else {
             self.version += 1
@@ -3252,7 +3252,7 @@ pub fn Client::restarted(self : Client) -> Unit {
 pub fn Client::forget_kept(self : Client) -> Unit {
   self.kept.clear()
   // (those let go of whose version the core has not said yet keep nothing either; seal o.keeping)
-  { let __mbt_mit_3171 = collections::ordered_map_iter_lazy(self.subs); while true { match (__mbt_mit_3171.next)() { Some((_, s)) => {
+  { let it = collections::ordered_map_iter_lazy(self.subs); while true { match (it.next)() { Some((_, s)) => {
     if s.keeping {
       s.keeping = false
       s.gen_expired = true
@@ -3335,7 +3335,7 @@ pub fn Client::reset(self : Client) -> Unit {
 fn Client::draft_came(self : Client, sub : Int) -> Unit {
   let over = []
   let seen = []
-  { let __mbt_mit_3253 = collections::ordered_map_iter_lazy(self.echo_waits); while true { match (__mbt_mit_3253.next)() { Some((id, w)) => {
+  { let it = collections::ordered_map_iter_lazy(self.echo_waits); while true { match (it.next)() { Some((id, w)) => {
     let (s, answered, _) = w
     if s == sub {
       if answered {

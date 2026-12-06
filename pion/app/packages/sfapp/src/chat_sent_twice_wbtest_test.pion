@@ -117,7 +117,7 @@ fn st_walk(screen : (String, Double, Double, Int), after : Double, deliver : Dou
       sffixture::fix_core_for.v = 0.0
       (frames, second)
     }
-    _ => { { let __mbt_aa_1 = "no composer's field"; panic("abort: fail at chat_sent_twice_wbtest.mbt:90: " + __mbt_aa_1) } }
+    _ => { { panic("abort: fail at chat_sent_twice_wbtest.mbt:90: no composer's field") } }
   }
 }
 
@@ -150,7 +150,7 @@ fn st_faults(frames : Array[StFrame], second : Int, at : String) -> Array[String
   }
   let before = frames[second]
   let high : collections::OrderedMap[String, Double] = collections::ordered_map_new()
-  { let __mbt_mit_150 = collections::ordered_map_iter_lazy(before.over); while true { match (__mbt_mit_150.next)() { Some((k, y)) => {
+  { let it = collections::ordered_map_iter_lazy(before.over); while true { match (it.next)() { Some((k, y)) => {
     high.set(k, y)
   }, None => break } } }
   // (the agent's line against the composer's top, frame by frame from the one before the press, where it shows: it may
@@ -199,7 +199,7 @@ fn st_faults(frames : Array[StFrame], second : Int, at : String) -> Array[String
   for i in (second + 1)..<frames.length() {
     let f = frames[i]
     let here = "\{at}, frame \{i} at \{dmath::format_double_shortest(f.at - before.at)} after the second press"
-    { let __mbt_mit_201 = collections::ordered_map_iter_lazy(f.over); while true { match (__mbt_mit_201.next)() { Some((k, y)) => {
+    { let it = collections::ordered_map_iter_lazy(f.over); while true { match (it.next)() { Some((k, y)) => {
       match collections::ordered_map_get_mapkey(high, k) {
         Some(h) => {
           if y > h + 0.01 {
@@ -243,7 +243,7 @@ fn st_cases(after : Double, cases : Array[(Double, Double)]) -> Unit {
     halt::println(("SENTTWICE " + b).to_string())
   }
   if bad.length() > 0 {
-    { let __mbt_aa_2 = "\{bad.length()} faults: " + collections::array_slice_clamp(bad, 0, collections::int_min(bad.length(), 8)).join("; "); panic("abort: fail at chat_sent_twice_wbtest.mbt:235: " + __mbt_aa_2) }
+    panic("abort: fail at chat_sent_twice_wbtest.mbt:235: " + ("\{bad.length()} faults: " + collections::array_slice_clamp(bad, 0, collections::int_min(bad.length(), 8)).join("; ")))
   }
 }
 
@@ -285,9 +285,9 @@ test "words sent while the words sent before still stand in the field they set o
       tap_send(t)
       // (each frame drawn on to rest: words over words fail the Tester as they are drawn)
       t.run_shown(ui::move_most_ms + 1000.0)
-      { let __mbt_aa_4 = st_row(st_first) is Some(_) && st_row(st_second) is Some(_); if !(__mbt_aa_4) { panic("assertion failed at chat_sent_twice_wbtest.mbt:275: expected true") } }
+      if !(st_row(st_first) is Some(_) && st_row(st_second) is Some(_)) { panic("assertion failed at chat_sent_twice_wbtest.mbt:275: expected true") }
     }
-    _ => { { let __mbt_aa_3 = "no composer's field"; panic("abort: fail at chat_sent_twice_wbtest.mbt:264: " + __mbt_aa_3) } }
+    _ => { { panic("abort: fail at chat_sent_twice_wbtest.mbt:264: no composer's field") } }
   }
 }
 
@@ -306,7 +306,7 @@ fn st_composer_open() -> ui::Tester {
       t.tap(fx + fw / 2.0, fy + fh / 2.0)
       t
     }
-    _ => { { let __mbt_aa_5 = "no composer's field"; panic("abort: fail at chat_sent_twice_wbtest.mbt:287: " + __mbt_aa_5) } }
+    _ => { { panic("abort: fail at chat_sent_twice_wbtest.mbt:287: no composer's field") } }
   }
 }
 
@@ -321,7 +321,7 @@ test "words sent as the composer still grows for a line just begun: its height s
   tap_send(t)
   // (each frame drawn on to rest: a height stopped dead or gone back fails the Tester as it is drawn)
   t.run_shown(ui::move_most_ms + 1000.0)
-  { let __mbt_aa_6 = st_row(st_first) is Some(_); if !(__mbt_aa_6) { panic("assertion failed at chat_sent_twice_wbtest.mbt:303: expected true") } }
+  if !(st_row(st_first) is Some(_)) { panic("assertion failed at chat_sent_twice_wbtest.mbt:303: expected true") }
 }
 
 ///|
@@ -333,5 +333,5 @@ test "words of two lines sent with the cursor gone from the composer: its foot c
   t.run_for(ui::move_most_ms)
   tap_send(t)
   t.run_shown(ui::move_most_ms + 1000.0)
-  { let __mbt_aa_7 = st_row(st_first) is Some(_); if !(__mbt_aa_7) { panic("assertion failed at chat_sent_twice_wbtest.mbt:315: expected true") } }
+  if !(st_row(st_first) is Some(_)) { panic("assertion failed at chat_sent_twice_wbtest.mbt:315: expected true") }
 }

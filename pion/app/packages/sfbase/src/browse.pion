@@ -97,7 +97,7 @@ pub fn browse_view_of(v : Option[codec::Json]) -> Option[BrowseView] {
       let folders : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
       match settings::field(v, "folders") {
         Some(codec::Json::Object(m)) =>
-        { { let __mbt_mit_95 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_95.next)() { Some((k, x)) => {
+        { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, x)) => {
           folders.set(k, words_of(x))
         }, None => break } } } }
         _ => ()
@@ -105,7 +105,7 @@ pub fn browse_view_of(v : Option[codec::Json]) -> Option[BrowseView] {
       let widths : collections::OrderedMap[String, Double] = collections::ordered_map_new()
       match settings::field(v, "widths") {
         Some(codec::Json::Object(m)) =>
-        { { let __mbt_mit_103 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_103.next)() { Some((k, x)) => {
+        { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, x)) => {
           match x {
             codec::Json::Number(n, _) => widths.set(k, n)
             _ => ()
@@ -131,7 +131,7 @@ pub fn browse_view_of(v : Option[codec::Json]) -> Option[BrowseView] {
 /// Where a place is, as its topic and its calls say it (`owner`: page or tab; `place`: the client's own name for this
 /// one; `view`: columns, tree or list; `write`: names changed and things deleted there).
 pub fn browse_where(owner : String, place : String, view : String, station : String, root : String, path : String, write? : Bool) -> collections::OrderedMap[String, codec::Json] {
-  let write = match write { Some(__mbt_v) => __mbt_v, None => false }
+  let write = match write { Some(v) => v, None => false }
 
   let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("owner", codec::Json::String(owner)), ("place", codec::Json::String(place)), ("view", codec::Json::String(view)), ("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path))])
   if write {

@@ -44,10 +44,10 @@ fn keyed_key(m : codec::Json) -> String {
 ///|
 /// Where chat_body_keyed's rows of chat value `chat` are not chat_body_rows' of it made whole.
 fn keyed_faults(chat : codec::Json, name : String, sending? : Array[sfbase::LocalSent]) -> Array[String] {
-  let sending = match sending { Some(__mbt_v) => __mbt_v, None => [] }
+  let sending = match sending { Some(v) => v, None => [] }
 
   let whole = sfbase::chat_view_made(chat)
-  let head = { let __mbt_su_b_1 : sfbase::ChatView = whole; sfbase::ChatView::{ title: __mbt_su_b_1.title, thread: __mbt_su_b_1.thread, unread: __mbt_su_b_1.unread, people: __mbt_su_b_1.people, agents: __mbt_su_b_1.agents, messages: [], elsewhere: __mbt_su_b_1.elsewhere, more: __mbt_su_b_1.more, newer: __mbt_su_b_1.newer, first_entry: __mbt_su_b_1.first_entry, last_entry: __mbt_su_b_1.last_entry, older: __mbt_su_b_1.older, older_failed: __mbt_su_b_1.older_failed, letters: __mbt_su_b_1.letters, at: __mbt_su_b_1.at, at_offset: __mbt_su_b_1.at_offset, unread_line: __mbt_su_b_1.unread_line, unread_above: __mbt_su_b_1.unread_above, outbox: __mbt_su_b_1.outbox, joins_until: __mbt_su_b_1.joins_until, offline: __mbt_su_b_1.offline, offline_note: __mbt_su_b_1.offline_note, updating: __mbt_su_b_1.updating, moving: __mbt_su_b_1.moving, move_failed: __mbt_su_b_1.move_failed, cache_cold: __mbt_su_b_1.cache_cold, state: __mbt_su_b_1.state, state_ask: __mbt_su_b_1.state_ask, ask_clear: __mbt_su_b_1.ask_clear, archived: __mbt_su_b_1.archived, archivable: __mbt_su_b_1.archivable, pending: __mbt_su_b_1.pending, key: __mbt_su_b_1.key, asks: __mbt_su_b_1.asks, station_update: __mbt_su_b_1.station_update, me: __mbt_su_b_1.me, tabs: __mbt_su_b_1.tabs, cc: __mbt_su_b_1.cc, screens: __mbt_su_b_1.screens, opener: __mbt_su_b_1.opener, openers: __mbt_su_b_1.openers, opened: __mbt_su_b_1.opened, opened_text: __mbt_su_b_1.opened_text, project: __mbt_su_b_1.project, project_locked: __mbt_su_b_1.project_locked, tags: __mbt_su_b_1.tags, projects: __mbt_su_b_1.projects, projects_writable: __mbt_su_b_1.projects_writable } }
+  let head = sfbase::ChatView::{ ..whole, messages: [] }
   let msgs = sfbase::chat_messages_of(keyed_of(chat))
   let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_keyed_wbtest.mbt:40:13-40:43@stillfail")
   let keyed = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, fn() { head }, msgs, sending=fn() { sending })
@@ -57,7 +57,7 @@ fn keyed_faults(chat : codec::Json, name : String, sending? : Array[sfbase::Loca
   watch.read(fn() {
     let keys = (keyed.keys)()
     if keys != made.keys {
-      faults.push("\{name}: keys \{repr_array(collections::arr_map(keys, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))} for \{repr_array(collections::arr_map(made.keys, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}")
+      faults.push("\{name}: keys \{repr_array(collections::arr_map(keys, fn(x) { utf16::debug_quote(x) }))} for \{repr_array(collections::arr_map(made.keys, fn(x) { utf16::debug_quote(x) }))}")
     }
     for k in made.keys {
       match ((keyed.row)(k), collections::ordered_map_get_mapkey(made.rows, k)) {
@@ -92,7 +92,7 @@ fn keyed_faults(chat : codec::Json, name : String, sending? : Array[sfbase::Loca
 fn keyed_with(chat : codec::Json, fields : collections::OrderedMap[String, codec::Json]) -> codec::Json {
   guard chat is codec::Json::Object(o) else { return chat }
   let out = o.copy()
-  { let __mbt_mit_84 = collections::ordered_map_iter_lazy(fields); while true { match (__mbt_mit_84.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(fields); while true { match (it.next)() { Some((k, v)) => {
     out.set(k, v)
   }, None => break } } }
   codec::Json::Object(out)
@@ -119,7 +119,7 @@ test "a chat's rows by key are its rows made whole" {
       m7.set("joined", codec::Json::True)
       ms[7] = codec::Json::Object(m7)
       let m3 = m3.copy()
-      m3.set("elsewhere", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_108_47 : Array[(String, codec::Json)] = [("key", codec::Json::String("e1")), ("text", codec::Json::String("去了 Slack"))]; collections::ordered_map_from_array(__mbt_pairs_108_47) }))]))
+      m3.set("elsewhere", codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("e1")), ("text", codec::Json::String("去了 Slack"))]; collections::ordered_map_from_array(pairs) }))]))
       ms[3] = codec::Json::Object(m3)
       // (agents' long answers: one in pieces of its paragraphs, one of a table's rows, its pieces worked out of its JSON
       // as of it read whole; one a card is drawn in the place of, and a system line, in none)
@@ -128,64 +128,64 @@ test "a chat's rows by key are its rows made whole" {
         let m = m.copy()
         m.set("text", codec::Json::String(long))
         m.set("md", md)
-        { let __mbt_mit_120 = collections::ordered_map_iter_lazy(fields); while true { match (__mbt_mit_120.next)() { Some((k, v)) => {
+        { let it = collections::ordered_map_iter_lazy(fields); while true { match (it.next)() { Some((k, v)) => {
           m.set(k, v)
         }, None => break } } }
         ms[i] = codec::Json::Object(m)
 
       }) }
-      (match long_of(8, collections::ordered_map_new()) { Ok(__mbt_ok_5) => __mbt_ok_5, Err(__mbt_err_6) => panic((__mbt_err_6).to_string()) })
+      (match long_of(8, collections::ordered_map_new()) { Ok(x) => x, Err(e) => panic((e).to_string()) })
       let row = fn(n : Int) -> codec::Json { codec::Json::Array([codec::Json::String("tr"), codec::Json::Array([codec::Json::Array([codec::Json::String("td"), codec::Json::Array([codec::Json::String("格\{n}")])])])]) }
-      (match long_of(6, ({ let __mbt_pairs_125_21 : Array[(String, codec::Json)] = [("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("表前")])]), codec::Json::Array([codec::Json::String("table"), codec::Json::Array(collections::arr_makei(9, row))])]))]; collections::ordered_map_from_array(__mbt_pairs_125_21) })) { Ok(__mbt_ok_7) => __mbt_ok_7, Err(__mbt_err_8) => panic((__mbt_err_8).to_string()) })
-      (match long_of(10, ({ let __mbt_pairs_126_22 : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("vault")), ("vaultAsk", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("钥匙"))])))])))]; collections::ordered_map_from_array(__mbt_pairs_126_22) })) { Ok(__mbt_ok_9) => __mbt_ok_9, Err(__mbt_err_10) => panic((__mbt_err_10).to_string()) })
-      (match long_of(4, ({ let __mbt_pairs_127_21 : Array[(String, codec::Json)] = [("system", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_127_21) })) { Ok(__mbt_ok_11) => __mbt_ok_11, Err(__mbt_err_12) => panic((__mbt_err_12).to_string()) })
-      let base = keyed_with(chat, ({ let __mbt_pairs_128_31 : Array[(String, codec::Json)] = [("messages", codec::Json::Array(ms))]; collections::ordered_map_from_array(__mbt_pairs_128_31) }))
+      (match long_of(6, ({ let pairs : Array[(String, codec::Json)] = [("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("表前")])]), codec::Json::Array([codec::Json::String("table"), codec::Json::Array(collections::arr_makei(9, row))])]))]; collections::ordered_map_from_array(pairs) })) { Ok(x) => x, Err(e) => panic((e).to_string()) })
+      (match long_of(10, ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("vault")), ("vaultAsk", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("钥匙"))])))])))]; collections::ordered_map_from_array(pairs) })) { Ok(x) => x, Err(e) => panic((e).to_string()) })
+      (match long_of(4, ({ let pairs : Array[(String, codec::Json)] = [("system", codec::Json::True)]; collections::ordered_map_from_array(pairs) })) { Ok(x) => x, Err(e) => panic((e).to_string()) })
+      let base = keyed_with(chat, ({ let pairs : Array[(String, codec::Json)] = [("messages", codec::Json::Array(ms))]; collections::ordered_map_from_array(pairs) }))
       // (those in slices in it, and those not: a key each all the same)
       let whole = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, sfbase::chat_view_made(base), sfbase::entries_of(sfbase::chat_view_made(base)), [])
       let slices = fn(k : String) { collections::opt_map_or(collections::ordered_map_get_mapkey(whole.rows, k), 0, fn(r) { r.slices }) }
-      { let __mbt_aa_4 = slices("m:t9") >= 3 && slices("m:t7") >= 4; let __mbt_aa_5 : String = "\{slices("m:t9")} \{slices("m:t7")}"; if !(__mbt_aa_4) { panic("assertion failed at chat_body_keyed_wbtest.mbt:132: " + __mbt_aa_5) } }
-      { let __mbt_aa_6 = (slices("m:t11"), slices("m:t5"), slices("m:t6")); let __mbt_aa_7 = (1, 1, 1); if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:133") } }
-      { let __mbt_aa_8 = !collections::arr_iter(whole.keys).any(fn(k) { k.contains("#") }); let __mbt_aa_9 : String = "\{repr_array(collections::arr_map(whole.keys, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_8) { panic("assertion failed at chat_body_keyed_wbtest.mbt:134: " + __mbt_aa_9) } }
+      if !(slices("m:t9") >= 3 && slices("m:t7") >= 4) { panic("assertion failed at chat_body_keyed_wbtest.mbt:132: \{slices("m:t9")} \{slices("m:t7")}") }
+      if !((slices("m:t11"), slices("m:t5"), slices("m:t6")) == (1, 1, 1)) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:133") }
+      if !(!collections::arr_iter(whole.keys).any(fn(k) { k.contains("#") })) { panic("assertion failed at chat_body_keyed_wbtest.mbt:134: \{repr_array(collections::arr_map(whole.keys, fn(x) { utf16::debug_quote(x) }))}") }
       let faults : Array[String] = []
       faults.extend(keyed_faults(base, "plain"))
 
-      faults.extend(keyed_faults(keyed_with(base, ({ let __mbt_pairs_137_47 : Array[(String, codec::Json)] = [("unreadLine", codec::Json::Number(6.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_137_47) })), "unread line"))
+      faults.extend(keyed_faults(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("unreadLine", codec::Json::Number(6.0, Option::None))]; collections::ordered_map_from_array(pairs) })), "unread line"))
 
-      faults.extend(keyed_faults(keyed_with(base, ({ let __mbt_pairs_138_47 : Array[(String, codec::Json)] = [("unreadLine", codec::Json::Number(1.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_138_47) })), "unread line first"))
+      faults.extend(keyed_faults(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("unreadLine", codec::Json::Number(1.0, Option::None))]; collections::ordered_map_from_array(pairs) })), "unread line first"))
 
-      faults.extend(keyed_faults(keyed_with(base, ({ let __mbt_pairs_139_47 : Array[(String, codec::Json)] = [("more", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_139_47) })), "more"))
+      faults.extend(keyed_faults(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("more", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), "more"))
 
-      faults.extend(keyed_faults(keyed_with(base, ({ let __mbt_pairs_140_47 : Array[(String, codec::Json)] = [("more", codec::Json::True), ("older", codec::Json::String("failed")), ("olderFailed", codec::Json::String("x"))]; collections::ordered_map_from_array(__mbt_pairs_140_47) })), "older failed"))
+      faults.extend(keyed_faults(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("more", codec::Json::True), ("older", codec::Json::String("failed")), ("olderFailed", codec::Json::String("x"))]; collections::ordered_map_from_array(pairs) })), "older failed"))
 
-      faults.extend(keyed_faults(keyed_with(base, ({ let __mbt_pairs_141_47 : Array[(String, codec::Json)] = [("newer", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_141_47) })), "newer"))
+      faults.extend(keyed_faults(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("newer", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), "newer"))
 
-      faults.extend(keyed_faults(keyed_with(base, ({ let __mbt_pairs_142_47 : Array[(String, codec::Json)] = [("stateText", codec::Json::String("等你")), ("stateLead", codec::Json::String("need"))]; collections::ordered_map_from_array(__mbt_pairs_142_47) })), "state"))
+      faults.extend(keyed_faults(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("stateText", codec::Json::String("等你")), ("stateLead", codec::Json::String("need"))]; collections::ordered_map_from_array(pairs) })), "state"))
 
-      faults.extend(keyed_faults(keyed_with(base, ({ let __mbt_pairs_145_24 : Array[(String, codec::Json)] = [("agents", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_147_24 : Array[(String, codec::Json)] = [("key", codec::Json::String("a1")), ("name", codec::Json::String("Claude")), ("status", codec::Json::String("running"))]; collections::ordered_map_from_array(__mbt_pairs_147_24) }))]))]; collections::ordered_map_from_array(__mbt_pairs_145_24) })), "at work"))
+      faults.extend(keyed_faults(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("agents", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("key", codec::Json::String("a1")), ("name", codec::Json::String("Claude")), ("status", codec::Json::String("running"))]; collections::ordered_map_from_array(entries) }))]))]; collections::ordered_map_from_array(pairs) })), "at work"))
 
-      faults.extend(keyed_faults(keyed_with(base, ({ let __mbt_pairs_153_47 : Array[(String, codec::Json)] = [("messages", codec::Json::Array([]))]; collections::ordered_map_from_array(__mbt_pairs_153_47) })), "empty"))
+      faults.extend(keyed_faults(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("messages", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) })), "empty"))
 
-      faults.extend(keyed_faults(keyed_with(base, ({ let __mbt_pairs_156_24 : Array[(String, codec::Json)] = [("elsewhere", codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_156_65 : Array[(String, codec::Json)] = [("key", codec::Json::String("e0")), ("text", codec::Json::String("前"))]; collections::ordered_map_from_array(__mbt_pairs_156_65) }))]))]; collections::ordered_map_from_array(__mbt_pairs_156_24) })), "elsewhere before"))
+      faults.extend(keyed_faults(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("elsewhere", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("key", codec::Json::String("e0")), ("text", codec::Json::String("前"))]; collections::ordered_map_from_array(entries) }))]))]; collections::ordered_map_from_array(pairs) })), "elsewhere before"))
 
       // (what was sent from here: on its way, after the outbox; taken over by the core's message after the newest there
       // as it was sent; taken over by the core's outbox entry; one joined, the row before it followed)
       let sent = fn(id : String, newest : Double, joined : Bool) -> sfbase::LocalSent {
         sfbase::LocalSent::{ row: sfbase::Outgoing::{ ..chat_body_no_out, id, text: "刚发的", joined, state: "sending" }, before: collections::ordered_map_new(), newest: newest }
       }
-      let outbox = codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_166_18 : Array[(String, codec::Json)] = [("id", codec::Json::String("out1")), ("text", codec::Json::String("发件箱里的")), ("state", codec::Json::String("sending")), ("createdAt", codec::Json::Number(0.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_166_18) }))])
+      let outbox = codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("out1")), ("text", codec::Json::String("发件箱里的")), ("state", codec::Json::String("sending")), ("createdAt", codec::Json::Number(0.0, Option::None))]; collections::ordered_map_from_array(pairs) }))])
       faults.extend(keyed_faults(base, "sending", sending=[sent("local:1", 12.0, false)]))
 
       faults.extend(keyed_faults(base, "sending joined", sending=[sent("local:1", 12.0, true), sent("local:2", 12.0, true)]))
 
-      faults.extend(keyed_faults(keyed_with(base, ({ let __mbt_pairs_170_47 : Array[(String, codec::Json)] = [("outbox", outbox)]; collections::ordered_map_from_array(__mbt_pairs_170_47) })), "outbox"))
+      faults.extend(keyed_faults(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("outbox", outbox)]; collections::ordered_map_from_array(pairs) })), "outbox"))
 
-      faults.extend(keyed_faults(keyed_with(base, ({ let __mbt_pairs_171_47 : Array[(String, codec::Json)] = [("outbox", outbox)]; collections::ordered_map_from_array(__mbt_pairs_171_47) })), "outbox taken", sending=[sent("local:1", 12.0, false)]))
+      faults.extend(keyed_faults(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("outbox", outbox)]; collections::ordered_map_from_array(pairs) })), "outbox taken", sending=[sent("local:1", 12.0, false)]))
 
       faults.extend(keyed_faults(base, "taken by a message", sending=[sent("local:1", 10.0, false)]))
 
-      { let __mbt_aa_10 = faults; if !(__mbt_aa_10 == []) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:173") } }
-    } else { { let __mbt_aa_3 = "no message"; panic("abort: fail at chat_body_keyed_wbtest.mbt:99: " + __mbt_aa_3) } }
-  } else { { let __mbt_aa_2 = "no messages"; panic("abort: fail at chat_body_keyed_wbtest.mbt:96: " + __mbt_aa_2) } }
+      if !(faults == []) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:173") }
+    } else { { panic("abort: fail at chat_body_keyed_wbtest.mbt:99: no message") } }
+  } else { { panic("abort: fail at chat_body_keyed_wbtest.mbt:96: no messages") } }
 }
 
 ///|
@@ -199,13 +199,13 @@ fn keyed_run(n : Int, edits : Int) -> (Int, Int, (Int, Int, Int, Int, Int)) {
   sfbase::absolute_times.set(false)
   let chat = signals::signal(scale_chat(n))
   let list = keyed_of(chat.untracked())
-  let src : sfbase::Source = { let __mbt_su_b_11 : sfbase::Source = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }); sfbase::Source::{ topic_read: fn(name, _) {
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }), topic_read: fn(name, _) {
     if name == "chat" {
       sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 }
     } else {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
-  }, topic_key: __mbt_su_b_11.topic_key, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } }, topic_scope: __mbt_su_b_11.topic_scope, topic_alive: __mbt_su_b_11.topic_alive, topic_lease_own: __mbt_su_b_11.topic_lease_own, waits: __mbt_su_b_11.waits, generation: __mbt_su_b_11.generation, call: __mbt_su_b_11.call, call_bytes: __mbt_su_b_11.call_bytes, read_bytes: __mbt_su_b_11.read_bytes, read_going: __mbt_su_b_11.read_going, stream: __mbt_su_b_11.stream, cancel: __mbt_su_b_11.cancel, sign_in: __mbt_su_b_11.sign_in, signing_in: __mbt_su_b_11.signing_in, sign_in_step: __mbt_su_b_11.sign_in_step, picture: __mbt_su_b_11.picture, picture_waits: __mbt_su_b_11.picture_waits, fatal: __mbt_su_b_11.fatal, file: __mbt_su_b_11.file, poster: __mbt_su_b_11.poster, draft_picture: __mbt_su_b_11.draft_picture, images: __mbt_su_b_11.images, now: __mbt_su_b_11.now, leave: __mbt_su_b_11.leave, release: __mbt_su_b_11.release, refresh: __mbt_su_b_11.refresh, read_only: __mbt_su_b_11.read_only, reads_ahead: __mbt_su_b_11.reads_ahead, asks_devices: __mbt_su_b_11.asks_devices, asks_outline: __mbt_su_b_11.asks_outline, switches_ahead: __mbt_su_b_11.switches_ahead, asks_station_updates: __mbt_su_b_11.asks_station_updates, asks_station_move: __mbt_su_b_11.asks_station_move, asks_station_workspaces: __mbt_su_b_11.asks_station_workspaces, asks_terminals: __mbt_su_b_11.asks_terminals, asks_agent_rates: __mbt_su_b_11.asks_agent_rates, swr_views: __mbt_su_b_11.swr_views, gates_opens: __mbt_su_b_11.gates_opens } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
     c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
@@ -220,7 +220,7 @@ fn keyed_run(n : Int, edits : Int) -> (Int, Int, (Int, Int, Int, Int, Int)) {
     sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest.mbt:211:7-211:32@stillfail")
   }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest.mbt:198:11-216:4@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12 = t.find(scale_words(0)) is Some(_); let __mbt_aa_13 : String = "\{n}: its last message shown"; if !(__mbt_aa_12) { panic("assertion failed at chat_body_keyed_wbtest.mbt:218: " + __mbt_aa_13) } }
+  if !(t.find(scale_words(0)) is Some(_)) { panic("assertion failed at chat_body_keyed_wbtest.mbt:218: \{n}: its last message shown") }
   let whole0 = sfbase::chat_read_made.v
   let read0 = sfbase::chat_messages_read.v
   let w0 = scale_work()
@@ -228,19 +228,19 @@ fn keyed_run(n : Int, edits : Int) -> (Int, Int, (Int, Int, Int, Int, Int)) {
   for i in 0..<edits {
     said = said + "字\{i}"
     let ops = [
-      codec::Json::Object(({ let __mbt_pairs_226_20 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("text")])), ("set", codec::Json::String(said))]; collections::ordered_map_from_array(__mbt_pairs_226_20) })),
-      codec::Json::Object(({ let __mbt_pairs_227_20 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("md")])), ("set", body_md(said))]; collections::ordered_map_from_array(__mbt_pairs_227_20) })),
+      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("text")])), ("set", codec::Json::String(said))]; collections::ordered_map_from_array(pairs) })),
+      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("md")])), ("set", body_md(said))]; collections::ordered_map_from_array(pairs) })),
     ]
     let k = keyed_key(scale_message(n, ""))
     // (as the core's delta changes the value whole, and its keyed list by key: @core.Sub's)
     signals::start_batch()
-    chat.set(core::apply_delta(chat.untracked(), [codec::Json::Object(({ let __mbt_pairs_234_22 : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("patch", scale_key(n)), ("ops", codec::Json::Array(ops))]; collections::ordered_map_from_array(__mbt_pairs_234_22) }))]))
+    chat.set(core::apply_delta(chat.untracked(), [codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::Array([codec::Json::String("messages")])), ("key", codec::Json::Array([codec::Json::String("seq"), codec::Json::String("outgoing")])), ("patch", scale_key(n)), ("ops", codec::Json::Array(ops))]; collections::ordered_map_from_array(pairs) }))]))
     list.put(k, core::apply_delta(collections::opt_unwrap(list.peek(k)), ops))
     signals::end_batch()
     t.run_for(ui::frame_period_default)
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_14 = t.find(said) is Some(_); let __mbt_aa_15 : String = "\{n}: the patched text shown"; if !(__mbt_aa_14) { panic("assertion failed at chat_body_keyed_wbtest.mbt:247: " + __mbt_aa_15) } }
+  if !(t.find(said) is Some(_)) { panic("assertion failed at chat_body_keyed_wbtest.mbt:247: \{n}: the patched text shown") }
   (sfbase::chat_read_made.v - whole0, sfbase::chat_messages_read.v - read0, scale_did(w0, scale_work()))
 }
 
@@ -249,10 +249,10 @@ test "in-place edits patched into a chat's last message read that message alone,
   let (whole50, read50, did50) = keyed_run(50, 5)
   let (whole150, read150, did150) = keyed_run(150, 5)
   // (nothing reads the chat whole: its head and that message alone)
-  { let __mbt_aa_16 = (whole50, whole150); let __mbt_aa_17 = (0, 0); if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:256") } }
+  if !((whole50, whole150) == (0, 0)) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:256") }
   // (each edit: the patched message read once)
-  { let __mbt_aa_18 = (read50, read150); let __mbt_aa_19 = (5, 5); if !(__mbt_aa_18 == __mbt_aa_19) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:258") } }
-  { let __mbt_aa_20 = did150 == did50; let __mbt_aa_21 : String = "150 messages \{repr_tuple([(did150.0).to_string(), (did150.1).to_string(), (did150.2).to_string(), (did150.3).to_string(), (did150.4).to_string()])}, 50 \{repr_tuple([(did50.0).to_string(), (did50.1).to_string(), (did50.2).to_string(), (did50.3).to_string(), (did50.4).to_string()])}"; if !(__mbt_aa_20) { panic("assertion failed at chat_body_keyed_wbtest.mbt:259: " + __mbt_aa_21) } }
+  if !((read50, read150) == (5, 5)) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:258") }
+  if !(did150 == did50) { panic("assertion failed at chat_body_keyed_wbtest.mbt:259: 150 messages \{repr_tuple([(did150.0).to_string(), (did150.1).to_string(), (did150.2).to_string(), (did150.3).to_string(), (did150.4).to_string()])}, 50 \{repr_tuple([(did50.0).to_string(), (did50.1).to_string(), (did50.2).to_string(), (did50.3).to_string(), (did50.4).to_string()])}") }
 }
 
 ///|
@@ -267,13 +267,13 @@ test "a chat's messages by key given anew by its source: the page's list goes on
   let chat = signals::signal(first)
   // (a list held by its object, as the source holds it: another one given is the change)
   let list = signals::signal_ref(keyed_of(first))
-  let src : sfbase::Source = { let __mbt_su_b_22 : sfbase::Source = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }); sfbase::Source::{ topic_read: fn(name, _) {
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }), topic_read: fn(name, _) {
     if name == "chat" {
       sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 }
     } else {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
-  }, topic_key: __mbt_su_b_22.topic_key, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list.get()) } else { Option::None } }, topic_scope: __mbt_su_b_22.topic_scope, topic_alive: __mbt_su_b_22.topic_alive, topic_lease_own: __mbt_su_b_22.topic_lease_own, waits: __mbt_su_b_22.waits, generation: __mbt_su_b_22.generation, call: __mbt_su_b_22.call, call_bytes: __mbt_su_b_22.call_bytes, read_bytes: __mbt_su_b_22.read_bytes, read_going: __mbt_su_b_22.read_going, stream: __mbt_su_b_22.stream, cancel: __mbt_su_b_22.cancel, sign_in: __mbt_su_b_22.sign_in, signing_in: __mbt_su_b_22.signing_in, sign_in_step: __mbt_su_b_22.sign_in_step, picture: __mbt_su_b_22.picture, picture_waits: __mbt_su_b_22.picture_waits, fatal: __mbt_su_b_22.fatal, file: __mbt_su_b_22.file, poster: __mbt_su_b_22.poster, draft_picture: __mbt_su_b_22.draft_picture, images: __mbt_su_b_22.images, now: __mbt_su_b_22.now, leave: __mbt_su_b_22.leave, release: __mbt_su_b_22.release, refresh: __mbt_su_b_22.refresh, read_only: __mbt_su_b_22.read_only, reads_ahead: __mbt_su_b_22.reads_ahead, asks_devices: __mbt_su_b_22.asks_devices, asks_outline: __mbt_su_b_22.asks_outline, switches_ahead: __mbt_su_b_22.switches_ahead, asks_station_updates: __mbt_su_b_22.asks_station_updates, asks_station_move: __mbt_su_b_22.asks_station_move, asks_station_workspaces: __mbt_su_b_22.asks_station_workspaces, asks_terminals: __mbt_su_b_22.asks_terminals, asks_agent_rates: __mbt_su_b_22.asks_agent_rates, swr_views: __mbt_su_b_22.swr_views, gates_opens: __mbt_su_b_22.gates_opens } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list.get()) } else { Option::None } } }
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
     c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
@@ -288,22 +288,22 @@ test "a chat's messages by key given anew by its source: the page's list goes on
     sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest.mbt:298:7-298:32@stillfail")
   }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest.mbt:285:11-303:4@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23 = t.find(scale_words(0)) is Some(_); if !(__mbt_aa_23) { panic("assertion failed at chat_body_keyed_wbtest.mbt:305: expected true") } }
+  if !(t.find(scale_words(0)) is Some(_)) { panic("assertion failed at chat_body_keyed_wbtest.mbt:305: expected true") }
   // (read again: another list, a message more in it, and the head another with it)
-  let again = keyed_with(scale_chat(3), ({ let __mbt_pairs_307_41 : Array[(String, codec::Json)] = [("title", codec::Json::String("很长的对话（又读了一遍）")), ("messages", codec::Json::Array(collections::arr_concat(settings::items(Some(scale_chat(3)), "messages"), [scale_message(4, scale_put)])))]; collections::ordered_map_from_array(__mbt_pairs_307_41) }))
+  let again = keyed_with(scale_chat(3), ({ let pairs : Array[(String, codec::Json)] = [("title", codec::Json::String("很长的对话（又读了一遍）")), ("messages", codec::Json::Array(collections::arr_concat(settings::items(Some(scale_chat(3)), "messages"), [scale_message(4, scale_put)])))]; collections::ordered_map_from_array(pairs) }))
   signals::start_batch()
   list.set(keyed_of(again))
   chat.set(again)
   signals::end_batch()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24 = t.find(scale_put) is Some(_); let __mbt_aa_25 : String = "the message in the list given anew not shown"; if !(__mbt_aa_24) { panic("assertion failed at chat_body_keyed_wbtest.mbt:318: " + __mbt_aa_25) } }
+  if !(t.find(scale_put) is Some(_)) { panic("assertion failed at chat_body_keyed_wbtest.mbt:318: the message in the list given anew not shown") }
 }
 
 ///|
 test "where it stood, the turn before's: gone in the frame words are sent from here; kept offline, what was sent waiting" {
   sfbase::reset()
   reset()
-  let base = keyed_with(scale_chat(12), ({ let __mbt_pairs_325_41 : Array[(String, codec::Json)] = [("stateText", codec::Json::String("已完成：用户选择了「不需要部署」")), ("stateLead", codec::Json::String("done"))]; collections::ordered_map_from_array(__mbt_pairs_325_41) }))
+  let base = keyed_with(scale_chat(12), ({ let pairs : Array[(String, codec::Json)] = [("stateText", codec::Json::String("已完成：用户选择了「不需要部署」")), ("stateLead", codec::Json::String("done"))]; collections::ordered_map_from_array(pairs) }))
   let sending : Array[sfbase::LocalSent] = [sfbase::LocalSent::{ row: sfbase::Outgoing::{ ..chat_body_no_out, id: "local:1", text: "刚发的", state: "sending" }, before: collections::ordered_map_new(), newest: 12.0 }]
   let states = fn(chat : codec::Json, sending : Array[sfbase::LocalSent]) {
     let v = sfbase::chat_view_made(chat)
@@ -311,18 +311,18 @@ test "where it stood, the turn before's: gone in the frame words are sent from h
     collections::arr_filter(made.keys, fn(k) { collections::opt_map_or(collections::ordered_map_get_mapkey(made.rows, k), false, fn(r) { r.entry is .State(_, _, _) }) }).length()
   }
   // (nothing on its way: where it stands shown)
-  { let __mbt_aa_26 = states(base, []); let __mbt_aa_27 = 1; if !(__mbt_aa_26 == __mbt_aa_27) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:335") } }
+  if !(states(base, []) == 1) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:335") }
   // (words sent from here, the station up: gone with them, by key as made whole)
-  { let __mbt_aa_28 = states(base, sending); let __mbt_aa_29 = 0; if !(__mbt_aa_28 == __mbt_aa_29) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:337") } }
+  if !(states(base, sending) == 0) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:337") }
   // (its station down: kept, what was sent waiting to go)
-  let offline = keyed_with(base, ({ let __mbt_pairs_339_34 : Array[(String, codec::Json)] = [("offline", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_339_34) }))
-  { let __mbt_aa_30 = states(offline, sending); let __mbt_aa_31 = 1; if !(__mbt_aa_30 == __mbt_aa_31) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:340") } }
+  let offline = keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("offline", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
+  if !(states(offline, sending) == 1) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:340") }
   let faults : Array[String] = []
   faults.extend(keyed_faults(base, "state, sending", sending=sending))
 
   faults.extend(keyed_faults(offline, "state, sending offline", sending=sending))
 
-  { let __mbt_aa_32 = faults; if !(__mbt_aa_32 == []) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:344") } }
+  if !(faults == []) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:344") }
 }
 
 ///|
@@ -350,8 +350,8 @@ test "outbox and message sharing a sent_as key on the same frame never duplicate
   let mut row3 : Option[ChatBodyRow] = Option::None
   watch.read(fn() {
     // Frame 1: out-1 arrives in outbox -> takes over o:local:1
-    let out1 = codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_375_20 : Array[(String, codec::Json)] = [("id", codec::Json::String("out-1")), ("seq", codec::Json::Number(4.0, Option::None)), ("text", codec::Json::String("为啥不做成大圆角")), ("state", codec::Json::String("sending")), ("createdAt", codec::Json::Number(0.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_375_20) }))])
-    head_sig.set(sfbase::chat_view_made(keyed_with(base, ({ let __mbt_pairs_383_58 : Array[(String, codec::Json)] = [("outbox", out1)]; collections::ordered_map_from_array(__mbt_pairs_383_58) }))))
+    let out1 = codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("out-1")), ("seq", codec::Json::Number(4.0, Option::None)), ("text", codec::Json::String("为啥不做成大圆角")), ("state", codec::Json::String("sending")), ("createdAt", codec::Json::Number(0.0, Option::None))]; collections::ordered_map_from_array(pairs) }))])
+    head_sig.set(sfbase::chat_view_made(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("outbox", out1)]; collections::ordered_map_from_array(pairs) }))))
     keys1 = (keyed.keys)()
     sending_sig.set([])
     // Frame 2: m4 (outgoing="out-1") enters messages while out-1 is STILL in outbox!
@@ -360,15 +360,15 @@ test "outbox and message sharing a sent_as key on the same frame never duplicate
     keys2 = (keyed.keys)()
     row2 = (keyed.row)("o:local:1")
     // Frame 3: outbox clears to []
-    head_sig.set(sfbase::chat_view_made(keyed_with(base, ({ let __mbt_pairs_399_58 : Array[(String, codec::Json)] = [("outbox", codec::Json::Array([]))]; collections::ordered_map_from_array(__mbt_pairs_399_58) }))))
+    head_sig.set(sfbase::chat_view_made(keyed_with(base, ({ let pairs : Array[(String, codec::Json)] = [("outbox", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) }))))
     keys3 = (keyed.keys)()
     row3 = (keyed.row)("o:local:1")
   })
   watch.stop()
   // No duplicate o:local:1 in frame 2, and message wins over outbox
-  { let __mbt_aa_33 = collections::arr_filter(keys1, fn(k) { k == "o:local:1" }).length(); let __mbt_aa_34 = 1; if !(__mbt_aa_33 == __mbt_aa_34) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:405") } }
-  { let __mbt_aa_35 = collections::arr_filter(keys2, fn(k) { k == "o:local:1" }).length(); let __mbt_aa_36 = 1; let __mbt_aa_37 : String = "duplicate key in overlap frame: \{repr_array(collections::arr_map(keys2, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:406" + ": " + __mbt_aa_37) } }
-  { let __mbt_aa_38 = collections::arr_filter(keys3, fn(k) { k == "o:local:1" }).length(); let __mbt_aa_39 = 1; let __mbt_aa_40 : String = "missing key after outbox clear: \{repr_array(collections::arr_map(keys3, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_38 == __mbt_aa_39) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:407" + ": " + __mbt_aa_40) } }
-  { let __mbt_aa_42 = match row2 { Option::Some(__mbt_sp_41) => if ((match __mbt_sp_41.entry { .Said(_) => true, _ => false })) { true } else { false }, _ => false }; let __mbt_aa_43 : String = "expected Said row during overlap frame"; if !(__mbt_aa_42) { panic("assertion failed at chat_body_keyed_wbtest.mbt:408: " + __mbt_aa_43) } }
-  { let __mbt_aa_45 = match row3 { Option::Some(__mbt_sp_44) => if ((match __mbt_sp_44.entry { .Said(_) => true, _ => false })) { true } else { false }, _ => false }; let __mbt_aa_46 : String = "expected Said row after outbox clear, got None"; if !(__mbt_aa_45) { panic("assertion failed at chat_body_keyed_wbtest.mbt:409: " + __mbt_aa_46) } }
+  if !(collections::arr_filter(keys1, fn(k) { k == "o:local:1" }).length() == 1) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:405") }
+  if !(collections::arr_filter(keys2, fn(k) { k == "o:local:1" }).length() == 1) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:406: duplicate key in overlap frame: \{repr_array(collections::arr_map(keys2, fn(x) { utf16::debug_quote(x) }))}") }
+  if !(collections::arr_filter(keys3, fn(k) { k == "o:local:1" }).length() == 1) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:407: missing key after outbox clear: \{repr_array(collections::arr_map(keys3, fn(x) { utf16::debug_quote(x) }))}") }
+  if !(match row2 { Option::Some(at) => if ((match at.entry { .Said(_) => true, _ => false })) { true } else { false }, _ => false }) { panic("assertion failed at chat_body_keyed_wbtest.mbt:408: expected Said row during overlap frame") }
+  if !(match row3 { Option::Some(at) => if ((match at.entry { .Said(_) => true, _ => false })) { true } else { false }, _ => false }) { panic("assertion failed at chat_body_keyed_wbtest.mbt:409: expected Said row after outbox clear, got None") }
 }

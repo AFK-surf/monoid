@@ -26,8 +26,8 @@ import "view"
 /// the core says it is (pull, issue) while it is read, its bones that one's then. Nothing for what is no web link, nor
 /// from a station not known.
 pub fn web_peek_node(row : view::View, src : sfbase::Source, station : String, href : () -> String, words : () -> String, side? : view::Side, peek? : () -> String) -> Unit {
-  let side = match side { Some(__mbt_v) => __mbt_v, None => .Bottom }
-  let peek = match peek { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let side = match side { Some(v2) => v2, None => .Bottom }
+  let peek = match peek { Some(v2) => v2, None => fn() { "" } }
 
   if station == "" {
     return
@@ -42,11 +42,11 @@ pub fn web_peek_node(row : view::View, src : sfbase::Source, station : String, h
   let unified = sf::transient_layer_of(row)
   let fallback : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() {
-    { let __mbt_scrut_1 = ((unified.layer)()); match __mbt_scrut_1 {
-      Option::Some(_) => { let l = __mbt_scrut_1; l }
+    { let subject = ((unified.layer)()); match subject {
+      Option::Some(_) => { let l = subject; l }
       Option::None =>
-      { let __mbt_scrut_2 = (fallback.v); match __mbt_scrut_2 {
-        Option::Some(_) => { let l = __mbt_scrut_2; l }
+      { let scrut = (fallback.v); match scrut {
+        Option::Some(_) => { let l = scrut; l }
         Option::None => {
           let l = peek_layer(row).box(fn(h) { h.over(.Is(true), loc="src/sfpages/peeks_node.mbt:47:49-47:65@stillfail").over_all(.Is(true)) |> ignore }, loc="src/sfpages/peeks_node.mbt:47:21-47:97@stillfail").lives_with(row)
           fallback.v = Some(l)
@@ -279,8 +279,8 @@ fn peek_facts_of(v : Option[codec::Json], pr : Bool, avatar : () -> String) -> A
 /// A state in a tinted pill (state_pill's, @sfbase.peek_state_pill_node) in `parent`, or (`own`) drawn in `parent` itself:
 /// its glyph where `glyph` says one and its name (`words`), in the state's colours, each as it changes.
 fn state_pill_node(parent : view::View, state : () -> String, glyph : () -> Option[String], words : () -> String, own? : Bool, style? : ui::Style) -> Unit {
-  let own = match own { Some(__mbt_v) => __mbt_v, None => false }
-  let style = match style { Some(__mbt_v) => __mbt_v, None => sfbase::peek_state }
+  let own = match own { Some(v) => v, None => false }
+  let style = match style { Some(v) => v, None => sfbase::peek_state }
 
   sfbase::peek_state_pill_node(parent, state, glyph, words, own=own, style=style, loc="src/sfpages/peeks_node.mbt:337:3-337:74@stillfail")
 }

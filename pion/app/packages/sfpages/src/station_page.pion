@@ -389,7 +389,7 @@ fn station_env_edit(core : settings::Core, address : String, form : String, type
 ///|
 /// The threshold can be any non-negative, finite amount, including zero.
 fn station_cold_amount(words : String) -> Option[Double] {
-  match (match codec::parse_json(utf16::trim(words, chars=" \t\n")) { Ok(__mbt_ok_171) => Some(__mbt_ok_171), Err(_) => None }) {
+  match (match codec::parse_json(utf16::trim(words, chars=" \t\n")) { Ok(x) => Some(x), Err(_) => None }) {
     Some(codec::Json::Number(v, _)) if v >= 0.0 && !v.is_inf() && !v.is_nan() => Some(v)
     _ => Option::None
   }

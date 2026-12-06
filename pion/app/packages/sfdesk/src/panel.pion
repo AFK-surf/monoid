@@ -162,11 +162,11 @@ fn side_tab_reads(r : sfbase::ChatRef, tab : String) -> Array[(String, collectio
   match tab {
     "jobs" => [("chatJobs", sfbase::chat_params(r))]
     _ if side_history_tab(tab) =>
-    ({ let __mbt_sp_1 : Array[(String, collections::OrderedMap[String, codec::Json])] = []; __mbt_sp_1.push(("pick", ({ let __mbt_pairs_155_18 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("of", codec::Json::String("session:" + tab))]; collections::ordered_map_from_array(__mbt_pairs_155_18) }))); let __mbt_sps_3 : Array[(String, collections::OrderedMap[String, codec::Json])] = if signals::untracked(fn() { !history_own.shut.get() }) {
+    ({ let out : Array[(String, collections::OrderedMap[String, codec::Json])] = []; out.push(("pick", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("of", codec::Json::String("session:" + tab))]; collections::ordered_map_from_array(pairs) }))); let src : Array[(String, collections::OrderedMap[String, codec::Json])] = if signals::untracked(fn() { !history_own.shut.get() }) {
       wh_details_asks(r.station, tab)
     } else {
       [sfpages::history_ask(r.station, tab)]
-    }; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1 })
+    }; for x in src { out.push(x) }; out })
     _ => []
   }
 }
@@ -281,7 +281,7 @@ pub fn side_ask(src : sfbase::Source, r : sfbase::ChatRef, action : String, tab 
 /// front, never a second: the tab put in front, and whether it is new there. `full`: to go over the whole window at
 /// once, a new one put there under it with no slide of the panel (side_under).
 pub fn view_beside(src : sfbase::Source, r : sfbase::ChatRef, tab : String, full? : Bool) -> (String, Bool) {
-  let full = match full { Some(__mbt_v) => __mbt_v, None => false }
+  let full = match full { Some(v) => v, None => false }
 
   // (that file in a window of its own: the window to the front, the panel left as it is: sfbase's tab_window_front)
   match sfbase::tab_window_front(r, tab) {
@@ -442,12 +442,12 @@ fn side_tab_asks(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Arr
     "jobs" => [("chatJobs", sfbase::chat_params(r))]
     "letters" =>
     match signals::untracked(fn() { collections::opt_bind(sfbase::view_of_chat(src, r).0, fn(v) { v.thread }) }) {
-      Some(thread) => [("chatLetters", ({ let __mbt_pairs_437_42 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_437_42) }))]
+      Some(thread) => [("chatLetters", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None))]; collections::ordered_map_from_array(pairs) }))]
       None => []
     }
     _ =>
     match tab_service(tab) {
-      Some(job) => [("job", ({ let __mbt_pairs_442_31 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(__mbt_pairs_442_31) }))]
+      Some(job) => [("job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))]
       Option::None => []
     }
   }

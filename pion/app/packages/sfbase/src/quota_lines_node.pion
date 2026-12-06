@@ -17,9 +17,9 @@ import "view"
 /// width what that leaves it).
 
 pub fn quota_lines_node(parent : view::View, q : () -> Option[codec::Json], small? : Bool, gap? : Double, in_row? : Bool, loc~ : String = "") -> Unit {
-  let small = match small { Some(__mbt_v) => __mbt_v, None => false }
-  let gap = match gap { Some(__mbt_v) => __mbt_v, None => 8.0 }
-  let in_row = match in_row { Some(__mbt_v) => __mbt_v, None => false }
+  let small = match small { Some(v) => v, None => false }
+  let gap = match gap { Some(v) => v, None => 8.0 }
+  let in_row = match in_row { Some(v) => v, None => false }
 
   let tips = parent.lent(sf::panel_tips_lent)
   let windows = fn() {

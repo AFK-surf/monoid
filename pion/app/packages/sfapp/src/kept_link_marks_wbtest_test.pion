@@ -17,7 +17,7 @@ test "a link in a message left still with a mouse: the hand over it, its right c
   t.move_to(900.0, 400.0)
   for _ in 0..<12 {
     let dy = match t.run_rects(link) {
-      __mbt_ap_1 => if __mbt_ap_1.length() >= 1 { let __mbt_el_3 = __mbt_ap_1[0]; match (match __mbt_el_3 { (_, y, _, h) => if (y + h / 2.0 > 160.0 && y + h / 2.0 < 600.0) { Option::Some((y, h)) } else { Option::None }, _ => Option::None }) { Option::Some((y, h)) => break, Option::None => match __mbt_ap_1 { __mbt_ap_7 => if __mbt_ap_7.length() >= 1 { match (match __mbt_el_3 { (_, y, _, h) => if (y + h / 2.0 >= 600.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_8) => __mbt_apr_8, Option::None => match __mbt_ap_7 { _ => -300.0 } } } else { match __mbt_ap_7 { _ => -300.0 } } } } } else { match __mbt_ap_1 { __mbt_ap_4 => if __mbt_ap_4.length() >= 1 { let __mbt_el_6 = __mbt_ap_4[0]; match (match __mbt_el_6 { (_, y, _, h) => if (y + h / 2.0 >= 600.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_5) => __mbt_apr_5, Option::None => match __mbt_ap_4 { _ => -300.0 } } } else { match __mbt_ap_4 { _ => -300.0 } } } }
+      xs => if xs.length() >= 1 { let el = xs[0]; match (match el { (_, y, _, h) => if (y + h / 2.0 > 160.0 && y + h / 2.0 < 600.0) { Option::Some((y, h)) } else { Option::None }, _ => Option::None }) { Option::Some((y, h)) => break, Option::None => match xs { arr => if arr.length() >= 1 { match (match el { (_, y, _, h) => if (y + h / 2.0 >= 600.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => match arr { _ => -300.0 } } } else { match arr { _ => -300.0 } } } } } else { match xs { arr => if arr.length() >= 1 { let el = arr[0]; match (match el { (_, y, _, h) => if (y + h / 2.0 >= 600.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => match arr { _ => -300.0 } } } else { match arr { _ => -300.0 } } } }
     }
     t.wheel(900.0, 400.0, dy)
   }
@@ -26,14 +26,14 @@ test "a link in a message left still with a mouse: the hand over it, its right c
   }
   let (x, y, w, h) = t.run_rects(link)[0]
   t.move_to(x + w / 2.0, y + h / 2.0)
-  { let __mbt_aa_9 = t.cursor(); if !(__mbt_aa_9 == .Hand) { panic("assert_eq failed at kept_link_marks_wbtest.mbt:27") } }
+  if !(t.cursor() == .Hand) { panic("assert_eq failed at kept_link_marks_wbtest.mbt:27") }
   t.run_for(kept_rows_still_ms)
-  { let __mbt_aa_10 = t.cursor(); if !(__mbt_aa_10 == .Hand) { panic("assert_eq failed at kept_link_marks_wbtest.mbt:29") } }
+  if !(t.cursor() == .Hand) { panic("assert_eq failed at kept_link_marks_wbtest.mbt:29") }
   t.move_to(x + w / 2.0 + 1.0, y + h / 2.0)
-  { let __mbt_aa_11 = t.cursor(); if !(__mbt_aa_11 == .Hand) { panic("assert_eq failed at kept_link_marks_wbtest.mbt:31") } }
+  if !(t.cursor() == .Hand) { panic("assert_eq failed at kept_link_marks_wbtest.mbt:31") }
   t.right_click(x + w / 2.0 + 1.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   let came = collections::arr_map(t.words(), fn(w) { w.0 })
-  { let __mbt_aa_12 = came.contains("在系统浏览器中打开") && came.contains("复制链接"); let __mbt_aa_13 : String = "\{repr_array(collections::arr_map(came, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_12) { panic("assertion failed at kept_link_marks_wbtest.mbt:35: " + __mbt_aa_13) } }
-  { let __mbt_aa_14 = !came.contains("复制消息") && !came.contains("复制消息链接") && !came.contains("多选"); let __mbt_aa_15 : String = "\{repr_array(collections::arr_map(came, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_14) { panic("assertion failed at kept_link_marks_wbtest.mbt:36: " + __mbt_aa_15) } }
+  if !(came.contains("在系统浏览器中打开") && came.contains("复制链接")) { panic("assertion failed at kept_link_marks_wbtest.mbt:35: \{repr_array(collections::arr_map(came, fn(e) { utf16::debug_quote(e) }))}") }
+  if !(!came.contains("复制消息") && !came.contains("复制消息链接") && !came.contains("多选")) { panic("assertion failed at kept_link_marks_wbtest.mbt:36: \{repr_array(collections::arr_map(came, fn(e) { utf16::debug_quote(e) }))}") }
 }

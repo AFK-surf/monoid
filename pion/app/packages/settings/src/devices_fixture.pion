@@ -49,9 +49,9 @@ fn devices_fixture_reset() -> Unit {
 
 ///|
 fn fx_device(id : String, name : String, kind : String, target : String, via : String, station : String, station_name : String, mine : Bool, owner : (String, String), open : Bool, grants : Array[codec::Json], requests : Array[codec::Json], baud? : Int, model? : String, protocols? : Array[String], paired? : Bool) -> codec::Json {
-  let baud = match baud { Some(__mbt_v) => __mbt_v, None => 0 }
-  let model = match model { Some(__mbt_v) => __mbt_v, None => "" }
-  let protocols = match protocols { Some(__mbt_v) => __mbt_v, None => [] }
+  let baud = match baud { Some(v) => v, None => 0 }
+  let model = match model { Some(v) => v, None => "" }
+  let protocols = match protocols { Some(v) => v, None => [] }
 
   let out : Array[(String, codec::Json)] = [("id", str(id)), ("name", str(name)), ("kind", str(kind)), ("target", str(target)), ("via", str(via)), ("station", str(station)), ("stationName", str(station_name)), ("owner", str(owner.0)), ("ownerEmail", str(owner.0)), ("ownerName", str(owner.1)), ("mine", (if mine { codec::Json::True } else { codec::Json::False })), ("online", codec::Json::True), ("open", (if open { codec::Json::True } else { codec::Json::False })), ("ownOpen", (if (via == "rig" && open) { codec::Json::True } else { codec::Json::False })), ("grants", codec::Json::Array(grants)), ("requests", codec::Json::Array(requests))]
   if baud > 0 {

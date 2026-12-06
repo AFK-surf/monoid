@@ -161,7 +161,7 @@ pub fn station_side_line_node(parent : view::View, src : sfbase::Source, s : () 
     if !online() {
       return None
     }
-    match src.topic("stationNet", ({ let __mbt_pairs_164_35 : Array[(String, codec::Json)] = [("station", codec::Json::String(settings::text(s(), "station")))]; collections::ordered_map_from_array(__mbt_pairs_164_35) })).get().value {
+    match src.topic("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(settings::text(s(), "station")))]; collections::ordered_map_from_array(pairs) })).get().value {
       n if (match n { Some(codec::Json::Object(_)) => true, _ => false }) => n
       _ => None
     }

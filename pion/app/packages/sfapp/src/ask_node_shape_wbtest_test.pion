@@ -8,5 +8,5 @@ test "大屏: a question's buttons and its field nodes of the window's tree" {
   let t = confirm_wide()
   sf::ask("重命名", "保存", fn(_) { })
   t.draw()
-  { let __mbt_aa_1 = (tree_said(.Button, "保存") is Some(_), tree_said(.Button, "取消") is Some(_), tree_said(.TextField, "重命名") is Some(_)); let __mbt_aa_2 = (true, true, true); if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at ask_node_shape_wbtest.mbt:9") } }
+  if !((tree_said(.Button, "保存") is Some(_), tree_said(.Button, "取消") is Some(_), tree_said(.TextField, "重命名") is Some(_)) == (true, true, true)) { panic("assert_eq failed at ask_node_shape_wbtest.mbt:9") }
 }

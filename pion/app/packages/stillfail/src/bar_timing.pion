@@ -101,7 +101,7 @@ fn BarSwitchTracker::finish(self : BarSwitchTracker, cut : Bool) -> Option[Strin
           j.set("bytes", codec::Json::Number(t.bytes.to_double(), Option::None))
         }
         if t.parts != "" {
-          let parsed : Option[codec::Json] = match codec::parse_json(t.parts) { Ok(__mbt_ok_0) => Some(__mbt_ok_0), Err(_) => Option::None }
+          let parsed : Option[codec::Json] = match codec::parse_json(t.parts) { Ok(v) => Some(v), Err(_) => Option::None }
           match parsed {
             Some(p) => j.set("parts", p)
             Option::None => ()

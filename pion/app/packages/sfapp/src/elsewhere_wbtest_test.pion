@@ -30,15 +30,15 @@ fn elsewhere_chat(e : codec::Json) -> ui::Tester {
     let o = m.copy()
     o.set("messages", codec::Json::Array(all))
     o.set("askClear", codec::Json::False)
-    { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(codec::Json::Object(o)), error: __mbt_su_b_1.error, version: __mbt_su_b_1.version } }
+    sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)) }
   })
 }
 
 ///|
 fn elsewhere_said(failed? : Bool, received? : Bool, url? : String) -> codec::Json {
-  let failed = match failed { Some(__mbt_v) => __mbt_v, None => false }
-  let received = match received { Some(__mbt_v) => __mbt_v, None => false }
-  let url = match url { Some(__mbt_v) => __mbt_v, None => "" }
+  let failed = match failed { Some(v) => v, None => false }
+  let received = match received { Some(v) => v, None => false }
+  let url = match url { Some(v) => v, None => "" }
 
   codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("e9")), ("text", codec::Json::String("安装包签名已经核对完了")), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("星火#发布")), ("surface", codec::Json::String("slack:T1")), ("url", codec::Json::String(url))]))), ("failed", (if failed { codec::Json::True } else { codec::Json::False })), ("received", (if received { codec::Json::True } else { codec::Json::False })), ("by", sffixture::by_agent("anthropic", "claude", "s-c1"))]))
 }
@@ -47,14 +47,14 @@ fn elsewhere_said(failed? : Bool, received? : Bool, url? : String) -> codec::Jso
 test "what an agent said in a Slack thread instead of the chat: its words as its message, 发送到 and the thread after its name" {
   let t = elsewhere_chat(elsewhere_said())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_2 = t.find("安装包签名已经核对完了") is Some(_); if !(__mbt_aa_2) { panic("assertion failed at elsewhere_wbtest.mbt:44: expected true") } }
+  if !(t.find("安装包签名已经核对完了") is Some(_)) { panic("assertion failed at elsewhere_wbtest.mbt:44: expected true") }
   let (_, wy) = collections::opt_unwrap(t.find("安装包签名已经核对完了"))
   let (rx, ry) = collections::opt_unwrap(t.find("发送到"))
   let (px, py) = collections::opt_unwrap(t.find("星火#发布"))
   // (its route on its head's line, over its words; the place after 发送到)
-  { let __mbt_aa_3 = ry < wy && (py - ry).abs() < 4.0 && px > rx; let __mbt_aa_4 : String = "\{{ let __mbt_dbg_t_0 = (rx, ry); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1)]) }} \{{ let __mbt_dbg_t_0 = (px, py); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1)]) }} \{dmath::format_double_shortest(wy)}"; if !(__mbt_aa_3) { panic("assertion failed at elsewhere_wbtest.mbt:49: " + __mbt_aa_4) } }
-  { let __mbt_aa_5 = t.find("发送失败") is Option::None; if !(__mbt_aa_5) { panic("assertion failed at elsewhere_wbtest.mbt:50: expected true") } }
-  { let __mbt_aa_6 = t.find("来自") is Option::None; if !(__mbt_aa_6) { panic("assertion failed at elsewhere_wbtest.mbt:51: expected true") } }
+  if !(ry < wy && (py - ry).abs() < 4.0 && px > rx) { panic("assertion failed at elsewhere_wbtest.mbt:49: \{{ let tup = (rx, ry); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }} \{{ let tup = (px, py); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }} \{dmath::format_double_shortest(wy)}") }
+  if !(t.find("发送失败") is Option::None) { panic("assertion failed at elsewhere_wbtest.mbt:50: expected true") }
+  if !(t.find("来自") is Option::None) { panic("assertion failed at elsewhere_wbtest.mbt:51: expected true") }
 }
 
 ///|
@@ -67,12 +67,12 @@ test "what failed to go to Slack says 发送失败 after where it was for" {
       match t.find("发送失败") {
         Some((fx, fy)) => {
 
-          { let __mbt_aa_9 = fx > px && (fy - py).abs() < 4.0; let __mbt_aa_10 : String = "\{{ let __mbt_dbg_t_0 = (px, py); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1)]) }} \{{ let __mbt_dbg_t_0 = (fx, fy); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1)]) }}"; if !(__mbt_aa_9) { panic("assertion failed at elsewhere_wbtest.mbt:60: " + __mbt_aa_10) } }
+          if !(fx > px && (fy - py).abs() < 4.0) { panic("assertion failed at elsewhere_wbtest.mbt:60: \{{ let tup = (px, py); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }} \{{ let tup = (fx, fy); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }}") }
         }
-        _ => { { let __mbt_aa_8 = "no 发送失败: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; panic("abort: fail at elsewhere_wbtest.mbt:59: " + __mbt_aa_8) } }
+        _ => { { panic("abort: fail at elsewhere_wbtest.mbt:59: no 发送失败: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") } }
       }
     }
-    _ => { { let __mbt_aa_7 = "no place: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; panic("abort: fail at elsewhere_wbtest.mbt:58: " + __mbt_aa_7) } }
+    _ => { { panic("abort: fail at elsewhere_wbtest.mbt:58: no place: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") } }
   }
 }
 
@@ -80,9 +80,9 @@ test "what failed to go to Slack says 发送失败 after where it was for" {
 test "a person's message in the Slack thread the chat was given says 来自 and the thread, not 发送到" {
   let t = elsewhere_chat(elsewhere_said(received=true))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_11 = t.find("来自") is Some(_); if !(__mbt_aa_11) { panic("assertion failed at elsewhere_wbtest.mbt:67: expected true") } }
-  { let __mbt_aa_12 = t.find("发送到") is Option::None; if !(__mbt_aa_12) { panic("assertion failed at elsewhere_wbtest.mbt:68: expected true") } }
-  { let __mbt_aa_13 = t.find("星火#发布") is Some(_); if !(__mbt_aa_13) { panic("assertion failed at elsewhere_wbtest.mbt:69: expected true") } }
+  if !(t.find("来自") is Some(_)) { panic("assertion failed at elsewhere_wbtest.mbt:67: expected true") }
+  if !(t.find("发送到") is Option::None) { panic("assertion failed at elsewhere_wbtest.mbt:68: expected true") }
+  if !(t.find("星火#发布") is Some(_)) { panic("assertion failed at elsewhere_wbtest.mbt:69: expected true") }
 }
 
 ///|
@@ -95,14 +95,14 @@ test "the thread named after 发送到 pressed opens it where it has its link; w
 
       t.tap_text("星火#发布")
       t.draw()
-      { let __mbt_aa_15 = t.opened().contains(url); let __mbt_aa_16 : String = "\{repr_array(collections::arr_map(t.opened(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_15) { panic("assertion failed at elsewhere_wbtest.mbt:80: " + __mbt_aa_16) } }
+      if !(t.opened().contains(url)) { panic("assertion failed at elsewhere_wbtest.mbt:80: \{repr_array(collections::arr_map(t.opened(), fn(x) { utf16::debug_quote(x) }))}") }
       let t = elsewhere_chat(elsewhere_said())
       t.run_for(ui::move_most_ms)
       t.tap_text("星火#发布")
       t.draw()
-      { let __mbt_aa_17 = t.opened().is_empty(); let __mbt_aa_18 : String = "\{repr_array(collections::arr_map(t.opened(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_17) { panic("assertion failed at elsewhere_wbtest.mbt:85: " + __mbt_aa_18) } }
+      if !(t.opened().is_empty()) { panic("assertion failed at elsewhere_wbtest.mbt:85: \{repr_array(collections::arr_map(t.opened(), fn(x) { utf16::debug_quote(x) }))}") }
     }
-    _ => { { let __mbt_aa_14 = "no place: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; panic("abort: fail at elsewhere_wbtest.mbt:77: " + __mbt_aa_14) } }
+    _ => { { panic("abort: fail at elsewhere_wbtest.mbt:77: no place: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") } }
   }
 }
 
@@ -121,27 +121,27 @@ test "its time pressed says when it was, and pressed again how long ago" {
   match t.find("3 分钟前") {
     Some((x, y)) => {
 
-      { let __mbt_aa_20 = t.find("2026-11-11 21:04") is Option::None; let __mbt_aa_21 : String = "\{dmath::format_double_shortest(x)}"; if !(__mbt_aa_20) { panic("assertion failed at elsewhere_wbtest.mbt:101: " + __mbt_aa_21) } }
+      if !(t.find("2026-11-11 21:04") is Option::None) { panic("assertion failed at elsewhere_wbtest.mbt:101: \{dmath::format_double_shortest(x)}") }
       t.tap_text("3 分钟前")
       t.run_for(ui::move_most_ms)
       match t.find("2026-11-11 21:04") {
         Some((_, ay)) => {
 
-          { let __mbt_aa_23 = (ay - y).abs() < 4.0; let __mbt_aa_24 : String = "\{{ let __mbt_dbg_t_0 = (y, ay); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1)]) }}"; if !(__mbt_aa_23) { panic("assertion failed at elsewhere_wbtest.mbt:105: " + __mbt_aa_24) } }
+          if !((ay - y).abs() < 4.0) { panic("assertion failed at elsewhere_wbtest.mbt:105: \{{ let tup = (y, ay); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }}") }
           t.tap_text("2026-11-11 21:04")
           t.run_for(ui::move_most_ms)
           match t.find("3 分钟前") {
             Some((_, by)) => {
 
-              { let __mbt_aa_26 = (by - y).abs() < 4.0; let __mbt_aa_27 : String = "\{{ let __mbt_dbg_t_0 = (y, by); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1)]) }}"; if !(__mbt_aa_26) { panic("assertion failed at elsewhere_wbtest.mbt:109: " + __mbt_aa_27) } }
+              if !((by - y).abs() < 4.0) { panic("assertion failed at elsewhere_wbtest.mbt:109: \{{ let tup = (y, by); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }}") }
             }
-            _ => { { let __mbt_aa_25 = "not how long ago: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; panic("abort: fail at elsewhere_wbtest.mbt:108: " + __mbt_aa_25) } }
+            _ => { { panic("abort: fail at elsewhere_wbtest.mbt:108: not how long ago: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(e) { utf16::debug_quote(e) }))}") } }
           }
         }
-        _ => { { let __mbt_aa_22 = "not when: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; panic("abort: fail at elsewhere_wbtest.mbt:104: " + __mbt_aa_22) } }
+        _ => { { panic("abort: fail at elsewhere_wbtest.mbt:104: not when: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(e) { utf16::debug_quote(e) }))}") } }
       }
     }
-    _ => { { let __mbt_aa_19 = "no time: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; panic("abort: fail at elsewhere_wbtest.mbt:100: " + __mbt_aa_19) } }
+    _ => { { panic("abort: fail at elsewhere_wbtest.mbt:100: no time: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(e) { utf16::debug_quote(e) }))}") } }
   }
 }
 
@@ -157,8 +157,8 @@ test "a Comma Task named after 发送到 pressed opens its app link on macOS/iOS
 
       t.tap_text("Comma")
       t.draw()
-      { let __mbt_aa_29 = t.opened().contains(app); let __mbt_aa_30 : String = "\{repr_array(collections::arr_map(t.opened(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_29) { panic("assertion failed at elsewhere_wbtest.mbt:129: " + __mbt_aa_30) } }
+      if !(t.opened().contains(app)) { panic("assertion failed at elsewhere_wbtest.mbt:129: \{repr_array(collections::arr_map(t.opened(), fn(x) { utf16::debug_quote(x) }))}") }
     }
-    _ => { { let __mbt_aa_28 = "no Comma place: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; panic("abort: fail at elsewhere_wbtest.mbt:126: " + __mbt_aa_28) } }
+    _ => { { panic("abort: fail at elsewhere_wbtest.mbt:126: no Comma place: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") } }
   }
 }

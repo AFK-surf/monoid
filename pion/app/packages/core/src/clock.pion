@@ -61,7 +61,7 @@ fn tick() -> Unit {
 fn tell(now : Double) -> Unit {
   own.told = now
   if engine.started {
-    ffi_send(codec::Json::Object(({ let __mbt_pairs_71_27 : Array[(String, codec::Json)] = [("clock", codec::Json::Number(now, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_71_27) })).stringify())
+    ffi_send(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("clock", codec::Json::Number(now, Option::None))]; collections::ordered_map_from_array(pairs) })).stringify())
   }
 }
 

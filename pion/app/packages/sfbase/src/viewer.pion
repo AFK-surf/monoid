@@ -391,7 +391,7 @@ fn pv_first_asked(id : String) -> Unit {
   while pv_first.length() > pv_frames_max {
     let mut oldest = ""
     let mut when = 0
-    { let __mbt_mit_375 = collections::ordered_map_iter_lazy(pv_first_used); while true { match (__mbt_mit_375.next)() { Some((k, t)) => {
+    { let it = collections::ordered_map_iter_lazy(pv_first_used); while true { match (it.next)() { Some((k, t)) => {
       guard k != id && collections::ordered_map_get_mapkey(pv_first, k) is Some(f) && f.view is Option::None && !collections::ordered_map_contains_mapkey(pv_first_shown, k) else { continue }
       if oldest == "" || t < when {
         oldest = k
@@ -802,11 +802,11 @@ pub fn preview_rest() -> Double {
 /// viewer, what the tabs beside the page play paused; `start`: where a film or a song starts there (ms), else where it
 /// was left.
 pub fn open_preview(station : String, key : String, a : Attachment, drive? : Option[DriveFile], steps? : Stepping, named? : Bool, at? : String, beside? : Bool, full? : Bool, start? : Double) -> Unit {
-  let drive = match drive { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let steps = match steps { Some(__mbt_v) => __mbt_v, None => .NoSteps }
-  let named = match named { Some(__mbt_v) => __mbt_v, None => false }
-  let at = match at { Some(__mbt_v) => __mbt_v, None => "" }
-  let start = match start { Some(__mbt_v) => __mbt_v, None => -1.0 }
+  let drive = match drive { Some(x) => x, None => Option::None }
+  let steps = match steps { Some(x) => x, None => .NoSteps }
+  let named = match named { Some(x) => x, None => false }
+  let at = match at { Some(x) => x, None => "" }
+  let start = match start { Some(x) => x, None => -1.0 }
 
   // (pressed, the command key not held: a picture, a film or a song in the viewer of its own, flown from its thumbnail
   // and back into it, not its tab over the whole window; asked so by name, full=true, its tab still)
@@ -849,9 +849,9 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
 ///|
 /// A viewer of `a` (what it read before, kept, taken at once).
 pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option[DriveFile], steps : Stepping, named? : Bool, at? : String, beside? : Bool) -> Viewer {
-  let named = match named { Some(__mbt_v) => __mbt_v, None => false }
-  let at = match at { Some(__mbt_v) => __mbt_v, None => "" }
-  let beside = match beside { Some(__mbt_v) => __mbt_v, None => false }
+  let named = match named { Some(x) => x, None => false }
+  let at = match at { Some(x) => x, None => "" }
+  let beside = match beside { Some(x) => x, None => false }
 
   let (kind, mime, _) = preview_kind(a.name)
   let v : Viewer = Viewer::{
@@ -1090,7 +1090,7 @@ fn Viewer::gallery_at(self : Viewer) -> String {
     match sent_as_of(self.station, session) {
       Some(sent_as) => {
         let (row, part) = place_parts(self.at)
-        { let __mbt_mit_1075 = collections::ordered_map_iter_lazy(sent_as); while true { match (__mbt_mit_1075.next)() { Some((source, sent_row)) => {
+        { let it = collections::ordered_map_iter_lazy(sent_as); while true { match (it.next)() { Some((source, sent_row)) => {
           if sent_row == row {
             return source + part
           }
@@ -1503,7 +1503,7 @@ pub fn Viewer::dark(self : Viewer) -> Bool {
 
 ///|
 pub fn file_params(v : Viewer) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_1534_3 : Array[(String, codec::Json)] = [("station", codec::Json::String(v.station)), ("key", codec::Json::String(v.key)), ("name", codec::Json::String(v.name))]; collections::ordered_map_from_array(__mbt_pairs_1534_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(v.station)), ("key", codec::Json::String(v.key)), ("name", codec::Json::String(v.name))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -1513,7 +1513,7 @@ pub fn file_params(v : Viewer) -> collections::OrderedMap[String, codec::Json] {
 /// `otherwise`, none kept, read as it is now alone.
 fn Viewer::kept_first(self : Viewer, src : Source, params : collections::OrderedMap[String, codec::Json], shown : (codec::Json, Bytes) -> Unit, renewed : (codec::Json, Bytes) -> Unit, otherwise : () -> Unit) -> Unit {
   let p = named_params(self)
-  { let __mbt_mit_1452 = collections::ordered_map_iter_lazy(params); while true { match (__mbt_mit_1452.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(params); while true { match (it.next)() { Some((k, v)) => {
     p.set(k, v)
   }, None => break } } }
   p.set("kept", codec::Json::True)
@@ -1668,7 +1668,7 @@ fn Viewer::refresh_named(self : Viewer, src : Source) -> Unit {
 ///|
 /// What a file a message names is read by (`file.open`): its path as the message has it, in its agent's session.
 pub fn named_params(v : Viewer) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_1585_3 : Array[(String, codec::Json)] = [("station", codec::Json::String(v.station)), ("key", codec::Json::String(v.key)), ("path", codec::Json::String(v.file.path))]; collections::ordered_map_from_array(__mbt_pairs_1585_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(v.station)), ("key", codec::Json::String(v.key)), ("path", codec::Json::String(v.file.path))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -1757,7 +1757,7 @@ pub fn Viewer::listed_size(self : Viewer) -> Double {
 /// the core's answer says it. `ended` hears how it ended: the bytes it brought, or why it failed. What it gives back
 /// stops it (the core's read let go of: nothing more of it comes over the network).
 pub fn stream_part(src : Source, call : String, p : collections::OrderedMap[String, codec::Json], size : Double, answer : (Bytes, Double, Bool) -> Unit, ended? : (Result[Int, codec::Json]) -> Unit) -> () -> Unit {
-  let ended = match ended { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let ended = match ended { Some(x) => x, None => fn(_) { } }
 
   p.set("stream", codec::Json::True)
   let known = if size > 0.0 { size } else { -1.0 }
@@ -1799,13 +1799,13 @@ pub fn stream_part(src : Source, call : String, p : collections::OrderedMap[Stri
 /// core's `call` with `p` (its `offset` and `length` each part's own), the whole's size as `size` says it (0 not known).
 pub fn direct_part(call : String, p : collections::OrderedMap[String, codec::Json], size : Double) -> String {
   let q : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  { let __mbt_mit_1613 = collections::ordered_map_iter_lazy(p); while true { match (__mbt_mit_1613.next)() { Some((k, v)) => {
+  { let it = collections::ordered_map_iter_lazy(p); while true { match (it.next)() { Some((k, v)) => {
     if k != "offset" && k != "length" {
       q.set(k, v)
     }
   }, None => break } } }
   q.set("stream", codec::Json::True)
-  codec::Json::Object(({ let __mbt_pairs_1746_16 : Array[(String, codec::Json)] = [("call", codec::Json::String(call)), ("params", codec::Json::Object(q)), ("size", codec::Json::Number(size, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_1746_16) })).stringify()
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("call", codec::Json::String(call)), ("params", codec::Json::Object(q)), ("size", codec::Json::Number(size, Option::None))]; collections::ordered_map_from_array(pairs) })).stringify()
 }
 
 ///|
@@ -1936,8 +1936,7 @@ pub fn Viewer::read_whole(self : Viewer, src : Source, done : (Result[Bytes, cod
     Some(_) => {
       let parts : Array[Bytes] = []
       let got : signals::Ref[Int] = signals::ref_new(0)
-      let __mbt_cap_1_done = done; let __mbt_cap_1_got = got; let __mbt_cap_1_parts = parts; let __mbt_cap_1_self = self; let __mbt_cap_1_src = src; ()
-      __mbt_local_Viewer__read_whole_next_1(__mbt_cap_1_done, __mbt_cap_1_got, __mbt_cap_1_parts, __mbt_cap_1_self, __mbt_cap_1_src)
+      Viewer__read_whole_next(done, got, parts, self, src)
     }
   }
 }
@@ -2120,7 +2119,7 @@ fn Viewer::read_failed(self : Viewer, e : codec::Json) -> Unit {
 /// ASCII letters in capitals.
 pub fn upper(s : String) -> String {
   let sb = StringBuilder()
-  { let __mbt_s_1897 = s; let __mbt_sn_1897 = __mbt_s_1897.length(); let mut __mbt_sp_1897 = 0; while __mbt_sp_1897 < __mbt_sn_1897 { let (__mbt_ch_1897, __mbt_spn_1897) = utf16::cursor_step(__mbt_s_1897, __mbt_sp_1897); __mbt_sp_1897 = __mbt_spn_1897; let ch = __mbt_ch_1897;
+  { let str = s; let n = str.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     let k = ch.to_int()
     sb.write_char(if k >= 97 && k <= 122 { (k - 32).unsafe_to_char() } else { ch })
   } }
@@ -2202,7 +2201,7 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
     pv_leaving.set(Some(self))
     // (said to move from its cause on, as what moves is: what waits on it, Tester::moving, and once it is gone a
     // test's preview_rest)
-    c.moving(pv_out_mover, ({ let __mbt_asc_1 : PreviewOut = PreviewOut::{ v: self }; __mbt_asc_1 }).as_moving(), what="the preview's way out", loc="src/sfbase/viewer.mbt:2131:5-2131:97@stillfail")
+    c.moving(pv_out_mover, ({ let x : PreviewOut = PreviewOut::{ v: self }; x }).as_moving(), what="the preview's way out", loc="src/sfbase/viewer.mbt:2131:5-2131:97@stillfail")
     // the views under the canvas go at once (they cannot fade)
     match self.view() {
       // (once the frame's builds are over: closed as the back is taken or the marks are put, once)
@@ -2466,7 +2465,7 @@ fn Viewer::zoomed_now(self : Viewer) -> Bool {
 ///|
 /// Close the viewer's file-info popover/sheet (when open for `serial`, or unconditionally when `serial == 0`).
 pub fn close_viewer_info(serial? : Int) -> Unit {
-  let serial = match serial { Some(__mbt_v) => __mbt_v, None => 0 }
+  let serial = match serial { Some(x) => x, None => 0 }
 
   let cur = pv_info_open.untracked()
   if cur != 0 && (serial == 0 || cur == serial) {
@@ -2914,7 +2913,7 @@ fn Viewer::picture_menu_at(self : Viewer, x : Double, y : Double) -> Unit {
 /// the session that keeps it), a folder's by its order; their viewers kept (and read ahead) while they are beside it.
 /// `kept`: where they are kept (the whole window's strip's; a tab's own: viewer_tab.mbt).
 pub fn Viewer::near(self : Viewer, src : Source, kept? : collections::OrderedMap[String, Viewer]) -> (Option[Viewer], Option[Viewer]) {
-  let kept = match kept { Some(__mbt_v) => __mbt_v, None => pv_strip.near }
+  let kept = match kept { Some(v) => v, None => pv_strip.near }
 
   self.near_by(src, fn(id, f) {
     match collections::ordered_map_get_mapkey(kept, id) {
@@ -3131,7 +3130,7 @@ pub fn Viewer::stand_in(self : Viewer, src : Source) -> String {
 /// link. A step can still open either at once; those no longer beside it are let go (of `kept`, where they are kept:
 /// Viewer::near's).
 pub fn Viewer::read_near(self : Viewer, src : Source, before : Option[Viewer], after : Option[Viewer], kept? : collections::OrderedMap[String, Viewer]) -> Unit {
-  let kept = match kept { Some(__mbt_v) => __mbt_v, None => pv_strip.near }
+  let kept = match kept { Some(x) => x, None => pv_strip.near }
 
   let ids = []
   let ready = self.bytes.get() is Some(_) || self.error.get() is Some(_)
@@ -3179,7 +3178,7 @@ pub fn Viewer::read_near(self : Viewer, src : Source, before : Option[Viewer], a
 /// Where a picture of (nw, nh) shows fitted on a stage of (bw, bh) (the viewer's fit: a margin round it, never
 /// enlarged).
 pub fn fitted_rect(nw : Double, nh : Double, bw : Double, bh : Double, bar? : Double) -> Option[(Double, Double, Double, Double)] {
-  let bar = match bar { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let bar = match bar { Some(v) => v, None => 0.0 }
 
   // (a zoom of its own, told once and nothing moving on it: the same at any moment)
   let z = motion::Zoom::new()
@@ -3446,7 +3445,7 @@ fn pv_frame_keep(id : String, key : String, at : Double) -> Unit {
   while pv_frames.length() > pv_frames_max {
     let mut oldest = ""
     let mut when = 0
-    { let __mbt_mit_3164 = collections::ordered_map_iter_lazy(pv_frames_used); while true { match (__mbt_mit_3164.next)() { Some((k, t)) => {
+    { let it = collections::ordered_map_iter_lazy(pv_frames_used); while true { match (it.next)() { Some((k, t)) => {
       if k != id && (oldest == "" || t < when) {
         oldest = k
         when = t
@@ -3667,7 +3666,7 @@ pub fn video_still_node(v : view::View, src : Source, station : String, owner : 
 /// `told`: read by a node, told as the frame kept or the station's still changes (the tracking reads: pv_frame_track,
 /// Source::poster_told).
 fn video_still_known(src : Source, station : String, owner : String, a : Attachment, thumb : String, told? : Bool) -> String {
-  let told = match told { Some(__mbt_v) => __mbt_v, None => false }
+  let told = match told { Some(v) => v, None => false }
 
   if told {
     pv_frame_track(thumb)
@@ -3729,7 +3728,7 @@ fn viewer_saved_drop(serial : Int) -> Unit {
 ///|
 fn viewer_saved_forget(at : String) -> Unit {
   let gone : Array[Int] = []
-  { let __mbt_mit_3457 = collections::ordered_map_iter_lazy(viewer_saved_paths); while true { match (__mbt_mit_3457.next)() { Some((serial, path)) => {
+  { let it = collections::ordered_map_iter_lazy(viewer_saved_paths); while true { match (it.next)() { Some((serial, path)) => {
     if path == at {
       gone.push(serial)
     }
@@ -3859,7 +3858,7 @@ fn pv_first_arm(v : view::View, id : String) -> Unit {
 ///|
 /// Close any in-flight first-frame native players before clearing `pv_first` on reset.
 fn pv_first_clear() -> Unit {
-  { let __mbt_mit_3587 = collections::ordered_map_iter_lazy(pv_first); while true { match (__mbt_mit_3587.next)() { Some((_, f)) => {
+  { let it = collections::ordered_map_iter_lazy(pv_first); while true { match (it.next)() { Some((_, f)) => {
     if f.view is Some(view) {
       f.view = Option::None
       view.close()
@@ -3881,28 +3880,28 @@ fn Viewer::copy_natural_side(self : Viewer) -> Double {
     0.0
   }
 }
-fn __mbt_local_Viewer__read_whole_next_1(__mbt_cap_1_done : (Result[Bytes, codec::Json]) -> Unit, __mbt_cap_1_got : signals::Ref[Int], __mbt_cap_1_parts : Array[Bytes], __mbt_cap_1_self : Viewer, __mbt_cap_1_src : Source) -> Unit {
-  __mbt_cap_1_self.read_part(__mbt_cap_1_src, __mbt_cap_1_got.v.to_double(), drive_part, "file", fn(r) {
+fn Viewer__read_whole_next(done : (Result[Bytes, codec::Json]) -> Unit, got_ : signals::Ref[Int], parts : Array[Bytes], self_ : Viewer, src : Source) -> Unit {
+  self_.read_part(src, got_.v.to_double(), drive_part, "file", fn(r) {
     match r {
       Ok((answer, bytes)) => {
         let total = match settings::field(Some(answer), "total") {
           Some(codec::Json::Number(n, _)) => n.to_int()
-          _ => __mbt_cap_1_got.v + bytes.length()
+          _ => got_.v + bytes.length()
         }
-        __mbt_cap_1_parts.push(bytes)
-        __mbt_cap_1_got.v += bytes.length()
-        __mbt_cap_1_self.got.set(Some((__mbt_cap_1_got.v.to_double(), Some(total.to_double()))))
-        if bytes.length() == 0 || __mbt_cap_1_got.v >= total {
-          let all = collections::bytes_buf_new_with_capacity(__mbt_cap_1_got.v)
-          for b in __mbt_cap_1_parts {
+        parts.push(bytes)
+        got_.v += bytes.length()
+        self_.got.set(Some((got_.v.to_double(), Some(total.to_double()))))
+        if bytes.length() == 0 || got_.v >= total {
+          let all = collections::bytes_buf_new_with_capacity(got_.v)
+          for b in parts {
             all.write_bytesview(b)
           }
-          __mbt_cap_1_done(Ok(all.to_bytes()))
+          done(Ok(all.to_bytes()))
         } else {
-          __mbt_local_Viewer__read_whole_next_1(__mbt_cap_1_done, __mbt_cap_1_got, __mbt_cap_1_parts, __mbt_cap_1_self, __mbt_cap_1_src)
+          Viewer__read_whole_next(done, got_, parts, self_, src)
         }
       }
-      Err(e) => __mbt_cap_1_done(Err(e))
+      Err(e) => done(Err(e))
     }
   })
 }

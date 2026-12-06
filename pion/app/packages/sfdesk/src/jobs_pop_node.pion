@@ -21,7 +21,7 @@ import "view"
 /// one that failed and the rest the 任务 tab at it (`tab`, "" none). Said to have none only where the core says so (the
 /// list come empty, or the summary saying none while it comes), never while nothing is said yet: nothing shows then.
 fn jobs_pop_node(v : view::View, src : sfbase::Source, station : String, view : () -> Option[codec::Json], summary : () -> Option[codec::Json], service : (String) -> Unit, tab : (String) -> Unit, services_only? : Bool) -> Unit {
-  let services_only = match services_only { Some(__mbt_v) => __mbt_v, None => false }
+  let services_only = match services_only { Some(x) => x, None => false }
 
   let tips = match sf::panel_tips_of(v) {
     Some(t) => t
@@ -248,7 +248,7 @@ fn jobs_pop_fold(row : view::View, src : sfbase::Source, station : String, id : 
 /// `jobLog`, its last line), none where neither says anything.
 fn jobs_pop_last(body : view::View, src : sfbase::Source, station : String, job : () -> Option[codec::Json]) -> Unit {
   let log = fn() {
-    sfbase::hold(src, sfbase::jobs_scope(station), "jobLog", ({ let __mbt_pairs_270_62 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("job", codec::Json::String(settings::text(job(), "id"))), ("lines", codec::Json::Number(1.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_270_62) })).get().value
+    sfbase::hold(src, sfbase::jobs_scope(station), "jobLog", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("job", codec::Json::String(settings::text(job(), "id"))), ("lines", codec::Json::Number(1.0, Option::None))]; collections::ordered_map_from_array(pairs) })).get().value
   }
   let said = fn() { if log() is Some(codec::Json::Object(_)) { settings::text(log(), "said") } else { settings::text(job(), "outputSaid") } }
   body.show(fn() { said() != "" }, fn(b) {

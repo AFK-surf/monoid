@@ -4,10 +4,10 @@ import "ui"
 test "a row swiped left let go: archived landing past its line on from its speed, or flung from past half way; else back" {
   // (390 wide: its line 136.5 left)
   let s = ui::move_stop_points(0.3)
-  { let __mbt_aa_1 = swipe_archives(-135.5 + s, 390.0, -0.3); if __mbt_aa_1 { panic("assertion failed at swipe_lands_wbtest.mbt:5: expected false") } }
-  { let __mbt_aa_2 = swipe_archives(-137.5 + s, 390.0, -0.3); if !(__mbt_aa_2) { panic("assertion failed at swipe_lands_wbtest.mbt:6: expected true") } }
+  if swipe_archives(-135.5 + s, 390.0, -0.3) { panic("assertion failed at swipe_lands_wbtest.mbt:5: expected false") }
+  if !(swipe_archives(-137.5 + s, 390.0, -0.3)) { panic("assertion failed at swipe_lands_wbtest.mbt:6: expected true") }
   // (flung: faster than fling_speed, past half its line)
-  { let __mbt_aa_3 = swipe_archives(-70.0, 390.0, -fling_speed + 0.01); if __mbt_aa_3 { panic("assertion failed at swipe_lands_wbtest.mbt:8: expected false") } }
-  { let __mbt_aa_4 = swipe_archives(-70.0, 390.0, -fling_speed - 0.01); if !(__mbt_aa_4) { panic("assertion failed at swipe_lands_wbtest.mbt:9: expected true") } }
-  { let __mbt_aa_5 = swipe_archives(-60.0, 390.0, -fling_speed - 0.01); if __mbt_aa_5 { panic("assertion failed at swipe_lands_wbtest.mbt:10: expected false") } }
+  if swipe_archives(-70.0, 390.0, -fling_speed + 0.01) { panic("assertion failed at swipe_lands_wbtest.mbt:8: expected false") }
+  if !(swipe_archives(-70.0, 390.0, -fling_speed - 0.01)) { panic("assertion failed at swipe_lands_wbtest.mbt:9: expected true") }
+  if swipe_archives(-60.0, 390.0, -fling_speed - 0.01) { panic("assertion failed at swipe_lands_wbtest.mbt:10: expected false") }
 }

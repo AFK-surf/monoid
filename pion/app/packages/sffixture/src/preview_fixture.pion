@@ -79,7 +79,7 @@ pub fn fixture_preview(mode : String) -> Unit {
   for f in preview_files() {
     if f.0.name == which {
       // (a picture coming: nothing said of how much, or a third of it; never whole)
-      { let __mbt_r = preview_coming; __mbt_r.v = (match mode {
+      { let r = preview_coming; r.v = (match mode {
         "chat-preview-coming" => Some((which, Option::None))
         "chat-preview-coming-part" => Some((which, Some(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x40B7700000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x40D1940000000000UL.reinterpret_as_int64()), Option::None))])))))
         // (an APK asked to 安装, read as far as 25.7 MB of 40.9 MB)
@@ -88,7 +88,7 @@ pub fn fixture_preview(mode : String) -> Unit {
         _ => Option::None
       }) }
       // (its bytes read whole, no picture in them: the host says it cannot decode them)
-      { let __mbt_r = preview_broken; __mbt_r.v = (if mode == "chat-preview-broken" { Some(which) } else { Option::None }) }
+      { let r = preview_broken; r.v = (if mode == "chat-preview-broken" { Some(which) } else { Option::None }) }
       sfbase::open_preview("ws1/st1", "s-c1", f.0, beside=false, steps=if mode == "chat-preview-image" || mode.starts_with("chat-preview-coming") || mode == "chat-preview-broken" {
         .NoSteps
       } else {
@@ -288,7 +288,7 @@ fn fixture_log_made() -> Bytes {
 /// A picture of its own: a soft gradient with a few shapes on it, as a sketch of a screen. Made once for each size and
 /// side: every preview test opens these, and encoding one is a quarter-million pixels drawn and compressed again.
 pub fn fixture_png(w : Int, h : Int, mirrored? : Bool) -> Bytes {
-  let mirrored = match mirrored { Some(__mbt_v) => __mbt_v, None => false }
+  let mirrored = match mirrored { Some(v) => v, None => false }
 
   match fixture_pngs.get((w, h, mirrored)) {
     Some(b) => return b

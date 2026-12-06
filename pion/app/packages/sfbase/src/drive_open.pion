@@ -8,7 +8,7 @@
 /// pictures, `file` among them, stepped through and swiped between as a chat's are). `beside`: asked beside the page (a
 /// row's menu's 在侧边打开; a list's ⌘ press is a pick of more than one, never this), as open_preview's.
 pub fn open_drive_file(file : DriveFile, near : Array[DriveFile], beside? : Bool) -> Unit {
-  let beside = match beside { Some(__mbt_v) => __mbt_v, None => false }
+  let beside = match beside { Some(v) => v, None => false }
 
   open_preview(file.station, "", drive_attachment(file), drive=Some(file), steps=if near.length() > 1 {
     .InFolder(near)

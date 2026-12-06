@@ -51,8 +51,8 @@ fn message_link_card(src : sfbase::Source, station : String, agent : () -> Strin
 /// pointer comes onto it (`warm` then given what it has read, as that changes), let go of once neither it nor its card
 /// is there, and as its link goes.
 fn link_card_reads(l : sf::LinkOf, src : sfbase::Source, scope_ : String, name : String, params : collections::OrderedMap[String, codec::Json], came? : () -> Unit, warm? : (Option[codec::Json]) -> Unit) -> Unit {
-  let came = match came { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let warm = match warm { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let came = match came { Some(v) => v, None => fn() { } }
+  let warm = match warm { Some(v) => v, None => fn(_) { } }
 
   let held : signals::Signal[Option[signals::Computed[sfbase::TopicState]]] = signals::signal_by(Option::None, same=fn(a, b) {
     match (a, b) {

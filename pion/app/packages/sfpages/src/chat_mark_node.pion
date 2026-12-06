@@ -179,7 +179,7 @@ fn lead_icon_static_node(parent : view::View, lead : () -> String, ink : () -> I
 /// beating, its arcs lit after it, every lead_loop_ms (at rest with motion reduced). `centred`: in the middle of a
 /// column at least as wide as it instead (an option's disc's: need_card_node).
 fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred? : Bool) -> Unit {
-  let centred = match centred { Some(__mbt_v) => __mbt_v, None => false }
+  let centred = match centred { Some(x) => x, None => false }
 
   let name = match lead {
     "need" => "bell"

@@ -125,7 +125,7 @@ pub fn Source::owned_by(src : Source, view : view::View) -> Source {
 /// `auto_park`: attach `view.on_rest` (`while_covered=false`) to park/wake automatically (Chat keeps `auto_park=false`
 /// and parks via `entries_kept_park_due`).
 pub fn Source::owned_by_parkable(src : Source, view : view::View, auto_park? : Bool) -> (Source, (Bool) -> Unit) {
-  let auto_park = match auto_park { Some(__mbt_v) => __mbt_v, None => false }
+  let auto_park = match auto_park { Some(x) => x, None => false }
 
   let owner : ViewSourceOwner = ViewSourceOwner::{
     base: src,
@@ -162,20 +162,20 @@ pub fn Source::owned_by_parkable(src : Source, view : view::View, auto_park? : B
       }
     }
   }
-  let owned : Source = { let __mbt_su_b_1 = src; let __mbt_su_f_2 : () -> Bool = fn() { owner.live.get() && (src.topic_alive)() }; let __mbt_su_f_3 : Option[(() -> Unit) -> () -> Unit] = Some(fn(stop) {
+  let owned : Source = Source::{ ..src, topic_alive: fn() { owner.live.get() && (src.topic_alive)() }, topic_lease_own: Some(fn(stop) {
     let parent = match src.topic_lease_own { Some(own) => Some(own(stop)); Option::None => None }
     let here = view.owns_while(stop)
     fn() {
       here()
       match parent { Some(unkeep) => unkeep(); Option::None => () }
     }
-  }); let __mbt_su_f_4 : Option[(TopicReadMode, () -> TopicState) -> TopicState] = Some(fn(mode, read) {
+  }), topic_scope: Some(fn(mode, read) {
     let was = owner.reading
     owner.reading = mode
     let value = read()
     owner.reading = was
     value
-  }); let __mbt_su_f_5 : (String, collections::OrderedMap[String, codec::Json]) -> Topic = fn(name, params) {
+  }), topic_read: fn(name, params) {
     // Only this delegated read is part of the caller's graph. A callback it invokes may itself make a raw prefetch.
     let mode = owner.reading
     owner.reading = .Raw
@@ -188,7 +188,7 @@ pub fn Source::owned_by_parkable(src : Source, view : view::View, auto_park? : B
     }
     owner.reading = mode
     value
-  }; let __mbt_su_f_6 : (String, collections::OrderedMap[String, codec::Json]) -> Bool = fn(name, params) {
+  }, waits: fn(name, params) {
     let mode = owner.reading
     owner.reading = .Raw
     let value = match view_owner_follow(owner, name, params, mode) {
@@ -197,7 +197,7 @@ pub fn Source::owned_by_parkable(src : Source, view : view::View, auto_park? : B
     }
     owner.reading = mode
     value
-  }; let __mbt_su_f_7 : (String, collections::OrderedMap[String, codec::Json], TopicLeave) -> Unit = fn(name, params, reason) {
+  }, leave: fn(name, params, reason) {
     let key = (src.topic_key)(name, params)
     let ended = signals::ref_new(false)
     let stop = fn() {
@@ -220,7 +220,7 @@ pub fn Source::owned_by_parkable(src : Source, view : view::View, auto_park? : B
     (src.leave)(name, params, .Owned(stop))
     if legacy { owner.leaving.remove(key) }
     stop()
-  }; Source::{ ..__mbt_su_b_1, topic_alive: __mbt_su_f_2, topic_lease_own: __mbt_su_f_3, topic_scope: __mbt_su_f_4, topic_read: __mbt_su_f_5, waits: __mbt_su_f_6, leave: __mbt_su_f_7 } }
+  } }
   owned_ref.v = Some(owned)
   if !view.alive() {
     return (owned, park)

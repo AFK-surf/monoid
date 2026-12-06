@@ -38,7 +38,7 @@ fn pl_test_credits_account(key : String, name : String) -> codec::Json {
 
 ///|
 fn pl_open_tester(items : Array[codec::Json], w~ : Double, h~ : Double, platform~ : Int, words_scale? : Double) -> ui::Tester {
-  let words_scale = match words_scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let words_scale = match words_scale { Some(v) => v, None => 1.0 }
 
   sfbase::reset()
   reset()
@@ -74,7 +74,7 @@ fn pl_open_tester(items : Array[codec::Json], w~ : Double, h~ : Double, platform
 test "profiles_list: 390x844 fits >= 7 accounts, aligns quota columns, compacts multi-pool, has no middot, preserves a11y says" {
   let items : Array[codec::Json] = [pl_test_quota_account("c1", "claude", "Claude", "Claude Alpha", "Max", 82.0, 65.0), pl_test_quota_account("c2", "claude", "Claude", "Claude Beta", "Pro", 91.0, 14.0), pl_test_quota_account("c3", "claude", "Claude", "Claude Gamma", "Max", 45.0, 50.0), pl_test_quota_account("c4", "claude", "Claude", "Claude Delta", "Pro", 70.0, 80.0), pl_test_quota_account("c5", "claude", "Claude", "Claude Epsilon", "Max", 60.0, 72.0), pl_test_credits_account("o1", "OpenAI Credits"), pl_test_key_account("k1", "Anthropic Key"), pl_test_pooled_account("a1", "Antigravity Pool")]
   let t = pl_open_tester(items, w=390.0, h=844.0, platform=2)
-  { let __mbt_aa_1 = t.audit(); let __mbt_aa_2 : String = "390x844 audit failed"; if !(__mbt_aa_1 == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:163" + ": " + __mbt_aa_2) } }
+  if !(t.audit() == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:163: 390x844 audit failed") }
 
   // >= 7 accounts visible on first screen without scrolling
   let names = ["Claude Alpha", "Claude Beta", "Claude Gamma", "Claude Delta", "Claude Epsilon", "OpenAI Credits", "Anthropic Key"]
@@ -85,45 +85,45 @@ test "profiles_list: 390x844 fits >= 7 accounts, aligns quota columns, compacts 
       _ => ()
     }
   }
-  { let __mbt_aa_3 = visible >= 7; let __mbt_aa_4 : String = "expected >= 7 accounts visible on 390x844, got \{visible}"; if !(__mbt_aa_3) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:174: " + __mbt_aa_4) } }
+  if !(visible >= 7) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:174: expected >= 7 accounts visible on 390x844, got \{visible}") }
 
   // Fixed-column alignment: `5h` and `周` micro-capsule centers align vertically across rows of the same provider
   let w5h_cx = pl_slot_centers(t, "5h")
   let ww_cx = pl_slot_centers(t, "周")
-  { let __mbt_aa_5 = w5h_cx.length() >= 5; let __mbt_aa_6 : String = "expected >= 5 `5h` marks, got \{w5h_cx.length()}"; if !(__mbt_aa_5) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:179: " + __mbt_aa_6) } }
-  { let __mbt_aa_7 = ww_cx.length() >= 5; let __mbt_aa_8 : String = "expected >= 5 `周` marks, got \{ww_cx.length()}"; if !(__mbt_aa_7) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:180: " + __mbt_aa_8) } }
+  if !(w5h_cx.length() >= 5) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:179: expected >= 5 `5h` marks, got \{w5h_cx.length()}") }
+  if !(ww_cx.length() >= 5) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:180: expected >= 5 `周` marks, got \{ww_cx.length()}") }
   for i in 1..<5 {
-    { let __mbt_aa_9 = (w5h_cx[i] - w5h_cx[0]).abs() <= 0.5; let __mbt_aa_10 : String = "5h column misaligned: \{repr_array(collections::arr_map(w5h_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_9) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:182: " + __mbt_aa_10) } }
-    { let __mbt_aa_11 = (ww_cx[i] - ww_cx[0]).abs() <= 0.5; let __mbt_aa_12 : String = "周 column misaligned: \{repr_array(collections::arr_map(ww_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_11) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:183: " + __mbt_aa_12) } }
+    if !((w5h_cx[i] - w5h_cx[0]).abs() <= 0.5) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:182: 5h column misaligned: \{repr_array(collections::arr_map(w5h_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
+    if !((ww_cx[i] - ww_cx[0]).abs() <= 0.5) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:183: 周 column misaligned: \{repr_array(collections::arr_map(ww_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
   }
 
   // No `" · "` middot concatenation in any rendered word
   let middots = collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0.contains(" · ") }), fn(w) { w.0 })
-  { let __mbt_aa_13 = middots; let __mbt_aa_14 : String = "unexpected middot concatenation: \{repr_array(collections::arr_map(middots, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_13 == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:188" + ": " + __mbt_aa_14) } }
+  if !(middots == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:188: unexpected middot concatenation: \{repr_array(collections::arr_map(middots, fn(x) { utf16::debug_quote(x) }))}") }
 
   // Complete screen-reader `says()` for quota slots
   t.set_a11y(true)
   t.draw()
   let a11y = t.a11y_said()
-  { let __mbt_aa_15 = a11y.contains("5 小时") && a11y.contains("82%"); let __mbt_aa_16 : String = "expected full quota_said in a11y tree"; if !(__mbt_aa_15) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:194: " + __mbt_aa_16) } }
+  if !(a11y.contains("5 小时") && a11y.contains("82%")) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:194: expected full quota_said in a11y tree") }
 
   // Multi-pool compact layout (check on a focused list so it is in view)
   let tp = pl_open_tester([pl_test_pooled_account("a1", "Antigravity Pool")], w=390.0, h=844.0, platform=2)
-  { let __mbt_aa_17 = tp.audit(); let __mbt_aa_18 : String = "multi-pool 390x844 audit failed"; if !(__mbt_aa_17 == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:198" + ": " + __mbt_aa_18) } }
-  { let __mbt_aa_19 = tp.find("Gemini") is Some(_); let __mbt_aa_20 : String = "pool label Gemini shown"; if !(__mbt_aa_19) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:199: " + __mbt_aa_20) } }
-  { let __mbt_aa_21 = tp.find("Claude / GPT") is Some(_); let __mbt_aa_22 : String = "pool label Claude / GPT shown"; if !(__mbt_aa_21) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:200: " + __mbt_aa_22) } }
+  if !(tp.audit() == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:198: multi-pool 390x844 audit failed") }
+  if !(tp.find("Gemini") is Some(_)) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:199: pool label Gemini shown") }
+  if !(tp.find("Claude / GPT") is Some(_)) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:200: pool label Claude / GPT shown") }
   let p_5h = collections::arr_filter(tp.words(), fn(w) { w.0 == "5h" })
-  { let __mbt_aa_23 = p_5h.length(); let __mbt_aa_24 = 2; let __mbt_aa_25 : String = "expected 2 pool 5h slots"; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:202" + ": " + __mbt_aa_25) } }
-  { let __mbt_aa_26 = (p_5h[0].1 - p_5h[1].1).abs() <= 0.5; let __mbt_aa_27 : String = "pool 5h slots aligned: \{repr_array(collections::arr_map(p_5h, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))}"; if !(__mbt_aa_26) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:203: " + __mbt_aa_27) } }
+  if !(p_5h.length() == 2) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:202: expected 2 pool 5h slots") }
+  if !((p_5h[0].1 - p_5h[1].1).abs() <= 0.5) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:203: pool 5h slots aligned: \{repr_array(collections::arr_map(p_5h, fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)]) }))}") }
 }
 
 ///|
 test "profiles_list: 320pt narrow and 1.3x font scale pass audit with 0 faults" {
   let items : Array[codec::Json] = [pl_test_quota_account("c1", "claude", "Claude", "Very Long Account Name That Truncates Cleanly", "Max", 82.0, 65.0), pl_test_pooled_account("a1", "Antigravity Pool"), pl_test_credits_account("o1", "OpenAI Credits"), pl_test_key_account("k1", "Anthropic Key")]
   let t320 = pl_open_tester(items, w=320.0, h=640.0, platform=2)
-  { let __mbt_aa_28 = t320.audit(); let __mbt_aa_29 : String = "320pt audit failed"; if !(__mbt_aa_28 == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:215" + ": " + __mbt_aa_29) } }
+  if !(t320.audit() == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:215: 320pt audit failed") }
   let t13 = pl_open_tester(items, w=390.0, h=844.0, platform=2, words_scale=1.3)
-  { let __mbt_aa_30 = t13.audit(); let __mbt_aa_31 : String = "390pt 1.3x font scale audit failed"; if !(__mbt_aa_30 == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:217" + ": " + __mbt_aa_31) } }
+  if !(t13.audit() == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:217: 390pt 1.3x font scale audit failed") }
 }
 
 ///|
@@ -135,35 +135,35 @@ test "profiles_list: grouped card hairlines fade smoothly on mouse hover and tou
   // Mouse hover on middle row fades both adjacent dividers (A|B and B|C)
   let tm = pl_open_tester(items, w=390.0, h=844.0, platform=0)
   let seps = sl_seps_drawn(tm)
-  { let __mbt_aa_32 = seps.length(); let __mbt_aa_33 = 2; let __mbt_aa_34 : String = "expected 2 profile group hairlines at rest, got \{seps.length()}"; if !(__mbt_aa_32 == __mbt_aa_33) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:233" + ": " + __mbt_aa_34) } }
+  if !(seps.length() == 2) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:233: expected 2 profile group hairlines at rest, got \{seps.length()}") }
   let y_ab = seps[0].0
   let y_bc = seps[1].0
   let (bx, by, bw, bh) = collections::opt_unwrap(tm.rect_of("Row-B"))
   tm.move_to(bx + bw / 2.0, by + bh / 2.0)
   tm.run_for(sf::dur_ms + 30.0)
-  { let __mbt_aa_35 = sl_sep_alpha_at(tm, y_ab); let __mbt_aa_36 = 0; let __mbt_aa_37 : String = "hover Row-B fades A|B"; if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:239" + ": " + __mbt_aa_37) } }
-  { let __mbt_aa_38 = sl_sep_alpha_at(tm, y_bc); let __mbt_aa_39 = 0; let __mbt_aa_40 : String = "hover Row-B fades B|C"; if !(__mbt_aa_38 == __mbt_aa_39) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:240" + ": " + __mbt_aa_40) } }
+  if !(sl_sep_alpha_at(tm, y_ab) == 0) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:239: hover Row-B fades A|B") }
+  if !(sl_sep_alpha_at(tm, y_bc) == 0) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:240: hover Row-B fades B|C") }
   tm.move_to(4.0, 4.0)
   tm.run_for(sf::dur_ms + 30.0)
-  { let __mbt_aa_41 = sl_sep_alpha_at(tm, y_ab); let __mbt_aa_42 = rest_alpha; let __mbt_aa_43 : String = "leaving Row-B restores A|B"; if !(__mbt_aa_41 == __mbt_aa_42) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:243" + ": " + __mbt_aa_43) } }
-  { let __mbt_aa_44 = sl_sep_alpha_at(tm, y_bc); let __mbt_aa_45 = rest_alpha; let __mbt_aa_46 : String = "leaving Row-B restores B|C"; if !(__mbt_aa_44 == __mbt_aa_45) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:244" + ": " + __mbt_aa_46) } }
+  if !(sl_sep_alpha_at(tm, y_ab) == rest_alpha) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:243: leaving Row-B restores A|B") }
+  if !(sl_sep_alpha_at(tm, y_bc) == rest_alpha) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:244: leaving Row-B restores B|C") }
 
   // Touch press-and-hold inside scroller waits tap_indication_ms before fading adjacent dividers, and restores on release
   let tf = pl_open_tester(items, w=390.0, h=844.0, platform=2)
   let fseps = sl_seps_drawn(tf)
-  { let __mbt_aa_47 = fseps.length(); let __mbt_aa_48 = 2; let __mbt_aa_49 : String = "touch expected 2 profile hairlines"; if !(__mbt_aa_47 == __mbt_aa_48) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:249" + ": " + __mbt_aa_49) } }
+  if !(fseps.length() == 2) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:249: touch expected 2 profile hairlines") }
   let (fbx, fby, fbw, fbh) = collections::opt_unwrap(tf.rect_of("Row-B"))
   tf.press_at(fbx + fbw / 2.0, fby + fbh / 2.0)
   tf.run_for(ui::tap_indication_ms / 2.0)
-  { let __mbt_aa_50 = sl_sep_alpha_at(tf, fseps[0].0); let __mbt_aa_51 = rest_alpha; let __mbt_aa_52 : String = "touch brief hold before tap_indication_ms keeps A|B opaque"; if !(__mbt_aa_50 == __mbt_aa_51) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:253" + ": " + __mbt_aa_52) } }
-  { let __mbt_aa_53 = sl_sep_alpha_at(tf, fseps[1].0); let __mbt_aa_54 = rest_alpha; let __mbt_aa_55 : String = "touch brief hold before tap_indication_ms keeps B|C opaque"; if !(__mbt_aa_53 == __mbt_aa_54) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:254" + ": " + __mbt_aa_55) } }
+  if !(sl_sep_alpha_at(tf, fseps[0].0) == rest_alpha) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:253: touch brief hold before tap_indication_ms keeps A|B opaque") }
+  if !(sl_sep_alpha_at(tf, fseps[1].0) == rest_alpha) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:254: touch brief hold before tap_indication_ms keeps B|C opaque") }
   tf.run_for(ui::tap_indication_ms / 2.0 + sf::dur_ms + 30.0)
-  { let __mbt_aa_56 = sl_sep_alpha_at(tf, fseps[0].0); let __mbt_aa_57 = 0; let __mbt_aa_58 : String = "touch hold Row-B fades A|B"; if !(__mbt_aa_56 == __mbt_aa_57) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:256" + ": " + __mbt_aa_58) } }
-  { let __mbt_aa_59 = sl_sep_alpha_at(tf, fseps[1].0); let __mbt_aa_60 = 0; let __mbt_aa_61 : String = "touch hold Row-B fades B|C"; if !(__mbt_aa_59 == __mbt_aa_60) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:257" + ": " + __mbt_aa_61) } }
+  if !(sl_sep_alpha_at(tf, fseps[0].0) == 0) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:256: touch hold Row-B fades A|B") }
+  if !(sl_sep_alpha_at(tf, fseps[1].0) == 0) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:257: touch hold Row-B fades B|C") }
   tf.release(4.0, 4.0)
   tf.run_for(sf::dur_ms + 30.0)
-  { let __mbt_aa_62 = sl_sep_alpha_at(tf, fseps[0].0); let __mbt_aa_63 = rest_alpha; let __mbt_aa_64 : String = "touch release restores A|B"; if !(__mbt_aa_62 == __mbt_aa_63) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:260" + ": " + __mbt_aa_64) } }
-  { let __mbt_aa_65 = sl_sep_alpha_at(tf, fseps[1].0); let __mbt_aa_66 = rest_alpha; let __mbt_aa_67 : String = "touch release restores B|C"; if !(__mbt_aa_65 == __mbt_aa_66) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:261" + ": " + __mbt_aa_67) } }
+  if !(sl_sep_alpha_at(tf, fseps[0].0) == rest_alpha) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:260: touch release restores A|B") }
+  if !(sl_sep_alpha_at(tf, fseps[1].0) == rest_alpha) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:261: touch release restores B|C") }
 }
 
 ///|
@@ -201,16 +201,16 @@ test "profiles_list: missing leading 5h window aligns W and Fable columns vertic
   let items = [row_full, row_refill, row_no_5h]
   for scale in [1.0, 1.3] {
     let t = pl_open_tester(items, w=390.0, h=844.0, platform=2, words_scale=scale)
-    { let __mbt_aa_68 = t.audit(); let __mbt_aa_69 : String = "missing-5h alignment audit failed at scale=\{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_68 == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:364" + ": " + __mbt_aa_69) } }
+    if !(t.audit() == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:364: missing-5h alignment audit failed at scale=\{dmath::format_double_shortest(scale)}") }
     let ww_cx = pl_slot_centers(t, "周")
     let fb_cx = pl_slot_centers(t, "Fable")
-    { let __mbt_aa_70 = ww_cx.length(); let __mbt_aa_71 = 3; let __mbt_aa_72 : String = "expected 3 周 marks at scale=\{dmath::format_double_shortest(scale)}, got \{repr_array(collections::arr_map(ww_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_70 == __mbt_aa_71) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:367" + ": " + __mbt_aa_72) } }
-    { let __mbt_aa_73 = fb_cx.length(); let __mbt_aa_74 = 3; let __mbt_aa_75 : String = "expected 3 Fable marks at scale=\{dmath::format_double_shortest(scale)}, got \{repr_array(collections::arr_map(fb_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_73 == __mbt_aa_74) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:368" + ": " + __mbt_aa_75) } }
-    { let __mbt_aa_76 = (ww_cx[2] - ww_cx[0]).abs() <= 0.5; let __mbt_aa_77 : String = "周 center misaligned for missing-5h row at scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(ww_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_76) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:369: " + __mbt_aa_77) } }
-    { let __mbt_aa_78 = (ww_cx[1] - ww_cx[0]).abs() <= 0.5; let __mbt_aa_79 : String = "周 center misaligned for refill row at scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(ww_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_78) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:370: " + __mbt_aa_79) } }
-    { let __mbt_aa_80 = (fb_cx[2] - fb_cx[0]).abs() <= 0.5; let __mbt_aa_81 : String = "Fable center misaligned for missing-5h row at scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(fb_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_80) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:371: " + __mbt_aa_81) } }
-    { let __mbt_aa_82 = t.find("42m") is Some(_); let __mbt_aa_83 : String = "refill 42m shown at scale=\{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_82) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:372: " + __mbt_aa_83) } }
-    { let __mbt_aa_84 = t.find("100%") is Some(_); let __mbt_aa_85 : String = "100% shown at scale=\{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_84) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:373: " + __mbt_aa_85) } }
+    if !(ww_cx.length() == 3) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:367: expected 3 周 marks at scale=\{dmath::format_double_shortest(scale)}, got \{repr_array(collections::arr_map(ww_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
+    if !(fb_cx.length() == 3) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:368: expected 3 Fable marks at scale=\{dmath::format_double_shortest(scale)}, got \{repr_array(collections::arr_map(fb_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
+    if !((ww_cx[2] - ww_cx[0]).abs() <= 0.5) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:369: 周 center misaligned for missing-5h row at scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(ww_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
+    if !((ww_cx[1] - ww_cx[0]).abs() <= 0.5) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:370: 周 center misaligned for refill row at scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(ww_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
+    if !((fb_cx[2] - fb_cx[0]).abs() <= 0.5) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:371: Fable center misaligned for missing-5h row at scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(fb_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
+    if !(t.find("42m") is Some(_)) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:372: refill 42m shown at scale=\{dmath::format_double_shortest(scale)}") }
+    if !(t.find("100%") is Some(_)) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:373: 100% shown at scale=\{dmath::format_double_shortest(scale)}") }
   }
 }
 
@@ -223,26 +223,26 @@ test "profiles_list: English keeps W and M short marks while Chinese renders 周
   t.draw()
   let en_words = collections::arr_map(t.words(), fn(w) { w.0 })
   sf::set_language(Option::None)
-  { let __mbt_aa_86 = zh_words.contains("周") && zh_words.contains("月"); let __mbt_aa_87 : String = "expected 周 and 月 in zh, got \{repr_array(collections::arr_map(zh_words, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_86) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:408: " + __mbt_aa_87) } }
-  { let __mbt_aa_88 = en_words.contains("W") && en_words.contains("M"); let __mbt_aa_89 : String = "expected W and M in en, got \{repr_array(collections::arr_map(en_words, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_88) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:409: " + __mbt_aa_89) } }
-  { let __mbt_aa_90 = !en_words.contains("周") && !en_words.contains("月"); let __mbt_aa_91 : String = "unexpected Chinese marks in en: \{repr_array(collections::arr_map(en_words, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_90) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:410: " + __mbt_aa_91) } }
+  if !(zh_words.contains("周") && zh_words.contains("月")) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:408: expected 周 and 月 in zh, got \{repr_array(collections::arr_map(zh_words, fn(x) { utf16::debug_quote(x) }))}") }
+  if !(en_words.contains("W") && en_words.contains("M")) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:409: expected W and M in en, got \{repr_array(collections::arr_map(en_words, fn(x) { utf16::debug_quote(x) }))}") }
+  if !(!en_words.contains("周") && !en_words.contains("月")) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:410: unexpected Chinese marks in en: \{repr_array(collections::arr_map(en_words, fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
 test "profiles_list: non-refill group measures compact column widths tightly and aligns vertically" {
   let items : Array[codec::Json] = [pl_test_quota_account("g1", "codex", "ChatGPT", "ChatGPT A", "Pro", 82.0, 68.0), pl_test_quota_account("g2", "codex", "ChatGPT", "ChatGPT B", "Plus", 100.0, 94.0), pl_test_quota_account("g3", "codex", "ChatGPT", "ChatGPT C", "Pro", 71.0, 55.0)]
   let t = pl_open_tester(items, w=390.0, h=844.0, platform=2)
-  { let __mbt_aa_92 = t.audit(); let __mbt_aa_93 : String = "compact non-refill group audit failed"; if !(__mbt_aa_92 == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:421" + ": " + __mbt_aa_93) } }
+  if !(t.audit() == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:421: compact non-refill group audit failed") }
   let w5h_cx = pl_slot_centers(t, "5h")
   let ww_cx = pl_slot_centers(t, "周")
-  { let __mbt_aa_94 = w5h_cx.length(); let __mbt_aa_95 = 3; let __mbt_aa_96 : String = "expected 3 5h marks, got \{repr_array(collections::arr_map(w5h_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_94 == __mbt_aa_95) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:424" + ": " + __mbt_aa_96) } }
-  { let __mbt_aa_97 = ww_cx.length(); let __mbt_aa_98 = 3; let __mbt_aa_99 : String = "expected 3 周 marks, got \{repr_array(collections::arr_map(ww_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_97 == __mbt_aa_98) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:425" + ": " + __mbt_aa_99) } }
+  if !(w5h_cx.length() == 3) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:424: expected 3 5h marks, got \{repr_array(collections::arr_map(w5h_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
+  if !(ww_cx.length() == 3) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:425: expected 3 周 marks, got \{repr_array(collections::arr_map(ww_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
   for i in 1..<3 {
-    { let __mbt_aa_100 = (w5h_cx[i] - w5h_cx[0]).abs() <= 0.5; let __mbt_aa_101 : String = "5h center misaligned: \{repr_array(collections::arr_map(w5h_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_100) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:427: " + __mbt_aa_101) } }
-    { let __mbt_aa_102 = (ww_cx[i] - ww_cx[0]).abs() <= 0.5; let __mbt_aa_103 : String = "周 center misaligned: \{repr_array(collections::arr_map(ww_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_102) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:428: " + __mbt_aa_103) } }
+    if !((w5h_cx[i] - w5h_cx[0]).abs() <= 0.5) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:427: 5h center misaligned: \{repr_array(collections::arr_map(w5h_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
+    if !((ww_cx[i] - ww_cx[0]).abs() <= 0.5) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:428: 周 center misaligned: \{repr_array(collections::arr_map(ww_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
   }
   let dx = ww_cx[0] - w5h_cx[0]
-  { let __mbt_aa_104 = dx >= 52.0 && dx <= 78.0; let __mbt_aa_105 : String = "expected compact 5h->周 center stride in [52, 78]pt (tighter than hardcoded 88pt), got \{dmath::format_double_shortest(dx)}"; if !(__mbt_aa_104) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:431: " + __mbt_aa_105) } }
+  if !(dx >= 52.0 && dx <= 78.0) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:431: expected compact 5h->周 center stride in [52, 78]pt (tighter than hardcoded 88pt), got \{dmath::format_double_shortest(dx)}") }
 }
 
 ///|
@@ -252,19 +252,19 @@ test "profiles_list: pooled group with long refill countdown and cross-account p
   let items = [acct_gemini_only, acct_long_refill]
   for scale in [1.0, 1.3] {
     let t = pl_open_tester(items, w=390.0, h=844.0, platform=2, words_scale=scale)
-    { let __mbt_aa_106 = t.audit(); let __mbt_aa_107 : String = "pooled long-refill audit failed at scale=\{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_106 == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:485" + ": " + __mbt_aa_107) } }
+    if !(t.audit() == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:485: pooled long-refill audit failed at scale=\{dmath::format_double_shortest(scale)}") }
     let w5h_cx = pl_slot_centers(t, "5h")
     let ww_cx = pl_slot_centers(t, "周")
-    { let __mbt_aa_108 = w5h_cx.length(); let __mbt_aa_109 = 3; let __mbt_aa_110 : String = "expected 3 pooled 5h marks at scale=\{dmath::format_double_shortest(scale)}, got \{repr_array(collections::arr_map(w5h_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_108 == __mbt_aa_109) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:488" + ": " + __mbt_aa_110) } }
-    { let __mbt_aa_111 = ww_cx.length(); let __mbt_aa_112 = 3; let __mbt_aa_113 : String = "expected 3 pooled 周 marks at scale=\{dmath::format_double_shortest(scale)}, got \{repr_array(collections::arr_map(ww_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_111 == __mbt_aa_112) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:489" + ": " + __mbt_aa_113) } }
+    if !(w5h_cx.length() == 3) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:488: expected 3 pooled 5h marks at scale=\{dmath::format_double_shortest(scale)}, got \{repr_array(collections::arr_map(w5h_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
+    if !(ww_cx.length() == 3) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:489: expected 3 pooled 周 marks at scale=\{dmath::format_double_shortest(scale)}, got \{repr_array(collections::arr_map(ww_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
     for i in 1..<3 {
-      { let __mbt_aa_114 = (w5h_cx[i] - w5h_cx[0]).abs() <= 0.5; let __mbt_aa_115 : String = "pooled 5h center misaligned at scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(w5h_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_114) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:491: " + __mbt_aa_115) } }
-      { let __mbt_aa_116 = (ww_cx[i] - ww_cx[0]).abs() <= 0.5; let __mbt_aa_117 : String = "pooled 周 center misaligned at scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(ww_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_116) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:492: " + __mbt_aa_117) } }
+      if !((w5h_cx[i] - w5h_cx[0]).abs() <= 0.5) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:491: pooled 5h center misaligned at scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(w5h_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
+      if !((ww_cx[i] - ww_cx[0]).abs() <= 0.5) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:492: pooled 周 center misaligned at scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(ww_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
     }
     // Narrower `5h 76%` sits centered inside the wider equal-width capsule (pushed right of `5h ↻ 14h21m`'s left edge)
     let w5h_lefts = collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "5h" }), fn(w) { w.1 })
-    { let __mbt_aa_118 = w5h_lefts[0] > w5h_lefts[2] + 4.0; let __mbt_aa_119 : String = "expected narrower `5h 76%` centered inside equal-width capsule at scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(w5h_lefts, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_118) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:496: " + __mbt_aa_119) } }
-    { let __mbt_aa_120 = t.find("14h21m") is Some(_); let __mbt_aa_121 : String = "14h21m refill shown at scale=\{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_120) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:497: " + __mbt_aa_121) } }
+    if !(w5h_lefts[0] > w5h_lefts[2] + 4.0) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:496: expected narrower `5h 76%` centered inside equal-width capsule at scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(w5h_lefts, fn(x) { dmath::format_double_shortest(x) }))}") }
+    if !(t.find("14h21m") is Some(_)) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:497: 14h21m refill shown at scale=\{dmath::format_double_shortest(scale)}") }
   }
 }
 
@@ -302,12 +302,12 @@ test "profiles_list: workspace rows show each profile's station cleanly at 390pt
       |> ignore
     })
     t.draw()
-    { let __mbt_aa_122 = t.audit(); let __mbt_aa_123 : String = "audit failed at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: " + t.audit().join("; "); if !(__mbt_aa_122 == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:577" + ": " + __mbt_aa_123) } }
-    { let __mbt_aa_124 = collections::arr_iter(t.words()).any(fn(x) { x.0 == "usc-jhy" }); let __mbt_aa_125 : String = "usc-jhy shown at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_124) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:578: " + __mbt_aa_125) } }
-    { let __mbt_aa_126 = collections::arr_iter(t.words()).any(fn(x) { x.0 == "usc-main" }); let __mbt_aa_127 : String = "usc-main shown at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_126) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:579: " + __mbt_aa_127) } }
-    { let __mbt_aa_128 = collections::arr_iter(t.words()).any(fn(x) { x.0 == "额度受限" }); let __mbt_aa_129 : String = "额度受限 shown beside station at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_128) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:580: " + __mbt_aa_129) } }
+    if !(t.audit() == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:577: audit failed at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: " + t.audit().join("; ")) }
+    if !(collections::arr_iter(t.words()).any(fn(x) { x.0 == "usc-jhy" })) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:578: usc-jhy shown at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}") }
+    if !(collections::arr_iter(t.words()).any(fn(x) { x.0 == "usc-main" })) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:579: usc-main shown at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}") }
+    if !(collections::arr_iter(t.words()).any(fn(x) { x.0 == "额度受限" })) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:580: 额度受限 shown beside station at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}") }
     let middots = collections::arr_filter(t.words(), fn(x) { x.0.contains(" · ") })
-    { let __mbt_aa_130 = middots; let __mbt_aa_131 : String = "unexpected middot at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(middots, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))}"; if !(__mbt_aa_130 == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:582" + ": " + __mbt_aa_131) } }
+    if !(middots == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:582: unexpected middot at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(middots, fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4), dmath::format_double_shortest(e.5)]) }))}") }
   }
 }
 
@@ -342,10 +342,10 @@ test "workspace profiles list: long station name with long creditsText at 320pt 
     |> ignore
   })
   t.draw()
-  { let __mbt_aa_132 = t.audit(); let __mbt_aa_133 : String = "audit failed at 320pt 1.3x: " + t.audit().join("; "); if !(__mbt_aa_132 == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:664" + ": " + __mbt_aa_133) } }
-  { let __mbt_aa_134 = collections::arr_iter(t.words()).any(fn(x) { x.0.starts_with("prod") && x.1 + x.3 <= 320.0 }); let __mbt_aa_135 : String = "long station shown and stays within row"; if !(__mbt_aa_134) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:665: " + __mbt_aa_135) } }
-  { let __mbt_aa_136 = collections::arr_iter(t.words()).any(fn(x) { x.0.starts_with("US$") && x.1 + x.3 <= 320.0 }); let __mbt_aa_137 : String = "long creditsText shown alongside long station"; if !(__mbt_aa_136) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:666: " + __mbt_aa_137) } }
-  { let __mbt_aa_138 = collections::arr_iter(t.words()).any(fn(x) { x.0 == "Claude Gone" }); let __mbt_aa_139 : String = "missing station profile row still shown cleanly"; if !(__mbt_aa_138) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:667: " + __mbt_aa_139) } }
+  if !(t.audit() == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:664: audit failed at 320pt 1.3x: " + t.audit().join("; ")) }
+  if !(collections::arr_iter(t.words()).any(fn(x) { x.0.starts_with("prod") && x.1 + x.3 <= 320.0 })) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:665: long station shown and stays within row") }
+  if !(collections::arr_iter(t.words()).any(fn(x) { x.0.starts_with("US$") && x.1 + x.3 <= 320.0 })) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:666: long creditsText shown alongside long station") }
+  if !(collections::arr_iter(t.words()).any(fn(x) { x.0 == "Claude Gone" })) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:667: missing station profile row still shown cleanly") }
 }
 
 ///|
@@ -382,20 +382,20 @@ test "workspace profiles list: station name uses available row width and credits
       |> ignore
     })
     t.draw()
-    { let __mbt_aa_140 = t.audit(); let __mbt_aa_141 : String = "audit failed at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: " + t.audit().join("; "); if !(__mbt_aa_140 == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:779" + ": " + __mbt_aa_141) } }
+    if !(t.audit() == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:779: audit failed at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: " + t.audit().join("; ")) }
     let studio_full = collections::arr_filter(t.words(), fn(x) { x.0 == "mac-studio-east-01" })
-    { let __mbt_aa_142 = studio_full.length(); let __mbt_aa_143 = 2; let __mbt_aa_144 : String = "mac-studio-east-01 must not truncate on Gemini or Colab rows at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(t.words(), fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))}"; if !(__mbt_aa_142 == __mbt_aa_143) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:781" + ": " + __mbt_aa_144) } }
-    { let __mbt_aa_145 = collections::arr_iter(t.words()).any(fn(x) { x.0 == "2,500 CU" }); let __mbt_aa_146 : String = "2,500 CU shown in full at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_145) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:782: " + __mbt_aa_146) } }
+    if !(studio_full.length() == 2) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:781: mac-studio-east-01 must not truncate on Gemini or Colab rows at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(t.words(), fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4), dmath::format_double_shortest(e.5)]) }))}") }
+    if !(collections::arr_iter(t.words()).any(fn(x) { x.0 == "2,500 CU" })) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:782: 2,500 CU shown in full at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}") }
     let office_st = collections::arr_iter(t.words()).find_first(fn(x) { x.0 == "Office-Host-2" })
     let office_cu = collections::arr_iter(t.words()).find_first(fn(x) { x.0 == "2,438.85 CU" })
-    { let __mbt_aa_147 = office_st is Some(_); let __mbt_aa_148 : String = "Office-Host-2 shown in full at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}"; if !(__mbt_aa_147) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:785: " + __mbt_aa_148) } }
-    { let __mbt_aa_149 = office_cu is Some(_); let __mbt_aa_150 : String = "2,438.85 CU shown in full on its own line at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(t.words(), fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))}"; if !(__mbt_aa_149) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:786: " + __mbt_aa_150) } }
+    if !(office_st is Some(_)) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:785: Office-Host-2 shown in full at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}") }
+    if !(office_cu is Some(_)) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:786: 2,438.85 CU shown in full on its own line at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: \{repr_array(collections::arr_map(t.words(), fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4), dmath::format_double_shortest(e.5)]) }))}") }
     match (office_st, office_cu) {
-      (Some(st), Some(cu)) => { let __mbt_aa_151 = cu.2 > st.2; let __mbt_aa_152 : String = "credits line sits below station line at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: \{repr_tuple([utf16::debug_quote(cu.0), dmath::format_double_shortest(cu.1), dmath::format_double_shortest(cu.2), dmath::format_double_shortest(cu.3), dmath::format_double_shortest(cu.4), dmath::format_double_shortest(cu.5)])} vs \{repr_tuple([utf16::debug_quote(st.0), dmath::format_double_shortest(st.1), dmath::format_double_shortest(st.2), dmath::format_double_shortest(st.3), dmath::format_double_shortest(st.4), dmath::format_double_shortest(st.5)])}"; if !(__mbt_aa_151) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:788: " + __mbt_aa_152) } }
+      (Some(st), Some(cu)) => { if !(cu.2 > st.2) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:788: credits line sits below station line at w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: \{repr_tuple([utf16::debug_quote(cu.0), dmath::format_double_shortest(cu.1), dmath::format_double_shortest(cu.2), dmath::format_double_shortest(cu.3), dmath::format_double_shortest(cu.4), dmath::format_double_shortest(cu.5)])} vs \{repr_tuple([utf16::debug_quote(st.0), dmath::format_double_shortest(st.1), dmath::format_double_shortest(st.2), dmath::format_double_shortest(st.3), dmath::format_double_shortest(st.4), dmath::format_double_shortest(st.5)])}") } }
       _ => ()
     }
     if scale == 1.0 {
-      { let __mbt_aa_153 = collections::arr_iter(t.words()).any(fn(x) { x.0 == "1 台运行中 · 2.34 CU/h" }); let __mbt_aa_154 : String = "Colab detail shown in full on its own line at w=\{dmath::format_double_shortest(w)}: \{repr_array(collections::arr_map(t.words(), fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))}"; if !(__mbt_aa_153) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:792: " + __mbt_aa_154) } }
+      if !(collections::arr_iter(t.words()).any(fn(x) { x.0 == "1 台运行中 · 2.34 CU/h" })) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:792: Colab detail shown in full on its own line at w=\{dmath::format_double_shortest(w)}: \{repr_array(collections::arr_map(t.words(), fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4), dmath::format_double_shortest(e.5)]) }))}") }
     }
   }
 }
@@ -431,12 +431,12 @@ test "workspace profiles list: long station + long credits + detail at 320pt 1.3
     |> ignore
   })
   t.draw()
-  { let __mbt_aa_155 = t.audit(); let __mbt_aa_156 : String = "audit failed at 320pt 1.3x with detail: " + t.audit().join("; "); if !(__mbt_aa_155 == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:856" + ": " + __mbt_aa_156) } }
+  if !(t.audit() == []) { panic("assert_eq failed at profiles_list_room_w_wbtest.mbt:856: audit failed at 320pt 1.3x with detail: " + t.audit().join("; ")) }
   let st = collections::arr_iter(t.words()).find_first(fn(x) { x.0.starts_with("prod") })
   let cr = collections::arr_iter(t.words()).find_first(fn(x) { x.0.starts_with("US$") })
-  { let __mbt_aa_157 = st is Some(_) && cr is Some(_); let __mbt_aa_158 : String = "expected long station and long credits words: \{repr_array(collections::arr_map(t.words(), fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))}"; if !(__mbt_aa_157) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:859: " + __mbt_aa_158) } }
+  if !(st is Some(_) && cr is Some(_)) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:859: expected long station and long credits words: \{repr_array(collections::arr_map(t.words(), fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4), dmath::format_double_shortest(e.5)]) }))}") }
   match (st, cr) {
-    (Some(s), Some(c)) => { let __mbt_aa_159 = c.2 > s.2; let __mbt_aa_160 : String = "long credits line sits below long station line: \{repr_tuple([utf16::debug_quote(c.0), dmath::format_double_shortest(c.1), dmath::format_double_shortest(c.2), dmath::format_double_shortest(c.3), dmath::format_double_shortest(c.4), dmath::format_double_shortest(c.5)])} vs \{repr_tuple([utf16::debug_quote(s.0), dmath::format_double_shortest(s.1), dmath::format_double_shortest(s.2), dmath::format_double_shortest(s.3), dmath::format_double_shortest(s.4), dmath::format_double_shortest(s.5)])}"; if !(__mbt_aa_159) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:861: " + __mbt_aa_160) } }
+    (Some(s), Some(c)) => { if !(c.2 > s.2) { panic("assertion failed at profiles_list_room_w_wbtest.mbt:861: long credits line sits below long station line: \{repr_tuple([utf16::debug_quote(c.0), dmath::format_double_shortest(c.1), dmath::format_double_shortest(c.2), dmath::format_double_shortest(c.3), dmath::format_double_shortest(c.4), dmath::format_double_shortest(c.5)])} vs \{repr_tuple([utf16::debug_quote(s.0), dmath::format_double_shortest(s.1), dmath::format_double_shortest(s.2), dmath::format_double_shortest(s.3), dmath::format_double_shortest(s.4), dmath::format_double_shortest(s.5)])}") } }
     _ => ()
   }
 }

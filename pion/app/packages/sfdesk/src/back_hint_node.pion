@@ -65,7 +65,7 @@ fn back_hint_x(across : Double) -> Double {
 
 ///|
 fn BackHint::began(self : BackHint, x : Double, forward? : Bool) -> Unit {
-  let forward = match forward { Some(__mbt_v) => __mbt_v, None => false }
+  let forward = match forward { Some(v) => v, None => false }
 
   self.x0 = x
   self.committed = false
@@ -99,7 +99,7 @@ fn BackHint::moved(self : BackHint, x : Double) -> Unit {
 /// Handle a BackStep for a Once back (`forward=false`) or forward (`forward=true`) gesture; returns true when the
 /// navigation callback should run.
 pub fn BackHint::step(self : BackHint, step : view::BackStep, forward? : Bool) -> Bool {
-  let forward = match forward { Some(__mbt_v) => __mbt_v, None => false }
+  let forward = match forward { Some(v) => v, None => false }
 
   match step {
     view::BackStep::Began(x, _) => {

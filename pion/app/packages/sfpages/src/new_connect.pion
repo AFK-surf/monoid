@@ -58,8 +58,8 @@ fn new_connect_reset() -> Unit {
 /// (`made_app`) from a Slack app made before. Its wizard is opened as it is, and let go of as the dialog closes; the
 /// dialog's steps follow the wizard's (nc_follow), each its title, count and what it is about as the core says them.
 pub fn new_connect_dialog(src : sfbase::Source, core : settings::Core, here : settings::Here, station : String, made_app? : String, rebind_weixin? : String) -> Unit {
-  let made_app = match made_app { Some(__mbt_v) => __mbt_v, None => "" }
-  let rebind_weixin = match rebind_weixin { Some(__mbt_v) => __mbt_v, None => "" }
+  let made_app = match made_app { Some(x) => x, None => "" }
+  let rebind_weixin = match rebind_weixin { Some(x) => x, None => "" }
 
   nc_made.v += 1
   let f : NcFlow = NcFlow::{
@@ -81,7 +81,7 @@ pub fn new_connect_dialog(src : sfbase::Source, core : settings::Core, here : se
     words: collections::ordered_map_new(),
     stint: sfbase::app.nav.top_stay().1,
   }
-  let view = fn() { (core.topic)("connectFlow", ({ let __mbt_pairs_89_49 : Array[(String, codec::Json)] = [("station", settings::str(station)), ("form", settings::str(f.form))]; collections::ordered_map_from_array(__mbt_pairs_89_49) })).get().value }
+  let view = fn() { (core.topic)("connectFlow", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(station)), ("form", settings::str(f.form))]; collections::ordered_map_from_array(pairs) })).get().value }
   // (back on any step the wizard's: told to the core, which goes back or says it is closed; the dialog's steps follow)
   let shut = fn() { sf::close_presented() }
   let close = fn() { nc_close(core, f, shut) }
@@ -249,7 +249,7 @@ fn nc_go(core : settings::Core, f : NcFlow, to : String, close : () -> Unit) -> 
 ///|
 /// What the wizard does (`connect.flow.<action>`), not while it is doing another; `done` its answer.
 fn nc_act(core : settings::Core, f : NcFlow, action : String, done? : (codec::Json) -> Unit) -> Unit {
-  let done = match done { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let done = match done { Some(x) => x, None => fn(_) { } }
 
   if nc_busy(core, f) {
     return

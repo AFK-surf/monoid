@@ -58,30 +58,30 @@ test "ov_refill_minutes: zero-alloc scanner matches reference across zh/en/edge 
     let (input, expected) = c
     let got = ov_refill_minutes(input)
     let ref_val = ov_refill_minutes_ref(input)
-    { let __mbt_aa_1 = got; let __mbt_aa_2 = expected; let __mbt_aa_3 : String = "input=\{utf16::debug_quote(input)}"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at profiles_overview_wbtest.mbt:79" + ": " + __mbt_aa_3) } }
-    { let __mbt_aa_4 = got; let __mbt_aa_5 = ref_val; let __mbt_aa_6 : String = "input=\{utf16::debug_quote(input)} vs ref"; if !(__mbt_aa_4 == __mbt_aa_5) { panic("assert_eq failed at profiles_overview_wbtest.mbt:80" + ": " + __mbt_aa_6) } }
+    if !(got == expected) { panic("assert_eq failed at profiles_overview_wbtest.mbt:79: input=\{utf16::debug_quote(input)}") }
+    if !(got == ref_val) { panic("assert_eq failed at profiles_overview_wbtest.mbt:80: input=\{utf16::debug_quote(input)} vs ref") }
   }
 }
 
 ///|
 test "ov_needed_words: names the tier when known and falls back to generic wording when empty" {
   sf::set_language(Some("zh"))
-  { let __mbt_aa_7 = ov_needed_words(3, "Max 20x"); let __mbt_aa_8 = "按当前消耗速度，还需约 3 个 Max 20x 账号才能不断档"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at profiles_overview_wbtest.mbt:87") } }
-  { let __mbt_aa_9 = ov_needed_words(28, "Pro"); let __mbt_aa_10 = "按当前消耗速度，还需约 28 个 Pro 账号才能不断档"; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at profiles_overview_wbtest.mbt:88") } }
-  { let __mbt_aa_11 = ov_needed_words(2, ""); let __mbt_aa_12 = "按当前消耗速度，还需约 2 个同档账号才能不断档"; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at profiles_overview_wbtest.mbt:89") } }
+  if !(ov_needed_words(3, "Max 20x") == "按当前消耗速度，还需约 3 个 Max 20x 账号才能不断档") { panic("assert_eq failed at profiles_overview_wbtest.mbt:87") }
+  if !(ov_needed_words(28, "Pro") == "按当前消耗速度，还需约 28 个 Pro 账号才能不断档") { panic("assert_eq failed at profiles_overview_wbtest.mbt:88") }
+  if !(ov_needed_words(2, "") == "按当前消耗速度，还需约 2 个同档账号才能不断档") { panic("assert_eq failed at profiles_overview_wbtest.mbt:89") }
   sf::set_language(Some("zh-TW"))
-  { let __mbt_aa_13 = ov_needed_words(3, "Ultra"); let __mbt_aa_14 = "依目前消耗速度，還需約 3 個 Ultra 帳號才能不斷檔"; if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at profiles_overview_wbtest.mbt:91") } }
-  { let __mbt_aa_15 = ov_needed_words(3, ""); let __mbt_aa_16 = "依目前消耗速度，還需約 3 個同級帳號才能不斷檔"; if !(__mbt_aa_15 == __mbt_aa_16) { panic("assert_eq failed at profiles_overview_wbtest.mbt:92") } }
+  if !(ov_needed_words(3, "Ultra") == "依目前消耗速度，還需約 3 個 Ultra 帳號才能不斷檔") { panic("assert_eq failed at profiles_overview_wbtest.mbt:91") }
+  if !(ov_needed_words(3, "") == "依目前消耗速度，還需約 3 個同級帳號才能不斷檔") { panic("assert_eq failed at profiles_overview_wbtest.mbt:92") }
   sf::set_language(Some("ja"))
-  { let __mbt_aa_17 = ov_needed_words(3, "Ultra"); let __mbt_aa_18 = "現在の消費ペースでは Ultra アカウントがあと約 3 件必要です"; if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at profiles_overview_wbtest.mbt:94") } }
-  { let __mbt_aa_19 = ov_needed_words(3, ""); let __mbt_aa_20 = "現在の消費ペースでは同プランのアカウントがあと約 3 件必要です"; if !(__mbt_aa_19 == __mbt_aa_20) { panic("assert_eq failed at profiles_overview_wbtest.mbt:95") } }
+  if !(ov_needed_words(3, "Ultra") == "現在の消費ペースでは Ultra アカウントがあと約 3 件必要です") { panic("assert_eq failed at profiles_overview_wbtest.mbt:94") }
+  if !(ov_needed_words(3, "") == "現在の消費ペースでは同プランのアカウントがあと約 3 件必要です") { panic("assert_eq failed at profiles_overview_wbtest.mbt:95") }
   sf::set_language(Some("ko"))
-  { let __mbt_aa_21 = ov_needed_words(3, "Ultra"); let __mbt_aa_22 = "현재 소모 속도 기준 Ultra 계정이 약 3개 더 필요합니다"; if !(__mbt_aa_21 == __mbt_aa_22) { panic("assert_eq failed at profiles_overview_wbtest.mbt:97") } }
-  { let __mbt_aa_23 = ov_needed_words(3, ""); let __mbt_aa_24 = "현재 소모 속도 기준 동일 요금제 계정이 약 3개 더 필요합니다"; if !(__mbt_aa_23 == __mbt_aa_24) { panic("assert_eq failed at profiles_overview_wbtest.mbt:98") } }
+  if !(ov_needed_words(3, "Ultra") == "현재 소모 속도 기준 Ultra 계정이 약 3개 더 필요합니다") { panic("assert_eq failed at profiles_overview_wbtest.mbt:97") }
+  if !(ov_needed_words(3, "") == "현재 소모 속도 기준 동일 요금제 계정이 약 3개 더 필요합니다") { panic("assert_eq failed at profiles_overview_wbtest.mbt:98") }
   sf::set_language(Some("en"))
-  { let __mbt_aa_25 = ov_needed_words(1, "Pro"); let __mbt_aa_26 = "Needs ~1 more Pro account at current pace"; if !(__mbt_aa_25 == __mbt_aa_26) { panic("assert_eq failed at profiles_overview_wbtest.mbt:100") } }
-  { let __mbt_aa_27 = ov_needed_words(3, "Max 20x"); let __mbt_aa_28 = "Needs ~3 more Max 20x accounts at current pace"; if !(__mbt_aa_27 == __mbt_aa_28) { panic("assert_eq failed at profiles_overview_wbtest.mbt:101") } }
-  { let __mbt_aa_29 = ov_needed_words(1, ""); let __mbt_aa_30 = "Needs ~1 more account of this plan at current pace"; if !(__mbt_aa_29 == __mbt_aa_30) { panic("assert_eq failed at profiles_overview_wbtest.mbt:102") } }
-  { let __mbt_aa_31 = ov_needed_words(3, ""); let __mbt_aa_32 = "Needs ~3 more accounts of this plan at current pace"; if !(__mbt_aa_31 == __mbt_aa_32) { panic("assert_eq failed at profiles_overview_wbtest.mbt:103") } }
+  if !(ov_needed_words(1, "Pro") == "Needs ~1 more Pro account at current pace") { panic("assert_eq failed at profiles_overview_wbtest.mbt:100") }
+  if !(ov_needed_words(3, "Max 20x") == "Needs ~3 more Max 20x accounts at current pace") { panic("assert_eq failed at profiles_overview_wbtest.mbt:101") }
+  if !(ov_needed_words(1, "") == "Needs ~1 more account of this plan at current pace") { panic("assert_eq failed at profiles_overview_wbtest.mbt:102") }
+  if !(ov_needed_words(3, "") == "Needs ~3 more accounts of this plan at current pace") { panic("assert_eq failed at profiles_overview_wbtest.mbt:103") }
   sf::set_language(Option::None)
 }

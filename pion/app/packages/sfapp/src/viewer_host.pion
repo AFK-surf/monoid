@@ -143,5 +143,5 @@ fn reader_put(src : sfbase::Source, change : sf::ReaderStyleChange) -> Unit {
   reader_set.put(k, v)
   let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   o.set(k, v)
-  (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_143_40 : Array[(String, codec::Json)] = [("reader", codec::Json::Object(o))]; collections::ordered_map_from_array(__mbt_pairs_143_40) })), sfbase::answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("reader", codec::Json::Object(o))]; collections::ordered_map_from_array(pairs) })), sfbase::answer_unread)
 }

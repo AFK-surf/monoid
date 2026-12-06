@@ -69,9 +69,9 @@ fn usage_reset() -> Unit {
 /// core's choice), of the one picked alone (`only`: its list and key), of the day picked (`day`). The chart's is asked
 /// with neither: it keeps the whole period and all its parts, so picks do not replace its legend or scale.
 fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String, String), day? : String, all? : Bool) -> (String, collections::OrderedMap[String, codec::Json]) {
-  let only = match only { Some(__mbt_v) => __mbt_v, None => ("", "") }
-  let day = match day { Some(__mbt_v) => __mbt_v, None => "" }
-  let all = match all { Some(__mbt_v) => __mbt_v, None => false }
+  let only = match only { Some(v) => v, None => ("", "") }
+  let day = match day { Some(v) => v, None => "" }
+  let all = match all { Some(v) => v, None => false }
 
   let args : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", settings::str(here.workspace)), ("days", codec::Json::Number(days.to_double(), Option::None))])
   if only.0 != "" {
@@ -92,8 +92,8 @@ fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String,
 ///|
 /// Synchronized concurrency and machine resource workload subscription (`usageWorkload`).
 fn usage_workload_ask(here : settings::Here, days : Int, day? : String, station? : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-  let day = match day { Some(__mbt_v) => __mbt_v, None => "" }
-  let station = match station { Some(__mbt_v) => __mbt_v, None => "" }
+  let day = match day { Some(v) => v, None => "" }
+  let station = match station { Some(v) => v, None => "" }
 
   let args : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", settings::str(here.workspace)), ("days", codec::Json::Number(days.to_double(), Option::None))])
   if day != "" {
@@ -137,14 +137,14 @@ fn usage_sample() -> codec::Json {
   let top = 8.0
   let items = fn(n : Int) {
     codec::Json::Array(collections::arr_mapi([0.5, 0.3, 0.15, 0.05], fn(i, share) {
-      codec::Json::Object(({ let __mbt_pairs_150_22 : Array[(String, codec::Json)] = [("key", codec::Json::String("sample\{n}/\{i}")), ("title", w(4)), ("sub", w(6)), ("costText", w(3)), ("shareText", w(2)), ("share", codec::Json::Number(share, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_150_22) }))
+      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("sample\{n}/\{i}")), ("title", w(4)), ("sub", w(6)), ("costText", w(3)), ("shareText", w(2)), ("share", codec::Json::Number(share, Option::None))]; collections::ordered_map_from_array(pairs) }))
     }))
   }
   let list = fn(key : String, n : Int) {
-    codec::Json::Object(({ let __mbt_pairs_162_18 : Array[(String, codec::Json)] = [("key", codec::Json::String(key)), ("title", w(2)), ("items", items(n)), ("parts", items(n))]; collections::ordered_map_from_array(__mbt_pairs_162_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key)), ("title", w(2)), ("items", items(n)), ("parts", items(n))]; collections::ordered_map_from_array(pairs) }))
   }
-  codec::Json::Object(collections::ordered_map_from_array([("tiles", codec::Json::Array(collections::arr_map([0, 1, 2, 3], fn(_) { codec::Json::Object(({ let __mbt_pairs_165_64 : Array[(String, codec::Json)] = [("label", w(2)), ("value", w(4)), ("sub", w(5))]; collections::ordered_map_from_array(__mbt_pairs_165_64) })) }))), ("daily", codec::Json::Array(collections::arr_mapi(costs, fn(i, cost) {
-    codec::Json::Object(({ let __mbt_pairs_168_22 : Array[(String, codec::Json)] = [("day", codec::Json::String("sample" + i.to_string())), ("name", w(3)), ("tick", w(3)), ("costText", w(4)), ("callsText", w(3)), ("cost", codec::Json::Number(cost, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_168_22) }))
+  codec::Json::Object(collections::ordered_map_from_array([("tiles", codec::Json::Array(collections::arr_map([0, 1, 2, 3], fn(_) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("label", w(2)), ("value", w(4)), ("sub", w(5))]; collections::ordered_map_from_array(pairs) })) }))), ("daily", codec::Json::Array(collections::arr_mapi(costs, fn(i, cost) {
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("day", codec::Json::String("sample" + i.to_string())), ("name", w(3)), ("tick", w(3)), ("costText", w(4)), ("callsText", w(3)), ("cost", codec::Json::Number(cost, Option::None))]; collections::ordered_map_from_array(pairs) }))
   }))), ("top", codec::Json::Number(top, Option::None)), ("ticks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Number(top / 2.0, Option::None)), ("label", w(2))])), codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Number(top, Option::None)), ("label", w(2))]))])), ("lists", codec::Json::Array([list("people", 0), list("chats", 1), list("profiles", 2), list("models", 3)])), ("basis", w(24))]))
 }
 
@@ -404,7 +404,7 @@ fn wl_parse_b64(s : String) -> Option[Int64] {
     return Option::None
   }
   let mut acc : Int64 = 0L
-  { let __mbt_s_441 = s; let __mbt_sn_441 = __mbt_s_441.length(); let mut __mbt_sp_441 = 0; while __mbt_sp_441 < __mbt_sn_441 { let (__mbt_ch_441, __mbt_spn_441) = utf16::cursor_step(__mbt_s_441, __mbt_sp_441); __mbt_sp_441 = __mbt_spn_441; let ch = __mbt_ch_441;
+  { let str = s; let n = str.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     let code = ch.to_int()
     let d = if code >= 48 && code <= 57 {
       code - 48
@@ -784,8 +784,8 @@ fn wl_metric_shapes(buckets : Array[codec::Json], val_key : String, peak_key : S
 /// for the non-empty X-axis ticks, adaptively thinning dense tick lists on narrow viewports so labels never
 /// collapse to all-empty or truncate with `…`.
 fn wl_tick_slots(buckets : Array[codec::Json], plot_w? : Double, words_scale? : Double) -> Array[(String, Double, String, Int)] {
-  let plot_w = match plot_w { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let words_scale = match words_scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let plot_w = match plot_w { Some(v) => v, None => 0.0 }
+  let words_scale = match words_scale { Some(v) => v, None => 1.0 }
 
   let n = buckets.length()
   if n == 0 {

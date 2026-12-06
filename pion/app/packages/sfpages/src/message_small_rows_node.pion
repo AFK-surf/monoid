@@ -121,8 +121,8 @@ fn agent_waiting_node(parent : view::View) -> view::View {
 // mbt-attr: #warnings("-unused_value")
 
 fn sending_line_node(parent : view::View, words : () -> String, progress : () -> Option[Double], since : () -> Double, flying : () -> Bool, held? : () -> Bool, take_back? : (view::View) -> Unit) -> view::View {
-  let held = match held { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let take_back = match take_back { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let held = match held { Some(x) => x, None => fn() { false } }
+  let take_back = match take_back { Some(x) => x, None => fn(_) { } }
 
   parent.box(fn(w) {
     sf::style_node(w, fn() { msg_waiting }, loc="src/sfpages/message_small_rows_node.mbt:126:5-126:44@stillfail")

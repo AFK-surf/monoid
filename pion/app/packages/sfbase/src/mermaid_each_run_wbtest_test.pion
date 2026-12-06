@@ -9,5 +9,5 @@ test "a run begins with its core given no mermaid, whatever the run before gave 
   ui::Tester::new(fn(_c) { }, w=200.0, h=100.0, loc="src/sfbase/mermaid_each_run_wbtest.mbt:7:3-7:49@stillfail") |> ignore
   mermaid_given.v = true
   ui::Tester::new(fn(_c) { }, w=200.0, h=100.0, loc="src/sfbase/mermaid_each_run_wbtest.mbt:9:3-9:49@stillfail") |> ignore
-  { let __mbt_aa_1 = mermaid_given.v; if __mbt_aa_1 { panic("assertion failed at mermaid_each_run_wbtest.mbt:10: expected false") } }
+  if mermaid_given.v { panic("assertion failed at mermaid_each_run_wbtest.mbt:10: expected false") }
 }

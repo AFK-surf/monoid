@@ -41,7 +41,7 @@ pub fn transfers_open() -> Unit {
 ///|
 /// The person's transfers into the workspace's stations (the `driveTransfers` topic), newest first.
 fn transfer_list(src : sfbase::Source, ws : String) -> Array[codec::Json] {
-  settings::items(src.topic("driveTransfers", ({ let __mbt_pairs_34_37 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_34_37) })).get().value, "transfers")
+  settings::items(src.topic("driveTransfers", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "transfers")
 }
 
 ///|
@@ -118,7 +118,7 @@ fn coming_words(g : Going) -> String {
   }
   let args = [("n", g.n.to_string()), ("percent", g.percent.to_string()), ("total", sf::file_size(g.total))]
   if g.rate > 0.0 {
-    sf::t("web-pages.files.transfersGoingRate", args=({ let __mbt_sp_1 : Array[(String, String)] = []; let __mbt_sps_3 : Array[(String, String)] = args; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1.push(("rate", sf::file_size(g.rate))); __mbt_sp_1 }))
+    sf::t("web-pages.files.transfersGoingRate", args=({ let out : Array[(String, String)] = []; let src : Array[(String, String)] = args; for x in src { out.push(x) }; out.push(("rate", sf::file_size(g.rate))); out }))
   } else {
     sf::t("web-pages.files.transfersGoing", args=args)
   }
@@ -131,8 +131,8 @@ fn coming_words(g : Going) -> String {
 /// rail's key: beside the rail, `rail_menu_off` out, its foot level with the key's, as the workspaces' menu under it is;
 /// under it, it lay over the rail, the mark of the workspace in view showing at its edge).
 fn transfers_list(src : sfbase::Source, ws : String, from : sf::Anchor, go : (sfbase::DriveAt) -> Unit, none : Bool, side? : view::Side, along? : view::Along) -> Unit {
-  let side = match side { Some(__mbt_v) => __mbt_v, None => .Bottom }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => .Start }
+  let side = match side { Some(x) => x, None => .Bottom }
+  let along = match along { Some(x) => x, None => .Start }
 
   if none {
     ftransfers.open.set(false)
@@ -169,7 +169,7 @@ fn rail_transfers_list(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
 /// one failed); pressed, their list (from the foot, the library's panel), closed once there is none. Laid out nowhere
 /// while there is none. (A newer build of the app is not among it: the host brings it by itself, sfbase updates.mbt.)
 pub fn transfers_key_node(parent : view::View, src : sfbase::Source, ws : () -> String, side : Double, mark : Double, tips : sf::TipLayer, shown? : () -> Bool) -> Unit {
-  let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let shown = match shown { Some(x) => x, None => fn() { true } }
 
   // (what comes and goes read only while the page it is on shows: let go of while another covers it, read anew, as it
   // is now, as it shows again, as the old view's island read it only while it was built)

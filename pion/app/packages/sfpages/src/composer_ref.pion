@@ -26,7 +26,7 @@ pub fn ref_panel_put(src : sfbase::Source, key : String, station : String, id : 
 /// (turned, set as it is turned). The file taken out of the draft: the panel closes (`close`), what it showed last kept
 /// as it goes.
 fn ref_panel_body(v : view::View, close : () -> Unit, src : sfbase::Source, key : String, station : String, id : String, name? : String) -> Unit {
-  let name = match name { Some(__mbt_v) => __mbt_v, None => "" }
+  let name = match name { Some(x) => x, None => "" }
 
   let w = signals::untracked(fn() { sfbase::writing(src, key) })
   let now = fn() { collections::arr_iter(w.files.get()).find_first(fn(f) { settings::text(Some(f), "id") == id }) }

@@ -54,8 +54,8 @@ fn PressWait::still(self : PressWait) -> Bool {
 /// coming in its place; not where the press switches what is shown by a choice shown at once (switch_answered: 连接's
 /// filter, the menu done with as the choice is made).
 pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, most? : Double, holds? : Bool) -> PressWait {
-  let let_go = match let_go { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let holds = match holds { Some(__mbt_v) => __mbt_v, None => true }
+  let let_go = match let_go { Some(x) => x, None => fn() { } }
+  let holds = match holds { Some(x) => x, None => true }
 
   let w : PressWait = PressWait::{
     waiting: true,

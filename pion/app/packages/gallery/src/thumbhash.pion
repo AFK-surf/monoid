@@ -12,14 +12,14 @@ import "ui"
 
 ///|
 /// Every Tester starts as the app does (mbui's on_reset): the pictures made here gone with its images.
-// moved to 00_init_order.pion: __mbt_init_thumbhash_mbt_1
+// moved to 00_init_order.pion: init_thumbhash
 
 ///|
 /// The image key of a hash's picture (base64), made the first time; with a `ground` (0xRRGGBBAA, none if clear) held
 /// off `under` (what it lies on) by it (held_off).
 pub fn thumbhash_image(hash : String, ground? : Int64, under? : Int64) -> Option[String] {
-  let ground = match ground { Some(__mbt_v) => __mbt_v, None => 0L }
-  let under = match under { Some(__mbt_v) => __mbt_v, None => 0L }
+  let ground = match ground { Some(v) => v, None => 0L }
+  let under = match under { Some(v) => v, None => 0L }
 
   if hash == "" {
     return Option::None

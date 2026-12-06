@@ -53,9 +53,9 @@ fn sb_outlined(c : Pen, words : () -> String, ink : ui::TextStyle, edge : ui::Te
 /// The words of `key` with its `{name}`s put in from `args`, as sr_said's: each figure in `hi`, `scale` its size, bold
 /// (`bold` false: in the words' weight), but those named in `plain`, put in as the words are.
 fn sb_said(key : String, args : Array[(String, String)], hi : Int64, scale? : Double, bold? : Bool, plain? : Array[String]) -> Array[text::Run] {
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let bold = match bold { Some(__mbt_v) => __mbt_v, None => true }
-  let plain = match plain { Some(__mbt_v) => __mbt_v, None => [] }
+  let scale = match scale { Some(v) => v, None => 1.0 }
+  let bold = match bold { Some(v) => v, None => true }
+  let plain = match plain { Some(v) => v, None => [] }
 
   let runs : Array[text::Run] = []
   let mut rest = sf::t(key)
@@ -95,7 +95,7 @@ fn sb_said(key : String, args : Array[(String, String)], hi : Int64, scale? : Do
 fn sb_split(value : String) -> (String, String) {
   let mut last = -1
   let mut i = 0
-  { let __mbt_s_87 = value; let __mbt_sn_87 = __mbt_s_87.length(); let mut __mbt_sp_87 = 0; while __mbt_sp_87 < __mbt_sn_87 { let (__mbt_ch_87, __mbt_spn_87) = utf16::cursor_step(__mbt_s_87, __mbt_sp_87); __mbt_sp_87 = __mbt_spn_87; let ch = __mbt_ch_87;
+  { let s = value; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if ch == ' ' {
       last = i
     }
@@ -108,7 +108,7 @@ fn sb_split(value : String) -> (String, String) {
   let tail = StringBuilder()
   let mut k = 0
   let mut digit = false
-  { let __mbt_s_100 = value; let __mbt_sn_100 = __mbt_s_100.length(); let mut __mbt_sp_100 = 0; while __mbt_sp_100 < __mbt_sn_100 { let (__mbt_ch_100, __mbt_spn_100) = utf16::cursor_step(__mbt_s_100, __mbt_sp_100); __mbt_sp_100 = __mbt_spn_100; let ch = __mbt_ch_100;
+  { let s = value; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if k < last {
       head.write_char(ch)
     } else if k > last {
@@ -130,7 +130,7 @@ fn sb_split(value : String) -> (String, String) {
 /// A figure as runs: its number in `hi`, bold, `scale` its size, what it counts after it in the words' size (`whole`:
 /// all of it the number's).
 fn sb_figure(value : String, hi : Int64, scale : Double, whole? : Bool) -> Array[text::Run] {
-  let whole = match whole { Some(__mbt_v) => __mbt_v, None => false }
+  let whole = match whole { Some(v) => v, None => false }
 
   let (n, unit) = sb_split(value)
   if whole || unit == "" {
@@ -144,7 +144,7 @@ fn sb_figure(value : String, hi : Int64, scale : Double, whole? : Bool) -> Array
 /// The day of when the view was had (10月26日 of 10月26日 04:12).
 fn sb_date(at : String) -> String {
   let buf = StringBuilder()
-  { let __mbt_s_136 = at; let __mbt_sn_136 = __mbt_s_136.length(); let mut __mbt_sp_136 = 0; while __mbt_sp_136 < __mbt_sn_136 { let (__mbt_ch_136, __mbt_spn_136) = utf16::cursor_step(__mbt_s_136, __mbt_sp_136); __mbt_sp_136 = __mbt_spn_136; let ch = __mbt_ch_136;
+  { let s = at; let n = s.length(); let mut pos = 0; while pos < n { let (c, next) = utf16::cursor_step(s, pos); pos = next; let ch = c;
     if ch == ' ' {
       break
     }
@@ -1101,7 +1101,7 @@ fn parfait_short(name : String) -> String {
       words.push(w)
     }
   }
-  { let __mbt_s_1209 = name; let __mbt_sn_1209 = __mbt_s_1209.length(); let mut __mbt_sp_1209 = 0; while __mbt_sp_1209 < __mbt_sn_1209 { let (__mbt_ch_1209, __mbt_spn_1209) = utf16::cursor_step(__mbt_s_1209, __mbt_sp_1209); __mbt_sp_1209 = __mbt_spn_1209; let ch = __mbt_ch_1209;
+  { let s = name; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if ch == ' ' {
       flush(buf, figure)
       buf.reset()
@@ -1118,7 +1118,7 @@ fn parfait_short(name : String) -> String {
     return words[0]
   }
   let head = StringBuilder()
-  { let __mbt_s_1227 = name; let __mbt_sn_1227 = __mbt_s_1227.length(); let mut __mbt_sp_1227 = 0; while __mbt_sp_1227 < __mbt_sn_1227 { let (__mbt_ch_1227, __mbt_spn_1227) = utf16::cursor_step(__mbt_s_1227, __mbt_sp_1227); __mbt_sp_1227 = __mbt_spn_1227; let ch = __mbt_ch_1227;
+  { let s = name; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
     if ch == '-' || ch == ' ' {
       break
     }
@@ -1134,8 +1134,8 @@ fn parfait_short(name : String) -> String {
 fn parfait_glass(bands : Array[(Double, Double)]) -> Array[paint::Shape] {
   let k = parfait_k
   let inner = match sb_path(parfait_inner, 1.0, 0.0, 0.0) {
-    __mbt_ap_1 if __mbt_ap_1.length() >= 1 && (match __mbt_ap_1[0] { o => true, _ => false }) => match __mbt_ap_1[0] { o => o.0, _ => panic("unreachable") }
-    __mbt_ap_2 if __mbt_ap_2.length() == 0 => []
+    xs if xs.length() >= 1 && (match xs[0] { o => true, _ => false }) => match xs[0] { o => o.0, _ => panic("unreachable") }
+    arr if arr.length() == 0 => []
     _ => panic("unreachable")
   }
   let out : Array[paint::Shape] = []
@@ -1221,8 +1221,8 @@ fn parfait_wave(pts : Array[Double], y : Double) -> Unit {
 /// The dotted leads from the glass's edge (by its rim) to each kind's label: across a little, then to the label's middle.
 fn parfait_leads(spots : Array[(Double, Double, Double)]) -> Array[paint::Shape] {
   let rim = match sb_path(parfait_rim, 1.0, 0.0, 0.0) {
-    __mbt_ap_3 if __mbt_ap_3.length() >= 1 && (match __mbt_ap_3[0] { o => true, _ => false }) => match __mbt_ap_3[0] { o => o.0, _ => panic("unreachable") }
-    __mbt_ap_4 if __mbt_ap_4.length() == 0 => []
+    xs if xs.length() >= 1 && (match xs[0] { o => true, _ => false }) => match xs[0] { o => o.0, _ => panic("unreachable") }
+    arr if arr.length() == 0 => []
     _ => panic("unreachable")
   }
   let out : Array[paint::Shape] = []

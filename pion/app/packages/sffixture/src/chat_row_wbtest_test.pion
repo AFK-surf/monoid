@@ -46,8 +46,8 @@ fn chat_row_fixture(mode : String, set : (Fixture) -> Unit) -> Fixture {
 /// in a mode of a few, else every `every`th and the first and last few) asked by its session, by its id and as another
 /// station's, and what names none.
 fn chat_rows_same(mode : String, every? : Int, set? : (Fixture) -> Unit) -> Unit {
-  let every = match every { Some(__mbt_v) => __mbt_v, None => 1 }
-  let set = match set { Some(__mbt_v) => __mbt_v, None => fn(_) { () } }
+  let every = match every { Some(v) => v, None => 1 }
+  let set = match set { Some(v) => v, None => fn(_) { () } }
 
   let f = chat_row_fixture(mode, set)
   let rows : Array[codec::Json] = []
@@ -85,7 +85,7 @@ fn chat_rows_same(mode : String, every? : Int, set? : (Fixture) -> Unit) -> Unit
   let said : Array[String] = []
   for ask in asks {
     let (station, session) = ask
-    let now = fixture_chat_row(f, ({ let __mbt_pairs_80_35 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("session", codec::Json::String(session))]; collections::ordered_map_from_array(__mbt_pairs_80_35) })).unwrap_or(
+    let now = fixture_chat_row(f, ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("session", codec::Json::String(session))]; collections::ordered_map_from_array(pairs) })).unwrap_or(
       codec::Json::String("none"),
     )
     let before = chat_row_of_lists(f, station, session)
@@ -94,7 +94,7 @@ fn chat_rows_same(mode : String, every? : Int, set? : (Fixture) -> Unit) -> Unit
     }
   }
   if !said.is_empty() {
-    { let __mbt_aa_1 = collections::array_slice_clamp(said, 0, 3).join(" ;; "); panic("abort: fail at chat_row_wbtest.mbt:89: " + __mbt_aa_1) }
+    panic("abort: fail at chat_row_wbtest.mbt:89: " + collections::array_slice_clamp(said, 0, 3).join(" ;; "))
   }
 }
 

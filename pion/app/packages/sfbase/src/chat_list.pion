@@ -410,9 +410,9 @@ fn sent_here_view(r : ChatRef, v : ChatView, list : Array[Entry]) -> (ChatView, 
   let said = sf::t("core-logic.decisions.replied", args=[("name", sf::t("core-logic.decisions.you"))])
   let messages = v.messages.copy()
   // (no more asked: letting it go is not offered under it)
-  messages[at] = { let __mbt_su_b_1 = m; let __mbt_su_f_2 : Bool = false; let __mbt_su_f_3 : Option[Decision] = Some(Decision::{ resolved: true, dismissed: false, text: Some(said), chosen: Option::None }); Message::{ ..__mbt_su_b_1, asked: __mbt_su_f_2, decision: __mbt_su_f_3 } }
+  messages[at] = Message::{ ..m, asked: false, decision: Some(Decision::{ resolved: true, dismissed: false, text: Some(said), chosen: Option::None }) }
   let asks = collections::arr_filter(v.asks, fn(seq) { seq != m.seq })
-  let made = { let __mbt_su_b_4 = v; let __mbt_su_f_5 : Array[Message] = messages; let __mbt_su_f_6 : Array[Double] = asks; let __mbt_su_f_7 : Bool = v.ask_clear && !asks.is_empty(); let __mbt_su_f_8 : Option[(String, String, String)] = Option::None; let __mbt_su_f_9 : Option[Double] = Option::None; ChatView::{ ..__mbt_su_b_4, messages: __mbt_su_f_5, asks: __mbt_su_f_6, ask_clear: __mbt_su_f_7, state: __mbt_su_f_8, state_ask: __mbt_su_f_9 } }
+  let made = ChatView::{ ..v, messages: messages, asks: asks, ask_clear: v.ask_clear && !asks.is_empty(), state: Option::None, state_ask: Option::None }
   let out = (made, chat_entries(made).0)
   // (of other words sent, or more than its readers are: let go)
   collections::arr_retain(kept, fn(m) { m.sending == sig })
@@ -596,7 +596,7 @@ pub fn chat_inputs_left(r : ChatRef) -> Unit {
     Some(entries) =>
     { for entry in entries {
       match entry.value.peek() {
-        Some(input) => { let __mbt_r = input.live; __mbt_r.v = (false) }
+        Some(input) => { let res = input.live; res.v = (false) }
         Option::None => ()
       }
     } }
@@ -859,7 +859,7 @@ pub struct Lingering {
 pub fn linger_tick(c : ui::Ctx, src : Source, in_front~ : Bool) -> Unit {
   ignore(c)
   ignore(in_front)
-  { let __mbt_mit_860 = collections::ordered_map_iter_lazy(readings); while true { match (__mbt_mit_860.next)() { Some((rk, rd)) => {
+  { let it = collections::ordered_map_iter_lazy(readings); while true { match (it.next)() { Some((rk, rd)) => {
     rd.was_shown = rd.shown
     rd.shown = false
     rd.played = false
@@ -953,7 +953,7 @@ fn chat_tick_lingering(rk : String, rd : Reading, v : ChatView, ms? : ChatMessag
       _ => -1.0
     }
   }
-  { let __mbt_mit_954 = collections::ordered_map_iter_lazy(rd.running); while true { match (__mbt_mit_954.next)() { Some((k, a)) => {
+  { let it = collections::ordered_map_iter_lazy(rd.running); while true { match (it.next)() { Some((k, a)) => {
     if !collections::ordered_map_contains_mapkey(running, k) && !collections::ordered_map_contains_mapkey(rd.linger, k) {
       let mut now = a
       for b in v.agents {
@@ -988,7 +988,7 @@ fn chat_tick_lingering(rk : String, rd : Reading, v : ChatView, ms? : ChatMessag
     }
     _ => ()
   }
-  { let __mbt_mit_989 = collections::ordered_map_iter_lazy(running); while true { match (__mbt_mit_989.next)() { Some((k, a)) => {
+  { let it = collections::ordered_map_iter_lazy(running); while true { match (it.next)() { Some((k, a)) => {
     let first = !collections::ordered_map_contains_mapkey(rd.turn_from, k)
     if first {
       rd.answered_unseen.remove(k) |> ignore
@@ -1057,11 +1057,11 @@ fn chat_tick_lingering(rk : String, rd : Reading, v : ChatView, ms? : ChatMessag
     linger_told(rd)
   }
   rd.running.clear()
-  { let __mbt_mit_1058 = collections::ordered_map_iter_lazy(running); while true { match (__mbt_mit_1058.next)() { Some((k, a)) => {
+  { let it = collections::ordered_map_iter_lazy(running); while true { match (it.next)() { Some((k, a)) => {
     rd.running.set(k, a)
   }, None => break } } }
   let over : Array[String] = []
-  { let __mbt_mit_1062 = collections::ordered_map_iter_lazy(rd.linger); while true { match (__mbt_mit_1062.next)() { Some((k, l)) => {
+  { let it = collections::ordered_map_iter_lazy(rd.linger); while true { match (it.next)() { Some((k, l)) => {
     if l.once && !collections::ordered_map_contains_mapkey(running, k) {
       l.once = false
       continue
@@ -1118,7 +1118,7 @@ pub fn with_lingering(rd : Reading, list : Array[Entry]) -> Array[Entry] {
     Some(.Foot) => out.pop()
     _ => Option::None
   }
-  { let __mbt_mit_1120 = collections::ordered_map_iter_lazy(rd.linger); while true { match (__mbt_mit_1120.next)() { Some((_, l)) => {
+  { let it = collections::ordered_map_iter_lazy(rd.linger); while true { match (it.next)() { Some((_, l)) => {
     out.push(.Working(l.agent))
   }, None => break } } }
   match foot {
@@ -1392,7 +1392,7 @@ pub fn flash_rest() -> Double {
 ///|
 pub fn at_end_asked() -> Bool {
   if at_end_env.v < 0 {
-    { let __mbt_r = at_end_env; __mbt_r.v = (if ui::env("MBUI_CHAT_AT_END") == "1" { 1 } else { 0 }) }
+    { let r = at_end_env; r.v = (if ui::env("MBUI_CHAT_AT_END") == "1" { 1 } else { 0 }) }
   }
   at_end_env.v == 1
 }
@@ -1424,7 +1424,7 @@ pub fn tell_focus(src : Source, r : ChatRef, v : ChatView, rd : Reading, seen : 
 /// Asked at once, for a page made as nodes (its press's handler): the place kept forgotten, and where the
 /// window is short of the chat's end its latest page asked (true; false where it is not short of it).
 pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, failed? : () -> Unit) -> Bool {
-  let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let failed = match failed { Some(x) => x, None => fn() { } }
 
   place_forget(r.station + "\u{1}" + r.session)
   guard v.newer && v.thread is Some(th) else { return false }
@@ -1437,7 +1437,7 @@ pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, f
 ///|
 /// The chat's latest page asked (`chat.latest`), its Reading `rd` told where it fails, and `failed`.
 fn chat_latest_act(src : Source, station : String, th : Double, what : String, rd : Reading, failed? : () -> Unit) -> Unit {
-  let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let failed = match failed { Some(v) => v, None => fn() { } }
 
   act(src, what, "", "chat.latest", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(th, Option::None))])), failed=fn() {
     rd.latest_asked = false
@@ -1466,7 +1466,7 @@ pub fn focus_chat(r : ChatRef, v : ChatView, end : Option[Bool]) -> codec::Json 
 /// (words sent going up into the list) moved it each frame, told and written down each frame (2026-11-08: 20 a send).
 /// Opened again this run, it is where it was to the pixel (kept_places).
 pub fn tell_place(src : Source, r : ChatRef, v : ChatView, rd : Reading, exact? : Bool) -> Unit {
-  let exact = match exact { Some(__mbt_v) => __mbt_v, None => false }
+  let exact = match exact { Some(x) => x, None => false }
 
   // kept here too, for opening it again this run
   if rd.top_seq >= 0.0 {

@@ -81,7 +81,7 @@ fn mermaid_trim(kept : String) -> Unit {
   while mermaid_charts.length() > mermaid_most || mermaid_bytes.v > mermaid_most_bytes {
     let mut oldest = ""
     let mut when = 0
-    { let __mbt_mit_84 = collections::ordered_map_iter_lazy(mermaid_used); while true { match (__mbt_mit_84.next)() { Some((k, t)) => {
+    { let it = collections::ordered_map_iter_lazy(mermaid_used); while true { match (it.next)() { Some((k, t)) => {
       guard k != kept && !(collections::ordered_map_get_mapkey(mermaid_charts, k) is Some(.ChartComing)) && !collections::ordered_map_contains_mapkey(mermaid_shown, k) else { continue }
       if oldest == "" || t < when {
         oldest = k
@@ -114,7 +114,7 @@ fn mermaid_trim(kept : String) -> Unit {
 /// A run begins with its core given no mermaid yet: a run's core is a core started anew, which has none till it is
 /// given it, whatever the run before gave the one it had. As a Tester begins a run (mbui's on_reset), unless what runs
 /// the app began it already (sf's run_begun_by_app: then as it did, its reset's).
-// moved to 00_init_order.pion: __mbt_init_viz_mermaid_mbt_1
+// moved to 00_init_order.pion: init_viz_mermaid
 
 ///|
 /// No mermaid given to the core (a run begun).

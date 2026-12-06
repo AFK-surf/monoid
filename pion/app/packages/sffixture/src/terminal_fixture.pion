@@ -18,7 +18,7 @@ fn fixture_terminals(station : String, mode : String) -> codec::Json {
   !mode.starts_with("place-remote") &&
   !mode.starts_with("chat-remote") &&
   mode != "chat-terminal-side" {
-    return codec::Json::Object(({ let __mbt_pairs_16_25 : Array[(String, codec::Json)] = [("terminals", codec::Json::Array([])), ("outdated", codec::Json::False), ("open", codec::Json::False), ("known", codec::Json::False), ("confirmed", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_16_25) }))
+    return codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("terminals", codec::Json::Array([])), ("outdated", codec::Json::False), ("open", codec::Json::False), ("known", codec::Json::False), ("confirmed", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))
   }
   let some = station == "ws1/st1"
   let item = fn(id : String, by : String, cwd : String, typing : String, looking : Array[String]) -> codec::Json {
@@ -50,7 +50,7 @@ fn fixture_terminals(station : String, mode : String) -> codec::Json {
       }
     }
   }
-  codec::Json::Object(({ let __mbt_pairs_52_16 : Array[(String, codec::Json)] = [("terminals", codec::Json::Array(terminals)), ("outdated", codec::Json::False), ("open", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_52_16) }))
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("terminals", codec::Json::Array(terminals)), ("outdated", codec::Json::False), ("open", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -70,7 +70,7 @@ fn fixture_terminals(station : String, mode : String) -> codec::Json {
 /// `terminal.view`: who types (the view itself, unless it asked to look, or `term-1`'s someone else), then the screen;
 /// in 远程's modes (`mode` place-remote) a `new` one is made on its station, listed from now on, and shows its prompt.
 fn fixture_terminal_view(params : codec::Json, on_value : (codec::Json, Option[Bytes]) -> Unit, mode? : String) -> Int {
-  let mode = match mode { Some(__mbt_v) => __mbt_v, None => "" }
+  let mode = match mode { Some(x) => x, None => "" }
 
   let p = Some(params)
   let made = mode.starts_with("place-remote") && settings::text(p, "terminal") == "new"
@@ -94,8 +94,8 @@ fn fixture_terminal_view(params : codec::Json, on_value : (codec::Json, Option[B
     ("cwd", codec::Json::String(if fresh { fixture_terminal_made_cwd } else { "~/still.fail/station" })),
   ])
   state.set("typing", if others { codec::Json::String("左子健") } else if types { codec::Json::String("Ann") } else { codec::Json::Null })
-  on_value(codec::Json::Object(({ let __mbt_pairs_134_25 : Array[(String, codec::Json)] = [("state", codec::Json::Object(state))]; collections::ordered_map_from_array(__mbt_pairs_134_25) })), Option::None)
-  on_value(codec::Json::Object(({ let __mbt_pairs_135_25 : Array[(String, codec::Json)] = [("screen", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_135_25) })), Some(utf16::encode_utf8(if fresh { fixture_terminal_made_screen } else { fixture_terminal_screen })))
+  on_value(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("state", codec::Json::Object(state))]; collections::ordered_map_from_array(pairs) })), Option::None)
+  on_value(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("screen", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), Some(utf16::encode_utf8(if fresh { fixture_terminal_made_screen } else { fixture_terminal_screen })))
   fix_stream_ids.v += 1
   fix_stream_ids.v
 }

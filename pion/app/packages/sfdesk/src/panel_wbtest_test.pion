@@ -45,15 +45,15 @@ test "the side panel at rest cuts nothing past its left edge: its edge's handle,
   }, w=1400.0, h=800.0, platform=2, loc="src/sfdesk/panel_wbtest.mbt:10:11-42:4@stillfail")
   t.draw()
   let (x, _, w, _) = collections::opt_unwrap(t.shown_of("past its edge"))
-  { let __mbt_aa_1 = x; let __mbt_aa_2 = 1000.0 - 20.0; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at panel_wbtest.mbt:45") } }
-  { let __mbt_aa_3 = w > 20.0; let __mbt_aa_4 : String = "\{dmath::format_double_shortest(w)}"; if !(__mbt_aa_3) { panic("assertion failed at panel_wbtest.mbt:46: " + __mbt_aa_4) } }
+  if !(x == (1000.0 - 20.0)) { panic("assert_eq failed at panel_wbtest.mbt:45") }
+  if !(w > 20.0) { panic("assertion failed at panel_wbtest.mbt:46: \{dmath::format_double_shortest(w)}") }
   // closing: cut to the column as it narrows
   side_changing("test", ["a"], "a", false)
   open.set(false)
   t.draw()
   t.run_for(ui::move_most_ms / 2.0)
   match t.shown_of("past its edge") {
-    Some((x, _, _, _)) => { let __mbt_aa_5 = x > 1000.0; let __mbt_aa_6 : String = "\{dmath::format_double_shortest(x)}"; if !(__mbt_aa_5) { panic("assertion failed at panel_wbtest.mbt:53: " + __mbt_aa_6) } }
+    Some((x, _, _, _)) => { if !(x > 1000.0) { panic("assertion failed at panel_wbtest.mbt:53: \{dmath::format_double_shortest(x)}") } }
     Option::None => ()
   }
   side_slide_reset()

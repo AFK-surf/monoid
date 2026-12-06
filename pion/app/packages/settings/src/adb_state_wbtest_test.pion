@@ -9,11 +9,11 @@ test "共享调试 held off Wi-Fi on adbd's plain port: Wi-Fi and Wireless debug
   reset()
   let phone : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("developer", codec::Json::True), ("wifi", codec::Json::False), ("wireless", codec::Json::False)]))
   let held : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("phase", codec::Json::String("offered")), ("adb", codec::Json::String("connected"))]))
-  { let __mbt_aa_1 = adb_next(Some(held), Some(phone), true) is Option::None; if !(__mbt_aa_1) { panic("assertion failed at adb_state_wbtest.mbt:9: expected true") } }
+  if !(adb_next(Some(held), Some(phone), true) is Option::None) { panic("assertion failed at adb_state_wbtest.mbt:9: expected true") }
   // not held: Wi-Fi is the next step, as before
   let connecting : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("phase", codec::Json::String("offered")), ("adb", codec::Json::String("connecting"))]))
   match adb_next(Some(connecting), Some(phone), true) {
-    Some(step) => { let __mbt_aa_2 = step.title; let __mbt_aa_3 = tr("android-misc.adb.step.wifi"); if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at adb_state_wbtest.mbt:13") } }
-    Option::None => { let __mbt_aa_4 = "Wi-Fi not asked for"; panic("abort: fail at adb_state_wbtest.mbt:14: " + __mbt_aa_4) }
+    Some(step) => { if !(step.title == tr("android-misc.adb.step.wifi")) { panic("assert_eq failed at adb_state_wbtest.mbt:13") } }
+    Option::None => { panic("abort: fail at adb_state_wbtest.mbt:14: Wi-Fi not asked for") }
   }
 }

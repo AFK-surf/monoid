@@ -34,7 +34,7 @@ fn browser_shown(s : ScreenSess) -> Bool {
 /// All browser pages on the station, in the order they were opened (the station's list keeps it), along with the raw
 /// `screens` topic value so callers can inspect station flags (`browser`, `control`).
 fn browser_tabs_of(s : ScreenSess) -> (Option[codec::Json], Array[codec::Json]) {
-  let sc = s.src.topic("screens", ({ let __mbt_pairs_26_35 : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_26_35) })).get().value
+  let sc = s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get().value
   (sc, collections::arr_filter(settings::items(sc, "screens"), fn(item) { is_browser_screen(Some(item)) }))
 }
 
@@ -87,7 +87,7 @@ enum TabAct {
 fn tab_do(s : ScreenSess, u : ScreenUi, act : TabAct, close : () -> Unit) -> Unit {
   match act {
     .Show(id, title) => {
-      let sr = signals::untracked(fn() { s.src.topic("screens", ({ let __mbt_pairs_79_65 : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_79_65) })).get() })
+      let sr = signals::untracked(fn() { s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get() })
       if id != s.screen && sfbase::live_screen_confirmed(sr, id) {
         switch_screen_to(s, u, id, title, false)
       }
@@ -112,7 +112,7 @@ fn tab_do(s : ScreenSess, u : ScreenUi, act : TabAct, close : () -> Unit) -> Uni
 /// shown alone; else none (a simulator: its name in their place).
 fn view_tabs(s : ScreenSess) -> (Array[ViewTab], Bool) {
   if browser_shown(s) {
-    let sr = s.src.topic("screens", ({ let __mbt_pairs_104_37 : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_104_37) })).get()
+    let sr = s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get()
     let sc = sr.value
     guard sc is Some(_) else { return ([], false) }
     let confirmed = sr.is_confirmed_known()
@@ -231,7 +231,7 @@ fn tabs_row_node(m : view::View, pg : ScreenPage) -> Unit {
       }
     }, fn(key) { collections::opt_map(tab_of(key), fn(t) { t.words }).unwrap_or("") }, fn(b, key, shown) { sf::tab_words_node(b, fn() { collections::opt_map(tab_of(key), fn(t) { t.words }).unwrap_or("") }, shown, loc="src/sfpages/screen_browser.mbt:230:27-230:114@stillfail") |> ignore }, close=fn(key) {
       match signals::untracked(fn() { tab_of(key) }) {
-        Option::Some(__mbt_sp_1) if (match __mbt_sp_1.close { Some(a) => true, _ => false }) => match __mbt_sp_1.close { Some(a) => tab_do(s, u, a, pg.close), _ => panic("unreachable") }
+        Option::Some(at) if (match at.close { Some(a) => true, _ => false }) => match at.close { Some(a) => tab_do(s, u, a, pg.close), _ => panic("unreachable") }
         _ => ()
       }
     }, closes=fn(key) { collections::opt_map(tab_of(key), fn(t) { t.close is Some(_) }).unwrap_or(false) }, close_label=fn(_) { sf::t("web-pages.screen.closeTab") }, trail=fn(e) {
@@ -514,7 +514,7 @@ fn new_tab_from(s : ScreenSess, u : ScreenUi) -> Unit {
   if !s.is_active_principal() {
     return
   }
-  let sr = signals::untracked(fn() { s.src.topic("screens", ({ let __mbt_pairs_568_61 : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_568_61) })).get() })
+  let sr = signals::untracked(fn() { s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get() })
   if !sr.is_confirmed_known() || !(settings::flag(sr.value, "browser") && settings::flag(sr.value, "control")) {
     return
   }
@@ -534,7 +534,7 @@ fn close_tab(s : ScreenSess, u : ScreenUi, id : String, tabs : Array[codec::Json
   if !s.is_active_principal() {
     return
   }
-  let sr = signals::untracked(fn() { s.src.topic("screens", ({ let __mbt_pairs_588_61 : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_588_61) })).get() })
+  let sr = signals::untracked(fn() { s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get() })
   if !sr.is_confirmed_known() {
     return
   }

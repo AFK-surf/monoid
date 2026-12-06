@@ -41,9 +41,9 @@ test "a file waiting in the composer: its ✎ and ↻ pressed whether it opens o
     tt.run_for(waiting_tapped_ms)
     pressed.join(",")
   }
-  { let __mbt_aa_1 = press_all(); let __mbt_aa_2 = "back,again"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at composer_waiting_node_wbtest.mbt:52") } }
+  if !(press_all() == "back,again") { panic("assert_eq failed at composer_waiting_node_wbtest.mbt:52") }
   opens.set(true)
   tt.draw()
-  { let __mbt_aa_3 = press_all(); let __mbt_aa_4 = "opened,back,again"; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at composer_waiting_node_wbtest.mbt:55") } }
-  { let __mbt_aa_5 = tt.audit(); if !(__mbt_aa_5 == []) { panic("assert_eq failed at composer_waiting_node_wbtest.mbt:56") } }
+  if !(press_all() == "opened,back,again") { panic("assert_eq failed at composer_waiting_node_wbtest.mbt:55") }
+  if !(tt.audit() == []) { panic("assert_eq failed at composer_waiting_node_wbtest.mbt:56") }
 }

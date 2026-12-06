@@ -62,7 +62,7 @@ fn new_ws_cleared() -> Unit {
 /// The workspace `ws` the one in view, at its top (the prefs' `workspace`: the rail's switch, the list's row), once
 /// what its Home opens on is answered, switch_wait_ms at most (sfbase's switch_workspace_to).
 pub fn switch_workspace(src : sfbase::Source, ws : String, closes? : () -> Unit) -> Unit {
-  let closes = match closes { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let closes = match closes { Some(v) => v, None => fn() { } }
 
   sfbase::switch_workspace_to(src, ws, closes=closes)
 }
@@ -73,8 +73,8 @@ pub fn switch_workspace(src : sfbase::Source, ws : String, closes? : () -> Unit)
 /// The workspace sheet; compact headings may request a content-sized panel instead of the usual tall list. What it
 /// holds nodes of the window's tree, made once as it opens (@sf.panel_nodes), each bound to what the core says now.
 pub fn open_workspaces(src : sfbase::Source, from : sf::Anchor, compact? : Bool, along? : view::Along) -> Unit {
-  let compact = match compact { Some(__mbt_v) => __mbt_v, None => false }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => .Start }
+  let compact = match compact { Some(v) => v, None => false }
+  let along = match along { Some(v) => v, None => .Start }
 
   workspace_panel(src, from, compact, along, Option::None)
 }
@@ -88,8 +88,8 @@ struct WorkspaceDrag {
 
 ///|
 fn WorkspaceDrag::row_at(self : WorkspaceDrag, x : Double, y : Double) -> Option[String] {
-  { let __mbt_mit_81 = collections::ordered_map_iter_lazy(self.rows); while true { match (__mbt_mit_81.next)() { Some((id, row)) => {
-    match row.0.seen_place() { Option::Some(__mbt_sp_1) => match __mbt_sp_1.seen { Some((left, top, w, h)) => if (x >= left) { if (x < left + w) { if (y >= top) { if (y < top + h) { {
+  { let it = collections::ordered_map_iter_lazy(self.rows); while true { match (it.next)() { Some((id, row)) => {
+    match row.0.seen_place() { Option::Some(at) => match at.seen { Some((left, top, w, h)) => if (x >= left) { if (x < left + w) { if (y >= top) { if (y < top + h) { {
       return Some(id)
     } } else { () } } else { () } } else { () } } else { () }, _ => () }, _ => () }
   }, None => break } } }

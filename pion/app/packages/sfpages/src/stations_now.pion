@@ -159,7 +159,7 @@ fn share_stand(src : sfbase::Source) -> sfbase::LooksStand {
 /// What the card to share of workspace `w` says (the core's `fleet` view), whatever look draws it: read by what shows
 /// it, as it is then (the topic asked as the card is made, so the card comes in once it is answered).
 fn share_fleet(src : sfbase::Source, w : sfbase::Workspace) -> () -> Option[codec::Json] {
-  let topic = src.topic("fleet", ({ let __mbt_pairs_164_34 : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_164_34) }))
+  let topic = src.topic("fleet", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) }))
   fn() { topic.get().value }
 }
 
@@ -327,7 +327,7 @@ fn pic_models(c : Pen, spent : () -> Array[codec::Json]) -> Unit {
     out
   }
   c.show(fn() { lines().length() > 0 }, style=pic_models_box, fn(c) {
-    c.each(lines, fn(l) { ({ let __mbt_asc_1 : PicLineKey = PicLineKey::{ kind: l.kind, model: l.model }; __mbt_asc_1 }) }, style_of=fn(l) { if l.model < 0 { pic_other } else { pic_model } }, fn(c, l) {
+    c.each(lines, fn(l) { ({ let v : PicLineKey = PicLineKey::{ kind: l.kind, model: l.model }; v }) }, style_of=fn(l) { if l.model < 0 { pic_other } else { pic_model } }, fn(c, l) {
       let q = fn() { Some(l().of) }
       // (which line it is is its key's: a kind's or a model's, whose colour)
       let kind = signals::untracked(l).kind

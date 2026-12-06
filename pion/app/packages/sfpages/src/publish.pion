@@ -102,7 +102,7 @@ pub fn publish_reset() -> Unit {
 /// message's seq: its menu's 多选, 2026-11-06 用户「分享这一轮改成多选，默认选中右键的那一行，可以勾选其它行，然后复制成图片」)
 /// the whole chat still, that message alone ticked and brought into sight, the others to tick.
 pub fn open_publish(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, picked? : Option[Double]) -> Unit {
-  let picked = match picked { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let picked = match picked { Some(x) => x, None => Option::None }
 
   publish_reset()
   publishing.of.set(Some((r, thread)))
@@ -207,7 +207,7 @@ fn publish_kept(p : Option[codec::Json]) -> Int {
 /// Its picture asked for (`copy`: copied, a phone's 复制图片; else as @sf.picture_out_way says), at that cause: the pages
 /// of HTML in it grabbed first (publish_walk_on), then taken.
 fn publish_go(copy? : Bool) -> Unit {
-  let copy = match copy { Some(__mbt_v) => __mbt_v, None => false }
+  let copy = match copy { Some(v) => v, None => false }
 
   if publishing.busy.untracked() {
     return
@@ -285,7 +285,7 @@ fn publish_walk_on(n : view::View, w : PublishWalk) -> Unit {
     return
   }
   let (k, rk) = publishing.todo[w.at]
-  let next = fn() { publishing.walk.set(Some({ let __mbt_su_b_1 : PublishWalk = w; PublishWalk::{ walks: __mbt_su_b_1.walks, at: w.at + 1, step: 0, back: __mbt_su_b_1.back } })) }
+  let next = fn() { publishing.walk.set(Some(PublishWalk::{ ..w, at: w.at + 1, step: 0 })) }
   let step = fn(s : Int) { publishing.walk.set(Some(PublishWalk::{ ..w, step: s })) }
   match (w.step, collections::ordered_map_get_mapkey(publishing.viz_at, k)) {
     // (not mounted on the page yet: bring its message row into sight, or skip if loading failed)
@@ -512,7 +512,7 @@ fn publish_node(n : view::View, src : sfbase::Source, look : () -> ui::Look) -> 
           (timeout.v)()
           timeout.v = n.at_moment(n.cause_at() + publish_viz_wait_ms, fn() {
             if publishing.walk.untracked() == Some(w) {
-              publishing.walk.set(Some({ let __mbt_su_b_2 : PublishWalk = w; PublishWalk::{ walks: __mbt_su_b_2.walks, at: w.at + 1, step: 0, back: __mbt_su_b_2.back } }))
+              publishing.walk.set(Some(PublishWalk::{ ..w, at: w.at + 1, step: 0 }))
             }
           }, loc="src/sfpages/publish.mbt:543:25-547:13@stillfail")
         }
@@ -980,7 +980,7 @@ fn picture_message(m : sfbase::Message, taking : Bool) -> sfbase::Message {
     return m
   }
   let kept = collections::arr_filter(m.attachments, fn(a) { !publishing.off.contains(file_k(m.seq, a)) })
-  { let __mbt_su_b_3 = m; let __mbt_su_f_4 : Array[sfbase::Attachment] = kept; let __mbt_su_f_5 : Array[String] = collections::arr_filter(m.placed, fn(n) { collections::arr_iter(kept).any(fn(a) { a.name == n }) }); let __mbt_su_f_6 : Option[sfbase::Stamp] = collections::opt_map(m.time, fn(s) { sfbase::Stamp::{ ..s, ago: s.full } }); sfbase::Message::{ ..__mbt_su_b_3, attachments: __mbt_su_f_4, placed: __mbt_su_f_5, time: __mbt_su_f_6 } }
+  sfbase::Message::{ ..m, attachments: kept, placed: collections::arr_filter(m.placed, fn(n) { collections::arr_iter(kept).any(fn(a) { a.name == n }) }), time: collections::opt_map(m.time, fn(s) { sfbase::Stamp::{ ..s, ago: s.full } }) }
 }
 
 ///|

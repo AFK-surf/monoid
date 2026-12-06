@@ -134,7 +134,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
     if picking() {
       f
     } else {
-      { let __mbt_su_b_1 : sf::PageFrame = f; sf::PageFrame::{ back: Some(sf::t("web-pages.addProfile.pick")), top: __mbt_su_b_1.top, foot: __mbt_su_b_1.foot, named: __mbt_su_b_1.named } }
+      sf::PageFrame::{ ..f, back: Some(sf::t("web-pages.addProfile.pick")) }
     }
   }
   // (the system's back, too: to the step before)
@@ -193,7 +193,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
 ///|
 /// The flow of draft `form` on station `station` (`profileFlow`), as the page reads it: its topic and its arguments.
 fn new_profile_flow_ask(station : String, form : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("profileFlow", ({ let __mbt_pairs_231_19 : Array[(String, codec::Json)] = [("station", settings::str(station)), ("form", settings::str(form))]; collections::ordered_map_from_array(__mbt_pairs_231_19) }))
+  ("profileFlow", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(station)), ("form", settings::str(form))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -308,9 +308,9 @@ fn provider_group_node(b : view::View, g : () -> Option[codec::Json], pick : (St
 fn providers_sample_node(b : view::View) -> Unit {
   for g in [(4, 3), (5, 5)] {
     let providers = collections::arr_makei(g.1, fn(i) {
-      codec::Json::Object(({ let __mbt_pairs_373_20 : Array[(String, codec::Json)] = [("id", codec::Json::String("sample" + i.to_string())), ("name", codec::Json::String(sf::sample_words(4 + i % 3)))]; collections::ordered_map_from_array(__mbt_pairs_373_20) }))
+      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("sample" + i.to_string())), ("name", codec::Json::String(sf::sample_words(4 + i % 3)))]; collections::ordered_map_from_array(pairs) }))
     })
-    let group = Some(codec::Json::Object(({ let __mbt_pairs_375_35 : Array[(String, codec::Json)] = [("title", codec::Json::String(sf::sample_words(g.0))), ("providers", codec::Json::Array(providers))]; collections::ordered_map_from_array(__mbt_pairs_375_35) })))
+    let group = Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("title", codec::Json::String(sf::sample_words(g.0))), ("providers", codec::Json::Array(providers))]; collections::ordered_map_from_array(pairs) })))
     provider_group_node(b, fn() { group }, fn(_) { })
   }
 }
@@ -650,7 +650,7 @@ pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> s
       _ => []
     }
   }
-  let profiles = fn() { (core.topic)("profiles", ({ let __mbt_pairs_824_50 : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_824_50) })).get().value }
+  let profiles = fn() { (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
   sf::page_node(v, fn() { "Profile" }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() { ["first"] }, fn(b, _) {
     sf::first_one_node(b, fn() { sf::t("web-pages.settings.profiles.addFirst") }, lead=fn() { sf::t("web-pages.settings.profiles.lead", args=[("name", sf::product())]) }, art=fn(a) { a.pick(fn() { sf::theme().dark }, fn(x, dark) { sf::drawable_node(x, if dark { "illus_no_profile_dark" } else { "illus_no_profile" }, pf_first_art_w, loc="src/sfpages/new_profile.mbt:830:67-830:168@stillfail") |> ignore }, loc="src/sfpages/new_profile.mbt:830:19-830:181@stillfail") }, fn(a) {
       a.box(fn(l) {

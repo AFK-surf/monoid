@@ -36,7 +36,7 @@ test "98-reader" {
     // (among what the device keeps, once it has it: the run's downloads before it are on its list too)
     f.until(fn() { collections::arr_iter(f.t.kept()).any(fn(k) { k.0 == "旧小说-gb.txt" }) }, loc="src/sfreplay/flows/reader_test.mbt:29:5-29:75@stillfail")
     let kept = collections::arr_filter(f.t.kept(), fn(k) { k.0 == "旧小说-gb.txt" })
-    f.check(kept.length() == 1 && kept[0].2.length() == 4454, "kept \{repr_array(collections::arr_map(collections::arr_map(kept, fn(k) { (k.0, k.2.length()) }), fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), (__mbt_dbg_x_0.1).to_string()]) }))}")
+    f.check(kept.length() == 1 && kept[0].2.length() == 4454, "kept \{repr_array(collections::arr_map(collections::arr_map(kept, fn(k) { (k.0, k.2.length()) }), fn(x) { repr_tuple([utf16::debug_quote(x.0), (x.1).to_string()]) }))}")
     // the toast's time shown, then its way out
     f.run_for(sfapp::toast_ms)
     f.t.draw()

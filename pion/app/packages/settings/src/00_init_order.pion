@@ -549,7 +549,7 @@ let pair_until : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, center
 pub let builtin_open : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: memory.mbt:40:1:9:38
-let __mbt_init_memory_mbt_1 : Unit = {
+let init_memory : Unit = {
   // (a run begins with every station's folded)
   ui::on_reset(fn() { builtin_open.clear() })
 }
@@ -780,7 +780,7 @@ let add_people_said : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=.Ful
 pub let panels_core : signals::Ref[signals::Signal[Option[(String, Core)]]] = signals::ref_new(panels_core_new())
 
 // origin: sheet.mbt:20:1:9:37
-let __mbt_init_sheet_mbt_1 : Unit = {
+let init_sheet : Unit = {
   // (a run begins with none: a run before it of the same workspace's, its core another's, is not this one's, and the
   // same workspace's is told to none again; till 2026-11-11 only the app's reset let it go, so a Tester made without
   // it (a program with no app: sfpages', sfdesk's) read the core of the one before it)
@@ -947,7 +947,7 @@ let mark_picture : Double = 96.0
 let mark_picture_icon : Double = 32.0
 
 // origin: station_net_node.mbt:47:5:37:52
-pub let station_net_sample : codec::Json = codec::Json::Object(({ let __mbt_pairs_47_50 : Array[(String, codec::Json)] = [("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("0 ms")), ("level", codec::Json::String("ok"))]))), ("down", codec::Json::String("0.0 KB/s")), ("up", codec::Json::String("0.0 KB/s"))]; collections::ordered_map_from_array(__mbt_pairs_47_50) }))
+pub let station_net_sample : codec::Json = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("0 ms")), ("level", codec::Json::String("ok"))]))), ("down", codec::Json::String("0.0 KB/s")), ("up", codec::Json::String("0.0 KB/s"))]; collections::ordered_map_from_array(pairs) }))
 
 // origin: station_net_node.mbt:238:1:32:32
 let net_rate_widest : String = "1000 MB/s"
@@ -1166,7 +1166,7 @@ let zh_tw_packed : String = "android-chat.new.machine.all\u{1f}全部\u{1e}andro
 pub let vault_kinds : Array[String] = ["token", "ssh_key", "login", "file"]
 
 // origin: vault.mbt:14:5:44:44
-pub let vault_item_kinds : Array[String] = ({ let __mbt_sp_1 : Array[String] = []; let __mbt_sps_3 : Array[String] = vault_kinds; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1.push("browser"); __mbt_sp_1 })
+pub let vault_item_kinds : Array[String] = ({ let out : Array[String] = []; let src : Array[String] = vault_kinds; for x in src { out.push(x) }; out.push("browser"); out })
 
 // origin: vault.mbt:73:5:40:40
 pub let vault_scopes : Array[String] = ["once", "hour", "chat"]

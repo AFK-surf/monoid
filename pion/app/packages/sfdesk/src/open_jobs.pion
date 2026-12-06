@@ -370,7 +370,7 @@ fn open_jobs_prune(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
 /// rest under 还有 N 个 (pressed: all of it); then the others' folded under 其他运行中 · N; nothing while there are
 /// none. A row pressed closes what it is in (`close`). Its rows as 待处理's own are, or `alone` (open_job_row_alone).
 fn open_jobs_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, close : () -> Unit, alone? : Bool) -> Unit {
-  let alone = match alone { Some(__mbt_v) => __mbt_v, None => false }
+  let alone = match alone { Some(x) => x, None => false }
 
   let others = fn() { open_jobs_groups(src, w, "otherGroups") }
   // (what was stopped here let go of as the core no longer lists it)

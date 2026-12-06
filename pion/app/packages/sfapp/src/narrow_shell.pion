@@ -742,7 +742,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
       let under = sfbase::app.nav.under()
       sfpages::drive_page_node(p, src, w.id, fn() { at }, frame=fn() {
         let f : sf::PageFrame = frame()
-        { let __mbt_su_b_1 : sf::PageFrame = f; sf::PageFrame::{ back: collections::opt_map(under, fn(u) { drive_back_label(src, w, u) }), top: __mbt_su_b_1.top, foot: __mbt_su_b_1.foot, named: __mbt_su_b_1.named } }
+        sf::PageFrame::{ ..f, back: collections::opt_map(under, fn(u) { drive_back_label(src, w, u) }) }
       }, width=fn() { p.window_w() }, on_back=fn() { sfbase::go_back() |> ignore }, go=drive_go_back_to, shown=fn() { sfbase::app.nav.shows(serial) })
     })
     // a drive's text read: the whole window, the reader's own bars over it (sfpages' reader_page_node)
@@ -920,7 +920,7 @@ fn narrow_made_top(v : view::View, has_top~ : Bool) -> Unit {
 /// is now, `place`), what its page does at its end where it gave the bar any (`actions`: made again as the page that
 /// gave them is, laid out narrow at a head's end: head_end's), settings at the right edge (as at Home's).
 fn place_top_bar_node(v : view::View, place : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
-  let title_alpha = match title_alpha { Some(__mbt_v) => __mbt_v, None => fn(_) { 1.0 } }
+  let title_alpha = match title_alpha { Some(x) => x, None => fn(_) { 1.0 } }
 
   // (over the page, as place_page draws it: nothing of it cut but its name)
   place_top_bar_glass(v, place, actions, title_alpha=title_alpha)
@@ -939,7 +939,7 @@ fn narrow_bar_scrim_node(parent : view::View, base_h : (view::View) -> Double, f
 /// place_top_bar_node's bar in `v`: soft bottom-fade scrim behind the title (no full-width `glass_bar()` to avoid
 /// glass-on-glass) with the right-side settings action inside a floating liquid glass circle.
 fn place_top_bar_glass(v : view::View, place : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
-  let title_alpha = match title_alpha { Some(__mbt_v) => __mbt_v, None => fn(_) { 1.0 } }
+  let title_alpha = match title_alpha { Some(x) => x, None => fn(_) { 1.0 } }
 
   v.box(fn(g) {
     narrow_bar_scrim_node(g, fn(s) { top_bar_h_at(s.window_w()) + 28.0 }, fn(s) { top_bar_h_at(s.window_w()) - status_top_now(s.window_w()) + 28.0 })

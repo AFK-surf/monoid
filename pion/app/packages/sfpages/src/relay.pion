@@ -327,8 +327,8 @@ fn relay_avatar(parent : view::View, src : sfbase::Source, conn : () -> Option[c
 /// at its right, its end in line with the place's note's; nothing for a bot not read. `joins`: 接力时加入 after it; `change`: 换一个 after
 /// that, which shows the bots to choose another from.
 fn relay_via(parent : view::View, src : sfbase::Source, bot : () -> String, joins? : () -> Bool, change? : () -> Bool) -> Unit {
-  let joins = match joins { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let change = match change { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let joins = match joins { Some(x) => x, None => fn() { false } }
+  let change = match change { Some(x) => x, None => fn() { false } }
 
   let conn = fn() { sfbase::relay_connect(bot()) }
   let split = fn() -> Array[String] {

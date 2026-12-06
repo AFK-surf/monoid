@@ -35,7 +35,7 @@ pub struct MessageShare {
 /// c.stick), out in the margin only; none, never. The row's node, and whether its ⋯'s menu is open (as that changes:
 /// presented_from).
 fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Option[sfbase::Stamp], avatar : (view::View) -> Unit, name : (view::View) -> Unit, route : Option[(view::View) -> Unit], body : (view::View) -> Unit, share? : Option[MessageShare], stick_top? : () -> Double) -> (view::View, () -> Bool) {
-  let share = match share { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let share = match share { Some(x) => x, None => Option::None }
 
   // (its ⋯ where a mouse is the native input: laid out by it, the head as it is whichever hand is on it now; a right
   // click whichever: message_menu_node)
@@ -253,7 +253,7 @@ fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeH
     // (its words in its body itself, as they are (none: nothing of them laid out); what is read in it starts there,
     // under its head line; what is picked of it of its key, its words alone)
     let w = sf::markdown_node(b, fn() { s().text }, size=fn() { body_size }, typography=fn() {
-      { let __mbt_su_b_1 : sf::MdTypography = sf::md_typography_default; sf::MdTypography::{ prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale(), text_cjk: __mbt_su_b_1.text_cjk, code_cjk: __mbt_su_b_1.code_cjk } }
+      sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() }
     }, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, on_link=fn(h) { sfbase::open_link(h) }, on_link_hold=Some(fn(href, rect) {
       let to = collections::ordered_map_get_mapkey(sf::md_links_to(signals::untracked(fn() { s().text }), Option::None), href).unwrap_or(sf::no_link_to)
       message_link_held_for(href, rect, to, src=src)

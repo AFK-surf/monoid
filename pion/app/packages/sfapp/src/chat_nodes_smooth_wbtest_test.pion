@@ -52,7 +52,7 @@ test "chat_page_nodes smoothness: decision card pick enters once and never repla
       }
     })
     |> ignore
-    { let __mbt_aa_1 = seen.length() > 10; let __mbt_aa_2 : String = "\{name}: picked line not seen across frames (\{seen.length()})"; if !(__mbt_aa_1) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:46: " + __mbt_aa_2) } }
+    if !(seen.length() > 10) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:46: \{name}: picked line not seen across frames (\{seen.length()})") }
     let mut reached_full = false
     let mut right_at_full = 0.0
     for s in seen {
@@ -63,11 +63,11 @@ test "chat_page_nodes smoothness: decision card pick enters once and never repla
           right_at_full = x + ww
         }
       } else {
-        { let __mbt_aa_3 = a >= 0.99; let __mbt_aa_4 : String = "\{name} @\{dmath::format_double_shortest(dmath::round_half_up(at))}ms: picked line replayed fade (alpha=\{dmath::format_double_shortest(a)})"; if !(__mbt_aa_3) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:57: " + __mbt_aa_4) } }
-        { let __mbt_aa_5 = (x + ww - right_at_full).abs() <= 0.6; let __mbt_aa_6 : String = "\{name} @\{dmath::format_double_shortest(dmath::round_half_up(at))}ms: picked line right edge shifted from \{dmath::format_double_shortest(right_at_full)} to \{dmath::format_double_shortest(x + ww)}"; if !(__mbt_aa_5) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:58: " + __mbt_aa_6) } }
+        if !(a >= 0.99) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:57: \{name} @\{dmath::format_double_shortest(dmath::round_half_up(at))}ms: picked line replayed fade (alpha=\{dmath::format_double_shortest(a)})") }
+        if !((x + ww - right_at_full).abs() <= 0.6) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:58: \{name} @\{dmath::format_double_shortest(dmath::round_half_up(at))}ms: picked line right edge shifted from \{dmath::format_double_shortest(right_at_full)} to \{dmath::format_double_shortest(x + ww)}") }
       }
     }
-    { let __mbt_aa_7 = reached_full; let __mbt_aa_8 : String = "\{name}: picked line never reached full alpha: \{repr_array(collections::arr_map(seen, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3)]) }))}"; if !(__mbt_aa_7) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:64: " + __mbt_aa_8) } }
+    if !(reached_full) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:64: \{name}: picked line never reached full alpha: \{repr_array(collections::arr_map(seen, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3)]) }))}") }
   }
 }
 
@@ -102,10 +102,10 @@ test "chat_page_nodes smoothness: NewChat -> Chat glides the composer down on �
           let hints = collections::arr_filter(t.text_runs(), fn(r) {
             r.text == sf::t("web-main.composer.placeholder") || r.text.contains("输入")
           })
-          { let __mbt_aa_10 = hints; let __mbt_aa_11 : String = "\{name}: composer placeholder overlapped flying words: \{repr_array(collections::arr_map(hints, fn(__mbt_dbg_x_0) { invar_dbg_text_run(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_10 == []) { panic("assert_eq failed at chat_nodes_smooth_wbtest.mbt:99" + ": " + __mbt_aa_11) } }
+          if !(hints == []) { panic("assert_eq failed at chat_nodes_smooth_wbtest.mbt:99: \{name}: composer placeholder overlapped flying words: \{repr_array(collections::arr_map(hints, fn(x) { invar_dbg_text_run(x) }))}") }
           match t.query(.Button, label=sf::t("web-main.composer.attach")) {
             Some(plus) =>
-            { let __mbt_aa_12 = plus.rect.1 >= fy + fh - 52.0 && plus.rect.1 <= fy + fh + 4.0; let __mbt_aa_13 : String = "\{name}: attach button at \{dmath::format_double_shortest(plus.rect.1)}, expected near NewChat foot \{dmath::format_double_shortest(fy + fh)}"; if !(__mbt_aa_12) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:102: " + __mbt_aa_13) } }
+            if !(plus.rect.1 >= fy + fh - 52.0 && plus.rect.1 <= fy + fh + 4.0) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:102: \{name}: attach button at \{dmath::format_double_shortest(plus.rect.1)}, expected near NewChat foot \{dmath::format_double_shortest(fy + fh)}") }
             Option::None => ()
           }
           t.run_for(sfbase::flight_most_ms + sfbase::new_leave_ms + ui::move_most_ms)
@@ -119,17 +119,17 @@ test "chat_page_nodes smoothness: NewChat -> Chat glides the composer down on �
               break
             }
           }
-          { let __mbt_aa_14 = has_placeholder; let __mbt_aa_15 : String = "\{name}: composer placeholder did not fade in after blur"; if !(__mbt_aa_14) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:119: " + __mbt_aa_15) } }
+          if !(has_placeholder) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:119: \{name}: composer placeholder did not fade in after blur") }
         }
         _ => {
-          { let __mbt_aa_9 = "\{name}: NewChat composer rect not measured"; panic("abort: fail at chat_nodes_smooth_wbtest.mbt:90: " + __mbt_aa_9) }
+          panic("abort: fail at chat_nodes_smooth_wbtest.mbt:90: \{name}: NewChat composer rect not measured")
         }
       }
     } else {
       tap_send(t)
       t.run_for(sfbase::flight_carry_after_ms + sfbase::flight_most_ms + sfbase::new_leave_ms + ui::move_most_ms)
     }
-    { let __mbt_aa_16 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_17 : String = "\{name}: did not become Chat"; if !(__mbt_aa_16) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:127: " + __mbt_aa_17) } }
+    if !(sfbase::app.nav.top() is .Chat(_)) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:127: \{name}: did not become Chat") }
   }
 }
 
@@ -161,7 +161,7 @@ test "chat_page_nodes smoothness: send, scroll away + 跳到最新 glide, and �
       tap_send(t)
       t.run_for(sfbase::flight_most_ms + ui::move_most_ms)
     }
-    _ => { { let __mbt_aa_18 = "\{name}: no composer field"; panic("abort: fail at chat_nodes_smooth_wbtest.mbt:149: " + __mbt_aa_18) } }
+    _ => { { panic("abort: fail at chat_nodes_smooth_wbtest.mbt:149: \{name}: no composer field") } }
   }
 }
 
@@ -253,36 +253,36 @@ test "chat_page_nodes smoothness: composer Shift+Enter with image and file attac
     }
   })
   |> ignore
-  { let __mbt_aa_19 = saw_first_line.v && saw_second_line.v; let __mbt_aa_20 : String = "\{name}: failed to type both lines"; if !(__mbt_aa_19) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:246: " + __mbt_aa_20) } }
-  { let __mbt_aa_21 = msg_ys.length() >= 4; let __mbt_aa_22 : String = "\{name}: too few message samples (\{msg_ys.length()})"; if !(__mbt_aa_21) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:247: " + __mbt_aa_22) } }
-  { let __mbt_aa_23 = file_ys.length() >= 4; let __mbt_aa_24 : String = "\{name}: too few file chip samples (\{file_ys.length()})"; if !(__mbt_aa_23) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:248: " + __mbt_aa_24) } }
-  { let __mbt_aa_25 = pill_ys.length() >= 4; let __mbt_aa_26 : String = "\{name}: too few pill samples (\{pill_ys.length()})"; if !(__mbt_aa_25) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:249: " + __mbt_aa_26) } }
+  if !(saw_first_line.v && saw_second_line.v) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:246: \{name}: failed to type both lines") }
+  if !(msg_ys.length() >= 4) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:247: \{name}: too few message samples (\{msg_ys.length()})") }
+  if !(file_ys.length() >= 4) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:248: \{name}: too few file chip samples (\{file_ys.length()})") }
+  if !(pill_ys.length() >= 4) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:249: \{name}: too few pill samples (\{pill_ys.length()})") }
 
   let msg_start = msg_ys[0].1
   let msg_end = msg_ys[msg_ys.length() - 1].1
   let total_shift = msg_start - msg_end
-  { let __mbt_aa_27 = total_shift >= 15.0; let __mbt_aa_28 : String = "\{name}: expected message list to shift up >= 15pt on newline, got \{dmath::format_double_shortest(total_shift)} (\{dmath::format_double_shortest(msg_start)} -> \{dmath::format_double_shortest(msg_end)})"; if !(__mbt_aa_27) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:254: " + __mbt_aa_28) } }
+  if !(total_shift >= 15.0) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:254: \{name}: expected message list to shift up >= 15pt on newline, got \{dmath::format_double_shortest(total_shift)} (\{dmath::format_double_shortest(msg_start)} -> \{dmath::format_double_shortest(msg_end)})") }
 
   let file_start = file_ys[0].1
   let file_end = file_ys[file_ys.length() - 1].1
-  { let __mbt_aa_29 = (file_start - file_end - total_shift).abs() < 2.0; let __mbt_aa_30 : String = "\{name}: file chip total shift \{dmath::format_double_shortest(file_start - file_end)} diverged from message shift \{dmath::format_double_shortest(total_shift)}"; if !(__mbt_aa_29) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:261: " + __mbt_aa_30) } }
+  if !((file_start - file_end - total_shift).abs() < 2.0) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:261: \{name}: file chip total shift \{dmath::format_double_shortest(file_start - file_end)} diverged from message shift \{dmath::format_double_shortest(total_shift)}") }
 
   let pill_start = pill_ys[0].1
   let pill_end = pill_ys[pill_ys.length() - 1].1
-  { let __mbt_aa_31 = (pill_start - pill_end - total_shift).abs() < 2.0; let __mbt_aa_32 : String = "\{name}: pill total shift \{dmath::format_double_shortest(pill_start - pill_end)} diverged from message shift \{dmath::format_double_shortest(total_shift)}"; if !(__mbt_aa_31) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:268: " + __mbt_aa_32) } }
+  if !((pill_start - pill_end - total_shift).abs() < 2.0) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:268: \{name}: pill total shift \{dmath::format_double_shortest(pill_start - pill_end)} diverged from message shift \{dmath::format_double_shortest(total_shift)}") }
 
   // Monotonic upward movement (no downward reversal) across all frame rates.
   for i in 1..<msg_ys.length() {
     let dy = msg_ys[i].1 - msg_ys[i - 1].1
-    { let __mbt_aa_33 = dy <= 0.5; let __mbt_aa_34 : String = "\{name}: message reversed downward by \{dmath::format_double_shortest(dy)} at t=\{dmath::format_double_shortest(msg_ys[i].0)}"; if !(__mbt_aa_33) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:276: " + __mbt_aa_34) } }
+    if !(dy <= 0.5) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:276: \{name}: message reversed downward by \{dmath::format_double_shortest(dy)} at t=\{dmath::format_double_shortest(msg_ys[i].0)}") }
   }
   for i in 1..<file_ys.length() {
     let dy = file_ys[i].1 - file_ys[i - 1].1
-    { let __mbt_aa_35 = dy <= 0.5; let __mbt_aa_36 : String = "\{name}: file chip reversed downward by \{dmath::format_double_shortest(dy)} at t=\{dmath::format_double_shortest(file_ys[i].0)}"; if !(__mbt_aa_35) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:280: " + __mbt_aa_36) } }
+    if !(dy <= 0.5) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:280: \{name}: file chip reversed downward by \{dmath::format_double_shortest(dy)} at t=\{dmath::format_double_shortest(file_ys[i].0)}") }
   }
   for i in 1..<pill_ys.length() {
     let dy = pill_ys[i].1 - pill_ys[i - 1].1
-    { let __mbt_aa_37 = dy <= 0.5; let __mbt_aa_38 : String = "\{name}: pill reversed downward by \{dmath::format_double_shortest(dy)} at t=\{dmath::format_double_shortest(pill_ys[i].0)}"; if !(__mbt_aa_37) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:284: " + __mbt_aa_38) } }
+    if !(dy <= 0.5) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:284: \{name}: pill reversed downward by \{dmath::format_double_shortest(dy)} at t=\{dmath::format_double_shortest(pill_ys[i].0)}") }
   }
 
   // Anti-Silent-Snap assertions at 60fps: must animate through >= 4 intermediate frames with max step < 10pt,
@@ -299,8 +299,8 @@ test "chat_page_nodes smoothness: composer Shift+Enter with image and file attac
         mid_frames = mid_frames + 1
       }
     }
-    { let __mbt_aa_39 = mid_frames >= 4; let __mbt_aa_40 : String = "\{name}: silent snap detected on composer newline with attachments: only \{mid_frames} intermediate frames (max_step=\{dmath::format_double_shortest(max_step)}, \{dmath::format_double_shortest(msg_start)} -> \{dmath::format_double_shortest(msg_end)})"; if !(__mbt_aa_39) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:301: " + __mbt_aa_40) } }
-    { let __mbt_aa_41 = max_step < 10.0; let __mbt_aa_42 : String = "\{name}: single-frame jump on composer newline with attachments: max_step=\{dmath::format_double_shortest(max_step)} (\{dmath::format_double_shortest(msg_start)} -> \{dmath::format_double_shortest(msg_end)})"; if !(__mbt_aa_41) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:305: " + __mbt_aa_42) } }
+    if !(mid_frames >= 4) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:301: \{name}: silent snap detected on composer newline with attachments: only \{mid_frames} intermediate frames (max_step=\{dmath::format_double_shortest(max_step)}, \{dmath::format_double_shortest(msg_start)} -> \{dmath::format_double_shortest(msg_end)})") }
+    if !(max_step < 10.0) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:305: \{name}: single-frame jump on composer newline with attachments: max_step=\{dmath::format_double_shortest(max_step)} (\{dmath::format_double_shortest(msg_start)} -> \{dmath::format_double_shortest(msg_end)})") }
     let mut max_gap_drift = 0.0
     let base_gap = file_start - pill_start
     let n = if file_ys.length() < pill_ys.length() { file_ys.length() } else { pill_ys.length() }
@@ -310,7 +310,7 @@ test "chat_page_nodes smoothness: composer Shift+Enter with image and file attac
         max_gap_drift = drift
       }
     }
-    { let __mbt_aa_43 = max_gap_drift < 1.5; let __mbt_aa_44 : String = "\{name}: attachment chip drifted from Willow pill by \{dmath::format_double_shortest(max_gap_drift)}pt during newline animation"; if !(__mbt_aa_43) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:318: " + __mbt_aa_44) } }
+    if !(max_gap_drift < 1.5) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:318: \{name}: attachment chip drifted from Willow pill by \{dmath::format_double_shortest(max_gap_drift)}pt during newline animation") }
   }
 }
 
@@ -417,8 +417,8 @@ test "chat_page_nodes smoothness: 4-attachment 2->1 row reflow has zero Y dip an
     }
   })
   |> ignore
-  { let __mbt_aa_45 = pre_row2_y.v > pre_log1_y.v + 30.0; let __mbt_aa_46 : String = "\{name}: expected 构建日志4 on row 2 before deleting 构建日志1 (log1=\{dmath::format_double_shortest(pre_log1_y.v)}, log4=\{dmath::format_double_shortest(pre_row2_y.v)})"; if !(__mbt_aa_45) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:428: " + __mbt_aa_46) } }
-  { let __mbt_aa_47 = reflow_log_ys.length() >= 4; let __mbt_aa_48 : String = "\{name}: too few reflow samples (\{reflow_log_ys.length()})"; if !(__mbt_aa_47) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:432: " + __mbt_aa_48) } }
+  if !(pre_row2_y.v > pre_log1_y.v + 30.0) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:428: \{name}: expected 构建日志4 on row 2 before deleting 构建日志1 (log1=\{dmath::format_double_shortest(pre_log1_y.v)}, log4=\{dmath::format_double_shortest(pre_row2_y.v)})") }
+  if !(reflow_log_ys.length() >= 4) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:432: \{name}: too few reflow samples (\{reflow_log_ys.length()})") }
   let reflow_y0 = pre_row2_y.v
   let mut max_dip = 0.0
   for s in reflow_log_ys {
@@ -427,7 +427,7 @@ test "chat_page_nodes smoothness: 4-attachment 2->1 row reflow has zero Y dip an
       max_dip = dip
     }
   }
-  { let __mbt_aa_49 = max_dip < 1.5; let __mbt_aa_50 : String = "\{name}: row-2 attachment dipped downward by \{dmath::format_double_shortest(max_dip)}pt during 2->1 row reflow (start y=\{dmath::format_double_shortest(reflow_y0)})"; if !(__mbt_aa_49) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:441: " + __mbt_aa_50) } }
+  if !(max_dip < 1.5) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:441: \{name}: row-2 attachment dipped downward by \{dmath::format_double_shortest(max_dip)}pt during 2->1 row reflow (start y=\{dmath::format_double_shortest(reflow_y0)})") }
 
   // Part 2: 2-row attachments + 2 quotes -> Shift+Enter animates msg, pill, quotes, and attachments in lockstep.
   new_run()
@@ -539,8 +539,8 @@ test "chat_page_nodes smoothness: 4-attachment 2->1 row reflow has zero Y dip an
     }
   })
   |> ignore
-  { let __mbt_aa_51 = saw_second_line.v; let __mbt_aa_52 : String = "\{name}: failed to type second line with 2 quotes + 2-row attach"; if !(__mbt_aa_51) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:556: " + __mbt_aa_52) } }
-  { let __mbt_aa_53 = nl_msg_ys.length() >= 4 && nl_pill_ys.length() >= 4 && nl_q1_ys.length() >= 4 && nl_log1_ys.length() >= 4; let __mbt_aa_54 : String = "\{name}: insufficient newline lockstep samples (\{nl_msg_ys.length()}, \{nl_pill_ys.length()}, \{nl_q1_ys.length()}, \{nl_log1_ys.length()})"; if !(__mbt_aa_53) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:557: " + __mbt_aa_54) } }
+  if !(saw_second_line.v) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:556: \{name}: failed to type second line with 2 quotes + 2-row attach") }
+  if !(nl_msg_ys.length() >= 4 && nl_pill_ys.length() >= 4 && nl_q1_ys.length() >= 4 && nl_log1_ys.length() >= 4) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:557: \{name}: insufficient newline lockstep samples (\{nl_msg_ys.length()}, \{nl_pill_ys.length()}, \{nl_q1_ys.length()}, \{nl_log1_ys.length()})") }
   if !ui::test_at_a_rate() {
     let msg_start = nl_msg_ys[0].1
     let msg_end = nl_msg_ys[nl_msg_ys.length() - 1].1
@@ -555,13 +555,13 @@ test "chat_page_nodes smoothness: 4-attachment 2->1 row reflow has zero Y dip an
         mid_frames = mid_frames + 1
       }
     }
-    { let __mbt_aa_55 = mid_frames >= 4 && max_step < 10.0; let __mbt_aa_56 : String = "\{name}: 2-quote+2-row newline snapped (mid=\{mid_frames}, max_step=\{dmath::format_double_shortest(max_step)})"; if !(__mbt_aa_55) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:575: " + __mbt_aa_56) } }
+    if !(mid_frames >= 4 && max_step < 10.0) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:575: \{name}: 2-quote+2-row newline snapped (mid=\{mid_frames}, max_step=\{dmath::format_double_shortest(max_step)})") }
     let base_q = nl_q1_ys[0].1 - nl_pill_ys[0].1
     let base_l = nl_log1_ys[0].1 - nl_pill_ys[0].1
     let n = collections::arr_fold([nl_pill_ys.length(), nl_q1_ys.length(), nl_log1_ys.length()], nl_pill_ys.length(), fn(a, b) { if a < b { a } else { b } })
     for i in 0..<n {
-      { let __mbt_aa_57 = (nl_q1_ys[i].1 - nl_pill_ys[i].1 - base_q).abs() < 1.5; let __mbt_aa_58 : String = "\{name}: quote drifted from pill at sample \{i}"; if !(__mbt_aa_57) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:580: " + __mbt_aa_58) } }
-      { let __mbt_aa_59 = (nl_log1_ys[i].1 - nl_pill_ys[i].1 - base_l).abs() < 1.5; let __mbt_aa_60 : String = "\{name}: attach drifted from pill at sample \{i}"; if !(__mbt_aa_59) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:581: " + __mbt_aa_60) } }
+      if !((nl_q1_ys[i].1 - nl_pill_ys[i].1 - base_q).abs() < 1.5) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:580: \{name}: quote drifted from pill at sample \{i}") }
+      if !((nl_log1_ys[i].1 - nl_pill_ys[i].1 - base_l).abs() < 1.5) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:581: \{name}: attach drifted from pill at sample \{i}") }
     }
   }
 }
@@ -647,22 +647,22 @@ test "chat_page_nodes smoothness: adding first quote with 4 attachments present 
     }
   })
   |> ignore
-  { let __mbt_aa_61 = base_willow.v > 0.0 && base_log1.v > 0.0; let __mbt_aa_62 : String = "\{name}: failed to capture pre-quote baseline"; if !(__mbt_aa_61) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:667: " + __mbt_aa_62) } }
-  { let __mbt_aa_63 = samples.length() >= 4; let __mbt_aa_64 : String = "\{name}: insufficient post-quote samples (\{samples.length()})"; if !(__mbt_aa_63) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:668: " + __mbt_aa_64) } }
+  if !(base_willow.v > 0.0 && base_log1.v > 0.0) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:667: \{name}: failed to capture pre-quote baseline") }
+  if !(samples.length() >= 4) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:668: \{name}: insufficient post-quote samples (\{samples.length()})") }
   let end_willow = samples[samples.length() - 1].1
   let total_up = base_willow.v - end_willow
-  { let __mbt_aa_65 = total_up >= 65.0 && total_up <= 75.0; let __mbt_aa_66 : String = "\{name}: expected Willow total upward shift in [65, 75], got \{dmath::format_double_shortest(total_up)} (base=\{dmath::format_double_shortest(base_willow.v)}, end=\{dmath::format_double_shortest(end_willow)})"; if !(__mbt_aa_65) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:671: " + __mbt_aa_66) } }
+  if !(total_up >= 65.0 && total_up <= 75.0) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:671: \{name}: expected Willow total upward shift in [65, 75], got \{dmath::format_double_shortest(total_up)} (base=\{dmath::format_double_shortest(base_willow.v)}, end=\{dmath::format_double_shortest(end_willow)})") }
   for i, s in samples {
-    { let __mbt_aa_67 = (s.2 - base_log1.v).abs() < 1.5; let __mbt_aa_68 : String = "\{name}: 构建日志1.log shifted at sample \{i} (t=\{dmath::format_double_shortest(s.0)}): \{dmath::format_double_shortest(s.2)} vs base \{dmath::format_double_shortest(base_log1.v)}"; if !(__mbt_aa_67) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:676: " + __mbt_aa_68) } }
+    if !((s.2 - base_log1.v).abs() < 1.5) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:676: \{name}: 构建日志1.log shifted at sample \{i} (t=\{dmath::format_double_shortest(s.0)}): \{dmath::format_double_shortest(s.2)} vs base \{dmath::format_double_shortest(base_log1.v)}") }
   }
   if !ui::test_at_a_rate() {
     let f0_delta = (samples[0].1 - base_willow.v).abs()
-    { let __mbt_aa_69 = f0_delta < 0.5; let __mbt_aa_70 : String = "\{name}: Willow snapped on tap 引用 frame 0 by \{dmath::format_double_shortest(samples[0].1 - base_willow.v)}pt (base=\{dmath::format_double_shortest(base_willow.v)}, f0=\{dmath::format_double_shortest(samples[0].1)})"; if !(__mbt_aa_69) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:683: " + __mbt_aa_70) } }
+    if !(f0_delta < 0.5) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:683: \{name}: Willow snapped on tap 引用 frame 0 by \{dmath::format_double_shortest(samples[0].1 - base_willow.v)}pt (base=\{dmath::format_double_shortest(base_willow.v)}, f0=\{dmath::format_double_shortest(samples[0].1)})") }
     let mut mid_frames = 0
     let mut max_up_step = 0.0
     for i in 1..<samples.length() {
       let dy = samples[i].1 - samples[i - 1].1
-      { let __mbt_aa_71 = dy <= 0.5; let __mbt_aa_72 : String = "\{name}: Willow reversed downward by \{dmath::format_double_shortest(dy)}pt at sample \{i} (t=\{dmath::format_double_shortest(samples[i].0)})"; if !(__mbt_aa_71) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:691: " + __mbt_aa_72) } }
+      if !(dy <= 0.5) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:691: \{name}: Willow reversed downward by \{dmath::format_double_shortest(dy)}pt at sample \{i} (t=\{dmath::format_double_shortest(samples[i].0)})") }
       if -dy > max_up_step {
         max_up_step = -dy
       }
@@ -670,6 +670,6 @@ test "chat_page_nodes smoothness: adding first quote with 4 attachments present 
         mid_frames = mid_frames + 1
       }
     }
-    { let __mbt_aa_73 = mid_frames >= 4 && max_up_step < 14.0; let __mbt_aa_74 : String = "\{name}: first quote expansion snapped (mid=\{mid_frames}, max_up_step=\{dmath::format_double_shortest(max_up_step)})"; if !(__mbt_aa_73) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:702: " + __mbt_aa_74) } }
+    if !(mid_frames >= 4 && max_up_step < 14.0) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:702: \{name}: first quote expansion snapped (mid=\{mid_frames}, max_up_step=\{dmath::format_double_shortest(max_up_step)})") }
   }
 }

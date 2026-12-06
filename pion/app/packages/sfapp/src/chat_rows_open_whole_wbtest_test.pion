@@ -15,7 +15,7 @@ import "signals"
 //   as nodes drew them unnamed meanwhile.
 
 ///|
-// moved to 00_init_order_test.pion: __mbt_init_chat_rows_open_whole_wbtest_mbt_1
+// moved to 00_init_order_test.pion: init_chat_rows_open_whole_wbtest
 
 ///|
 /// Chat s-c1 in fixture mode `mode` opened by its row on screen `s` from s-c2, over a core 400 ms late.
@@ -27,7 +27,7 @@ fn rw_opened(mode : String, s : (String, Double, Double, Int)) -> Result[Array[S
   }
   let missing : signals::Ref[Option[MbtFailure]] = signals::ref_new(Option::None)
   let said = ow_watch(t, s, "\{mode} \{ow_name()} \{s.0}", fn() {
-    match ow_open_by_hand(t, s, ow_c1) { Ok(__mbt_ok_24) => __mbt_ok_24, Err(__mbt_err_25) => match __mbt_err_25 { e => missing.v = Some(e) } }
+    match ow_open_by_hand(t, s, ow_c1) { Ok(x) => x, Err(err) => match err { e => missing.v = Some(e) } }
   }, 1800.0)
   if missing.v is Some(e) {
     return Err(e)
@@ -50,5 +50,5 @@ fn rw_case(mode : String) -> Result[Unit, MbtFailure] {
 
 ///|
 test "a chat opens whole with its screens' and service's cards, on both pages, 大屏 and 小屏, over a core 400 ms late: drawn in two ways at most, nothing drawn moving" {
-  (match rw_case("chat-screens") { Ok(__mbt_ok_26) => __mbt_ok_26, Err(__mbt_err_27) => panic((__mbt_err_27).to_string()) })
+  (match rw_case("chat-screens") { Ok(v) => v, Err(e) => panic((e).to_string()) })
 }

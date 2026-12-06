@@ -22,9 +22,9 @@ import "view"
 /// node (what a panel it opens stands beside). In a pane's own bar (ScreenPage's `tab_pads`, 远程's), a bar's key: 32,
 /// its icon 16, its corner the window's where it stands there (sf's bar_keys_link), as a page's bar's keys.
 fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, label : () -> String, press : (view::View) -> Unit, lit? : () -> Bool, side? : Double, in_bar? : Bool) -> view::View {
-  let lit = match lit { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let side = match side { Some(__mbt_v) => __mbt_v, None => round_side }
-  let in_bar = match in_bar { Some(__mbt_v) => __mbt_v, None => false }
+  let lit = match lit { Some(x) => x, None => fn() { false } }
+  let side = match side { Some(x) => x, None => round_side }
+  let in_bar = match in_bar { Some(x) => x, None => false }
 
   sf::action_box_node(parent, label, on=lit, press, fn(v) {
     let pane = in_bar && pg.tab_pads is Some(_) && side == round_side
@@ -70,7 +70,7 @@ fn screen_asked(from : view::View, pg : ScreenPage, keys : Array[String], open :
 /// 控制中心 as a round button (the bar's, the rail's, the folded tools') in `parent`: pressed, its panel beside it; or a
 /// simulator's 日志 or 重启 App where a fixture asked for them.
 fn center_button_node(parent : view::View, pg : ScreenPage, in_bar? : Bool) -> Unit {
-  let in_bar = match in_bar { Some(__mbt_v) => __mbt_v, None => false }
+  let in_bar = match in_bar { Some(v) => v, None => false }
 
   let b = screen_round_node(parent, pg, fn() { "sliders" }, fn() { sf::t("web-pages.screen.panel") }, fn(b) {
     center_open(pg, .Node(b), "center")
@@ -111,11 +111,11 @@ fn center_open(pg : ScreenPage, from : sf::Anchor, asked : String) -> Unit {
   }
   // (once what it reads as it is first made is answered, the screen as it was meanwhile: how its station is reached,
   // read while the screen is live (screen_net), comes with it, never changing its 连接 line after it came)
-  let asks : Array[(String, collections::OrderedMap[String, codec::Json])] = ({ let __mbt_sp_1 : Array[(String, collections::OrderedMap[String, codec::Json])] = []; __mbt_sp_1.push(("prefs", collections::ordered_map_new())); let __mbt_sps_3 : Array[(String, collections::OrderedMap[String, codec::Json])] = if signals::untracked(fn() { s.phase() == "live" }) {
-    [("stationNet", ({ let __mbt_pairs_111_23 : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(__mbt_pairs_111_23) }))]
+  let asks : Array[(String, collections::OrderedMap[String, codec::Json])] = ({ let out : Array[(String, collections::OrderedMap[String, codec::Json])] = []; out.push(("prefs", collections::ordered_map_new())); let rest : Array[(String, collections::OrderedMap[String, codec::Json])] = if signals::untracked(fn() { s.phase() == "live" }) {
+    [("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) }))]
   } else {
     []
-  }; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1 })
+  }; for x in rest { out.push(x) }; out })
   let w = sfbase::present_answered(s.src, asks, open)
   if w.waiting() {
     center_wait.v = Some(w)
@@ -149,8 +149,8 @@ fn keys_button_node(parent : view::View, pg : ScreenPage) -> Unit {
 /// there only while something on the screen records it or it is shared (ScreenSess::mic_bar_shown), so a bar says
 /// nothing of it otherwise (控制中心's tile switches it then); pressed, shared or no more.
 fn mic_button_node(parent : view::View, pg : ScreenPage, along_row? : Bool, in_bar? : Bool) -> Unit {
-  let along_row = match along_row { Some(__mbt_v) => __mbt_v, None => false }
-  let in_bar = match in_bar { Some(__mbt_v) => __mbt_v, None => false }
+  let along_row = match along_row { Some(v) => v, None => false }
+  let in_bar = match in_bar { Some(v) => v, None => false }
 
   let s = pg.s
   parent.show(along_row=along_row, fn() { s.mic_bar_shown() }, fn(k) {
@@ -943,8 +943,8 @@ fn foot_node(f : view::View, pg : ScreenPage) -> Unit {
 /// `lit`; its name for those who cannot see it `label` (粘贴's says whose clipboard); a mouse's button (`felt`) felt as a
 /// press goes down on it. Pressed, `press`. The node.
 fn foot_action_node(parent : view::View, pg : ScreenPage, icon : String, words : () -> String, label : () -> String, lit? : () -> Bool, felt? : Int, press : (view::View) -> Unit) -> view::View {
-  let lit = match lit { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let felt = match felt { Some(__mbt_v) => __mbt_v, None => 0 }
+  let lit = match lit { Some(x) => x, None => fn() { false } }
+  let felt = match felt { Some(x) => x, None => 0 }
 
   ignore(pg)
   sf::action_box_node(parent, label, on=lit, press, fn(v) {
@@ -1003,7 +1003,7 @@ fn screen_row_keys() -> Array[RowKey] {
 /// (lit while turned; pressed again, on to those that had not the room there either, or back): nothing scrolled,
 /// nothing wrapped, nothing over the keyboard.
 fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
-  let mouse = match mouse { Some(__mbt_v) => __mbt_v, None => true }
+  let mouse = match mouse { Some(v) => v, None => true }
 
   let s = pg.s
   let u = pg.u
@@ -1406,8 +1406,8 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
   let s = pg.s
   let label = sf::t("web-pages.remote.switchSession")
   let scope_ = "screen-sw/" + s.station
-  let sub_t = sfbase::hold(s.src, scope_, "terminals", ({ let __mbt_pairs_1401_55 : Array[(String, codec::Json)] = [("station", settings::str(s.station))]; collections::ordered_map_from_array(__mbt_pairs_1401_55) }))
-  let sub_s = sfbase::hold(s.src, scope_, "screens", ({ let __mbt_pairs_1402_53 : Array[(String, codec::Json)] = [("station", settings::str(s.station))]; collections::ordered_map_from_array(__mbt_pairs_1402_53) }))
+  let sub_t = sfbase::hold(s.src, scope_, "terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(s.station))]; collections::ordered_map_from_array(pairs) }))
+  let sub_s = sfbase::hold(s.src, scope_, "screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(s.station))]; collections::ordered_map_from_array(pairs) }))
   sfbase::press_wait(fn() {
     let ts = sub_t.get()
     let ss = sub_s.get()

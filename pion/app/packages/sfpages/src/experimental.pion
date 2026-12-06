@@ -15,13 +15,13 @@ import "view"
 ///|
 /// Whether workspace `ws` currently has workspace-wide `agyFileInput` enabled.
 fn agy_file_input_on(core : settings::Core, ws : String) -> Bool {
-  settings::flag((core.topic)("workspaceWays", ({ let __mbt_pairs_10_38 : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_10_38) })).get().value, "agyFileInput")
+  settings::flag((core.topic)("workspaceWays", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "agyFileInput")
 }
 
 ///|
 /// Whether the signed-in user can edit workspace settings for workspace `ws` (`owner` or `admin`).
 fn agy_file_input_can_manage(core : settings::Core, ws : String) -> Bool {
-  let role = settings::text((core.topic)("workspace", ({ let __mbt_pairs_16_45 : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(__mbt_pairs_16_45) })).get().value, "role")
+  let role = settings::text((core.topic)("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "role")
   role == "owner" || role == "admin"
 }
 

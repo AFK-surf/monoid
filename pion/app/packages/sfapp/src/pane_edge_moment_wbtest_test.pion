@@ -21,7 +21,7 @@ struct PaneEdgeSeen {
   folded_rest : Bool
 }
 fn PaneEdgeSeen::repr(self : PaneEdgeSeen) -> String {
-  repr_struct([("down", self.down.to_string()), ("widths", repr_array(collections::arr_map(self.widths, fn(__mbt_dr_x_0) { dmath::format_double_shortest(__mbt_dr_x_0) }))), ("after", self.after.to_string()), ("folded", self.folded.to_string()), ("folded_rest", self.folded_rest.to_string())])
+  repr_struct([("down", self.down.to_string()), ("widths", repr_array(collections::arr_map(self.widths, fn(x) { dmath::format_double_shortest(x) }))), ("after", self.after.to_string()), ("folded", self.folded.to_string()), ("folded_rest", self.folded_rest.to_string())])
 }
 
 ///|
@@ -33,7 +33,7 @@ fn pane_edge_seen(frames : Bool) -> PaneEdgeSeen {
   let t = wide_tester(calls)
   // (each event a mouse's, as the host says it)
   t.host_says_finger(Some(false))
-  { let __mbt_aa_1 = (sfdesk::wide.folded.get(), sfdesk::wide.side_w.get()); let __mbt_aa_2 = (false, 240.0); if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:27") } }
+  if !((sfdesk::wide.folded.get(), sfdesk::wide.side_w.get()) == (false, 240.0)) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:27") }
   let (ex, ey, ew, eh) = collections::opt_unwrap(t.query(.Button, label="调整侧边栏宽度 · 收起侧边栏")).rect
   let (x, y) = (ex + ew / 2.0, ey + eh / 2.0)
   let t0 = t.time() + between_frames_ms
@@ -49,7 +49,7 @@ fn pane_edge_seen(frames : Bool) -> PaneEdgeSeen {
   }
   to(t0)
   t.touch_at(0, x, y, t0)
-  { let __mbt_aa_3 = ui::pointing() is .Mouse; let __mbt_aa_4 : String = "a mouse's"; if !(__mbt_aa_3) { panic("assertion failed at pane_edge_moment_wbtest.mbt:43: " + __mbt_aa_4) } }
+  if !(ui::pointing() is .Mouse) { panic("assertion failed at pane_edge_moment_wbtest.mbt:43: a mouse's") }
   let down = sfdesk::wide.edge_held.get()
   let widths = []
   for i in 1..=6 {
@@ -83,8 +83,8 @@ test "大屏: the sidebar's edge held, dragged and let go by a mouse, then press
   }
   let stepped = pane_edge_seen(true)
   let none = pane_edge_seen(false)
-  { let __mbt_aa_5 = stepped; let __mbt_aa_6 = want; let __mbt_aa_7 : String = "frames all along: \{((stepped).repr())}; no frame: \{((none).repr())}"; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:77" + ": " + __mbt_aa_7) } }
-  { let __mbt_aa_8 = none; let __mbt_aa_9 = want; let __mbt_aa_10 : String = "no frame: \{((none).repr())}"; if !(__mbt_aa_8 == __mbt_aa_9) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:78" + ": " + __mbt_aa_10) } }
+  if !(stepped == want) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:77: frames all along: \{((stepped).repr())}; no frame: \{((none).repr())}") }
+  if !(none == want) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:78: no frame: \{((none).repr())}") }
 }
 
 ///|
@@ -101,7 +101,7 @@ test "大屏: the sidebar's list's thumb shown where the edge's strip is: a mous
       let g = 4.0
       let x0 = if tx - g > ex { tx - g } else { ex }
       let x1 = if tx + tw + g < ex + ew { tx + tw + g } else { ex + ew }
-      { let __mbt_aa_12 = x1 > x0 && ty + th / 2.0 > ey && ty + th / 2.0 < ey + eh; let __mbt_aa_13 : String = "thumb \{{ let __mbt_dbg_t_0 = (tx, ty, tw, th); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1), dmath::format_double_shortest(__mbt_dbg_t_0.2), dmath::format_double_shortest(__mbt_dbg_t_0.3)]) }} edge \{{ let __mbt_dbg_t_0 = (ex, ey, ew, eh); repr_tuple([dmath::format_double_shortest(__mbt_dbg_t_0.0), dmath::format_double_shortest(__mbt_dbg_t_0.1), dmath::format_double_shortest(__mbt_dbg_t_0.2), dmath::format_double_shortest(__mbt_dbg_t_0.3)]) }}"; if !(__mbt_aa_12) { panic("assertion failed at pane_edge_moment_wbtest.mbt:93: " + __mbt_aa_13) } }
+      if !(x1 > x0 && ty + th / 2.0 > ey && ty + th / 2.0 < ey + eh) { panic("assertion failed at pane_edge_moment_wbtest.mbt:93: thumb \{{ let tup = (tx, ty, tw, th); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }} edge \{{ let tup = (ex, ey, ew, eh); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
       let (px, py) = ((x0 + x1) / 2.0, ty + th / 2.0)
       // (where the list is, by its thumb: down it as the list scrolls on)
       let before = ty
@@ -115,9 +115,9 @@ test "大屏: the sidebar's list's thumb shown where the edge's strip is: a mous
       t.release(px, py + 40.0)
       t.frame()
       let after = collections::opt_map(side_thumb(t), fn(b) { b.1 }).unwrap_or(before)
-      { let __mbt_aa_14 = after > before; let __mbt_aa_15 : String = "the list scrolled: its thumb from \{dmath::format_double_shortest(before)} to \{dmath::format_double_shortest(after)}"; if !(__mbt_aa_14) { panic("assertion failed at pane_edge_moment_wbtest.mbt:107: " + __mbt_aa_15) } }
-      { let __mbt_aa_16 = (sfdesk::wide.side_w.get(), sfdesk::wide.edge_held.get(), sfdesk::wide.folded.get()); let __mbt_aa_17 = (240.0, false, false); if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:108") } }
+      if !(after > before) { panic("assertion failed at pane_edge_moment_wbtest.mbt:107: the list scrolled: its thumb from \{dmath::format_double_shortest(before)} to \{dmath::format_double_shortest(after)}") }
+      if !((sfdesk::wide.side_w.get(), sfdesk::wide.edge_held.get(), sfdesk::wide.folded.get()) == (240.0, false, false)) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:108") }
     }
-    _ => { { let __mbt_aa_11 = "no thumb"; panic("abort: fail at pane_edge_moment_wbtest.mbt:88: " + __mbt_aa_11) } }
+    _ => { { panic("abort: fail at pane_edge_moment_wbtest.mbt:88: no thumb") } }
   }
 }

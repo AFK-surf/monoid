@@ -23,9 +23,9 @@ test "drag_ghost_node draws panel liquid glass chip with zero audit faults on li
       drag_ghost_node(root)
     }, loc="src/sfpages/files_drag_wbtest.mbt:18:13-28:6@stillfail")
     t.draw()
-    { let __mbt_aa_1 = t.find("notes.md") is Some(_); let __mbt_aa_2 : String = "\{at}: ghost label drawn"; if !(__mbt_aa_1) { panic("assertion failed at files_drag_wbtest.mbt:30: " + __mbt_aa_2) } }
-    { let __mbt_aa_3 = collections::arr_iter(t.drawn_glass()).any(fn(g) { g.4 == 6 }); let __mbt_aa_4 : String = "\{at}: ghost chip draws liquid glass"; if !(__mbt_aa_3) { panic("assertion failed at files_drag_wbtest.mbt:31: " + __mbt_aa_4) } }
-    { let __mbt_aa_5 = t.audit(); let __mbt_aa_6 : String = "\{at}: ghost chip audit"; if !(__mbt_aa_5 == []) { panic("assert_eq failed at files_drag_wbtest.mbt:32" + ": " + __mbt_aa_6) } }
+    if !(t.find("notes.md") is Some(_)) { panic("assertion failed at files_drag_wbtest.mbt:30: \{at}: ghost label drawn") }
+    if !(collections::arr_iter(t.drawn_glass()).any(fn(g) { g.4 == 6 })) { panic("assertion failed at files_drag_wbtest.mbt:31: \{at}: ghost chip draws liquid glass") }
+    if !(t.audit() == []) { panic("assert_eq failed at files_drag_wbtest.mbt:32: \{at}: ghost chip audit") }
     ndrag.item.set(Option::None)
     ndrag.at.set((0.0, 0.0))
   }

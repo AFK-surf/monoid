@@ -31,9 +31,9 @@ pub fn workspace_label_node(parent : view::View, label : () -> String, loc~ : St
 /// row's on one.
 
 pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () -> String, press : () -> Unit, checked? : () -> Bool, lit? : () -> Bool, lead? : (view::View) -> Unit, icon? : String, after? : (view::View) -> Unit, loc~ : String = "") -> Unit {
-  let checked = match checked { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let lit = match lit { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let icon = match icon { Some(__mbt_v) => __mbt_v, None => "" }
+  let checked = match checked { Some(v) => v, None => fn() { false } }
+  let lit = match lit { Some(v) => v, None => fn() { false } }
+  let icon = match icon { Some(v) => v, None => "" }
 
   // (a row of the panel's own `panel_card_in` from its sides: its mark and words on the panel's words' line, every
   // row's on one)
@@ -181,7 +181,7 @@ pub fn provider_mark_node(parent : view::View, of : () -> (String, String, Strin
 /// the card's (card_mark_out): a machine's own login offered.
 
 pub fn provider_badge_node(parent : view::View, runtime : String, kind : String, size : Double, mark? : String, loc~ : String = "") -> Unit {
-  let mark = match mark { Some(__mbt_v) => __mbt_v, None => "" }
+  let mark = match mark { Some(v) => v, None => "" }
 
   parent.box(made_for=loc, fn(m) {
     sf::style_node(m, fn() { provider_badge }, loc="src/sfbase/workspace_row_node.mbt:214:5-214:47@stillfail")

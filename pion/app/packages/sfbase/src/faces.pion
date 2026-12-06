@@ -242,7 +242,7 @@ fn cjk_files_with_paths(id : String, list : Array[codec::Json], primary_paths : 
           match f {
             codec::Json::Object(m) => {
               let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-              { let __mbt_mit_253 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_253.next)() { Some((k, v)) => {
+              { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
                 out.set(k, v)
               }, None => break } } }
               out.set("path", codec::to_json(p))
@@ -548,7 +548,7 @@ pub fn faces(src : Source, wide : Bool) -> Unit {
   if ui::face_given(local_try_face) {
     ui::face_set_ligatures(local_try_face, code_ligatures)
   }
-  { let __mbt_mit_559 = collections::ordered_map_iter_lazy(preview_mono_slots); while true { match (__mbt_mit_559.next)() { Some((slot, _)) => {
+  { let it = collections::ordered_map_iter_lazy(preview_mono_slots); while true { match (it.next)() { Some((slot, _)) => {
     if ui::face_given(slot) {
       ui::face_set_ligatures(slot, code_ligatures)
     }
@@ -618,7 +618,7 @@ fn face_files(src : Source, id : String, files : Array[codec::Json], at : Int, g
   let f = Some(files[at])
   let sha = settings::text(f, "sha256")
   let weight = settings::number(f, "weight").to_int()
-  (src.read_bytes)("fonts.file", codec::Json::Object(({ let __mbt_pairs_630_47 : Array[(String, codec::Json)] = [("sha256", codec::to_json(sha))]; collections::ordered_map_from_array(__mbt_pairs_630_47) })), fn(r) {
+  (src.read_bytes)("fonts.file", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("sha256", codec::to_json(sha))]; collections::ordered_map_from_array(pairs) })), fn(r) {
     match r {
       Ok((v, bytes)) => {
         let zipped = settings::flag(Some(v), "zipped")
@@ -632,7 +632,7 @@ fn face_files(src : Source, id : String, files : Array[codec::Json], at : Int, g
             Some(b) if zip::sha256(b) == sha => {
               // kept unzipped from now on
               if zipped {
-                (src.call_bytes)("fonts.keep", codec::Json::Object(({ let __mbt_pairs_644_61 : Array[(String, codec::Json)] = [("sha256", codec::to_json(sha))]; collections::ordered_map_from_array(__mbt_pairs_644_61) })), b, answer_unread)
+                (src.call_bytes)("fonts.keep", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("sha256", codec::to_json(sha))]; collections::ordered_map_from_array(pairs) })), b, answer_unread)
               }
               got.push((FaceFile::Held(b), weight))
               face_files(src, id, files, at + 1, got, false, had)
@@ -643,7 +643,7 @@ fn face_files(src : Source, id : String, files : Array[codec::Json], at : Int, g
       }
       Err(e) if settings::text(Some(e), "code") == "not_found" && !fetched => {
         had(.Fetching)
-        (src.call)("fonts.fetch", codec::Json::Object(({ let __mbt_pairs_655_48 : Array[(String, codec::Json)] = [("id", codec::to_json(id))]; collections::ordered_map_from_array(__mbt_pairs_655_48) })), fn(r) {
+        (src.call)("fonts.fetch", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::to_json(id))]; collections::ordered_map_from_array(pairs) })), fn(r) {
           match r {
             Ok(_) => face_files(src, id, files, at, got, true, had)
             Err(e) => had(.NotHad(settings::text(Some(e), "message")))
@@ -682,7 +682,7 @@ fn face_preview(src : Source, id : String, index : Int, variable : Bool) -> Int 
     Option::Some(f) => if f > 0 { f } else { 0 }
     Option::None => {
       previews.put(id, 0)
-      (src.read_bytes)("fonts.preview", codec::Json::Object(({ let __mbt_pairs_694_54 : Array[(String, codec::Json)] = [("id", codec::to_json(id))]; collections::ordered_map_from_array(__mbt_pairs_694_54) })), fn(r) {
+      (src.read_bytes)("fonts.preview", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::to_json(id))]; collections::ordered_map_from_array(pairs) })), fn(r) {
         match r {
           Ok((_, bytes)) =>
           previews.put(id, if ui::face_add_bytes(host_face, bytes, weight=if variable { 0 } else { 400 }) {

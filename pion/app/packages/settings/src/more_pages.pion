@@ -65,7 +65,7 @@ pub fn bar_split(flat : Array[String]) -> (Array[String], Array[String]) {
   if flat.length() <= bar_size {
     (flat, [])
   } else {
-    (collections::array_slice_clamp(flat, 0, bar_size - 1), ({ let __mbt_sl_1 = flat; collections::array_slice_clamp(__mbt_sl_1, bar_size - 1, __mbt_sl_1.length()) }))
+    (collections::array_slice_clamp(flat, 0, bar_size - 1), ({ let xs = flat; collections::array_slice_clamp(xs, bar_size - 1, xs.length()) }))
   }
 }
 

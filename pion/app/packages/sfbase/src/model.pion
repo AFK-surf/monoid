@@ -730,7 +730,7 @@ pub fn this_machine() -> String {
     Some(h) => h
     Option::None => {
       let raw = hostapi::app_said("local_station")
-      let v = match codec::parse_json(raw) { Ok(__mbt_ok_4) => __mbt_ok_4, Err(_) => codec::Json::Null }
+      let v = match codec::parse_json(raw) { Ok(x) => x, Err(_) => codec::Json::Null }
       let ws = settings::field(Some(v), "workspace")
       // (not one taken away from here, its data kept, nor one that only runs tasks: the settings' local_station_id)
       let gone = settings::flag(Some(v), "uninstalled") || settings::flag(ws, "removed") || settings::flag(ws, "rig")

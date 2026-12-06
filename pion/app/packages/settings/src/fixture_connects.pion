@@ -156,7 +156,7 @@ pub fn connect_said(all : Option[codec::Json], address : String, id : String, ca
       }
       match found {
         Some(codec::Json::Object(o)) if candidates =>
-        Some(codec::Json::Object(({ let __mbt_pairs_51_22 : Array[(String, codec::Json)] = [("candidates", codec::Json::Array(collections::arr_map(items(Some(codec::Json::Object(o)), "candidates"), fn(c) { fields_kept(c, candidate_fields) })))]; collections::ordered_map_from_array(__mbt_pairs_51_22) })),)
+        Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("candidates", codec::Json::Array(collections::arr_map(items(Some(codec::Json::Object(o)), "candidates"), fn(c) { fields_kept(c, candidate_fields) })))]; collections::ordered_map_from_array(pairs) })),)
         Some(codec::Json::Object(o)) => {
           let m = o.copy()
           m.remove("candidates")

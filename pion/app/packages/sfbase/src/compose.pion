@@ -159,7 +159,7 @@ pub fn writing_still_node(v : view::View, id : String) -> () -> String {
     if k != "!" {
       writing_picture_put(id, k)
       sent_picture_kept("upload\u{1}" + id, k)
-      { let __mbt_mit_157 = collections::ordered_map_iter_lazy(writings); while true { match (__mbt_mit_157.next)() { Some((_, w)) => {
+      { let it = collections::ordered_map_iter_lazy(writings); while true { match (it.next)() { Some((_, w)) => {
         for f in writing_files(w) {
           let o = Some(f)
           if settings::text(o, "id") == id {
@@ -283,7 +283,7 @@ fn writing_cached(src : Source, key : String) -> Writing {
         seen_user_seq: collections::ordered_map_get_mapkey(writing_user_seq, key).unwrap_or(0),
         core_sync: .Synced,
       }
-      let topic = src.topic("composer", ({ let __mbt_pairs_277_41 : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_277_41) }))
+      let topic = src.topic("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       // (the draft's own reactions, held while a field of it is read, stopped as the last reader leaves: the
       // field's words followed for what the core reads of them, and the core's composer topic adopted)
       let following = signals::held_while_read(fn() {
@@ -295,7 +295,7 @@ fn writing_cached(src : Source, key : String) -> Writing {
           state.pending.get() |> ignore
           let composing = state.field.composing()
           signals::untracked(fn() {
-            let (generation, fresh) = (src.generation)("composer", ({ let __mbt_pairs_289_68 : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_289_68) }))
+            let (generation, fresh) = (src.generation)("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
             writing_adopt(key, state, t.value, t.version, generation, fresh, composing)
           })
         }, loc="src/sfbase/compose.mbt:284:9-292:11@stillfail")
@@ -366,9 +366,9 @@ pub fn writing(src : Source, key : String) -> Writing {
   if signals::active_sub() is Some(_) {
     w.following.get()
   } else {
-    let t = src.topic("composer", ({ let __mbt_pairs_359_35 : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_359_35) })).get()
+    let t = src.topic("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })).get()
     signals::untracked(fn() {
-      let (generation, fresh) = (src.generation)("composer", ({ let __mbt_pairs_361_62 : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_361_62) }))
+      let (generation, fresh) = (src.generation)("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
       writing_adopt(key, w.state, t.value, t.version, generation, fresh, w.field.composing())
     })
   }
@@ -466,9 +466,9 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
 /// its answer. `moves`: what `show` does is a person's act on the draft (a file or a quote put in or taken out), its
 /// change shown on its way where the page moves only for a cause (@view.transition); else at once.
 fn writing_act(src : Source, w : Writing, what : String, params : collections::OrderedMap[String, codec::Json], show? : (Writing) -> Unit, done? : (Result[codec::Json, codec::Json]) -> Unit, bytes? : Bytes, moves? : Bool) -> Unit {
-  let show = match show { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let done = match done { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let moves = match moves { Some(__mbt_v) => __mbt_v, None => false }
+  let show = match show { Some(v) => v, None => fn(_) { } }
+  let done = match done { Some(v) => v, None => fn(_) { } }
+  let moves = match moves { Some(v) => v, None => false }
 
   if src.read_only {
     toast_later(read_only_words)
@@ -549,7 +549,7 @@ pub fn writing_text(src : Source, w : Writing, words : String) -> Unit {
   let was_need_text = w.state.core_sync == .NeedText
   signals::start_batch()
   w.state.text.set(words)
-  writing_act(src, w, "text", ({ let __mbt_pairs_547_31 : Array[(String, codec::Json)] = [("text", codec::Json::String(words))]; collections::ordered_map_from_array(__mbt_pairs_547_31) }), done=fn(r) {
+  writing_act(src, w, "text", ({ let pairs : Array[(String, codec::Json)] = [("text", codec::Json::String(words))]; collections::ordered_map_from_array(pairs) }), done=fn(r) {
     // Only clear local-fallback sync state when this edit started in `NeedText` (no rescued
     // attachments/quotes still waiting for core restore). Never touch `w.taken` during normal
     // typing (an in-flight `composer.text` answering after `writing_take` starts must not clear
@@ -581,8 +581,8 @@ pub fn writing_set_text(src : Source, key : String, words : String, caret? : Int
 /// (`still`: where the host has it, @hostapi.Picked.src; a video's still); or the picture of the quote `quote` (a
 /// mark's screenshot), shown in its card.
 pub fn writing_add(src : Source, w : Writing, station : String, name : String, bytes : Bytes, pasted? : codec::Json, quote? : String, still? : String) -> Unit {
-  let quote = match quote { Some(__mbt_v) => __mbt_v, None => "" }
-  let still = match still { Some(__mbt_v) => __mbt_v, None => "" }
+  let quote = match quote { Some(x) => x, None => "" }
+  let still = match still { Some(x) => x, None => "" }
 
   // (the same file picked or pasted again: one tile, one upload; a quote's picture is its quote's own)
   let seed = file_seed(station, name, bytes)
@@ -651,7 +651,7 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
     Option::None => ()
   }
   shown_waiting(src, w, station, shown)
-  writing_act(src, w, "add", ({ let __mbt_pairs_652_5 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array([codec::Json::Object(one)]))]; collections::ordered_map_from_array(__mbt_pairs_652_5) }), show=fn(w) {
+  writing_act(src, w, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array([codec::Json::Object(one)]))]; collections::ordered_map_from_array(pairs) }), show=fn(w) {
     if quote == "" {
       w.state.files.set(collections::arr_concat(w.state.files.get(), [codec::Json::Object(shown)]))
     } else {
@@ -699,7 +699,7 @@ pub fn writing_add_held(src : Source, w : Writing, station : String, f : hostapi
     Option::None => ()
   }
   writing_stations.set(id, station)
-  let one : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(f.name)), ("size", codec::Json::Number(f.size, Option::None)), ("blob", codec::Json::Object(({ let __mbt_pairs_699_26 : Array[(String, codec::Json)] = [("hostFile", codec::Json::Number(f.held.to_double(), Option::None)), ("size", codec::Json::Number(f.size, Option::None)), ("type", codec::Json::String(file_type(f.name)))]; collections::ordered_map_from_array(__mbt_pairs_699_26) })))])
+  let one : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(f.name)), ("size", codec::Json::Number(f.size, Option::None)), ("blob", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("hostFile", codec::Json::Number(f.held.to_double(), Option::None)), ("size", codec::Json::Number(f.size, Option::None)), ("type", codec::Json::String(file_type(f.name)))]; collections::ordered_map_from_array(pairs) })))])
   let shown : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(f.name)), ("size", codec::Json::Number(f.size, Option::None))])
   match held_dims {
     Some((mw, mh)) => {
@@ -709,7 +709,7 @@ pub fn writing_add_held(src : Source, w : Writing, station : String, f : hostapi
     Option::None => ()
   }
   shown_waiting(src, w, station, shown)
-  writing_act(src, w, "add", ({ let __mbt_pairs_715_5 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array([codec::Json::Object(one)]))]; collections::ordered_map_from_array(__mbt_pairs_715_5) }), show=fn(w) { w.state.files.set(collections::arr_concat(w.state.files.get(), [codec::Json::Object(shown)])) }, moves=true)
+  writing_act(src, w, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array([codec::Json::Object(one)]))]; collections::ordered_map_from_array(pairs) }), show=fn(w) { w.state.files.set(collections::arr_concat(w.state.files.get(), [codec::Json::Object(shown)])) }, moves=true)
 }
 
 ///|
@@ -718,7 +718,7 @@ pub fn writing_add_held(src : Source, w : Writing, station : String, f : hostapi
 fn draft_station_offline(src : Source, key : String, station : String) -> Bool {
   let prefix = station + ":"
   guard station != "" && key.starts_with(prefix) else { return false }
-  let session = ({ let __mbt_sl_1 = key; utf16::slice(__mbt_sl_1, utf16::len(prefix), utf16::len(__mbt_sl_1)) })
+  let session = ({ let xs = key; utf16::slice(xs, utf16::len(prefix), utf16::len(xs)) })
   guard session != "" else { return false }
   let head_key = chat_inputs_key(ChatRef::{ station: station, session: session, title: "", station_name: "" })
   match collections::ordered_map_get_mapkey(chat_heads.kept, head_key) {
@@ -827,7 +827,7 @@ pub fn writing_drop(src : Source, d : Writing, station : String, dropped : Array
     }
     codec::Json::Object(one)
   })
-  writing_act(src, d, "add", ({ let __mbt_pairs_842_30 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array(files))]; collections::ordered_map_from_array(__mbt_pairs_842_30) }), moves=true, show=fn(d) {
+  writing_act(src, d, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array(files))]; collections::ordered_map_from_array(pairs) }), moves=true, show=fn(d) {
     d.state.files.set(collections::arr_concat(d.state.files.get(), files))
   })
 }
@@ -835,7 +835,7 @@ pub fn writing_drop(src : Source, d : Writing, station : String, dropped : Array
 ///|
 /// A file dragged in, named by its path or sent as a file (`composer.mode`).
 pub fn writing_mode(src : Source, w : Writing, id : String, mode : String) -> Unit {
-  writing_act(src, w, "mode", ({ let __mbt_pairs_850_31 : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("mode", codec::Json::String(mode))]; collections::ordered_map_from_array(__mbt_pairs_850_31) }))
+  writing_act(src, w, "mode", ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("mode", codec::Json::String(mode))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -846,7 +846,7 @@ pub fn writing_remove(src : Source, w : Writing, id : String) -> Unit {
   writing_unseen.remove(id)
   writing_seeds.remove(id)
   writing_sizes.remove(id)
-  writing_act(src, w, "remove", ({ let __mbt_pairs_860_33 : Array[(String, codec::Json)] = [("id", codec::Json::String(id))]; collections::ordered_map_from_array(__mbt_pairs_860_33) }), moves=true, show=fn(w) {
+  writing_act(src, w, "remove", ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) }), moves=true, show=fn(w) {
     w.state.files.set(collections::arr_filter(w.state.files.get(), fn(f) { settings::text(Some(f), "id") != id }))
   })
 }
@@ -854,7 +854,7 @@ pub fn writing_remove(src : Source, w : Writing, id : String) -> Unit {
 ///|
 /// A file that failed to go up, sent up again (`composer.retry`).
 pub fn writing_retry(src : Source, w : Writing, id : String) -> Unit {
-  writing_act(src, w, "retry", ({ let __mbt_pairs_868_32 : Array[(String, codec::Json)] = [("id", codec::Json::String(id))]; collections::ordered_map_from_array(__mbt_pairs_868_32) }))
+  writing_act(src, w, "retry", ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -916,7 +916,7 @@ pub fn writing_files(w : Writing) -> Array[codec::Json] {
 ///|
 /// What is said about a quote (`composer.comment`), the page's at once as the words are.
 pub fn writing_comment(src : Source, w : Writing, id : String, words : String) -> Unit {
-  writing_act(src, w, "comment", ({ let __mbt_pairs_930_34 : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("comment", codec::Json::String(words))]; collections::ordered_map_from_array(__mbt_pairs_930_34) }), show=fn(w) {
+  writing_act(src, w, "comment", ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("comment", codec::Json::String(words))]; collections::ordered_map_from_array(pairs) }), show=fn(w) {
     w.state.quotes.set(collections::arr_map(w.state.quotes.get(), fn(q) {
       match q {
         .Object(m) if settings::text(Some(q), "id") == id => {
@@ -949,7 +949,7 @@ pub fn writing_unquote(src : Source, w : Writing, id : String) -> Unit {
     }
     Option::None => ()
   }
-  writing_act(src, w, "unquote", ({ let __mbt_pairs_963_34 : Array[(String, codec::Json)] = [("id", codec::Json::String(id))]; collections::ordered_map_from_array(__mbt_pairs_963_34) }), moves=true, show=fn(w) {
+  writing_act(src, w, "unquote", ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) }), moves=true, show=fn(w) {
     w.state.quotes.set(collections::arr_filter(w.state.quotes.get(), fn(q) { settings::text(Some(q), "id") != id }))
     if w.state.focus.get() == id {
       w.state.focus.set("")
@@ -966,7 +966,7 @@ pub fn writing_focused(src : Source, w : Writing) -> Unit {
 ///|
 /// What went wrong said in the draft, or no longer (`composer.error`).
 pub fn writing_error(src : Source, w : Writing, error : String) -> Unit {
-  writing_act(src, w, "error", ({ let __mbt_pairs_980_32 : Array[(String, codec::Json)] = [("error", if error == "" { codec::Json::Null } else { codec::Json::String(error) })]; collections::ordered_map_from_array(__mbt_pairs_980_32) }), show=fn(w) {
+  writing_act(src, w, "error", ({ let pairs : Array[(String, codec::Json)] = [("error", if error == "" { codec::Json::Null } else { codec::Json::String(error) })]; collections::ordered_map_from_array(pairs) }), show=fn(w) {
     w.state.error.set(error)
   })
 }
@@ -974,7 +974,7 @@ pub fn writing_error(src : Source, w : Writing, error : String) -> Unit {
 ///|
 /// A new chat being made for the message, or no longer (`composer.starting`).
 pub fn writing_starting(src : Source, w : Writing, on : Bool) -> Unit {
-  writing_act(src, w, "starting", ({ let __mbt_pairs_988_35 : Array[(String, codec::Json)] = [("starting", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_988_35) }), show=fn(w) { w.state.starting.set(on) })
+  writing_act(src, w, "starting", ({ let pairs : Array[(String, codec::Json)] = [("starting", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }), show=fn(w) { w.state.starting.set(on) })
 }
 
 ///|
@@ -982,7 +982,7 @@ pub fn writing_starting(src : Source, w : Writing, on : Bool) -> Unit {
 /// `w.key` across wrapped `Source` instances (e.g. a remounted `NewChat` page after `newChat.create`
 /// fails while `new_send_go` still holds the previous page's `Writing`).
 fn set_core_sync_for_key(w : Writing, next : CoreSync, kept? : (String, Array[codec::Json], Array[codec::Json]), clear_taken? : Bool) -> Unit {
-  let clear_taken = match clear_taken { Some(__mbt_v) => __mbt_v, None => false }
+  let clear_taken = match clear_taken { Some(x) => x, None => false }
 
   let apply = fn(t : Writing) {
     t.state.core_sync = next
@@ -1059,7 +1059,7 @@ fn mark_core_desynced(w : Writing, kept : Option[(String, Array[codec::Json], Ar
 /// (`NeedRestore -> NeedText -> Synced`) before taking so retrying Send never dispatches an empty message or repeats
 /// an already-completed restore.
 pub fn writing_take(src : Source, w : Writing, station? : String, words? : String, on_error? : (String) -> Unit, done : (Option[codec::Json]) -> Unit) -> Unit {
-  let station = match station { Some(__mbt_v) => __mbt_v, None => "" }
+  let station = match station { Some(x) => x, None => "" }
 
   let snap = (w.state.text.get(), w.state.quotes.get(), w.state.files.get())
   w.taken = Some(snap)
@@ -1265,7 +1265,7 @@ pub fn writing_committed(w : Writing) -> Unit {
 /// What `take` took put back (a chat that could not be made, a message never sent), saying why; with `unless_written`,
 /// only while nothing new is written there (`composer.restore`).
 pub fn writing_restore(src : Source, w : Writing, error : String, unless_written? : Bool) -> Unit {
-  let unless_written = match unless_written { Some(__mbt_v) => __mbt_v, None => false }
+  let unless_written = match unless_written { Some(v) => v, None => false }
 
   // (taken with words of their own: its quotes and files back after what is there, whatever is written meanwhile)
   let words_kept = collections::ordered_set_contains_mapkey(writing_taken_kept, w.key)
@@ -1277,7 +1277,7 @@ pub fn writing_restore(src : Source, w : Writing, error : String, unless_written
   writing_taken_kept.remove(w.key)
   let kept = w.taken
   w.taken = Option::None
-  writing_act(src, w, "restore", ({ let __mbt_pairs_1307_5 : Array[(String, codec::Json)] = [("error", if error == "" { codec::Json::Null } else { codec::Json::String(error) }), ("unlessWritten", (if unless_written { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_1307_5) }), show=fn(w) {
+  writing_act(src, w, "restore", ({ let pairs : Array[(String, codec::Json)] = [("error", if error == "" { codec::Json::Null } else { codec::Json::String(error) }), ("unlessWritten", (if unless_written { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }), show=fn(w) {
     match kept {
       Some((_, quotes, files)) if words_kept => {
         w.state.quotes.set(writing_joined(w.state.quotes.untracked(), quotes, fn(q) { settings::text(Some(q), "id") }))
@@ -1320,7 +1320,7 @@ pub fn writing_back_or_said(src : Source, w : Writing, why : String) -> Unit {
   let kept = w.taken
   w.taken = Option::None
   writing_taken_kept.remove(w.key)
-  writing_act(src, w, "restore", ({ let __mbt_pairs_1362_5 : Array[(String, codec::Json)] = [("error", codec::Json::String(why)), ("unlessWritten", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_1362_5) }), done=fn(r) {
+  writing_act(src, w, "restore", ({ let pairs : Array[(String, codec::Json)] = [("error", codec::Json::String(why)), ("unlessWritten", codec::Json::True)]; collections::ordered_map_from_array(pairs) }), done=fn(r) {
     match r {
       // (a core from before, which does not say, put it back)
       // (a core from before, which does not say, put it back)
@@ -1340,7 +1340,7 @@ pub fn writing_back_or_said(src : Source, w : Writing, why : String) -> Unit {
 /// left empty, and what was taken of it to be sent goes with it, put back there if it does not go (`composer.carry`).
 pub fn writing_carry(src : Source, from : String, to : String) -> Unit {
   let w = writing(src, from)
-  writing_act(src, w, "carry", ({ let __mbt_pairs_1383_32 : Array[(String, codec::Json)] = [("to", codec::Json::String(to))]; collections::ordered_map_from_array(__mbt_pairs_1383_32) }))
+  writing_act(src, w, "carry", ({ let pairs : Array[(String, codec::Json)] = [("to", codec::Json::String(to))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|

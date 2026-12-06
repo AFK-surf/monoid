@@ -78,7 +78,7 @@ pub fn composer_page_left() -> Unit {
 /// into the one still drawn while the page it was asked for waits to come: that one opened then, to be let go of as the
 /// new one came, was a box set out for nothing.
 pub fn composer_take_focus(drafts? : String) -> Unit {
-  let drafts = match drafts { Some(__mbt_v) => __mbt_v, None => "" }
+  let drafts = match drafts { Some(v) => v, None => "" }
 
   ignore(drafts)
   composing.wanted = true
@@ -451,7 +451,7 @@ fn sent_quotes(w : sfbase::Writing) -> Array[codec::Json] {
       Some(done) if settings::text(Some(done), "name") != "" => settings::text(Some(done), "name")
       _ => settings::text(own, "name")
     }
-    codec::Json::Object(({ let __mbt_pairs_551_18 : Array[(String, codec::Json)] = [("author", codec::Json::String(settings::text(v, "author"))), ("text", codec::Json::String(settings::text(v, "text"))), ("comment", codec::Json::String(utf16::trim(settings::text(v, "comment"), chars=" \n\t"))), ("ts", codec::Json::String(settings::text(v, "ts"))), ("role", codec::Json::String(settings::text(v, "role"))), ("file", codec::Json::String(file))]; collections::ordered_map_from_array(__mbt_pairs_551_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("author", codec::Json::String(settings::text(v, "author"))), ("text", codec::Json::String(settings::text(v, "text"))), ("comment", codec::Json::String(utf16::trim(settings::text(v, "comment"), chars=" \n\t"))), ("ts", codec::Json::String(settings::text(v, "ts"))), ("role", codec::Json::String(settings::text(v, "role"))), ("file", codec::Json::String(file))]; collections::ordered_map_from_array(pairs) }))
   })
 }
 

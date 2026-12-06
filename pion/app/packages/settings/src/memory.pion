@@ -17,7 +17,7 @@ pub struct MemoryRead {
 ///|
 /// A station's memory (the `memory` topic).
 pub fn memory_of(core : Core, address : String) -> MemoryRead {
-  let topic = (core.topic)("memory", ({ let __mbt_pairs_17_38 : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(__mbt_pairs_17_38) })).get()
+  let topic = (core.topic)("memory", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) })).get()
   MemoryRead::{
     value: topic.value,
     error: match topic.error {
@@ -40,7 +40,7 @@ pub fn sections_of(m : Option[codec::Json]) -> Array[(String, String, String)] {
 // moved to 00_init_order.pion: builtin_open
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_memory_mbt_1
+// moved to 00_init_order.pion: init_memory
 
 ///|
 /// How many times builtin_open was turned: what reads it by builtin_open_of follows it.

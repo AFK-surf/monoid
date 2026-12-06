@@ -27,7 +27,7 @@ pub fn files_lend(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
 /// the bottom bar, its top bar the place's, over it; else a page with back and its ＋ in its bar), in the frame it is
 /// given (`frame`: back, the room over and under it).
 fn files_narrow_node(v : view::View, src : sfbase::Source, ws : String, place : Bool, frame : () -> sf::PageFrame, shown? : () -> Bool) -> Unit {
-  let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let shown = match shown { Some(x) => x, None => fn() { true } }
 
   v.grow(.Is(1.0), loc="src/sfapp/files_narrow.mbt:31:3-31:18@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/files_narrow.mbt:31:3-31:44@stillfail").ground(.By(fn() { sf::theme().p.bg }), loc="src/sfapp/files_narrow.mbt:31:3-31:82@stillfail") |> ignore
   // (at rest while a page covers it on the stack, as the drive's pages are: sfpages' shown_at_rest)

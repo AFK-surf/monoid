@@ -42,7 +42,7 @@ fn preset_picked_own(v : Option[codec::Json]) -> Bool {
 ///|
 /// What the preset `id` of workspace `scope` is asked by, whole (the core's `preset`: whose it is, its folders).
 fn preset_asked(scope_ : String, id : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_35_3 : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(__mbt_pairs_35_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -744,14 +744,14 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
   }
   b.show(fn() {
     match cur_said() {
-      Option::Some(__mbt_sp_1) if (match __mbt_sp_1.error { Some(_) => true, _ => false }) => true
+      Option::Some(pos) if (match pos.error { Some(_) => true, _ => false }) => true
       _ => false
     }
   }, fn(eb) {
     sf::style_node(eb, fn() { preset_empty_box }, loc="src/sfpages/presets.mbt:879:5-879:50@stillfail")
     sf::words_node(eb, fn() {
       match cur_said() {
-        Option::Some(__mbt_sp_2) if (match __mbt_sp_2.error { Some(e) => true, _ => false }) => match __mbt_sp_2.error { Some(e) => sfbase::error_words(e), _ => panic("unreachable") }
+        Option::Some(pos) if (match pos.error { Some(e) => true, _ => false }) => match pos.error { Some(e) => sfbase::error_words(e), _ => panic("unreachable") }
         _ => ""
       }
     }, fn() { preset_empty_hint }, loc="src/sfpages/presets.mbt:880:5-885:35@stillfail")
@@ -759,7 +759,7 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
   }, loc="src/sfpages/presets.mbt:873:3-887:5@stillfail")
   b.show(fn() {
     match cur_said() {
-      Option::Some(__mbt_sp_3) if (match __mbt_sp_3.error { Option::None => true, _ => false }) => cur_others().is_empty()
+      Option::Some(pos) if (match pos.error { Option::None => true, _ => false }) => cur_others().is_empty()
       _ => false
     }
   }, fn(eb) {
@@ -768,7 +768,7 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
   }, loc="src/sfpages/presets.mbt:888:3-896:5@stillfail")
   b.show(fn() {
     match cur_said() {
-      Option::Some(__mbt_sp_4) if (match __mbt_sp_4.error { Option::None => true, _ => false }) => !cur_others().is_empty()
+      Option::Some(pos) if (match pos.error { Option::None => true, _ => false }) => !cur_others().is_empty()
       _ => false
     }
   }, fn(host) {
@@ -838,7 +838,7 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
 ///|
 /// Preset `id` of station `at` picked for the workspace's new chats ("" none).
 fn preset_pick(src : sfbase::Source, w : sfbase::Workspace, id : String, at : String) -> () -> Unit {
-  fn() { sfbase::pick_new(src, w.id, ({ let __mbt_pairs_985_38 : Array[(String, codec::Json)] = [("preset", codec::Json::String(id)), ("presetStation", codec::Json::String(at))]; collections::ordered_map_from_array(__mbt_pairs_985_38) })) }
+  fn() { sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("preset", codec::Json::String(id)), ("presetStation", codec::Json::String(at))]; collections::ordered_map_from_array(pairs) })) }
 }
 
 ///|
@@ -847,7 +847,7 @@ fn preset_copy_run(src : sfbase::Source, w : sfbase::Workspace, address : String
   let copied : signals::Signal[Option[Result[String, String]]] = signals::signal(Option::None)
   let asked : signals::Ref[(() -> Bool, Array[sfbase::TopicLease])] = signals::ref_new((fn() { true }, []))
   let let_go = fn() { collections::arr_each(asked.v.1, fn(l) { l.cancel() }) }
-  (src.call)("preset.copy", codec::Json::Object(({ let __mbt_pairs_1001_42 : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(__mbt_pairs_1001_42) })), fn(r) {
+  (src.call)("preset.copy", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })), fn(r) {
     match r {
       Ok(made) => {
         let made_id = settings::text(Some(made), "id")
@@ -867,7 +867,7 @@ fn preset_copy_run(src : sfbase::Source, w : sfbase::Workspace, address : String
     match copied.untracked() {
       Some(Ok(made_id)) => {
         close()
-        sfbase::pick_new(src, w.id, ({ let __mbt_pairs_1023_39 : Array[(String, codec::Json)] = [("preset", codec::Json::String(made_id)), ("presetStation", codec::Json::String(address))]; collections::ordered_map_from_array(__mbt_pairs_1023_39) }))
+        sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("preset", codec::Json::String(made_id)), ("presetStation", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) }))
         preset_dialog(src, w, address, made_id, stations, held=asked.v.1)
       }
       Some(Err(e)) => sfbase::toast_later(sf::t("web-main.preset.copyFailed", args=[("error", e)]))
@@ -883,9 +883,9 @@ fn preset_copy_run(src : sfbase::Source, w : sfbase::Workspace, address : String
 /// of the core at the press (`otherPresets`, read of the stations reached then) and opened once all of them have
 /// answered (`reading` over), whole, the screen as it was meanwhile (`press_wait`).
 fn preset_others_open(src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json], from : sf::Beside, in_panel? : Bool, close_first? : () -> Unit) -> Unit {
-  let in_panel = match in_panel { Some(__mbt_v) => __mbt_v, None => false }
+  let in_panel = match in_panel { Some(x) => x, None => false }
 
-  let lease = src.lease_topic("otherPresets", ({ let __mbt_pairs_1048_47 : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_1048_47) }))
+  let lease = src.lease_topic("otherPresets", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) }))
   let let_go = fn() { lease.cancel() }
   let ready = fn() {
     match lease.follow() {
@@ -978,7 +978,7 @@ fn preset_edit_item(src : sfbase::Source, w : sfbase::Workspace, address : Strin
 fn preset_fixed_menu(src : sfbase::Source, w : sfbase::Workspace, address : String, v : () -> Option[codec::Json], title : String, from : sf::Beside) -> Unit {
   let snap = signals::untracked(v)
   sf::menu([Some(if preset_picked_own(snap) { preset_edit_item(src, w, address, v) } else { preset_copy_item(src, w, address, v) }), Some(sf::menu_item_of(sf::t("web-main.preset.none"), fn() {
-    sfbase::pick_new(src, w.id, ({ let __mbt_pairs_1152_37 : Array[(String, codec::Json)] = [("preset", codec::Json::String("")), ("presetStation", codec::Json::String(""))]; collections::ordered_map_from_array(__mbt_pairs_1152_37) }))
+    sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("preset", codec::Json::String("")), ("presetStation", codec::Json::String(""))]; collections::ordered_map_from_array(pairs) }))
   }, icon="close"))], from=from, title=title, side=choice_side(from))
 }
 
@@ -986,7 +986,7 @@ fn preset_fixed_menu(src : sfbase::Source, w : sfbase::Workspace, address : Stri
 /// The folders a station offers for a preset and the clones under way there (the `presets` topic's `candidates` and
 /// `clones`), read as they are shown. Not the presets: a person's own are the core's `newChat.presets` and `preset`.
 fn presets_of(src : sfbase::Source, address : String) -> Option[codec::Json] {
-  src.topic("presets", ({ let __mbt_pairs_1165_24 : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(__mbt_pairs_1165_24) })).get().value
+  src.topic("presets", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get().value
 }
 
 ///|
@@ -1055,10 +1055,10 @@ struct PresetEditing {
 /// to as it opens (a fixture's screen of each); `clones`: those under way as it opens (one); `held`: what was asked of it
 /// before it opened (its copy's whole), held while it shows.
 fn preset_dialog(src : sfbase::Source, w : sfbase::Workspace, address : String, id : String, stations : Array[codec::Json], then? : String, browse_station? : String, clones? : Array[PresetClone], held? : Array[sfbase::TopicLease]) -> Unit {
-  let then = match then { Some(__mbt_v) => __mbt_v, None => "" }
-  let browse_station = match browse_station { Some(__mbt_v) => __mbt_v, None => "" }
-  let clones = match clones { Some(__mbt_v) => __mbt_v, None => [] }
-  let held = match held { Some(__mbt_v) => __mbt_v, None => [] }
+  let then = match then { Some(x) => x, None => "" }
+  let browse_station = match browse_station { Some(x) => x, None => "" }
+  let clones = match clones { Some(x) => x, None => [] }
+  let held = match held { Some(x) => x, None => [] }
 
   let e : PresetEditing = PresetEditing::{
     dirs: signals::signal([]),
@@ -1114,9 +1114,9 @@ fn preset_dir_held(d : codec::Json, address : String) -> codec::Json {
   let one = Some(d)
   let repo = if settings::text(one, "repo") == "" { codec::Json::Null } else { codec::Json::String(settings::text(one, "repo")) }
   if settings::text(one, "station") == "" || settings::text(one, "station") == address {
-    codec::Json::Object(({ let __mbt_pairs_1302_18 : Array[(String, codec::Json)] = [("path", codec::Json::String(settings::text(one, "path"))), ("repo", repo)]; collections::ordered_map_from_array(__mbt_pairs_1302_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String(settings::text(one, "path"))), ("repo", repo)]; collections::ordered_map_from_array(pairs) }))
   } else {
-    codec::Json::Object(({ let __mbt_pairs_1304_18 : Array[(String, codec::Json)] = [("path", codec::Json::String(settings::text(one, "path"))), ("repo", repo), ("station", codec::Json::String(settings::text(one, "station"))), ("stationName", codec::Json::String(settings::text(one, "stationName")))]; collections::ordered_map_from_array(__mbt_pairs_1304_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String(settings::text(one, "path"))), ("repo", repo), ("station", codec::Json::String(settings::text(one, "station"))), ("stationName", codec::Json::String(settings::text(one, "stationName")))]; collections::ordered_map_from_array(pairs) }))
   }
 }
 
@@ -1525,8 +1525,8 @@ fn preset_dir_row(v : view::View, name : () -> String, repo : () -> String, icon
 /// panel's rows' are. Pressed whole where `press` is given (a button named by its title, its ground under the hand);
 /// `opens`: what a dialog in the window's middle opens on (@sf.panel_opens_on_node).
 fn preset_row(v : view::View, lead : (view::View) -> Unit, title : () -> String, note : () -> String, bad? : () -> Bool, press? : () -> Unit, tail? : (view::View) -> Unit, opens? : Bool) -> Unit {
-  let bad = match bad { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let opens = match opens { Some(__mbt_v) => __mbt_v, None => false }
+  let bad = match bad { Some(x) => x, None => fn() { false } }
+  let opens = match opens { Some(x) => x, None => false }
 
   let look = fn(r : view::View) {
     sf::style_node(r, fn() { preset_row_at.then(sf::panel_row_in_node(r)) }, loc="src/sfpages/presets.mbt:1808:5-1808:77@stillfail")
@@ -1570,7 +1570,7 @@ fn preset_row(v : view::View, lead : (view::View) -> Unit, title : () -> String,
 /// mark stands, its `words` on one line, a chevron at its end (each asks more first: a step further in, a picker; the
 /// user, 2026-11-17: an icon, not words ending in …); pressed whole, `press`.
 fn preset_action_row(v : view::View, icon : String, words : () -> String, press : () -> Unit, opens? : Bool) -> Unit {
-  let opens = match opens { Some(__mbt_v) => __mbt_v, None => false }
+  let opens = match opens { Some(x) => x, None => false }
 
   preset_row(v, fn(l) { preset_action_tile(l, icon) }, words, fn() { "" }, press=press, opens=opens, tail=fn(e) {
     sf::icon_node(e, "chevron-right", sf::panel_end_icon, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/presets.mbt:1850:5-1850:93@stillfail") |> ignore
@@ -1604,12 +1604,12 @@ fn preset_drop_node(v : view::View, press : () -> Unit) -> Unit {
 ///|
 /// 删除预设「X」？ asked, preset `id` of station `address` deleted as it is said yes to, `then` before.
 fn preset_delete_ask(src : sfbase::Source, address : String, id : String, name : String, then? : () -> Unit, on_err? : () -> Unit) -> Unit {
-  let then = match then { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let on_err = match on_err { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let then = match then { Some(v) => v, None => fn() { } }
+  let on_err = match on_err { Some(v) => v, None => fn() { } }
 
   sf::confirm(sf::t("web-main.preset.deleteTitle"), sf::t("web-main.preset.deleteBody"), sf::t("common.delete"), danger=true, facts=[(sf::t("common.confirmFact.preset"), name)], fn() {
     then()
-    (src.call)("preset.delete", codec::Json::Object(({ let __mbt_pairs_1896_48 : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(__mbt_pairs_1896_48) })), fn(r) {
+    (src.call)("preset.delete", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })), fn(r) {
       match r {
         Ok(_) => ()
         Err(e) => {
@@ -1652,7 +1652,7 @@ fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, addr
         if settings::text(one, "station") == "" {
           codec::Json::String(settings::text(one, "path"))
         } else {
-          codec::Json::Object(({ let __mbt_pairs_1955_28 : Array[(String, codec::Json)] = [("path", codec::Json::String(settings::text(one, "path"))), ("repo", if settings::text(one, "repo") == "" { codec::Json::Null } else { codec::Json::String(settings::text(one, "repo")) }), ("station", codec::Json::String(settings::text(one, "station"))), ("stationName", codec::Json::String(settings::text(one, "stationName")))]; collections::ordered_map_from_array(__mbt_pairs_1955_28) }))
+          codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String(settings::text(one, "path"))), ("repo", if settings::text(one, "repo") == "" { codec::Json::Null } else { codec::Json::String(settings::text(one, "repo")) }), ("station", codec::Json::String(settings::text(one, "station"))), ("stationName", codec::Json::String(settings::text(one, "stationName")))]; collections::ordered_map_from_array(pairs) }))
         }
     }))), ("instructions", codec::Json::String(signals::untracked(fn() { e.instructions.text() })))])
     if e.auto_station.untracked() {
@@ -1665,7 +1665,7 @@ fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, addr
     let pick_val = match e.model_state.untracked() {
       2 => {
         let pick_v = signals::untracked(fn() {
-          src.topic("pick", ({ let __mbt_pairs_1976_31 : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("of", codec::Json::String("connect-new:preset"))]; collections::ordered_map_from_array(__mbt_pairs_1976_31) })).get().value
+          src.topic("pick", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("of", codec::Json::String("connect-new:preset"))]; collections::ordered_map_from_array(pairs) })).get().value
         })
         settings::field(pick_v, "value")
       }
@@ -1754,7 +1754,7 @@ fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, addr
           let target_id = if id == "" { settings::text(Some(made), "id") } else { id }
           if id == "" {
             e.created_id.set(target_id)
-            sfbase::pick_new(src, w.id, ({ let __mbt_pairs_2067_43 : Array[(String, codec::Json)] = [("preset", codec::Json::String(target_id)), ("presetStation", codec::Json::String(address))]; collections::ordered_map_from_array(__mbt_pairs_2067_43) }))
+            sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("preset", codec::Json::String(target_id)), ("presetStation", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) }))
           }
           save_project_step(target_id)
         }
@@ -1776,7 +1776,7 @@ fn open_station_dir_picker(src : sfbase::Source, ws : String, on_pick : (String,
   let q_field = ui::Field::new()
   sf::panel_nodes(sf::t("web-main.preset.add"), fn(v, close) {
     let stations = fn() -> Array[codec::Json] {
-      match src.topic("stations", ({ let __mbt_pairs_2099_37 : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_2099_37) })).get().value {
+      match src.topic("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value {
         Some(codec::Json::Array(a)) => collections::arr_filter(a, fn(s) { settings::flag(Some(s), "online") })
         _ => []
       }
@@ -1966,7 +1966,7 @@ fn preset_add_node(v : view::View, src : sfbase::Source, address : String, stati
       guard signals::untracked(find) is Some(was) else { return }
       let one = fn() { Some(find().unwrap_or(was)) }
       preset_dir_row(r, fn() { settings::text(one(), "name") }, fn() { settings::text(one(), "repo") }, fn() { settings::text(one(), "icon") }, fn() { dir_note(one(), true) }, press=fn() {
-        e.dirs.set(({ let __mbt_sp_5 : Array[codec::Json] = []; let __mbt_sps_7 : Array[codec::Json] = e.dirs.untracked(); for __mbt_spe_6 in __mbt_sps_7 { __mbt_sp_5.push(__mbt_spe_6) }; __mbt_sp_5.push(was); __mbt_sp_5 }))
+        e.dirs.set(({ let out : Array[codec::Json] = []; let rest : Array[codec::Json] = e.dirs.untracked(); for x in rest { out.push(x) }; out.push(was); out }))
         sf::panel_back() |> ignore
       })
     }
@@ -2001,17 +2001,17 @@ fn preset_browse(src : sfbase::Source, address : String, stations : Array[codec:
     pick: fn(station, here, _, _) {
       e.browse_station.set(station)
       let d = if station == address {
-        codec::Json::Object(({ let __mbt_pairs_2379_22 : Array[(String, codec::Json)] = [("path", codec::Json::String(here))]; collections::ordered_map_from_array(__mbt_pairs_2379_22) }))
+        codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String(here))]; collections::ordered_map_from_array(pairs) }))
       } else {
         // (the station offering this folder as a repository: that kept too)
         let repo = match collections::arr_iter(settings::items(presets_of(src, station), "candidates")).find_first(fn(o) { settings::text(Some(o), "path") == here }) {
           Some(o) => settings::field(Some(o), "repo").unwrap_or(codec::Json::Null)
           None => codec::Json::Null
         }
-        codec::Json::Object(({ let __mbt_pairs_2386_22 : Array[(String, codec::Json)] = [("path", codec::Json::String(here)), ("repo", repo), ("station", codec::Json::String(station)), ("stationName", codec::Json::String(preset_station_name(station, "", stations)))]; collections::ordered_map_from_array(__mbt_pairs_2386_22) }))
+        codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String(here)), ("repo", repo), ("station", codec::Json::String(station)), ("stationName", codec::Json::String(preset_station_name(station, "", stations)))]; collections::ordered_map_from_array(pairs) }))
       }
       if !dirs_hold(e.dirs.untracked(), dir_key(Some(d))) {
-        e.dirs.set(({ let __mbt_sp_8 : Array[codec::Json] = []; let __mbt_sps_10 : Array[codec::Json] = e.dirs.untracked(); for __mbt_spe_9 in __mbt_sps_10 { __mbt_sp_8.push(__mbt_spe_9) }; __mbt_sp_8.push(d); __mbt_sp_8 }))
+        e.dirs.set(({ let out : Array[codec::Json] = []; let rest : Array[codec::Json] = e.dirs.untracked(); for x in rest { out.push(x) }; out.push(d); out }))
       }
       sf::panel_back(to=e.depth) |> ignore
     },
@@ -2040,12 +2040,12 @@ fn preset_clone_open(src : sfbase::Source, address : String, stations : Array[co
         Ok(a) => {
           let one = Some(a)
           if settings::text(one, "state") == "there" {
-            let d = dir_of_station(codec::Json::Object(({ let __mbt_pairs_2424_28 : Array[(String, codec::Json)] = [("path", codec::Json::String(settings::text(one, "path"))), ("repo", codec::Json::String(settings::text(one, "repo"))), ("name", codec::Json::String(settings::text(one, "name")))]; collections::ordered_map_from_array(__mbt_pairs_2424_28) })), station, address, stations)
+            let d = dir_of_station(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String(settings::text(one, "path"))), ("repo", codec::Json::String(settings::text(one, "repo"))), ("name", codec::Json::String(settings::text(one, "name")))]; collections::ordered_map_from_array(pairs) })), station, address, stations)
             if !dirs_hold(e.dirs.untracked(), dir_key(Some(d))) {
-              e.dirs.set(({ let __mbt_sp_11 : Array[codec::Json] = []; let __mbt_sps_13 : Array[codec::Json] = e.dirs.untracked(); for __mbt_spe_12 in __mbt_sps_13 { __mbt_sp_11.push(__mbt_spe_12) }; __mbt_sp_11.push(d); __mbt_sp_11 }))
+              e.dirs.set(({ let out : Array[codec::Json] = []; let rest : Array[codec::Json] = e.dirs.untracked(); for x in rest { out.push(x) }; out.push(d); out }))
             }
           } else {
-            e.clones.set(({ let __mbt_sp_14 : Array[PresetClone] = []; let __mbt_sps_16 : Array[PresetClone] = e.clones.untracked(); for __mbt_spe_15 in __mbt_sps_16 { __mbt_sp_14.push(__mbt_spe_15) }; __mbt_sp_14.push(PresetClone::{ station: station, id: settings::text(one, "id"), repo: settings::text(one, "repo"), name: settings::text(one, "name") }); __mbt_sp_14 }))
+            e.clones.set(({ let out : Array[PresetClone] = []; let rest : Array[PresetClone] = e.clones.untracked(); for x in rest { out.push(x) }; out.push(PresetClone::{ station: station, id: settings::text(one, "id"), repo: settings::text(one, "repo"), name: settings::text(one, "name") }); out }))
           }
           e.browse_station.set(station)
           sf::panel_back(to=e.depth) |> ignore
@@ -2231,7 +2231,7 @@ fn preset_context_num(v : Option[codec::Json]) -> Int {
     Some(codec::Json::Number(n, _)) if n > 0.0 => n.to_int()
     Some(codec::Json::String(s)) if s != "" => {
       let mut acc = 0
-      { let __mbt_s_2243 = s; let __mbt_sn_2243 = __mbt_s_2243.length(); let mut __mbt_sp_2243 = 0; while __mbt_sp_2243 < __mbt_sn_2243 { let (__mbt_ch_2243, __mbt_spn_2243) = utf16::cursor_step(__mbt_s_2243, __mbt_sp_2243); __mbt_sp_2243 = __mbt_spn_2243; let ch = __mbt_ch_2243;
+      { let str = s; let len = str.length(); let mut at = 0; while at < len { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
         let code = ch.to_int()
         if code >= 48 && code <= 57 {
           acc = acc * 10 + (code - 48)
@@ -2317,7 +2317,7 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
     }
   }
   let pick_v = fn() {
-    src.topic("pick", ({ let __mbt_pairs_2742_23 : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("of", codec::Json::String("connect-new:preset"))]; collections::ordered_map_from_array(__mbt_pairs_2742_23) })).get().value
+    src.topic("pick", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("of", codec::Json::String("connect-new:preset"))]; collections::ordered_map_from_array(pairs) })).get().value
   }
   let pick_val = fn() {
     match e.model_state.get() {
@@ -2531,7 +2531,7 @@ fn preset_station_open(src : sfbase::Source, _address : String, stations : Array
     if cur.contains(sid) {
       apply_selected(collections::arr_filter(cur, fn(x) { x != sid }))
     } else {
-      apply_selected(({ let __mbt_sp_17 : Array[String] = []; let __mbt_sps_19 : Array[String] = cur; for __mbt_spe_18 in __mbt_sps_19 { __mbt_sp_17.push(__mbt_spe_18) }; __mbt_sp_17.push(sid); __mbt_sp_17 }))
+      apply_selected(({ let out : Array[String] = []; let rest : Array[String] = cur; for item in rest { out.push(item) }; out.push(sid); out }))
     }
   }
   let checked = fn(sid : String) {

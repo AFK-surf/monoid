@@ -20,7 +20,7 @@ pub fn local_station_managed() -> Bool {
 /// What the host says of this machine's station (its native call `local_station`), read as it is now.
 fn local_station_json() -> Option[codec::Json] {
   let raw = hostapi::app_said("local_station")
-  Some(match codec::parse_json(raw) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => codec::Json::Null })
+  Some(match codec::parse_json(raw) { Ok(v) => v, Err(_) => codec::Json::Null })
 }
 
 ///|
@@ -81,7 +81,7 @@ fn local_station_id() -> String {
   if !local_station_managed() {
     return ""
   }
-  let s = Some(match codec::parse_json(local_said().get()) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => codec::Json::Null })
+  let s = Some(match codec::parse_json(local_said().get()) { Ok(v) => v, Err(_) => codec::Json::Null })
   let ws = field(s, "workspace")
   // (not one taken away from here, its data kept: 已卸载)
   if flag(s, "uninstalled") || flag(ws, "removed") || flag(ws, "rig") { "" } else { text(ws, "station") }
@@ -106,7 +106,7 @@ fn local_joinable_item(core : Core, here : Here) -> Option[codec::Json] {
   if st == "" {
     return Option::None
   }
-  let joinable = (core.topic)("joinable", ({ let __mbt_pairs_103_43 : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_103_43) })).get().value
+  let joinable = (core.topic)("joinable", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
   for j in items(joinable, "items") {
     if !flag(Some(j), "rig") && (text(Some(j), "id") == st || (ws_id != "" && text(Some(j), "station") == ws_id + "/" + st)) {
       return Some(j)

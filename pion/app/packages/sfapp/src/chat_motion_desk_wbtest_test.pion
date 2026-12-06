@@ -118,21 +118,21 @@ test "a card taken off by its ✕ till none is left, nothing typed: the list's l
                     (Some((_, y, _)), Some((_, g, _, _))) => {
 
                       // (as far down as the ground came down that frame, a pixel either way: never the whole of it at once)
-                      { let __mbt_aa_5 = (y - was.0 - (g - was.1)).abs() <= 1.5; let __mbt_aa_6 : String = "\{name}, frame \{i}: the last row down \{dmath::format_double_shortest(y - was.0)} as the ground came down \{dmath::format_double_shortest(g - was.1)}"; if !(__mbt_aa_5) { panic("assertion failed at chat_motion_desk_wbtest.mbt:106: " + __mbt_aa_6) } }
+                      if !((y - was.0 - (g - was.1)).abs() <= 1.5) { panic("assertion failed at chat_motion_desk_wbtest.mbt:106: \{name}, frame \{i}: the last row down \{dmath::format_double_shortest(y - was.0)} as the ground came down \{dmath::format_double_shortest(g - was.1)}") }
                       was = (y, g)
                     }
-                    _ => { { let __mbt_aa_4 = "\{name}, frame \{i}: not drawn"; panic("abort: fail at chat_motion_desk_wbtest.mbt:104: " + __mbt_aa_4) } }
+                    _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:104: \{name}, frame \{i}: not drawn") } }
                   }
                 }
-                { let __mbt_aa_7 = was.0 - y0 > 30.0; let __mbt_aa_8 : String = "\{name}: the last row did not come down (\{dmath::format_double_shortest(y0)} to \{dmath::format_double_shortest(was.0)})"; if !(__mbt_aa_7) { panic("assertion failed at chat_motion_desk_wbtest.mbt:112: " + __mbt_aa_8) } }
+                if !(was.0 - y0 > 30.0) { panic("assertion failed at chat_motion_desk_wbtest.mbt:112: \{name}: the last row did not come down (\{dmath::format_double_shortest(y0)} to \{dmath::format_double_shortest(was.0)})") }
               }
-              _ => { { let __mbt_aa_3 = "\{name}: no composer's ground"; panic("abort: fail at chat_motion_desk_wbtest.mbt:99: " + __mbt_aa_3) } }
+              _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:99: \{name}: no composer's ground") } }
             }
           }
-          _ => { { let __mbt_aa_2 = "\{name}: 「\{dk_last}」 not drawn"; panic("abort: fail at chat_motion_desk_wbtest.mbt:98: " + __mbt_aa_2) } }
+          _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:98: \{name}: 「\{dk_last}」 not drawn") } }
         }
       }
-      _ => { { let __mbt_aa_1 = "\{name}: no composer's field"; panic("abort: fail at chat_motion_desk_wbtest.mbt:92: " + __mbt_aa_1) } }
+      _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:92: \{name}: no composer's field") } }
     }
   }
 }
@@ -179,13 +179,13 @@ test "大屏: the side panel opened and closed by its switch pressed, one's own 
                 }
               }
               _ => {
-                { let __mbt_aa_11 = "\{at}, frame \{i}: not all drawn: \{repr_tuple([match (s.0) { Some(__mbt_dbg_o_1) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_1.0), dmath::format_double_shortest(__mbt_dbg_o_1.1)])), None => "None" }, match (s.1) { Some(__mbt_dbg_o_2) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_2.0), dmath::format_double_shortest(__mbt_dbg_o_2.1), dmath::format_double_shortest(__mbt_dbg_o_2.2)])), None => "None" }, match (s.2) { Some(__mbt_dbg_o_3) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_3.0), dmath::format_double_shortest(__mbt_dbg_o_3.1)])), None => "None" }])}"; panic("abort: fail at chat_motion_desk_wbtest.mbt:158: " + __mbt_aa_11) }
+                panic("abort: fail at chat_motion_desk_wbtest.mbt:158: \{at}, frame \{i}: not all drawn: \{repr_tuple([match (s.0) { Some(o) => repr_some(repr_tuple([dmath::format_double_shortest(o.0), dmath::format_double_shortest(o.1)])), None => "None" }, match (s.1) { Some(inner) => repr_some(repr_tuple([dmath::format_double_shortest(inner.0), dmath::format_double_shortest(inner.1), dmath::format_double_shortest(inner.2)])), None => "None" }, match (s.2) { Some(v2) => repr_some(repr_tuple([dmath::format_double_shortest(v2.0), dmath::format_double_shortest(v2.1)])), None => "None" }])}")
               }
             }
           }
           // (the first frame it moves in and the last: no more than 15, a way setting off from still and coming to rest, never
           // a step of what it is laid out at; between, as fast as the page's way goes, one way)
-          let report = collections::arr_mapi(seen, fn(i, s) { "\{i}: \{repr_tuple([match (s.0) { Some(__mbt_dbg_o_1) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_1.0), dmath::format_double_shortest(__mbt_dbg_o_1.1)])), None => "None" }, match (s.1) { Some(__mbt_dbg_o_2) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_2.0), dmath::format_double_shortest(__mbt_dbg_o_2.1), dmath::format_double_shortest(__mbt_dbg_o_2.2)])), None => "None" }, match (s.2) { Some(__mbt_dbg_o_3) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_3.0), dmath::format_double_shortest(__mbt_dbg_o_3.1)])), None => "None" }])}" }).join("\n")
+          let report = collections::arr_mapi(seen, fn(i, s) { "\{i}: \{repr_tuple([match (s.0) { Some(o) => repr_some(repr_tuple([dmath::format_double_shortest(o.0), dmath::format_double_shortest(o.1)])), None => "None" }, match (s.1) { Some(inner) => repr_some(repr_tuple([dmath::format_double_shortest(inner.0), dmath::format_double_shortest(inner.1), dmath::format_double_shortest(inner.2)])), None => "None" }, match (s.2) { Some(v2) => repr_some(repr_tuple([dmath::format_double_shortest(v2.0), dmath::format_double_shortest(v2.1)])), None => "None" }])}" }).join("\n")
           for e in steps {
             let (what, vs) = e
             let mut dir = 0.0
@@ -194,7 +194,7 @@ test "大屏: the side panel opened and closed by its switch pressed, one's own 
               let d = vs[i] - vs[i - 1]
               if d.abs() > 0.5 {
                 moving.push(i)
-                { let __mbt_aa_12 = dir == 0.0 || d * dir > 0.0; let __mbt_aa_13 : String = "\{at}, frame \{i}: \{what} turned back (\{dmath::format_double_shortest(d)}) on its way\n\{report}"; if !(__mbt_aa_12) { panic("assertion failed at chat_motion_desk_wbtest.mbt:175: " + __mbt_aa_13) } }
+                if !(dir == 0.0 || d * dir > 0.0) { panic("assertion failed at chat_motion_desk_wbtest.mbt:175: \{at}, frame \{i}: \{what} turned back (\{dmath::format_double_shortest(d)}) on its way\n\{report}") }
                 dir = d
               }
             }
@@ -204,16 +204,16 @@ test "大屏: the side panel opened and closed by its switch pressed, one's own 
             for i in ends {
               guard i is Option::Some(i) else { continue }
               let d = vs[i] - vs[i - 1]
-              { let __mbt_aa_14 = d.abs() <= 15.0; let __mbt_aa_15 : String = "\{at}, frame \{i} of \{vs.length() - 1}: \{what} stepped \{dmath::format_double_shortest(d)} (\{dmath::format_double_shortest(vs[i - 1])} to \{dmath::format_double_shortest(vs[i])}) as it set off or came to rest\n\{report}"; if !(__mbt_aa_14) { panic("assertion failed at chat_motion_desk_wbtest.mbt:188: " + __mbt_aa_15) } }
+              if !(d.abs() <= 15.0) { panic("assertion failed at chat_motion_desk_wbtest.mbt:188: \{at}, frame \{i} of \{vs.length() - 1}: \{what} stepped \{dmath::format_double_shortest(d)} (\{dmath::format_double_shortest(vs[i - 1])} to \{dmath::format_double_shortest(vs[i])}) as it set off or came to rest\n\{report}") }
             }
           }
-          { let __mbt_aa_16 = (steps[1].1[steps[1].1.length() - 1] - steps[1].1[0]).abs() > 30.0; let __mbt_aa_17 : String = "\{at}: the composer kept its width (\{dmath::format_double_shortest(steps[1].1[0])})"; if !(__mbt_aa_16) { panic("assertion failed at chat_motion_desk_wbtest.mbt:194: " + __mbt_aa_17) } }
+          if !((steps[1].1[steps[1].1.length() - 1] - steps[1].1[0]).abs() > 30.0) { panic("assertion failed at chat_motion_desk_wbtest.mbt:194: \{at}: the composer kept its width (\{dmath::format_double_shortest(steps[1].1[0])})") }
         } else {
-          { let __mbt_aa_10 = "\{at}: the switch not pressed: \{collections::arr_filter(logs, fn(l) { l.starts_with("DRIVE") }).join(" | ")}"; panic("abort: fail at chat_motion_desk_wbtest.mbt:143: " + __mbt_aa_10) }
+          panic("abort: fail at chat_motion_desk_wbtest.mbt:143: \{at}: the switch not pressed: \{collections::arr_filter(logs, fn(l) { l.starts_with("DRIVE") }).join(" | ")}")
         }
       }
     }
-    _ => { { let __mbt_aa_9 = "no composer's field"; panic("abort: fail at chat_motion_desk_wbtest.mbt:130: " + __mbt_aa_9) } }
+    _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:130: no composer's field") } }
   }
 }
 
@@ -291,22 +291,22 @@ test "大屏: one's own words broken anew as the side panel opens and closes are
               k
             }
             for i in 1..<fields.length() {
-              { let __mbt_aa_20 = (fields[i] - fields[i - 1]).abs() < 4.0; let __mbt_aa_21 : String = "\{which}, \{at}, frame \{i}: its field stepped \{dmath::format_double_shortest(fields[i - 1])} to \{dmath::format_double_shortest(fields[i])}\n\{repr_array(collections::arr_map(fields, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_20) { panic("assertion failed at chat_motion_desk_wbtest.mbt:271: " + __mbt_aa_21) } }
+              if !((fields[i] - fields[i - 1]).abs() < 4.0) { panic("assertion failed at chat_motion_desk_wbtest.mbt:271: \{which}, \{at}, frame \{i}: its field stepped \{dmath::format_double_shortest(fields[i - 1])} to \{dmath::format_double_shortest(fields[i])}\n\{repr_array(collections::arr_map(fields, fn(el) { dmath::format_double_shortest(el) }))}") }
             }
-            { let __mbt_aa_22 = last_moved(fields) <= last_moved(lefts) + 1; let __mbt_aa_23 : String = "\{which}, \{at}: its field still going at frame \{last_moved(fields)}, the page at rest at \{last_moved(lefts)}\n\{repr_array(collections::arr_map(fields, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_22) { panic("assertion failed at chat_motion_desk_wbtest.mbt:276: " + __mbt_aa_23) } }
+            if !(last_moved(fields) <= last_moved(lefts) + 1) { panic("assertion failed at chat_motion_desk_wbtest.mbt:276: \{which}, \{at}: its field still going at frame \{last_moved(fields)}, the page at rest at \{last_moved(lefts)}\n\{repr_array(collections::arr_map(fields, fn(el) { dmath::format_double_shortest(el) }))}") }
             // (its words' start never past where it starts at either end, the chat's column standing still at its left: a
             // bubble laid out wider than the column is drawn at cut at its right as the panel's edge goes, never at its start)
             let n = lefts.length()
             if n > 1 {
               let least = collections::cmp_minimum(lefts[0], lefts[n - 1])
               for i in 0..<n {
-                { let __mbt_aa_24 = lefts[i] >= least - 4.0; let __mbt_aa_25 : String = "\{which}, \{at}, frame \{i}: its words start at \{dmath::format_double_shortest(lefts[i])}, at either end \{dmath::format_double_shortest(least)}\n\{repr_array(collections::arr_map(lefts, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_24) { panic("assertion failed at chat_motion_desk_wbtest.mbt:286: " + __mbt_aa_25) } }
+                if !(lefts[i] >= least - 4.0) { panic("assertion failed at chat_motion_desk_wbtest.mbt:286: \{which}, \{at}, frame \{i}: its words start at \{dmath::format_double_shortest(lefts[i])}, at either end \{dmath::format_double_shortest(least)}\n\{repr_array(collections::arr_map(lefts, fn(el) { dmath::format_double_shortest(el) }))}") }
               }
             }
             match size(t) {
               Some(to) => {
 
-                { let __mbt_aa_27 = (to.0 - from.0).abs() > 10.0 || (to.1 - from.1).abs() > 10.0; let __mbt_aa_28 : String = "\{at}: its words not broken anew (\{repr_tuple([dmath::format_double_shortest(from.0), dmath::format_double_shortest(from.1)])} to \{repr_tuple([dmath::format_double_shortest(to.0), dmath::format_double_shortest(to.1)])}): the panel took too little of the chat"; if !(__mbt_aa_27) { panic("assertion failed at chat_motion_desk_wbtest.mbt:293: " + __mbt_aa_28) } }
+                if !((to.0 - from.0).abs() > 10.0 || (to.1 - from.1).abs() > 10.0) { panic("assertion failed at chat_motion_desk_wbtest.mbt:293: \{at}: its words not broken anew (\{repr_tuple([dmath::format_double_shortest(from.0), dmath::format_double_shortest(from.1)])} to \{repr_tuple([dmath::format_double_shortest(to.0), dmath::format_double_shortest(to.1)])}): the panel took too little of the chat") }
                 // (laid out anew at once as the page sets off, as the window made another size has it: drawn at where it was or
                 // where it goes, whole, never between, as words grown from their top are)
                 for i, s in seen {
@@ -314,20 +314,20 @@ test "大屏: one's own words broken anew as the side panel opens and closes are
                     Some(s) => {
 
                       let whole = fn(e : (Double, Double)) { (s.0 - e.0).abs() < 0.5 && (s.1 - e.1).abs() < 0.5 }
-                      { let __mbt_aa_30 = whole(from) || whole(to); let __mbt_aa_31 : String = "\{at}, frame \{i}: its words drawn \{repr_tuple([dmath::format_double_shortest(s.0), dmath::format_double_shortest(s.1)])}, at rest \{repr_tuple([dmath::format_double_shortest(from.0), dmath::format_double_shortest(from.1)])} and \{repr_tuple([dmath::format_double_shortest(to.0), dmath::format_double_shortest(to.1)])}\n\{repr_array(collections::arr_map(seen, fn(__mbt_dbg_x_0) { match (__mbt_dbg_x_0) { Some(__mbt_dbg_o_1) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_1.0), dmath::format_double_shortest(__mbt_dbg_o_1.1)])), None => "None" } }))}"; if !(__mbt_aa_30) { panic("assertion failed at chat_motion_desk_wbtest.mbt:302: " + __mbt_aa_31) } }
+                      if !(whole(from) || whole(to)) { panic("assertion failed at chat_motion_desk_wbtest.mbt:302: \{at}, frame \{i}: its words drawn \{repr_tuple([dmath::format_double_shortest(s.0), dmath::format_double_shortest(s.1)])}, at rest \{repr_tuple([dmath::format_double_shortest(from.0), dmath::format_double_shortest(from.1)])} and \{repr_tuple([dmath::format_double_shortest(to.0), dmath::format_double_shortest(to.1)])}\n\{repr_array(collections::arr_map(seen, fn(el) { match (el) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1)])), None => "None" } }))}") }
                     }
-                    _ => { { let __mbt_aa_29 = "\{at}, frame \{i}: 「\{mine}」 not drawn"; panic("abort: fail at chat_motion_desk_wbtest.mbt:300: " + __mbt_aa_29) } }
+                    _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:300: \{at}, frame \{i}: 「\{mine}」 not drawn") } }
                   }
                 }
               }
-              _ => { { let __mbt_aa_26 = "\{at}: 「\{mine}」 not drawn at rest"; panic("abort: fail at chat_motion_desk_wbtest.mbt:292: " + __mbt_aa_26) } }
+              _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:292: \{at}: 「\{mine}」 not drawn at rest") } }
             }
           }
-          _ => { { let __mbt_aa_19 = "\{at}: 「\{mine}」 not drawn"; panic("abort: fail at chat_motion_desk_wbtest.mbt:244: " + __mbt_aa_19) } }
+          _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:244: \{at}: 「\{mine}」 not drawn") } }
         }
       }
     }
-    _ => { { let __mbt_aa_18 = "no composer's field"; panic("abort: fail at chat_motion_desk_wbtest.mbt:208: " + __mbt_aa_18) } }
+    _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:208: no composer's field") } }
   }
 }
 
@@ -352,13 +352,13 @@ test "大屏: words sent as the side panel slides in set out from the field as w
 
                 (sx - fx, sy - fy)
               }
-              _ => { { let __mbt_aa_34 = "「\{words}」 not drawn as they are sent"; panic("abort: fail at chat_motion_desk_wbtest.mbt:322: " + __mbt_aa_34) } }
+              _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:322: 「\{words}」 not drawn as they are sent") } }
             }
           }
-          _ => { { let __mbt_aa_33 = "no composer's field"; panic("abort: fail at chat_motion_desk_wbtest.mbt:320: " + __mbt_aa_33) } }
+          _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:320: no composer's field") } }
         }
       }
-      _ => { { let __mbt_aa_32 = "no composer's field"; panic("abort: fail at chat_motion_desk_wbtest.mbt:315: " + __mbt_aa_32) } }
+      _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:315: no composer's field") } }
     }
   }
   let at_rest = sent("先发一句")
@@ -371,15 +371,14 @@ test "大屏: words sent as the side panel slides in set out from the field as w
       sfdesk::side_toggle(src, dk_chat, "s-c1")
       t.run_for(dk_into_slide_ms)
       let sliding = sent("看一下列表")
-      { let __mbt_aa_36 = // (within what the composer goes on its own way in a frame as the page slides: 2)
-        (sliding.0 - at_rest.0).abs() <= 2.0 && (sliding.1 - at_rest.1).abs() <= 2.0; let __mbt_aa_37 : String = "as the panel slides the words set out \{repr_tuple([dmath::format_double_shortest(sliding.0), dmath::format_double_shortest(sliding.1)])} off the field, at rest \{repr_tuple([dmath::format_double_shortest(at_rest.0), dmath::format_double_shortest(at_rest.1)])}"; if !(__mbt_aa_36) { panic("assertion failed at chat_motion_desk_wbtest.mbt:333: " + __mbt_aa_37) } }
+      if !((sliding.0 - at_rest.0).abs() <= 2.0 && (sliding.1 - at_rest.1).abs() <= 2.0) { panic("assertion failed at chat_motion_desk_wbtest.mbt:333: as the panel slides the words set out \{repr_tuple([dmath::format_double_shortest(sliding.0), dmath::format_double_shortest(sliding.1)])} off the field, at rest \{repr_tuple([dmath::format_double_shortest(at_rest.0), dmath::format_double_shortest(at_rest.1)])}") }
       // (every frame after: on their way, never a step)
       let seen = dk_frames(t, "看一下列表", sffixture::fix_deliver_ms + ui::move_most_ms)
       let mut was : Option[(Double, Double)] = Option::None
       for i, s in seen {
         match (s.0, was) {
           (Some((sx, sy, _)), Some((px, py))) => {
-            { let __mbt_aa_38 = (sx - px).abs() <= 120.0 && (sy - py).abs() <= 60.0; let __mbt_aa_39 : String = "frame \{i}: the words stepped from \{dmath::format_double_shortest(px)},\{dmath::format_double_shortest(py)} to \{dmath::format_double_shortest(sx)},\{dmath::format_double_shortest(sy)}"; if !(__mbt_aa_38) { panic("assertion failed at chat_motion_desk_wbtest.mbt:344: " + __mbt_aa_39) } }
+            if !((sx - px).abs() <= 120.0 && (sy - py).abs() <= 60.0) { panic("assertion failed at chat_motion_desk_wbtest.mbt:344: frame \{i}: the words stepped from \{dmath::format_double_shortest(px)},\{dmath::format_double_shortest(py)} to \{dmath::format_double_shortest(sx)},\{dmath::format_double_shortest(sy)}") }
             was = Some((sx, sy))
           }
           (Some((sx, sy, _)), None) => was = Some((sx, sy))
@@ -387,7 +386,7 @@ test "大屏: words sent as the side panel slides in set out from the field as w
         }
       }
     }
-    _ => { { let __mbt_aa_35 = "no composer's field"; panic("abort: fail at chat_motion_desk_wbtest.mbt:327: " + __mbt_aa_35) } }
+    _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:327: no composer's field") } }
   }
 }
 
@@ -404,10 +403,10 @@ test "the bell to what waits to be decided shows while any of it is out of sight
   }
   // (the first card's question and its choices over what shows, the second's in it)
   for part in ["要不要把旧的截图也一起换掉？", "把首页和聊天页的截图都更新"] {
-    { let __mbt_aa_40 = in_sight(part); let __mbt_aa_41 : String = "「\{part}」 in sight: the window is not short enough"; if __mbt_aa_40 { panic("assertion failed at chat_motion_desk_wbtest.mbt:369: " + __mbt_aa_41) } }
+    if in_sight(part) { panic("assertion failed at chat_motion_desk_wbtest.mbt:369: 「\{part}」 in sight: the window is not short enough") }
   }
-  { let __mbt_aa_42 = in_sight("在 Willow 上登录 gh"); let __mbt_aa_43 : String = "the second card not in sight"; if !(__mbt_aa_42) { panic("assertion failed at chat_motion_desk_wbtest.mbt:371: " + __mbt_aa_43) } }
-  { let __mbt_aa_44 = collections::arr_iter(t.semantics()).any(fn(s) { s.label == sf::t("web-main.chat.asks.go") && !s.hidden }); let __mbt_aa_45 : String = "no bell while the first card waiting is out of sight"; if !(__mbt_aa_44) { panic("assertion failed at chat_motion_desk_wbtest.mbt:372: " + __mbt_aa_45) } }
+  if !(in_sight("在 Willow 上登录 gh")) { panic("assertion failed at chat_motion_desk_wbtest.mbt:371: the second card not in sight") }
+  if !(collections::arr_iter(t.semantics()).any(fn(s) { s.label == sf::t("web-main.chat.asks.go") && !s.hidden })) { panic("assertion failed at chat_motion_desk_wbtest.mbt:372: no bell while the first card waiting is out of sight") }
 }
 
 ///|
@@ -462,7 +461,7 @@ test "大屏: a picture sent with a file and words, past the station delivering 
           }
         }
       }
-      { let __mbt_aa_47 = told; let __mbt_aa_48 : String = "the picture not on its way"; if !(__mbt_aa_47) { panic("assertion failed at chat_motion_desk_wbtest.mbt:428: " + __mbt_aa_48) } }
+      if !(told) { panic("assertion failed at chat_motion_desk_wbtest.mbt:428: the picture not on its way") }
       t.run_for(dk_frame_ms)
       let press = t.time()
       // (its row given way to the core's as the station delivers it (fix_deliver_ms), the picture's size said then: the
@@ -471,21 +470,21 @@ test "大屏: a picture sent with a file and words, past the station delivering 
       let mut was : Option[(view::NodeId, Double, Double)] = Option::None
       while t.time() - press <= sffixture::fix_deliver_ms + ui::move_most_ms * 2.0 {
         let at = "\{dmath::format_double_shortest(t.time() - press)} ms after the press"
-        match ({ let __mbt_ap_50 = dk_new_pictures(before); if __mbt_ap_50.length() == 1 { let now = __mbt_ap_50[0]; Option::Some({
+        match ({ let xs = dk_new_pictures(before); if xs.length() == 1 { let now = xs[0]; Option::Some({
 
           match was {
             Some(p) => {
-              { let __mbt_aa_51 = now.0 == p.0; let __mbt_aa_52 : String = "\{at}: the picture drawn by another node, made again under it"; if !(__mbt_aa_51) { panic("assertion failed at chat_motion_desk_wbtest.mbt:440: " + __mbt_aa_52) } }
-              { let __mbt_aa_53 = (now.1 - p.1).abs() <= 120.0 && (now.2 - p.2).abs() <= 60.0; let __mbt_aa_54 : String = "\{at}: the picture stepped from \{dmath::format_double_shortest(p.1)},\{dmath::format_double_shortest(p.2)} to \{dmath::format_double_shortest(now.1)},\{dmath::format_double_shortest(now.2)}"; if !(__mbt_aa_53) { panic("assertion failed at chat_motion_desk_wbtest.mbt:441: " + __mbt_aa_54) } }
+              if !(now.0 == p.0) { panic("assertion failed at chat_motion_desk_wbtest.mbt:440: \{at}: the picture drawn by another node, made again under it") }
+              if !((now.1 - p.1).abs() <= 120.0 && (now.2 - p.2).abs() <= 60.0) { panic("assertion failed at chat_motion_desk_wbtest.mbt:441: \{at}: the picture stepped from \{dmath::format_double_shortest(p.1)},\{dmath::format_double_shortest(p.2)} to \{dmath::format_double_shortest(now.1)},\{dmath::format_double_shortest(now.2)}") }
             }
             Option::None => ()
           }
           was = Some(now)
           t.run_for(dk_frame_ms)
-        }) } else { Option::None } }) { Option::Some(__mbt_gv_55) => __mbt_gv_55, Option::None => { { let __mbt_aa_49 = "\{at}: \{repr_array(collections::arr_map(dk_new_pictures(before), fn(__mbt_dbg_x_0) { repr_tuple([invar_dbg_node_id(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2)]) }))} pictures sent drawn"; panic("abort: fail at chat_motion_desk_wbtest.mbt:437: " + __mbt_aa_49) } } }
+        }) } else { Option::None } }) { Option::Some(v) => v, Option::None => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:437: \{at}: \{repr_array(collections::arr_map(dk_new_pictures(before), fn(e) { repr_tuple([invar_dbg_node_id(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2)]) }))} pictures sent drawn") } } }
       }
     }
-    _ => { { let __mbt_aa_46 = "no composer's field"; panic("abort: fail at chat_motion_desk_wbtest.mbt:403: " + __mbt_aa_46) } }
+    _ => { { panic("abort: fail at chat_motion_desk_wbtest.mbt:403: no composer's field") } }
   }
 }
 
@@ -572,7 +571,7 @@ test "a picture sent with a file, as a host draws it: no row over what comes is 
       let (_, a, _) = frames[i - 1]
       let (at, b, b_twice) = frames[i]
       let (_, c, _) = frames[i + 1]
-      { let __mbt_mit_576 = collections::ordered_map_iter_lazy(a); while true { match (__mbt_mit_576.next)() { Some((k, y)) => {
+      { let it = collections::ordered_map_iter_lazy(a); while true { match (it.next)() { Some((k, y)) => {
         if !collections::ordered_map_contains_mapkey(b, k) && !b_twice.contains(k) && collections::ordered_map_get_mapkey(c, k) is Some(y2) && (y2 - y).abs() < 40.0 {
           gone.push("\{mode}: 「\{k}」 at \{dmath::format_double_shortest(y)} gone @\{dmath::format_double_shortest(dmath::round_half_up(at))}ms, at \{dmath::format_double_shortest(y2)} again the next")
         }
@@ -580,7 +579,7 @@ test "a picture sent with a file, as a host draws it: no row over what comes is 
     }
   }
   if !gone.is_empty() {
-    { let __mbt_aa_56 = "rows let go for a frame: \{gone.length()}, first \{({ let __mbt_ja = collections::array_slice_clamp(gone, 0, collections::cmp_minimum(5, gone.length())); let __mbt_js = StringBuilder(); let mut __mbt_ji = 0; while __mbt_ji < __mbt_ja.length() { if __mbt_ji > 0 { __mbt_js.write_string("; ") }; __mbt_js.write_string(__mbt_ja[__mbt_ji]); __mbt_ji = __mbt_ji + 1 }; __mbt_js.to_string() })}"; panic("abort: fail at chat_motion_desk_wbtest.mbt:550: " + __mbt_aa_56) }
+    panic("abort: fail at chat_motion_desk_wbtest.mbt:550: rows let go for a frame: \{gone.length()}, first \{({ let xs = collections::array_slice_clamp(gone, 0, collections::cmp_minimum(5, gone.length())); let s = StringBuilder(); let mut idx = 0; while idx < xs.length() { if idx > 0 { s.write_string("; ") }; s.write_string(xs[idx]); idx = idx + 1 }; s.to_string() })}")
   }
 }
 
@@ -604,7 +603,7 @@ test "words sent the station takes before they have been on their way a while: �
     let sending = sf::t("web-main.chat.sending")
     let seen = collections::arr_filter(frames, fn(f) { collections::ordered_map_contains_mapkey(f.1, sending) || f.2.contains(sending) })
     if !seen.is_empty() {
-      { let __mbt_aa_57 = "\{name}: \{sending} seen in \{seen.length()} frames, the first @\{dmath::format_double_shortest(dmath::round_half_up(seen[0].0))}ms"; panic("abort: fail at chat_motion_desk_wbtest.mbt:574: " + __mbt_aa_57) }
+      panic("abort: fail at chat_motion_desk_wbtest.mbt:574: \{name}: \{sending} seen in \{seen.length()} frames, the first @\{dmath::format_double_shortest(dmath::round_half_up(seen[0].0))}ms")
     }
   }
 }
@@ -727,7 +726,7 @@ test "words sent fly out of the field with their ground coming in round them as 
 
   }
   if !bad.is_empty() {
-    { let __mbt_aa_58 = "ground round words sent not on their way across: \{bad.length()}, first \{bad[0]}"; panic("abort: fail at chat_motion_desk_wbtest.mbt:718: " + __mbt_aa_58) }
+    panic("abort: fail at chat_motion_desk_wbtest.mbt:718: ground round words sent not on their way across: \{bad.length()}, first \{bad[0]}")
   }
 }
 
@@ -763,7 +762,7 @@ test "words sent the station takes at once: what is under them (its time, 等待
 
   }
   if !bad.is_empty() {
-    { let __mbt_aa_59 = "under words sent not on their way across: \{bad.length()}, first \{bad[0]}"; panic("abort: fail at chat_motion_desk_wbtest.mbt:759: " + __mbt_aa_59) }
+    panic("abort: fail at chat_motion_desk_wbtest.mbt:759: under words sent not on their way across: \{bad.length()}, first \{bad[0]}")
   }
 }
 
@@ -805,7 +804,7 @@ test "a new chat's first words sent, the page made as nodes: they fly from where
       }
     })
     guard path.length() > 2 && field is Some((fx, fy, fw, fh)) else {
-      bad.push("\{name}: the composer \{match (field) { Some(__mbt_dbg_o_0) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_0.0), dmath::format_double_shortest(__mbt_dbg_o_0.1), dmath::format_double_shortest(__mbt_dbg_o_0.2), dmath::format_double_shortest(__mbt_dbg_o_0.3)])), None => "None" }}, drawn by the chat in \{path.length()} frames")
+      bad.push("\{name}: the composer \{match (field) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1), dmath::format_double_shortest(v.2), dmath::format_double_shortest(v.3)])), None => "None" }}, drawn by the chat in \{path.length()} frames")
       continue
     }
     // (set out where they stood: in the composer, not where they rest; and on their way from there, no frame a step)
@@ -827,7 +826,7 @@ test "a new chat's first words sent, the page made as nodes: they fly from where
     }
   }
   if !bad.is_empty() {
-    { let __mbt_aa_60 = "a new chat's first words not flown from its field: \{bad.join("; ")}"; panic("abort: fail at chat_motion_desk_wbtest.mbt:823: " + __mbt_aa_60) }
+    panic("abort: fail at chat_motion_desk_wbtest.mbt:823: a new chat's first words not flown from its field: \{bad.join("; ")}")
   }
 }
 
@@ -879,10 +878,10 @@ test "大屏: a new chat's composer, as its first words are sent, comes down fro
       }
     }
     if !bad.is_empty() {
-      { let __mbt_aa_62 = "\{name}: \{bad.join("; ")}; path \{repr_array(collections::arr_map(collections::arr_map(path, fn(p) { (dmath::round_half_up(p.0), dmath::round_half_up(p.1)) }), fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1)]) }))}"; panic("abort: fail at chat_motion_desk_wbtest.mbt:876: " + __mbt_aa_62) }
+      panic("abort: fail at chat_motion_desk_wbtest.mbt:876: \{name}: \{bad.join("; ")}; path \{repr_array(collections::arr_map(collections::arr_map(path, fn(p) { (dmath::round_half_up(p.0), dmath::round_half_up(p.1)) }), fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1)]) }))}")
     }
   } else {
-    { let __mbt_aa_61 = "\{name}: the composer \{match (field) { Some(__mbt_dbg_o_0) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_0.0), dmath::format_double_shortest(__mbt_dbg_o_0.1), dmath::format_double_shortest(__mbt_dbg_o_0.2), dmath::format_double_shortest(__mbt_dbg_o_0.3)])), None => "None" }}, its hint drawn in \{path.length()} frames"; panic("abort: fail at chat_motion_desk_wbtest.mbt:859: " + __mbt_aa_61) }
+    panic("abort: fail at chat_motion_desk_wbtest.mbt:859: \{name}: the composer \{match (field) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1), dmath::format_double_shortest(v.2), dmath::format_double_shortest(v.3)])), None => "None" }}, its hint drawn in \{path.length()} frames")
   }
 }
 
@@ -928,9 +927,9 @@ test "大屏: a picture sent just after the side panel opened sets out from wher
   match (tile, first) {
     (Some((tx, ty, _, _)), Some((at, x, y, _, _))) =>
     if (x - tx).abs() > 2.0 || (y - ty).abs() > 2.0 {
-      { let __mbt_aa_63 = "\{name}: the tile drawn at (\{dmath::format_double_shortest(tx)}, \{dmath::format_double_shortest(ty)}), the picture set out @\{dmath::format_double_shortest(dmath::round_half_up(at))}ms from (\{dmath::format_double_shortest(x)}, \{dmath::format_double_shortest(y)})"; panic("abort: fail at chat_motion_desk_wbtest.mbt:922: " + __mbt_aa_63) }
+      panic("abort: fail at chat_motion_desk_wbtest.mbt:922: \{name}: the tile drawn at (\{dmath::format_double_shortest(tx)}, \{dmath::format_double_shortest(ty)}), the picture set out @\{dmath::format_double_shortest(dmath::round_half_up(at))}ms from (\{dmath::format_double_shortest(x)}, \{dmath::format_double_shortest(y)})")
     }
-    _ => { let __mbt_aa_64 = "\{name}: the tile \{match (tile) { Some(__mbt_dbg_o_0) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_0.0), dmath::format_double_shortest(__mbt_dbg_o_0.1), dmath::format_double_shortest(__mbt_dbg_o_0.2), dmath::format_double_shortest(__mbt_dbg_o_0.3)])), None => "None" }}, the picture flying \{match (first) { Some(__mbt_dbg_o_0) => repr_some(repr_tuple([dmath::format_double_shortest(__mbt_dbg_o_0.0), dmath::format_double_shortest(__mbt_dbg_o_0.1), dmath::format_double_shortest(__mbt_dbg_o_0.2), dmath::format_double_shortest(__mbt_dbg_o_0.3), dmath::format_double_shortest(__mbt_dbg_o_0.4)])), None => "None" }}"; panic("abort: fail at chat_motion_desk_wbtest.mbt:924: " + __mbt_aa_64) }
+    _ => { panic("abort: fail at chat_motion_desk_wbtest.mbt:924: \{name}: the tile \{match (tile) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1), dmath::format_double_shortest(v.2), dmath::format_double_shortest(v.3)])), None => "None" }}, the picture flying \{match (first) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1), dmath::format_double_shortest(v.2), dmath::format_double_shortest(v.3), dmath::format_double_shortest(v.4)])), None => "None" }}") }
   }
 }
 
@@ -989,7 +988,7 @@ test "a picture, a file and words sent, as a host draws it: the file's card draw
     }
   }
   if !twice.is_empty() {
-    { let __mbt_aa_65 = "what is sent drawn twice: \{twice.length()}, first \{({ let __mbt_ja = collections::array_slice_clamp(twice, 0, collections::cmp_minimum(4, twice.length())); let __mbt_js = StringBuilder(); let mut __mbt_ji = 0; while __mbt_ji < __mbt_ja.length() { if __mbt_ji > 0 { __mbt_js.write_string("; ") }; __mbt_js.write_string(__mbt_ja[__mbt_ji]); __mbt_ji = __mbt_ji + 1 }; __mbt_js.to_string() })}"; panic("abort: fail at chat_motion_desk_wbtest.mbt:983: " + __mbt_aa_65) }
+    panic("abort: fail at chat_motion_desk_wbtest.mbt:983: what is sent drawn twice: \{twice.length()}, first \{({ let xs = collections::array_slice_clamp(twice, 0, collections::cmp_minimum(4, twice.length())); let s = StringBuilder(); let mut i = 0; while i < xs.length() { if i > 0 { s.write_string("; ") }; s.write_string(xs[i]); i = i + 1 }; s.to_string() })}")
   }
 }
 
@@ -1044,10 +1043,10 @@ test "大屏: a video sent flies from its tile in the composer, not drawn first 
       if collections::arr_iter(first).any(fn(p) { (p.0 - tile.0).abs() <= 3.0 && (p.1 - tile.1).abs() <= 3.0 }) {
 
       } else {
-        { let __mbt_aa_67 = "\{name}: no picture set out from the tile at \{repr_tuple([dmath::format_double_shortest(tile.0), dmath::format_double_shortest(tile.1)])}: the tree's first \{repr_array(collections::arr_map(first, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3)]) }))}"; panic("abort: fail at chat_motion_desk_wbtest.mbt:1036: " + __mbt_aa_67) }
+        panic("abort: fail at chat_motion_desk_wbtest.mbt:1036: \{name}: no picture set out from the tile at \{repr_tuple([dmath::format_double_shortest(tile.0), dmath::format_double_shortest(tile.1)])}: the tree's first \{repr_array(collections::arr_map(first, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3)]) }))}")
       }
     }
   } else {
-    { let __mbt_aa_66 = "\{name}: the composer's tiles \{repr_array(collections::arr_map(tiles, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1)]) }))}, the tree's first pictures \{repr_array(collections::arr_map(first, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3)]) }))}"; panic("abort: fail at chat_motion_desk_wbtest.mbt:1031: " + __mbt_aa_66) }
+    panic("abort: fail at chat_motion_desk_wbtest.mbt:1031: \{name}: the composer's tiles \{repr_array(collections::arr_map(tiles, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1)]) }))}, the tree's first pictures \{repr_array(collections::arr_map(first, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3)]) }))}")
   }
 }

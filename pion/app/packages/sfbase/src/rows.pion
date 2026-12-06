@@ -290,7 +290,7 @@ pub fn chats_told_before(name : String, topic : codec::Json) -> Array[(String, c
 /// What the core is told before chat `topic` is asked: how many of its last messages it opens on (`chat.window`), by
 /// the chat as the topic names it (its station, and its session or thread).
 fn chat_told_before(topic : codec::Json) -> Array[(String, codec::Json)] {
-  let (t, station) = match (match topic { codec::Json::Object(t) => match collections::ordered_map_get_mapkey(t, "station") { Option::Some(station) => match station { String(_) => Option::Some((t, station)), _ => Option::None }, _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_1) => __mbt_gv_1, Option::None => { return [] } }
+  let (t, station) = match (match topic { codec::Json::Object(t) => match collections::ordered_map_get_mapkey(t, "station") { Option::Some(station) => match station { String(_) => Option::Some((t, station)), _ => Option::None }, _ => Option::None }, _ => Option::None }) { Option::Some(x) => x, Option::None => { return [] } }
   let rows = chat_first_window(window_tall.v)
   if rows <= 0 {
     return []
@@ -441,7 +441,7 @@ pub fn set_filter_of(src : Source, ws : String, f : String) -> Unit {
     return
   }
   app.filters.put(ws, f)
-  (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_474_40 : Array[(String, codec::Json)] = [("listFilter", codec::Json::Object(({ let __mbt_pairs_474_69 : Array[(String, codec::Json)] = [(ws, codec::Json::String(f))]; collections::ordered_map_from_array(__mbt_pairs_474_69) })))]; collections::ordered_map_from_array(__mbt_pairs_474_40) })), answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("listFilter", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [(ws, codec::Json::String(f))]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) })), answer_unread)
 }
 
 ///|
@@ -491,7 +491,7 @@ pub fn open_listed(view : ChatsView) -> Unit {
       // #n: the n-th row (from 1)
       let nth = if words.starts_with("#") {
         let mut k = 0
-        { let __mbt_s_493 = utf16::exact_view(words, start=1); let __mbt_sn_493 = __mbt_s_493.length(); let mut __mbt_sp_493 = 0; while __mbt_sp_493 < __mbt_sn_493 { let (__mbt_ch_493, __mbt_spn_493) = utf16::cursor_step(__mbt_s_493, __mbt_sp_493); __mbt_sp_493 = __mbt_spn_493; let ch = __mbt_ch_493;
+        { let s = utf16::exact_view(words, start=1); let len = s.length(); let mut at = 0; while at < len { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
           let d = ch.to_int() - 48
           if d >= 0 && d <= 9 {
             k = k * 10 + d
@@ -810,7 +810,7 @@ pub fn stations_at_glance(src : Source, ws : String) -> (sf::GlyphCounts, String
 fn stations_at_glance_now(src : Source, ws : String) -> (sf::GlyphCounts, String) {
   let chats = chats_topic(src, ws)
   let g = settings::field(chats.value, "glyph")
-  let status = src.topic("status", ({ let __mbt_pairs_845_36 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_845_36) })).get().value
+  let status = src.topic("status", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value
   let asleep = settings::flag(g, "asleep")
   let glyph : sf::GlyphCounts = sf::GlyphCounts::{
     online: count(g, "online"),
@@ -838,7 +838,7 @@ pub fn seq_key(station : String, thread : Double, seq : Double) -> String {
 ///|
 /// What is left up long in workspace `ws` as it is asked (the `longJobs` topic): one ask wherever it is read.
 pub fn long_jobs_asked(ws : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_873_3 : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_873_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -897,15 +897,15 @@ pub fn long_stop(station : String, job : Option[codec::Json]) -> (String, codec:
 /// Whether those left up long light the rail's bell (the `longJobs` topic's `lit`: one it has not shown yet, and the
 /// bell lit by them).
 pub fn long_jobs_lit(src : Source, w : Workspace) -> Bool {
-  settings::flag(src.topic("longJobs", ({ let __mbt_pairs_935_30 : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_935_30) })).get().value, "lit")
+  settings::flag(src.topic("longJobs", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value, "lit")
 }
 
 ///|
 /// The bell has shown those left up long: kept, so they no longer light it (`prefs.set {jobsSeen}` with the
 /// `longJobs` topic's `ids`).
 pub fn long_jobs_seen(src : Source, w : Workspace) -> Unit {
-  let ids = settings::field(src.topic("longJobs", ({ let __mbt_pairs_942_41 : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(__mbt_pairs_942_41) })).get().value, "ids").unwrap_or(codec::Json::Array([]))
+  let ids = settings::field(src.topic("longJobs", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value, "ids").unwrap_or(codec::Json::Array([]))
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   m.set(w.id, ids)
-  (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_945_40 : Array[(String, codec::Json)] = [("jobsSeen", codec::Json::Object(m))]; collections::ordered_map_from_array(__mbt_pairs_945_40) })), answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("jobsSeen", codec::Json::Object(m))]; collections::ordered_map_from_array(pairs) })), answer_unread)
 }

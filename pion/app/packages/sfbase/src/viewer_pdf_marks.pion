@@ -286,7 +286,7 @@ pub fn pdf_mark_of(what : PdfPicked) -> String {
 /// The whole numbers `s` says apart by commas from code unit `from` on (up to `until`, -1 its end); none where any is
 /// not one (empty, a sign, too long).
 fn pdf_mark_ints(s : String, from : Int, until? : Int) -> Option[Array[Int]] {
-  let until = match until { Some(__mbt_v) => __mbt_v, None => -1 }
+  let until = match until { Some(v) => v, None => -1 }
 
   let out : Array[Int] = []
   let mut n = 0
@@ -314,7 +314,7 @@ fn pdf_mark_ints(s : String, from : Int, until? : Int) -> Option[Array[Int]] {
 /// What a note's `mark` (from code unit `from`) says it marks (pdf_mark_of); none where it says nothing that can be
 /// (another's, or damaged).
 pub fn pdf_what_of(mark : String, from? : Int) -> Option[PdfPicked] {
-  let from = match from { Some(__mbt_v) => __mbt_v, None => 0 }
+  let from = match from { Some(x) => x, None => 0 }
 
   guard utf16::len(mark) > from + 2 else { return Option::None }
   let kind = utf16::code_unit_at(mark, from).to_int()

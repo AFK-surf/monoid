@@ -95,7 +95,7 @@ fn trouble_kept(src : sfbase::Source, w : sfbase::Workspace, what : String) -> S
 fn trouble_keep(src : sfbase::Source, w : sfbase::Workspace, what : String, words : codec::Json) -> Unit {
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   m.set(w.id + "\n" + what, words)
-  (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_92_40 : Array[(String, codec::Json)] = [("trouble", codec::Json::Object(m))]; collections::ordered_map_from_array(__mbt_pairs_92_40) })), sfbase::answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("trouble", codec::Json::Object(m))]; collections::ordered_map_from_array(pairs) })), sfbase::answer_unread)
 }
 
 ///|
@@ -200,15 +200,15 @@ pub fn open_attention_panel(src : sfbase::Source, w : sfbase::Workspace, from : 
 /// (attention_rows_node) and its foot (attention_foot_node) given what closes it, as `closes` makes that of the
 /// panel's own close. `w`, `side`, `along`, `offset`: beside what opened it (panel_nodes'); `gone` as it closes unsaid.
 fn attention_present(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anchor, title : String, railed : Bool, closes : (() -> Unit) -> () -> Unit, width? : Double, side? : view::Side, along? : view::Along, offset? : Double, tall? : Double, hugs? : Bool, grows? : Bool, foot_style? : ui::Style, gone? : () -> Unit) -> Unit {
-  let width = match width { Some(__mbt_v) => __mbt_v, None => sf::panel_w }
-  let side = match side { Some(__mbt_v) => __mbt_v, None => .Bottom }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => .Start }
-  let offset = match offset { Some(__mbt_v) => __mbt_v, None => sf::panel_offset }
-  let tall = match tall { Some(__mbt_v) => __mbt_v, None => 0.98 }
-  let hugs = match hugs { Some(__mbt_v) => __mbt_v, None => true }
-  let grows = match grows { Some(__mbt_v) => __mbt_v, None => false }
-  let foot_style = match foot_style { Some(__mbt_v) => __mbt_v, None => att_foot }
-  let gone = match gone { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let width = match width { Some(x) => x, None => sf::panel_w }
+  let side = match side { Some(x) => x, None => .Bottom }
+  let along = match along { Some(x) => x, None => .Start }
+  let offset = match offset { Some(x) => x, None => sf::panel_offset }
+  let tall = match tall { Some(x) => x, None => 0.98 }
+  let hugs = match hugs { Some(x) => x, None => true }
+  let grows = match grows { Some(x) => x, None => false }
+  let foot_style = match foot_style { Some(x) => x, None => att_foot }
+  let gone = match gone { Some(x) => x, None => fn() { } }
 
   attention.trouble_seen = Some(trouble_kept(src, w, "seen"))
   let now = station_trouble_words(src, w)
@@ -532,7 +532,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
 /// at its end where it can be let go, while the hand is on the row (always to a finger, which hovers over nothing),
 /// its note its tip. Pressed, `go`.
 fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], go : () -> Unit) -> Unit {
-  let top_gap = match top_gap { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+  let top_gap = match top_gap { Some(v2) => v2, None => fn() { Option::None } }
 
   let v = fn() { Some(i()) }
   // the time, said again as each minute of a login's time left goes (attention_left's)
@@ -619,7 +619,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
 /// 待处理's foot in node `v`: 全部已读 while it lists unread, 通知设置, small words, quiet, in ink
 /// under the hand; following what it lists as that changes.
 fn attention_foot_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, close : () -> Unit, style? : ui::Style) -> Unit {
-  let style = match style { Some(__mbt_v) => __mbt_v, None => att_foot }
+  let style = match style { Some(x) => x, None => att_foot }
 
   v.box(fn(f) {
     sf::style_node(f, fn() { style }, loc="src/sfdesk/attention.mbt:670:5-670:38@stillfail")

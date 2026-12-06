@@ -47,8 +47,8 @@ pub fn copy_out(text : String, said? : String) -> Unit {
 /// Says `words` in the toast from the next frame on (from a call's answer, between frames), with a button of
 /// `action`'s words on it doing `run` ("" none).
 pub fn toast_later(words : String, action? : String, run? : () -> Unit) -> Unit {
-  let action = match action { Some(__mbt_v) => __mbt_v, None => "" }
-  let run = match run { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let action = match action { Some(v) => v, None => "" }
+  let run = match run { Some(v) => v, None => fn() { } }
 
   // (its words, which saying it is, its button and what that does said as one: what reads them never sees one without
   // the others)
@@ -69,12 +69,12 @@ pub fn toast_words() -> String {
 /// rows: an archive), the station's answer said only when it is a no. What `done` says is felt as something done, a
 /// no as something refused. Nothing with MBUI_READONLY=1.
 pub fn act(src : Source, what : String, key : String, call : String, params : codec::Json, done? : String, done_action? : String, done_run? : () -> Unit, at_once? : Bool, ok? : (codec::Json) -> Unit, failed? : () -> Unit) -> Unit {
-  let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
-  let done_action = match done_action { Some(__mbt_v) => __mbt_v, None => "" }
-  let done_run = match done_run { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
-  let ok = match ok { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let done = match done { Some(x) => x, None => "" }
+  let done_action = match done_action { Some(x) => x, None => "" }
+  let done_run = match done_run { Some(x) => x, None => fn() { } }
+  let at_once = match at_once { Some(x) => x, None => false }
+  let ok = match ok { Some(x) => x, None => fn(_) { } }
+  let failed = match failed { Some(x) => x, None => fn() { } }
 
   if src.read_only {
     toast_later(read_only_words)

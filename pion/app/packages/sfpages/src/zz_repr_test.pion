@@ -82,5 +82,5 @@ fn ExcerptSlice::repr(self : ExcerptSlice) -> String {
 
 ///|
 fn ExcerptPlan::repr(self : ExcerptPlan) -> String {
-  repr_struct([("mode", ((self.mode).repr())), ("exceeds_single_limit", self.exceeds_single_limit.to_string()), ("total_chars", self.total_chars.to_string()), ("shown_chars", self.shown_chars.to_string()), ("was_truncated", self.was_truncated.to_string()), ("total_possible_pages", self.total_possible_pages.to_string()), ("cards", repr_array(collections::arr_map(self.cards, fn(__mbt_dr_x_0) { ((__mbt_dr_x_0).repr()) })))])
+  repr_struct([("mode", ((self.mode).repr())), ("exceeds_single_limit", self.exceeds_single_limit.to_string()), ("total_chars", self.total_chars.to_string()), ("shown_chars", self.shown_chars.to_string()), ("was_truncated", self.was_truncated.to_string()), ("total_possible_pages", self.total_possible_pages.to_string()), ("cards", repr_array(collections::arr_map(self.cards, fn(x) { ((x).repr()) })))])
 }

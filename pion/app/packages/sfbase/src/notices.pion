@@ -126,20 +126,20 @@ pub fn push_sync(src : Source, wanted : Option[Bool]) -> Unit {
       "" => ()
       token => {
         let registration : Option[collections::OrderedMap[String, codec::Json]] = match (notice_host.v.service)() {
-          "apns" => Some(({ let __mbt_pairs_143_28 : Array[(String, codec::Json)] = [("kind", codec::Json::String("apns")), ("token", codec::Json::String(token)), ("sandbox", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_143_28) }))
-          "apns-sandbox" => Some(({ let __mbt_pairs_144_36 : Array[(String, codec::Json)] = [("kind", codec::Json::String("apns")), ("token", codec::Json::String(token)), ("sandbox", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_144_36) }))
+          "apns" => Some(({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("apns")), ("token", codec::Json::String(token)), ("sandbox", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))
+          "apns-sandbox" => Some(({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("apns")), ("token", codec::Json::String(token)), ("sandbox", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
           // a browser's: its push subscription as the page has it (`{endpoint, keys}`, web/src/mbui/core.ts)
           // a browser's: its push subscription as the page has it (`{endpoint, keys}`, web/src/mbui/core.ts)
           "web" =>
-          match (match codec::parse_json(token) { Ok(__mbt_ok_5) => Some(__mbt_ok_5), Err(_) => None }) {
+          match (match codec::parse_json(token) { Ok(x) => Some(x), Err(_) => None }) {
             Some(.Object(sub)) =>
             match (collections::ordered_map_get_mapkey(sub, "endpoint"), collections::ordered_map_get_mapkey(sub, "keys")) {
-              (Some(endpoint), Some(keys)) if (match endpoint { String(_) => (match keys { .Object(_) => true, _ => false }), _ => false }) => Some(({ let __mbt_pairs_151_28 : Array[(String, codec::Json)] = [("kind", codec::Json::String("web")), ("endpoint", endpoint), ("keys", keys)]; collections::ordered_map_from_array(__mbt_pairs_151_28) }))
+              (Some(endpoint), Some(keys)) if (match endpoint { String(_) => (match keys { .Object(_) => true, _ => false }), _ => false }) => Some(({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("web")), ("endpoint", endpoint), ("keys", keys)]; collections::ordered_map_from_array(pairs) }))
               _ => Option::None
             }
             _ => Option::None
           }
-          _ => Some(({ let __mbt_pairs_156_23 : Array[(String, codec::Json)] = [("kind", codec::Json::String("fcm")), ("token", codec::Json::String(token))]; collections::ordered_map_from_array(__mbt_pairs_156_23) }))
+          _ => Some(({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("fcm")), ("token", codec::Json::String(token))]; collections::ordered_map_from_array(pairs) }))
         }
         if registration is Some(r) {
           (src.call)("push.register", codec::Json::Object(r), answer_unread)
@@ -152,7 +152,7 @@ pub fn push_sync(src : Source, wanted : Option[Bool]) -> Unit {
 
 ///|
 fn notify_params(workspace : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_169_3 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(workspace))]; collections::ordered_map_from_array(__mbt_pairs_169_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(workspace))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -425,7 +425,7 @@ pub fn seq_of(s : String) -> Double {
   if s == "" {
     return 0.0
   }
-  { let __mbt_s_406 = s; let __mbt_sn_406 = __mbt_s_406.length(); let mut __mbt_sp_406 = 0; while __mbt_sp_406 < __mbt_sn_406 { let (__mbt_ch_406, __mbt_spn_406) = utf16::cursor_step(__mbt_s_406, __mbt_sp_406); __mbt_sp_406 = __mbt_spn_406; let ch = __mbt_ch_406;
+  { let str = s; let len = str.length(); let mut at = 0; while at < len { let (c, next) = utf16::cursor_step(str, at); at = next; let ch = c;
     if ch < '0' || ch > '9' {
       return 0.0
     }

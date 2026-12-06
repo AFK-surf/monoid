@@ -25,7 +25,7 @@ import "utf16"
 /// is), with it the workspace lock's hash to pin (`lock`, "" none: not in safe mode; dropped, the station would go by
 /// the cloud's word and let members in unchecked), the release's channel (a beta app's, the beta's).
 fn local_install_ask(token : String, lock? : String) -> String {
-  let lock = match lock { Some(__mbt_v) => __mbt_v, None => "" }
+  let lock = match lock { Some(v) => v, None => "" }
 
   let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("origin", codec::Json::String(cloud_origin())), ("channel", codec::Json::String(if ui::env("MBUI_BETA") == "1" { "beta" } else { "stable" }))])
   if token != "" {
@@ -115,7 +115,7 @@ pub fn local_station_carry_on() -> Unit {
   }
   let s = match hostapi::app_said("local_station") {
     "" => return
-    j => match codec::parse_json(j) { Ok(__mbt_ok_3) => Some(__mbt_ok_3), Err(_) => None }
+    j => match codec::parse_json(j) { Ok(v) => Some(v), Err(_) => None }
   }
   let workspace = settings::field(s, "workspace")
   let only_that_apps = settings::text(workspace, "id") != "" &&

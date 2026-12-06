@@ -28,7 +28,7 @@ fn fields_kept(v : codec::Json, keep : Array[String]) -> codec::Json {
   match v {
     codec::Json::Object(o) => {
       let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      { let __mbt_mit_30 = collections::ordered_map_iter_lazy(o); while true { match (__mbt_mit_30.next)() { Some((k, x)) => {
+      { let it = collections::ordered_map_iter_lazy(o); while true { match (it.next)() { Some((k, x)) => {
         if keep.contains(k) {
           m.set(k, x)
         }
@@ -64,7 +64,7 @@ fn fields_dropped(v : codec::Json, drop : Array[String]) -> codec::Json {
   match v {
     codec::Json::Object(o) => {
       let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      { let __mbt_mit_66 = collections::ordered_map_iter_lazy(o); while true { match (__mbt_mit_66.next)() { Some((k, x)) => {
+      { let it = collections::ordered_map_iter_lazy(o); while true { match (it.next)() { Some((k, x)) => {
         if !drop.contains(k) {
           m.set(k, x)
         }
@@ -143,7 +143,7 @@ fn ago_said(time : codec::Json) -> codec::Json {
   match time {
     codec::Json::Object(o) => {
       let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      { let __mbt_mit_151 = collections::ordered_map_iter_lazy(o); while true { match (__mbt_mit_151.next)() { Some((k, x)) => {
+      { let it = collections::ordered_map_iter_lazy(o); while true { match (it.next)() { Some((k, x)) => {
         m.set(k, fields_kept(x, ["ago"]))
       }, None => break } } }
       codec::Json::Object(m)
