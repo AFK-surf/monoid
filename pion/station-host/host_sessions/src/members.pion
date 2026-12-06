@@ -199,7 +199,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
           Ok(_) => {
             record_owner_active(owner, author, clock_now_ms(w), ws=ws)
             let r = message(w, db, owner.data, thread_id, ask.body, author, events=Some(events))
-            drain_archived(w, db, owner, remoting, passwords, connects)
+            drain_archived(w, db, owner, remoting, passwords, connects, devices=devices)
             ask.answer(r.status, "application/json", r.body)
             if r.status == 200 {
               match deliver_pending(w, s, engine, db, owner) {

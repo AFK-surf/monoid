@@ -530,7 +530,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 if answered_now(ask,machine.route(w,owner,waits,ask)) { return }
                 let raw_r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=ops.updates,previews=Some(previews)) { Some(x) => x; None => return }
                 // (what an archived session forwarded closed before it is answered: told the plane first, in order)
-                drain_archived(w,db,owner,remoting,passwords,connects)
+                drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
                 ask.answer_projected(raw_r.status, "application/json", raw_r.body, once_compat_project)
                 if raw_r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               })
@@ -889,7 +889,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     }
                   }
                 }
-                drain_archived(w,db,owner,remoting,passwords,connects)
+                drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
                 let _ = done.send(r)
                 if r.status == 200 && owner.inbox_changed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               }
