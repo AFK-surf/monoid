@@ -109,7 +109,8 @@ pub struct LocalOutbox {
   queued_overlays : Array[ChangingOverlay]
   in_flight_threads : Map[String, String]
   delivering_threads : Map[String, String]
-  in_flight_pending : Map[String, Bool]
+  in_flight_pending : Map[String, Int]
+  mut first_flight_seq : Int
   in_flight_overlays : Map[String, (Int64, Int)]
   station_epochs : Map[String, Int64]
   mut on_moved_reply : (String, String) -> Unit
@@ -197,6 +198,7 @@ pub fn LocalOutbox::new(
     in_flight_threads: Map::new(),
     delivering_threads: Map::new(),
     in_flight_pending: Map::new(),
+    first_flight_seq: 0,
     in_flight_overlays: Map::new(),
     station_epochs: Map::new(),
     on_moved_reply: fn(_station : String, _session : String) -> Unit {},

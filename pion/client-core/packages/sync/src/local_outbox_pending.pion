@@ -688,7 +688,7 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
       return
     }
   }
-  self.in_flight_pending.set(pk, true)
+  self.in_flight_pending.set(pk, 0)
   let req_fn = transport.request_k
   let send_epoch = self.station_epoch(op.station)
   let body_json = match op.ask {

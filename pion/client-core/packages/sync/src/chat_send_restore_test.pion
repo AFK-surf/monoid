@@ -333,3 +333,88 @@ test "core-flows: first retry writes the thread again if the binding transaction
   let _ = rt.run_ready()
   ch_must(station.count("POST", "/threads/9/messages") == 1, "the committed binding releases its first message")
 }
+
+test "core-flows: station move sync keeps failed first messages behind the destination queue" {
+  for live in [true, false] {
+    let rt = effect::Runtime::new()
+    let source = ChStation::new()
+    let destination = ChStation::new()
+    let db = SimAccountDb::new(rt)
+    let from = ch_st("st1")
+    let there = ch_st("st2")
+    let core = ch_core(rt, source, backing=Some(db))
+    core.register_station_transport(there, destination.transport(), workspace=CH_WS)
+    let fields = ",\"session\":\"moved-first\",\"text\":"
+    let incoming = ch_s(ch_ok(core, 51, "chat.send", b6b_params(from, fields=fields + "\"incoming\"")), "id")
+    let existing = ch_s(ch_ok(core, 52, "chat.send", b6b_params(there, fields=fields + "\"existing\"")), "id")
+    let _ = rt.run_ready()
+    source.answer("POST", "/threads", 503, "{}")
+    destination.answer("POST", "/threads", 503, "{}")
+    let _ = rt.run_ready()
+
+    let moved = "{\"session\":\"moved-first\",\"station\":\"st2\",\"thread\":null,\"there\":9}"
+    if live {
+      b6b_event(core, "chat-moved", moved)
+    } else {
+      core.read_chat_moves(from)
+      let _ = rt.run_ready()
+      source.answer("GET", "/moved?after=&limit=500", 200, "{\"moved\":[" + moved + "],\"complete\":true}")
+      let _ = rt.run_ready()
+    }
+    ch_must(destination.count("POST", "/threads") == 1, "move sync leaves a failed first queue waiting for manual retry")
+    core.stop()
+
+    let old = ChStation::new()
+    let dest = ChStation::new()
+    let reopened = ch_core(rt, old, backing=Some(db))
+    reopened.register_station_transport(there, dest.transport(), workspace=CH_WS)
+    let shown = present::cj_arr(ch_topic(reopened, 53, b6b_params(from, fields=",\"topic\":\"chat\",\"session\":\"moved-first\"")), "outbox")
+    ch_must(shown.length() == 2, "a first send failed before the station move still appears after reopening")
+    ch_must(ch_s(shown[0], "id") == existing && ch_s(shown[1], "id") == incoming,
+      "destination backlog comes before the moved first messages")
+    let retry = ",\"session\":\"moved-first\",\"id\":\"" + ch_s(shown[1], "id") + "\""
+    let _ = ch_ok(reopened, 54, "chat.retry", b6b_params(from, fields=retry))
+    let _ = rt.run_ready()
+    ch_must(old.count("POST", "/threads") == 0 && dest.count("POST", "/threads") == 1, "retry asks the destination for its thread")
+    dest.answer("POST", "/threads", 200, "{\"id\":9,\"sessions\":[{\"session\":\"moved-first\"}]}")
+    let _ = rt.run_ready()
+    ch_must(dest.body_of("POST", "/threads/9/messages").contains(existing), "the station receives its earlier message first")
+    dest.answer("POST", "/threads/9/messages", 200, "{\"n\":1}")
+    let _ = rt.run_ready()
+    ch_must(dest.body_of("POST", "/threads/9/messages").contains(incoming), "the station then receives the moved message with its original key")
+    reopened.stop()
+  }
+}
+
+test "core-flows: a thread reads only its own first queue even with unrelated queues on disk" {
+  let counts : Array[Int] = []
+  for unrelated in [0, 50] {
+    let rt = effect::Runtime::new()
+    let station = ChStation::new()
+    let db = SimAccountDb::new(rt)
+    let addr = ch_st("st1")
+    let first = "{\"queue\":[{\"id\":\"kept\",\"clientKey\":\"kept\",\"text\":\"waiting\",\"state\":\"failed\"}],\"making\":false}"
+    db.threads.set(addr + ":9", "{\"id\":9,\"sessions\":[{\"session\":\"visible\"}]}")
+    db.first_rows.set(first_sends_key(addr, "visible"), (addr, "visible", first))
+    for i in 0..<unrelated {
+      let sk = "unrelated-" + i.to_string()
+      db.first_rows.set(first_sends_key(addr, sk), (addr, sk, first))
+    }
+    let core = ch_core(rt, station, backing=Some(db))
+    let before = db.ran.length()
+    let view = ch_topic(core, 55, b6b_params(addr, fields=",\"topic\":\"chat\",\"thread\":9"))
+    let shown = present::cj_arr(view, "outbox")
+    ch_must(shown.length() == 1 && ch_s(shown[0], "id") == "kept", "the thread still shows its own first message")
+    let (statements, writes, _) = db.counts_since(before)
+    ch_must(writes == 0, "reading the thread does not write SQLite")
+    let mut point_reads = 0
+    for i in before..<db.ran.length() {
+      ch_must(db.ran[i] != FIRST_AT_STATION, "the thread never lists the station's first queues")
+      if db.ran[i] == FIRST_ONE { point_reads += 1 }
+    }
+    ch_must(point_reads == 1, "the target session needs exactly one first-row read")
+    counts.push(statements)
+    core.stop()
+  }
+  ch_must(counts[0] == counts[1], "50 unrelated first queues add zero SQLite reads")
+}

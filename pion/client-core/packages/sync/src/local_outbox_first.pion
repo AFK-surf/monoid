@@ -1,6 +1,7 @@
 // Messages for a session with no thread yet are kept in the shared `first` table.
 import "base_codec"
 import "effect"
+import "present"
 import "sql"
 import "store"
 
@@ -123,18 +124,36 @@ fn LocalOutbox::load_first_send(self : LocalOutbox, station : String, session : 
 
 fn ClientCore::first_sends_for_chat(self : ClientCore, station : String, thread : Option[Int], session : Option[String]) -> Array[FirstChatSends] {
   let local = self.local_outbox
-  let found : Array[FirstChatSends] = []
-  if let Some(sk) = session {
-    let _ = local.load_first_send(station, sk)
-    if let Some(first) = local.first_sends.get(first_sends_key(station, sk)) { found.push(first) }
-  }
-  if thread.is_none() || session.is_some() { return found }
-  local.load_first_station(station)
-  for key in local.first_sends.keys() {
-    if let Some(first) = local.first_sends.get(key) {
-      if first.station == station && (first.thread == thread || (first.thread.is_none() && self.lookup_thread_for_session(station, first.session) == thread)) {
-        found.push(first)
+  let keys : Array[String] = []
+  match (session, thread) {
+    (Some(sk), _) => keys.push(sk)
+    (None, Some(th)) => {
+      match store::get_thread(self.db, station, th) {
+        sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
+          base_codec::JsonParseResult::Ok(j) => {
+            if let Some(sk) = proto_str(j, "session") { keys.push(sk) }
+            for agent in present::cj_arr(j, "sessions") {
+              let sk = j_str(agent, "session", fallback=j_str(agent, "key"))
+              if sk != "" && !keys.contains(sk) { keys.push(sk) }
+            }
+          }
+          _ => ()
+        }
+        _ => ()
       }
+      match self.lookup_session_for_thread(station, th) {
+        Some(sk) if !keys.contains(sk) => keys.push(sk)
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  let found : Array[FirstChatSends] = []
+  for sk in keys {
+    let _ = local.load_first_send(station, sk)
+    match local.first_sends.get(first_sends_key(station, sk)) {
+      Some(first) if session.is_some() || first.thread.is_none() || first.thread == thread => found.push(first)
+      _ => ()
     }
   }
   found
@@ -160,7 +179,15 @@ fn LocalOutbox::flush_first_sends(self : LocalOutbox, rt : effect::Runtime, stat
   if station is Some(st) { self.load_first_station(st) }
   for key in self.first_sends.keys() {
     match self.first_sends.get(key) {
-      Some(first) if station.is_none() || station == Some(first.station) => self.dispatch_first_sends(rt, first)
+      Some(first) if station.is_none() || station == Some(first.station) => {
+        match store::resolve_chat_now(self.db, first.station, first.session) {
+          sql::SqlResult::Ok(Some(dest)) if (self.may_dispatch_first)(dest.station) => {
+            let _ = self.move_chat_work(rt, first.station, first.session, first.thread, dest)
+          }
+          sql::SqlResult::Ok(None) => self.dispatch_first_sends(rt, first)
+          _ => ()
+        }
+      }
       _ => ()
     }
   }
@@ -193,9 +220,11 @@ fn LocalOutbox::dispatch_first_sends(self : LocalOutbox, rt : effect::Runtime, f
   let body = base_codec::json_stringify(req.body.unwrap_or(base_codec::json_null())).to_bytes()
   let epoch = self.station_epoch(st)
   self.station_epochs.set(st, epoch)
-  self.in_flight_pending.set(key, true)
+  self.first_flight_seq += 1
+  let flight = self.first_flight_seq
+  self.in_flight_pending.set(key, flight)
   let _ = rt.fork_quiet_named("first-chat:" + st + ":" + sk, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    if self.station_epoch(st) != epoch {
+    if self.station_epoch(st) != epoch || self.in_flight_pending.get(key) != Some(flight) {
       done(effect::Exit::Succeeded(()))
       return
     }
@@ -205,13 +234,13 @@ fn LocalOutbox::dispatch_first_sends(self : LocalOutbox, rt : effect::Runtime, f
       return
     }
     (transport.request_k)(req.method, req.path, [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
-      if self.station_epoch(st) == epoch {
+      if self.station_epoch(st) == epoch && self.in_flight_pending.get(key) == Some(flight) {
         self.in_flight_pending.remove(key)
         match (self.first_sends.get(key), ex) {
           (Some(current), effect::Exit::Succeeded(reply)) if reply.status >= 200 && reply.status < 300 =>
           self.first_thread_made(rt, current, reply.body)
           (Some(current), effect::Exit::Succeeded(reply)) => {
-            if !self.follow_first_move(rt, current, reply) {
+            if !self.follow_moved_reply(rt, st, reply, first_session=Some(sk)) {
               let (_, why) = parse_station_error(reply.body, reply.status)
               self.first_sends_failed(current, why)
             }
@@ -226,73 +255,36 @@ fn LocalOutbox::dispatch_first_sends(self : LocalOutbox, rt : effect::Runtime, f
   })
 }
 
-/// Keep the redirect and the first queue together so a restart always sees the same destination and messages.
-fn LocalOutbox::follow_first_move(self : LocalOutbox, rt : effect::Runtime, first : FirstChatSends, reply : HttpReply) -> Bool {
-  let session = first.session
-  let dest = match moved_reply_of(first.station, reply) {
-    Some((moved_session, to)) if moved_session == session => to
-    _ => return false
+/// Write both ends of a first queue in the transaction that moves the rest of the chat's work.
+fn LocalOutbox::move_first_in_burst(self : LocalOutbox, b : sql::Burst, from : FirstChatSends, dest : store::ChatLocation, retry : Bool) -> sql::SqlResult[(FirstChatSends, FirstChatSends)] {
+  match self.load_first_send(dest.station, dest.session) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
   }
-  let from = base_codec::json_str(first.station)
-  let sk = base_codec::json_str(session)
-  let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[FirstChatSends]] {
-    let target = match store::resolve_chat_now(self.db, dest.station, session) {
-      sql::SqlResult::Ok(Some(t)) => t.station
-      sql::SqlResult::Ok(None) => match store::get_moved(self.db, dest.station, session) {
-        sql::SqlResult::Ok(None) => dest.station
-        sql::SqlResult::Ok(Some(_)) => return sql::SqlResult::Ok(None)
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      }
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  let existing = self.first_sends.get(first_sends_key(dest.station, dest.session))
+  let there = existing.unwrap_or(FirstChatSends::{ ..from, station: dest.station, session: dest.session, queue: [], thread: None })
+  let queue = there.queue.copy()
+  let ids : Map[String, Bool] = Map::new()
+  for item in queue { ids.set(j_str(item, "id"), true) }
+  for item in from.queue {
+    let key = j_str(item, "id")
+    if ids.get(key).is_none() {
+      queue.push(item)
+      ids.set(key, true)
     }
-    if target == first.station { return sql::SqlResult::Ok(None) }
-    match self.load_first_send(target, session) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    let queue = first.queue.copy()
-    let mut thread : Option[Int] = None
-    match self.first_sends.get(first_sends_key(target, session)) {
-      Some(there) => {
-        let ids : Map[String, Bool] = Map::new()
-        for item in queue { ids.set(j_str(item, "id"), true) }
-        for item in there.queue {
-          if ids.get(j_str(item, "id")).is_none() { queue.push(item) }
-        }
-        thread = there.thread
-      }
-      None => ()
-    }
-    let next = FirstChatSends::{ station: target, session, queue: queue_marked(queue, "sending", None, false), making: true, failed: None, thread }
-    match store::put_moved_in_burst(b, first.station, session, Some(dest)) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    match b.run(FIRST_PUT, params=[base_codec::json_str(target), sk, base_codec::json_str(first_sends_json(next))]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    match b.run(FIRST_DELETE, params=[from, sk]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      _ => sql::SqlResult::Ok(Some(next))
-    }
-  })
-  match result {
-    sql::SqlResult::Ok(Some(next)) => {
-      (self.on_moved_reply)(first.station, session)
-      if (self.move_draft)(first.station, next.station, session) {
-        self.outbox.tell(CoreEvent::OverlayApplied(first.station, session, "draft"))
-      }
-      let target = store::ChatLocation::{ station: next.station, session, thread: next.thread }
-      for m in first.queue { self.retarget_send(self.send_trace_id(first.station, j_str(m, "id")), target) }
-      self.publish_first_sends(FirstChatSends::{ ..first, queue: [], making: false, failed: None })
-      self.publish_first_sends(next)
-      self.outbox.tell(CoreEvent::ChatsChanged(first.station, [session]))
-      self.outbox.tell(CoreEvent::ChatsChanged(next.station, [session]))
-      self.dispatch_first_sends(rt, next)
-      true
-    }
-    _ => false
+  }
+  let next = if retry {
+    FirstChatSends::{ ..there, queue: queue_marked(queue, "sending", None, false), making: true, failed: None }
+  } else {
+    FirstChatSends::{ ..there, queue }
+  }
+  match b.run(FIRST_PUT, params=[base_codec::json_str(next.station), base_codec::json_str(next.session), base_codec::json_str(first_sends_json(next))]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  match b.run(FIRST_DELETE, params=[base_codec::json_str(from.station), base_codec::json_str(from.session)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok((from, next))
   }
 }
 
@@ -311,7 +303,10 @@ fn LocalOutbox::first_thread_made(self : LocalOutbox, rt : effect::Runtime, firs
   }
   let bound = FirstChatSends::{ ..first, thread: Some(thread) }
   match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match put_thread_in_burst(b, station, answer, None) {
+    let record = if proto_str(answer, "session").is_none() && present::cj_arr(answer, "sessions").length() == 0 {
+      j_set_field(answer, "session", base_codec::json_str(first.session))
+    } else { answer }
+    match put_thread_in_burst(b, station, record, None) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -383,7 +378,10 @@ fn LocalOutbox::edit_first_send(self : LocalOutbox, rt : effect::Runtime, statio
   }
   match self.keep_first_sends(next) {
     sql::SqlResult::Ok(_) => {
-      for message in dropped { (self.on_uploads_sent)(upload_ids_of(message)) }
+      for message in dropped {
+        (self.on_uploads_sent)(upload_ids_of(message))
+        self.send_failed(station, j_str(message, "id"))
+      }
       if retry { self.dispatch_first_sends(rt, next) }
       sql::SqlResult::Ok(())
     }
