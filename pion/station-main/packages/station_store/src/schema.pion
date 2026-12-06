@@ -614,6 +614,29 @@ fn add_letters_table(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
 // Intentional divergence from Node `schema.ts:1655`: Pion seeds `thread_state` via `GROUP BY thread`
 // without requiring `entries_said`, so large older stores (>= 64 entries) avoid a synchronous full-table
 // index build here and defer to `add_said_index` -> `legacy_said*` in `run_v13_migrations`.
+/// Bounded initial population of `session_first` (`station/src/store/schema.ts` `SESSION_FIRST_INITIAL`):
+/// seeks each session's threads via `deliveries_session` without scanning whole delivery history.
+let SESSION_FIRST_INITIAL_SQL : String =
+"WITH RECURSIVE first_sessions(session) AS (" +
+"  VALUES ((SELECT session FROM deliveries INDEXED BY deliveries_session ORDER BY session LIMIT 1))" +
+"  UNION ALL" +
+"  SELECT (SELECT session FROM deliveries INDEXED BY deliveries_session WHERE session > first_sessions.session ORDER BY session LIMIT 1)" +
+"    FROM first_sessions WHERE session IS NOT NULL" +
+") " +
+"INSERT INTO session_first (session, thread, n) " +
+"SELECT s.session, d.thread, d.n FROM first_sessions s " +
+"CROSS JOIN deliveries d ON d.rowid = COALESCE(" +
+"  (SELECT MIN(seq) FROM (SELECT rowid AS seq FROM deliveries INDEXED BY deliveries_session WHERE session = s.session LIMIT 65) HAVING COUNT(*) <= 64)," +
+"  (SELECT rowid FROM deliveries WHERE rowid = (SELECT MIN(rowid) FROM deliveries) AND session = s.session)," +
+"  (WITH RECURSIVE first_threads(thread) AS (" +
+"    VALUES ((SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = s.session ORDER BY thread LIMIT 1))" +
+"    UNION ALL" +
+"    SELECT (SELECT thread FROM deliveries INDEXED BY deliveries_session WHERE session = s.session AND thread > first_threads.thread ORDER BY thread LIMIT 1)" +
+"      FROM first_threads WHERE thread IS NOT NULL" +
+"  ) SELECT MIN((SELECT rowid FROM deliveries INDEXED BY deliveries_session WHERE session = s.session AND thread = first_threads.thread ORDER BY rowid LIMIT 1)) FROM first_threads WHERE thread IS NOT NULL)" +
+") " +
+"WHERE s.session IS NOT NULL"
+
 fn add_list_state(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   let made = match db.has_schema("table", "thread_state") {
     Ok(v) => v
@@ -646,6 +669,7 @@ fn add_list_state(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       " MIN(CASE WHEN kind = 'message' AND author_kind = 'person' THEN n END)," +
       " COUNT(CASE WHEN kind = 'message' AND letter IS NOT NULL THEN 1 END) FROM entries GROUP BY thread;" +
       "INSERT INTO thread_people SELECT thread, author, MIN(n) FROM entries WHERE kind = 'message' AND author_kind = 'person' GROUP BY thread, author;" +
+      SESSION_FIRST_INITIAL_SQL + ";" +
       "CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN INSERT INTO thread_state VALUES (NEW.thread, NEW.n, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NULL THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' THEN NEW.n END, CASE WHEN NEW.kind = 'message' AND NEW.letter IS NOT NULL THEN 1 ELSE 0 END) ON CONFLICT (thread) DO UPDATE SET last_n = MAX(last_n, excluded.last_n), said_n = CASE WHEN excluded.said_n IS NULL THEN said_n WHEN said_n IS NULL THEN excluded.said_n ELSE MAX(said_n, excluded.said_n) END, person_n = CASE WHEN excluded.person_n IS NULL THEN person_n WHEN person_n IS NULL THEN excluded.person_n ELSE MIN(person_n, excluded.person_n) END, letters = letters + excluded.letters; INSERT INTO thread_people SELECT NEW.thread, NEW.author, NEW.n WHERE NEW.kind = 'message' AND NEW.author_kind = 'person' ON CONFLICT (thread, author) DO UPDATE SET first_n = MIN(first_n, excluded.first_n); END;" +
       "CREATE TRIGGER thread_state_drop AFTER DELETE ON entries BEGIN DELETE FROM thread_state WHERE thread = OLD.thread; DELETE FROM thread_people WHERE thread = OLD.thread; END;" +
       session_first_add +

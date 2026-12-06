@@ -57,6 +57,13 @@ fn overlay_fingerprint(ov : ChatChangeOverlay, has_draft : Bool) -> String {
   r + "|" + p + "|" + pa + "|" + a + "|" + hidden + "|" + dismiss + "|" + d + "|" + c
 }
 
+fn is_changing_row_kind(kind : String) -> Bool {
+  kind == "rename" || kind == "chat.rename" ||
+  kind == "pin" || kind == "chat.pin" ||
+  kind == "archive" || kind == "chat.archive" || kind == "chat.unarchive" ||
+  kind == "classify"
+}
+
 fn collect_changing_overlays(
   rows : Array[store::ChangingRow],
 ) -> (Map[String, ChatChangeOverlay], Map[Int, ChatChangeOverlay]) {
@@ -67,7 +74,7 @@ fn collect_changing_overlays(
     let name = j_str(j, "kind")
     let kind = if name.starts_with("chat.") { name.slice(5, name.length()) } else { name }
     let body = base_codec::json_get(j, "body").unwrap_or(j)
-    if kind != "rename" && kind != "pin" && kind != "archive" && kind != "classify" && kind != "hide" && kind != "decision.dismiss" {
+    if kind != "rename" && kind != "pin" && kind != "archive" && kind != "unarchive" && kind != "classify" && kind != "hide" && kind != "decision.dismiss" {
       continue
     }
     let apply_to = fn(prev : ChatChangeOverlay) -> ChatChangeOverlay {
@@ -78,14 +85,21 @@ fn collect_changing_overlays(
       let mut hidden = prev.hidden_override
       let dismissed = prev.dismissed.copy()
       if kind == "rename" {
-        match j_opt_str_any(body, "title") {
-          Some(t) => {
-            title = Some(t)
+        match j_opt_str_any(j, "title") {
+          Some(t) => title = Some(t)
+          None => match j_opt_str_any(body, "title") {
+            Some(t) => title = Some(t)
+            None => match base_codec::json_get(body, "title") {
+              Some(base_codec::Json::Null) => title = Some("")
+              _ => ()
+            }
           }
-          None => ()
         }
       } else if kind == "pin" {
-        let on = if name == "chat.pin" { j_str(j, "method") == "PUT" } else { j_bool(j, "pinned") }
+        let on = match base_codec::json_get(j, "pinned") {
+          Some(base_codec::Json::Bool(b)) => b
+          _ => if name == "chat.pin" { j_str(j, "method") == "PUT" } else { j_bool(j, "pinned") }
+        }
         pin = Some(on)
         if on {
           pat = match j_opt_int64(j, "pinnedAt") {
@@ -95,8 +109,12 @@ fn collect_changing_overlays(
         } else {
           pat = None
         }
-      } else if kind == "archive" {
-        arch = Some(if name == "chat.archive" { j_str(j, "method") == "POST" } else { j_bool(j, "archived") })
+      } else if kind == "archive" || kind == "unarchive" {
+        let arch_on = match base_codec::json_get(j, "archived") {
+          Some(base_codec::Json::Bool(b)) => b
+          _ => if kind == "unarchive" { false } else if name == "chat.archive" { j_str(j, "method") == "POST" } else { j_bool(j, "archived") }
+        }
+        arch = Some(arch_on)
       } else if kind == "hide" {
         hidden = j_opt_bool(body, "hidden")
       } else if kind == "decision.dismiss" {
@@ -131,6 +149,16 @@ fn collect_changing_overlays(
         by_id.set(sess, apply_to(cur))
       }
       None => ()
+    }
+    match j_opt_str(j, "chat") {
+      Some(ch) if ch.length() > 0 && !ch.starts_with("thread:") => {
+        let cur = match by_id.get(ch) {
+          Some(x) => x
+          None => empty_change_overlay()
+        }
+        by_id.set(ch, apply_to(cur))
+      }
+      _ => ()
     }
     match j_opt_int(j, "thread") {
       Some(th) => {

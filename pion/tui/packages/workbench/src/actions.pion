@@ -1,0 +1,69 @@
+import "mbt_compat"
+import "richtext"
+
+/// The host owns Core lease and call lifetimes, as well as terminal and OS I/O.
+/// Parameters are complete JSON objects. The host returns the original parameters
+/// alongside the answer so stale asynchronous responses can be ignored.
+pub enum Action {
+  CallOp(String, String)
+  Subscribe(String, String)
+  Unsubscribe(String, String)
+  OpenExternalEditor(String)
+  CopyOsc52(String)
+  OpenExternalUrl(String)
+  OpenSurface(String)
+  OpenCardInWeb(Int64)
+  Suspend
+  BeginAuth
+  SubmitAuthCallback(String)
+  CancelAuth
+  StartSafeModePair
+  SubmitPairCode(String)
+  Quit
+}
+
+fn object(fields : Array[(String, mbt_compat::MbtJson)]) -> mbt_compat::MbtJson {
+  mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array(fields))
+}
+
+fn encode(fields : Array[(String, mbt_compat::MbtJson)]) -> String { object(fields).stringify() }
+fn str(text : String) -> mbt_compat::MbtJson { mbt_compat::MbtJson::String(text) }
+fn int(n : Int64) -> mbt_compat::MbtJson { mbt_compat::MbtJson::Number(n.to_double(), Some(n.to_string())) }
+fn bool(on : Bool) -> mbt_compat::MbtJson { if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False } }
+fn field(value : mbt_compat::MbtJson, key : String) -> mbt_compat::MbtJson { richtext::field(value, key) }
+fn words(value : mbt_compat::MbtJson, key : String) -> String { richtext::string(field(value, key)) }
+fn list(value : mbt_compat::MbtJson, key : String) -> Array[mbt_compat::MbtJson] { richtext::items(field(value, key)) }
+fn number(value : mbt_compat::MbtJson, key : String) -> Int64 { richtext::number(field(value, key), 0L) }
+fn flag(value : mbt_compat::MbtJson, key : String) -> Bool { richtext::flag(field(value, key)) }
+fn first(a : String, b : String) -> String { if a == "" { b } else { a } }
+fn call(name : String, params : Array[(String, mbt_compat::MbtJson)]) -> Action { Action::CallOp(name, encode(params)) }
+fn sub(name : String, params : Array[(String, mbt_compat::MbtJson)]) -> Action { Action::Subscribe(name, encode(params)) }
+fn drop(name : String, params : Array[(String, mbt_compat::MbtJson)]) -> Action { Action::Unsubscribe(name, encode(params)) }
+
+fn http_url(url : String) -> Bool {
+  if !url.starts_with("https://") && !url.starts_with("http://") { return false }
+  for i in 0..<url.length() {
+    let byte = url.code_unit_at(i)
+    if byte <= 32 || byte >= 127 { return false }
+  }
+  true
+}
+
+pub struct ChatTarget {
+  pub station : String
+  pub session : String
+  pub thread : Int64
+}
+
+fn ChatTarget::params(self : ChatTarget) -> Array[(String, mbt_compat::MbtJson)] {
+  if self.thread > 0L { [("station", str(self.station)), ("thread", int(self.thread))] }
+  else { [("station", str(self.station)), ("session", str(self.session))] }
+}
+
+fn target_of(row : mbt_compat::MbtJson) -> ChatTarget {
+  ChatTarget::{station: words(row, "station"), session: words(row, "session"), thread: number(row, "thread")}
+}
+
+fn same_target(a : ChatTarget, b : ChatTarget) -> Bool {
+  a.station == b.station && (if a.thread > 0L && b.thread > 0L { a.thread == b.thread } else { a.session != "" && a.session == b.session })
+}

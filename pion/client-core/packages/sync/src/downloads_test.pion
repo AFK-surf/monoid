@@ -270,6 +270,37 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     }
     return shell::AskResult::Ok(base_codec::json_int(1))
   }
+  if q == KEPT_RENAME {
+    let to_id = p_str(p, 0)
+    let kind_j = p[1]
+    let used_j = p[2]
+    let from_id = p_str(p, 3)
+    match self.kept.get(from_id) {
+      Some(r) => {
+        self.kept.remove(from_id)
+        self.kept.set(to_id, [kind_j, r[1], r[2], r[3], used_j])
+      }
+      None => ()
+    }
+    return shell::AskResult::Ok(base_codec::json_int(1))
+  }
+  if q == KEPT_PART_RENAME {
+    let to_id = p_str(p, 0)
+    let from_id = p_str(p, 1)
+    for i in 0..<self.parts.length() {
+      if self.parts[i].id == from_id {
+        let pr = self.parts[i]
+        self.parts[i] = KeptPartRow::{ id: to_id, at: pr.at, length: pr.length, key: pr.key }
+      }
+    }
+    return shell::AskResult::Ok(base_codec::json_int(1))
+  }
+  if q == KEPT_HAS_SAVED {
+    return match self.saved.get(p_str(p, 0)) {
+      Some(_) => kj_rows([[base_codec::json_int(1)]])
+      None => kj_rows(none)
+    }
+  }
   if q == KEPT_PARTS_ON {
     let ps = self.parts_of(p_str(p, 0))
     let at = p_int64(p, 1)
@@ -496,6 +527,23 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
       }
     }
     return kj_rows(rows)
+  }
+  if q == "SELECT coalesce(sum(p.length), 0) FROM part p JOIN kept k ON k.id = p.id WHERE k.kind != 'chat'" {
+    let mut sum = 0L
+    let ids = self.kept.keys()
+    for i in 0..<ids.length() {
+      let kind = match self.kept.get(ids[i]) {
+        Some(r) => if r.length() > 0 { sql::col_text(r, 0) } else { "" }
+        None => ""
+      }
+      if kind != "chat" {
+        let ps = self.parts_of(ids[i])
+        for j in 0..<ps.length() {
+          sum += ps[j].length
+        }
+      }
+    }
+    return kj_rows([[base_codec::json_int64(sum)]])
   }
   if q == KEPT_NOT_CHATS || q == KEPT_CHAT_BETWEEN {
     let rows : Array[Array[base_codec::Json]] = []

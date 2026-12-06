@@ -440,18 +440,11 @@
     },
     {
       "ts_file": "station/test/cli-lock-code.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_rules_bridge/src/station_rules_bridge_test.pion",
-          "test": "cross-verified Node vectors: short_code, entry_hash, genesis, apply, lock_chain, person_fold, ws_tag"
-        }
-      ],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-main/packages/station_rules_bridge/src/station_rules_bridge_test.pion", "test": "cross-verified Node vectors: short_code, entry_hash, genesis, apply, lock_chain, person_fold, ws_tag"}, {"file": "pion/station-main/packages/station_cli/src/domain_mesh_hub_lock_xshare_cli_lock_test.pion", "test": "parity(cli-lock-code): short_code matches app and sfpages test vectors"}, {"file": "pion/station-main/packages/station_cli/src/domain_mesh_hub_lock_xshare_cli_lock_test.pion", "test": "parity(cli-lock-code): lock status and status format off rig, pending rig/whole, pinned, and removed stations"}, {"file": "pion/station-main/packages/station_cli/src/domain_mesh_hub_lock_xshare_cli_lock_test.pion", "test": "parity(cli-lock-code): lock status on moved workspace reports effective counts while on and off+code after off"}],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "CLI `lock status` and `status` formatted output for pending rig/whole lock, pinned lock, removed workspace, and moved workspace off/on counts (FB-45, FB-93)"
-      ],
-      "notes": "short_code vector parity verified in station_rules_bridge_test.pion; CLI status_lock formatting assertions remain to be ported."
+      "missing_assertions": [],
+      "notes": "Full short_code vectors, lock status/status formatting across off-rig/pending/pinned/removed, and moved-workspace effective counts verified in station_cli."
     },
     {
       "ts_file": "station/test/cli-positionals.test.ts",

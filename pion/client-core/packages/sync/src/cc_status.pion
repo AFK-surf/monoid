@@ -130,6 +130,9 @@ struct StatusWait {
 struct Status {
   waited : Waited
   waits : Array[StatusWait]
+  /// Cloud `/v1/events` sockets down by account `sub` (`status.ts` `#sockets`).
+  downs_by_sub : Map[String, views::StatusDownSocket]
+  down_subs_order : Array[String]
   /// Bytes that came, and when (the rate over the last STATUS_RATE_WINDOW_MS).
   received : Array[(Int64, Int64, String)]
   mut next : Int
@@ -141,7 +144,7 @@ struct Status {
 }
 
 fn Status::new() -> Status {
-  Status::{ waited: Waited::new(), waits: [], received: [], next: 0, gen: 0, look_at: 0L, look: None }
+  Status::{ waited: Waited::new(), waits: [], downs_by_sub: Map::new(), down_subs_order: [], received: [], next: 0, gen: 0, look_at: 0L, look: None }
 }
 
 /// A wait under way (`Waiting`): it ends once, whichever way.
@@ -227,13 +230,176 @@ fn ClientCore::status_waits_of(self : ClientCore, workspace : Option[String]) ->
   waits
 }
 
+fn ClientCore::status_sync_downs(self : ClientCore) -> Unit {
+  self.status_downs.clear()
+  for sub in self.status.down_subs_order {
+    match self.status.downs_by_sub.get(sub) {
+      Some(d) => self.status_downs.push(d)
+      None => ()
+    }
+  }
+}
+
+fn ClientCore::resolve_socket_sub(self : ClientCore, sub : String) -> String {
+  if sub.length() > 0 {
+    sub
+  } else {
+    let eff = self.membership.effective_sub()
+    if eff.length() > 0 {
+      eff
+    } else {
+      match self.db_account_sub {
+        Some(s) if s.length() > 0 => s
+        _ => "_default"
+      }
+    }
+  }
+}
+
+/// Record that an account's `/v1/events` socket failed to open or dropped and will retry at `retry_at_ms` (`status.ts` `socketDown`).
+pub fn ClientCore::status_socket_down(
+  self : ClientCore,
+  message : String,
+  retry_at_ms : Int64,
+  sub : String = "",
+) -> Unit {
+  let key = self.resolve_socket_sub(sub)
+  let was = self.cloud_down()
+  let now = self.choose_now()
+  let (since_ms, tries) = match self.status.downs_by_sub.get(key) {
+    Some(prev) => (prev.since_ms, prev.tries + 1)
+    None => {
+      self.status.down_subs_order.push(key)
+      (now, 1)
+    }
+  }
+  self.status.downs_by_sub.set(key, views::StatusDownSocket::{
+    since_ms,
+    retry_at_ms,
+    message,
+    tries,
+  })
+  self.status_sync_downs()
+  self.status_changed()
+  self.status_look_again(now)
+  if !was {
+    self.recause_station_links()
+  }
+}
+
+/// Record that the account's `/v1/events` socket opened or is no longer wanted (`status.ts` `socketUp`).
+pub fn ClientCore::status_socket_up(self : ClientCore, sub : String = "") -> Unit {
+  if sub.length() == 0 {
+    if self.status_downs.length() == 0 && self.status.downs_by_sub.keys().length() == 0 {
+      return
+    }
+    self.status.downs_by_sub.clear()
+    self.status.down_subs_order.clear()
+    self.status_downs.clear()
+    self.status_changed()
+    self.recause_station_links()
+    return
+  }
+  if self.status.downs_by_sub.get(sub).is_none() {
+    return
+  }
+  self.status.downs_by_sub.remove(sub)
+  let kept : Array[String] = []
+  for s in self.status.down_subs_order {
+    if s != sub {
+      kept.push(s)
+    }
+  }
+  self.status.down_subs_order.clear()
+  for s in kept {
+    self.status.down_subs_order.push(s)
+  }
+  self.status_sync_downs()
+  self.status_changed()
+  self.recause_station_links()
+}
+
+/// Bind a `CloudSync` instance's `/v1/events` WebSocket status hooks directly to this `ClientCore`.
+pub fn ClientCore::bind_cloud_sync_status(self : ClientCore, cs : CloudSync) -> Unit {
+  cs.set_on_socket_down(
+    Some(fn(msg : String, retry_at : Int64) -> Unit {
+      let s = cs.bound_sub()
+      if s.length() > 0 {
+        self.status_socket_down(msg, retry_at, sub=s)
+      }
+    }),
+    on_up=Some(fn() -> Unit {
+      let s = cs.bound_sub()
+      if s.length() > 0 {
+        self.status_socket_up(sub=s)
+      }
+    }),
+  )
+}
+
 /// The `status` topic told again where it is shown.
 fn ClientCore::status_changed(self : ClientCore) -> Unit {
+  self.device_touch("status")
+  self.device_touch("connection")
   let out = self.refresh_topic_wire("status")
   for i in 0..<out.length() {
     let (j, b) = out[i]
     self.emit_wire_out(j, bytes=b)
   }
+  self.pill_status_changed()
+}
+
+fn ClientCore::status_downs_for_workspace(self : ClientCore, ws : String) -> Array[views::StatusDownSocket] {
+  if self.status.downs_by_sub.keys().length() == 0 {
+    return self.status_downs
+  }
+  if ws.length() == 0 {
+    return self.status_downs
+  }
+  if !self.can_read_workspace(ws) {
+    return []
+  }
+  let owner_opt = match self.workspace_owner_reader {
+    Some(f) => f(ws)
+    None => match self.kept_workspace_owner(ws) {
+      Some(o) if o.length() > 0 => Some(o)
+      _ => self.workspace_owner(ws)
+    }
+  }
+  let out : Array[views::StatusDownSocket] = []
+  for sub in self.status.down_subs_order {
+    if Some(sub) == owner_opt {
+      match self.status.downs_by_sub.get(sub) {
+        Some(d) => out.push(d)
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+/// Project `status` scoped to `ws` (or all waits when `ws` is empty), arming `status_look_again` when needed.
+pub fn ClientCore::status_value_for_workspace(self : ClientCore, ws : String, now : Int64) -> base_codec::Json {
+  let workspace = if ws.length() == 0 { None } else { Some(ws) }
+  let (recent, window) = self.status_recent(now, workspace)
+  let notes = self.status_db_notes.copy()
+  match self.db.full_error {
+    Some(e) => notes.push(views::StatusDbNote::{ kind: "full", detail: Some(e) })
+    None => ()
+  }
+  let downs = self.status_downs_for_workspace(ws)
+  let j = views::project_status(
+    self.status_waits_of(workspace),
+    downs,
+    notes,
+    recent,
+    window,
+    now,
+    lang=self.lang,
+    cloud_origin=self.cloud_origin,
+  )
+  self.status_look_again(now)
+  j
 }
 
 /// A request to station `st` starts (`begin`, never `connecting`): counted until it ends; said as `what` says, else
@@ -427,36 +593,14 @@ pub fn ClientCore::cloud_down(self : ClientCore) -> Bool {
   self.status_downs.length() > 0
 }
 
-/// Record that an account's `/v1/events` socket failed to open or dropped and will retry at `retry_at_ms` (`status.ts` `socketDown`).
-pub fn ClientCore::status_socket_down(self : ClientCore, message : String, retry_at_ms : Int64) -> Unit {
-  let was = self.cloud_down()
-  let now = self.choose_now()
-  let since = if self.status_downs.length() > 0 { self.status_downs[0].since_ms } else { now }
-  let tries = if self.status_downs.length() > 0 { self.status_downs[0].tries + 1 } else { 1 }
-  self.status_downs.clear()
-  self.status_downs.push(views::StatusDownSocket::{ since_ms: since, retry_at_ms, message, tries })
-  self.status_changed()
-  if !was {
-    self.recause_station_links()
-  }
-}
-
-/// Record that the account's `/v1/events` socket opened or is no longer wanted (`status.ts` `socketUp`).
-pub fn ClientCore::status_socket_up(self : ClientCore) -> Unit {
-  if self.status_downs.length() == 0 {
-    return
-  }
-  self.status_downs.clear()
-  self.status_changed()
-  self.recause_station_links()
-}
-
 /// The account's waits let go with it: none counted any more, what ends of them changes nothing.
 fn ClientCore::status_reset(self : ClientCore) -> Unit {
   let s = self.status
   s.gen += 1
   s.cancel_look()
   s.waits.clear()
+  s.downs_by_sub.clear()
+  s.down_subs_order.clear()
   s.received.clear()
   let had = s.waited.n > 0
   s.waited.n = 0
@@ -466,4 +610,5 @@ fn ClientCore::status_reset(self : ClientCore) -> Unit {
   if had {
     s.waited.ended_at = self.rt.now()
   }
+  self.status_downs.clear()
 }

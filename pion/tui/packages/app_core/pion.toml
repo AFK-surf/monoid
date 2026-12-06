@@ -1,0 +1,13 @@
+[package]
+name = "app_core"
+version = "0.1.0"
+
+[dependencies]
+base_codec = { path = "../../../base/packages/base_codec" }
+cellbuf = { path = "../cellbuf" }
+input = { path = "../input" }
+mbt_compat = { path = "../../../ui/packages/mbt_compat" }
+surfaces = { path = "../surfaces" }
+widgets = { path = "../widgets" }
+workbench = { path = "../workbench" }
+cli = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "cli-v0.1.0", subdir = "packages/cli" }

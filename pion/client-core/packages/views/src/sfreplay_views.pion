@@ -43,14 +43,7 @@ pub fn project_chat_row(
     Some(pred) => if !pred(cur_st) { return sql::SqlResult::Ok(base_codec::json_null()) }
     None => ()
   }
-  let rec_opt = match store::get_chat_by_session(db, cur_st, cur_sess) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(Some(r)) => Some(r)
-    sql::SqlResult::Ok(None) => match store::get_chat_by_key(db, cur_st, 0, cur_sess) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(r_opt) => r_opt
-    }
-  }
+  let rec_opt = chat_record_for_session(db, cur_st, cur_sess)
   let rec = match rec_opt {
     None => return sql::SqlResult::Ok(base_codec::json_null())
     Some(r) => r

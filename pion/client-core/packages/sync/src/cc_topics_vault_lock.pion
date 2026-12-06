@@ -103,31 +103,8 @@ fn ClientCore::vault_shaped(self : ClientCore, id : Int64, shape : String, j : b
 /// The `status` topic.
 fn ClientCore::evaluate_status_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let now = self.rt.now()
-  let workspace = match topic.param("workspace") {
-    Some(base_codec::Json::Str(ws)) => Some(ws)
-    _ => None
-  }
-  let downs = match workspace {
-    Some(ws) if self.workspace_owner(ws) != self.db_account_sub => []
-    _ => self.status_downs
-  }
-  let (recent, window) = self.status_recent(now, workspace)
-  let notes = self.status_db_notes.copy()
-  match self.db.full_error {
-    Some(e) => notes.push(views::StatusDbNote::{ kind: "full", detail: Some(e) })
-    None => ()
-  }
-  let j = views::project_status(
-    self.status_waits_of(workspace),
-    downs,
-    notes,
-    recent,
-    window,
-    now,
-    lang=self.lang,
-    cloud_origin=self.cloud_origin,
-  )
-  self.status_look_again(now)
+  let ws = topic_text(topic, "workspace")
+  let j = self.status_value_for_workspace(ws, now)
   return Some(protocol::CoreEvent::Value(id, j, None))
   None
 }

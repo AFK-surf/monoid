@@ -15,7 +15,7 @@ import "sffixture"
 import "sfpages"
 import "ui"
 
-// A picture too big to show opened from its thumbnail in its chat, the chat's words under where it tells of it: none of
+// A picture too big to show (one its station makes no preview of: Viewer::big_previewed) opened from its thumbnail in its chat, the chat's words under where it tells of it: none of
 // its words over them as it comes (words_over.mbt), its ground and its words both as far in as its flight's share of
 // its way times its fade (Viewer::in_at). Main's (acb0068613) showed them so, its ground the flight's and its words
 // whole; in a file of its own, as a fault of it ends its program.
@@ -24,8 +24,8 @@ import "ui"
 test "a picture too big to show, in its chat with its picture there and words under where it tells of it: opened by a tap, its stage told of from its first frame, its thumbnail hidden as long as its flight would take and back then, none of its words over the chat's as it comes" {
   new_run()
   let photo : sfbase::Attachment = sfbase::Attachment::{
-    name: "photo.jpg",
-    path: "uploads/fx/photo.jpg",
+    name: "photo.gif",
+    path: "uploads/fx/photo.gif",
     size: sfbase::big_file * 2.0,
     width: 1200.0,
     height: 900.0,

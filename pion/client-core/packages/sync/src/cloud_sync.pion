@@ -155,6 +155,7 @@ pub struct CloudSync {
   ws_wake : CloudWsWake
   mut ws_fiber : Option[effect::Fiber[Unit]]
   mut on_socket_down : Option[(String, Int64) -> Unit]
+  mut on_socket_up : Option[() -> Unit]
   mut cred_epoch_getter : Option[(String) -> Int64]
   mut seq_provider : Option[() -> Int64]
   mut has_pending_auth_confirm_getter : Option[(String) -> Bool]
@@ -196,6 +197,7 @@ pub fn CloudSync::new(
     ws_wake: CloudWsWake::new(),
     ws_fiber: None,
     on_socket_down: None,
+    on_socket_up: None,
     cred_epoch_getter: None,
     seq_provider: None,
     has_pending_auth_confirm_getter: None,
@@ -252,9 +254,14 @@ pub fn CloudSync::stop_events_ws(self : CloudSync) -> Unit {
   }
 }
 
-/// Register a callback invoked when `/v1/events` fails to open or drops (`status.ts` `socketDown`).
-pub fn CloudSync::set_on_socket_down(self : CloudSync, cb : Option[(String, Int64) -> Unit]) -> Unit {
+/// Register callbacks invoked when `/v1/events` fails to open / drops (`socketDown`) or recovers / stops (`socketUp`).
+pub fn CloudSync::set_on_socket_down(
+  self : CloudSync,
+  cb : Option[(String, Int64) -> Unit],
+  on_up : Option[() -> Unit] = None,
+) -> Unit {
   self.on_socket_down = cb
+  self.on_socket_up = on_up
 }
 
 /// Notify `/v1/events` of a `client.wake`: cuts backoff sleep short, and when `suspect` is true while open,
@@ -718,6 +725,10 @@ pub fn CloudSync::start_events_ws(
       if !self.context_matches(orig_sub, orig_session, orig_gen) {
         return
       }
+      match self.on_socket_up {
+        Some(cb) => cb()
+        None => ()
+      }
       self.trigger_me_reconcile()
       match on_reconnect {
         Some(cb) => cb()
@@ -727,6 +738,10 @@ pub fn CloudSync::start_events_ws(
     on_unauthorized=Some(fn() -> Unit {
       if !self.context_matches(orig_sub, orig_session, orig_gen) {
         return
+      }
+      match self.on_socket_up {
+        Some(cb) => cb()
+        None => ()
       }
       match self.on_unauthorized_err {
         Some(cb) => cb(CloudHttpError::{ status: 401, code: "unauthorized", message: "events ws unauthorized", retry_after_ms: None })
@@ -774,6 +789,10 @@ pub fn CloudSync::stop(self : CloudSync) -> Unit {
       self.ws_fiber = None
       f.interrupt()
     }
+    None => ()
+  }
+  match self.on_socket_up {
+    Some(cb) => cb()
     None => ()
   }
 }

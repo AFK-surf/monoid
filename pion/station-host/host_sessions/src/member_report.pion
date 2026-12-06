@@ -466,7 +466,8 @@ fn NoticeReportJob::build_report(
   ]
   if sess_ws != "" { out_fields.push(("workspace", base_codec::json_str(sess_ws))) }
   if sess_key != "" {
-    let log_names : Array[String] = [sess_key, "profile=" + sess_profile]
+    let log_names : Array[String] = [sess_key]
+    if sess_profile != "" { log_names.push("profile=" + sess_profile) }
     for rs in rt_sessions { log_names.push(rs) }
     let log_from = (if turn_started > 0L { turn_started } else { self.entry_at - REPORT_NO_TURN_MS }) - REPORT_BEFORE_MS
     let log_to = self.entry_at + REPORT_AFTER_MS

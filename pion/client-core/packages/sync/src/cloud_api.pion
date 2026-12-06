@@ -698,9 +698,7 @@ pub fn refresh_token_k(
 ) -> Unit {
   let url = join_base_url(origin, "/v1/auth/refresh")
   let req_id = generate_ulid(now_ms, sh.random(16))
-  let body = base_codec::json_stringify(base_codec::json_obj([
-    ("request_id", base_codec::json_str(req_id)),
-  ])).to_bytes()
+  let body = base_codec::json_stringify(base_codec::json_obj([("request_id", base_codec::json_str(req_id))])).to_bytes()
   // timer: the server may leave a refresh unanswered; release all joined callers after 60 seconds.
   effect::timeout_k(60000, fn(done : (effect::Exit[shell::FetchResponse]) -> Unit) -> Unit {
     sh.fetch_k("POST", url, cloud_auth_headers(refresh_token, json_body=true, channel=false), Some(body), done)
@@ -1361,16 +1359,19 @@ fn events_ws_loop_k(
           k(effect::Exit::Interrupted)
         }
         effect::Exit::Failed(e) => {
-          if is_ws_unauthorized_err(e) {
+          let is_unauth = is_ws_unauthorized_err(e)
+          if is_unauth {
             match on_unauthorized {
               Some(cb) => cb()
               None => ()
             }
           }
           let delay = cloud_ws_backoff_ms(attempt)
-          match on_socket_down {
-            Some(cb) => cb(effect_error_text(e), sh.rt.now() + delay.to_int64())
-            None => ()
+          if !is_unauth {
+            match on_socket_down {
+              Some(cb) => cb(effect_error_text(e), sh.rt.now() + delay.to_int64())
+              None => ()
+            }
           }
           cloud_ws_sleep_or_wake_k(delay, ws_wake, fn(sex : effect::Exit[Bool]) -> Unit {
             match sex {

@@ -30,6 +30,14 @@ struct PendingWireEvent {
   is_handshake : Bool
 }
 
+struct SubchatsDeps {
+  canon_pst : String
+  pst_ws : String
+  pth : Option[Int]
+  psess : Array[String]
+  children : Array[(String, String)]
+}
+
 struct WorkspaceLockSlot {
   mut lock_state : Option[lock::LockState]
   mut lock_root : Option[String]
@@ -189,6 +197,9 @@ pub struct ClientCore {
   pub mut rows_memo : views::RowsMemo
   pub mut viewer_marks : views::ViewerMarks
   pending_dirty_rows : Array[(String, String)]
+  pending_chats_changed_scopes : Array[(String, ChatsChangedScope)]
+  pending_drawn_pages_by_station : Map[String, Map[String, Bool]]
+  subchats_deps : Map[String, SubchatsDeps]
   mut wire_sink : Option[(String, Option[Bytes]) -> Unit]
   pending_wire_events : Array[PendingWireEvent]
   lock_digest_by_ws : Map[String, String]
@@ -268,6 +279,11 @@ pub struct ClientCore {
   pub status_db_notes : Array[views::StatusDbNote]
   /// The notices noticed of the chats' rows and those shown now (`cc_notices.pion`).
   pub notices : NoticesRun
+  /// Live `connection` topic pill timings (`cc_pill.pion`).
+  pills : PillStore
+  /// Files uploaded from this device (`station\nbasename` -> `uploadId`, `views/local.ts` `uploadedHere`, max 64 LRU).
+  uploaded_here : Map[String, String]
+  uploaded_here_order : Array[String]
   /// What shows a station besides the router's subscriptions (`core_runtime`'s), and who is told as one is shown
   /// (`station_activity.pion`).
   mut runtime_topics : Option[(String) -> Bool]
@@ -311,6 +327,8 @@ pub struct ClientCore {
   pub mut utc_offset_min : Int
   pub mut db_account_sub : Option[String]
   pub mut account_epoch : Int64
+  pub mut run_epoch : Int64
+  restore_check_seqs : Map[String, Int64]
   chat_windows : Map[String, Int]
   /// The `chat` topics `core_runtime`'s own subscriptions hold, by id (`runtime_chat_held`): a chat window they name is
   /// still in use (`chat_window_in_use`).
@@ -496,6 +514,9 @@ pub fn ClientCore::new(
     rows_memo: views::RowsMemo::new(),
     viewer_marks: views::ViewerMarks::new(""),
     pending_dirty_rows: [],
+    pending_chats_changed_scopes: [],
+    pending_drawn_pages_by_station: Map::new(),
+    subchats_deps: Map::new(),
     wire_sink: None,
     pending_wire_events: [],
     lock_digest_by_ws: Map::new(),
@@ -549,6 +570,9 @@ pub fn ClientCore::new(
     status_downs: [],
     status_db_notes: [],
     notices: NoticesRun::new(),
+    pills: PillStore::new(),
+    uploaded_here: Map::new(),
+    uploaded_here_order: [],
     runtime_topics: None,
     on_station_shown: None,
     lock_pairing_prompts: [],
@@ -580,6 +604,8 @@ pub fn ClientCore::new(
     utc_offset_min: 0,
     db_account_sub: None,
     account_epoch: 1L,
+    run_epoch: 1L,
+    restore_check_seqs: Map::new(),
     chat_windows: Map::new(),
     runtime_chats: Map::new(),
     chat_pages: Map::new(),
@@ -676,14 +702,144 @@ pub fn ClientCore::new(
 }
 
 fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
+  self.composers.resolve_alias = fn(st : String, sess : String) -> Option[(String, String)] {
+    self.resolve_composer_alias(st, sess)
+  }
+  self.composers.kept_station_of = fn(ws : String) -> String {
+    self.choose_kept_station(ws)
+  }
+  self.composers.on_tell = fn(keys : Array[String]) -> Unit {
+    self.composer_told(keys)
+  }
+  self.composers.sizes_of = fn(fid : String) -> Option[(Int, Int)] {
+    self.composer_uploads.sizes.get(fid)
+  }
   self.local_outbox.on_pending_made = fn(st : String, ckey : String) -> Unit {
     let want_sess = if ckey.starts_with("new:") { ckey } else { "new:" + ckey }
+    match self.local_outbox.pending_of(want_sess) {
+      Some(op) => match op.made {
+        Some((made_sess, _)) => self.composer_pending_made(st, want_sess, made_sess)
+        None => ()
+      }
+      None => match self.resolve_made_pending_session(st, want_sess) {
+        Some((made_sess, _)) => self.composer_pending_made(st, want_sess, made_sess)
+        None => ()
+      }
+    }
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
       (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatSubchats" || t.name == "imageNear") &&
       topic_text(t, "station") == st &&
       topic_text(t, "session") == want_sess
     })
   }
+  self.local_outbox.on_overlay_changed = fn(_st : String) -> Unit {
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+      t.name == "chats" || t.name == "chat" || t.name == "chatRow" || t.name == "archive" || t.name == "search" || t.name == "chatSearch"
+    })
+  }
+  self.local_outbox.on_restore_done = fn(st : String, op_id : Int) -> Unit {
+    self.check_restores(st, change_id=Some(op_id))
+  }
+}
+
+pub fn ClientCore::record_uploaded_here(self : ClientCore, station : String, path : String, upload_id : String) -> Unit {
+  if station.length() == 0 || path.length() == 0 || upload_id.length() == 0 {
+    return
+  }
+  let key = station + "\n" + kept_basename(path)
+  self.uploaded_here.set(key, upload_id)
+  let next : Array[String] = []
+  for i in 0..<self.uploaded_here_order.length() {
+    if self.uploaded_here_order[i] != key {
+      next.push(self.uploaded_here_order[i])
+    }
+  }
+  next.push(key)
+  self.uploaded_here_order.clear()
+  let start = if next.length() > 64 { next.length() - 64 } else { 0 }
+  for i in 0..<start {
+    self.uploaded_here.remove(next[i])
+  }
+  for i in start..<next.length() {
+    self.uploaded_here_order.push(next[i])
+  }
+  self.chat_told_again()
+}
+
+pub fn ClientCore::upload_of(self : ClientCore, station : String, path : String) -> Option[String] {
+  if station.length() == 0 || path.length() == 0 {
+    return None
+  }
+  self.uploaded_here.get(station + "\n" + kept_basename(path))
+}
+
+fn ClientCore::resolve_composer_alias(self : ClientCore, st : String, sess : String) -> Option[(String, String)] {
+  if st.length() == 0 || sess.length() == 0 {
+    return None
+  }
+  let canon_st = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  let eff_st = if canon_st.length() > 0 { canon_st } else { st }
+  if sess.starts_with("new:") {
+    match self.local_outbox.pending_of(sess) {
+      Some(op) => {
+        let op_canon = self.membership.canonicalize(op.station, fallback_ws=self.workspace)
+        let op_st = if op_canon.length() > 0 { op_canon } else { op.station }
+        if op_st == eff_st || op.station == st {
+          match op.made {
+            Some((ms, _)) if ms.length() > 0 => return Some((sess, ms))
+            _ => ()
+          }
+        } else {
+          return None
+        }
+      }
+      None => ()
+    }
+    match self.local_outbox.chat_of_client_key(eff_st, sess) {
+      Some((ms, _)) if ms.length() > 0 => return Some((sess, ms))
+      _ => if eff_st != st {
+        match self.local_outbox.chat_of_client_key(st, sess) {
+          Some((ms, _)) if ms.length() > 0 => return Some((sess, ms))
+          _ => ()
+        }
+      }
+    }
+    return None
+  }
+  for i in 0..<self.local_outbox.queued_pending.length() {
+    let op = self.local_outbox.queued_pending[i]
+    let op_canon = self.membership.canonicalize(op.station, fallback_ws=self.workspace)
+    let op_st = if op_canon.length() > 0 { op_canon } else { op.station }
+    if op_st == eff_st || op.station == st {
+      match op.made {
+        Some((ms, _)) => if ms == sess && op.client_key.starts_with("new:") {
+          return Some((op.client_key, sess))
+        }
+        None => ()
+      }
+    }
+  }
+  let chat_rec = match store::get_chat_by_key(self.db, eff_st, 0, sess) {
+    sql::SqlResult::Ok(Some(r)) => Some(r)
+    _ => match store::get_chat_by_key(self.db, eff_st, 1, sess) {
+      sql::SqlResult::Ok(Some(r)) => Some(r)
+      _ => None
+    }
+  }
+  match chat_rec {
+    Some(rec) => match base_codec::json_parse(rec.json) {
+      base_codec::JsonParseResult::Ok(cj) => match cm_nonempty_str(cj, "clientKey") {
+        Some(ck) if ck.starts_with("new:") => Some((ck, sess))
+        _ => None
+      }
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    None => None
+  }
+}
+
+fn ClientCore::composer_pending_made(self : ClientCore, st : String, want_sess : String, _made_sess : String) -> Unit {
+  self.composers.made(st, want_sess)
 }
 
 fn core_offline_transport() -> StationTransport {

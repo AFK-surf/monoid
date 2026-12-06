@@ -627,7 +627,7 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
     debug_assert(rev_edit_st.step() == sqlite_ffi::SQLITE_ROW, "production revoke wrote edit entry")
     let rev_card_json = rev_edit_st.column_text(0)
     let _ = rev_edit_st.finalize()
-    debug_assert(rev_card_json.contains("\"status\":\"ended\"") && rev_card_json.contains("\"why\":\"revoked\""), "revoke card edit: " + rev_card_json)
+    debug_assert(rev_card_json.contains("\"status\":\"ended\"") && rev_card_json.contains("\"why\":\"已收回\""), "revoke card edit: " + rev_card_json)
     chk_rev.close()
 
     // P1-4: Session archive cuts active production reverse ADB stream via actor sweep!

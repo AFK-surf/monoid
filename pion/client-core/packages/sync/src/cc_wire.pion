@@ -459,6 +459,7 @@ pub fn ClientCore::handle_wire(self : ClientCore, json_text : String, bytes : Op
       let sub_topic_opt : Option[protocol::Topic] = match req {
         protocol::CoreRequest::Subscribe(_, topic, _, _, _, _) => {
           self.search_replies()
+          self.note_fresh_chat_subscribe(topic)
           Some(topic)
         }
         protocol::CoreRequest::Unsubscribe(id, _, _) => self.router.active_sub_topic(id)
