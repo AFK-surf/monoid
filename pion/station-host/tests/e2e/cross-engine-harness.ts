@@ -402,9 +402,8 @@ export class Twins {
 
   /// `o.peer`: a peer of the others' (a move's), its mesh bound on `127.0.0.1:0` and announced via `wirePeers()`, and
   /// its login an environment all have (known by one key on every station, move/station.ts `accountOf`);
-  /// `o.port`: explicit mesh port (deprecated; prefer `o.peer: true` + `wirePeers()` to avoid UDP port TOCTOU);
   /// `o.later`: laid out, not launched yet.
-  async station(kind: "node" | "pion", o: { peer?: boolean; port?: number; later?: boolean } = {}): Promise<Station> {
+  async station(kind: "node" | "pion", o: { peer?: boolean; later?: boolean } = {}): Promise<Station> {
     const app = fresh(`app-${kind}`);
     Twins.layOut(app, kind);
     const bin = fresh(`bin-${kind}`);
@@ -419,7 +418,7 @@ export class Twins {
     }));
     mkdirSync(join(data, "homes", "cc"), { recursive: true });
     writeFileSync(join(data, "homes", "cc", ".credentials.json"), "{}");
-    const isPeer = o.peer === true || o.port !== undefined;
+    const isPeer = o.peer === true;
     writeFileSync(join(data, "config.json"), JSON.stringify({
       engine: "pion",
       language: "en",
@@ -427,11 +426,7 @@ export class Twins {
       maxNudges: 1,
     }));
     const s = new Station({ kind, app, data, out, id, bin });
-    if (o.port !== undefined) {
-      s.bind = `127.0.0.1:${o.port}`;
-      this.plane.peers.push({ id, name: kind, ips: [s.bind] });
-      this.plane.names.set(id, kind);
-    } else if (o.peer === true) {
+    if (isPeer) {
       this.plane.names.set(id, kind);
     }
     if (o.later !== true) await this.launch(s);
@@ -439,19 +434,25 @@ export class Twins {
   }
 
   /// Wait for every peer station to come online at the plane, publish their OS-assigned `:0` mesh ports to `plane.peers`,
-  /// push the updated state to every station, and wait until each station's `cloud.json` reflects all peer addresses.
+  /// push the updated state to every station, and wait until each station's `cloud.json` reflects all exact peer addresses.
   async wirePeers(stations: Station[]) {
     for (const s of stations) {
       await until(`${s.kind}: online at the plane`, () => readJson(join(s.data, "run", "presence.json"))?.online === true && this.plane.connected(s.id), s.tail, 30_000, s.exited);
     }
-    this.plane.peers.splice(0, this.plane.peers.length, ...stations.map((s) => ({
-      id: s.id, name: s.kind, ips: [`127.0.0.1:${s.meshPorts().at(-1)!}`],
-    })));
+    const expectedIps = new Map<string, string>();
+    const entries = stations.map((s) => {
+      const port = s.meshPorts().at(-1);
+      assert.ok(port !== undefined, `${s.kind}: no mesh listening port found\n${s.tail()}`);
+      const addr = `127.0.0.1:${port}`;
+      expectedIps.set(s.id, addr);
+      return { id: s.id, name: s.kind, ips: [addr] };
+    });
+    this.plane.peers.splice(0, this.plane.peers.length, ...entries);
     this.plane.pushPeers();
     for (const s of stations) {
       await until(`${s.kind}: peers updated`, () => {
         const ps = readJson(join(s.data, "mesh", "cloud.json"))?.peers;
-        return Array.isArray(ps) && ps.length === stations.length && ps.every((p: any) => Array.isArray(p.ips) && p.ips.length === 1);
+        return Array.isArray(ps) && ps.length === stations.length && ps.every((p: any) => Array.isArray(p.ips) && p.ips.length === 1 && p.ips[0] === expectedIps.get(p.id));
       }, s.tail, 30_000, s.exited);
     }
   }

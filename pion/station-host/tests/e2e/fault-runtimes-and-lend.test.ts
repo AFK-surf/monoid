@@ -667,7 +667,7 @@ type Two = {
 async function twoStations(profilesA: object[], profilesB: object[], scripts: Record<string, string>, before: (a: string, b: string) => void = () => {}): Promise<Two> {
   const [a, b] = [stationDir({ language: "en", updateChannel: "beta", profiles: profilesA, maxNudges: 0 }), stationDir({ language: "en", updateChannel: "beta", profiles: profilesB, maxNudges: 0 })];
   before(a.data, b.data);
-  const peers: { id: string; name: string; ips: string[] }[] = [{ id: a.id, name: "alpha", ips: [] }, { id: b.id, name: "beta", ips: [] }];
+  let peers: { id: string; name: string; ips: string[] }[] = [];
   const p = await plane((station) => ({ workspace: "w1", workspace_name: "团队", name: station === a.id ? "alpha" : "beta", peers }));
   cloudJson(a.data, { origin: p.origin, id: a.id, name: "alpha", peers });
   cloudJson(b.data, { origin: p.origin, id: b.id, name: "beta", peers });
@@ -679,14 +679,14 @@ async function twoStations(profilesA: object[], profilesB: object[], scripts: Re
     await given("alpha mesh listening", () => alpha.meshPort(), both),
     await given("beta mesh listening", () => beta.meshPort(), both),
   ];
-  peers[0]!.ips = [`127.0.0.1:${portA}`];
-  peers[1]!.ips = [`127.0.0.1:${portB}`];
+  const expectedIps = new Map([[a.id, `127.0.0.1:${portA}`], [b.id, `127.0.0.1:${portB}`]]);
+  peers = [{ id: a.id, name: "alpha", ips: [expectedIps.get(a.id)!] }, { id: b.id, name: "beta", ips: [expectedIps.get(b.id)!] }];
   for (const s of [a, b]) await given("online at the plane", () => readJson(join(s.data, "run", "presence.json"))?.online === true && p.connected(s.id), both);
   p.pushAll();
   for (const d of [a.data, b.data]) {
     await given("peers updated with bound ports", () => {
       const ps = readJson(join(d, "mesh", "cloud.json"))?.peers;
-      return Array.isArray(ps) && ps.length === 2 && ps.every((x: any) => Array.isArray(x.ips) && x.ips.length === 1);
+      return Array.isArray(ps) && ps.length === 2 && ps.every((x: any) => Array.isArray(x.ips) && x.ips.length === 1 && x.ips[0] === expectedIps.get(x.id));
     }, both);
   }
   const page = async (to = b.id) => (await http(alpha.door, `/admin-api/move?to=${to}`)).json;

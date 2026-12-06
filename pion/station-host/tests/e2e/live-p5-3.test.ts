@@ -85,7 +85,6 @@ async function launch(data: string, app: string, env: Record<string, string> = {
     for (const w of waiters.splice(0)) w();
   });
   let err = "";
-  child.stdout!.on("data", (d) => (err += d));
   child.stderr!.on("data", (d) => (err += d));
   const meshPort = (): number | null => {
     let port: number | null = null;

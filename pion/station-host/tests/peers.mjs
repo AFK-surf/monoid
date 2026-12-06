@@ -72,7 +72,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       await writeFile(join(dir, "config.json"), JSON.stringify({ profiles, acceptAutoChats: name === "beta", language: "en", maxNudges: 0 }));
       peers.push({ id, name, ips: [], dir });
     }
-    const rows = () => peers.map(({ id, name, ips }) => ({ id, name, ips }));
+    const rows = () => peers.filter((p) => p.ips.length > 0).map(({ id, name, ips }) => ({ id, name, ips }));
     const place = (peer) => ({ workspace: "team", workspace_name: "Team", name: peer.name, peers: rows(), relay_urls: [], relay_url: "", revocations: [], grant_keys: null });
     const presence = new Map();
     const pushPeers = () => {

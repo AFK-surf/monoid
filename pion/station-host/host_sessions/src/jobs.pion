@@ -29,14 +29,29 @@ struct JobSchedule {
   mut through : Int64
 }
 
-fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now : Int64, warm : Int64) -> Int64 {
+fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now : Int64, warm : Int64, on_adopted_ended : Option[() -> Unit] = None) -> Int64 {
   if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 { return warm }
   if now>=self.next_check {
+    let mut adopted_ended = false
     if self.adopted.length()>0 {
-      for id in jobs.poll_followed(now) { let _=self.adopted.remove(id) }
+      for id in jobs.poll_followed(now) {
+        let _=self.adopted.remove(id)
+        adopted_ended = true
+      }
     }
     let _=jobs.tick_stops(now)
+    if self.adopted.length()>0 {
+      for id in self.adopted.keys() {
+        match jobs.get(id) {
+          Some(j) => match j.state { Running | Stopping => (); _ => { let _=self.adopted.remove(id); adopted_ended = true } }
+          None => { let _=self.adopted.remove(id); adopted_ended = true }
+        }
+      }
+    }
     let _=jobs.tick_restarts(now)
+    if adopted_ended {
+      match on_adopted_ended { Some(f) => f(); None => () }
+    }
     let interval = if self.stop_waiters.length() > 0 { 50L } else { 250L }
     self.next_check=now+interval
     if now>=self.through { self.through = -1L }
