@@ -1,4 +1,257 @@
 {
   "schema_version": 1,
-  "suites": []
+  "suites": [
+    {
+      "ts_file": "station/test/accounts-routes.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-accounts-routes.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: PUT /profiles/:id (enabled, withheld), PUT /auto-chats & PUT /runtimes enforce RBAC and config persistence"
+      ],
+      "missing_assertions": [
+        "borrowed-pause guards and live OAuth/quota probe pace buckets"
+      ]
+    },
+    {
+      "ts_file": "station/test/agent-env.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-agent-env.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: PUT /agent-env enforces manager RBAC, secret masking, .env parsing, validation & config persistence"
+      ],
+      "missing_assertions": [
+        "HTTP CONNECT proxy routing and child process env delivery"
+      ]
+    },
+    {
+      "ts_file": "station/test/feedback-notice.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-feedback-notice.test.ts",
+      "status": "ported_new",
+      "test_names": [
+        "blackbox HTTP: POST /threads/:id/report sends failure report, allows viewer, validates & surfaces cloud 429 as 502"
+      ]
+    },
+    {
+      "ts_file": "station/test/hub-routes.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-hub-routes.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: hub routes (/sessions, /threads/:id/sessions, stop/clear/evict/cancel-retry, /jobs/:id/stop, idempotency & workspace isolation)"
+      ],
+      "missing_assertions": [
+        "live turn execution, card reply, usage accounting, and peek sub-routes"
+      ]
+    },
+    {
+      "ts_file": "station/test/log-export.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-log-export.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: PUT /diagnostics/settings enforces manager RBAC, validates boolean & preserves sibling telemetry"
+      ],
+      "missing_assertions": [
+        "OTLP batching, redaction, and export transport"
+      ]
+    },
+    {
+      "ts_file": "station/test/mesh-lines.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-mesh-lines.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: mesh member-door hello admits valid JWT and refuses wrong workspace, wrong device & malformed tokens cleanly"
+      ],
+      "missing_assertions": [
+        "log-line formatting assertions for rejected mesh connections"
+      ]
+    },
+    {
+      "ts_file": "station/test/model-catalog.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-model-catalog.test.ts",
+      "status": "ported_new",
+      "test_names": [
+        "blackbox HTTP: model catalog ETag fetch, overview models/providers projection & restart persistence"
+      ]
+    },
+    {
+      "ts_file": "station/test/model-tiers.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-model-tiers.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: PUT /connects/:id bind.auto tier validation, persistence & overview.autoModels"
+      ],
+      "missing_assertions": [
+        "Slack-connect message-level explicit model override bypassing automatic tier decision"
+      ]
+    },
+    {
+      "ts_file": "station/test/move-reads-bounded.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-move-reads-bounded.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: GET /moved, GET /move & POST /move{,/stop,/back} enforce RBAC, validation & workspace isolation"
+      ],
+      "missing_assertions": [
+        "sessionsOfConnect bounded read and SQL EXPLAIN QUERY PLAN assertions"
+      ]
+    },
+    {
+      "ts_file": "station/test/multi-workspace.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-multi-workspace.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: multi-workspace /status, /overview, /sessions & /mode enforce workspace scoping and roles"
+      ],
+      "missing_assertions": [
+        "cross-workspace session/thread/job direct route denial matrix beyond /status, /overview, /sessions, and /mode"
+      ]
+    },
+    {
+      "ts_file": "station/test/overview-decisions-dedup.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-overview-decisions-dedup.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: concurrent GET /overview isolates roles & workspaces and invalidates on decision/settings change"
+      ],
+      "missing_assertions": [
+        "in-process overview coalescing dedup counter under concurrent identical calls"
+      ]
+    },
+    {
+      "ts_file": "station/test/policy-decisions-scope.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-policy-decisions-scope.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /automatic-decisions/policy isolates w1 vs w2 policies, enforces manager RBAC & validates options"
+      ],
+      "missing_assertions": [
+        "SQL EXPLAIN QUERY PLAN and deleted-session home-workspace scoping"
+      ]
+    },
+    {
+      "ts_file": "station/test/projects-classification.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-projects-classification.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /projects/{info,rename,merge} & /threads/:id/classification enforce RBAC, validation, idempotency & workspace isolation"
+      ],
+      "missing_assertions": [
+        "agent classification lock contention and proposal confirmation resolution"
+      ]
+    },
+    {
+      "ts_file": "station/test/reader-cancel.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-reader-cancel.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: POST /changed/sessions re-reads under same Idempotency-Key while writes stay idempotent"
+      ],
+      "missing_assertions": [
+        "in-process ShellMux abort propagation and member-door budget release on abrupt disconnect"
+      ]
+    },
+    {
+      "ts_file": "station/test/screens.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-screens.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /screens list & browser/desktop actions enforce RBAC, 404 unknown screen & payload validation"
+      ],
+      "missing_assertions": [
+        "X11/Wayland input injection, QUIC H.264 streaming, gamepad/clipboard, and audio capture"
+      ]
+    },
+    {
+      "ts_file": "station/test/slack-routes.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-slack-routes.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /connects/:id CRUD, blank-token preservation, invalid-edit rollback, RBAC & workspace isolation"
+      ],
+      "missing_assertions": [
+        "Slack app OAuth/manifest edit and live Socket Mode inbound delivery"
+      ]
+    },
+    {
+      "ts_file": "station/test/updates-routes.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-updates-routes.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, validation & config persistence"
+      ],
+      "missing_assertions": [
+        "live installer execution, delta download, and runtime npm/binary upgrade"
+      ]
+    },
+    {
+      "ts_file": "station/test/vault-asks-bounded.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-vault-asks-bounded.test.ts",
+      "status": "ported_new",
+      "test_names": [
+        "blackbox HTTP: /vault/asks, /vault/uses & /vault/requests enforce RBAC, lock gating & workspace scoping"
+      ]
+    },
+    {
+      "ts_file": "station/test/vault-box-version-race.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-vault-box-version-race.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /vault/boxes & /vault/items enforce RBAC, lock gating & malformed payload rejection"
+      ],
+      "missing_assertions": [
+        "dual-connection WAL interleaved box-cert version race and legacy grant carry recovery"
+      ]
+    },
+    {
+      "ts_file": "station/test/vault-cross-workspace.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-vault-cross-workspace.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: GET /vault/cross-uses & POST /vault/browses enforce RBAC, lock gating & workspace scoping"
+      ],
+      "missing_assertions": [
+        "cross-workspace grant approval and signed browse listing execution"
+      ]
+    },
+    {
+      "ts_file": "station/test/vault-joins-bounded.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-vault-joins-bounded.test.ts",
+      "status": "ported_new",
+      "test_names": [
+        "blackbox HTTP: /vault/{discover,joins,joins/dismiss,vaults,vaults/latest} enforce RBAC & lock gating"
+      ]
+    },
+    {
+      "ts_file": "station/test/vault-personal-lock.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-vault-personal-lock.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /vault/plain CRUD, /plain/item, /plain/lasts, RBAC & cross-workspace isolation"
+      ],
+      "missing_assertions": [
+        "personal-lock device-key endpoint_proof enforcement and unlocked vs safe-mode transitions"
+      ]
+    },
+    {
+      "ts_file": "station/test/vault-save.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-vault-save.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /vault/plain/{saves,grants,denials,described,removed} & locked decision routes enforce RBAC, validation & lock gating"
+      ],
+      "missing_assertions": [
+        "in-process secret_save/describe/oauth/ssh lifecycle in unlocked security mode"
+      ]
+    },
+    {
+      "ts_file": "station/test/weixin.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-weixin.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /weixin/registrations start, verify, cancel, RBAC, validation & workspace isolation"
+      ],
+      "missing_assertions": [
+        "session-expired and transient retry matrix over live Weixin media/message transport"
+      ]
+    }
+  ]
 }
