@@ -2,6 +2,7 @@ import "host_runtime"
 import "net"
 import "proc"
 import "sqlite_ffi"
+import "station_sys"
 
 extern "C" fn socket(domain : Int, socktype : Int, protocol : Int) -> Int
 extern "C" fn connect(fd : Int, addr : Ptr, addrlen : Int) -> Int
@@ -44,7 +45,7 @@ pub fn unix_connect_path(sock_path : String) -> Int {
 }
 
 fn make_private_adb_dir(tag : String) -> Option[String] {
-  let dir = "/tmp/sf-adb-" + tag + "-" + os_self_pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/sf-adb-" + tag + "-" + os_self_pid().to_string() + "-" + clock_monotonic_us().to_string()
   let rc = mkdir(dir.as_cstr(), 448) // 0700 owner-only private directory
   let _ = dir.length()
   if rc == 0 { Some(dir) } else { None }
@@ -714,7 +715,7 @@ fn start_dedicated_grant_adb_server(
   actor_mailbox : host_runtime::Mailbox[DeviceCommand],
   grant_server_pids : Mutex[Map[String, Int]],
   parent_door_token : host_runtime::CancelToken,
-) -> Option[(Int, Int, host_runtime::CancelToken)] {
+) -> Option[(Int, Int, host_runtime::CancelToken, String)] {
   let priv_dir = match make_private_adb_dir("g") {
     Some(d) => d
     None => return None
@@ -814,5 +815,5 @@ fn start_dedicated_grant_adb_server(
     let _ = run_adb_cli_with_socket(w, bin_copy, ["connect", ser_copy], sock_conn, adb_door_tok, 5000L)
   })
 
-  Some((adb_door_port, cpid, adb_door_tok))
+  Some((adb_door_port, cpid, adb_door_tok, priv_dir))
 }
