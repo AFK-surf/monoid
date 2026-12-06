@@ -1,0 +1,88 @@
+name: pion-wasm-vm
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "pion/wasm_vm/**"
+      - "pion/station/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
+      - ".github/workflows/pion-wasm-vm.yml"
+  pull_request:
+    paths:
+      - "pion/wasm_vm/**"
+      - "pion/station/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
+      - ".github/workflows/pion-wasm-vm.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: pion-wasm-vm-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  wasm-vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 175 ))" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            pion/wasm_vm
+            pion/station/TOOLCHAIN
+            pion/station/scripts/ensure-pionc.sh
+
+      - name: Cache pinned Pion toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+
+      - name: Restore Pion CAS
+        id: cas
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-wasm-vm-cas-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/wasm_vm/**/*.pion', 'pion/wasm_vm/**/pion.toml') }}
+          restore-keys: |
+            pion-wasm-vm-cas-v1-
+
+      - name: Format, check, test, and plugin freshness
+        run: |
+          set -euo pipefail
+          eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"
+          "$PIONC" fmt --check pion/wasm_vm
+          "$PIONC" check --json pion/wasm_vm
+          "$PIONC" test --release --json pion/wasm_vm
+          # The committed plugin binaries are what their sources build to.
+          "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o "$RUNNER_TEMP/bench.wasm"
+          "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/tests/e2e/plugin -o "$RUNNER_TEMP/plugin.wasm"
+          cmp "$RUNNER_TEMP/bench.wasm" pion/wasm_vm/bench/bench.wasm
+          cmp "$RUNNER_TEMP/plugin.wasm" pion/wasm_vm/tests/e2e/plugin.wasm
+
+      - name: Save Pion CAS
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.cas.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-wasm-vm-cas-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/wasm_vm/**/*.pion', 'pion/wasm_vm/**/pion.toml') }}
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          elapsed=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${elapsed}s"
+          if [ "$elapsed" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-wasm-vm took ${elapsed}s (> 60s budget)"
+          fi

@@ -1,0 +1,31 @@
+# Working in `pion/wasm_vm` (for agents)
+
+Pure-Pion WebAssembly interpreter (Core 1.0 + sign-ext + sat-ftoi + bulk-memory): decode and validate, lower to a register IR, run it with fuel. It runs where JIT is not allowed (iOS), so it never maps executable memory.
+
+## Boundaries
+
+- Production code (`packages/wasm_vm`) is pure Pion: no `extern "C"`, no Node/JS, no Rust, no JIT or `PROT_EXEC`. `wasmi` lives only in `bench/wasmi_ref` as a same-machine reference and never becomes a dependency.
+- Do not change `pion/app/`, `pion/station-host/` or `cloud/` from here; the app switches to this VM in its own change.
+- `bench/viz_baseline` copies `pion/app/packages/sfbase/src/viz_wasm_vm.pion` byte for byte (its own workspace on the app's invar pin); refresh it by copying again, never by editing the copy. CI does not build it.
+
+## Rules the code relies on
+
+- The hot `match` in `exec.pion` must stay a QBE jump table: its scrutinee is a plain `Int` local, every arm a single integer literal (no `|`, no named constants) followed by a `// OP_NAME` comment that `ir_test.pion` holds equal to `ir.pion`. Ops that need large constants or rarely run (bit counts, floats, bulk memory, tables) go through `exec_cold`, so the loop keeps `pc`, `fp`, `mem`, `mem_len` and `fuel` in registers.
+- Registers are 8-byte slots read and written through `ld`/`st` at absolute addresses (`ptr_read_f64` on a null base, which QBE inlines; `ptr_read_i64` is a runtime call). An i32/f32 register keeps its value in the low 32 bits with the upper bits unspecified: every i32 reader looks at 32 bits only, and `i64.extend_i32_s` must emit `EXT32_S`.
+- A callee's frame starts at the caller's argument temps; its two link slots (return pc, caller fp) sit right after its parameters, and `RET_V` reads them before writing the result over register 0.
+- Lazy operands (`local.get`, constants) never cross control flow: entering a block, loop or `if` materializes pending local reads.
+- Compile paths allocate nothing per instruction: operands are stack indices, errors go to `FnState.err`/`Reader.err`, and one `FnState` is reused for every function of a module.
+- Every malformed or invalid module ends in `Err` from `compile`, never a panic (`fuzz_test.pion`).
+
+## Fixtures
+
+- `tests/spec/*.bin` come only from `tests/gen/wast2bundle.py` over the upstream commits in `tests/spec/SOURCES.md`; never edit them by hand.
+- `bench/bench.wasm` and `tests/e2e/plugin.wasm` are the builds of their plugin sources (commands in each source's head); CI fails when they differ. `tests/e2e/expected.txt` is `wasmi`'s transcript (`bench/wasmi_ref e2e`) and changes only with the plugin.
+- Performance claims come from `bench/compare.py` (interleaved runs, every checksum equal to `wasmi`'s) on an idle machine, never from a loaded one.
+
+## Verify
+
+- `pionc fmt --check pion/wasm_vm`
+- `pionc check --json pion/wasm_vm`
+- `pionc test --release pion/wasm_vm` (iterate with `--filter <name>`)
+- `bench/README.md` for the three-way benchmark

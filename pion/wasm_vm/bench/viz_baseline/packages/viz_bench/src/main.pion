@@ -1,0 +1,117 @@
+///| The benchmark workloads of `bench/runner` on the old `viz_wasm_vm` (same inner
+///| repeats and FNV-1a checksums). Usage: viz_bench <bench.wasm> [samples]
+
+import "collections"
+import "mbt_compat"
+import "viz_vm"
+
+let GAS : Int = 2000000000
+
+fn fnv(b : Bytes) -> UInt64 {
+  let mut h = 0xcbf29ce484222325UL
+  for i in 0..<b.length() {
+    h = h ^ b[i].to_int().to_int64().reinterpret_as_uint64()
+    h = h * 0x100000001b3UL
+  }
+  h
+}
+
+fn hex16(v : UInt64) -> String {
+  let s = v.to_string(radix=16)
+  let sb = StringBuilder::new()
+  for _ in s.length()..<16 {
+    sb.write_string("0")
+  }
+  sb.write_string(s)
+  sb.to_string()
+}
+
+fn oks[T](r : Result[T, String]) -> T {
+  match r {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+}
+
+fn call(inst : viz_vm::VizWasmInstance, name : String, args : Array[Int64]) -> Int64 {
+  let r = oks(viz_vm::viz_wasm_call(inst, name, args, gas_limit=GAS))
+  if r.length() > 0 {
+    r[0]
+  } else {
+    0L
+  }
+}
+
+fn read_buf(inst : viz_vm::VizWasmInstance, p : Int64) -> Bytes {
+  let n = call(inst, "buf_len", [p]).to_int()
+  oks(viz_vm::viz_wasm_read_utf8(inst, (p & 0xffffffffL).to_int() + 4, n)).to_bytes()
+}
+
+fn report(world : World, name : String, times : Array[Double], sum : UInt64) -> Unit {
+  let n = times.length()
+  for i in 0..<n {
+    for j in 0..<(n - 1 - i) {
+      if times[j] > times[j + 1] {
+        let t = times[j]
+        times[j] = times[j + 1]
+        times[j + 1] = t
+      }
+    }
+  }
+  io_println(world, "\{name}\t\{times[n / 2]}\t\{times[0]}\t\{hex16(sum)}")
+}
+
+fn run_case(world : World, name : String, samples : Int, inner : Int, body : () -> UInt64) -> Unit {
+  let mut sum = body()
+  let times : Array[Double] = []
+  for _ in 0..<samples {
+    let t0 = clock_monotonic_us()
+    for _ in 0..<inner {
+      sum = body()
+    }
+    times.push((clock_monotonic_us() - t0).to_double() / 1000.0 / inner.to_double())
+  }
+  report(world, name, times, sum)
+}
+
+fn new_inst(bytes : Bytes) -> viz_vm::VizWasmInstance {
+  let st : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  oks(viz_vm::viz_wasm_instantiate(bytes, st, max_pages=1024))
+}
+
+fn run_io(world : World, inst : viz_vm::VizWasmInstance, name : String, gen : String, f : String, n : Int, inner : Int, samples : Int) -> Unit {
+  let p = call(inst, gen, [n.to_int64()])
+  let input = read_buf(inst, p)
+  let _ = call(inst, "pion_plugin_free", [p])
+  let body = fn() -> UInt64 {
+    let ip = call(inst, "pion_plugin_alloc", [input.length().to_int64()])
+    oks(viz_vm::viz_wasm_write_bytes(inst, (ip & 0xffffffffL).to_int(), input))
+    let out = call(inst, f, [ip & 0xffffffffL, input.length().to_int64()])
+    let b = read_buf(inst, out)
+    let _ = call(inst, "pion_plugin_free", [out])
+    fnv(b)
+  }
+  run_case(world, name, samples, inner, body)
+}
+
+fn main(world : World) -> Unit {
+  let argv = world_args(world)
+  let bytes = oks(fs_read_bytes(world, argv[1]))
+  let samples = if argv.length() >= 3 { argv[2].to_int().unwrap_or(3) } else { 3 }
+  let inst = new_inst(bytes)
+  run_case(world, "fib_rec", samples, 1, fn() -> UInt64 { fnv(call(inst, "bench_fib", [30L]).to_int().to_string().to_bytes()) })
+  run_case(world, "sieve_100k", samples, 2, fn() -> UInt64 { fnv(call(inst, "bench_sieve", [100000L]).to_int().to_string().to_bytes()) })
+  let data = call(inst, "sha256_prepare", [65536L])
+  run_case(world, "sha256_64kb", samples, 2, fn() -> UInt64 {
+    let out = call(inst, "bench_sha256", [data, 65536L])
+    let b = read_buf(inst, out)
+    let _ = call(inst, "pion_plugin_free", [out])
+    fnv(b)
+  })
+  run_io(world, inst, "json_filter_1k", "json_input", "json_filter", 1000, 20, samples)
+  run_io(world, inst, "sched_score_100", "sched_input", "sched_score", 100, 200, samples)
+  run_case(world, "cold_instantiate", samples, 50, fn() -> UInt64 {
+    let i2 = new_inst(bytes)
+    fnv(call(i2, "ping", []).to_int().to_string().to_bytes())
+  })
+}

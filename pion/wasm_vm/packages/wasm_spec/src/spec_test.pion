@@ -1,0 +1,338 @@
+///| One test per official spec-test bundle (`tests/spec/*.bin`, `tests/gen/wast2bundle.py`):
+///| every binary command must pass; text-format-only commands are counted as skipped.
+
+fn run_named(name : String) -> Unit {
+  let b = match load_bundle(name) {
+    Some(b) => b
+    None => panic("spec bundle not found: " + name)
+  }
+  let r = run_bundle(b)
+  if r.failed > 0 {
+    let sb = StringBuilder::new()
+    sb.write_string("\{name}: \{r.failed} failed, \{r.passed} passed\n")
+    for f in r.failures {
+      sb.write_string(f)
+      sb.write_string("\n")
+    }
+    panic(sb.to_string())
+  }
+  if r.passed + r.skipped == 0 {
+    panic("\{name}: no command ran")
+  }
+}
+
+test "spec address" {
+  run_named("address")
+}
+
+test "spec align" {
+  run_named("align")
+}
+
+test "spec binary" {
+  run_named("binary")
+}
+
+test "spec binary-leb128" {
+  run_named("binary-leb128")
+}
+
+test "spec block" {
+  run_named("block")
+}
+
+test "spec br" {
+  run_named("br")
+}
+
+test "spec br_if" {
+  run_named("br_if")
+}
+
+test "spec br_table" {
+  run_named("br_table")
+}
+
+test "spec break-drop" {
+  run_named("break-drop")
+}
+
+test "spec bulk" {
+  run_named("bulk")
+}
+
+test "spec call" {
+  run_named("call")
+}
+
+test "spec call_indirect" {
+  run_named("call_indirect")
+}
+
+test "spec comments" {
+  run_named("comments")
+}
+
+test "spec const" {
+  run_named("const")
+}
+
+test "spec conversions" {
+  run_named("conversions")
+}
+
+test "spec custom" {
+  run_named("custom")
+}
+
+test "spec data" {
+  run_named("data")
+}
+
+test "spec elem" {
+  run_named("elem")
+}
+
+test "spec endianness" {
+  run_named("endianness")
+}
+
+test "spec exports" {
+  run_named("exports")
+}
+
+test "spec f32" {
+  run_named("f32")
+}
+
+test "spec f32_bitwise" {
+  run_named("f32_bitwise")
+}
+
+test "spec f32_cmp" {
+  run_named("f32_cmp")
+}
+
+test "spec f64" {
+  run_named("f64")
+}
+
+test "spec f64_bitwise" {
+  run_named("f64_bitwise")
+}
+
+test "spec f64_cmp" {
+  run_named("f64_cmp")
+}
+
+test "spec fac" {
+  run_named("fac")
+}
+
+test "spec float_exprs" {
+  run_named("float_exprs")
+}
+
+test "spec float_literals" {
+  run_named("float_literals")
+}
+
+test "spec float_memory" {
+  run_named("float_memory")
+}
+
+test "spec float_misc" {
+  run_named("float_misc")
+}
+
+test "spec forward" {
+  run_named("forward")
+}
+
+test "spec func" {
+  run_named("func")
+}
+
+test "spec func_ptrs" {
+  run_named("func_ptrs")
+}
+
+test "spec globals" {
+  run_named("globals")
+}
+
+test "spec i32" {
+  run_named("i32")
+}
+
+test "spec i64" {
+  run_named("i64")
+}
+
+test "spec if" {
+  run_named("if")
+}
+
+test "spec imports" {
+  run_named("imports")
+}
+
+test "spec inline-module" {
+  run_named("inline-module")
+}
+
+test "spec int_exprs" {
+  run_named("int_exprs")
+}
+
+test "spec int_literals" {
+  run_named("int_literals")
+}
+
+test "spec labels" {
+  run_named("labels")
+}
+
+test "spec left-to-right" {
+  run_named("left-to-right")
+}
+
+test "spec linking" {
+  run_named("linking")
+}
+
+test "spec load" {
+  run_named("load")
+}
+
+test "spec local_get" {
+  run_named("local_get")
+}
+
+test "spec local_set" {
+  run_named("local_set")
+}
+
+test "spec local_tee" {
+  run_named("local_tee")
+}
+
+test "spec loop" {
+  run_named("loop")
+}
+
+test "spec memory" {
+  run_named("memory")
+}
+
+test "spec memory_copy" {
+  run_named("memory_copy")
+}
+
+test "spec memory_fill" {
+  run_named("memory_fill")
+}
+
+test "spec memory_grow" {
+  run_named("memory_grow")
+}
+
+test "spec memory_init" {
+  run_named("memory_init")
+}
+
+test "spec memory_redundancy" {
+  run_named("memory_redundancy")
+}
+
+test "spec memory_size" {
+  run_named("memory_size")
+}
+
+test "spec memory_trap" {
+  run_named("memory_trap")
+}
+
+test "spec names" {
+  run_named("names")
+}
+
+test "spec nop" {
+  run_named("nop")
+}
+
+test "spec return" {
+  run_named("return")
+}
+
+test "spec select" {
+  run_named("select")
+}
+
+test "spec skip-stack-guard-page" {
+  run_named("skip-stack-guard-page")
+}
+
+test "spec stack" {
+  run_named("stack")
+}
+
+test "spec start" {
+  run_named("start")
+}
+
+test "spec store" {
+  run_named("store")
+}
+
+test "spec switch" {
+  run_named("switch")
+}
+
+test "spec table_copy" {
+  run_named("table_copy")
+}
+
+test "spec table_init" {
+  run_named("table_init")
+}
+
+test "spec token" {
+  run_named("token")
+}
+
+test "spec traps" {
+  run_named("traps")
+}
+
+test "spec type" {
+  run_named("type")
+}
+
+test "spec unreachable" {
+  run_named("unreachable")
+}
+
+test "spec unreached-invalid" {
+  run_named("unreached-invalid")
+}
+
+test "spec unwind" {
+  run_named("unwind")
+}
+
+test "spec utf8-custom-section-id" {
+  run_named("utf8-custom-section-id")
+}
+
+test "spec utf8-import-field" {
+  run_named("utf8-import-field")
+}
+
+test "spec utf8-import-module" {
+  run_named("utf8-import-module")
+}
+
+test "spec utf8-invalid-encoding" {
+  run_named("utf8-invalid-encoding")
+}
