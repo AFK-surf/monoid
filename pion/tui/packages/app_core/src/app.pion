@@ -314,6 +314,10 @@ fn next_inspector_tab(current : String, forward : Bool) -> String {
   tabs[0]
 }
 
+pub fn App::auth_link_visible(self : App) -> Bool {
+  self.front() is None && self.workbench.auth_link_visible()
+}
+
 pub fn App::render(self : App, screen : cellbuf::ScreenBuf) -> Unit {
   let bounds = cellbuf::Rect::new(0, 0, screen.cols, screen.rows)
   let light = self.workbench.theme.background == widgets::Theme::light().background
