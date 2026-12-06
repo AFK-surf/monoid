@@ -154,15 +154,51 @@ const MAX_PROBES_PER_TICK = 4;
 
 const bare = (url: string) => url.replace(/\/+$/, "");
 
-/// One ping of a relay, within 10 s: whether it answered ok.
-async function pingOnce(url: string): Promise<boolean> {
-  try {
-    const r = await fetch(`${bare(url)}/ping`, { signal: AbortSignal.timeout(10_000) });
-    await r.body?.cancel().catch(() => {});
-    return r.ok;
-  } catch {
-    return false;
+/// Fetches `/ping` across `urls` concurrently (when a relay has forwarding entries) and returns the first 2xx
+/// response, aborting losing in-flight requests so blocked raw-IP addresses do not stall for the full timeout.
+async function fetchFirstPing(urls: readonly string[], timeoutMs: number): Promise<{ url: string; response: Response } | null> {
+  if (urls.length === 0) return null;
+  if (urls.length === 1) {
+    try {
+      const r = await fetch(`${bare(urls[0]!)}/ping`, { signal: AbortSignal.timeout(timeoutMs) });
+      if (r.ok) return { url: urls[0]!, response: r };
+      await r.body?.cancel().catch(() => {});
+      return null;
+    } catch {
+      return null;
+    }
   }
+  const ac = new AbortController();
+  const signal = AbortSignal.any([ac.signal, AbortSignal.timeout(timeoutMs)]);
+  return new Promise((resolve) => {
+    let pending = urls.length;
+    let settled = false;
+    for (const u of urls) {
+      void fetch(`${bare(u)}/ping`, { signal }).then(
+        (r) => {
+          if (!settled && r.ok) {
+            settled = true;
+            ac.abort();
+            resolve({ url: u, response: r });
+            return;
+          }
+          void r.body?.cancel().catch(() => {});
+          if (!settled && --pending === 0) resolve(null);
+        },
+        () => {
+          if (!settled && --pending === 0) resolve(null);
+        },
+      );
+    }
+  });
+}
+
+/// One ping of a relay (and any forwarding entries configured for it), within 10 s: whether any answered ok.
+async function pingOnce(url: string, entries: readonly string[] = []): Promise<boolean> {
+  const hit = await fetchFirstPing(entries.length === 0 ? [url] : [url, ...entries], 10_000);
+  if (hit === null) return false;
+  await hit.response.body?.cancel().catch(() => {});
+  return true;
 }
 
 /// What one probe through a relay found: no probe at all, the endpoint reached, the relay out of this machine's reach,
@@ -255,6 +291,19 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
     }
     let curEntries = wantedEntries(ours);
     let curEntriesKey = entriesKey(curEntries);
+    const entriesFor = (relay: string): string[] => {
+      const key = sameUrl(relay);
+      const seen = new Set<string>([key]);
+      const out: string[] = [];
+      for (const e of curEntries) {
+        if (sameUrl(e.relay) !== key) continue;
+        const ek = sameUrl(e.entry);
+        if (seen.has(ek)) continue;
+        seen.add(ek);
+        out.push(e.entry);
+      }
+      return out;
+    };
     if (curEntries.length > 0 && endpoint.setRelayEntries !== undefined) {
       yield* Effect.promise(() => endpoint.setRelayEntries!(curEntries).catch((e) => log.warn("mesh", "relay entries were not set", { error: (e as Error).message })));
     }
@@ -384,11 +433,12 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
         let firstDetail: Record<string, unknown> = {};
         const offlineRelays: string[] = [];
         while (probed < MAX_PROBES_PER_TICK) {
-          // The next candidate that answers its ping (`reachable` answered this check's).
+          // The next candidate that answers its ping (`reachable` answered this check's; relays the endpoint is already
+          // connected to need not pass an extra HTTP ping before probing end to end).
           let relay: string | null = null;
           while (relay === null && candIdx < candidates.length) {
             const c = candidates[candIdx++]!;
-            if (bare(c) === bare(reachable) || (yield* Effect.promise(() => pingOnce(c)))) relay = c;
+            if (bare(c) === bare(reachable) || connected.has(bare(c)) || (yield* Effect.promise(() => pingOnce(c, entriesFor(c))))) relay = c;
           }
           if (relay === null) {
             exhausted = true;
@@ -473,11 +523,11 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
           const results = await Promise.all(
             list.map(async (relay, idx): Promise<{ relay: string; ms: number; idx: number } | null> => {
               try {
-                const r = await fetch(`${bare(relay)}/ping`, { signal: AbortSignal.timeout(RELAY_RANK_TIMEOUT_MS) });
-                await r.arrayBuffer();
-                if (!r.ok) return null;
+                const hit = await fetchFirstPing([relay, ...entriesFor(relay)], RELAY_RANK_TIMEOUT_MS);
+                if (hit === null) return null;
+                await hit.response.arrayBuffer();
                 const start = wall.now();
-                const again = await fetch(`${bare(relay)}/ping`, { signal: AbortSignal.timeout(RELAY_RANK_TIMEOUT_MS) });
+                const again = await fetch(`${bare(hit.url)}/ping`, { signal: AbortSignal.timeout(RELAY_RANK_TIMEOUT_MS) });
                 await again.arrayBuffer();
                 if (!again.ok) return null;
                 return { relay, ms: wall.now() - start, idx };
@@ -522,10 +572,11 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
           }
           // Two tries each: one lost request is not the relay down.
           relays: for (const [idx, relay] of order.entries()) {
+            const targets = [relay, ...entriesFor(relay)];
             for (let i = 0; i < 2; i++) {
               try {
-                const r = await fetch(`${bare(relay)}/ping`, { signal: AbortSignal.timeout(10_000) });
-                if (r.ok) {
+                const hit = await fetchFirstPing(targets, 10_000);
+                if (hit !== null) {
                   up = true;
                   reachable = relay;
                   // (the relays after it, not asked this check: probed through where it fails, `PROBE`)
@@ -534,12 +585,14 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
                     // Once more on the connection made (its body read, so it is free again): the time is the way there and
                     // back, not the handshakes.
                     try {
-                      await r.arrayBuffer();
+                      await hit.response.arrayBuffer();
                       const start = wall.now();
-                      const again = await fetch(`${bare(relay)}/ping`, { signal: AbortSignal.timeout(10_000) });
+                      const again = await fetch(`${bare(hit.url)}/ping`, { signal: AbortSignal.timeout(10_000) });
                       await again.arrayBuffer();
                       if (again.ok) net.pinged(bare(relay), wall.now() - start);
                     } catch {}
+                  } else {
+                    await hit.response.body?.cancel().catch(() => {});
                   }
                   break relays;
                 }

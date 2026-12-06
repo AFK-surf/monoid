@@ -865,3 +865,127 @@ test("keepRelays syncs relay_entries on startup and updates when active relays c
   await settle(10);
   assert.deepEqual(seenEntries, [[{ entry: ENTRY, relay: OURS.replace(/\/+$/, "") }], [], [{ entry: ENTRY, relay: OURS.replace(/\/+$/, "") }]]);
 });
+
+test("a connected relay is probed even when its HTTP ping fails, clearing another degraded relay without recovery", async (t) => {
+  const status: Status = [
+    { url: A, connected: false, access: A },
+    { url: B, connected: true, access: "https://entry-b.still.example/" },
+  ];
+  const now = {
+    probe: { ok: true } as Probed,
+    status,
+    up: true,
+    pinged: [OURS],
+    through: { [A]: FAILED, [B]: { ok: true } } as Record<string, Probed>,
+  };
+  const w = watching(t, now, [OURS, B]);
+  await settle(10);
+  await w.tick(8);
+  assert.ok(w.through.length > 0 && w.through.includes(B), "connected relay B was probed despite failing HTTP /ping");
+  assert.deepEqual(w.recovered, [], "healthy connected relay clears failures and never restarts front");
+});
+
+test("relay_entries let pingOnce corroborate a relay whose raw URL hangs, aborting the hanging request", async (t) => {
+  const ENTRY_B = "https://entry-b.still.example";
+  const recovered: number[] = [];
+  const through: string[] = [];
+  let rawAborted = false;
+  const bare = (u: string) => u.replace(/\/+$/, "");
+  const endpoint = {
+    home: () => OURS,
+    insertRelay: async () => {},
+    removeRelay: async () => {},
+    publicRelays: async () => {},
+    keep: () => {},
+    setRelayEntries: async () => {},
+    relayStatus: () => LOST,
+    probeRelay: async (url: string) => {
+      const b = bare(url);
+      through.push(b);
+      return b === B ? { ok: true } : FAILED;
+    },
+  } as unknown as Endpoint;
+  const cloud = {
+    data: mkdtempSync(join(tmpdir(), "keep-relays-entry-probe-")),
+    state: null,
+    relays: () => [OURS, B],
+    relayEntries: () => [{ entry: ENTRY_B, relay: B }],
+    memberships: () => [{ workspace: "w" }],
+    waysSaid: () => ({ relays: [], off: [] }),
+  };
+  const fetched = globalThis.fetch;
+  globalThis.fetch = ((url: string | URL | Request, init?: RequestInit) => {
+    const s = String(url);
+    if (s.startsWith(`${B}/ping`)) {
+      return new Promise<Response>((_, reject) => {
+        const sig = init?.signal;
+        if (sig?.aborted) {
+          rawAborted = true;
+          reject(new Error("aborted"));
+          return;
+        }
+        sig?.addEventListener("abort", () => {
+          rawAborted = true;
+          reject(new Error("aborted"));
+        }, { once: true });
+      });
+    }
+    if (s.startsWith(`${A}/ping`) || s.startsWith(`${ENTRY_B}/ping`)) return Promise.resolve(new Response("pong"));
+    return Promise.reject(new Error("unreachable"));
+  }) as typeof fetch;
+  t.after(() => void (globalThis.fetch = fetched));
+  const clock = testClock();
+  const plane = { state: cloud, changes: Stream.never } as never;
+  const watch = { onUnhealthy: () => void recovered.push(1) };
+  const fiber = Effect.runFork(keepRelays(endpoint, undefined, undefined, watch).pipe(Effect.provideService(ControlPlane, plane), Effect.provideService(Clock.Clock, clock.clock)));
+  t.after(() => Effect.runPromise(Fiber.interrupt(fiber)));
+
+  await settle(10);
+  for (let i = 0; i < 6; i++) {
+    await clock.adjust(30_000);
+    await settle(10);
+  }
+  assert.equal(rawAborted, true, "hanging raw-IP ping was aborted as soon as forwarding entry answered");
+  assert.ok(through.includes(A) && through.includes(B), `expected both A and B probed, got ${JSON.stringify(through)}`);
+  assert.deepEqual(recovered, [], "corroborating through B via relay_entries prevents false recovery");
+});
+
+test("concurrent RTT ranking uses relay_entries when raw relay URL fails and reports canonical relay URL", async (t) => {
+  const ENTRY_B = "https://entry-b.still.example";
+  const publicCalls: boolean[] = [];
+  const net = new Net();
+  const endpoint = {
+    home: () => OURS,
+    insertRelay: async () => {},
+    removeRelay: async () => {},
+    publicRelays: async (on: boolean) => {
+      publicCalls.push(on);
+    },
+    keep: () => {},
+    setRelayEntries: async () => {},
+  } as unknown as Endpoint;
+  net.attach(() => endpoint.home());
+  const cloud = {
+    data: mkdtempSync(join(tmpdir(), "keep-relays-entry-rank-")),
+    state: null,
+    relays: () => [OURS, B],
+    relayEntries: () => [{ entry: ENTRY_B, relay: B }],
+    memberships: () => [{ workspace: "w" }],
+    waysSaid: () => ({ relays: [], off: [] }),
+  };
+  const fetched = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    const s = String(url);
+    if (s.startsWith(`${ENTRY_B}/ping`)) return new Response("pong");
+    throw new Error("raw IP unreachable");
+  }) as typeof fetch;
+  t.after(() => void (globalThis.fetch = fetched));
+  const clock = testClock();
+  const plane = { state: cloud, changes: Stream.never } as never;
+  const fiber = Effect.runFork(keepRelays(endpoint, net).pipe(Effect.provideService(ControlPlane, plane), Effect.provideService(Clock.Clock, clock.clock)));
+  t.after(() => Effect.runPromise(Fiber.interrupt(fiber)));
+
+  await settle(15);
+  assert.deepEqual(publicCalls, [false], "relay reachable through its forwarding entry keeps public relays off");
+  assert.equal(net.seen()?.ping?.relay, B, "RTT ranking reports canonical relay URL, not forwarding entry URL");
+});
