@@ -79,19 +79,8 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
   let overview : Option[base_codec::Json] = if read.is_some() && cj_none(shown) { None } else { read }
   let cause = input.link_cause
   let lock_blocked = !s.online && (cause == Some("lock") || input.legacy_lock_wait)
-  let summary = if !s.online && cause == Some("updating") {
-    i18n::tr(lang, "core-views.station.updating_short")
-  } else if !s.online && cause == Some("network") {
-    i18n::tr(lang, "core-views.station.network")
-  } else if lock_blocked {
-    i18n::tr(lang, "core-views.station.lock_short")
-  } else if !s.online && cause == Some("unreached") {
-    i18n::tr(lang, "core-views.station.unreachable_short")
-  } else if !s.online {
-    match last_seen {
-      Some(at) => i18n::tr(lang, "core-views.station.offline_since", args=[("ago", views::format_relative_time((at * 1000.0).floor().to_int64(), c.now, c.offset_min, lang))])
-      None => i18n::tr(lang, "core-views.station.offline_short")
-    }
+  let summary = if !s.online {
+    station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c)
   } else if unreadable {
     i18n::tr(lang, "core-views.station.incompatible_short")
   } else if !cj_none(input.host) {
@@ -222,6 +211,20 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
   }
 }
 
+/// A disconnected station's summary, from the held cause or the last time it was reached.
+pub fn station_down_summary(cause : Option[String], last_seen : Option[Double], c : PresentClock) -> String {
+  match cause {
+    Some("updating") => i18n::tr(c.lang, "core-views.station.updating_short")
+    Some("network") => i18n::tr(c.lang, "core-views.station.network")
+    Some("lock") => i18n::tr(c.lang, "core-views.station.lock_short")
+    Some("unreached") => i18n::tr(c.lang, "core-views.station.unreachable_short")
+    _ => match last_seen {
+      Some(at) => i18n::tr(c.lang, "core-views.station.offline_since", args=[("ago", views::format_relative_time((at * 1000.0).floor().to_int64(), c.now, c.offset_min, c.lang))])
+      None => i18n::tr(c.lang, "core-views.station.offline_short")
+    }
+  }
+}
+
 /// The still.fail control plane origin a home station is still enrolled on that may switch to monoid
 /// (`station.switchToMonoid`): its overview's `mesh.origin` without its trailing slashes, while not removed.
 fn sp_legacy_origin(overview : Option[base_codec::Json], joined : Bool) -> Option[String] {
@@ -253,8 +256,10 @@ fn sp_legacy_origin(overview : Option[base_codec::Json], joined : Bool) -> Optio
 /// The `stationPart` topic's value: the part as its page's overview has it, put through that field's shape; null
 /// where there is none, or where the overview cannot be read here (`SETTINGS_PARTS`' parts, made of what is kept of
 /// them beside the overview, are then null too: the same as the whole's).
-pub fn station_part(overview : Option[base_codec::Json], station : String, part : String, c : PresentClock) -> base_codec::Json {
+pub fn station_part(overview : Option[base_codec::Json], station : String, part : String, c : PresentClock, settings_only : Bool = false) -> base_codec::Json {
   let shown = match overview {
+    // The settings column contains only these fields. They have their own shape below.
+    Some(o) if settings_only => decorate_overview(o, c, Some(station))
     Some(o) => overview_shown(o, c, station)
     None => base_codec::Json::Null
   }

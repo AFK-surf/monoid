@@ -85,6 +85,9 @@ fn member_key(pipe : ScreenCapture, code : String, key : String, down : Bool, mo
   let (mac,linux) = match desktop_keycodes(code) {
     Some(keys) => keys
     None => {
+      if pipe.desktop is Some(desktop) && desktop.wire is WinNative(_) {
+        return pipe.send(base_codec::json_null(),base_codec::json_null(),portal)
+      }
       if pipe.desktop is Some(desktop) && desktop.wire is Helper && down && (mods&6) == 0 && js_json::points(key).length() == 1 {
         return pipe.send(base_codec::json_obj([input_word("op","text"),input_word("text",key)]),base_codec::json_null(),portal)
       }

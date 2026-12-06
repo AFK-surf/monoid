@@ -230,3 +230,29 @@ pub fn thread_of_session(db : sql::Sql, st : String, session : String) -> Option
     None
   }
 }
+
+// client/core-ts/src/views/views.ts: connectSessions finds the newest listed thread containing a session.
+pub fn listed_thread_for_session(db : sql::Sql, st : String, session : String) -> Option[Int] {
+  let statement = "SELECT t.id, t.sort_at, t.created_at FROM thread_member AS m CROSS JOIN thread AS t " +
+  "WHERE m.station = ? AND m.session = ? AND t.station = m.station AND t.id = m.thread AND t.listed = 1"
+  let rows = match db.all(statement, params=[base_codec::json_str(st), base_codec::json_str(session)]) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(_) => return None
+  }
+  if rows.length() == 0 { return None }
+  // Rank only this session's matches. SQLite uses its thread_member key and needs no temporary sort.
+  let mut best = rows[0]
+  for i in 1..<rows.length() {
+    let row = rows[i]
+    let sort_at = sql::col_int64(row, 1)
+    let best_sort_at = sql::col_int64(best, 1)
+    let created = sql::col_int64(row, 2)
+    let best_created = sql::col_int64(best, 2)
+    if sort_at > best_sort_at ||
+    (sort_at == best_sort_at && (created > best_created ||
+      (created == best_created && sql::col_int(row, 0) > sql::col_int(best, 0)))) {
+      best = row
+    }
+  }
+  Some(sql::col_int(best, 0))
+}

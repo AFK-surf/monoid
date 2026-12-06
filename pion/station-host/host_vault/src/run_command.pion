@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "jscase"
 import "lock"
 import "proc"
 import "sql_db"
@@ -179,7 +180,7 @@ pub fn VaultDoor::run(self : VaultDoor,w : World,caller : Caller,home : String,i
   db.close()
   let grant = match claim { Ok(g) => g; Err(e) => return Err(grant_error(e)) }
   let asked = station.trim()
-  if asked != "" && asked != grant.run_on && asked != grant.run_on_name {
+  if asked != "" && asked != grant.run_on && jscase::lower(asked) != jscase::lower(grant.run_on_name) {
     return Err(if grant.run_on != "" { "This grant is for commands on " + grant.run_on_name + ": run them there (station \"" + grant.run_on_name + "\", or none), or ask again." } else { "This grant is for commands on this station: to run them on " + asked + ", ask again with secret_use {station: \"" + asked + "\"}." })
   }
   let variable = if env == "" { grant.variable } else { env }
@@ -200,7 +201,17 @@ pub fn VaultDoor::run(self : VaultDoor,w : World,caller : Caller,home : String,i
 
 // Whether a grant sent to another station is still on, renewed by its use there (`vault.used`): until when.
 pub fn VaultDoor::used(self : VaultDoor,w : World,remote : Remote) -> Option[Int64] {
-  if self.active(w,remote.caller,remote.home,remote.grant) { Some(remote.grant.until) } else { None }
+  let now = clock_now_ms(w)/1000L
+  if remote.grant.locked {
+    let state = match vault_lock(w,self.data,self.station,remote.caller.workspace) { Some(st) => st; None => return None }
+    if !grant_device_active(state, remote.grant) { return None }
+    return self.actor.renew_locked(remote.caller,remote.home,remote.grant,now)
+  }
+  let plain = fn() -> Bool { plain_library(w,self.data,remote.caller.workspace) }
+  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return None }
+  let until = renew_plain(db,remote.caller,remote.home,remote.grant,now,plain)
+  db.close()
+  until
 }
 
 // A grant's command run here with its secret given as its mode says, while `active` (incoming.ts `runWith`).
@@ -280,16 +291,17 @@ fn grant_device_active(state : lock::LockState, grant : RunGrant) -> Bool {
   false
 }
 
-fn VaultDoor::active(self : VaultDoor,w : World,caller : Caller,home : String,grant : RunGrant, at : Int64 = 0L) -> Bool {
+fn VaultDoor::active(self : VaultDoor,w : World,caller : Caller,home : String,grant : RunGrant, at : Int64 = 0L, grant_ws : String = "") -> Bool {
   let now = if at > 0L { at } else { clock_now_ms(w)/1000L }
-  let plain = fn() -> Bool { plain_library(w,self.data,caller.workspace) }
+  let target_ws = if grant_ws != "" { grant_ws } else { caller.workspace }
+  let plain = fn() -> Bool { plain_library(w,self.data,target_ws) }
   if grant.locked {
     let state = match workspace_lock(w,self.data,self.station,caller.workspace) { Some(st) => st; None => return false }
     if !grant_device_active(state, grant) { return false }
     return self.actor.locked_active(caller,home,grant,now)
   }
   let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return false }
-  let ok = run_active(db,caller,home,grant,now,plain)
+  let ok = run_active(db,caller,home,grant,now,plain,grant_ws=target_ws)
   db.close()
   ok
 }

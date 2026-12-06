@@ -3,13 +3,18 @@ import "sql_db"
 import "station_drivers"
 import "station_sessions"
 
-fn candidate_health(db : sql_db::Db, id : String) -> station_drivers::ProfileHealth {
+fn candidate_health(db : sql_db::Db, id : String, host_unreachable : Bool = false) -> station_drivers::ProfileHealth {
   let saved = match db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?",[base_codec::json_str(id)]) { Ok(Some(row)) => row; _ => Map::new() }
   let check = match base_codec::json_parse(text_column(saved,"check_json")) {
     Ok(j) => Some(station_drivers::ProfileCheck::{state:field(j,"state"),detail:"",models:string_items(prop(j,"models")),checked_at:0L})
     _ => None
   }
-  station_drivers::ProfileHealth::{check:check,quota:station_drivers::parse_stored_profile_quota(text_column(saved,"quota_json")),spent:false,host_unreachable:false}
+  station_drivers::ProfileHealth::{check:check,quota:station_drivers::parse_stored_profile_quota(text_column(saved,"quota_json")),spent:false,host_unreachable:host_unreachable}
+}
+
+fn borrowed_host_of(entry : base_codec::Json) -> String {
+  let share = prop(entry, "share")
+  if prop(share, "borrowed") is Bool(true) { field(share, "host") } else { "" }
 }
 
 fn fallback_profile(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], run : Running) -> Option[String] {
@@ -36,6 +41,7 @@ fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : Strin
   let candidates : Array[station_drivers::Profile] = []
   let active : Map[String,Int] = Map::new()
   let caps : Map[String,Int] = Map::new()
+  let down : Map[String,Bool] = Map::new()
   for key in owner.active.keys() { let id = owner.active[key].profile; active.set(id,active.get(id).unwrap_or(0)+1) }
   for entry in raw {
     let id = field(entry,"id")
@@ -50,7 +56,9 @@ fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : Strin
       (None, None) => None
     }
     if station_drivers::is_session_capped(prof, eff_cap, active.get(id).unwrap_or(0) + remote) { continue }
-    let health=candidate_health(db,id)
+    let host_down = owner.borrow.is_host_unreachable(borrowed_host_of(entry))
+    if host_down { down.set(id, true) }
+    let health=candidate_health(db,id,host_unreachable=host_down)
     match health.check {
       Some(check) if check.state=="login" || check.state=="failed" => continue
       Some(check) if check.models.length()>0 && model.is_some() && !has_name(check.models,model.unwrap_or("")) => continue
@@ -72,7 +80,7 @@ fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : Strin
       None => ()
     }
   }
-  let base_signals=station_drivers::PoolSignals::{now_ms:clock_now_ms(w),health_fn:fn(id : String) -> station_drivers::ProfileHealth { candidate_health(db,id) },
+  let base_signals=station_drivers::PoolSignals::{now_ms:clock_now_ms(w),health_fn:fn(id : String) -> station_drivers::ProfileHealth { candidate_health(db,id,host_unreachable=down.get(id).unwrap_or(false)) },
     load_fn:fn(id : String) -> Int { active.get(id).unwrap_or(0) + owner.borrow.remote_active(w, owner.data, id) },
     local_active_fn:fn(id : String) -> Int { active.get(id).unwrap_or(0) },
     remote_active_fn:fn(id : String) -> Int { owner.borrow.remote_active(w, owner.data, id) },

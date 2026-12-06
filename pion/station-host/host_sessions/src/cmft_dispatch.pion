@@ -167,7 +167,7 @@ fn cmft_home_thread(db : sql_db::Db, key : String, title : String, author : Stri
         match t.first("SELECT id FROM threads WHERE surface='chat' AND channel='CHAT' AND thread_ts=?1", [k])? { Some(r) => row_id(r, "id")?; None => return Err(reject("the session's chat was not made")) }
       }
     }
-    let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'channel',?3) ON CONFLICT(thread,session) DO UPDATE SET left_at=NULL", [sql_db::int64_to_json(found), k, sql_db::int64_to_json(now)])?
+    let _ = station_store::join_thread(t, found, key, "channel", now)?
     Ok(found)
   })
   match res { Ok(v) => Ok(v); Err(e) => Err(e.message) }

@@ -201,7 +201,7 @@ test "parity(selection-intent): rate_limit failover to next healthy profile skip
   let data = lrm_tmp_dir("sf-intent-failover")
   let cfg_str =
   "{\"profiles\":[" +
-  "{\"id\":\"c-down\",\"runtime\":\"claude\",\"home\":\"homes/cd\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-haiku-5-5\"]}," +
+  "{\"id\":\"c-down\",\"runtime\":\"claude\",\"home\":\"homes/cd\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-haiku-5-5\"],\"share\":{\"borrowed\":true,\"host\":\"st-down\",\"id\":\"sh-1\"}}," +
   "{\"id\":\"c1\",\"runtime\":\"claude\",\"home\":\"homes/c1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-haiku-5-5\"]}," +
   "{\"id\":\"c2\",\"runtime\":\"claude\",\"home\":\"homes/c2\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-haiku-5-5\"]}" +
   "]}"

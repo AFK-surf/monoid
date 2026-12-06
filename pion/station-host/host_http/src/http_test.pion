@@ -53,6 +53,54 @@ test "ambiguous or invalid body framing is refused before any route" {
   debug_assert(!refused("Content-Length: 5\r\n"), "a length")
 }
 
+// Mirrors `station/test/parts.test.ts:21-36,69-79` on `host_http::Routes` dynamic dispatch.
+test "parity(parts): Routes dispatches dynamically added routes, 503 before ready, 404/405, and 200 after mount" {
+  let routes = Routes::new()
+  let mut ready = false
+  routes.add("POST", "/sessions", Route::Handle(fn(_ : Request) -> Handler {
+    if !ready {
+      Handler::Respond(Reply::{ status: 503, body: "{\"error\":\"station starting\"}" })
+    } else {
+      Handler::Respond(Reply::{ status: 200, body: "{\"ok\":true}" })
+    }
+  }))
+  let dispatch = fn(method : String, path : String) -> (Int, String) {
+    let raw = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n"
+    let head = match http1::parse_request(raw.to_bytes()) {
+      Ok(Complete(h, _)) => h
+      _ => panic("parse failed")
+    }
+    let req = request(head)
+    match routes.lookup_method(req.path, method) {
+      Missing => (404, "{\"error\":\"not found\"}")
+      WrongMethod => (405, "{\"error\":\"method not allowed\"}")
+      Matched(Route::Handle(f)) => match f(req) {
+        Handler::Respond(r) => (r.status, r.body)
+        _ => (500, "")
+      }
+      Matched(_) => (200, "")
+    }
+  }
+
+  // Before agents side is ready: POST /sessions returns 503, GET /overview returns 404.
+  debug_assert(dispatch("POST", "/sessions") == (503, "{\"error\":\"station starting\"}"), "503 before ready")
+  debug_assert(dispatch("GET", "/overview").0 == 404, "404 before route added")
+  debug_assert(dispatch("GET", "/nothing").0 == 404, "404 unknown route")
+  debug_assert(dispatch("DELETE", "/sessions").0 == 405, "405 wrong method")
+
+  // Dynamically mount routes after Routes creation (mirrors parts.routes(...)).
+  ready = true
+  routes.get("/overview", Route::Handle(fn(_ : Request) -> Handler {
+    Handler::Respond(Reply::{ status: 200, body: "{\"viewer\":\"u\"}" })
+  }))
+  routes.get("/shelf", Route::Handle(fn(_ : Request) -> Handler {
+    Handler::Respond(Reply::{ status: 200, body: "{\"books\":1}" })
+  }))
+  debug_assert(dispatch("POST", "/sessions") == (200, "{\"ok\":true}"), "200 once ready")
+  debug_assert(dispatch("GET", "/overview") == (200, "{\"viewer\":\"u\"}"), "200 dynamically mounted /overview")
+  debug_assert(dispatch("GET", "/shelf") == (200, "{\"books\":1}"), "200 dynamically mounted /shelf")
+}
+
 fn held_client(fd : Int) -> Client {
   Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: 0L, answered: false, json_reply: false, streaming: false, status_watch: false, next_status: "", response: "", offset: 0, read_eof: false, held: 0L, gone: None}
 }

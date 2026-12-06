@@ -1,7 +1,10 @@
 import "base_codec"
+import "host_upkeep"
+import "http"
 import "station_common"
 
-// `files.access` response row parser wired into `helper_grants.pion` (`DesktopHelper::volume_for`).
+// Protected-folder Drive operations routed through `HelperFiles` (`station/src/helper/files.ts`,
+// `station/src/drive/drive.ts`) plus `files.access` row parsing.
 
 /// Parses a `files.access` response (`{ access: [{ path, grant, state, top? }] }`)
 /// into `(path, grant, state)` tuples.
@@ -19,4 +22,471 @@ fn parse_files_access_rows(doc : base_codec::Json) -> Array[(String, String, Str
     _ => ()
   }
   out
+}
+
+struct HelperPlace {
+  top_real : String
+  clean_rel : String
+  asked : String
+  found : String
+  entry : String
+  root_scope : String
+}
+
+let HELPER_MAX_READ : Int64 = 8388608L
+
+fn helper_place_for(
+  backend : HelperBackend,
+  data : String,
+  prot : Array[String],
+  viewer : DriveViewer,
+  root : String,
+  rel : String,
+  anywhere : Bool,
+  hf : HelperFiles,
+  words : host_upkeep::Words,
+) -> Result[Option[HelperPlace], DriveErr] {
+  let trimmed = root.trim()
+  if trimmed == "" { return Err(d_err(400, "invalid_request", "root is required")) }
+  let clean_rel = validate_rel_http(rel)?
+  let eff_anywhere = anywhere && viewer.home && viewer.allow_anywhere
+  if !eff_anywhere {
+    let configured = read_configured_roots_in_data(data, viewer)
+    let mut matched = false
+    for r in configured {
+      if drive_same_path(r, trimmed) { matched = true; break }
+    }
+    if !matched {
+      let root_real = path_realpath_opt(trimmed).unwrap_or(trimmed)
+      for r in configured {
+        let cr = path_realpath_opt(r).unwrap_or(r)
+        if drive_same_path(cr, root_real) { matched = true; break }
+      }
+    }
+    if !matched {
+      return Err(d_err(404, "not_a_root", "path is not a configured drive root"))
+    }
+  }
+  let asked_initial = if clean_rel == "" { trimmed } else { drive_join(trimmed, clean_rel) }
+  let mounts = hf.mounts_soon_with(backend.fetch_mounts)
+  let root_locked = hf.protected_top_soon(trimmed, mounts)
+  let asked_locked = hf.protected_top_soon(asked_initial, mounts)
+  if root_locked.is_none() && asked_locked.is_none() {
+    return Ok(None)
+  }
+  let top_in = match root_locked {
+    Some(_) => trimmed
+    None => path_realpath_opt(trimmed).unwrap_or(trimmed)
+  }
+  let ptop = match asked_locked {
+    Some(p) => p
+    None => root_locked.unwrap_or(trimmed)
+  }
+  let root_scope = if !path_within(top_in, ptop) { ptop } else { top_in }
+  let roots_scope = [root_scope]
+  let top_real = match root_locked {
+    Some(_) => hf.fs_real(backend, top_in, roots_scope, prot, words)?
+    None => top_in
+  }
+  let asked = if clean_rel == "" { top_real } else { drive_join(top_real, clean_rel) }
+  if is_protected_candidate(asked, prot) {
+    return Err(d_err(403, "protected", "station data directory is protected"))
+  }
+  let found = if hf.protected_top_soon(asked, mounts).is_some() {
+    hf.fs_real(backend, asked, roots_scope, prot, words)?
+  } else {
+    path_realpath_opt(asked).unwrap_or(asked)
+  }
+  if !eff_anywhere && !path_within(found, top_real) {
+    return Err(d_err(403, "path_escape", "path escapes root via symlink"))
+  }
+  if is_protected_candidate(found, prot) {
+    return Err(d_err(403, "protected", "station data directory is protected"))
+  }
+  let entry = if clean_rel == "" {
+    top_real
+  } else {
+    let par = drive_parent_dir(asked)
+    let par_real = if hf.protected_top_soon(par, mounts).is_some() {
+      hf.fs_real(backend, par, roots_scope, prot, words)?
+    } else {
+      path_realpath_opt(par).unwrap_or(par)
+    }
+    drive_join(par_real, drive_base_name(asked))
+  }
+  Ok(Some(HelperPlace::{ top_real, clean_rel, asked, found, entry, root_scope }))
+}
+
+/// Resolves a non-protected path as a `HelperPlace` when the other end of a `rename` is protected.
+fn local_place_as_helper(
+  data : String,
+  prot : Array[String],
+  viewer : DriveViewer,
+  root : String,
+  rel : String,
+  anywhere : Bool,
+  must_exist : Bool,
+) -> Result[HelperPlace, DriveErr] {
+  let (root_real, clean_rel, full) = resolve_drive_target_with_prot(data, prot, viewer, root, rel, anywhere, must_exist)?
+  let found = path_realpath_opt(full).unwrap_or(full)
+  let entry = if clean_rel == "" {
+    root_real
+  } else {
+    let par = drive_parent_dir(full)
+    drive_join(path_realpath_opt(par).unwrap_or(par), drive_base_name(full))
+  }
+  Ok(HelperPlace::{ top_real: root_real, clean_rel, asked: full, found, entry, root_scope: root_real })
+}
+
+/// Routes a rename through Helper whenever EITHER `from` OR `to` is in a protected folder (passing both scopes).
+fn helper_drive_rename_dispatch(
+  backend : HelperBackend,
+  data : String,
+  prot : Array[String],
+  viewer : DriveViewer,
+  root : String,
+  from_rel : String,
+  to_rel : String,
+  anywhere : Bool,
+  hf : HelperFiles,
+  words : host_upkeep::Words,
+) -> Result[Option[base_codec::Json], DriveErr] {
+  let src_opt = helper_place_for(backend, data, prot, viewer, root, from_rel, anywhere, hf, words)?
+  let dst_opt = helper_place_for(backend, data, prot, viewer, root, to_rel, anywhere, hf, words)?
+  match (src_opt, dst_opt) {
+    (Some(src), Some(dst)) => Ok(Some(helper_drive_rename(backend, prot, src, dst, hf, words)?))
+    (Some(src), None) => {
+      let dst = local_place_as_helper(data, prot, viewer, root, to_rel, anywhere, false)?
+      Ok(Some(helper_drive_rename(backend, prot, src, dst, hf, words)?))
+    }
+    (None, Some(dst)) => {
+      let src = local_place_as_helper(data, prot, viewer, root, from_rel, anywhere, true)?
+      Ok(Some(helper_drive_rename(backend, prot, src, dst, hf, words)?))
+    }
+    (None, None) => Ok(None)
+  }
+}
+
+fn helper_drive_list(
+  backend : HelperBackend,
+  prot : Array[String],
+  root : String,
+  eff_anywhere : Bool,
+  place : HelperPlace,
+  hf : HelperFiles,
+  words : host_upkeep::Words,
+) -> Result[base_codec::Json, DriveErr] {
+  let (entries_raw, more) = hf.fs_list(backend, place.found, DRIVE_MOST_ENTRIES, [place.root_scope], prot, words)?
+  let rows : Array[(Bool, String, String, StatInfo)] = []
+  for item in entries_raw {
+    let (name, _, real, st_opt) = item
+    if name.starts_with(".stillfail-up-") { continue }
+    let st = match st_opt { Some(s) => s; None => continue }
+    let child_asked = drive_join(place.found, name)
+    if is_protected_candidate(child_asked, prot) || is_protected_candidate(real, prot) { continue }
+    if !eff_anywhere && !path_within(real, place.top_real) { continue }
+    let child_rel = if place.clean_rel == "" { name } else { place.clean_rel + "/" + name }
+    rows.push((st.is_dir, name, child_rel, st))
+  }
+  for i in 1..<rows.length() {
+    let cur = rows[i]
+    let mut j = i
+    while j > 0 {
+      let prev = rows[j - 1]
+      let less = if cur.0 != prev.0 { cur.0 } else { natural_cmp(cur.1, prev.1) < 0 }
+      if !less { break }
+      rows[j] = prev
+      j = j - 1
+    }
+    rows[j] = cur
+  }
+  let out : Array[base_codec::Json] = []
+  for r in rows { out.push(entry_json(r.1, r.2, r.3)) }
+  Ok(base_codec::json_obj([
+    ("root", base_codec::json_str(root)),
+    ("path", base_codec::json_str(place.clean_rel)),
+    ("entries", base_codec::json_arr(out)),
+    ("truncated", base_codec::json_bool(more)),
+  ]))
+}
+
+fn helper_drive_stat(
+  backend : HelperBackend,
+  prot : Array[String],
+  place : HelperPlace,
+  hf : HelperFiles,
+  words : host_upkeep::Words,
+) -> Result[base_codec::Json, DriveErr] {
+  let st = hf.fs_stat(backend, place.found, true, [place.root_scope], prot, words)?
+  Ok(entry_json(drive_base_name(place.found), place.clean_rel, st))
+}
+
+fn helper_drive_read(
+  backend : HelperBackend,
+  prot : Array[String],
+  offset : Int64,
+  length : Int64,
+  place : HelperPlace,
+  hf : HelperFiles,
+  words : host_upkeep::Words,
+) -> Result[(Bytes, Int64, Int64, String), DriveErr] {
+  if offset < 0L || length < 0L || length > HELPER_MAX_READ {
+    return Err(d_err(400, "invalid_request", "invalid offset or length"))
+  }
+  let want = if length == 0L { HELPER_MAX_READ } else { length }
+  let (bytes, total, mtime) = hf.fs_read(backend, place.found, offset, want, [place.root_scope], prot, words)?
+  Ok((bytes, total, mtime, mime_for_name(drive_base_name(place.found))))
+}
+
+fn helper_drive_upload(
+  backend : HelperBackend,
+  prot : Array[String],
+  id : String,
+  offset : Int64,
+  total : Int64,
+  chunk : Bytes,
+  replace : Bool,
+  place : HelperPlace,
+  hf : HelperFiles,
+  words : host_upkeep::Words,
+) -> Result[(Int64, Option[base_codec::Json]), DriveErr] {
+  if !valid_upload_id(id) { return Err(d_err(400, "invalid_request", "an upload's id is 1 to 64 letters, digits, - or _")) }
+  let final = upload_final(offset, total, chunk.length().to_int64())?
+  if place.clean_rel == "" { return Err(d_err(400, "invalid_request", "file path required")) }
+  if http::ascii_lower(drive_base_name(place.found)).starts_with(".stillfail-up-") {
+    return Err(d_err(400, "invalid_request", "upload target is a staging file"))
+  }
+  let roots = [place.root_scope]
+  let part = drive_join(drive_parent_dir(place.found), ".stillfail-up-" + id + ".part")
+  let check_taken = fn() -> Result[Unit, DriveErr] {
+    match hf.fs_stat(backend, place.found, true, roots, prot, words) {
+      Ok(st) if st.is_dir => Err(d_err(409, "is_a_directory", "there is a folder by that name"))
+      Ok(_) if !replace => Err(d_err(409, "exists", "file already exists"))
+      _ => Ok(())
+    }
+  }
+  if offset == 0L { check_taken()? }
+  let at_least = if offset > 0L { offset } else { -1L }
+  let trunc = if final { Some(total) } else { None }
+  let written = match hf.fs_write(backend, part, offset, chunk, offset == 0L, at_least, trunc, final, roots, prot, words) {
+    Ok(res) => res
+    Err(e) if e.code == "not_found" && offset > 0L => return Err(d_err_have(409, "upload_lost", "the station has none of that upload", 0L))
+    Err(e) => return Err(e)
+  }
+  if written.1 {
+    return Err(d_err_have(409, "upload_lost", "a part before this one is missing", written.0))
+  }
+  if !final { return Ok((written.0, None)) }
+  match check_taken() {
+    Ok(_) => ()
+    Err(e) => { let _ = hf.fs_unlink(backend, part, roots, prot, words); return Err(e) }
+  }
+  match hf.fs_rename(backend, part, place.found, roots, prot, words) {
+    Ok(_) => ()
+    Err(e) => { let _ = hf.fs_unlink(backend, part, roots, prot, words); return Err(e) }
+  }
+  let st = hf.fs_stat(backend, place.found, true, roots, prot, words)?
+  Ok((total, Some(entry_json(drive_base_name(place.found), place.clean_rel, st))))
+}
+
+fn helper_drive_mkdir(
+  backend : HelperBackend,
+  prot : Array[String],
+  place : HelperPlace,
+  hf : HelperFiles,
+  words : host_upkeep::Words,
+) -> Result[base_codec::Json, DriveErr] {
+  if place.clean_rel == "" { return Err(d_err(400, "invalid_request", "path required")) }
+  let roots = [place.root_scope]
+  if hf.fs_stat(backend, place.found, true, roots, prot, words).is_ok() {
+    return Err(d_err(409, "exists", "there is already one by that name"))
+  }
+  hf.fs_mkdir(backend, place.found, true, roots, prot, words)?
+  let st = hf.fs_stat(backend, place.found, true, roots, prot, words)?
+  Ok(entry_json(drive_base_name(place.found), place.clean_rel, st))
+}
+
+fn helper_drive_rename(
+  backend : HelperBackend,
+  prot : Array[String],
+  src : HelperPlace,
+  dst : HelperPlace,
+  hf : HelperFiles,
+  words : host_upkeep::Words,
+) -> Result[base_codec::Json, DriveErr] {
+  if src.clean_rel == "" || dst.clean_rel == "" {
+    return Err(d_err(400, "invalid_request", "the root itself is not renamed"))
+  }
+  if is_protected_or_ancestor(src.found, prot) || is_protected_or_ancestor(src.entry, prot) || is_protected_or_ancestor(dst.found, prot) || is_protected_or_ancestor(dst.entry, prot) {
+    return Err(d_err(403, "protected", "cannot rename protected station directory or its ancestor"))
+  }
+  if path_within(dst.entry, src.entry) && http::ascii_lower(dst.entry) != http::ascii_lower(src.entry) {
+    return Err(d_err(400, "invalid_request", "a folder cannot go into itself"))
+  }
+  let roots : Array[String] = [src.root_scope]
+  if !roots.contains(dst.root_scope) { roots.push(dst.root_scope) }
+  let _ = hf.fs_stat(backend, src.entry, false, roots, prot, words)?
+  if hf.fs_stat(backend, dst.entry, false, roots, prot, words).is_ok() && http::ascii_lower(src.entry) != http::ascii_lower(dst.entry) {
+    return Err(d_err(409, "exists", "there is already one by that name"))
+  }
+  let _ = hf.fs_mkdir(backend, drive_parent_dir(dst.entry), true, roots, prot, words)?
+  hf.fs_rename(backend, src.entry, dst.entry, roots, prot, words)?
+  let st = hf.fs_stat(backend, dst.entry, true, roots, prot, words)?
+  Ok(entry_json(drive_base_name(dst.entry), dst.clean_rel, st))
+}
+
+fn helper_drive_remove(
+  backend : HelperBackend,
+  prot : Array[String],
+  place : HelperPlace,
+  permanent : Bool,
+  hf : HelperFiles,
+  words : host_upkeep::Words,
+) -> Result[base_codec::Json, DriveErr] {
+  if place.clean_rel == "" { return Err(d_err(400, "invalid_request", "the root itself is not removed")) }
+  if is_protected_or_ancestor(place.found, prot) || is_protected_or_ancestor(place.entry, prot) {
+    return Err(d_err(403, "protected", "cannot remove protected station directory or its ancestor"))
+  }
+  let roots = [place.root_scope]
+  let _ = hf.fs_stat(backend, place.entry, false, roots, prot, words)?
+  if !permanent {
+    match hf.fs_trash(backend, place.entry, roots, prot, words)? {
+      Some(_) => return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      None => return Err(d_err(409, "no_trash", "no trash takes it here"))
+    }
+  }
+  hf.fs_remove(backend, place.entry, roots, prot, words)?
+  Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+}
+
+fn collect_zip_files_helper(
+  backend : HelperBackend,
+  hf : HelperFiles,
+  full : String,
+  prefix : String,
+  root_real : String,
+  roots : Array[String],
+  prot : Array[String],
+  words : host_upkeep::Words,
+  acc : Array[ZipEntry],
+  budget : ZipBudget = ZipBudget::{ read: 0L },
+  depth : Int = 0,
+) -> Result[Unit, DriveErr] {
+  let cancelled_fn = backend.is_cancelled
+  if cancelled_fn() { return Err(d_err(500, "io", "station stopping")) }
+  let lst = hf.fs_stat(backend, full, false, roots, prot, words)?
+  if lst.is_symlink {
+    return Err(d_err(403, "path_escape", "symlinks are not permitted inside zip archives"))
+  }
+  let real = hf.fs_real(backend, full, roots, prot, words)?
+  if is_protected_candidate(real, prot) || is_protected_candidate(full, prot) {
+    return Err(d_err(403, "protected", "station data directory is protected"))
+  }
+  if !path_within(real, root_real) {
+    return Err(d_err(403, "path_escape", "path escapes root while zipping"))
+  }
+  if acc.length() >= ZIP_ENTRIES || depth > ZIP_DEPTH { return Err(zip_too_big()) }
+  if lst.is_dir {
+    let xs = hf.fs_names(backend, full, roots, prot, words)?
+    acc.push(ZipEntry::{ name: prefix + "/", data: Bytes::new(0), mtime_ms: lst.mtime_ms })
+    for name in zip_sorted(xs) {
+      if cancelled_fn() { return Err(d_err(500, "io", "station stopping")) }
+      if name.starts_with(".stillfail-up-") { continue }
+      collect_zip_files_helper(backend, hf, full + "/" + name, prefix + "/" + name, root_real, roots, prot, words, acc, budget=budget, depth=depth + 1)?
+    }
+  } else {
+    if budget.read + lst.size > ZIP_MOST { return Err(zip_too_big()) }
+    let (b, total, _) = hf.fs_read(backend, full, 0L, lst.size, roots, prot, words)?
+    if b.length().to_int64() != total || total != lst.size {
+      return Err(d_err(409, "io_error", "a file changed while zipping: try again"))
+    }
+    budget.read = budget.read + total
+    acc.push(ZipEntry::{ name: prefix, data: b, mtime_ms: lst.mtime_ms })
+  }
+  Ok(())
+}
+
+fn helper_drive_zip(
+  backend : HelperBackend,
+  prot : Array[String],
+  anywhere : Bool,
+  place : HelperPlace,
+  tmp : String,
+  now : Int64,
+  hf : HelperFiles,
+  words : host_upkeep::Words,
+) -> Result[base_codec::Json, DriveErr] {
+  if !anywhere { return Err(d_err(403, "permission", "a read-only member does not download folders")) }
+  let roots = [place.root_scope]
+  let st = hf.fs_stat(backend, place.found, true, roots, prot, words)?
+  if !st.is_dir { return Err(d_err(409, "not_a_directory", "that is a file")) }
+  let name = drive_base_name(place.found) + ".zip"
+  let zips = tmp + "/stillfail-zips-" + hc_euid().to_string()
+  zips_sweep(zips, now)
+  let files : Array[ZipEntry] = []
+  collect_zip_files_helper(backend, hf, place.found, drive_base_name(place.found), place.top_real, roots, prot, words, files)?
+  let raw = build_zip_bytes(files)
+  if !zips_private(zips) { return Err(d_err(500, "io", "the temporary files' zips folder is not this station's own")) }
+  let dir = zips + "/" + random_hex_str(16)
+  if hc_path_mkdir(dir.as_cstr(), 448) != 0 { return Err(d_err(500, "io", "cannot make a folder for the zip")) }
+  if !write_atomic_bytes(dir + "/" + name, raw) {
+    zips_drop(dir)
+    return Err(d_err(500, "io", "cannot write zip"))
+  }
+  Ok(base_codec::json_obj([
+    ("root", base_codec::json_str(dir)),
+    ("path", base_codec::json_str(name)),
+    ("name", base_codec::json_str(name)),
+    ("size", base_codec::json_int(raw.length())),
+  ]))
+}
+
+fn helper_drive_stage(
+  backend : HelperBackend,
+  prot : Array[String],
+  zip : Bool,
+  place : HelperPlace,
+  into : (String) -> Result[(String, String), String],
+  hf : HelperFiles,
+  words : host_upkeep::Words,
+) -> Result[base_codec::Json, DriveErr] {
+  let roots = [place.root_scope]
+  let st = hf.fs_stat(backend, place.found, true, roots, prot, words)?
+  if st.is_dir && !zip {
+    return Err(d_err(409, "is_a_directory", "that is a folder"))
+  }
+  let base = drive_base_name(place.found)
+  let raw = if st.is_dir {
+    let files : Array[ZipEntry] = []
+    collect_zip_files_helper(backend, hf, place.found, base, place.top_real, roots, prot, words, files)?
+    build_zip_bytes(files)
+  } else {
+    if st.size > ZIP_MOST { return Err(zip_too_big()) }
+    let (b, total, _) = hf.fs_read(backend, place.found, 0L, st.size, roots, prot, words)?
+    if b.length().to_int64() != total || total != st.size {
+      return Err(d_err(409, "io_error", "the file changed while staging: try again"))
+    }
+    b
+  }
+  let (shown, dest) = match into(if st.is_dir { base + ".zip" } else { base }) { Ok(p) => p; Err(e) => return Err(d_err(500, "io", e)) }
+  if !write_atomic_bytes(dest, raw) {
+    return Err(d_err(500, "io_error", "cannot write staged file"))
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("name", base_codec::json_str(shown)),
+    ("path", base_codec::json_str(dest)),
+    ("size", base_codec::json_int(raw.length())),
+  ]
+  if !st.is_dir {
+    match base_codec::media_facts_bytes(raw) {
+      Some(facts) => {
+        fields.push(("width", base_codec::json_int(facts.width)))
+        fields.push(("height", base_codec::json_int(facts.height)))
+        match facts.duration { Some(d) => fields.push(("duration", base_codec::json_int64(d))); None => () }
+        match facts.frames { Some(n) => fields.push(("frames", base_codec::json_int64(n))); None => () }
+      }
+      None => ()
+    }
+  }
+  Ok(base_codec::json_obj(fields))
 }

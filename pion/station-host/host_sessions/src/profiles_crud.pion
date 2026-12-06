@@ -121,13 +121,24 @@ fn validate_profile_manager_fields(body_j : base_codec::Json, viewer : host_mesh
   None
 }
 
-fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild) -> Option[host_http::Reply] {
+fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, id : String, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild) -> Option[host_http::Reply] {
   self.edit_profile_with(
     config_profile(w, self.data, id),
     fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { host_upkeep::update_config(w, self.data, f) },
     id,
     ask,
     overview,
+    on_agy_fast_reset_changed=Some(fn() -> Unit {
+      match db.all("SELECT key FROM sessions WHERE profile=?1 AND runtime='agy' AND archived_at IS NULL", [base_codec::json_str(id)]) {
+        Ok(rows) => {
+          for r in rows {
+            let skey = text_column(r, "key")
+            if skey != "" { evict_idle_runner(owner, skey) }
+          }
+        }
+        Err(_) => ()
+      }
+    }),
   )
 }
 
@@ -138,6 +149,7 @@ fn ProfileDoor::edit_profile_with(
   id : String,
   ask : host_mesh::MemberAsk,
   overview : () -> OverviewBuild,
+  on_agy_fast_reset_changed~ : Option[() -> Unit] = None,
 ) -> Option[host_http::Reply] {
   let existing = match existing_opt { Some(p) => p; None => return Some(said_json(404, "unknown profile " + id)) }
   let body = match base_codec::json_parse(ask.body) { Ok(Obj(fs)) => fs; _ => return Some(said_json(400, "invalid JSON")) }
@@ -173,10 +185,14 @@ fn ProfileDoor::edit_profile_with(
       Err(e) => Some(said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e))
     }
   }
-  let allowed = ["name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "models", "maxConcurrentSessions", "access", "contextDefault"]
+  let allowed = ["name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "models", "maxConcurrentSessions", "access", "contextDefault", "agyFastReset"]
   let patch : Map[String, base_codec::Json] = Map::new()
   for kv in body {
     if allowed.contains(kv.0) { patch.set(kv.0, kv.1) }
+  }
+  match patch.get("agyFastReset") {
+    None | Some(Bool(_)) => ()
+    Some(_) => return Some(said_json(400, "agyFastReset must be a boolean"))
   }
   // The most context its chats that chose none run with (context-cap.ts): whole tokens within configure.pion's
   // bounds, null clearing it.
@@ -209,6 +225,7 @@ fn ProfileDoor::edit_profile_with(
             for pk in patch.keys() {
               let v = patch[pk]
               if (pk == "workspaces" || pk == "withheld" || pk == "contextDefault") && v is Null { continue }
+              if pk == "agyFastReset" && v is Bool(false) { continue }
               merged.push((pk, v))
             }
             next_ps.push(base_codec::json_obj(merged))
@@ -224,6 +241,17 @@ fn ProfileDoor::edit_profile_with(
     Ok(true)
   }) {
     Ok(_) => {
+      let prev_fast = prop(existing, "agyFastReset") is Bool(true)
+      let next_fast = match patch.get("agyFastReset") {
+        Some(Bool(b)) => b
+        _ => prev_fast
+      }
+      if next_fast != prev_fast {
+        match on_agy_fast_reset_changed {
+          Some(f) => f()
+          None => ()
+        }
+      }
       if access_changed {
         let _ = self.tokens.bump_login_generation(id)
       }
@@ -420,7 +448,7 @@ fn ProfileDoor::crud_route(
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
       match self.pending_overviews.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
       let id = http::url_decode(parts[2].replace("+", "%2B"))
-      let r = self.edit_profile(w, id, ask, overview)
+      let r = self.edit_profile(w, db, owner, id, ask, overview)
       if r is None { publish() }
       return Some(r)
     }
@@ -457,21 +485,8 @@ fn ProfileDoor::crud_route(
       return Some(Some(reply(200, base_codec::json_stringify(base_codec::json_obj([("job", job_j)])))))
     }
     ("DELETE", 4) if parts[1] == "profiles" && parts[2] != "" && parts[3] == "login" => {
-      if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
       let id = http::url_decode(parts[2].replace("+", "%2B"))
-      if config_profile(w, self.data, id).is_none() { return Some(Some(said_json(404, "unknown profile " + id))) }
-      match self.logins.pending.get(id) {
-        Some(pl) => {
-          if pl.workspace == "" || pl.workspace != ask.viewer.workspace {
-            return Some(Some(said_json(403, "cannot cancel a login started by another workspace")))
-          }
-          let _ = self.logins.drop_login(id)
-          self.logins.dirty = true
-          publish()
-        }
-        None => ()
-      }
-      return Some(Some(reply(200, "{\"job\":null}")))
+      return Some(Some(self.delete_profile_login_route(config_profile(w, self.data, id).is_some(), ask.viewer.read_only(), id, ask.viewer.workspace, publish)))
     }
     ("POST", 4) if parts[1] == "profiles" && parts[2] != "" && parts[3] == "move" => {
       if !ask.viewer.manages() { return Some(Some(said_json(403, "only the workspace's owners and admins share a profile"))) }
@@ -483,4 +498,25 @@ fn ProfileDoor::crud_route(
     }
     _ => None
   }
+}
+
+// Single authoritative `DELETE /profiles/:id/login` handler: propagates 403 (cross-workspace) and
+// 409 (worker already won `LoginCommitGate`, with current `job`) instead of faking `200 {"job":null}`.
+fn ProfileDoor::delete_profile_login_route(
+  self : ProfileDoor,
+  has_profile : Bool,
+  read_only : Bool,
+  id : String,
+  workspace : String,
+  publish : () -> Unit,
+) -> host_http::Reply {
+  if read_only { return said_json(403, "read-only members cannot change this station") }
+  if !has_profile { return said_json(404, "unknown profile " + id) }
+  let r = self.logins.drop_login(id, workspace=Some(workspace))
+  if r.status == 403 || r.status == 409 { return r }
+  if r.status == 200 {
+    self.logins.dirty = true
+    publish()
+  }
+  reply(200, "{\"job\":null}")
 }

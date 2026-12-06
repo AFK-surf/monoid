@@ -441,6 +441,11 @@ fn tabs_node(v : view::View, s : ScreenSess, u : ScreenUi, done : () -> Unit, cl
         tab_do(s, u, .Add, close)
       }, icon=fn() { "plus" }, loc="src/sfpages/screen_browser.mbt:458:7-466:8@stillfail")
     }, loc="src/sfpages/screen_browser.mbt:457:5-467:7@stillfail")
+    // (the panel's last, where nothing is under the tabs: the last tab's key, else none; one for all of them)
+    let last_tab = signals::computed(fn(_) {
+      let all = tabs().0
+      if all.length() == 0 || address_shown(s) != "" || current_closable() { "" } else { all[all.length() - 1].key }
+    }, loc="src/sfpages/screen_browser.pion:last-tab")
     // (each by what it shows: its key, words, note and whether it is the one shown; what pressing it does looked up as
     // it is pressed)
     g.each(at_once=true, fn() { mbt_compat::arr_map(tabs().0, fn(t) { (t.key, t.words, t.note, t.current) }) }, fn(t) { t.0 }, fn(row, t) {
@@ -451,7 +456,7 @@ fn tabs_node(v : view::View, s : ScreenSess, u : ScreenUi, done : () -> Unit, cl
           Some(i) => tab_do(s, u, signals::untracked(tabs).0[i].press, close)
           None => ()
         }
-      }, icon=fn() { if browser_shown(s) { "web" } else if t.get().0 == "screen" { "monitor" } else { "square" } }, note=fn() { if browser_shown(s) { t.get().2 } else { "" } }, end=if t.untracked().3 { "check" } else { "" }, loc="src/sfpages/screen_browser.mbt:471:7-485:8@stillfail")
+      }, icon=fn() { if browser_shown(s) { "web" } else if t.get().0 == "screen" { "monitor" } else { "square" } }, note=fn() { if browser_shown(s) { t.get().2 } else { "" } }, end=if t.untracked().3 { "check" } else { "" }, last=fn() { last_tab.get() == t.get().0 }, loc="src/sfpages/screen_browser.mbt:471:7-485:8@stillfail")
     }, loc="src/sfpages/screen_browser.mbt:470:5-486:7@stillfail")
   }, loc="src/sfpages/screen_browser.mbt:456:3-487:5@stillfail")
   // (the page's address copied, or sent to the chat open; a closable tab closed)
@@ -472,13 +477,13 @@ fn tabs_node(v : view::View, s : ScreenSess, u : ScreenUi, done : () -> Unit, cl
             send_url_to_open_chat(s.src, url)
           }
           done()
-        }, icon=fn() { "send" }, loc="src/sfpages/screen_browser.mbt:505:9-516:10@stillfail")
+        }, icon=fn() { "send" }, last=fn() { !current_closable() }, loc="src/sfpages/screen_browser.mbt:505:9-516:10@stillfail")
       }, loc="src/sfpages/screen_browser.mbt:491:7-517:9@stillfail")
       g.show(at_once=true, fn() { current_closable() }, fn(cl) {
         sf::panel_row_node(cl, fn() { sf::t("web-pages.screen.closeTabFull") }, fn() {
           done()
           close_tab(s, u, s.screen, browser_tabs_of(s).1, close)
-        }, icon=fn() { "close" }, danger=true, loc="src/sfpages/screen_browser.mbt:519:9-528:10@stillfail")
+        }, icon=fn() { "close" }, danger=true, last=fn() { true }, loc="src/sfpages/screen_browser.mbt:519:9-528:10@stillfail")
       }, loc="src/sfpages/screen_browser.mbt:518:7-529:9@stillfail")
     }, loc="src/sfpages/screen_browser.mbt:490:5-530:7@stillfail")
   }, loc="src/sfpages/screen_browser.mbt:489:3-531:5@stillfail")

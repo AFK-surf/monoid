@@ -171,3 +171,40 @@ fn test_screen_stream_release_parity(w : World) -> Result[Unit, String] {
   }
   Ok(())
 }
+
+fn test_win_frames_cancel_blocked_write(w : World) -> Result[Unit, String] {
+  let stop = host_runtime::CancelToken::new()
+  let mut big = "A"
+  for _ in 0..<15 { big = big + big }
+  let payload = base_codec::json_obj([("t", base_codec::json_str("text")), ("text", base_codec::json_str(big))])
+  let started = clock_monotonic_us()
+  let mut result : Result[Unit, String] = Ok(())
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
+      if let Ok(wait) = opened {
+        let _ = wait.wait(w, 80)
+        wait.close(w)
+      }
+      host_runtime::cancel(stop)
+    })
+    result = host_connects::with_win_frames_exec(
+      w,
+      stop,
+      ["/bin/sh", "-c", "sleep 30"],
+      "{\"codecs\":[\"h264\"]}",
+      false,
+      fn(frames : host_connects::DesktopFrames) -> Result[Unit, String] {
+        // Flood stdin of a helper that never reads until the OS pipe blocks, then wait for stop cancel to kill it.
+        for _ in 0..<64 {
+          frames.input(payload, payload, payload)?
+        }
+        Ok(())
+      },
+    )
+  })
+  let elapsed_ms = (clock_monotonic_us() - started) / 1000L
+  if result.is_ok() { return Err("expected blocked stdin write to fail on cancel") }
+  if elapsed_ms >= 1000L { return Err("cancelled blocked write took too long: " + elapsed_ms.to_string() + "ms") }
+  Ok(())
+}

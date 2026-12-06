@@ -14,7 +14,7 @@ import { ofAddress } from "./workspace.ts";
 import { equal, isObject } from "./util.ts";
 import { isBuildStale, ownBuiltAt, setOwnBuild, setOwnBuiltAt, STALE_BUILD_MS } from "./station/oldest.ts";
 
-const FIELDS = ["onlyMine", "onlyWatching", "listFilter", "listGroups", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "appearance", "accent", "groundTint", "profileProviderGroups", "windowZoom", "terminalZoom", "motion", "glass", "glassFrost", "haptics", "dht", "otherWorkspaces", "appUpdate", "rowPicture", "absoluteTime", "language", "keys", "workspace", "lastChat", "chatTabs", "dropFiles", "dropAs", "archiveHint", "screenTouch", "screenQuality", "screenBitrate", "screenChroma444", "screenGamepadMouse", "screenFps", "screenCodec", "screenMouse", "screenKeyMap", "screenKeepCtrl", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "workspaceOrder", "resume", "invite", "badge", "badgeKinds", "reader", "lockNotice", "monoidHintDismissed", "rail", "rails", "bars", "barsBy", "fonts", "typography", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "fillOff", "fillMax", "shareLook", "cpuDial", "sendKey", "moveTo", "saveTo", "experimental", "reports"];
+const FIELDS = ["onlyMine", "onlyWatching", "listFilter", "listGroups", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "appearance", "accent", "groundTint", "profileProviderGroups", "windowZoom", "terminalZoom", "motion", "glass", "glassFrost", "haptics", "dht", "otherWorkspaces", "appUpdate", "rowPicture", "absoluteTime", "language", "keys", "workspace", "lastChat", "chatTabs", "dropFiles", "dropAs", "archiveHint", "screenTouch", "screenQuality", "screenBitrate", "screenChroma444", "screenGamepadMouse", "screenHoldMenu", "screenFps", "screenCodec", "screenMouse", "screenKeyMap", "screenKeepCtrl", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "workspaceOrder", "workspaceWindows", "resume", "invite", "badge", "badgeKinds", "reader", "lockNotice", "monoidHintDismissed", "rail", "rails", "bars", "barsBy", "fonts", "typography", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "fillOff", "fillMax", "shareLook", "cpuDial", "sendKey", "moveTo", "saveTo", "experimental", "reports"];
 const MAPS = ["listFilter", "listGroups", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "keys", "lastChat", "chatTabs", "dropFiles", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "resume", "lockNotice", "rails", "barsBy", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "moveTo", "saveTo", "experimental"];
 const TABS_KEPT = 200;
 /// At most this many jobs kept as looked at in one workspace's bell.
@@ -441,6 +441,9 @@ export function set(data: Data, patch: unknown, fill: boolean, now: number): voi
   if ("workspaceOrder" in prefs && (!Array.isArray(prefs.workspaceOrder) || prefs.workspaceOrder.some((id) => typeof id !== "string"))) {
     throw CoreError.invalid(t("core-misc.params.invalid", { error: "workspaceOrder" }));
   }
+  if ("workspaceWindows" in prefs && (!Array.isArray(prefs.workspaceWindows) || prefs.workspaceWindows.some((id) => typeof id !== "string"))) {
+    throw CoreError.invalid(t("core-misc.params.invalid", { error: "workspaceWindows" }));
+  }
   if ("otherWorkspaces" in prefs && prefs.otherWorkspaces !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "otherWorkspaces" }));
   if ("appUpdate" in prefs && prefs.appUpdate !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "appUpdate" }));
   if ("windowZoom" in prefs && !["50", "67", "75", "80", "90", "110", "125", "150", "175", "200"].includes(prefs.windowZoom as string)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "windowZoom" }));
@@ -457,6 +460,7 @@ export function set(data: Data, patch: unknown, fill: boolean, now: number): voi
   if ("screenBitrate" in prefs && !SCREEN_BITRATES.includes(prefs.screenBitrate as ScreenBitrate)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "screenBitrate" }));
   if ("screenChroma444" in prefs && prefs.screenChroma444 !== "on") throw CoreError.invalid(t("core-misc.params.invalid", { error: "screenChroma444" }));
   if ("screenGamepadMouse" in prefs && prefs.screenGamepadMouse !== "on") throw CoreError.invalid(t("core-misc.params.invalid", { error: "screenGamepadMouse" }));
+  if ("screenHoldMenu" in prefs && prefs.screenHoldMenu !== "on") throw CoreError.invalid(t("core-misc.params.invalid", { error: "screenHoldMenu" }));
   if ("screenFps" in prefs && !SCREEN_FPS.includes(prefs.screenFps as ScreenFps)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "screenFps" }));
   if ("screenCodec" in prefs && prefs.screenCodec !== "h264") throw CoreError.invalid(t("core-misc.params.invalid", { error: "screenCodec" }));
   if ("screenMouse" in prefs && prefs.screenMouse !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "screenMouse" }));

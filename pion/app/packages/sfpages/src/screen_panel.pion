@@ -236,6 +236,20 @@ fn gamepad_mouse_now(s : ScreenSess, src : sfbase::Source) -> Bool {
 }
 
 ///|
+/// 长按右键 chosen (手势说明's switch): taken at once by the trackpad's next hold (ScreenSess::hold_menu), kept on this
+/// device for every screen (`prefs.set screenHoldMenu`, null for off). A core from before the field refuses it: nothing
+/// said of that, the choice held for this view all the same.
+fn hold_menu_chosen(s : ScreenSess, on : Bool) -> Unit {
+  s.hold_menu_set.set(Some(on))
+  if !s.is_active_principal() {
+    return
+  }
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  p.set("screenHoldMenu", if on { mbt_compat::MbtJson::String("on") } else { mbt_compat::MbtJson::Null })
+  (s.src.call)("prefs.set", mbt_compat::MbtJson::Object(p), sfbase::answer_unread)
+}
+
+///|
 /// Short status label on 控制中心's 手柄 row.
 fn gamepad_status_words(native : Bool, driver : String, mouse : Bool) -> String {
   if mouse {
@@ -529,7 +543,7 @@ fn diagnosis(s : ScreenSess, u : ScreenUi, net : Option[mbt_compat::MbtJson], os
 
 ///|
 /// Wide enough for the 3-column English combo tiles ("Switch windows", "Task Manager", etc.) to fit without ellipsis
-/// after `tiles_box` (`S4`) and `tile_box` (`S1`) padding.
+/// after `tiles_box`'s padding (the panel's words' line, 16 in a small panel) and `tile_box` (`S1`).
 // moved to 00_init_order.pion: keys_panel_w
 
 ///|

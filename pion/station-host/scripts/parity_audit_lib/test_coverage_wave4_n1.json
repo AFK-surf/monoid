@@ -5,7 +5,7 @@
   "files": [
     {
       "ts_file": "station/test/device-keys.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_vault/src/device_keys_test.pion",
@@ -22,13 +22,15 @@
         {
           "file": "pion/station-host/host_mesh/src/member_lock_parts_test.pion",
           "test": "Plane lock_logs/heads/given/devices/device-keys routes enforce methods, unpinned emptiness, and proof checks"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/member_lock_parts_test.pion",
+          "test": "parity(device-keys): persistence rollback on disk write failure and live streaming >8 KiB chunk-abort before EOF"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Concurrent persistence rollback under disk write failure and live streaming chunk-abort before draining >8 KiB body"
-      ],
-      "notes": "All 3 Ed25519 signatures, box_cert, UTF-8 byte length, 8 KiB body cap, endpoint_proof, safe-mode refusal, idempotency, caps, and disk reload covered; concurrent rollback and streaming chunk-abort remain partial."
+      "missing_assertions": [],
+      "notes": "All 3 Ed25519 signatures, box_cert, UTF-8 byte length, exact HTTP 413 streaming >8 KiB chunk-abort before EOF, endpoint_proof, safe-mode refusal, idempotency, caps, copy-on-write transactional rollback on disk write failure (including same-slot repeated failed PUTs and TOFU_PER_SUB_MAX capacity failed DELETE preserving oldest tombstone), and disk reload verified across station_vault and host_mesh."
     },
     {
       "ts_file": "station/test/device-tools.test.ts",
@@ -219,13 +221,17 @@
         {
           "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
           "test": "accept loop routes ALPN, defaults unbounded, preserves handler close, and drains on shutdown"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_door/src/door_test.pion",
+          "test": "parity(door): renewal Ending closes after REFUSED_CLOSE_MS even under control-stream backpressure stall, resets late streams, and supports custom Ending line"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Control-stream backpressure stall test ensuring Ending closes connection even when peer stops reading control stream"
+        "station/test/door.test.ts:254-273 Live backpressured QUIC control-stream write queue (16-byte unread window) stalling WriteControl while Ending timer still closes connection and peer reads prior renewal then EOF"
       ],
-      "notes": "Hello admission, renew, Ending phase transitions, parse error terminal state, and ALPN accept loop covered in mesh_door and mesh_accept."
+      "notes": "Hello admission/refusal, soft-error renewals, Ending default and custom lines, REFUSED_CLOSE_MS delayed close state machine, late stream reset, parse-error terminal state, and ALPN accept loop verified in mesh_door and mesh_accept; live backpressured QUIC control-stream write queue stall (lines 254-273) remains partial."
     },
     {
       "ts_file": "station/test/dsh-bridge.test.ts",

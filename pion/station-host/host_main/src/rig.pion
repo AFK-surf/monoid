@@ -94,6 +94,8 @@ fn should_run_rig(w : World, args : Array[String], data : String) -> Bool {
 
 fn run_rig_duplex_dispatcher(
   w : World,
+  data : String,
+  assets : String,
   station_id : String,
   devices : host_devices::DevicesService,
   queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen],
@@ -107,7 +109,7 @@ fn run_rig_duplex_dispatcher(
           let q = queue
           spawn(s, fn() -> Unit {
             match open.kind {
-              host_mesh::MemberDuplexKind::PeerRig => handle_peer_rig_duplex_open(w, station_id, move d, move open)
+              host_mesh::MemberDuplexKind::PeerRig => handle_peer_rig_duplex_open(w, station_id, move d, move open, data_dir=data, assets_dir=assets)
               _ => open.reply_error(w, 404, "not supported in rig mode")
             }
             q.done_worker()
@@ -268,6 +270,7 @@ fn serve_rig(
   control : Launcher,
   signals : Int,
   watch : Int,
+  assets : String = "",
 ) -> Result[Unit, String] {
   open_schema(w, data + "/stillfail.db")?
   let key = station_cloud::StationKey::from_seed(seed(w, data + "/mesh")?)?
@@ -331,7 +334,7 @@ fn serve_rig(
             let _ = plane.member_duplex(duplex_queue)
             let duplex_devices = devices.clone()
             let rig_sync_devices = devices.clone()
-            spawn(owners, fn() -> Unit { run_rig_duplex_dispatcher(w, station_id, move duplex_devices, duplex_queue) })
+            spawn(owners, fn() -> Unit { run_rig_duplex_dispatcher(w, data, assets, station_id, move duplex_devices, duplex_queue) })
             spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token) })
             spawn(owners, fn() -> Unit { run_rig_release_watcher(w, data, plane, token) })
             let rig_status_events = boxes[2]

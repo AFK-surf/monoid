@@ -61,8 +61,7 @@ fn open_conversation_chat(w : World, db : sql_db::Db, owner : TurnOwner, events 
 // A session in a chat, hearing what is said from then on (store.ts `joinThread`, MEMBER_JOIN_IF_NEEDED): false where it
 // is in it already.
 fn join_chat(t : sql_db::Db, thread : Int64, session : String, now : Int64) -> Result[Bool,sql_db::SqlError] {
-  let n = t.run("INSERT INTO thread_sessions (thread, session, connect, joined_at) SELECT ?1, ?2, 'ember', ?3 WHERE NOT EXISTS (SELECT 1 FROM thread_sessions WHERE thread = ?1 AND session = ?2 AND left_at IS NULL)",[sql_db::int64_to_json(thread),base_codec::json_str(session),sql_db::int64_to_json(now)])?
-  Ok(n > 0)
+  station_store::join_thread(t, thread, session, "ember", now)
 }
 
 // `{session}` brought into chat `raw` of the station's pages (lifecycle.ts `addToThread`): one of the chat's workspace.
@@ -119,7 +118,7 @@ fn dev_inject(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, own
     text: said_of("text"), is_mention: !(base_codec::json_get(i,"addressed") is Some(Bool(false))),
     bind_runtime: field(prop(entry,"bind"),"runtime"), bind_profile: field(prop(entry,"bind"),"profile"), attachments: None, explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
   }
-  if handle_connect_inbound(w,db,owner,ev) {
+  if handle_connect_inbound(Some(w),db,owner,ev) {
     match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
   }
   Some(reply(200,"{\"ok\":true}"))

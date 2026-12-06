@@ -94,7 +94,9 @@ test "normalize_project and normalize_tags match rows.ts rules" {
 
 test "handover path, connect, surface, and ts bump helpers" {
   let connects : Map[String, String] = Map::new()
+  connects.set("chat", "chat@st-old")
   connects.set("old-c", "new-c")
+  expect(connect_here("chat", connects) == "chat", "chat stays chat even if sender mapped it")
   expect(connect_here("ember", connects) == "chat", "ember -> chat")
   expect(connect_here("stillfail", connects) == "chat", "stillfail -> chat")
   expect(connect_here("old-c", connects) == "new-c", "mapped connect")

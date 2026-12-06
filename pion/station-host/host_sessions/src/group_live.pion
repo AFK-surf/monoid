@@ -524,15 +524,8 @@ fn handle_group_inbound_message(
       }
       tid = row_id(inserted, "id")?
     }
-    if wanted {
-      if left {
-        let _ = t.run("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)])?
-      } else if !has_member_for_key {
-        let _ = t.run(
-          "INSERT OR IGNORE INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4)",
-          [sql_db::int64_to_json(tid), base_codec::json_str(target_key), base_codec::json_str(connect_id), sql_db::int64_to_json(now)],
-        )?
-      }
+    if wanted && (left || !has_member_for_key) {
+      let _ = station_store::join_thread(t, tid, target_key, connect_id, now)?
     }
     let (final_text, final_files_json) = apply_quoted_context_in_tx(t, tid, text, files_json, quoted_ts, quoted_text, quoted_files_json)?
     let msg = station_store::NewMessage::{

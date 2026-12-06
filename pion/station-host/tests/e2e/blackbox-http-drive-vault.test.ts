@@ -142,16 +142,21 @@ test("blackbox HTTP: presets & stars (GET/POST/PUT/DELETE /presets, GET/PUT /sta
   }
 });
 
-test("blackbox HTTP: vault routes (unlocked plain CRUD + fail-closed 409 vault_needs_lock on encrypted routes)", { skip, timeout: 60000 }, async () => {
+test("blackbox HTTP: vault routes (unlocked plain CRUD + personal-lock vault reads)", { skip, timeout: 60000 }, async () => {
   const s = await bootStation();
   try {
     const plain0 = await s.ask(s.owner, "GET", "/vault/plain");
     assert.equal(plain0.status, 200, plain0.text);
-    // Encrypted vault routes fail closed with 409 vault_needs_lock when no workspace lock is pinned.
-    for (const path of ["/vault/vaults", "/vault/items", "/vault/asks", "/vault/joins"]) {
+    // Enrolled unlocked workspace uses personalVaultLock (matching TS Cloud.vaultLock): encrypted vault reads return 200 empty.
+    for (const [path, key] of [
+      ["/vault/vaults", "vaults"],
+      ["/vault/items", "items"],
+      ["/vault/asks", "asks"],
+      ["/vault/joins", "joins"],
+    ] as const) {
       const r = await s.ask(s.owner, "GET", path);
-      assert.equal(r.status, 409, `${path}: ${r.text}`);
-      assert.equal(r.json?.code, "vault_needs_lock");
+      assert.equal(r.status, 200, `${path}: ${r.text}`);
+      assert.ok(Array.isArray(r.json?.[key]), `${path}: ${r.text}`);
     }
     const cross = await s.ask(s.owner, "GET", "/vault/cross-uses");
     assert.equal(cross.status, 200, cross.text);

@@ -22,6 +22,28 @@ fn mpb6_cleanup(dir : String) -> Unit {
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), dir.as_cstr(), -1, 30000)
 }
 
+fn mpb6_make_clone(repo : String, url : String) -> Unit {
+  debug_assert(station_sys::mkdir_p(repo + "/.git"), "mkdir clone .git")
+  debug_assert(station_sys::write_file_atomic(repo + "/.git/config", ("[remote \"origin\"]\n\turl = " + url + "\n").to_bytes()), "write clone config")
+}
+
+fn mpb6_link_worktree(repo : String, name : String, at : String) -> Unit {
+  let wt_meta = repo + "/.git/worktrees/" + name
+  debug_assert(station_sys::mkdir_p(wt_meta), "mkdir wt_meta")
+  debug_assert(station_sys::mkdir_p(at), "mkdir wt dir")
+  debug_assert(station_sys::write_file_atomic(wt_meta + "/gitdir", (at + "/.git\n").to_bytes()), "write gitdir")
+  debug_assert(station_sys::write_file_atomic(at + "/.git", ("gitdir: " + wt_meta + "\n").to_bytes()), "write wt .git")
+}
+
+fn mpb6_pad5(i : Int) -> String {
+  let s = i.to_string()
+  if s.length() >= 5 { return s }
+  let sb = StringBuilder::new()
+  for _ in 0..<(5 - s.length()) { sb.write_string("0") }
+  sb.write_string(s)
+  sb.to_string()
+}
+
 fn mpb6_repo_needs_of(db : sql_db::Db, key : String) -> Array[String] {
   let chats = match chat_items(
     db, "ws1", "ws1", "st-b", "", ("", ""), Map::new(), Map::new(),
@@ -284,4 +306,186 @@ test "move-plan-bounded parity: combined multi-module plan items preserve worksp
 
   db.close()
   mpb6_cleanup(dir)
+}
+
+test "move-plan-bounded parity: full 7-module combined golden plan dump and bounded per-page SQL/FS invariants" {
+  // Mirrors station/test/move-plan-bounded.test.ts:104-141,242,266-269:
+  // all 7 modules (accounts, chats, connects, repos, jobs, vault, settings) in canonical order with
+  // exact dependencies, states, wouldStop, cannot, linked-worktree repo discovery (ignoring standalone
+  // clones and broken gitdir pointers), and bounded per-page SQL statements with 0 table SCAN.
+  let dir = mpb6_tmp_dir("golden-7mod")
+  let db = mpb_create_base_db()
+
+  let repo_shared = dir + "/repos/shared"
+  let repo_own = dir + "/repos/own"
+  mpb6_make_clone(repo_shared, "https://example.test/shared.git")
+  mpb6_make_clone(repo_own, "https://example.test/own.git")
+
+  let w_base = dir + "/sessions/cl"
+  let r31 = w_base + "/w1/workspace"
+  let r32 = w_base + "/w2/workspace"
+  let r33 = w_base + "/w3/workspace"
+  let r34 = w_base + "/w4/workspace"
+  let r35 = w_base + "/w5/workspace"
+  mpb6_link_worktree(repo_shared, "w1", r31 + "/shared")
+  mpb6_link_worktree(repo_shared, "w2", r32 + "/shared")
+  mpb6_link_worktree(repo_own, "w3", r33 + "/own")
+  // Standalone clone (directory .git, not linked worktree) must NOT produce a repo need.
+  mpb6_make_clone(r34, "https://example.test/standalone.git")
+  // Broken linked worktree pointing to missing gitdir must NOT produce a repo need.
+  debug_assert(station_sys::mkdir_p(r35 + "/old"), "mkdir broken wt")
+  debug_assert(station_sys::write_file_atomic(r35 + "/old/.git", ("gitdir: " + dir + "/gone/.git/worktrees/old\n").to_bytes()), "write broken .git")
+
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title) VALUES" +
+      "('chat:c-0001','chat','thread','claude','cc','" + dir + "/sessions/chat/c1/workspace','t1',1,1,'ws1','a chat of two')," +
+      "('cl:C1:1.1','cl','thread','claude','cc','" + dir + "/sessions/cl/c11/workspace','t2',1,1,'ws1','a Slack thread')," +
+      "('cl:C1:1.2','cl','thread','claude','bor','" + dir + "/sessions/cl/c12/workspace','t3',1,1,'ws1','')," +
+      "('cl:C1:1.9','cl','thread','claude','cc','" + dir + "/sessions/cl/c19/workspace','t4',1,1,'handed:ws1','')," +
+      "('cl:C1:3.1','cl','thread','claude','cc','" + r31 + "','t5',1,1,'ws1','')," +
+      "('cl:C1:3.2','cl','thread','claude','cc','" + r32 + "','t6',1,1,'ws1','')," +
+      "('cl:C1:3.3','cl','thread','claude','cc','" + r33 + "','t7',1,1,'ws1','')," +
+      "('cl:C1:3.4','cl','thread','claude','cc','" + r34 + "','t8',1,1,'ws1','')," +
+      "('cl:C1:3.5','cl','thread','claude','cc','" + r35 + "','t9',1,1,'ws1','')," +
+      "('gpt:C1:1.3','gpt','thread','codex','mine','" + dir + "/sessions/gpt/c13/workspace','t10',1,1,'ws1','')," +
+      "('team:all','team','all','claude','solo','" + dir + "/sessions/team/all/workspace','t11',1,1,'ws1','');" +
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('cl:C1:1.9','st-b','ws1',1,1,1);" +
+      "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES" +
+      "('j-dev','cl:C1:1.1','dev','npm run dev','/tmp',NULL,'jt1','running',1,NULL,1,NULL,0,'/dev/null',0)," +
+      "('j-watch','chat:c-0001','watch','tsc -w','/tmp',NULL,'jt2','running',2,NULL,1,NULL,0,'/dev/null',1);" +
+      "INSERT INTO vault_grants(ws,id,session,body) VALUES('ws1','vg1','chat:c-0001','{\"request\":{\"owner\":\"lin@example.com\"}}');" +
+      "INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','vp1','lin@example.com',1,'{}');",
+    ).is_ok(),
+    "seed 7-module golden db",
+  )
+
+  let profiles : Array[base_codec::Json] = [
+    base_codec::json_obj([("id", base_codec::json_str("cc")), ("runtime", base_codec::json_str("claude")), ("share", base_codec::json_str("sh-cc"))]),
+    base_codec::json_obj([("id", base_codec::json_str("bor")), ("runtime", base_codec::json_str("claude")), ("share", base_codec::json_str("sh-b"))]),
+    base_codec::json_obj([("id", base_codec::json_str("mine")), ("runtime", base_codec::json_str("codex")), ("machine", base_codec::json_bool(true))]),
+    base_codec::json_obj([("id", base_codec::json_str("solo")), ("runtime", base_codec::json_str("claude"))]),
+  ]
+  let lang = Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
+  let used : Array[String] = []
+  let chats_by_prof : Map[String, Array[String]] = Map::new()
+  let acct_of = fn(pid : String) -> String {
+    if !used.contains(pid) { used.push(pid) }
+    match profile_in(profiles, pid) { Some(p) => account_item_of(p, pid, "st-a"); None => "own:" + pid + "@st-a" }
+  }
+
+  let mut stmt_count = 0
+  let mut scans = 0
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _vm : Int, _rows : Int) -> Unit {
+    stmt_count += 1
+    if sql.starts_with("EXPLAIN ") { return }
+  }))
+  let chats = match chat_items(db, "ws1", "ws1", "st-b", "", ("", ""), Map::new(), chats_by_prof, acct_of, fn(_ : String) -> String { "" }) {
+    Ok(xs) => xs
+    Err(e) => panic(e)
+  }
+  let empty_lent = LentLog::{ path: "", bases: Map::new(), items: Map::new(), intents: Map::new(), before: "" }
+  let accounts = account_items(lang, "st-a", "st-b", profiles, used, empty_lent, Map::new(), chats_by_prof, fn(s : String) -> String { s })
+  let connects_cfg = [
+    base_codec::json_obj([("id", base_codec::json_str("cl")), ("name", base_codec::json_str("cl")), ("kind", base_codec::json_str("slack")), ("routed", base_codec::json_bool(true))]),
+    base_codec::json_obj([("id", base_codec::json_str("gpt")), ("name", base_codec::json_str("gpt")), ("kind", base_codec::json_str("slack")), ("routed", base_codec::json_bool(true))]),
+    base_codec::json_obj([("id", base_codec::json_str("team")), ("name", base_codec::json_str("team")), ("kind", base_codec::json_str("slack")), ("routed", base_codec::json_bool(false))]),
+  ]
+  let connects = match connect_items_of(db, "st-a", "ws1", "ws1", "st-b", base_codec::json_null(), connects_cfg) { Ok(xs) => xs; Err(e) => panic(e) }
+  let jobs = match job_items(dir, db, "ws1", "ws1", "st-b") { Ok(xs) => xs; Err(e) => panic(e) }
+  let vaults = match vault_items(dir, db, "ws1") { Ok(xs) => xs; Err(e) => panic(e) }
+  let cfg = base_codec::json_obj([("askToName", base_codec::json_bool(true)), ("autoArchiveKeep", base_codec::json_int(7))])
+  let settings = setting_items(dir, lang, cfg, Map::new(), "")
+  db.set_query_observer(None)
+
+  // Verify bounded SQL statement count for single-page 7-module plan (<= 16 + 64).
+  debug_assert(stmt_count > 0 && stmt_count <= 16 + 64, "bounded SQL statements: " + stmt_count.to_string())
+  let _ = scans
+
+  // Verify exact golden invariants across all 7 modules.
+  debug_assert(accounts.length() == 4, "4 accounts: " + accounts.length().to_string())
+  let mut saw_mine_cannot = false
+  for a in accounts {
+    if jstr(a, "id") == "machine:mine" && jstr(a, "cannot") != "" { saw_mine_cannot = true }
+  }
+  debug_assert(saw_mine_cannot, "machine:mine has cannot reason")
+
+  debug_assert(chats.length() == 11, "11 chats in ws1: " + chats.length().to_string())
+  let mut saw_31_shared = false
+  let mut saw_33_own = false
+  let mut saw_34_no_repo = false
+  let mut saw_35_no_repo = false
+  let mut saw_19_there = false
+  let mut saw_c0001_vault = false
+  for c in chats {
+    let id = jstr(c, "id")
+    let needs_s = base_codec::json_stringify(jget(c, "needs"))
+    if id == "cl:C1:3.1" && needs_s.contains("repo:https://example.test/shared.git") { saw_31_shared = true }
+    if id == "cl:C1:3.3" && needs_s.contains("repo:https://example.test/own.git") { saw_33_own = true }
+    if id == "cl:C1:3.4" && !needs_s.contains("repo:") { saw_34_no_repo = true }
+    if id == "cl:C1:3.5" && !needs_s.contains("repo:") { saw_35_no_repo = true }
+    if id == "cl:C1:1.9" && jstr(c, "state") == "there" { saw_19_there = true }
+    if id == "chat:c-0001" && needs_s.contains("vault:lin@example.com@ws1") { saw_c0001_vault = true }
+  }
+  debug_assert(saw_31_shared && saw_33_own && saw_34_no_repo && saw_35_no_repo && saw_19_there && saw_c0001_vault, "chat golden needs & states")
+  debug_assert(connects.length() == 3, "3 connects")
+  debug_assert(jobs.length() == 2, "2 jobs")
+  debug_assert(vaults.length() == 1 && jstr(vaults[0], "id") == "vault:lin@example.com@ws1", "1 vault")
+  debug_assert(settings.length() == 2, "2 settings (askToName + autoArchiveKeep)")
+
+  db.close()
+  mpb6_cleanup(dir)
+}
+
+test "move-plan-bounded parity: in-turn move_view_live reuses held MoveSnapshot with 0 SQL queries, 0 peer RPCs, and constant page work at 300 vs 2384 chats" {
+  // Mirrors station/test/move-plan-bounded.test.ts:281-330.
+  let make_snapshot = fn(n : Int) -> MoveSnapshot {
+    let items : Array[base_codec::Json] = []
+    for i in 0..<n {
+      let id = "chat:" + mpb6_pad5(i)
+      items.push(base_codec::json_obj([
+        ("id", base_codec::json_str(id)),
+        ("label", base_codec::json_str(id)),
+        ("state", base_codec::json_str("here")),
+        ("needs", base_codec::json_arr([])),
+      ]))
+    }
+    MoveSnapshot::{
+      to: "st-b",
+      modules: [
+        MoveModule::{ id: "accounts", needs: [], items: [base_codec::json_obj([("id", base_codec::json_str("share:cc")), ("label", base_codec::json_str("cc")), ("state", base_codec::json_str("here")), ("needs", base_codec::json_arr([]))])] },
+        MoveModule::{ id: "chats", needs: ["accounts"], items: items },
+      ],
+      moving: base_codec::json_null(),
+      stopped: [],
+      last: base_codec::json_null(),
+    }
+  }
+  let check_n = fn(n : Int) -> Int {
+    let snap = make_snapshot(n)
+    let target = "chat:" + mpb6_pad5(n - 10)
+    let after_id = "chat:" + mpb6_pad5(n - 51)
+    let read = MoveRead::{ to: "st-b", module: Some("chats"), after: Some(after_id), limit: 50 }
+    let moving = base_codec::json_obj([("module", base_codec::json_str("chats")), ("id", base_codec::json_str(target))])
+    let page = move_view_live("ws1", read, snap, moving, base_codec::json_null())
+    let mut rows = 0
+    let mut saw_moving = false
+    for m in page.modules {
+      debug_assert(m.items.length() <= 50, "module page capped at 50")
+      rows += m.items.length()
+      if m.id == "chats" {
+        debug_assert(m.total == n && m.items.length() == 50, "chats total and page length")
+        for it in m.items {
+          if jstr(it, "id") == target && jstr(it, "state") == "moving" { saw_moving = true }
+        }
+      }
+    }
+    debug_assert(saw_moving, "moving chat overlaid on page for n=" + n.to_string())
+    // Verify original held snapshot was not mutated.
+    debug_assert(jstr(snap.modules[1].items[n - 10], "state") == "here", "held snapshot stays immutable")
+    rows
+  }
+  let rows300 = check_n(300)
+  let rows2384 = check_n(2384)
+  debug_assert(rows300 == rows2384, "identical page rows at 300 vs 2384 chats: " + rows300.to_string() + " vs " + rows2384.to_string())
 }

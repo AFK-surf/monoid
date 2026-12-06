@@ -169,7 +169,21 @@ pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World
     let (panel,turn) = (parts[4].code_unit_at(0)-48,parts[5].code_unit_at(0)-48)
     if turn < 4 {
       let typed = self.simulator_type(w,stop,device.type_id)
-      if panel < typed.cases.length() { return simulator_debug_response(words,typed.cases[panel].picture(stop,turn)) }
+      if panel < typed.cases.length() {
+        let art = typed.cases[panel]
+        let cache_key = art.cache_stem(turn)
+        let cached = self.simulator_chrome_cache.lock().get(cache_key)
+        self.simulator_chrome_cache.unlock()
+        if let Some(body) = cached { return simulator_response(200,body) }
+        let rendered = art.picture(stop,turn)
+        if let Ok(body) = rendered {
+          let cache = self.simulator_chrome_cache.lock()
+          if cache.length() >= 64 { cache.clear() }
+          cache.set(cache_key,body)
+          self.simulator_chrome_cache.unlock()
+        }
+        return simulator_debug_response(words,rendered)
+      }
     }
     return screen_admin_error(404,words.tr("station.screen.notFound",[]))
   }

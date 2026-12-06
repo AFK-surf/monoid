@@ -133,6 +133,7 @@ struct ScreenSess {
   mut wants_control : Option[Bool]
   pad_set : signals::Signal[Option[Bool]]
   gamepad_mouse_set : signals::Signal[Option[Bool]]
+  hold_menu_set : signals::Signal[Option[Bool]]
   mut fit : Option[(Double, Double, Double)]
   mut call : Int
   mut acked : Double
@@ -295,6 +296,7 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         wants_control: Option::None,
         pad_set: signals::signal(Option::None),
         gamepad_mouse_set: signals::signal(Option::None),
+        hold_menu_set: signals::signal(Option::None),
         fit: Option::None,
         call: 0,
         acked: -1.0,
@@ -859,6 +861,17 @@ fn screen_decodes_444() -> Bool {
 /// Whether gamepad mouse/keyboard emulation is enabled on this device (prefs `screenGamepadMouse`, default false).
 fn screen_gamepad_mouse(src : sfbase::Source) -> Bool {
   settings::flag(src.topic("prefs", mbt_compat::ordered_map_new()).get().value, "screenGamepadMouse")
+}
+
+///|
+/// 长按右键 (控制中心's, the trackpad's): a finger held still and let go there clicks the right button where the pointer
+/// is, held on a menu opens there; moved once held it drags. As chosen here, else as this device keeps it (prefs
+/// `screenHoldMenu`), off by default: a hold presses the left button at once, as it always did.
+fn ScreenSess::hold_menu(self : ScreenSess) -> Bool {
+  match self.hold_menu_set.get() {
+    Some(on) => on
+    Option::None => settings::text(self.src.topic("prefs", mbt_compat::ordered_map_new()).get().value, "screenHoldMenu") == "on"
+  }
 }
 
 ///|

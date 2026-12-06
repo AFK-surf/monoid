@@ -11,6 +11,7 @@
 import "hostapi"
 import "mbt_compat"
 import "settings"
+import "signals"
 import "sf"
 import "ui"
 
@@ -198,6 +199,21 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   let ws = t.workspace
   let address = ws + "/" + t.station
   let current = link_workspace.v
+  // (a workspace another window shows live: all of it done there, that window to the front, but a chat in a window of
+  // its own, which goes there itself below, and what is the page here's own (its history, an invitation's sheet):
+  // window_workspace.pion)
+  let alone_session = if t.opens == "chat" && t.chat != "" && t.history == "" {
+    t.chat
+  } else if t.opens == "item" && t.session != "" && t.service == "" && t.history == "" {
+    t.session
+  } else {
+    ""
+  }
+  let chat_alone = alone_session != "" && signals::untracked(fn() { chat_window_of(address, alone_session) }) is Some(_)
+  if ws != "" && t.opens != "history" && t.opens != "invite" && !chat_alone &&
+  in_workspace_window(ws, fn() { history_act(fn() { open_target_now(src, t, outside, at, notice) |> ignore }) }) {
+    return true
+  }
   match t.opens {
     // `?history=…` alone, as a chat's notes link to it: in the chat it is in
     // `?history=…` alone, as a chat's notes link to it: in the chat it is in
@@ -467,9 +483,14 @@ pub fn pick_workspace(src : Source, ws : String) -> Unit {
   if ws == "" || ws == link_workspace.v {
     return
   }
+  // (one another window shows live: that window to the front, nothing switched here: window_workspace.pion)
+  if workspace_window_front(ws) {
+    return
+  }
   history_act(fn() {
-    window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) })
-    link_workspace.v = ws
+    if window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) }) {
+      link_workspace.v = ws
+    }
   })
 }
 
@@ -477,6 +498,14 @@ pub fn pick_workspace(src : Source, ws : String) -> Unit {
 /// An item's chat from outside (AppState.openItem): its workspace in view, nothing over Home but the chat (and its
 /// web service over it), opened at `at` (the message a notification is about).
 pub fn open_item(src : Source, ws : String, station : String, session : String, service : Option[String], at : Option[Double]) -> Unit {
+  // (the chat in a window of its own: there, at that message; else its workspace another window shows live: opened in
+  // that window, never here too: window_chat.pion, window_workspace.pion)
+  if service is None && chat_window_front_at(chat_ref(station, session), at) {
+    return
+  }
+  if in_workspace_window(ws, fn() { open_item(src, ws, station, session, service, at) }) {
+    return
+  }
   // (one act, all its steps: an entry for where it left from, of where it lands)
   history_act(fn() {
     pick_workspace(src, ws)

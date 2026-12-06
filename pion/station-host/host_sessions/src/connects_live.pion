@@ -333,10 +333,7 @@ fn handle_connect_inbound_in_db(
             if hidden_by == "manual" {
               let _ = t.run("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)])?
             }
-            let _ = t.run(
-              "INSERT OR IGNORE INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4)",
-              [sql_db::int64_to_json(tid), base_codec::json_str(key), base_codec::json_str(ev.connect_id), sql_db::int64_to_json(now)],
-            )?
+            let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
           }
         }
       }
@@ -361,10 +358,7 @@ fn handle_connect_inbound_in_db(
         }
         tid = row_id(inserted, "id")?
         begun.push(tid)
-        let _ = t.run(
-          "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4)",
-          [sql_db::int64_to_json(tid), base_codec::json_str(key), base_codec::json_str(ev.connect_id), at],
-        )?
+        let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
       }
     }
     let deferred_items : Array[base_codec::Json] = []
@@ -451,13 +445,28 @@ fn handle_connect_inbound_in_db(
 }
 
 // (a session it makes for a connect's automatic run held for its tier, asked of the message: model_tiers.pion)
-fn handle_connect_inbound(w : World, db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent) -> Bool {
+fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent) -> Bool {
   let data = owner.data
   let ack = ev.ack
-  let cfg = disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())
+  let cfg = match w {
+    Some(world) => disk_json(world, data + "/config.json").unwrap_or(base_codec::json_null())
+    None => match station_sys::read_file_strict(data + "/config.json") {
+      Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      Err(_) => base_codec::json_null()
+    }
+  }
   let has_explicit = ev.explicit_runtime != "" || ev.explicit_model != ""
   let auto = if ev.kind == "slack-edit" || has_explicit { None } else { connect_auto(cfg, ev.connect_id, false) }
-  let home = home_workspace(w, data)
+  let home = match w {
+    Some(world) => home_workspace(world, data)
+    None => match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+      Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+        Ok(cloud) if matches_null(prop(cloud, "removed_at")) => optional(field(cloud, "workspace"))
+        _ => None
+      }
+      Err(_) => None
+    }
+  }
   let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
   // (an automatic run's new session made on `medium` as the actor picks it among its accounts: model_tiers.pion;
   // an inbound message explicitly naming a runtime/model bypasses automatic tiers and picks an account serving it)
@@ -467,28 +476,44 @@ fn handle_connect_inbound(w : World, db : sql_db::Db, owner : TurnOwner, ev : ho
       ("runtime", base_codec::json_str(rt)),
       ("model", if ev.explicit_model != "" { base_codec::json_str(ev.explicit_model) } else { base_codec::json_null() }),
     ])
-    match tier_pick(w, db, owner, cfg, ws, explicit_bind) {
-      Some(r) => Some(r)
+    match w {
+      Some(world) => match tier_pick(world, db, owner, cfg, ws, explicit_bind) {
+        Some(r) => Some(r)
+        None => Some(tier_run(data, explicit_bind))
+      }
       None => Some(tier_run(data, explicit_bind))
     }
   } else {
-    match auto { Some(a) => tier_pick(w, db, owner, cfg, ws, a.tiers.get("medium").unwrap_or(base_codec::json_null())); None => None }
+    match auto {
+      Some(a) => match w {
+        Some(world) => tier_pick(world, db, owner, cfg, ws, a.tiers.get("medium").unwrap_or(base_codec::json_null()))
+        None => None
+      }
+      None => match local_connect_bind(cfg, ev.connect_id) {
+        Some(bind) if bound_of(bind).length() > 0 => local_bind_pick(w, db, owner, cfg, ws, home, bind, ev.bind_runtime)
+        _ => None
+      }
+    }
   }
+  let now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   let made : Array[String] = []
   let begun : Array[Int64] = []
-  match handle_connect_inbound_in_db(db, data, home, clock_now_ms(w), ev, auto=auto, made=made, picked=picked, begun=begun) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
       // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)
       let visibility = if ev.kind == "slack-edit" { "show" } else { connect_visibility(cfg, ev.connect_id, false) }
       // (a chat already there that a new session joined keeps its listing: only one this message began is asked of)
       let thread = if begun.length() > 0 { begun[0] } else { 0L }
-      for key in made { ask_new(w, db, owner, "connect", key, ev.text, auto, visibility, Map::new(), ws, thread) }
+      match w {
+        Some(world) => { for key in made { ask_new(world, db, owner, "connect", key, ev.text, auto, visibility, Map::new(), ws, thread) } }
+        None => ()
+      }
       v
     }
     Err(e) => {
       match ack { Some(ch) => { let _ = ch.send(false) }; None => () }
-      io_eprintln(w, "connect inbound error: " + e)
+      match w { Some(world) => io_eprintln(world, "connect inbound error: " + e); None => () }
       false
     }
   }
@@ -660,10 +685,7 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
         }
       }
     }
-    let _ = t.run(
-      "INSERT OR IGNORE INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4)",
-      [sql_db::int64_to_json(tid), base_codec::json_str(job.session), base_codec::json_str(job.connect_id), sql_db::int64_to_json(now)],
-    )?
+    let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?
     if job.method_arg == "chat.postMessage" && result_ts != "" {
       let msg = station_store::NewMessage::{
         thread: tid,
@@ -904,10 +926,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                   None => return Err(reject("could not open feishu thread"))
                 }
                 tid = row_id(th_row, "id")?
-                let _ = t.run(
-                  "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4)",
-                  [sql_db::int64_to_json(tid), base_codec::json_str(job.session), base_codec::json_str(job.connect_id), at],
-                )?
+                let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?
               }
               let mut n = 0L
               if job.is_group {

@@ -66,3 +66,17 @@ test "Linux DRM cards keep discrete AMD measurements and skip integrated graphic
   debug_assert(gpu.total == Some(17179869184.0) && gpu.used == Some(2147483648.0), "VRAM counters")
   debug_assert(unnamed.length() == 1 && unnamed[0].value.name == "AMD GPU", "missing lspci output")
 }
+
+test "parity(load): Windows identifies discrete AMD controllers along with NVIDIA readings and skips integrated graphics" {
+  let discrete = "{\"Name\":\"AMD Radeon RX 7900\",\"PNPDeviceID\":\"PCI\\\\VEN_1002&DEV_744C&SUBSYS_00000000\"}"
+  let integrated = "{\"Name\":\"AMD Radeon Graphics\",\"PNPDeviceID\":\"PCI\\\\VEN_1002&DEV_13C0&SUBSYS_00000000\"}"
+  let single = windows_amd_rows(discrete)
+  debug_assert(single.length() == 1 && single[0].value.name == "AMD Radeon RX 7900", "single discrete AMD")
+  let multi = windows_amd_rows("[" + discrete + "," + integrated + ",{\"Name\":\"AMD Radeon Pro\"}]")
+  debug_assert(multi.length() == 2 && multi[0].value.name == "AMD Radeon RX 7900" && multi[1].value.name == "AMD Radeon Pro", "multi AMD filters integrated")
+  debug_assert(windows_amd_rows(integrated).length() == 0, "integrated only -> empty")
+  debug_assert(windows_amd_rows("").length() == 0, "empty input -> empty")
+  let nvidia = nvidia_gpus("NVIDIA RTX 4090, 24576, 1024, 20")
+  let combined = base_codec::json_stringify(combine_gpus(None, nvidia, windows_amd_rows("[" + integrated + "," + discrete + "]")))
+  debug_assert(combined == "[{\"name\":\"NVIDIA RTX 4090\",\"memoryTotalBytes\":25769803776,\"memoryUsedBytes\":1073741824,\"busy\":0.2},{\"name\":\"AMD Radeon RX 7900\"}]", combined)
+}

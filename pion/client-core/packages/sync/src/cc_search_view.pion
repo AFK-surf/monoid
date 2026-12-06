@@ -349,7 +349,7 @@ fn ClientCore::merge_search(
           let chat = match store::search_chat_thread(self.db, brief.address, thread.to_int()) {
             Some(row) => views::search_message_chat(
               brief, briefs.length() > 1, row.id, thread.to_int(), search_decode(row.json), row.last_active,
-              self.viewer_marks, lang, now_ms=self.rt.now(), pinned_at=row.pinned_at, unread=row.unread,
+              self.viewer_marks, lang, pinned_at=row.pinned_at, unread=row.unread,
             )
             _ => search_hit_chat(hit, brief, search_text(hit, "chatTitle"), lang)
           }

@@ -22,6 +22,7 @@
 
 int tui_tty_open(void);
 int tui_tty_activate(int kitty, int grapheme);
+int tui_tty_set_mouse(int enabled);
 int tui_tty_wait(int64_t deadline);
 int tui_tty_core_wake_fd(void);
 int tui_tty_read(void);
@@ -66,6 +67,11 @@ static void child(int signo) {
 
     assert(tui_tty_open() == 0);
     assert(tui_tty_activate(1, 1) == 0);
+    if (signo == 0) {
+        assert(tui_tty_set_mouse(0) == 0);
+        assert(tui_tty_write("MOUSEOFF", 8) == 0);
+        assert(tui_tty_set_mouse(1) == 0);
+    }
 
     // Both wake sources are ready before the call. A no-deadline wait must
     // still call poll exactly once, with an infinite timeout.
@@ -135,7 +141,11 @@ static void scenario(int signo, const char *name) {
         hold_terminal(master, slave, channel[1], signo);
     }
     close(channel[1]);
-    read_through(master, "READY");
+    if (signo == 0) {
+        read_through(master, "\033[?1006l\033[?1000lMOUSEOFF\033[?1000h\033[?1006hREADY");
+    } else {
+        read_through(master, "READY");
+    }
     pid_t pid;
     assert(read(channel[0], &pid, sizeof pid) == sizeof pid && pid > 0);
     assert(tcgetattr(slave, &during) == 0);

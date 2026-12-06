@@ -460,6 +460,17 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
       StationGot::Answered(status, body) if status >= 200 && status < 300 => {
         let list = match body { base_codec::Json::Arr(xs) => xs; _ => present::hw_arr(body, "threads") }
         let ok = match self.station_events(st) { Some(ev) => ev.put_threads_listed(list); None => false }
+        if ok {
+          for sub_id in self.chat_sub_targets.keys() {
+            match self.chat_sub_targets.get(sub_id) {
+              Some((target, _)) if target == st => {
+                self.outbox.tell(CoreEvent::OverlayApplied(st, "", "history_threads"))
+                break
+              }
+              _ => ()
+            }
+          }
+        }
         finish(ok, false)
       }
       StationGot::Answered(status, _) => finish(false, status >= 500)
@@ -698,6 +709,7 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
       if status >= 200 && status < 300 {
         self.transcripts.detail_refused.remove(tkey)
         let changed = store::session_detail_put(self.db, st, key, body)
+        if changed { self.session_jobs_told(st, key) }
         let anchor = views::conversation_of_session(self.db, st, key)
         if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
           self.session_detail_read(st, anchor)

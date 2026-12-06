@@ -331,10 +331,11 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
       None => return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None)
     }
     let key = if is_login && provider_id == "kimi-code" {
-      match fs_read(w, home + "/kimi-code.token") {
-        Ok(t) => t.trim()
-        Err(_) => match disk_json(w, home + "/kimi-code.json") { Ok(j) => field(j, "access"); Err(_) => "" }
+      let (k_tok, signed_out) = maybe_renew_kimi_before_check(w, stop, home)
+      if signed_out || k_tok == "" {
+        return check_result(w, "login", words.tr("station.profile.kimiSignedOut", []), None, None)
       }
+      k_tok
     } else { raw_key }
     let ep_raw = field(access, "endpoint")
     let ep = if ep_raw == "" { None } else { station_drivers::clean_endpoint(ep_raw) }

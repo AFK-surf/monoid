@@ -192,6 +192,6 @@ test "remote-username-resilience parity: card choices and author helper fall bac
   let batches = match pending_batches(db, InboxNotices::new()) { Ok(bs) => bs; Err(e) => panic(e.message) }
   debug_assert(batches.length() == 1 && batches[0].messages.length() == 2, "2 formatted deliveries")
   debug_assert(batches[0].messages[0].contains("from=\"ou_lin\"") && batches[0].messages[0].contains("please check the build"), "person from fallback: " + batches[0].messages[0])
-  debug_assert(batches[0].messages[1].contains("from=\"peer-bot\" bot") && batches[0].messages[1].contains("status ok"), "agent from+bot: " + batches[0].messages[1])
+  debug_assert(batches[0].messages[1].contains("from=\"another agent\" bot") && batches[0].messages[1].contains("status ok"), "agent from+bot: " + batches[0].messages[1])
   db.close()
 }

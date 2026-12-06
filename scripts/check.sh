@@ -366,7 +366,7 @@ if part ts; then
     step "colours: each ink on its grounds" node scripts/tokens.ts --check
   fi
   # The agents' rules name only what is there (AGENTS.md: These files are kept true): any change may move what one names.
-  step "AGENTS.md paths" node scripts/agents-paths.ts
+  step "AGENTS.md paths and sizes" node scripts/agents-paths.ts
   # A front is kept across updates: a change to its source closure raises GENERATION in
   # station/native/launcher/src/front.rs, or says it need not, in scripts/front-generation.json (scripts/front-generation.ts).
   # Any change may reach the closure (a package the front comes to depend on), and it reads it in a fraction of a second.

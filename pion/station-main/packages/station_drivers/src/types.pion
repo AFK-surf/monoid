@@ -213,6 +213,9 @@ pub struct Profile {
   /// Whether an Antigravity CLI subscription profile may call Google's Cloud Code API directly
   /// beside `agy -p /usage` (`f5bbb1cbf3` #8859: defaults to `false` unless explicitly turned on).
   pub direct_quota : Bool
+  /// Whether an Antigravity CLI subscription profile opts into the local proxy that cuts stalled
+  /// Google upstream streams early (defaults to `false` unless explicitly turned on).
+  pub agy_fast_reset : Bool
   /// Whether Claude Code sessions on this profile may publish claude.ai Artifacts (default `true`).
   pub claude_artifacts : Bool
   /// Explicit user-configured priority for pay-as-you-go API key profiles (smaller integer = higher priority).
@@ -247,6 +250,7 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
     withheld: [],
     max_concurrent_sessions: None,
     direct_quota: false,
+    agy_fast_reset: false,
     claude_artifacts: true,
     priority: None,
     managed: false,
@@ -297,6 +301,11 @@ pub struct OpenOptions {
   pub model_output : Option[Int]
   pub model_sees_images : Option[Bool]
   pub git_identity : Option[SessionGitIdentity]
+  /// Wrap consumer `agy` subscriptions with the per-process pure-Pion loopback upstream proxy
+  /// (`stillfail-station-pion agy-upstream-proxy`).
+  pub agy_upstream_proxy : Bool
+  /// Executable path to `stillfail-station-pion` used as the pure-Pion `agy-upstream-proxy` wrapper.
+  pub agy_upstream_proxy_bin : Option[String]
 }
 
 /// Format 16 bytes as an RFC 4122 UUID v4 (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`).
@@ -404,6 +413,8 @@ pub fn OpenOptions::new(
     model_output: None,
     model_sees_images: None,
     git_identity: None,
+    agy_upstream_proxy: false,
+    agy_upstream_proxy_bin: None,
   }
 }
 

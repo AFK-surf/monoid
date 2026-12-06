@@ -3729,3 +3729,32 @@ test "spawn_job_record preserves original started_at while updating ran_at on ti
   expect(pre_ran_job.started_at == 1000L, "non-restart non-queued job preserves started_at")
   expect(pre_ran_job.ran_at == Some(2500L), "non-restart job preserves existing ran_at via COALESCE: got " + match pre_ran_job.ran_at { Some(v) => v.to_string(); None => "None" })
 }
+
+test "parity(load): unknown or out-of-range memory is never reported as available in parse_machine_stats or load_summary" {
+  let gib64 : Int64 = 64L * 1024L * 1024L * 1024L
+  let gib65 : Int64 = 65L * 1024L * 1024L * 1024L
+  let cases = [
+    "{\"totalmem\":" + gib64.to_string() + "}",
+    "{\"totalmem\":" + gib64.to_string() + ",\"freemem\":" + gib64.to_string() + ",\"memoryKnown\":false}",
+    "{\"totalmem\":" + gib64.to_string() + ",\"freemem\":" + gib65.to_string() + "}",
+    "{\"totalmem\":0,\"freemem\":0}",
+  ]
+  for raw in cases {
+    let stats = parse_machine_stats(raw)
+    expect(stats.free_mem is None, "free_mem must be None for: " + raw)
+    let probe = SysLoadProbe::{
+      os_name: fn() -> String { "linux" },
+      arch_name: fn() -> String { "x64" },
+      machine_stats_json: fn() -> String { raw },
+      disk_of_json: fn(_p : String) -> Option[String] { None },
+      psi_pressure_json: fn() -> Option[String] { None },
+      wall_ms: fn() -> Int64 { 1000L },
+      gpus: fn() -> Option[Array[GpuLoad]] { None },
+      running: fn() -> RunningCounts { RunningCounts::{ remote_tasks: 0, jobs: 0, services: 0, turns: 0 } },
+      relay: fn() -> Option[RelayLoad] { None },
+    }
+    let (load, _) = measure(probe, "/data")
+    expect(load.memory.available_bytes is None, "available_bytes None for: " + raw)
+    expect(!load_summary(load).contains("memory "), "summary must omit unknown memory: " + load_summary(load))
+  }
+}

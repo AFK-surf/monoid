@@ -11,7 +11,7 @@ pub struct DesktopPicture {
   pub jpeg : Bytes
 }
 
-enum DesktopWire { Helper; Simulator(SimulatorInput); LinuxNative; LinuxPortal }
+enum DesktopWire { Helper; Simulator(SimulatorInput); LinuxNative; LinuxPortal; WinNative(WinInputState) }
 
 pub struct DesktopFrames {
   wire : DesktopWire
@@ -30,6 +30,7 @@ pub struct DesktopFrames {
   mut height : Int
   mut started : Bool
   mut asked : Bool
+  mut closed : Bool
   audio : Option[DesktopAudio]
   clipboard : Option[DesktopClipboard]
   cursor : DesktopCursor
@@ -60,9 +61,13 @@ fn DesktopFrames::fill(self : DesktopFrames, data : Bytes, until : Int64) -> Res
     if self.at == self.buffer.length() {
       let remaining = (until-clock_monotonic_us()+999L)/1000L
       if remaining <= 0L { return Ok(false) }
-      self.buffer = match self.read(remaining.to_int())? { Some(bytes) => bytes; None => return Ok(false) }
+      self.buffer = match self.read(remaining.to_int()) {
+        Ok(Some(bytes)) => bytes
+        Ok(None) => return Ok(false)
+        Err(e) => { self.closed = true; return Err(e) }
+      }
       self.at = 0
-      if self.buffer.length() == 0 { return Err("the desktop helper closed before sending a picture") }
+      if self.buffer.length() == 0 { self.closed = true; return Err("the desktop helper closed before sending a picture") }
     }
     let have = self.buffer.length() - self.at
     let left = data.length()-self.filled
@@ -191,7 +196,7 @@ fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_pi
 }
 
 fn DesktopFrames::pointer_event(self : DesktopFrames, kind : Int, data : Bytes) -> Unit {
-  if (self.wire is Helper || self.wire is LinuxNative) && !self.options.peek && kind == 4 && data.length() <= 65536 {
+  if (self.wire is Helper || self.wire is LinuxNative || self.wire is WinNative(_)) && !self.options.peek && kind == 4 && data.length() <= 65536 {
     if let Ok(doc) = desktop_meta(data) {
       if let Some(locked) = station_common::json_bool_field(doc,"pointerLock") { self.pointer_lock = locked }
       if self.wire is Helper { self.viewport.update_windows(doc) }
@@ -216,25 +221,30 @@ pub fn DesktopFrames::input(self : DesktopFrames, mac : base_codec::Json, linux 
       Ok(())
     }
     LinuxNative => self.write(screen_packet(3,base_codec::json_stringify(linux)))
+    WinNative(win) => {
+      for op in win.convert(portal,mac) { self.write(screen_packet(3,base_codec::json_stringify(op)))? }
+      Ok(())
+    }
     LinuxPortal => self.write(base_codec::json_stringify(base_codec::json_obj([("op",base_codec::json_str("input")),("event",portal)]))+"\n")
   }
 }
 
 fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : DesktopVideoOptions, codec : String, read : (Int) -> Result[Option[Bytes],String], write : (String) -> Result[Unit,String]) -> DesktopFrames {
-  let audio = if wire is Helper && options.audio { Some(DesktopAudio::new(options.opus)) } else { None }
-  let clipboard = if wire is Helper && !options.peek { Some(DesktopClipboard::new(options.private_clip)) } else { None }
+  let native_helper = wire is Helper || wire is WinNative(_)
+  let audio = if native_helper && options.audio { Some(DesktopAudio::new(options.opus)) } else { None }
+  let clipboard = if native_helper && !options.peek { Some(DesktopClipboard::new(options.private_clip)) } else { None }
   let cursor = DesktopCursor::new(options.binary_cursor,options.custom_cursor)
-  let mic = if wire is Helper && !options.peek { Some(DesktopMic::new()) } else { None }
-  let pads = if wire is Helper && !options.peek { Some(DesktopPads::new()) } else { None }
-  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads}
+  let mic = if native_helper && !options.peek { Some(DesktopMic::new()) } else { None }
+  let pads = if native_helper && !options.peek { Some(DesktopPads::new()) } else { None }
+  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads}
 }
 
 pub fn[T] with_desktop_frames(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], assets : String, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
   let options = desktop_video_options(base_codec::json_obj([("codecs",base_codec::json_arr([base_codec::json_str("jpeg")])),input_int("maxWidth",1280),input_int("maxHeight",1280)]))
-  with_desktop_video(w,stop,helper,assets,options,use)
+  with_desktop_video(w,stop,helper,assets,options,use,agent_view=true)
 }
 
-fn[T] with_desktop_video(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], assets : String, options : DesktopVideoOptions, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
+fn[T] with_desktop_video(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], assets : String, options : DesktopVideoOptions, use : (DesktopFrames) -> Result[T,String], agent_view : Bool = false) -> Result[T,String] {
   let os = station_sys::os_name()
   if os == "darwin" {
     return match helper {
@@ -242,6 +252,7 @@ fn[T] with_desktop_video(w : World, stop : host_runtime::CancelToken, helper : O
       None => Err("still.fail Helper is not installed on this Mac")
     }
   }
+  if os == "win32" { return with_win_frames(w,stop,assets,options,agent_view,use) }
   if os != "linux" { return Err("this station has no supported desktop screen") }
   with_linux_frames(w,stop,assets,options,use)
 }

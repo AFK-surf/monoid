@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -61,9 +61,37 @@ class FakeComma {
   frames: Json[] = [];
   replies = new Map<string, Json>();
   mcp: { headers: Json; body: Json }[] = [];
+  sseMcp: { headers: Json; body: Json }[] = [];
+  sseGets = 0;
+  sseStream: ServerResponse | null = null;
   seq = 0;
   constructor() {
+    const rpcResult = (body: Json) =>
+      body.method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "comma", version: "1" } }
+      : body.method === "tools/list" ? { tools: [{ name: "reply_to_user", description: "Reply via CFT", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] }
+      : body.method === "tools/call" ? { content: [{ type: "text", text: `replied: ${body.params?.arguments?.text}` }] }
+      : {};
     this.server = createServer((req, res) => {
+      if (req.method === "GET" && req.url === "/sse") {
+        this.sseGets += 1;
+        this.sseStream = res;
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        res.write("event: endpoint\ndata: /sse/post\n\n");
+        return;
+      }
+      if (req.method === "POST" && req.url === "/sse/post") {
+        const chunks: Buffer[] = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString());
+          this.sseMcp.push({ headers: req.headers, body });
+          res.writeHead(202).end();
+          if (body.id !== undefined && this.sseStream) {
+            this.sseStream.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result: rpcResult(body) })}\n\n`);
+          }
+        });
+        return;
+      }
       if (req.method !== "POST" || req.url !== "/mcp") return void res.writeHead(404).end();
       const chunks: Buffer[] = [];
       req.on("data", (c) => chunks.push(c));
@@ -71,11 +99,7 @@ class FakeComma {
         const body = JSON.parse(Buffer.concat(chunks).toString());
         this.mcp.push({ headers: req.headers, body });
         if (body.id === undefined) return void res.writeHead(202).end();
-        const result =
-          body.method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "comma", version: "1" } }
-          : body.method === "tools/list" ? { tools: [{ name: "reply_to_user", description: "Reply via CFT", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] }
-          : body.method === "tools/call" ? { content: [{ type: "text", text: `replied: ${body.params?.arguments?.text}` }] }
-          : {};
+        const result = rpcResult(body);
         // (Streamable HTTP: keep-alive text/event-stream held open after the JSON-RPC reply to prove incremental SSE parsing never waits for EOF)
         res.writeHead(200, { "content-type": "text/event-stream", "mcp-session-id": "mcp-sess-1" });
         res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result })}\n\n`);
@@ -286,12 +310,42 @@ test("Cue's cmft.dispatch runs a host-isolated session on the connect's bind wit
     // A server off the connect's origin is refused before anything is kept.
     const evil = await comma.request("cmft.dispatch", { ...frame, id: "m2", session_mcp: { cft: { type: "http", url: "https://evil.example/mcp", auth: "bearer", token: "t" } } });
     assert.deepEqual([evil.type, evil.error], ["error", "session_mcp 'cft' URL origin must strictly match the connect server origin"]);
-    // Legacy `sse` transport is rejected before persistence/ACK.
-    const sseLegacy = await comma.request("cmft.dispatch", { ...frame, id: "m_sse", session_mcp: { cft: { type: "sse", url: `${comma.base}/sse`, auth: "bearer", token: "t" } } });
-    assert.equal(sseLegacy.type, "error", JSON.stringify(sseLegacy));
-    assert.match(String(sseLegacy.error), /SSE/i);
+    // Legacy same-origin `sse` transport works end-to-end and forwards refreshed bearer tokens on remount without re-opening SSE.
+    const sseKey = "channel:c:cm:cmft:router:t_sse";
+    const sseFrame1 = {
+      ...frame,
+      id: "m_sse_1",
+      thread_key: "cmft:router:t_sse",
+      text: "hello over sse",
+      metadata: { ...frame.metadata, source_message_id: "sm_sse_1" },
+      session_mcp: { cft: { type: "sse", url: `${comma.base}/sse`, auth: "bearer", token: "sse-tok-1" } },
+    };
+    const sseRes1 = await comma.request("cmft.dispatch", sseFrame1);
+    assert.deepEqual(sseRes1.result, { ok: true, chat_key: sseKey }, JSON.stringify(sseRes1));
+    await waitFor("first SSE tools/call", () => comma.sseMcp.find((m) => m.body.method === "tools/call"), 30_000);
+    await waitFor("SSE turn 1 idle draft", () => comma.notices("cmft.draft").find((d) => d.thread_key === "cmft:router:t_sse" && d.status === "idle"), 15_000);
+    // Re-dispatch the same SSE session with a refreshed bearer token: inner SseMcp must send the new Authorization header.
+    const sseFrame2 = {
+      ...sseFrame1,
+      id: "m_sse_2",
+      text: "hello again over sse",
+      metadata: { ...frame.metadata, source_message_id: "sm_sse_2" },
+      session_mcp: { cft: { type: "sse", url: `${comma.base}/sse`, auth: "bearer", token: "sse-tok-2" } },
+    };
+    const sseRes2 = await comma.request("cmft.dispatch", sseFrame2);
+    assert.deepEqual(sseRes2.result, { ok: true, chat_key: sseKey }, JSON.stringify(sseRes2));
+    const sseCalls = await waitFor("second SSE tools/call", () => {
+      const xs = comma.sseMcp.filter((m) => m.body.method === "tools/call");
+      return xs.length >= 2 ? xs : null;
+    }, 30_000);
+    assert.equal(comma.sseGets, 1, "remount with refreshed token reuses the live SSE connection");
+    assert.equal(sseCalls[0].headers.authorization, "Bearer sse-tok-1");
+    assert.equal(sseCalls[1].headers.authorization, "Bearer sse-tok-2");
+    // Unsupported transport (`stdio`) is still rejected before persistence/ACK.
+    const badType = await comma.request("cmft.dispatch", { ...frame, id: "m_bad_type", session_mcp: { cft: { type: "stdio", url: `${comma.base}/sse`, auth: "bearer", token: "t" } } });
+    assert.equal(badType.type, "error", JSON.stringify(badType));
     const db3 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
-    assert.equal((db3.prepare("SELECT COUNT(*) n FROM cloud_channel_inbound WHERE id='m_sse'").get() as Json).n, 0);
+    assert.equal((db3.prepare("SELECT COUNT(*) n FROM cloud_channel_inbound WHERE id='m_bad_type'").get() as Json).n, 0);
     db3.close();
   } finally {
     host.kill("SIGTERM");

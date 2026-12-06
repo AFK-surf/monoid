@@ -99,19 +99,20 @@ pub fn search_chat_item(station : String, station_name : String, id : String, th
     ("lastActiveAt", base_codec::json_int64(last_active)),
   ]
   push_opt_int(fields, "thread", thread)
+  push_opt_bool(fields, "hidden", j_opt_bool(doc, "hidden"))
   base_codec::json_obj(fields)
 }
 
 /// Use the list's projection for the chat attached to a message hit.
 pub fn search_message_chat(
   brief : StationBrief, multi_station : Bool, id : String, thread : Int, doc : base_codec::Json,
-  last_active : Int64, marks : ViewerMarks, lang : String, now_ms : Int64 = 0L,
+  last_active : Int64, marks : ViewerMarks, lang : String,
   pinned_at : Option[Int64] = None, unread : Option[Int] = None,
 ) -> base_codec::Json {
   let raw = nv_set(doc, "thread", base_codec::json_int(thread))
   let (chat, _, _, _, _) = build_listed_chat(
     brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), false, marks,
-    db_unread=unread, now_ms=now_ms, lang=lang,
+    db_unread=unread, lang=lang,
   )
   chat
 }
@@ -543,16 +544,41 @@ pub fn project_chat_search(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
-  let raw_items = j_arr(full, "items")
-  let items : Array[base_codec::Json] = match station {
-    Some(st) if st.length() > 0 => {
-      let out : Array[base_codec::Json] = []
-      for item in raw_items {
-        out.push(if j_str(item, "station") != st { nv_set(item, "otherStation", base_codec::json_bool(true)) } else { item })
+  let changed : Map[String, StationBrief] = Map::new()
+  for brief in briefs {
+    if brief.offline_text.is_some() || brief.reconnecting_text.is_some() { changed.set(brief.address, brief) }
+  }
+  let items : Array[base_codec::Json] = []
+  for item in j_arr(full, "items") {
+    let address = j_str(item, "station")
+    let mut row = item
+    match changed.get(address) {
+      Some(brief) => {
+        match brief.offline_text {
+          Some(words) => {
+            row = nv_set(nv_del(nv_del(row, "swipeArchive"), "swipeAsk"), "offline", base_codec::json_str(words))
+            if brief.updating {
+              row = nv_set(row, "updating", base_codec::json_bool(true))
+              if j_opt_str(row, "stateLead") != Some("need") {
+                row = nv_set(row, "stateText", base_codec::json_str(words))
+                for field in ["stateLead", "stateLeadText", "stateRest", "stateAbout"] { row = nv_del(row, field) }
+              }
+            }
+          }
+          None => ()
+        }
+        match brief.reconnecting_text {
+          Some(words) => row = nv_set(row, "reconnecting", base_codec::json_str(words))
+          None => ()
+        }
       }
-      out
+      None => ()
     }
-    _ => raw_items
+    match station {
+      Some(st) if st.length() > 0 && address != st => row = nv_set(row, "otherStation", base_codec::json_bool(true))
+      _ => ()
+    }
+    items.push(row)
   }
   sql::SqlResult::Ok(base_codec::json_obj([
     ("items", base_codec::json_arr(items)),
@@ -570,6 +596,7 @@ pub fn project_settings(
   allow_station : Option[(String) -> Bool] = None,
   include_workspace_doc : Bool = true,
   lang : String = "zh",
+  online_station : Option[(String) -> Bool] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let st_rows = if include_workspace_doc {
     match store::workspace_page_documents(db, ws_scope, "settings") {
@@ -601,9 +628,12 @@ pub fn project_settings(
       None => ()
     }
     let doc = parse_json_or_null(r.json)
-    let online = match base_codec::json_get(doc, "online") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => true
+    let online = match online_station {
+      Some(is_online) => is_online(r.address)
+      None => match base_codec::json_get(doc, "online") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => true
+      }
     }
     let sname = match j_opt_str(doc, "name") {
       Some(nm) => nm
@@ -625,15 +655,12 @@ pub fn project_settings(
       Some(x) => x
       None => base_codec::json_null()
     }
-    if j_bool(comp, "enabled") {
+    let review_enabled = j_bool(comp, "enabled")
+    if review_enabled {
       decisions_on += 1
     }
     if online {
-      let arch = match base_codec::json_get(ad_settings, "archiveReview") {
-        Some(x) => x
-        None => base_codec::json_null()
-      }
-      if j_bool(arch, "enabled") {
+      if review_enabled {
         review_on.push(sname)
       } else {
         review_off.push(sname)
@@ -645,7 +672,7 @@ pub fn project_settings(
   } else {
     i18n::tr(lang, "core-views.settings.decisions.off")
   }
-  let (hint_no_review, hint_review_text) = if (review_on.length() == 0 && review_off.length() == 0) || review_off.length() == 0 {
+  let (hint_no_review, hint_review_text) = if review_off.length() == 0 {
     (false, "")
   } else if review_on.length() == 0 {
     (true, i18n::tr(lang, "web-pages.archiving.hintNoReview"))

@@ -51,7 +51,8 @@ test "a panel's switch row with a note of several lines: its switch on its title
 ///|
 test "consecutive wide small-panel switch rows with notes keep vertical padding between note and next title" {
   let t = parts_tester(320.0, 600.0, fn(root) {
-    panel_in_lend(root, Look::Wide, 0.0, sides=16.0, small=true)
+    // (as a small panel beside what opened it lends it: beside_panel_node's, panel_node's)
+    panel_in_lend(root, Look::Wide, text_in, sides=panel_pad, small=true)
     panel_group_node(root, fn() { "" }, fn(g) {
       panel_switch_row_node(g, fn() { "第一项" }, fn() { true }, fn(_) { }, note=fn() { "第一项说明" }, loc="src/controls/consolidated_parts_wbtest.mbt:41:7-41:97@ui")
       panel_switch_row_node(g, fn() { "第二项" }, fn() { true }, fn(_) { }, note=fn() { "第二项说明" }, loc="src/controls/consolidated_parts_wbtest.mbt:42:7-42:97@ui")

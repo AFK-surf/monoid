@@ -86,17 +86,55 @@ fn chrome_browser_setting(data : String) -> base_codec::Json {
   }
 }
 
-fn chrome_binary(w : World, config : base_codec::Json) -> Option[String] {
-  if let Some(binary) = station_common::json_str_field(config,"binary") {
-    if binary.trim() != "" && fs_exists(w,binary) { return Some(binary) }
+fn chrome_profile_path(data : String, os_name : String) -> String {
+  if os_name == "win32" {
+    let mut base = data
+    while base.length() > 3 && (base.ends_with("\\") || base.ends_with("/")) {
+      base = base.slice(0,base.length()-1)
+    }
+    if base.ends_with("\\") || base.ends_with("/") { base+"browser\\profile" } else { base+"\\browser\\profile" }
+  } else {
+    data+"/browser/profile"
   }
-  let home = env_get(w,"HOME").unwrap_or("")
-  let prefixes = match station_sys::os_name() {
+}
+
+fn win_join_path(root : String, rel : String) -> String {
+  let mut base = root
+  while base.length() > 3 && (base.ends_with("\\") || base.ends_with("/")) {
+    base = base.slice(0,base.length()-1)
+  }
+  if base.ends_with("\\") || base.ends_with("/") { base+rel } else { base+"\\"+rel }
+}
+
+fn chrome_binary_for(os_name : String, config : base_codec::Json, get_env : (String) -> Option[String], exists : (String) -> Bool) -> Option[String] {
+  if let Some(binary) = station_common::json_str_field(config,"binary") {
+    if binary.trim() != "" && exists(binary) { return Some(binary) }
+  }
+  if os_name == "win32" {
+    let roots : Array[String] = []
+    for pair in [("ProgramFiles","PROGRAMFILES"),("ProgramFiles(x86)","PROGRAMFILES(X86)"),("LOCALAPPDATA","LocalAppData")] {
+      let found_env = match get_env(pair.0) {
+        Some(v) if v.trim() != "" => Some(v.trim())
+        _ => match get_env(pair.1) { Some(v) if v.trim() != "" => Some(v.trim()); _ => None }
+      }
+      if let Some(dir) = found_env { if !roots.contains(dir) { roots.push(dir) } }
+    }
+    let rels = ["Google\\Chrome\\Application\\chrome.exe","Chromium\\Application\\chrome.exe","Microsoft\\Edge\\Application\\msedge.exe"]
+    for rel in rels {
+      for dir in roots {
+        let candidate = win_join_path(dir,rel)
+        if exists(candidate) { return Some(candidate) }
+      }
+    }
+    return None
+  }
+  let home = get_env("HOME").unwrap_or("")
+  let prefixes = match os_name {
     "darwin" => ["/Applications",home+"/Applications"]
     "linux" => ["/usr/bin","/usr/local/bin"]
     _ => []
   }
-  let names = if station_sys::os_name() == "darwin" {
+  let names = if os_name == "darwin" {
     ["Google Chrome.app/Contents/MacOS/Google Chrome","Chromium.app/Contents/MacOS/Chromium","Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
   } else {
     ["google-chrome","google-chrome-stable","chromium","chromium-browser","microsoft-edge"]
@@ -104,10 +142,14 @@ fn chrome_binary(w : World, config : base_codec::Json) -> Option[String] {
   for dir in prefixes {
     for name in names {
       let candidate = dir+"/"+name
-      if fs_exists(w,candidate) { return Some(candidate) }
+      if exists(candidate) { return Some(candidate) }
     }
   }
   None
+}
+
+fn chrome_binary(w : World, config : base_codec::Json) -> Option[String] {
+  chrome_binary_for(station_sys::os_name(),config,fn(k : String) -> Option[String] { env_get(w,k) },fn(p : String) -> Bool { fs_exists(w,p) })
 }
 
 fn chrome_port_file(raw : String) -> Option[(Int,String)] {
@@ -160,7 +202,7 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
   if station_sys::ensure_dir_mode_under_nofollow(self.data,relative).is_err() { return Err("cannot create the station's browser profile") }
   let active_file = relative+"/DevToolsActivePort"
   let before = station_sys::read_file_under_nofollow_capped(self.data,active_file,4096L).unwrap_or(Bytes::new(0)).to_string()
-  let profile = self.data+"/"+relative
+  let profile = chrome_profile_path(self.data,station_sys::os_name())
   let args = chrome_arguments(profile,headless)
   let stop = host_runtime::CancelToken::new()
   if host_runtime::cancelled(stopping) { return Err("connects actor stopped") }
