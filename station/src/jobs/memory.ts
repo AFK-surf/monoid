@@ -369,6 +369,8 @@ export type MemoryOptions = {
   /// Done once before the first look, which waits for it (its failure only logged): letting go what a station before
   /// this one paused (`resumeSaved`) must end before this one pauses and writes down its own.
   beforeFirstLook?: () => Promise<void>;
+  /// Called on each look with the effective pressure for the task queue (`"high"` while paused commands remain).
+  onPressure?: (pressure: Pressure | null) => void;
 };
 
 /// A process the kernel's OOM killer killed: its pid and its name as the kernel gives it (at most 15 characters).
@@ -465,6 +467,15 @@ export class MemoryWatch {
     return this.#fibers.close();
   }
 
+  /// Whether the watch still holds paused commands under memory pressure: new heavy station tasks wait behind them.
+  holdingQueue(): boolean {
+    return this.#paused.size > 0;
+  }
+
+  #effectivePressure(pressure: Pressure | null): Pressure | null {
+    return (pressure === "normal" || pressure === null) && this.#paused.size > 0 ? "high" : pressure;
+  }
+
   /// One look: what the system says of its memory, the units, who is told, what is stopped. A look asked for while one
   /// runs is that one: two at once would tell and stop twice.
   look(): Promise<Pressure | null> {
@@ -485,9 +496,13 @@ export class MemoryWatch {
     }
     const pressure = await this.#o.pressure().catch(() => null);
     const pressed = pressure === "high" || pressure === "critical";
+    if (pressed) this.#o.onPressure?.(pressure);
     const escalated = pressed && (this.#pressedLevel === null || (pressure === "critical" && this.#pressedLevel !== "critical"));
     const table = await this.#o.table(pressed).catch(() => null);
-    if (table === null) return pressure;
+    if (table === null) {
+      if (!pressed) this.#o.onPressure?.(this.#effectivePressure(pressure));
+      return pressure;
+    }
     const byPid = new Map(table.map((p) => [p.pid, p]));
     if (escalated) this.#nonOrphan.clear();
     else for (const pid of this.#nonOrphan.keys()) if (!byPid.has(pid)) this.#nonOrphan.delete(pid);
@@ -557,6 +572,7 @@ export class MemoryWatch {
         this.#allPausedSince = null;
         await this.#resumeEarliest(units);
       }
+      this.#o.onPressure?.(this.#effectivePressure(pressure));
       return pressure;
     }
     this.#eased = 0;
@@ -844,12 +860,9 @@ export function liveMemory(o: { data: string; store: Store; jobs: Jobs; notify: 
   const pausedFile = join(o.data, "run", "paused-commands.json");
   const watch = new MemoryWatch({
     clock: o.clock,
-    // (the queue told each reading: it decides by it as a task asks to start)
-    pressure: async () => {
-      const pressure = await platform.memoryPressure();
-      o.jobs.memorySeen(pressure);
-      return pressure;
-    },
+    pressure: () => platform.memoryPressure(),
+    // (the queue told each reading after pause state settles, so new tasks never jump ahead of paused commands)
+    onPressure: (pressure) => o.jobs.memorySeen(pressure),
     table: (exact) => platform.processTable(exact),
     totalBytes: () => totalmem(),
     cwds: (pids) => platform.cwds(pids),

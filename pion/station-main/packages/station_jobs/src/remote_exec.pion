@@ -485,10 +485,11 @@ pub fn RemoteManager::drain_queue(
 ) -> Array[String] {
   let started_keys : Array[String] = []
   self.seen_now_ms = now_ms
-  let pressure_str = match pressure {
+  let raw_pressure_str = match pressure {
     Some(p) => Some(pressure_to_str(p))
     None => None
   }
+  let pressure_str = self.memory_gate.observe(raw_pressure_str, now_ms.to_double())
   let mut rounds = 0
   while rounds < 64 {
     rounds = rounds + 1
@@ -694,10 +695,11 @@ pub fn RemoteManager::queue_info(
     None => 1
   }
   let claims = admit::claims_held(self.jobs.screen_claims)
-  let pressure_str = match pressure {
+  let raw_pressure_str = match pressure {
     Some(p) => Some(pressure_to_str(p))
     None => None
   }
+  let pressure_str = self.memory_gate.peek(raw_pressure_str)
   let why : Option[String] = match admit::pick(
     [target_waiting],
     running,

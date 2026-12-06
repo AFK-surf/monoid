@@ -3524,3 +3524,55 @@ test "a small task that outstays the small slot no longer holds the next one bac
     None => panic("missing hung")
   }
 }
+
+test "RemoteManager drain_queue enforces memory ease hysteresis before starting queued heavy tasks" {
+  let t0 = 600000L
+  let mfs = MemFs::new(t0)
+  let fs = mfs.to_port()
+  let (backend, _killed, _opts, _alive) = make_test_backend()
+  let jm = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let rm = RemoteManager::new("/data", fs, jm, noop_remote_callbacks())
+
+  let mk_queued = fn(key : String, small : Bool, at : Int64) -> RemoteTaskRecord {
+    let r = match rm.prepare_scoped(
+      RemotePrepareRequest::{
+        key: key,
+        workspace: "ws1",
+        source_station: "peer1",
+        source_session: "sess-mem",
+        name: key,
+        command: "echo ok",
+        mirror_name: None,
+        back_paths: [],
+        screen: false,
+        small: small,
+      },
+      at,
+    ) {
+      Ok(r) => r
+      Err(e) => panic("prepare " + key + " failed: " + e)
+    }
+    match rm.start_scoped("ws1", "peer1", "sess-mem", key, at + 1L, pressure=Some(Pressure::Critical)) {
+      Ok(_) => r
+      Err(e) => panic("start " + key + " failed: " + e)
+    }
+  }
+
+  let heavy = mk_queued("heavy", false, t0)
+  let brief = mk_queued("brief", true, t0 + 10L)
+
+  // Under critical pressure neither starts.
+  expect(rm.drain_queue(t0 + 100L, pressure=Some(Pressure::Critical)).length() == 0, "critical blocks both")
+
+  // First normal reading 5s later relaxes critical -> high: small task starts, heavy stays queued.
+  let d1 = rm.drain_queue(t0 + 5100L, pressure=Some(Pressure::Normal))
+  expect(d1.length() == 1 && d1[0] == brief.task_id, "1st normal relaxes to high: small starts, heavy waits")
+  match rm.queue_info(heavy.task_id, pressure=Some(Pressure::Normal)) {
+    Some(qi) => expect(qi.why == Some("memory"), "read-only queue_info still reports memory wait while easing")
+    None => panic("expected queue_info for heavy")
+  }
+
+  // Second spaced normal reading >= 10s after last critical clears hysteresis and starts heavy.
+  let d2 = rm.drain_queue(t0 + 10100L, pressure=Some(Pressure::Normal))
+  expect(d2.length() == 1 && d2[0] == heavy.task_id, "2nd spaced normal >= 10s starts heavy task")
+}

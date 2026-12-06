@@ -11,6 +11,108 @@ pub let HELD_LONG_MS : Double = 600000.0
 /// every later small task back while plain tasks pass it by.
 pub let SMALL_SLOT_MS : Double = 600000.0
 
+/// Consecutive `"normal"` pressure readings required after `"high"` or `"critical"` before the task queue treats the
+/// machine's memory as eased (matching `MemoryWatch`'s `EASED_LOOKS`).
+pub let MEMORY_EASED_LOOKS : Int = 2
+
+/// Minimum elapsed time (ms) after the last `"high"` or `"critical"` reading before the task queue treats memory as
+/// eased, so rapid back-to-back readings cannot clear hysteresis prematurely.
+pub let MEMORY_EASED_MS : Double = 10000.0
+
+let MEMORY_NORMAL_STEP_MS : Double = 1000.0
+
+/// Hysteresis gate for memory pressure feeding the task admission queue: once `"high"` or `"critical"` is seen, a
+/// single `"normal"` (or unreadable `None`) reading does not reopen ordinary task admission until `MEMORY_EASED_LOOKS`
+/// spaced `"normal"` readings have passed over at least `MEMORY_EASED_MS`. While waiting to ease, `"critical"` relaxes
+/// to `"high"` so `small` tasks can still run while heavy tasks wait.
+pub struct MemoryGate {
+  pub mut effective : Option[String]
+  pub mut pressed : Bool
+  pub mut last_pressed_at : Double
+  pub mut eased_looks : Int
+  pub mut last_normal_at : Double
+}
+
+pub fn MemoryGate::new() -> MemoryGate {
+  MemoryGate::{
+    effective: None,
+    pressed: false,
+    last_pressed_at: 0.0,
+    eased_looks: 0,
+    last_normal_at: -1.0,
+  }
+}
+
+pub fn MemoryGate::reset(self : MemoryGate) -> Unit {
+  self.effective = None
+  self.pressed = false
+  self.last_pressed_at = 0.0
+  self.eased_looks = 0
+  self.last_normal_at = -1.0
+}
+
+pub fn MemoryGate::observe(self : MemoryGate, raw : Option[String], now : Double) -> Option[String] {
+  let valid_now = now == now
+  match raw {
+    Some("high") | Some("critical") => {
+      self.pressed = true
+      if valid_now {
+        self.last_pressed_at = now
+      }
+      self.eased_looks = 0
+      self.last_normal_at = -1.0
+      self.effective = raw
+      raw
+    }
+    Some("normal") => {
+      if !self.pressed {
+        self.effective = Some("normal")
+        return Some("normal")
+      }
+      if !valid_now {
+        self.effective = Some("high")
+        return Some("high")
+      }
+      if now < self.last_pressed_at {
+        self.last_pressed_at = now
+      }
+      if self.eased_looks == 0 || now - self.last_normal_at >= MEMORY_NORMAL_STEP_MS || now < self.last_normal_at {
+        self.eased_looks = self.eased_looks + 1
+        self.last_normal_at = now
+      }
+      if self.eased_looks >= MEMORY_EASED_LOOKS && now - self.last_pressed_at >= MEMORY_EASED_MS {
+        self.pressed = false
+        self.eased_looks = 0
+        self.last_normal_at = -1.0
+        self.effective = Some("normal")
+        Some("normal")
+      } else {
+        self.effective = Some("high")
+        Some("high")
+      }
+    }
+    _ => {
+      if self.pressed {
+        self.eased_looks = 0
+        self.last_normal_at = -1.0
+        self.effective = Some("high")
+        Some("high")
+      } else {
+        self.effective = raw
+        raw
+      }
+    }
+  }
+}
+
+/// Read-only view of effective pressure without mutating gate state (for `queue_info`).
+pub fn MemoryGate::peek(self : MemoryGate, raw : Option[String]) -> Option[String] {
+  match raw {
+    Some("high") | Some("critical") => raw
+    _ => if self.pressed { Some("high") } else { raw }
+  }
+}
+
 /// Whether a running task holds the small-work slot: a small one, started (`ran_at`) less than `SMALL_SLOT_MS` ago.
 pub fn holds_small_slot(small : Bool, ran_at : Double, now : Double) -> Bool {
   small && now - ran_at < SMALL_SLOT_MS

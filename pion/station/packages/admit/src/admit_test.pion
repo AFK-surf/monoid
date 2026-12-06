@@ -215,3 +215,52 @@ test "admit: a small task holds the small slot only for SMALL_SLOT_MS (FB-108 #2
   assert(picked_eq(normal([next], [brief]), Some(Picked::Wait("small"))))
   assert(picked_eq(normal([next], [hung]), Some(Picked::Start(next))))
 }
+
+test "admit: MemoryGate holds ordinary tasks through transient normal or unread readings after pressure" {
+  let g = MemoryGate::new()
+  // Never pressed: normal and None pass through at once.
+  assert(g.observe(Some("normal"), 0.0) == Some("normal"))
+  assert(g.observe(None, 100.0) == None)
+  assert(g.peek(Some("normal")) == Some("normal"))
+  assert(!g.pressed)
+
+  // Critical pressure latches the gate.
+  assert(g.observe(Some("critical"), 1000.0) == Some("critical"))
+  assert(g.pressed)
+  assert(g.peek(Some("normal")) == Some("high"))
+  assert(g.peek(Some("critical")) == Some("critical"))
+
+  // First normal reading relaxes critical -> high (allowing small tasks) but does NOT clear the gate.
+  assert(g.observe(Some("normal"), 3000.0) == Some("high"))
+  assert(g.pressed)
+  // Rapid duplicate normal reading within 1s does NOT count as a second eased look.
+  assert(g.observe(Some("normal"), 3500.0) == Some("high"))
+  assert(g.eased_looks == 1)
+  // Second spaced normal reading before MEMORY_EASED_MS still holds high.
+  assert(g.observe(Some("normal"), 6000.0) == Some("high"))
+  assert(g.eased_looks == 2)
+  assert(g.pressed)
+
+  // An unread pressure (None) is no ease: resets eased_looks and keeps holding high.
+  assert(g.observe(None, 9000.0) == Some("high"))
+  assert(g.eased_looks == 0)
+  assert(g.pressed)
+
+  // NaN timestamp holds high safely.
+  let nan = 0.0 / 0.0
+  assert(g.observe(Some("normal"), nan) == Some("high"))
+  assert(g.pressed)
+
+  // Need MEMORY_EASED_LOOKS spaced normal readings AND elapsed >= MEMORY_EASED_MS.
+  assert(g.observe(Some("normal"), 11000.0) == Some("high"))
+  assert(g.eased_looks == 1)
+  assert(g.observe(Some("normal"), 12000.0) == Some("normal"))
+  assert(!g.pressed)
+  assert(g.peek(Some("normal")) == Some("normal"))
+
+  // Backward clock jump re-anchors safely without deadlocking.
+  assert(g.observe(Some("high"), 50000.0) == Some("high"))
+  assert(g.observe(Some("normal"), 10000.0) == Some("high"))
+  assert(g.observe(Some("normal"), 20000.0) == Some("normal"))
+  assert(!g.pressed)
+}

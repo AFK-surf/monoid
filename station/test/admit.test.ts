@@ -163,6 +163,12 @@ describe("the queue", { skip: WINDOWS && "jobs' groups and sh" }, () => {
     assert.equal((await r.jobs.queueOf(second.id))!.why, "memory");
     assert.deepEqual((await r.jobs.queueOf(second.id))!.decision, { memoryPressure: "high" });
     state.pressure = "normal";
+    // A single normal look after pressure is not memory to spare: the ordinary task stays queued for one look.
+    await r.clock.move(LOOK_MS);
+    await sleep(5);
+    assert.equal(r.store.getJob(second.id)!.queued, true, "one normal look must not release ordinary task");
+    assert.equal((await r.jobs.queueOf(second.id))!.why, "memory");
+    assert.deepEqual((await r.jobs.queueOf(second.id))!.decision, { memoryPressure: "high" });
     await looks(r.clock, () => r.store.getJob(second.id)!.queued !== true);
   });
 
