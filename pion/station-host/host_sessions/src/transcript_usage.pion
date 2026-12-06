@@ -58,7 +58,7 @@ fn UsageCounter::failed_at(self : UsageCounter,key : String) -> Int64 {
   v
 }
 
-fn UsageCounter::mark_flushed(self : UsageCounter,batch : Array[(String,Int64)]) -> Unit {
+fn UsageCounter::mark_flushed(self : UsageCounter, batch : Array[(String, Int64)], on_notify : Option[() -> Unit] = None) -> Unit {
   if batch.length() == 0 { return }
   let m = self.flushed.lock()
   for it in batch {
@@ -67,6 +67,10 @@ fn UsageCounter::mark_flushed(self : UsageCounter,batch : Array[(String,Int64)])
     if gen > cur { m.set(k, gen) }
   }
   self.flushed.unlock()
+  match on_notify {
+    Some(cb) => cb()
+    None => ()
+  }
   wake()
 }
 
@@ -392,59 +396,83 @@ fn save_count(t : sql_db::Db, state : readops_core::ReaderState, key : String, d
   save_count_with_price(t, key, fn(m : String) -> Option[readops_local::Price] { readops_local::price(state, m) })
 }
 
-fn UsageCounter::serve(self : UsageCounter,w : World,data : String,started : Int64,stop : host_runtime::CancelToken) -> Unit {
-  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => { io_eprintln(w,e.message); return } }
-  let client = builders_core::ShellClient::new(routed=Some(fn(op : String,raw : String,payload : Option[Bytes]) -> Result[host_shim::ShellDone,builders_core::ShellError] {
+fn UsageCounter::sweep_once(
+  self : UsageCounter,
+  db : sql_db::Db,
+  counter : builders_usage::Counter,
+  state : readops_core::ReaderState,
+  data : String,
+  started : Int64,
+  now_ms : Int64,
+  homes : Array[base_codec::Json],
+  keys : Array[String],
+  first_sweep : Bool,
+  batch : Array[(String, Int64)],
+  on_err : (String) -> Unit,
+  on_notify : Option[() -> Unit] = None,
+) -> Result[Int, String] {
+  match counter_schema(db, started) {
+    Err(e) => { on_err(e.message); self.mark_failed(batch); return Err(e.message) }
+    Ok(_) => ()
+  }
+  let ask = build_usage_counter_ask(data, now_ms, homes, keys, first_sweep)
+  match counter.read(ask) {
+    Err(e) => {
+      on_err("usage counter: " + e)
+      self.mark_failed(batch)
+      Err(e)
+    }
+    Ok(answer) => {
+      let counted = string_items(prop(answer, "sessions"))
+      for k in keys { if k != "" && !counted.contains(k) { counted.push(k) } }
+      let save_err : Map[String, Bool] = Map::new()
+      for k in counted {
+        match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { save_count(t, state, k, data=data) }) {
+          Err(e) => { on_err(e.message); save_err.set(k, true) }
+          Ok(_) => ()
+        }
+      }
+      let ok_batch : Array[(String, Int64)] = []
+      let err_batch : Array[(String, Int64)] = []
+      for it in batch {
+        if save_err.contains(it.0) { err_batch.push(it) } else { ok_batch.push(it) }
+      }
+      self.mark_flushed(ok_batch, on_notify=on_notify)
+      self.mark_failed(err_batch)
+      if has_usage_chat_dirty(db) { enqueue_usage_maintenance() }
+      if counted.length() > 0 { self.cache_wake.tell() }
+      Ok(match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 })
+    }
+  }
+}
+
+fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken) -> Unit {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => { io_eprintln(w, e.message); return } }
+  let client = builders_core::ShellClient::new(routed=Some(fn(op : String, raw : String, payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
     if host_runtime::cancelled(stop) { return Err(builders_core::shell_error("station stopping")) }
-    host_shim::shell_call(usage_shell_id,op,raw,payload)
-    match self.done.recv() { Some(d) => Ok(host_shim::ShellDone::{id:usage_shell_id,error:d.error,json:d.json,bytes:match d.bytes { Some(b) => base_codec::base64_decode(b); None => None }}); None => Err(builders_core::shell_error("station stopping")) }
+    host_shim::shell_call(usage_shell_id, op, raw, payload)
+    match self.done.recv() { Some(d) => Ok(host_shim::ShellDone::{ id: usage_shell_id, error: d.error, json: d.json, bytes: match d.bytes { Some(b) => base_codec::base64_decode(b); None => None } }); None => Err(builders_core::shell_error("station stopping")) }
   }))
-  let counter = builders_usage::Counter::new(client,db,"/")
-  let state = readops_core::ReaderState::new(client,"/")
+  let counter = builders_usage::Counter::new(client, db, "/")
+  let state = readops_core::ReaderState::new(client, "/")
   let mut first_sweep = true
   while self.wake.recv().is_some() && !host_runtime::cancelled(stop) {
     let pending = self.pending.lock()
     let keys = pending.keys()
-    let batch : Array[(String,Int64)] = []
+    let batch : Array[(String, Int64)] = []
     for k in keys {
       batch.push((k, pending[k]))
       let _ = pending.remove(k)
     }
     self.pending.unlock()
-    match counter_schema(db,started) { Err(e) => { io_eprintln(w,e.message); self.mark_failed(batch); continue }; Ok(_) => () }
     let homes : Array[base_codec::Json] = []
-    match disk_json(w,data + "/config.json") { Ok(cfg) => match prop(cfg,"profiles") {
-      Arr(ps) => { for p in ps { let h = field(p,"home"); if h != "" { homes.push(base_codec::json_str(if h.starts_with("/") { h } else { data + "/" + h })) } } }
+    match disk_json(w, data + "/config.json") { Ok(cfg) => match prop(cfg, "profiles") {
+      Arr(ps) => { for p in ps { let h = field(p, "home"); if h != "" { homes.push(base_codec::json_str(if h.starts_with("/") { h } else { data + "/" + h })) } } }
       _ => ()
     }; _ => () }
-    let ask = build_usage_counter_ask(data, clock_now_ms(w), homes, keys, first_sweep)
+    let use_first = first_sweep
     if keys.contains("") && first_sweep { first_sweep = false }
-    match counter.read(ask) {
-      Err(e) => {
-        io_eprintln(w,"usage counter: " + e)
-        self.mark_failed(batch)
-      }
-      Ok(answer) => {
-        let counted = string_items(prop(answer,"sessions"))
-        for k in keys { if k != "" && !counted.contains(k) { counted.push(k) } }
-        let save_err : Map[String,Bool] = Map::new()
-        for k in counted {
-          match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] { save_count(t,state,k,data=data) }) {
-            Err(e) => { io_eprintln(w,e.message); save_err.set(k, true) }
-            Ok(_) => ()
-          }
-        }
-        let ok_batch : Array[(String,Int64)] = []
-        let err_batch : Array[(String,Int64)] = []
-        for it in batch {
-          if save_err.contains(it.0) { err_batch.push(it) } else { ok_batch.push(it) }
-        }
-        self.mark_flushed(ok_batch)
-        self.mark_failed(err_batch)
-        if has_usage_chat_dirty(db) { enqueue_usage_maintenance() }
-        if counted.length() > 0 { self.cache_wake.tell() }
-      }
-    }
+    let _ = self.sweep_once(db, counter, state, data, started, clock_now_ms(w), homes, keys, use_first, batch, fn(msg : String) -> Unit { io_eprintln(w, msg) })
   }
   db.close()
 }

@@ -576,6 +576,10 @@ fn remote_runs_backfill_loop(
   token : host_runtime::CancelToken,
   on_busy : () -> Unit,
 ) -> Unit {
+  while !legacy_edits_handover_ready() {
+    if host_runtime::cancelled(token) { return }
+    on_busy()
+  }
   // Idempotent install before backfill: recovers when startup read_indexes missed install under a write lock.
   while !host_runtime::cancelled(token) {
     match station_store::install_remote_runs(db) {
