@@ -293,6 +293,13 @@ pub fn format_guard_token(wall_ms : Int64, seq : Int, pid : Int) -> String {
   wall_ms.to_string() + "-" + seq.to_string() + "-" + pid.to_string()
 }
 
+pub fn turn_counts_cancel_guard(db : sql_db::Db, session : String, token : String) -> Unit {
+  let _ = db.run(
+    "DELETE FROM session_turns_guard WHERE session=? AND token=?",
+    [base_codec::json_str(session), base_codec::json_str(token)],
+  )
+}
+
 pub fn run_turn_counts(db_path : String) -> Int {
   let counts : Map[String, TurnScan] = Map::new()
   let mut tokens = 0
@@ -311,10 +318,7 @@ pub fn run_turn_counts(db_path : String) -> Int {
           Some(scan) => {
             let _ = counts.remove(session)
             if permit.take() {
-              let _ = db.run(
-                "DELETE FROM session_turns_guard WHERE session=? AND token=?",
-                [base_codec::json_str(session), base_codec::json_str(scan.token())],
-              )
+              turn_counts_cancel_guard(db, session, scan.token())
               permit.give()
             }
           }
