@@ -70,6 +70,7 @@ test "b6c2a R2 P1-1: cold /batch streaming NDJSON stops mid-stream on authGen bu
     stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
   }
   let streams = StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
     read_k: fn(method_name, path, _headers, body, on_head, on_piece, k) -> Unit {
       if method_name == "POST" && path == "/batch" && bytes_to_str(body).contains("/threads/7/entries") {
         batch_calls[0] += 1
@@ -766,6 +767,7 @@ test "b6c2a R2 P2-3: multi-chunk whole-JSON /batch exceeding 1 MiB parses cleanl
     stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
   }
   let streams = StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
     read_k: fn(method_name, path, _headers, body, on_head, on_piece, k) -> Unit {
       if method_name == "POST" && path == "/batch" && bytes_to_str(body).contains("/threads/7/entries") {
         on_head(200, [("content-type", "application/json")])
