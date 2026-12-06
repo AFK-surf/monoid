@@ -1,0 +1,59 @@
+test "vault B6b-3b: a station ahead of the device clock accepts a signed preregistration retried past its tombstone" {
+  let (rt, st) = tb_station()
+  let host = VtHost::new()
+  let person = PlHost::new(lw_seed(851))
+  let device = tb_world("b6b3b-prereg-clock", rt, st, host, person)
+  let revoked_at = rt.now() / 1000L + 10L
+  let tombstone = base_codec::json_obj([
+    ("base", base_codec::json_str(lw_pub_hex(tb_base()))),
+    ("at", base_codec::json_int64(revoked_at)),
+  ])
+  tf_keys(st, [], base_codec::json_stringify(tombstone))
+  st.routes.set("PUT /lock/device-keys", (409, "{\"code\":\"prereg_revoked\",\"error\":\"newer tombstone\"}"))
+  st.hold_request = Some("PUT /lock/device-keys")
+  device.shown()
+  device.core.prereg_serves(LW_WS, LW_ST, true)
+  device.pump()
+
+  let first = tb_body(st, "PUT /lock/device-keys")
+  vt_must(st.held.length() == 1 && vj_num(first, "at") <= revoked_at, "the first request met the newer tombstone")
+  st.routes.set("PUT /lock/device-keys", (200, "{}"))
+  st.hold_request = None
+  vr_release(rt, st.held)
+  device.pump()
+
+  vt_must(st.count("PUT /lock/device-keys") == 2, "retry once after the station says its tombstone")
+  let retry = tb_body(st, "PUT /lock/device-keys")
+  vt_must(vj_num(retry, "at") == revoked_at + 1L, "retry moves one second past the tombstone")
+  vt_must(vj_text(first, "key") == vj_text(retry, "key"), "retry keeps the device's preregistration key")
+  vt_must(vault_core::prereg_of(retry, LW_WS, "u-alice", rt.now() / 1000L).is_some(), "the new timestamp is signed")
+  vt_must(vault_core::prereg_at_of("u-alice", host.storage.get(vault_core::prereg_at_key("u-alice"))) == Ok(revoked_at + 1L), "the new watermark is kept")
+  device.core.prereg_serves(LW_WS, LW_ST, true)
+  device.pump()
+  vt_must(st.count("PUT /lock/device-keys") == 2, "an accepted retry is not published again")
+}
+
+test "vault B6b-3b: a first setup trusting another device waits for every personal-lock station to answer empty" {
+  let (rt, primary, h, ph) = tf_new()
+  let w = tf_world("b6b3b-tofu-every-station", rt, primary, h, ph)
+  let secondary = VtStation::new()
+  tf_keys(secondary, [TF_B], "")
+  secondary.routes.set("GET /lock/devices", (200, "{\"devices\":[]}"))
+  secondary.routes.set("GET /lock/person", (503, "{\"error\":\"unavailable\"}"))
+  secondary.routes.set("POST /lock/person", (200, "{}"))
+  b6b3b_second(w.core, secondary)
+  let preview = tf_preview(w, 1)
+  let base = tf_base(TF_B)
+  let trust = fn(p : base_codec::Json) -> String {
+    tf_trust(vj_text(p, "snapshotId"), [(base, vj_text(tf_row(p, base), "digest"))])
+  }
+  let asked = ph.asked.length()
+  let got = w.call(2, "vault.setup", trust(preview))
+  vt_must(vt_code(got) == "personal_unknown", "a station that did not answer leaves the lock unknown")
+  vt_must(ph.asked.length() == asked && tf_wal(w).is_none() && tf_posted(w).length() == 0, "setup asks nobody, saves no WAL and publishes no genesis")
+
+  secondary.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  let next = tf_preview(w, 3)
+  let done = w.call(4, "vault.setup", trust(next))
+  vt_must(vj_text(vt_ok(done), "made").length() > 0, "setup succeeds once both stations have answered empty")
+}

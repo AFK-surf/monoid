@@ -990,31 +990,9 @@ fn ClientCore::vault_migrate_earlier_k(
     }
     k(res)
   }
-  if fresh.length() > 0 {
-    let wrote = self.vault_change(ws, fn(hh : VaultHeldEdit) -> Unit {
-      let m = vj_fields(hh.get_in("reanchorBefore", id)).copy()
-      for f in fresh {
-        if base_codec::json_obj_get(m, f.0).is_none() {
-          base_codec::json_obj_set(m, f.0, f.1)
-        }
-      }
-      hh.set_in("reanchorBefore", id, Some(base_codec::json_obj(m)))
-    })
-    let back = match self.vault_held(ws) {
-      Ok(x) => vj_fields(VaultHeldEdit::of(x).get_in("reanchorBefore", id))
-      Err(_) => []
-    }
-    let mut kept = wrote
-    for f in fresh {
-      match base_codec::json_obj_get(back, f.0) {
-        Some(b) => if vj_sig(b) != vj_sig(f.1) || vj_num(b, "seq") != vj_num(f.1, "seq") { kept = false }
-        None => kept = false
-      }
-    }
-    if !kept {
-      done(Err(vault_err("storage", "could not persist pre-replace vault envelope")))
-      return
-    }
+  if !self.vault_keep_predecessors(ws, id, fresh) {
+    done(Err(vault_err("storage", "could not persist pre-replace vault envelope")))
+    return
   }
   if max_re < 0L {
     done(Ok((0, 0)))
@@ -1257,4 +1235,71 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
       }, copy=true, fence~)
     })
   })
+}
+
+
+/// Save every newly verified predecessor as one vault preference and confirm that the recorded signatures match.
+fn ClientCore::vault_keep_predecessors(self : ClientCore, ws : String, id : String, fresh : Array[(String, base_codec::Json)]) -> Bool {
+  if fresh.length() == 0 {
+    return true
+  }
+  let wrote = self.vault_change(ws, fn(hh : VaultHeldEdit) -> Unit {
+    let m = vj_fields(hh.get_in("reanchorBefore", id)).copy()
+    for f in fresh {
+      if base_codec::json_obj_get(m, f.0).is_none() {
+        base_codec::json_obj_set(m, f.0, f.1)
+      }
+    }
+    hh.set_in("reanchorBefore", id, Some(base_codec::json_obj(m)))
+  })
+  let back = match self.vault_held(ws) {
+    Ok(x) => vj_fields(VaultHeldEdit::of(x).get_in("reanchorBefore", id))
+    Err(_) => []
+  }
+  let mut kept = wrote
+  for f in fresh {
+    match base_codec::json_obj_get(back, f.0) {
+      Some(b) => if vj_sig(b) != vj_sig(f.1) || vj_num(b, "seq") != vj_num(f.1, "seq") { kept = false }
+      None => kept = false
+    }
+  }
+  kept
+}
+
+/// A peer on the replacement root may first learn the predecessor from a returning station.
+fn ClientCore::vault_keep_seen_predecessors(self : ClientCore, r : VaultRecovering, v : base_codec::Json) -> Result[Unit, protocol::CoreError] {
+  let root = match r.root { Some(x) => x; None => return Ok(()) }
+  if self.vault_safe(r.ws) || vault_is_ws(v) || vj_text(v, "owner") != r.sub {
+    return Ok(())
+  }
+  let h = match self.vault_held(r.ws) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(e) => return Err(e)
+  }
+  let id = vj_text(v, "id")
+  let fresh : Array[(String, base_codec::Json)] = []
+  let kept = vj_or_null(h.get_in("reanchorBefore", id))
+  for f in self.vault_pre_replace(r.ws, r.sub, root, h, v) {
+    let before = f.1
+    let epoch = vj_num(before, "epoch")
+    if epoch >= vj_num(v, "epoch") || base_codec::json_get(kept, f.0).is_some() ||
+    self.vault_prev_lock(r.ws, r.roots, before).is_none() {
+      continue
+    }
+    match vj_field(before, "recovery") {
+      Some(seal) => match vault_core::open_seal(r.rpriv, seal, vault_core::key_context(r.ws, id, epoch)) {
+        Ok(key) => {
+          vault_core::zero_bytes(key)
+          fresh.push(f)
+        }
+        Err(_) => ()
+      }
+      None => ()
+    }
+  }
+  if self.vault_keep_predecessors(r.ws, id, fresh) {
+    Ok(())
+  } else {
+    Err(vault_err("storage", "could not persist pre-replace vault envelope"))
+  }
 }
