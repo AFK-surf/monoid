@@ -58,25 +58,10 @@
     {
       "ts_file": "station/test/cloud-state.test.ts",
       "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion",
-          "test": "parity(cloud-state): cloud.json round-trips Hub settings and drops invalid Hub settings"
-        },
-        {
-          "file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion",
-          "test": "parity(cloud-state): unreadable cloud.json fails without leaking secret contents"
-        },
-        {
-          "file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion",
-          "test": "parity(cloud-state): workspace_emoji and workspace_icon persist for home and joined workspaces and clear when omitted"
-        }
-      ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "OS EMFILE fs.watch error handling ending the watch without crashing the station"
-      ],
-      "notes": "cloud.json Hub settings round-trip/invalid drop, unreadable cloud.json no-leak error, home/joined membership isolation, workspace_emoji/workspace_icon persistence & clearing, and unchanged reload dedup verified in station_cloud/src/cloud_state_parity_test.pion."
+      "pion_tests": [{"file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion", "test": "parity(cloud-state): cloud.json round-trips Hub settings and drops invalid Hub settings"}, {"file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion", "test": "parity(cloud-state): unreadable cloud.json fails without leaking secret contents"}, {"file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion", "test": "parity(cloud-state): workspace_emoji and workspace_icon persist for home and joined workspaces and clear when omitted"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion", "test": "parity(cloud-state): cloud.json round-trips valid hub, drops invalid hub, reloads without spurious change, and redacts corrupt file"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion", "test": "parity(cloud-state): apply_text_frame persists and clears workspace_emoji and workspace_icon for home and joined workspaces"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion", "test": "parity(cloud-state): membership(ws) matches memberships() across home, waiting, chosen, other, and missing, and removed_at empties memberships()"}, {"file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion", "test": "route_incoming_peer fails closed when station has no home workspace"}, {"file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion", "test": "route_incoming_peer fails closed when peer equals self station_id"}],
+      "bugs_fixed": ["station_cloud/src/state.pion: hardened cloud_hub_field to validate non-empty url and non-empty trimmed workspaces, wired cloud_hub_field into serialize_cloud_state so invalid/empty hub is dropped on write, and updated read_state invalid-JSON error to include path and encryption hint without leaking file contents"],
+      "missing_assertions": ["Node fs.watch EMFILE error recovery (Pion reloads via reload_state_if_changed without fs.watch) and HTTP cloud routing config-document isolation"],
+      "notes": "CloudStore hub read/write validation, encrypted/invalid JSON redaction, reload_state_if_changed dedup, membership(ws) vs memberships() consistency (home/waiting/chosen/other/missing + removed_at), workspace_emoji/icon persistence, and peer refusal paths verified in station_cloud and station_mesh; Node fs.watch EMFILE and HTTP cloud route config-document test remain partial."
     },
     {
       "ts_file": "station/test/cloud-transport.test.ts",

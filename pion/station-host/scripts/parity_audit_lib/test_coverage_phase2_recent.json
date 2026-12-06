@@ -101,38 +101,9 @@
     {
       "ts_file": "station/test/hub-connector.test.ts",
       "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
-          "test": "a connector mailbox delivery retries twice then advances the cursor without closing the Hub"
-        },
-        {
-          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
-          "test": "a connector upload owns its file until the Plane handles cancellation"
-        },
-        {
-          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
-          "test": "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and disconnects Busy connector events for mailbox replay"
-        },
-        {
-          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
-          "test": "global 64-slot inbound saturation disconnects Hub without ACK/seen, and full seq 1..65 replay preserves ordering and ack_top"
-        },
-        {
-          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
-          "test": "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in either order), and concurrent hub_peer_tick timeouts do not panic"
-        },
-        {
-          "file": "pion/station-host/tests/e2e/hub-streams.test.ts",
-          "test": "Pion serves real member streams after cloud token and ML-DSA-87 proof"
-        }
-      ],
-      "bugs_fixed": [
-        "pion/station-host/host_mesh/src/hub_peer.pion: separated DispatchPeer::Busy, Closed, and Unsupported; both local PeerQueue Busy (never entered handler) and global 64-slot saturation call hub_disconnect without advancing acked or writing seen() so Hub mailbox replays from the durable cursor, while connector events that entered a handler use bounded 3-attempt ConnectorRetry and release on disconnect in either ordering"
-      ],
-      "missing_assertions": [
-        "Unit test for rejecting connector commands when 'connectors' capability is not negotiated, HubConnectSurface positional begin/api arguments + connect.route CAS, full bidirectional connector stream credit roundtrip, and Feishu resource API raw binary file metadata preservation"
-      ],
+      "pion_tests": [{"file": "pion/station-host/host_mesh/src/hub_member_test.pion", "test": "a connector mailbox delivery retries twice then advances the cursor without closing the Hub"}, {"file": "pion/station-host/host_mesh/src/hub_member_test.pion", "test": "a connector upload owns its file until the Plane handles cancellation"}, {"file": "pion/station-host/host_mesh/src/hub_member_test.pion", "test": "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and disconnects Busy connector events for mailbox replay"}, {"file": "pion/station-host/host_mesh/src/hub_member_test.pion", "test": "global 64-slot inbound saturation disconnects Hub without ACK/seen, and full seq 1..65 replay preserves ordering and ack_top"}, {"file": "pion/station-host/host_mesh/src/hub_member_test.pion", "test": "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in either order), and concurrent hub_peer_tick timeouts do not panic"}, {"file": "pion/station-host/tests/e2e/hub-streams.test.ts", "test": "Pion serves real member streams after cloud token and ML-DSA-87 proof"}, {"file": "pion/station-host/host_mesh/src/domain_mesh_hub_lock_xshare_rescue_test.pion", "test": "parity(hub-connector): connector commands rejected when connectors capability absent, unsupported op rejected, and connect.list degrades to null"}],
+      "bugs_fixed": ["pion/station-host/host_mesh/src/hub_peer.pion: separated DispatchPeer::Busy, Closed, and Unsupported; both local PeerQueue Busy (never entered handler) and global 64-slot saturation call hub_disconnect without advancing acked or writing seen() so Hub mailbox replays from the durable cursor, while connector events that entered a handler use bounded 3-attempt ConnectorRetry and release on disconnect in either ordering"],
+      "missing_assertions": ["HubConnectSurface positional begin/api arguments + connect.route CAS, full bidirectional connector stream credit roundtrip, and Feishu resource API raw binary file metadata preservation"],
       "notes": "Connector capability negotiation, connect.list fingerprint query, connect.event mailbox ack + malformed-event advancement, hub/{finish,abort} resume recovery + hubTransferPending overview, connector upload high stream IDs + credit/cancellation, and Busy vs Unsupported separation are verified in hub_member_test.pion and tests/e2e/hub-streams.test.ts."
     },
     {

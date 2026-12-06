@@ -161,13 +161,11 @@
     },
     {
       "ts_file": "station/test/presence-conflict.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion", "test": "parity(presence-conflict): ReplacedTracker ignores handovers/held sockets, fires once on 3rd replace, and clears on steady"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion", "test": "parity(presence-conflict): PresenceClient backs off 1s -> 2s -> 60s conflict, keeps conflict until heartbeat holds, and switches origin immediately"}, {"file": "pion/station-host/host_mesh/src/domain_mesh_hub_lock_xshare_rescue_test.pion", "test": "parity(presence-conflict): SwitchOrigin disconnects active socket and clears 60s conflict backoff to immediate redial (next == now)"}],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "cloud presence WebSocket conflict/takeover and CLI state reconciliation"
-      ],
-      "notes": "Requires mock cloud presence WS conflict harness."
+      "missing_assertions": [],
+      "notes": "ReplacedTracker state machine, PresenceClient conflict backoff (1s/2s/60s) & pong heartbeat clear, and host_mesh Plane::handle_switch_origin active disconnect + 60s backoff clear to immediate redial (next == now) verified in station_cloud and host_mesh."
     },
     {
       "ts_file": "station/test/preset-projects.test.ts",
