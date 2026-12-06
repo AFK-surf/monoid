@@ -373,7 +373,7 @@ jobs:
               pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline
             ' > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
             env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              bash scripts/acquire-pipeline-natives.sh linux-x64 60 "$RUNNER_TEMP/natives-e2e" mesh runner > "$RUNNER_TEMP/acq-e2e.log" 2>&1 & p_e2e_nat=$!
+              bash scripts/acquire-pipeline-natives.sh linux-x64 85 "$RUNNER_TEMP/natives-e2e" mesh runner > "$RUNNER_TEMP/acq-e2e.log" 2>&1 & p_e2e_nat=$!
             env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               node scripts/native.ts fetch launcher > "$RUNNER_TEMP/launcher-fetch.log" 2>&1 & p_launcher=$!
           fi
@@ -1044,12 +1044,13 @@ jobs:
 
       - uses: ./.github/actions/node
 
-      - name: Check whether shell-station targets are prebuilt
+      - name: Check whether shell-station and e2e native targets are prebuilt
         id: shell-check
         env:
           GH_TOKEN: ${{ github.token }}
           NEED_X64: ${{ steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' }}
           NEED_ARM64: ${{ steps.plan.outputs.host_portable_arm64 }}
+          NEED_E2E_NATIVES: ${{ steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' }}
         run: |
           set -euo pipefail
           want=()
@@ -1058,6 +1059,7 @@ jobs:
           else
             [ "$NEED_X64" = true ] && want+=(shell-station:linux-x64)
             [ "$NEED_ARM64" = true ] && want+=(shell-station:linux-arm64)
+            [ "$NEED_E2E_NATIVES" = true ] && want+=(mesh:linux-x64 runner:linux-x64)
           fi
           if [ "${#want[@]}" -eq 0 ]; then
             echo "missing=false" >> "$GITHUB_OUTPUT"
@@ -1278,6 +1280,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NEED_X64: ${{ needs.pion-main-unit.outputs.test_harness == 'true' || needs.pion-main-unit.outputs.host_unit == 'true' || needs.pion-main-unit.outputs.host_upkeep == 'true' || needs.pion-main-unit.outputs.host_portable_x64 == 'true' || needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_token == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' }}
           NEED_ARM64: ${{ needs.pion-main-unit.outputs.host_portable_arm64 }}
+          NEED_E2E_NATIVES: ${{ needs.pion-main-unit.outputs.host_portable_x64 == 'true' || needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_token == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_REF" = refs/heads/main ]; then
@@ -1286,6 +1289,7 @@ jobs:
             targets=()
             [ "$NEED_X64" = true ] && targets+=(shell-station:linux-x64)
             [ "$NEED_ARM64" = true ] && targets+=(shell-station:linux-arm64)
+            [ "$NEED_E2E_NATIVES" = true ] && targets+=(mesh:linux-x64 runner:linux-x64)
             if [ "${#targets[@]}" -gt 0 ]; then
               bash scripts/with-timeout.sh @$((JOB_END - 5)) bash scripts/wait-shell.sh "${targets[@]}"
             fi
