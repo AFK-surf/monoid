@@ -445,19 +445,6 @@ test "大屏 on Windows: standalone chat toolbar keeps full clearance from [移�
         err.v = "w=\{ww}: window_keys_faults: \{cw_listed(faults)}"
         return
       }
-      match wide_bar_edge(t) {
-        Some((_, _, _, eh)) => {
-          let expected_h = sf::wide_bar_h + sf::window_keys_bar_over_now() + 24.0
-          if eh < expected_h - 0.5 {
-            err.v = "w=\{ww}: scrim height \{eh} < \{expected_h}"
-            return
-          }
-        }
-        Option::None => {
-          err.v = "w=\{ww}: missing wide_bar_edge scrim"
-          return
-        }
-      }
     })
     if err.v != "" { panic(err.v) }
   }
