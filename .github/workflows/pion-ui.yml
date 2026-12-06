@@ -365,6 +365,7 @@ jobs:
           echo "Phase pionc check (30 pkgs): $((T1 - T0))s"
           python3 pion/app/scripts/test_ci_run_sharded_tests.py
           python3 pion/app/scripts/test_ci_plan_pion_ui.py
+          python3 pion/app/scripts/test_check_android_java.py
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
           "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" &
@@ -1928,6 +1929,15 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
+      - name: Restore Android Java apk.lock deps cache
+        id: android-java-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/stillfail-android-java-gate
+          key: pion-ui-android-java-v1-${{ hashFiles('pion/app/android/apk.lock') }}
+          restore-keys: |
+            pion-ui-android-java-v1-
+
       - name: Detect fast linker (lld/gold)
         run: |
           for ld_name in lld gold; do
@@ -1980,14 +1990,26 @@ jobs:
             echo "pionc toolchain built in $(( $(date +%s) - T_B0 ))s"
           fi
           # The Android arm64 gate (the image's NDK: staticlib, symbols, and the JNI library linked whole with
-          # -Wl,--no-undefined, scripts/check-native-host.sh) starts as soon as pionc is ready and runs beside
-          # the Linux builds; the build step waits for its exit code.
+          # -Wl,--no-undefined via scripts/check-native-host.sh, followed by the lightweight Android Java +
+          # manifest + resource + apk.lock compile gate via scripts/check-android-java.py for both ts and pion
+          # cores) starts as soon as pionc is ready and runs beside the Linux builds; the build step waits for
+          # its exit code.
           # Check out pion.lock's git dependencies before the gate goes to the background, so it never writes
           # ~/.cache/pion/git at the same time as the build step's own `pionc fetch pion/app` (cold after a pin change).
           T_A0="$(date +%s)"
           timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null || timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null
           nohup sh -c 'PIONC="$1" PIONC_JOBS=4 sh pion/app/scripts/check-native-host.sh android "$2/android" > "$2/android.log" 2>&1
-            rc=$?; echo "Phase Android arm64 gate: $(( $(date +%s) - $3 ))s" >> "$2/android.log"; echo "$rc" > "$2/android.rc"' \
+            rc_native=$?
+            echo "Phase Android arm64 native gate: $(( $(date +%s) - $3 ))s (exit $rc_native)" >> "$2/android.log"
+            t_j0="$(date +%s)"
+            rc_java=0
+            PIONC="$1" python3 pion/app/scripts/check-android-java.py --prune-cache >> "$2/android.log" 2>&1 || rc_java=$?
+            echo "Phase Android Java compile gate: $(( $(date +%s) - t_j0 ))s (exit $rc_java)" >> "$2/android.log"
+            rc=0
+            [ "$rc_native" -eq 0 ] || rc=$rc_native
+            [ "$rc_java" -eq 0 ] || rc=$rc_java
+            echo "Phase Android arm64 gate: $(( $(date +%s) - $3 ))s" >> "$2/android.log"
+            echo "$rc" > "$2/android.rc"' \
             android-gate "$PREFIX/bin/pionc" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
@@ -2080,6 +2102,15 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
+      - name: Save Android Java apk.lock deps cache (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.android-java-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/stillfail-android-java-gate
+          key: pion-ui-android-java-v1-${{ hashFiles('pion/app/android/apk.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
