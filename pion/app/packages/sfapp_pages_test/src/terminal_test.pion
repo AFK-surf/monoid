@@ -101,3 +101,17 @@ test "a terminal typed into here: deck has Backspace, keyboard dismiss resets kb
     }
   }
 }
+
+///|
+test "小屏: a terminal's 控制中心, running (结束终端 its last) and ended (复制当前目录 its last): every corner true, at rest and every row lit" {
+  for mode in ["terminal", "terminal-ended"] {
+    let t = sfapptest::screen_in(mode, terminal_windows[0], "zh", loc="src/sfapp_pages_test/terminal_test.pion:last-rows")
+    t.click(.Button, label=sfbase::tr("web-pages.screen.panel"))
+    t.run_for(ui::move_most_ms)
+    { if t.find(sfbase::tr("web-pages.terminal.copyCwd")) is Option::None { panic(mode + ": no 复制工作目录") } }
+    { let ends = t.find(sfbase::tr("web-pages.terminal.end")) is Some(_); if ends != (mode == "terminal") { panic(mode + ": 结束会话 shown \{ends}") } }
+    { let f = t.audit(); if !(f == []) { panic(mode + " audit: " + f.join("; ")) } }
+    { let f = t.corner_faults(); if !(f == []) { panic(mode + " corners: " + f.join("; ")) } }
+    { let f = t.lit_all_faults(); if !(f == []) { panic(mode + " lit: " + f.join("; ")) } }
+  }
+}

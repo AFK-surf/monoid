@@ -26,7 +26,8 @@ pub fn dialog_foot_rows_node(parent : view::View, style : ui::Style, body : (vie
   let centred = panel_in_of(parent).centred
   parent.box(made_for=loc, fn(b) {
     if !centred {
-      style_node(b, fn() { style }, loc="src/controls/dialog_foot_rows_node.mbt:20:7-20:36@ui")
+      // (a drawer's: the last row at its foot, concentric with its foot corners as it floats)
+      style_node(b, fn() { style.then(panel_row_last_node(b)) }, loc="src/controls/dialog_foot_rows_node.mbt:20:7-20:36@ui")
       body(b)
       return
     }

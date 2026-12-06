@@ -1325,7 +1325,7 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
       }, loc="src/sfapp/settings/devices.mbt:1730:7-1738:9@stillfail")
       sf::panel_row_node(g, fn() { sf::t("web-pages.devices.label.who") }, fn() { }, note=fn() {
         if flag(d(), "open") { sf::t("web-pages.devices.whoAll") } else { sf::t("web-pages.devices.whoGranted") }
-      }, loc="src/sfapp/settings/devices.mbt:1739:7-1741:9@stillfail")
+      }, last=fn() { via == "station" && !device_paired_kind(d()) }, loc="src/sfapp/settings/devices.mbt:1739:7-1741:9@stillfail")
     }, loc="src/sfapp/settings/devices.mbt:1691:5-1742:7@stillfail")
     // 免批准 on one of a rig's: its person's switch
     v.show(fn() { via == "rig" && flag(d(), "mine") }, fn(o) {
@@ -1358,6 +1358,10 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
             } else {
               sf::t("web-pages.devices.chatOn", args=[("station", text(r(), "stationName"))])
             }
+          }, last=fn() {
+            // (the panel's last: the last chat granted, nothing of a paired kind under it)
+            let all = items(d(), "grants")
+            all.length() > 0 && text(Some(all[all.length() - 1]), "request") == text(r(), "request") && !device_paired_kind(d())
           }, loc="src/sfapp/settings/devices.mbt:1766:11-1795:12@stillfail")
         }, loc="src/sfapp/settings/devices.mbt:1764:9-1796:11@stillfail")
         g.show(fn() { items(d(), "grants").length() == 0 && !flag(d(), "open") }, fn(n) { sf::panel_note_node(n, fn() { sf::t("web-pages.devices.useNone") }, loc="src/sfapp/settings/devices.mbt:1797:91-1797:158@stillfail") }, loc="src/sfapp/settings/devices.mbt:1797:9-1797:161@stillfail")
@@ -1389,7 +1393,7 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
         start_airplay_pairing(core, here, station, text(now, "target"), "", text(now, "name"), text(now, "model"), target_protos, from, fn(pair_id, _paired) {
           act(core, sf::t("web-pages.devices.airplay.repair"), "device.rebindPair", obj([("workspace", str(here.workspace)), ("station", str(station)), ("device", str(id)), ("pairId", str(pair_id))]), done=sf::t("web-pages.devices.airplay.repaired"))
         })
-      }, icon=fn() { "refresh" }, note=fn() { airplay_pair_status(d()) }, end="chevron-right", loc="src/sfapp/settings/devices.mbt:1818:7-1850:8@stillfail")
+      }, icon=fn() { "refresh" }, note=fn() { airplay_pair_status(d()) }, end="chevron-right", last=fn() { true }, loc="src/sfapp/settings/devices.mbt:1818:7-1850:8@stillfail")
     }, loc="src/sfapp/settings/devices.mbt:1817:5-1851:7@stillfail")
     // Android TV capabilities and protocol re-pair / add entry
     v.show(fn() { text(d(), "kind") == "android_tv" && android_tv_capabilities_text(d()) != "" }, fn(o) {
@@ -1415,10 +1419,18 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
         start_android_tv_pairing(core, here, station, target, target, text(now, "name"), text(now, "model"), ["atv_remote", "adb"], 0, 0, "", from, fn(pair_id, _paired, _model) {
           act(core, sf::t("web-pages.devices.androidTv.addAdb"), "device.rebindPair", obj([("workspace", str(here.workspace)), ("station", str(station)), ("device", str(id)), ("pairId", str(pair_id))]), done=sf::t("web-pages.devices.airplay.repaired"))
         })
-      }, icon=fn() { "refresh" }, note=fn() { airplay_pair_status(d()) }, end="chevron-right", loc="src/sfapp/settings/devices.mbt:1869:7-1903:8@stillfail")
+      }, icon=fn() { "refresh" }, note=fn() { airplay_pair_status(d()) }, end="chevron-right", last=fn() { true }, loc="src/sfapp/settings/devices.mbt:1869:7-1903:8@stillfail")
     }, loc="src/sfapp/settings/devices.mbt:1868:5-1904:7@stillfail")
     ignore(on)
   })
+}
+
+///|
+/// Whether device `d` is of a kind paired over its own protocols (AirPlay, Android TV): its detail panel says its pairing
+/// under what it grants.
+fn device_paired_kind(d : Option[mbt_compat::MbtJson]) -> Bool {
+  let k = text(d, "kind")
+  k == "airplay" || k == "android_tv"
 }
 
 ///|

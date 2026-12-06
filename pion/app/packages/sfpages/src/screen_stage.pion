@@ -538,6 +538,8 @@ fn screen_stage_picture(stage : view::View, pg : ScreenPage, size : () -> Option
       if is_over {
         screen_over_node(o, pg)
       } else {
+        // (the trackpad's pointer lifted, under the pointer)
+        screen_grab_node(o, pg)
         screen_pointer_node(o, pg, over)
       }
     }, loc="src/sfpages/screen_stage.mbt:448:5-455:7@stillfail")
@@ -1112,6 +1114,12 @@ struct Gesture {
   mut hold_off : () -> Unit
   mut two_off : () -> Unit
   mut tap_off : () -> Unit
+  mut driver : Int
+  mut down_at : Double
+  mut second : Option[(Int, Double, Double, Double)]
+  mut second_off : () -> Unit
+  mut menu_off : () -> Unit
+  mut menu_moved : Bool
 }
 
 ///|
@@ -1145,6 +1153,12 @@ fn gesture_new() -> Gesture {
     hold_off: fn() { },
     two_off: fn() { },
     tap_off: fn() { },
+    driver: 0,
+    down_at: 0.0,
+    second: Option::None,
+    second_off: fn() { },
+    menu_off: fn() { },
+    menu_moved: false,
   }
 }
 
@@ -1249,6 +1263,14 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
     if !driving {
       u.fling.stop()
       left_let_go(s, u, Option::None)
+      // (a hold under way on the trackpad: nothing more of it, its menu's moment let go, the pointer set down)
+      let g = u.gesture
+      if g.pad && (g.mode == 2 || g.mode == 5 || g.mode == 6) {
+        (g.menu_off)()
+        g.menu_off = fn() { }
+        g.mode = 4
+      }
+      grab_to(u, false, stage.logic_at())
     }
   })
   stage.owns(fn() {
@@ -1314,16 +1336,47 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
       g.two_scrolls = false
       g.two_v = Option::None
       g.moved_to = Option::None
+      g.driver = d.finger
+      g.down_at = at
+      g.second = Option::None
+      (g.second_off)()
+      g.second_off = fn() { }
+      (g.menu_off)()
+      g.menu_off = fn() { }
+      g.menu_moved = false
       let near = ((g.sx - g.tx) * (g.sx - g.tx) + (g.sy - g.ty) * (g.sy - g.ty)).sqrt() < screen_again_near
       g.again = g.pad && g.tap_open && near
       // held still: the trackpad's button down where it points; directly, a right click where it is
       (g.hold_off)()
       g.hold_off = stage.at_moment(at + screen_hold_ms, fn() { screen_held(stage, s, u) }, loc="src/sfpages/screen_stage.mbt:1296:22-1296:93@stillfail")
     } else {
-      // a second finger: what the first was doing ends where it is
       g.fingers.set(d.finger, (x, y))
       (g.hold_off)()
       g.hold_off = fn() { }
+      // dragging with the trackpad's left button held by a hold: another finger down takes the drag over as the one
+      // dragging lets go (at a screen's edge), the button held on till the last of them is let go
+      // (a second finger waiting to be a tap, a third down: no tap, what three fingers do as before)
+      if g.second is Some(_) {
+        g.second = Option::None
+        (g.second_off)()
+        g.second_off = fn() { }
+      }
+      if g.pad && g.mode == 2 {
+        return
+      }
+      // the trackpad's pointer moved by a finger down a while: a second finger's quick tap clicks where it points, the
+      // first moving on (a first finger still, or two down together, are the two fingers' own: their tap the right
+      // button, however far apart they came)
+      if g.pad && g.fingers.length() == 2 && !u.left_locked.untracked() && g.mode == 1 && at - g.down_at >= screen_second_after_ms {
+        g.second = Some((d.finger, x, y, at))
+        (g.second_off)()
+        g.second_off = stage.at_moment(at + screen_second_tap_ms, fn() { screen_second_held(stage, u) }, later=true, loc="src/sfpages/screen_stage.pion:second-tap")
+        return
+      }
+      // a second finger: what the first was doing ends where it is
+      (g.menu_off)()
+      g.menu_off = fn() { }
+      grab_to(u, false, at)
       if g.mode != 3 {
         if g.pad && g.mode == 2 {
           send(pointer_input("up", u.pad.at(), btn_primary))
@@ -1350,6 +1403,20 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
     }
     view::DragIs::Moved => {
       g.fingers.set(d.finger, (x, y))
+      // (a second finger waiting to be a tap: moved past the slop, the two fingers' from here)
+      match g.second {
+        Some((f, x0, y0, _)) if f == d.finger => {
+          if ((x - x0) * (x - x0) + (y - y0) * (y - y0)).sqrt() > screen_slop {
+            second_to_two(u, at)
+          }
+          return
+        }
+        _ => ()
+      }
+      // (another finger than the one moving it, resting: where it is, nothing more till it moves it)
+      if g.mode != 3 && d.finger != g.driver {
+        return
+      }
       if g.mode == 3 {
         let ps = mbt_compat::ordered_map_values_iter(g.fingers).collect()
         if ps.length() >= 2 {
@@ -1420,6 +1487,40 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
     view::DragIs::Up | view::DragIs::Off => {
       g.fingers.remove(d.finger)
       if !g.fingers.is_empty() {
+        match g.second {
+          // the second finger's tap: a click where the trackpad points, the first moving it on
+          Some((f, x0, y0, t0)) if f == d.finger => {
+            g.second = Option::None
+            (g.second_off)()
+            g.second_off = fn() { }
+            if d.kind is view::DragIs::Up && at - t0 <= screen_second_tap_ms && ((x - x0) * (x - x0) + (y - y0) * (y - y0)).sqrt() <= screen_slop {
+              g.mods_take(u.held, send)
+              send(pointer_input("down", u.pad.at(), btn_primary))
+              send(pointer_input("up", u.pad.at(), btn_primary))
+              g.mods_give(send)
+              ui::haptic(.KeyboardTap)
+            }
+            return
+          }
+          // the first let go while the second waited: no tap, the second moves the pointer from here
+          Some(_) => {
+            g.second = Option::None
+            (g.second_off)()
+            g.second_off = fn() { }
+            driver_to_rest(g, at)
+            g.mode = 1
+            return
+          }
+          Option::None => ()
+        }
+        // dragging on the trackpad, the finger dragging let go (to the last of its way) as another rests: that one
+        // drags on from where it is, the left button still held
+        if g.pad && g.mode == 2 && d.finger == g.driver {
+          if d.kind is view::DragIs::Up && (x != g.lx || y != g.ly) {
+            screen_one_finger(stage, u, x, y, at, send)
+          }
+          driver_to_rest(g, at)
+        }
         // one of two let go: the rest of the pinch from where the other is
         return
       }
@@ -1427,6 +1528,12 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
       g.hold_off = fn() { }
       (g.two_off)()
       g.two_off = fn() { }
+      (g.second_off)()
+      g.second_off = fn() { }
+      g.second = Option::None
+      (g.menu_off)()
+      g.menu_off = fn() { }
+      grab_to(u, false, at)
       // let go (a move to where it was let go first, as the last of its way); called off: nothing it would have
       // come to clicked
       if d.kind is view::DragIs::Up && g.mode != 3 && (x != g.lx || y != g.ly) {
@@ -1496,6 +1603,20 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
           Option::None => ()
         }
         2 if g.pad => send(pointer_input("up", u.pad.at(), btn_primary))
+        // 长按右键: held still and let go there, a right click where it points (nothing of the left sent)
+        5 if g.pad && !called_off => {
+          g.mods_take(u.held, send)
+          send(pointer_input("down", u.pad.at(), btn_secondary))
+          send(pointer_input("up", u.pad.at(), btn_secondary))
+          ui::haptic(.ContextClick)
+        }
+        // its menu opened by holding on, the finger moved to what it chooses there and let go: clicked
+        6 if g.pad && !called_off && g.menu_moved => {
+          g.mods_take(u.held, send)
+          send(pointer_input("down", u.pad.at(), btn_primary))
+          send(pointer_input("up", u.pad.at(), btn_primary))
+          ui::haptic(.KeyboardTap)
+        }
         3 if g.pad && !g.two_moved && !g.two_held && !called_off => {
           g.mods_take(u.held, send)
           send(pointer_input("down", u.pad.at(), btn_secondary))
@@ -1539,10 +1660,21 @@ fn screen_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   guard !u.left_locked.untracked() else { return }
   let send = fn(j : mbt_compat::MbtJson) { s.input(s.src, j) }
   if g.pad {
+    let at = stage.logic_at()
+    // (长按右键: lifted, nothing sent yet: moved it drags, let go it right-clicks, held on its menu opens)
+    if signals::untracked(fn() { s.hold_menu() }) {
+      ui::haptic(.LongPress)
+      g.mode = 5
+      grab_to(u, true, at)
+      (g.menu_off)()
+      g.menu_off = stage.at_moment(g.down_at + screen_menu_hold_ms, fn() { screen_menu_held(stage, s, u) }, loc="src/sfpages/screen_stage.pion:menu-hold")
+      return
+    }
     g.mods_take(u.held, send)
     send(pointer_input("down", u.pad.at(), btn_primary))
     ui::haptic(.LongPress)
     g.mode = 2
+    grab_to(u, true, at)
   } else {
     if g.drives {
       match screen_frame_at(g.sx, g.sy, u.shown_at(stage.logic_at()), false) {
@@ -1559,6 +1691,146 @@ fn screen_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     }
     g.mode = 4
   }
+}
+
+///|
+/// 长按右键's finger held on still past the hold (screen_menu_hold_ms from its press): the right button clicked where the
+/// trackpad points (down and up: a menu there, whichever system it is, none held), the pointer set down; the finger
+/// moves it on from here over the menu, and let go once it has moved it clicks what it is over.
+fn screen_menu_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
+  let g = u.gesture
+  g.menu_off = fn() { }
+  guard g.mode == 5 && g.fingers.length() == 1 else { return }
+  let send = fn(j : mbt_compat::MbtJson) { s.input(s.src, j) }
+  g.mods_take(u.held, send)
+  send(pointer_input("down", u.pad.at(), btn_secondary))
+  send(pointer_input("up", u.pad.at(), btn_secondary))
+  g.mods_give(send)
+  ui::haptic(.ContextClick)
+  g.mode = 6
+  g.menu_moved = false
+  // (measured from where the finger is as the menu comes, not where the hold began: moved past the slop from here,
+  // its lift clicks the item under it, menu_moved)
+  g.sx = g.lx
+  g.sy = g.ly
+  grab_to(u, false, stage.logic_at())
+}
+
+///|
+/// The second finger of screen_finger's tap (Gesture's `second`) down past a tap's time or moved past the slop: no tap,
+/// the two fingers' from here as two fingers' are (their scroll or pinch from where they are; let go, no right click).
+fn second_to_two(u : ScreenUi, at : Double) -> Unit {
+  let g = u.gesture
+  guard g.second is Some(_) else { return }
+  g.second = Option::None
+  (g.second_off)()
+  g.second_off = fn() { }
+  let ps = mbt_compat::ordered_map_values_iter(g.fingers).collect()
+  guard ps.length() >= 2 else { return }
+  g.mode = 3
+  g.two = Some(TwoFingers::new(ps[0].0, ps[0].1, ps[1].0, ps[1].1))
+  g.two_at = at
+  g.two_c = ((ps[0].0 + ps[1].0) / 2.0, (ps[0].1 + ps[1].1) / 2.0)
+  g.two_moved = false
+  g.two_held = true
+  g.two_scrolls = false
+  g.two_v = Option::None
+}
+
+///|
+/// A second finger's tap's time (screen_second_tap_ms) over, it still down: the two fingers' (second_to_two).
+fn screen_second_held(stage : view::View, u : ScreenUi) -> Unit {
+  u.gesture.second_off = fn() { }
+  second_to_two(u, stage.logic_at())
+}
+
+///|
+/// The finger moving it let go, another resting: that one moves it from where it is (the first of those down).
+fn driver_to_rest(g : Gesture, at : Double) -> Unit {
+  match (mbt_compat::ordered_map_iter_lazy(g.fingers).next)() {
+    Some((f, (nx, ny))) => {
+      g.driver = f
+      g.lx = nx
+      g.ly = ny
+      g.last_at = at
+      g.speed = Option::None
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// The trackpad's pointer lifted (`on`: its left button held by a finger, or a hold about to) or set down, at `at`
+/// (u.grab: screen_grab_node draws it from then).
+fn grab_to(u : ScreenUi, on : Bool, at : Double) -> Unit {
+  let (was, _, _) = u.grab.untracked()
+  if was != on {
+    // (from as far as it had got: let go while still lifting, it gathers back from there, never from all the way)
+    u.grab.set((on, at, grab_level(u.grab.untracked(), at)))
+  }
+}
+
+///|
+/// How far the pointer is lifted (0..1, eased) at `t` as `grab` has it: lifted since its moment, spreading in over
+/// grab_in_ms from where it was then; set down, gathering back over grab_out_ms.
+fn grab_level(grab : (Bool, Double, Double), t : Double) -> Double {
+  let (on, t0, from) = grab
+  let ease = fn(p : Double) { 1.0 - (1.0 - p) * (1.0 - p) * (1.0 - p) }
+  if on {
+    let p = clamp01((t - t0) / grab_in_ms)
+    from + (1.0 - from) * ease(p)
+  } else {
+    let p = clamp01((t - t0) / grab_out_ms)
+    from * (1.0 - ease(p))
+  }
+}
+
+///|
+/// The trackpad's pointer lifted in `o` (u.grab): a ring in the accent round where it points, its ground the accent
+/// faintly, spreading in from smaller as it is lifted and gathering back as it is set down, worked out from that moment
+/// (as far on at any frame rate), nothing asked of a frame after; under the pointer, taking no press. Only while the
+/// trackpad's pointer is the one drawn (pad_points), wherever it is drawn (here or on the picture's layer).
+fn screen_grab_node(o : view::View, pg : ScreenPage) -> Unit {
+  let s = pg.s
+  let u = pg.u
+  // (there only while lifted or gathering back: at rest nothing of it follows where the pointer goes)
+  o.show(fn() {
+    let (on, t0, from) = u.grab.get()
+    on || (from > 0.0 && o.drawn_while(fn(now) { now < t0 + grab_out_ms }) < t0 + grab_out_ms)
+  }, fn(q) { screen_grab_ring(q, s, u) }, loc="src/sfpages/screen_stage.pion:grab-show")
+}
+
+///|
+/// screen_grab_node's ring in `q`, while it is there (u.grab_live).
+fn screen_grab_ring(q : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
+  u.grab_live = true
+  q.owns(fn() { u.grab_live = false }) |> ignore
+  q.box(fn(ring) {
+    let level = fn() {
+      let g = u.grab.get()
+      let (on, t0, _) = g
+      let dur = if on { grab_in_ms } else { grab_out_ms }
+      grab_level(g, ring.drawn_while(fn(now) { now < t0 + dur }))
+    }
+    let shown = fn() { if pad_points(s, u) { level() } else { 0.0 } }
+    let d = grab_r * 2.0
+    ring
+    .over(.Is(true), loc="src/sfpages/screen_stage.pion:grab-over")
+    .width(.Is(Some(d)), loc="src/sfpages/screen_stage.pion:grab-w")
+    .height(.Is(Some(d)), loc="src/sfpages/screen_stage.pion:grab-h")
+    .radius(.Is(grab_r), loc="src/sfpages/screen_stage.pion:grab-radius")
+    .offset(.By(fn() {
+      let r = u.picture_on(ring)
+      let (at, _) = u.pad.placed_said()
+      (r.x + at.0 * r.w - grab_r, r.y + at.1 * r.h - grab_r)
+    }), loc="src/sfpages/screen_stage.pion:grab-offset")
+    .scale(.By(fn() { 0.55 + 0.45 * shown() }), loc="src/sfpages/screen_stage.pion:grab-scale")
+    .alpha(.By(shown), loc="src/sfpages/screen_stage.pion:grab-alpha")
+    .ground(.By(fn() { sf::alpha(ui::tree_theme().color(.Accent), 0.18) }), loc="src/sfpages/screen_stage.pion:grab-ground")
+    .ring(.By(fn() { (2.0, 0.0, ui::tree_theme().color(.Accent)) }), loc="src/sfpages/screen_stage.pion:grab-ring")
+    |> ignore
+  }, loc="src/sfpages/screen_stage.pion:grab")
+  |> ignore
 }
 
 ///|
@@ -1579,6 +1851,7 @@ fn screen_one_finger(stage : view::View, u : ScreenUi, x : Double, y : Double, a
             g.mods_take(u.held, send)
             send(pointer_input("down", u.pad.at(), btn_primary))
             g.mode = 2
+            grab_to(u, true, at)
           } else {
             g.mode = 1
           }
@@ -1612,7 +1885,22 @@ fn screen_one_finger(stage : view::View, u : ScreenUi, x : Double, y : Double, a
         }
       }
     }
-    1 | 2 if g.pad => {
+    // 长按右键 held: moved past the slop it drags from where it points, the left button down there first
+    5 => {
+      let moved = ((x - g.sx) * (x - g.sx) + (y - g.sy) * (y - g.sy)).sqrt()
+      if moved > screen_slop {
+        (g.menu_off)()
+        g.menu_off = fn() { }
+        g.mods_take(u.held, send)
+        send(pointer_input("down", u.pad.at(), btn_primary))
+        g.mode = 2
+        screen_one_finger(stage, u, x, y, at, send)
+      }
+    }
+    1 | 2 | 6 if g.pad => {
+      if g.mode == 6 && !g.menu_moved {
+        g.menu_moved = ((x - g.sx) * (x - g.sx) + (y - g.sy) * (y - g.sy)).sqrt() > screen_slop
+      }
       let dx = x - g.lx
       let dy = y - g.ly
       if shown.w > 0.0 && (dx != 0.0 || dy != 0.0) {

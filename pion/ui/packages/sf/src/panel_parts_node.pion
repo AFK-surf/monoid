@@ -280,13 +280,9 @@ pub fn panel_heading_node(parent : view::View, label : () -> String, loc~ : Stri
 ///|
 /// What a group's label is (panel_group_node's, panel_heading_node's) in `l`, what `lead` makes before it.
 fn panel_label_in(l : view::View, label : () -> String, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
-  let at = panel_in_of(l)
-  // (in a sheet's list, its words said where the sheet's are: on that line, as the rows' words and faces are)
-  if at.listed && !at.small && at.words > 0.0 {
-    style_node(l, fn() { panel_label_at.then(ui::style(px=room(at.words))) }, loc="src/controls/panel_parts_node.mbt:285:5-285:78@ui")
-  } else {
-    style_node(l, fn() { panel_label_at }, loc="src/controls/panel_parts_node.mbt:287:5-287:43@ui")
-  }
+  // (on the panel's words' line, whatever presents it: its rows', its switches' and its notes'; a row's padding in
+  // outside a panel)
+  style_node(l, fn() { panel_label_at.then(panel_words_in_or_node(l, text_in)) }, loc="src/controls/panel_parts_node.mbt:285:5-285:78@ui")
   match lead {
     Some(draw) =>
     l.box(made_for=loc, fn(r) {
@@ -302,9 +298,37 @@ fn panel_label_in(l : view::View, label : () -> String, lead? : (view::View) -> 
 ///|
 /// A note in a panel in `parent` (panel_note's): 12, muted, in by a row's padding.
 
+///|
+/// How far a drawer's rows' ground reaches out past its words' line into the room at its sides (panel_row_by's): where
+/// its column stands on the words' line itself (a sheet floating, held by nothing or a press), a corner's inset, no
+/// further than a card's line (panel_card_in in from the sheet's sides); none where its rows stand in from it.
+fn panel_drawer_out(at : PanelIn) -> Double {
+  let across = match panel_row_at(at) {
+    Some(p) => p.out
+    Option::None => 0.0
+  }
+  if at.small || at.words > 0.0 || across > 0.0 {
+    0.0
+  } else {
+    dmin(corner_inset, dmax(0.0, at.sides - panel_card_in))
+  }
+}
+
+///|
+/// Under the last row of what a drawer holds (`v` in it): a row reaching out past its words' line stands at its foot as
+/// a card there does (panel_card_last_node's), its ground as far from the foot as from the sides, so its foot corners
+/// are concentric with the drawer's as it floats; none elsewhere.
+pub fn panel_row_last_node(v : view::View) -> ui::Style {
+  match v.lent(panel_in_lent) {
+    Some(p) if panel_drawer_out(p) > 0.0 => ui::style(mb=room(-panel_drawer_out(p) * (p.round_foot)()))
+    _ => no_card_out
+  }
+}
+
 pub fn panel_note_node(parent : view::View, words : () -> String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(n) {
-    style_node(n, fn() { panel_text_box }, loc="src/controls/panel_parts_node.mbt:306:5-306:43@ui")
+    // (on the panel's words' line, as its label and its rows' words are)
+    style_node(n, fn() { panel_text_box.then(panel_words_in_or_node(n, text_in)) }, loc="src/controls/panel_parts_node.mbt:306:5-306:43@ui")
     words_node(n, words, fn() { panel_note_words }, loc="src/controls/panel_parts_node.mbt:307:5-307:52@ui") |> ignore
   }, loc="src/controls/panel_parts_node.mbt:305:3-308:5@ui")
   |> ignore
@@ -325,28 +349,29 @@ pub fn panel_popover_note_node(parent : view::View, words : () -> String, loc~ :
 /// the red where `danger`, what it is at now (`note`) at its end, quiet, and `end` an icon after that; reaching past the
 /// panel's padding as a menu's row does (menu_row_reach), its words a row's padding in, its ground under the hand.
 /// Read out a button named by its words and its note; `press` as it is pressed. `plain`: a menu's row (menu_item's,
-/// not its `panel` one: its icon 16 with no column, 8 from its words).
+/// not its `panel` one: its icon 16 with no column, 8 from its words). `last`: whether it is the last of what its panel
+/// holds, at its foot (in a drawer, panel_row_last_node's: its ground's foot corners concentric with the drawer's).
 
-pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, loc~ : String = "") -> Unit {
+pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, last? : () -> Bool, loc~ : String = "") -> Unit {
   let icon = match icon { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
   let note = match note { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
   let end = match end { Some(__mbt_v) => __mbt_v, None => "" }
   let danger = match danger { Some(__mbt_v) => __mbt_v, None => false }
   let plain = match plain { Some(__mbt_v) => __mbt_v, None => false }
 
-  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain)
+  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain, last?=last)
 }
 
 ///|
 /// A panel's row (panel_row_node's) that opens a panel beside itself: `open` given the row, as it is pressed, what that
-/// panel goes beside (Anchor's Node); a chevron at its end.
+/// panel goes beside (Anchor's Node); a chevron at its end. `last`: panel_row_node's.
 
-pub fn panel_row_opens_node(parent : view::View, label : () -> String, open : (Anchor) -> Unit, made? : (view::View) -> Unit, icon? : () -> String, note? : () -> String, loc~ : String = "") -> Unit {
+pub fn panel_row_opens_node(parent : view::View, label : () -> String, open : (Anchor) -> Unit, made? : (view::View) -> Unit, icon? : () -> String, note? : () -> String, last? : () -> Bool, loc~ : String = "") -> Unit {
   let made = match made { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
   let icon = match icon { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
   let note = match note { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
 
-  panel_row_by(loc=loc, parent, label, fn(r) { open(Anchor::Node(r)) }, icon, note, "chevron-right", false, made=made)
+  panel_row_by(loc=loc, parent, label, fn(r) { open(Anchor::Node(r)) }, icon, note, "chevron-right", false, made=made, last?=last)
 }
 
 ///|
@@ -389,10 +414,11 @@ pub fn panel_content_row_node(parent : view::View, label : () -> String, press :
 /// panel_row_node's row, `press` given the row itself as it is pressed. `plain`: a menu's row (menu_item's, not its
 /// `panel` one): its icon 16 with no column of its own, 8 from its words. At a dialog's foot (foot_rows_lent) a capsule
 /// out to where it is concentric with the dialog's foot corners, its words on the dialog's line. `made`: given the row
-/// as it is made.
+/// as it is made. `last`: the last of what its panel holds (panel_row_node's).
 
-fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, loc~ : String = "") -> Unit {
+fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, last? : () -> Bool, loc~ : String = "") -> Unit {
   let plain = match plain { Some(__mbt_v) => __mbt_v, None => false }
+  let last = match last { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let made = match made { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
   let lit = match lit { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let titled = match titled { Some(__mbt_v) => __mbt_v, None => true }
@@ -427,16 +453,24 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
       Some(p) => p.out
       Option::None => 0.0
     }
+    // (in a sheet or a dialog that lays out its own sides, its rows not reaching out: its words on the panel's words'
+    // line, as its switches', labels' and notes' are. Its words in from its column, its ground at the column; its words
+    // on the column's own line (a sheet floating, held by nothing or a press, footless), its ground out past them by a
+    // corner's inset into the room at its sides, as far as a card's line (panel_card_in in from the sheet's sides), a
+    // card's corner there (dialog_card_corner), so what it says stands a corner's inset in from its ground under the
+    // hand and a row at the sheet's foot is concentric with it where its foot stands a card's room in)
+    let drawer = !at.small && !sheet_listed && across == 0.0 && at.sides + at.words > 0.5
+    let drawer_out = if drawer { panel_drawer_out(at) } else { 0.0 }
     let out = fn() {
       match foot {
         Some(f) => f()
-        None => if sheet_listed { -sheet_in } else if across > 0.0 { across } else { reach() }
+        None => if sheet_listed { -sheet_in } else if across > 0.0 { across } else if drawer { drawer_out } else { reach() }
       }
     }
     let words_at = fn() {
       match foot {
         Some(f) => f()
-        None => if sheet_listed { at.words - sheet_in } else if across > 0.0 { across } else { text_in + reach() }
+        None => if sheet_listed { at.words - sheet_in } else if across > 0.0 { across } else if drawer { at.words + drawer_out } else { text_in + reach() }
       }
     }
     // (a sheet's list's: a sheet's row's corner, as a pick's rows are (pick_row_node), its words a row's padding in; a
@@ -445,9 +479,10 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
       small_panel_inner(r_menu)
     } else if sheet_listed {
       row_corner
-    } else if across > 0.0 {
+    } else if across > 0.0 || drawer_out > 0.0 {
       dialog_card_corner
     } else {
+      // (a drawer's whose ground stands at its column: drawer)
       dialog_row_corner
     }
     if foot is Some(_) {
@@ -457,8 +492,20 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     }
     r
     .row(.Is(true), loc="src/controls/panel_parts_node.mbt:489:7-490:21@ui")
-    .min_height(.By(fn() { Some(t().rows.pick) }), loc="src/controls/panel_parts_node.mbt:489:7-491:52@ui")
-    .margin(.By(fn() { (-out(), 0.0, -out(), 0.0) }), loc="src/controls/panel_parts_node.mbt:489:7-492:55@ui")
+    // (a drawer's reaching out: never so low that its corner, concentric with the drawer's, would round it whole)
+    .min_height(.By(fn() { Some(if drawer_out > 0.0 { dmax(t().rows.pick, 2.0 * dialog_card_corner) } else { t().rows.pick }) }), loc="src/controls/panel_parts_node.mbt:489:7-491:52@ui")
+    // (the last of what its panel holds, its ground out on a card's line (a drawer's, a dialog's in the window's middle):
+    // at its foot as a card there stands (panel_card_last_node's), as far from the foot as from the sides while the
+    // panel's foot is round)
+    .margin(.By(fn() {
+      // (read only where it moves it: a row elsewhere wakes for nothing as what is last changes)
+      let foot = if foot is None && (drawer_out > 0.0 || at.centred && across > 0.0) && last() {
+        if at.centred { -(dialog_pad - panel_card_in) } else { -drawer_out * (at.round_foot)() }
+      } else {
+        0.0
+      }
+      (-out(), 0.0, -out(), foot)
+    }), loc="src/controls/panel_parts_node.mbt:489:7-492:55@ui")
     |> ignore
     // (`face`: a round one `size` across first, in a column of its own: stood in from the row's start as far as its
     // top is from the row's (concentric in its corner, the corner less its radius), the column reaching on to where an
