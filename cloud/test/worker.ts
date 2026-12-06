@@ -55,6 +55,16 @@ export class RelayLoad extends ProductionRelayLoad {
       slots: sql.exec("SELECT COUNT(*) AS n FROM hub_slots").one().n,
     };
   }
+  clientMetricsRows() {
+    const sql = this.ctx.storage.sql;
+    return {
+      slots: sql.exec("SELECT slot, data FROM client_metrics_slots ORDER BY slot").toArray(),
+      dims: sql.exec("SELECT bucket, kind, dim, data FROM client_metrics_dims ORDER BY bucket, kind, dim").toArray(),
+    };
+  }
+  relayLoadDue() {
+    return this.ctx.storage.sql.exec("SELECT kind, due FROM alarm_due ORDER BY due, kind").toArray();
+  }
   hubAlarmAt() {
     return this.ctx.storage.getAlarm();
   }
