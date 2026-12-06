@@ -334,7 +334,14 @@ fn ClientCore::personal_heard_now_k(
       }
     }
     match self.personal_chosen(brought) {
-      Some((es, aside, true)) => self.personal_pin_k(fence, es, Some(aside), fn(_ : Result[Unit, protocol::CoreError]) -> Unit { after() })
+      Some((es, aside, moved)) => {
+        // A new losing branch can matter to the next read or replay even when the pinned head did not move.
+        if moved || !lock_same_hash_seq(aside, self.personal_aside(), native_lock_crypto()) {
+          self.personal_pin_k(fence, es, Some(aside), fn(_ : Result[Unit, protocol::CoreError]) -> Unit { after() })
+        } else {
+          after()
+        }
+      }
       _ => after()
     }
   } else if grows {

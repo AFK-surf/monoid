@@ -1,0 +1,141 @@
+// personal-lock-forks.test.ts and personal-lock-signs-again.test.ts.
+
+import "base_codec"
+import "effect"
+import "form"
+import "lock"
+
+test "personal fork: a same-sequence winning refusal moves the pin and the displaced device out" {
+  let trusted = lw_seed(60)
+  let local = lw_seed(61)
+  let third = lw_seed(62)
+  let world = pr_world("personal-refusal-fork", local, true)
+  let genesis = pl_genesis(trusted, None)
+  let add_third = pr_device(trusted, "u-alice", 1, lw_hash(genesis), third, 63)
+  let old_local = pr_device(trusted, "u-alice", 2, lw_hash(add_third), local, 64)
+  let winning = pr_device_entry(trusted, 2, lw_hash(add_third), "device.remove", third)
+  pl_pin(world.core, [genesis, add_third, old_local])
+  pr_must(world.core.personal_standing() == "member", "the prior branch includes this device")
+
+  personal_keeper_refusal(world, LW_ST, [genesis, add_third, winning])
+  pr_must(world.core.personal_standing() == "outside", "the station refusal displaces this device immediately")
+  pr_must(lw_hash(world.core.personal_pinned()[2]) == lw_hash(winning), "the removal wins at the same sequence")
+  let restored = pr_device(trusted, "u-alice", 3, lw_hash(winning), local, 64)
+  world.s1.routes.set("GET /lock/person", (200, pr_chains([[genesis, add_third, winning, restored]])))
+  personal_station_read(world)
+  pr_must(world.core.personal_standing() == "member", "a signed addition restores membership")
+  pr_must(lw_hash(world.core.personal_pinned()[3]) == lw_hash(restored), "the newer head remains on the winning branch")
+}
+
+test "personal fork replay: confirmSigner replays add, remove, add in order with one prompt" {
+  let rt = effect::Runtime::new()
+  let seed = lw_seed(65)
+  let third = lw_seed(66)
+  let host = PlHost::new(seed)
+  host.id = Some(ed25519_key_id(seed))
+  let station = LwStation::new(rt)
+  let core = pl_core(rt, "personal-replay-three", host, station, [])
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let chain = pr_chain(seed)
+  let add = pr_device(seed, "u-alice", 2, lw_hash(chain.dz), third, 67)
+  let remove = pr_device_entry(seed, 3, lw_hash(add), "device.remove", third)
+  let add_again = pr_device(seed, "u-alice", 4, lw_hash(remove), third, 67)
+  host.kv.set(pr_hex_key("personal-lock-aside-"), base_codec::json_stringify(lw_codec([add, remove, add_again])))
+  pl_pin(core, [chain.g, chain.dz, chain.oth])
+
+  let _ = lw_call(core, 670, "lock.confirmSigner", "{\"workspace\":\"" + LW_WS + "\"}")
+  let mut predecessor = lw_hash(chain.oth)
+  let kinds = ["device", "device.remove", "device", "device"]
+  for i in 0..<kinds.length() {
+    pr_must(cloud.asked.length() == i + 1, "the next signed entry is ready for CAS")
+    let entries = pl_last_post(cloud)
+    pr_must(entries.length() == 1 && form_str(entries[0], "kind") == Some(kinds[i]), "CAS receives the next act in order")
+    pr_must(lock_entry_prev(entries[0]) == Some(predecessor), "the signature extends the committed head")
+    predecessor = lw_hash(entries[0])
+    cloud.reply(200, base_codec::json_obj([]))
+    station.reply_any(200, "{}")
+  }
+  pr_must(lw_ok(lw_frame(lw_frames(core), 670)), "confirmSigner succeeds")
+  pr_must(host.asked.length() == 1, "one prompt covers the replay and the new signature")
+  match lock::fold_person(core.personal_pinned(), "u-alice", native_lock_crypto()) {
+    Ok(person) => pr_must(person.devices.contains(ed25519_key_id(third)), "the final add restores the third device")
+    Err(e) => panic(lock::error_msg(e))
+  }
+}
+
+test "personal fork replay: a newer decision is retained and only another signer's decision leaves a row" {
+  for by_other in [false, true] {
+    let rt = effect::Runtime::new()
+    let seed = lw_seed(69)
+    let target = lw_seed(70)
+    let host = PlHost::new(seed)
+    host.id = Some(ed25519_key_id(seed))
+    let station = LwStation::new(rt)
+    let core = pl_core(rt, if by_other { "personal-rename-other" } else { "personal-rename-own" }, host, station, [])
+    let cloud = LwCloud::new(rt)
+    cloud.wire(core)
+    let chain = pr_chain(seed)
+    let lost = pr_device(seed, "u-alice", 2, lw_hash(chain.dz), target, 71)
+    let signer = if by_other { lw_seed(240) } else { seed }
+    let renamed = lw_entry(signer, "person:u-alice", 3, Some(lw_hash(chain.oth)), 3.0, "device", form::Json::Obj([
+      ("key", lw_s(ed25519_key_id(target))), ("id", lw_s(lw_pub_hex(lw_seed(71)))), ("label", lw_s("Renamed")),
+    ]))
+    pl_pin(core, [chain.g, chain.dz, chain.oth, renamed])
+    host.kv.set(pr_hex_key("personal-lock-aside-"), base_codec::json_stringify(lw_codec([lost])))
+    let _ = lw_call(core, 716, "lock.confirmSigner", "{\"workspace\":\"" + LW_WS + "\"}")
+    pr_must(cloud.asked.length() == 1 && lock_entry_prev(pl_last_post(cloud)[0]) == Some(lw_hash(renamed)), "only the current device's signer restate is posted")
+    cloud.reply(200, base_codec::json_obj([]))
+    station.reply_any(200, "{}")
+    pr_must(lw_ok(lw_frame(lw_frames(core), 716)), "the signer restate succeeds")
+    pr_must(cloud.asked.length() == 1 && core.personal_pinned().length() == 5, "no replay overwrites the newer decision")
+    let row = lw_hash(lost)
+    let share = base_codec::json_stringify(pt_topic(core, "adbShare", ""))
+    pr_must(share.contains(row) == by_other, "only a different signer's decision leaves a failed row")
+  }
+}
+
+test "personal fork: the rules choose the same station branch in all three arrival orders" {
+  let seed = lw_seed(72)
+  let target = lw_seed(73)
+  let added = lw_seed(74)
+  let genesis = pl_genesis(seed, None)
+  let common = pr_device(seed, "u-alice", 1, lw_hash(genesis), target, 75)
+  let losing = pr_device(seed, "u-alice", 2, lw_hash(common), added, 76)
+  let removal = pr_device_entry(seed, 2, lw_hash(common), "device.remove", target)
+  let winning = pr_device(seed, "u-alice", 3, lw_hash(removal), lw_seed(77), 78)
+  let a = [genesis, common, losing]
+  let b = [genesis, common, removal, winning]
+
+  for order in [0, 1, 2] {
+    let w = pr_world("personal-fork-order-" + order.to_string(), seed, true)
+    pl_pin(w.core, [genesis, common])
+    if order == 0 {
+      w.s1.routes.set("GET /lock/person", (200, pr_chains([a])))
+      w.s2.routes.set("GET /lock/person", (200, pr_chains([b])))
+      w.core.personal_read_soon(None, join=false)
+      let _ = w.rt.run_ready()
+    } else {
+      w.s1.routes.set("GET /lock/person", (200, pr_chains([if order == 1 { a } else { b }])))
+      personal_station_read(w)
+      w.s1.routes.set("GET /lock/person", (200, pr_chains([if order == 1 { b } else { a }])))
+      personal_station_read(w)
+    }
+    let canon = w.core.personal_pinned()
+    pr_must(canon.length() == 4 && lw_hash(canon[3]) == lw_hash(winning), "arrival order does not change the winning head")
+    let aside_key = personal_aside_key("u-alice")
+    let first_aside = base_codec::json_stringify(lw_codec([losing]))
+    pr_must(w.h.kv.get(aside_key) == Some(first_aside), "the losing entry stays aside")
+    if order == 2 {
+      let prior_writes = w.kept.length()
+      personal_station_read(w)
+      pr_must(w.kept.length() == prior_writes && w.h.kv.get(aside_key) == Some(first_aside), "reading the same fork needs no write")
+      let child = pr_device(seed, "u-alice", 3, lw_hash(losing), lw_seed(79), 80)
+      w.s1.routes.set("GET /lock/person", (200, pr_chains([[genesis, common, losing, child]])))
+      personal_station_read(w)
+      let still = w.core.personal_pinned()
+      pr_must(still.length() == 4 && lw_hash(still[3]) == lw_hash(winning), "the extended losing branch does not move the pin")
+      pr_must(w.h.kv.get(aside_key) == Some(base_codec::json_stringify(lw_codec([losing, child]))), "the extension is kept beside its parent")
+    }
+  }
+}

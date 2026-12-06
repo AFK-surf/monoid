@@ -1,0 +1,181 @@
+// personal-lock-elsewhere.test.ts: exercise dismissal and undo through the wire calls.
+
+import "base_codec"
+import "crypto"
+import "form"
+
+fn pe_roots_json(roots : Array[String]) -> base_codec::Json {
+  let values : Array[base_codec::Json] = []
+  for root in roots {
+    values.push(base_codec::json_str(root))
+  }
+  base_codec::json_arr(values)
+}
+
+fn pe_dismiss(world : PrWorld, id : Int, roots : Array[String]) -> Unit {
+  let params = base_codec::json_stringify(base_codec::json_obj([("sub", base_codec::json_str("u-alice")), ("roots", pe_roots_json(roots))]))
+  let _ = lw_call(world.core, id, "adb.personalNotMine", params)
+  pr_must(lw_ok(lw_frame(lw_frames(world.core), id)), "dismissal succeeded")
+}
+
+fn pe_undo(world : PrWorld, id : Int, batch : Int) -> Option[base_codec::Json] {
+  let _ = lw_call(world.core, id, "adb.personalNotMineUndo", "{\"sub\":\"u-alice\",\"batch\":" + batch.to_string() + "}")
+  lw_frame(lw_frames(world.core), id)
+}
+
+fn pe_current_batch(world : PrWorld) -> Int {
+  match world.core.personal_elsewhere_undoable() {
+    Some(n) => n
+    None => panic("the dismissal has an undo batch")
+  }
+}
+
+fn pe_world(name : String) -> PrWorld {
+  let seed = lw_seed(630)
+  let w = pr_world(name, seed, true)
+  let own = pl_genesis(seed, None)
+  pl_pin(w.core, [own])
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[own]])))
+  w
+}
+
+fn pe_read(world : PrWorld, others : Array[Array[form::Json]]) -> Unit {
+  world.s2.routes.set("GET /lock/person", (200, pr_chains(others)))
+  world.core.personal_read_soon(None, join=false)
+  let _ = world.rt.run_ready()
+}
+
+test "personal elsewhere: two batches of 32 roots leave the separate setup refusal in place" {
+  let world = pe_world("elsewhere-two-batches")
+  let others : Array[Array[form::Json]] = []
+  for i in 0..<64 {
+    others.push([lw_person_genesis(lw_seed(650 + i), "u-alice")])
+  }
+  let tofu = lw_hash(others[63][0])
+  let prior_rejected = base_codec::json_stringify(pe_roots_json([tofu]))
+  let rejected_key = personal_rejected_key("u-alice")
+  world.h.kv.set(rejected_key, prior_rejected)
+  let first : Array[Array[form::Json]] = []
+  for i in 0..<32 {
+    first.push(others[i])
+  }
+  pe_read(world, first)
+  let roots = world.core.personal_elsewhere_roots()
+  pr_must(roots.length() == 32, "all 32 first roots were offered")
+  pe_dismiss(world, 651, roots)
+
+  pe_read(world, others)
+  let next = world.core.personal_elsewhere_roots()
+  pr_must(next.length() == 31, "the 31 new roots are offered without the rejected setup")
+  for root in next {
+    pr_must(!roots.contains(root) && root != tofu, "a dismissed or rejected root is absent")
+  }
+  pe_dismiss(world, 652, next)
+  pe_read(world, others)
+  pr_must(world.core.personal_elsewhere_roots().length() == 0, "both batches remain dismissed")
+  pr_must(world.h.kv.get(rejected_key) == Some(prior_rejected), "dismissal does not change the setup refusal")
+}
+
+test "personal elsewhere: undo restores the root evicted at the dismissal cap" {
+  let world = pe_world("elsewhere-cap-undo")
+  let roots : Array[String] = []
+  for i in 0..<1024 {
+    roots.push(crypto::sha256_hex(i.to_string().to_bytes()))
+  }
+  let key = personal_not_mine_key("u-alice")
+  let original = pe_roots_json(roots)
+  world.h.kv.set(key, base_codec::json_stringify(base_codec::json_obj([("roots", original), ("last", base_codec::json_null())])))
+  let other = lw_person_genesis(lw_seed(1800), "u-alice")
+  pe_read(world, [[other]])
+  pr_must(world.core.personal_elsewhere_roots() == [lw_hash(other)], "the new root is offered")
+  pe_dismiss(world, 653, [lw_hash(other)])
+  pr_must(world.core.personal_elsewhere_roots().length() == 0, "the new root is dismissed")
+  pr_must(lw_ok(pe_undo(world, 654, pe_current_batch(world))), "the current undo succeeds")
+  pr_must(world.core.personal_elsewhere_roots() == [lw_hash(other)], "the new root is visible again")
+  match world.h.kv.get(key) {
+    Some(s) => match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => pr_must(base_codec::json_stringify(base_codec::json_get(j, "roots").unwrap_or(base_codec::json_null())) == base_codec::json_stringify(original), "undo restores the entire older list in order")
+      _ => panic("saved dismissal record is not JSON")
+    }
+    None => panic("saved dismissal record is missing")
+  }
+}
+
+test "personal elsewhere: undo batch numbers survive an undo and a restart" {
+  let first = pe_world("elsewhere-before-restart")
+  let a = lw_person_genesis(lw_seed(1900), "u-alice")
+  let b = lw_person_genesis(lw_seed(1901), "u-alice")
+  pe_read(first, [[a]])
+  pe_dismiss(first, 655, [lw_hash(a)])
+  let old = pe_current_batch(first)
+  pr_must(lw_ok(pe_undo(first, 656, old)), "undo the first press")
+  pe_read(first, [[b]])
+  pe_dismiss(first, 657, [lw_hash(b)])
+  let current = pe_current_batch(first)
+  pr_must(current > old, "a batch number is never reused")
+  pr_must(lw_err(pe_undo(first, 658, old)) == "personal_elsewhere_changed", "the earlier card fails")
+  let key = personal_not_mine_key("u-alice")
+  let restarted = pe_world("elsewhere-after-restart")
+  match first.h.kv.get(key) {
+    Some(record) => restarted.h.kv.set(key, record)
+    None => panic("the dismissal and its batch must be persisted together")
+  }
+  pe_read(restarted, [[b]])
+  pr_must(restarted.core.personal_elsewhere_roots().length() == 0, "the new dismissal survived restart")
+  pr_must(lw_err(pe_undo(restarted, 659, old)) == "personal_elsewhere_changed", "the earlier card still fails")
+  pr_must(lw_ok(pe_undo(restarted, 660, current)), "the current card still works")
+  pe_read(restarted, [[b]])
+  pr_must(restarted.core.personal_elsewhere_roots() == [lw_hash(b)], "only the current undo restores the root")
+}
+
+test "personal elsewhere: the vault topic offers setup beside a new notice after dismissal" {
+  let world = pe_world("elsewhere-vault-setup")
+  let a = lw_person_genesis(lw_seed(194), "u-alice")
+  let b = lw_person_genesis(lw_seed(195), "u-alice")
+  pe_read(world, [[a]])
+  let first = pt_topic(world.core, "vaults", LW_WS)
+  pr_must(base_codec::json_stringify(base_codec::json_get(first, "elsewhereRoots").unwrap_or(base_codec::json_null())) == base_codec::json_stringify(pe_roots_json([lw_hash(a)])), "the public topic shows the first root")
+  pr_must(!vj_true(first, "elsewhereSetup"), "the first notice offers approval only")
+  pe_dismiss(world, 661, [lw_hash(a)])
+  pe_read(world, [[a], [b]])
+  let next = pt_topic(world.core, "vaults", LW_WS)
+  let roots = base_codec::json_get(next, "elsewhereRoots").unwrap_or(base_codec::json_null())
+  pr_must(base_codec::json_stringify(roots) == base_codec::json_stringify(pe_roots_json([lw_hash(b)])), "the public topic shows only the new root")
+  pr_must(vj_true(next, "elsewhereSetup"), "the vault can be set up beside the new notice")
+  pr_must(base_codec::json_get(next, "elsewhereUndoBatch").is_some(), "the dismissal remains undoable")
+  let batch = pe_current_batch(world)
+  world.s1.routes.set("GET /lock/person", (200, pr_chains([[b]])))
+  pe_read(world, [[b]])
+  pr_must(world.core.personal_standing() == "replaced", "all the stations now hold the competing root")
+  let replaced = pt_topic(world.core, "vaults", LW_WS)
+  pr_must(vj_arr(base_codec::json_get(replaced, "elsewhereRoots")).length() == 0 && proto_str(replaced, "elsewhereText").is_none(), "the member notice is no longer shown")
+  pr_must(proto_str(replaced, "elsewhereUndoText").is_some(), "the replaced device still has an undo action")
+  pr_must(lw_ok(pe_undo(world, 662, batch)), "undo still succeeds after replacement")
+}
+
+test "personal elsewhere: a noisy station cannot consume another station's place in the root list" {
+  let world = pe_world("elsewhere-root-list")
+  let distinct = lw_person_genesis(lw_seed(218), "u-alice")
+  let many : Array[Array[form::Json]] = []
+  for i in 0..<40 {
+    many.push([lw_person_genesis(lw_seed(140 + i), "u-alice")])
+  }
+  world.s1.routes.set("GET /lock/person", (200, pr_chains([[distinct]])))
+  pe_read(world, many)
+  let roots = world.core.personal_elsewhere_roots()
+  pr_must(roots.length() == 32 && roots.contains(lw_hash(distinct)), "the other station's root is represented within the cap")
+}
+
+test "personal elsewhere: a root from a station off the roster is no longer offered" {
+  let world = pe_world("elsewhere-station-removed")
+  let own = pl_genesis(lw_seed(630), None)
+  let other = lw_person_genesis(lw_seed(196), "u-alice")
+  pe_read(world, [[other]])
+  pr_must(world.core.personal_elsewhere_roots() == [lw_hash(other)], "the listed station offers the root")
+  personal_keeper_view(world, LW_WS, [(LW_ST, 0.0)])
+  world.s1.routes.set("GET /lock/person", (200, pr_chains([[own]])))
+  world.core.personal_read_soon(None, join=false)
+  let _ = world.rt.run_ready()
+  pr_must(world.core.personal_elsewhere_roots().length() == 0, "the removed station's word does not show on the next read")
+  pr_must(world.core.personal_standing() == "member", "the original lock remains usable")
+}

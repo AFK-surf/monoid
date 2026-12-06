@@ -1210,13 +1210,18 @@ fn ClientCore::adb_personal(self : ClientCore) -> Array[base_codec::Json] {
         continue
       }
       seen_ids.push(ds[i].id)
-      let low = ascii_lower_trim(ds[i].label)
-      let kind = if low.starts_with("android ") || low.starts_with("ios ") { "phone" } else { "computer" }
+      let label = ds[i].label
+      let lower = ascii_lower(label)
+      let (name, named_phone) = match views::lock_named_device_parts(label, self.lang, self.cloud_origin) {
+        Some((_, app, machine, phone)) => (machine + " · " + app, phone)
+        None => (self.lock_device_text("app", label, false), false)
+      }
+      let kind = if named_phone || lower.starts_with("android ") || lower.starts_with("ios ") { "phone" } else { "computer" }
       approvers.push(base_codec::json_obj([
         ("id", base_codec::json_str(ds[i].id)),
         ("showing", base_codec::json_bool(showing_ids.contains(ds[i].id))),
         ("kind", base_codec::json_str(kind)),
-        ("nameText", base_codec::json_str(self.lock_device_text("app", ds[i].label, false))),
+        ("nameText", base_codec::json_str(name)),
       ]))
     }
   }

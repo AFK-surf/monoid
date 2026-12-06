@@ -1,0 +1,45 @@
+// personal-lock-elsewhere.test.ts: a refused genesis uses verified station evidence first.
+
+import "base_codec"
+
+test "personal lock conflict: station evidence decides first, then verified Cloud fallback" {
+  for fallback in ["station", "cloud", "broken", "empty"] {
+    let w = pr_world("personal-conflict-" + fallback, lw_seed(110), true)
+    let station_seed = lw_seed(111)
+    let remote_seed = lw_seed(112)
+    let station_lock = pp_genesis(station_seed, station_seed, station_seed)
+    let cloud_lock = pp_genesis(remote_seed, remote_seed, remote_seed)
+    let foreign = lw_person_genesis(lw_seed(113), "another@example.com")
+    let addr = LW_WS + "/" + LW_ST
+    w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+    w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+    let _ = lw_call(w.core, 730, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
+    let _ = w.rt.run_ready()
+    pr_must(w.cloud.asked.length() == 1 && w.cloud.asked[0].1 == "POST", "genesis goes to Cloud before stations")
+    let seen = if fallback == "station" { station_lock } else { foreign }
+    w.s1.routes.set("GET /lock/person", (200, pr_chains([[seen]])))
+    w.core.personal_read_soon(Some(addr), join=false)
+    let _ = w.rt.run_ready()
+    w.cloud.reply(409, base_codec::json_obj([("error", base_codec::json_str("lock_exists"))]))
+    if fallback == "station" {
+      pr_must(w.cloud.asked.length() == 1, "a verified station root avoids Cloud readback")
+    } else {
+      pr_must(w.cloud.asked.length() == 2 && w.cloud.asked[1].1 == "GET", "a station chain for a different account does not exclude Cloud fallback")
+      let entries = if fallback == "cloud" { [cloud_lock] } else if fallback == "broken" { [foreign] } else { [] }
+      w.cloud.reply(200, base_codec::json_obj([("entries", lw_codec(entries))]))
+    }
+    let reply = lw_frame(lw_frames(w.core), 730)
+    let held = fallback == "cloud" || fallback == "station"
+    pr_must(lw_err(reply) == (if held { "personal_begun" } else { "personal_unheld" }), "the refusal distinguishes verified evidence from an unknown root")
+    pr_must(w.core.personal_standing() == "outside" && w.core.personal_root().is_none(), "the conflict never pins a root on this device")
+    let people = vj_arr(base_codec::json_get(pt_topic(w.core, "adbShare", ""), "personal"))
+    pr_must(people.length() == 1, "the account is visible on ADB")
+    let approvers = vj_arr(base_codec::json_get(people[0], "approvers"))
+    if held {
+      let seed = if fallback == "station" { station_seed } else { remote_seed }
+      pr_must(approvers.length() == 1 && proto_str(approvers[0], "id") == Some(lw_pub_hex(seed)), "only the verified source's device may be asked")
+    } else {
+      pr_must(approvers.length() == 0, "unknown roots offer nobody for approval")
+    }
+  }
+}

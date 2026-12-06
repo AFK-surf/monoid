@@ -65,6 +65,18 @@ pub fn lock_device_label(label : String) -> Option[LockDeviceLabel] {
   }
 }
 
+/// The localized app and machine from a current or legacy device label.
+pub fn lock_named_device_parts(label : String, lang : String, origin : String) -> Option[(String, String, String, Bool)] {
+  match lock_device_label(label) {
+    Some(parts) => {
+      let brand = if parts.brand == "still.fail mbui" { i18n::product_of(origin).name } else { parts.brand }
+      let machine = if parts.machine.length() > 0 { parts.machine } else { i18n::tr(lang, "web-pages.security.unnamed") }
+      Some((parts.app + " " + brand, brand + device_app_words(lang, parts.app), machine, parts.app == "android" || parts.app == "ios"))
+    }
+    None => None
+  }
+}
+
 struct LockDeviceSeen {
   label : String
   at : Option[Double]
@@ -137,12 +149,8 @@ fn lock_device_row(
   } else {
     i18n::tr(lang, "web-pages.security.appDevice")
   }
-  let (group, app, name, phone) = match lock_device_label(label) {
-    Some(parts) => {
-      let brand = if parts.brand == "still.fail mbui" { i18n::product_of(origin).name } else { parts.brand }
-      let machine = if parts.machine.length() > 0 { parts.machine } else { i18n::tr(lang, "web-pages.security.unnamed") }
-      (parts.app + " " + brand, brand + device_app_words(lang, parts.app), machine, parts.app == "android" || parts.app == "ios")
-    }
+  let (group, app, name, phone) = match lock_named_device_parts(label, lang, origin) {
+    Some(parts) => parts
     None => ("", "", if label.length() > 0 { label } else { no_name }, false)
   }
   let used = if mine {

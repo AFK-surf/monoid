@@ -1,0 +1,314 @@
+// personal-full.test.ts and personal-calls-answer.test.ts.
+
+import "base_codec"
+import "effect"
+import "form"
+import "i18n"
+import "pair"
+import "protocol"
+import "sql"
+
+test "personal call: a full station gives the localized reset command for the exact account" {
+  for lang in ["en", "zh"] {
+    let rt = effect::Runtime::new()
+    let db = match sql::Sql::open(SimAccountDb::new(rt).sh, "personal-full-" + lang) {
+      sql::SqlResult::Ok(value) => value
+      sql::SqlResult::Err(e) => panic(e.to_string())
+    }
+    let station = LwStation::new(rt)
+    let addr = LW_WS + "/" + LW_ST
+    let core = ClientCore::new(LW_WS, addr, rt, db, station.transport(), fn() -> Unit {})
+    let email = "lin@example.com"
+    let _ = core.set_db_account_sub(email)
+    core.set_viewer(email, sub=email, role="owner")
+    core.membership.set_role(LW_WS, "owner")
+    let keys = lw_keys()
+    let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(ed25519_key_id(keys.a1_sign)))
+    core.lang = lang
+    let host = PlHost::new(lw_seed(79))
+    core.set_personal_host(host.host())
+    let me = "{\"user\":{\"sub\":\"" + email + "\",\"email\":\"" + email + "\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"role\":\"owner\"}]}"
+    let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+    let view = "{\"id\":\"" + LW_WS + "\",\"name\":\"A workspace\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Studio\"}]}"
+    let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view), base_codec::json_int64(1000L)])
+    let old = lw_person_genesis(lw_seed(80), email)
+    pr_must(core.load_person_lock_json(lw_codec([old]), email), "pin the previous root")
+    let cloud = LwCloud::new(rt)
+    cloud.wire(core)
+
+    let id = 710
+    let _ = lw_call(core, id, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
+    cloud.reply(200, base_codec::json_obj([]))
+    station.reply_any(409, "{\"code\":\"person_full\",\"error\":\"no room\"}")
+    let reply = lw_frame(lw_frames(core), id)
+    pr_must(lw_err(reply) == "person_full", "the station's refusal keeps its code")
+    let error = base_codec::json_get(reply.unwrap_or(base_codec::json_null()), "error").unwrap_or(base_codec::json_null())
+    let expected = i18n::tr_branded(lang, "core-misc.personal.full", core.cloud_origin, [("station", "Studio"), ("account", email)])
+    pr_must(proto_str(error, "message") == Some(expected), "the refusal gives the station, account and reset command in the reader's language")
+    pr_must(expected.contains("lock reset --person lin@example.com"), "the command names the account on the wire")
+  }
+}
+
+test "personal call: a delayed hello for an unknown account is refused with the later capability" {
+  let keys = pt_keys()
+  let seed = lw_seed(81)
+  let genesis = pp_genesis(seed, keys.a1_base, keys.a1_sign)
+  let (world, host, _fresh_host) = pp_world("personal-unknown-later", [genesis], seed, lw_seed(82))
+  let (_, trusted, dial, serve) = pt_link(world.rt, 0)
+  world.trusted.pair_serve(lw_pub_hex(keys.n_base), serve)
+  match base_codec::json_parse("{\"t\":\"hello\",\"v\":1,\"workspaces\":[],\"kind\":\"app\",\"label\":\"\",\"sign_key\":null,\"personal\":{\"subs\":[\"outside@example.com\"],\"later\":true}}") {
+    base_codec::JsonParseResult::Ok(hello) => dial.send(hello)
+    _ => panic("test hello must be JSON")
+  }
+  pt_settle(world.rt)
+  pr_must(trusted.sent.length() == 1, "refused before sending a code")
+  match base_codec::json_parse(trusted.sent[0]) {
+    base_codec::JsonParseResult::Ok(reply) => {
+      pr_must(proto_str(reply, "t") == Some("no") && proto_str(reply, "error") == Some("not_here"), "an unknown account cannot start approval")
+      pr_must(pair_jtrue(reply, "later"), "the refusal advertises delayed confirmation support")
+    }
+    _ => panic("the refusal must be JSON")
+  }
+  pr_must(host.asked.length() == 0 && world.t_cloud.asked.length() == 0, "no prompt or mutation")
+}
+
+test "personal call: a proved code with no personal key signs nothing" {
+  let keys = pt_keys()
+  let seed = lw_seed(101)
+  let genesis = pp_genesis(seed, keys.a1_base, keys.a1_sign)
+  let (world, host, _) = pp_world("personal-confirm-without-key", [genesis], seed, lw_seed(102))
+  let fresh = lw_pub_hex(keys.n_base)
+  let (_, trusted, dial, serve) = pt_link(world.rt, 0)
+  world.trusted.pair_serve(fresh, serve)
+  dial.send(ad_json("{\"t\":\"hello\",\"v\":1,\"workspaces\":[],\"kind\":\"app\",\"label\":\"\",\"sign_key\":null,\"personal\":{\"subs\":[\"u-alice\"],\"later\":true}}"))
+  pt_settle(world.rt)
+  pr_must(pt_any_sent(trusted, "\"t\":\"code\""), "the trusted device shows its code before receiving the key")
+  let session = pair::pair_session(fresh, lw_pub_hex(keys.a1_base), ["person:u-alice"])
+  let pake = pair::pake_start(pt_code(world.trusted), session, pt_random(8))
+  dial.send(base_codec::json_obj([("t", base_codec::json_str("pake")), ("y", base_codec::json_str(base_codec::hex_encode(pake.share())))]))
+  pt_settle(world.rt)
+  let answer = ad_json(trusted.sent[1])
+  pr_must(proto_str(answer, "t") == Some("pake"), "the trusted device answers the challenge")
+  let proof = match pair::pake_keys(pake, pair_unhex(proto_str(answer, "y")), pair::Side::New) {
+    Some(value) => value
+    None => panic("the trusted device must send a valid share")
+  }
+  pake.forget()
+  pr_must(pair::same_mac(proof.theirs, pair_unhex(proto_str(answer, "mac"))), "the trusted device proved the code")
+  dial.send(base_codec::json_obj([("t", base_codec::json_str("confirm")), ("mac", base_codec::json_str(base_codec::hex_encode(proof.mine))), ("later", base_codec::json_obj([("label", base_codec::json_str("Tablet"))]))]))
+  pt_settle(world.rt)
+  pr_must(pt_any_sent(trusted, "\"error\":\"denied\""), "a correct confirmation without a personal key is denied")
+  pr_must(host.asked.length() == 0 && world.t_cloud.asked.length() == 0 && world.trusted.personal_pinned().length() == 1, "no prompt, mutation, or admission")
+}
+
+test "personal call: a stale pre-CAS row is dismissed from ADB and Security" {
+  let seed = lw_seed(84)
+  let world = pr_world("personal-legacy-pending-views", seed, true)
+  let g = pl_genesis(seed, None)
+  let keep = pr_device(seed, "u-alice", 1, lw_hash(g), lw_seed(85), 86)
+  let head = pr_device(seed, "u-alice", 2, lw_hash(keep), lw_seed(87), 88)
+  let stale = pr_device_entry(seed, 2, lw_hash(keep), "device.remove", lw_seed(85))
+  let id = lw_hash(stale)
+  pl_pin(world.core, [g, keep, head])
+  world.h.kv.set(personal_pending_key("u-alice"), base_codec::json_stringify(base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str(id)), ("entry", form_to_codec(stale)), ("act", base_codec::json_str("removeDevice")), ("state", base_codec::json_str("waiting")), ("name", base_codec::json_str("Tablet")),
+  ])])))
+  world.s1.routes.set("GET /lock/person", (200, pr_chains([[g, keep, head]])))
+  world.s2.routes.set("GET /lock/person", (200, pr_chains([[g, keep, head]])))
+  world.core.personal_read_soon(None, join=false)
+  let _ = world.rt.run_ready()
+
+  world.core.personal_stations_changed()
+  let _ = world.rt.run_ready()
+  let adb = base_codec::json_stringify(pt_topic(world.core, "adbShare", ""))
+  let settings = base_codec::json_stringify(pt_topic(world.core, "lock", LW_WS))
+  pr_must(adb.contains(id) && adb.contains("\"state\":\"failed\""), "ADB projects the failed entry")
+  pr_must(settings.contains("own:" + id) && settings.contains("\"state\":\"failed\""), "Security projects the same failed entry")
+  let _ = lw_call(world.core, 711, "adb.personalPendingDismiss", "{\"sub\":\"u-alice\",\"id\":\"" + id + "\"}")
+  pr_must(lw_ok(lw_frame(lw_frames(world.core), 711)), "dismissed through the ADB call")
+  pr_must(!base_codec::json_stringify(pt_topic(world.core, "adbShare", "")).contains(id), "the ADB row is gone")
+  pr_must(!base_codec::json_stringify(pt_topic(world.core, "lock", LW_WS)).contains(id), "the Security row is gone")
+  pr_must(world.cloud.asked.length() == 0, "the old mutation never reaches Cloud")
+}
+
+test "personal call: an append backs off on Cloud 429 and retries the exact signed entry" {
+  let rt = effect::Runtime::new()
+  let seed = lw_seed(90)
+  let host = PlHost::new(seed)
+  host.id = Some(ed25519_key_id(seed))
+  let station = LwStation::new(rt)
+  let core = pl_core(rt, "personal-append-rate-limit", host, station, [])
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let genesis = pl_genesis(seed, None)
+  pl_pin(core, [genesis])
+  let _ = lw_call(core, 712, "lock.confirmSigner", "{\"workspace\":\"" + LW_WS + "\"}")
+  pr_must(cloud.asked.length() == 1, "one CAS request before rate limiting")
+  let append = cloud.asked[0].3
+  let limited = base_codec::json_obj([("error", base_codec::json_str("rate_limited"))])
+  cloud.reply(429, limited)
+  pr_must(cloud.asked.length() == 1 && station.seen.length() == 0, "the device waits without forwarding the uncommitted entry")
+  rt.advance(10000)
+  pr_must(cloud.asked.length() == 2, "one retry after the delay")
+  cloud.reply(429, limited)
+  pr_must(cloud.asked.length() == 2 && station.seen.length() == 0, "the second refusal also waits")
+  rt.advance(1500)
+  pr_must(cloud.asked.length() == 3 && cloud.asked[1].3 == append && cloud.asked[2].3 == append, "all three requests carry the same signed entry")
+  cloud.reply(200, base_codec::json_obj([]))
+  station.reply_any(200, "{}")
+  pr_must(lw_ok(lw_frame(lw_frames(core), 712)), "the committed retry finishes the call")
+  pr_must(host.asked.length() == 1 && core.personal_pinned().length() == 2, "one prompt and one append")
+}
+
+test "personal call: a silent Cloud genesis ends both calls and the next station read proceeds" {
+  let world = pr_world("personal-genesis-silent", lw_seed(91), true)
+  world.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  world.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+  let params = "{\"sub\":\"u-alice\"}"
+  let _ = lw_call(world.core, 713, "adb.personalOpen", params)
+  let _ = world.rt.run_ready()
+  let _ = lw_call(world.core, 714, "adb.personalOpen", params)
+  let _ = world.rt.run_ready()
+  pr_must(world.cloud.asked.length() == 1 && world.cloud.asked[0].1 == "POST", "the second begin waits")
+  world.rt.advance(CLOUD_WRITE_MS)
+  let replies = lw_frames(world.core)
+  pr_must(lw_err(lw_frame(replies, 713)).length() > 0, "the first call ends with an error")
+  pr_must(lw_err(lw_frame(replies, 714)) == "personal_unknown", "the concurrent begin must read again")
+  pr_must(world.cloud.asked.length() == 1, "one unconfirmed genesis")
+  pr_must(world.s1.count("POST /lock/person") + world.s2.count("POST /lock/person") == 0, "an unconfirmed genesis was not delivered")
+  pr_must(world.core.personal_standing() == "none", "nothing pinned")
+  let elsewhere = lw_person_genesis(lw_seed(92), "u-alice")
+  world.s1.routes.set("GET /lock/person", (200, pr_chains([[elsewhere]])))
+  world.core.personal_read_soon(None, join=false)
+  let _ = world.rt.run_ready()
+  pr_must(world.core.personal_standing() == "outside", "the next read can discover a lock")
+}
+
+test "personal call: ADB shows normalized approvers once per device when outside" {
+  let seed = lw_seed(93)
+  let genesis = pl_genesis(seed, None)
+  let phone_id = lw_pub_hex(lw_seed(95))
+  let android = lw_entry(seed, "person:u-alice", 1, Some(lw_hash(genesis)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(96)))), ("id", lw_s(phone_id)), ("label", lw_s("still.fail Android · Pixel 9")),
+  ]))
+  let duplicate = lw_entry(seed, "person:u-alice", 2, Some(lw_hash(android)), 2.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(97)))), ("id", lw_s(phone_id)), ("label", lw_s("Android Duplicate")),
+  ]))
+  for member in [false, true] {
+    let w = pr_world(if member { "personal-approvers-member" } else { "personal-approvers-outside" }, if member { seed } else { lw_seed(94) }, true)
+    w.core.lang = "en"
+    pl_pin(w.core, [genesis, android, duplicate])
+    let view = pt_topic(w.core, "adbShare", "")
+    let people = vj_arr(base_codec::json_get(view, "personal"))
+    pr_must(people.length() == 1, "the mounted account has an ADB row")
+    let approvers = vj_arr(base_codec::json_get(people[0], "approvers"))
+    if member {
+      pr_must(proto_str(people[0], "standing") == Some("member") && approvers.length() == 0, "members have no approvers")
+    } else {
+      pr_must(proto_str(people[0], "standing") == Some("outside") && approvers.length() == 2, "each trusted device appears once")
+      let phone = approvers[1]
+      pr_must(proto_str(phone, "id") == Some(phone_id) && proto_str(phone, "kind") == Some("phone"), "the branded Android label is a phone")
+      pr_must(proto_str(phone, "nameText") == Some("Pixel 9 · still.fail Android"), "the first device name is normalized")
+    }
+  }
+}
+
+test "personal call: grant signing after a ten-second prompt starts the signer CAS afterwards" {
+  let rt = effect::Runtime::new()
+  let station = LwStation::new(rt)
+  let (core, host) = ad_core(rt, "personal-grant-after-prompt", lw_seed(98), station, AdKept::new())
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let addr = ad_station()
+  core.station_memory_told(addr, "adb-grant", ad_grant("delayed", addr + "/chat", "pending", 1, []))
+  host.hold_unseal = true
+  let _ = lw_call(core, 715, "adb.decide", "{\"station\":\"" + addr + "\",\"request\":\"delayed\",\"scope\":\"hour\"}")
+  let _ = rt.run_ready()
+  pr_must(host.unseal_held.length() == 1 && host.asked.length() == 1, "one prompt is active")
+  rt.advance(10000)
+  pr_must(cloud.asked.length() == 0, "the Cloud deadline does not run during the prompt")
+  let resume = host.unseal_held[0]
+  host.unseal_held.clear()
+  resume()
+  let _ = rt.run_ready()
+  pr_must(cloud.asked.length() == 1 && cloud.asked[0].1 == "POST", "the signer is restated after the prompt")
+  let entry = pl_last_post(cloud)[0]
+  cloud.reply(200, base_codec::json_obj([]))
+  pr_must(station.seen[0].starts_with("POST /lock/person ") && station.seen[0].contains(base_codec::json_stringify(form_to_codec(entry))), "the Cloud-committed signer entry is sent to the station")
+  station.reply_any(200, "{}")
+  let grant = ad_last_ask(station)
+  pr_must(adb_str(grant, "op") == Some("decide") && base_codec::json_get(grant, "signed").is_some(), "the grant uses the same key after the restate")
+  ad_answer(station, 200, "{}")
+  pr_must(lw_ok(lw_frame(lw_frames(core), 715)), "grant answered after confirmation")
+  pr_must(host.asked.length() == 1, "no further prompt")
+}
+
+test "personal call: unsigned grants share one prompt and lend after the station accepts the signatures" {
+  let rt = effect::Runtime::new()
+  let station = LwStation::new(rt)
+  let (core, host) = ad_core(rt, "personal-grant-batch", lw_seed(99), station, AdKept::new())
+  let addr = ad_station()
+  let exp = rt.now() / 1000L + 600L
+  let ids = ["first", "second"]
+  let drafts : Array[base_codec::Json] = []
+  for id in ids {
+    drafts.push(ad_grant(id, addr + "/" + id, "granted", 1, [("scope", base_codec::json_str("hour")), ("exp", base_codec::json_int64(exp))]))
+  }
+  core.station_stream_opened(addr)
+  let _ = rt.run_ready()
+  pr_must(adb_str(ad_last_ask(station), "op") == Some("grants"), "the open station stream requests grants")
+  ad_answer(station, 200, base_codec::json_stringify(base_codec::json_obj([("grants", base_codec::json_arr(drafts)), ("signs", base_codec::json_bool(true))])))
+  let before = pt_topic(core, "adbShare", "")
+  pr_must(adb_int(before, "toConfirm") == Some(2L), "both unsigned grants need confirmation")
+  pr_must(vj_arr(base_codec::json_get(before, "wanted")).length() == 0, "nothing is lent yet")
+  let prompts = host.asked.length()
+  let _ = lw_call(core, 716, "adb.personalConfirm", "{}")
+  let _ = rt.run_ready()
+  let confirmed : Array[String] = []
+  for _ in ids {
+    let ask = ad_last_ask(station)
+    let id = adb_str(ask, "request").unwrap_or("")
+    pr_must(adb_str(ask, "op") == Some("sign") && ids.contains(id) && !confirmed.contains(id), "the station is asked to take each signature once")
+    confirmed.push(id)
+    let signed = ad_j(base_codec::json_get(ask, "signed"))
+    let receipt = ad_grant(id, addr + "/" + id, "granted", 1, [("scope", base_codec::json_str("hour")), ("exp", base_codec::json_int64(exp)), ("signed", signed)])
+    let devices = match core.adb_devices_of("u-alice") {
+      Some(value) => value
+      None => panic("the person's pin should contain the signing device")
+    }
+    pr_must(adb_grant_holds(receipt, addr, "u-alice", devices, rt.now() / 1000L) == Some(exp), "the signed receipt verifies on the person's lock")
+    ad_answer(station, 200, base_codec::json_stringify(base_codec::json_obj([("request", receipt)])))
+  }
+  let after = pt_topic(core, "adbShare", "")
+  pr_must(lw_ok(lw_frame(lw_frames(core), 716)), "the batch call completes")
+  pr_must(host.asked.length() == prompts + 1, "one prompt for both grants")
+  pr_must(adb_int(after, "toConfirm") == Some(0L), "both confirmations clear")
+  pr_must(base_codec::json_stringify(ad_j(base_codec::json_get(after, "wanted"))) == "[\"" + addr + "\"]", "the signed grants allow lending to this station")
+}
+
+test "personal begin: an existing signer and the vault box key use the same prompt" {
+  let (rt, core, host, cloud) = pm_begins_world("personal-begin-extra-key")
+  let seed = host.seed
+  host.id = Some(ed25519_key_id(seed))
+  let box = lw_seed(104)
+  host.extras.set("vault-box", box)
+  pr_must(core.personal_standing() == "none" && host.asked.length() == 0, "the signer already exists before the first lock begins")
+  let result : Array[Result[(Int, Array[Option[Bytes]]), protocol::CoreError]] = []
+  core.personal_seed_for_with_k(core.personal_fence(), "Confirm", ["vault-box"], fn(r : Result[(Int, Array[Option[Bytes]]), protocol::CoreError]) -> Unit { result.push(r) })
+  let _ = rt.run_ready()
+  pr_must(host.asked.length() == 1, "the signer and box key use one prompt")
+  pr_must(cloud.asked.length() == 1 && cloud.asked[0].1 == "POST", "the new lock goes through Cloud CAS")
+  cloud.reply(200, base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  pr_must(result.length() == 1 && core.personal_standing() == "member", "the device is a member after its genesis commits")
+  match result[0] {
+    Ok((handle, extra)) => {
+      pr_must(host.seeds.get(handle) == Some(seed), "the action receives its existing signer")
+      pr_must(extra == [Some(box)], "the action receives the box key from the joint read")
+      let key_host = host.host()
+      (key_host.release)(handle)
+    }
+    Err(e) => panic("begin and unseal failed: " + e.code)
+  }
+  pr_must(host.asked.length() == 1, "begin and unseal need no second prompt")
+}
