@@ -29,6 +29,10 @@ pub fn ProfilesOverviewMemo::clear(self : ProfilesOverviewMemo) -> Unit {
   self.scopes.clear()
 }
 
+pub fn ProfilesOverviewMemo::forget_scope(self : ProfilesOverviewMemo, ws : String) -> Unit {
+  self.scopes.remove(ws)
+}
+
 pub fn ProfilesOverviewMemo::forget_workspace(self : ProfilesOverviewMemo, ws : String) -> Unit {
   self.scopes.remove(ws)
   self.scopes.remove("")

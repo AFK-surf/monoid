@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync, zstdCompressSync } from "node:zlib";
 import { registerRestartTests } from "./live-contract-restart.mjs";
 import { registerBatchTest } from "./live-contract-batch.mjs";
+import { registerArchiveTest } from "./live-contract-archive.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -657,6 +658,13 @@ class Loopback {
     }
     if (method === "GET" && p === "/overview") return this.#json(res, 200, { id: STATION_ID, name: "Contract Station", online: true }, headers);
     if (method === "GET" && p === "/chats") {
+      if (url.searchParams.get("archived") === "1" && this.archive) {
+        this.archive(url.searchParams.get("page") ?? "").then(
+          page => this.#json(res, 200, page, headers),
+          err => res.destroy(err),
+        );
+        return;
+      }
       const kind = url.searchParams.get("shared") === "1" ? "shared"
         : url.searchParams.get("marks") === "1" && url.searchParams.get("own") === "1" ? "marks" : null;
       if (kind) {
@@ -1493,3 +1501,4 @@ for (const refused of [false, true]) {
 
 registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, untilFile, WS, STATION_ID, BUILD });
 registerBatchTest({ Loopback, Core, signedIn, onAbort, readAccountDb, STATION_ID, WS, BUILD });
+registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD });

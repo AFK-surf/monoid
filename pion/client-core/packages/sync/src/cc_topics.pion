@@ -8,6 +8,21 @@ import "protocol"
 /// One function per topic, routed by name and grouped by domain in the `cc_topics_*.pion` files.
 fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   match topic.name {
+    "newChat" | "pick" | "preset" | "shareIn" | "joinable" | "decisionForm" | "policyForm" | "agentEnvForm" | "profileFlow" | "connectFlow" => {
+      let outer = self.choose.record_reads
+      let reads : Map[String, Bool] = Map::new()
+      self.choose.record_reads = Some(reads)
+      let value = self.evaluate_view_topic_value(id, topic)
+      self.choose.record_reads = outer
+      self.choose.records_by_topic.set(protocol::topic_key(topic), reads)
+      value
+    }
+    _ => self.evaluate_view_topic_value(id, topic)
+  }
+}
+
+fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  match topic.name {
     "chats" => self.evaluate_chats_topic(id, topic)
     "chat" => self.evaluate_chat_topic(id, topic)
     "chatOutline" => self.evaluate_chat_outline_topic(id, topic)

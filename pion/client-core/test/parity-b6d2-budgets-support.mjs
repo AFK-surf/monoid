@@ -17,8 +17,9 @@ function pionc() {
 }
 
 export function buildPion(dir) {
+  if (process.env.PION_PARITY_BIN) return new Pion(process.env.PION_PARITY_BIN);
   const bin = path.join(dir, "parity_cli");
-  execFileSync(pionc(), ["build", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "inherit" });
+  execFileSync(pionc(), ["build", "--release", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "inherit" });
   return new Pion(bin);
 }
 

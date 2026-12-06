@@ -134,6 +134,13 @@ fn normalize_profile_input(input : base_codec::Json) -> base_codec::Json {
   }
 }
 
+fn OpEffect::changes_archive(self : OpEffect) -> Bool {
+  match self {
+    OpEffect::Session(_) | OpEffect::Thread(true) => true
+    _ => false
+  }
+}
+
 pub fn OpEffect::to_json(self : OpEffect) -> base_codec::Json {
   match self {
     OpEffect::None => base_codec::json_obj([("kind", base_codec::json_str("none"))])

@@ -227,14 +227,15 @@ fn upsert_chat_change_in_burst(
   payload : base_codec::Json,
   prior : Option[Array[base_codec::Json]] = None,
   place : Option[Double] = None,
+  replace : Bool = false,
 ) -> sql::SqlResult[ChatPut] {
   let cid = j_str(payload, "id")
-  let archived = match base_codec::json_get(payload, "archived") {
+  let archived = if replace { 1 } else { match base_codec::json_get(payload, "archived") {
     Some(base_codec::Json::Bool(true)) => 1
     Some(base_codec::Json::Obj(_)) => 1
     Some(base_codec::Json::Num(v, _)) => if v != 0.0 { 1 } else { 0 }
     _ => 0
-  }
+  } }
   let read = if archived == 0 && b.db.verified_tables.contains("chat_row") {
     "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json,r.key FROM chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id WHERE c.station=? AND c.archived=? AND c.id=?"
   } else { "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json FROM chat WHERE station = ? AND archived = ? AND id = ?" }
@@ -245,8 +246,9 @@ fn upsert_chat_change_in_burst(
       sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(rows[0]) } else { None }
     }
   }
+  let inherited = if replace { None } else { existing }
   let mut merged = payload
-  match existing {
+  match inherited {
     Some(r) => {
       match base_codec::json_parse(sql::col_text(r, 8)) {
         base_codec::JsonParseResult::Ok(prev_j) => {
@@ -266,7 +268,7 @@ fn upsert_chat_change_in_burst(
         base_codec::JsonParseResult::Err(_) => ()
       }
     }
-    None => ()
+    _ => ()
   }
   let ord = match place {
     Some(value) => value
@@ -288,7 +290,7 @@ fn upsert_chat_change_in_burst(
     None =>
     match j_opt_int64(merged, "pinnedAt") {
       Some(v) => Some(v)
-      None => match existing { Some(r) => sql::col_opt_int64(r, 3); None => None }
+      None => match inherited { Some(r) => sql::col_opt_int64(r, 3); None => None }
     }
   }
   let unread = match base_codec::json_get(merged, "unread") {
@@ -296,12 +298,12 @@ fn upsert_chat_change_in_burst(
     Some(base_codec::Json::Bool(false)) => Some(0.to_int64())
     Some(base_codec::Json::Num(v, _)) => Some(v.to_int64())
     Some(base_codec::Json::Null) => None
-    _ => match existing { Some(r) => sql::col_opt_int64(r, 1); None => None }
+    _ => match inherited { Some(r) => sql::col_opt_int64(r, 1); None => None }
   }
   let mine = match base_codec::json_get(merged, "mine") {
     Some(base_codec::Json::Bool(b)) => if b { 1 } else { 0 }
     Some(base_codec::Json::Num(v, _)) => v.to_int()
-    _ => match existing { Some(r) => sql::col_int(r, 2); None => 0 }
+    _ => match inherited { Some(r) => sql::col_int(r, 2); None => 0 }
   }
   let running = match base_codec::json_get(merged, "running") {
     Some(base_codec::Json::Bool(b)) => if b { 1 } else { 0 }
@@ -310,7 +312,7 @@ fn upsert_chat_change_in_burst(
     if base_codec::json_get(merged, "agents").is_some() {
       if agents_has_running(merged) { 1 } else { 0 }
     } else {
-      match existing { Some(r) => sql::col_int(r, 4); None => 0 }
+      match inherited { Some(r) => sql::col_int(r, 4); None => 0 }
     }
   }
   // Single source of truth: reuse `views::{is_led_subchat, undecided_of_row, row_state}` directly
@@ -372,7 +374,7 @@ fn upsert_chat_change_in_burst(
   let desk = match base_codec::json_get(merged, "desk") {
     Some(base_codec::Json::Bool(b)) => if b { 1 } else { 0 }
     Some(base_codec::Json::Num(v, _)) => v.to_int()
-    _ => match existing { Some(r) => sql::col_int(r, 7); None => 0 }
+    _ => match inherited { Some(r) => sql::col_int(r, 7); None => 0 }
   }
   // Strictly strip `"unread"` from `chat.json` (1:1 with `client/core-ts/src/db/chats.ts:128-129`).
   let raw = base_codec::json_stringify(j_without_keys(merged, ["unread"]))
