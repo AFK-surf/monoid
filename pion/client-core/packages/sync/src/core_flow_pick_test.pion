@@ -3,6 +3,7 @@ import "base_codec"
 import "effect"
 import "i18n"
 import "present"
+import "wire"
 
 fn flow_pick_params(of_name : String, fields : String = "") -> String {
   "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"" + of_name + "\"" + fields + "}"
@@ -157,4 +158,60 @@ test "core-flows: a chat's fast setting sends true and false while new chats omi
   ch_must(flow_pick_create(core, station, 32).contains("\"fast\":false"), "new chat sends an explicit Standard selection")
   let _ = ch_ok(core, 33, "newChat.pick", new_params + "null}")
   ch_must(!flow_pick_create(core, station, 34).contains("\"fast\""), "new chat omits account default speed")
+}
+
+test "core-flows: a remembered Ultrafast setting stays visible when its station loses model speeds" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let addr = ch_st("st1")
+  let selected = ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"speed\":\"ultrafast\""
+  let _ = ch_ok(core, 1, "pick.save", flow_pick_params("new", selected))
+  ch_must(flow_pick_create(core, station, 20).contains("\"speed\":\"ultrafast\""), "the selected configuration is used")
+  ch_overview(core, "st1", ch_ov1().replace("\"modelSpeeds\":true", "\"modelSpeeds\":false"))
+  sc_put_chat(core, addr, "s-1", 1.0, "s-1", #|{"id":"s-1","session":"s-1","thread":7,"agents":[{"key":"s-1","runtime":"codex","model":"gpt-6-astra","profile":"p2","fast":true}]}
+  )
+  let scope_name = "session:s-1"
+  let combos = present::cj_arr(ch_pick(core, 2, addr, scope_name), "combos")
+  let mut offered = false
+  for combo in combos {
+    if ch_s(combo, "speed") == "ultrafast" {
+      offered = ch_s(combo, "model") == "gpt-6-astra" && ch_s(combo, "selected") != "true"
+    }
+  }
+  ch_must(offered, "the unavailable remembered choice remains selectable")
+  let _ = ch_call(core, 3, "pick.save", flow_pick_params(scope_name, selected))
+  let _ = rt.run_ready()
+  let body = station.body_of("POST", "/sessions/s-1/settings")
+  ch_must(body.contains("\"fast\":false") && !body.contains("\"speed\""), "the old station receives the Standard switch")
+  station.answer("POST", "/sessions/s-1/settings", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(ch_text(ch_later(core, 3), ["ok", "notice"]) == i18n::tr("zh", "core-logic.choose.speed.ultrafast_changed"), "the caller hears why the speed changed")
+  ch_must(ch_pref(core, "choice:frequent").contains("\"speed\":\"ultrafast\""), "using Standard leaves the remembered setting intact")
+  let _ = ch_ok(core, 4, "pick.forget", flow_pick_params(scope_name, selected))
+  ch_must(!ch_pref(core, "choice:frequent").contains("\"speed\":\"ultrafast\""), "forgetting removes the remembered setting")
+}
+
+test "core-flows: Claude TUI changes an existing chat and a preset on supporting stations" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let addr = ch_st("st1")
+  ch_session(core)
+  let session = "session:s-1"
+  let _ = ch_call(core, 1, "pick.save", flow_pick_params(session, ",\"tui\":true"))
+  let _ = rt.run_ready()
+  ch_must(station.body_of("POST", "/sessions/s-1/settings").contains("\"tui\":true"), "an existing chat uses TUI")
+  station.answer("POST", "/sessions/s-1/settings", 200, "{}")
+  let _ = rt.run_ready()
+  let preset = "connect-new:preset"
+  let claude = ",\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\""
+  let _ = ch_ok(core, 2, "pick.save", flow_pick_params(preset, claude + ",\"tui\":true"))
+  ch_must(ch_text(ch_pick(core, 3, addr, preset), ["value", "tui"]) == "true", "a preset keeps TUI")
+  let _ = ch_ok(core, 4, "pick.save", flow_pick_params(preset, ",\"tui\":false"))
+  ch_must(ch_text(ch_pick(core, 5, addr, preset), ["value", "tui"]) != "true", "a preset can go back to Print")
+  ch_overview(core, "st1", ch_ov1().replace("\"claudeTui\":true", "\"claudeTui\":false"))
+  let _ = ch_refused(core, 6, "pick.save", flow_pick_params(session, ",\"tui\":true"))
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/sessions/s-1/settings") == 1, "an older station receives no unsupported TUI change")
 }

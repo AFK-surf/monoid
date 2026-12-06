@@ -15,25 +15,16 @@ fn first_sends_key(station : String, session : String) -> String {
   station_item_key(station, "first:" + session)
 }
 
-fn LocalOutbox::load_first_sends(self : LocalOutbox) -> Unit {
-  match self.db.all("SELECT station, session, json FROM first ORDER BY station, session") {
-    sql::SqlResult::Ok(rows) => {
-      for row in rows {
-        let station = sql::col_text(row, 0)
-        let session = sql::col_text(row, 1)
-        match base_codec::json_parse(sql::col_text(row, 2)) {
-          base_codec::JsonParseResult::Ok(raw) => match base_codec::json_get(raw, "queue") {
-            Some(base_codec::Json::Arr(queue)) if queue.length() > 0 => {
-              let first = FirstChatSends::{ station, session, queue, making: j_bool(raw, "making"), failed: proto_str(raw, "failed") }
-              self.first_sends.set(first_sends_key(station, session), first)
-            }
-            _ => ()
-          }
-          _ => ()
-        }
+fn LocalOutbox::read_first_sends(self : LocalOutbox, station : String, session : String, saved : String) -> Unit {
+  match base_codec::json_parse(saved) {
+    base_codec::JsonParseResult::Ok(raw) => match base_codec::json_get(raw, "queue") {
+      Some(base_codec::Json::Arr(queue)) if queue.length() > 0 => {
+        let first = FirstChatSends::{ station, session, queue, making: j_bool(raw, "making"), failed: proto_str(raw, "failed") }
+        self.first_sends.set(first_sends_key(station, session), first)
       }
+      _ => ()
     }
-    sql::SqlResult::Err(e) => (self.on_error)("sql_error", e.to_string())
+    _ => ()
   }
 }
 
@@ -81,6 +72,12 @@ fn LocalOutbox::queue_first_send(self : LocalOutbox, rt : effect::Runtime, stati
     None => ()
   }
   let key = first_sends_key(station, session)
+  if self.pending_load_failed && self.first_sends.get(key).is_none() {
+    match self.db.all("SELECT json FROM first WHERE station = ? AND session = ?", params=[base_codec::json_str(station), base_codec::json_str(session)]) {
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { self.read_first_sends(station, session, sql::col_text(rows[0], 0)) }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
   let queue = match self.first_sends.get(key) {
     Some(first) => queue_marked(first.queue, "sending", None, false)
     None => []

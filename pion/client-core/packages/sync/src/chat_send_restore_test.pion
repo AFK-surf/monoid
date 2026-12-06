@@ -2,6 +2,7 @@
 import "base_codec"
 import "effect"
 import "sql"
+import "store"
 import "shell"
 import "present"
 
@@ -85,11 +86,14 @@ fn restore_first_db(rt : effect::Runtime) -> SimAccountDb {
       let params = present::cj_arr(args, "params")
       match statement {
         "INSERT OR REPLACE INTO first (station, session, json) VALUES (?, ?, ?)" =>
-        stored.set(p_str(params, 0) + "/" + p_str(params, 1), base_codec::json_arr(params))
+        stored.set(p_str(params, 0) + "/" + p_str(params, 1), base_codec::json_arr([params[1], params[0], params[2], base_codec::json_int(1)]))
         "DELETE FROM first WHERE station = ? AND session = ?" =>
         stored.remove(p_str(params, 0) + "/" + p_str(params, 1))
-        "SELECT station, session, json FROM first ORDER BY station, session" => {
-          let rows : Array[base_codec::Json] = []
+        s if s == store::sql_pending_all() => {
+          let rows = match backing.answer(op, args) {
+            shell::AskResult::Ok(base_codec::Json::Arr(rows)) => rows
+            err => return err
+          }
           for key in stored.keys() {
             rows.push(stored.get(key).unwrap_or(base_codec::json_null()))
           }

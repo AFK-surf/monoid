@@ -500,6 +500,10 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
   self.pending_load_failed = !all_pending_ok
   for i in 0..<prows.length() {
     let pr = prows[i]
+    if pr.first_send {
+      self.read_first_sends(pr.station, pr.key, pr.json)
+      continue
+    }
     let mut dup = false
     for k in 0..<self.queued_pending.length() {
       if self.queued_pending[k].station == pr.station && self.queued_pending[k].client_key == pr.key {
@@ -614,7 +618,6 @@ pub fn LocalOutbox::load_from_db(self : LocalOutbox) -> sql::SqlResult[Int] {
   }
   let restored = self.load_outbox_rows(rows)
   self.load_pending_and_changing()
-  self.load_first_sends()
   sql::SqlResult::Ok(restored)
 }
 

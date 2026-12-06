@@ -649,20 +649,7 @@ pub fn LocalOutbox::apply_op(
 
 fn LocalOutbox::rollback_overlay(self : LocalOutbox, rt : effect::Runtime, ov : ChangingOverlay, code : String, recovery : String) -> Unit {
   let _ = self.remove_queued_overlay(ov.station, ov.op_id)
-  if ov.op_kind == "chat.archive" || ov.op_kind == "chat.unarchive" || ov.op_kind == "archive" {
-    let rk = archive_row_key(ov.station, ov.resolved_thread, ov.resolved_session, ov.chat_id)
-    let mut still_used = false
-    for kv in self.queued_overlays {
-      if kv.station == ov.station && (kv.op_kind == "chat.archive" || kv.op_kind == "chat.unarchive" || kv.op_kind == "archive") &&
-      archive_row_key(kv.station, kv.resolved_thread, kv.resolved_session, kv.chat_id) == rk {
-        still_used = true
-        break
-      }
-    }
-    if !still_used {
-      self.remove_archive_row(rk)
-    }
-  }
+  // Undo may be tried again after the station has removed its row.
   let burst = sql::Burst::new(self.db)
   let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match b.run(sql_changing_delete(), params=[base_codec::json_str(ov.station), base_codec::json_int(ov.op_id)]) {

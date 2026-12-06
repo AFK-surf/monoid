@@ -122,7 +122,7 @@ pub fn sql_pending_by_station() -> String {
 }
 
 pub fn sql_pending_all() -> String {
-  "SELECT key, station, json FROM pending ORDER BY station, key"
+  "SELECT key, station, json, 0 AS first_send FROM pending UNION ALL SELECT session, station, json, 1 FROM first ORDER BY station, key"
 }
 
 pub fn sql_draft_one() -> String {
@@ -245,6 +245,7 @@ pub struct PendingRow {
   pub key : String
   pub station : String
   pub json : String
+  pub first_send : Bool
 }
 
 pub struct DraftRow {
@@ -534,23 +535,9 @@ pub fn list_all_outbox(db : sql::Sql) -> sql::SqlResult[Array[OutboxRow]] {
   }
 }
 
-/// List all local pending-chat overlays across all stations.
+/// Read both pending queues in one startup query.
 pub fn list_all_pending(db : sql::Sql) -> sql::SqlResult[Array[PendingRow]] {
-  match db.all(sql_pending_all()) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[PendingRow] = []
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.push(PendingRow::{
-          key: sql::col_text(r, 0),
-          station: sql::col_text(r, 1),
-          json: sql::col_text(r, 2),
-        })
-      }
-      sql::SqlResult::Ok(out)
-    }
-  }
+  read_pending_rows(db.all(sql_pending_all()))
 }
 
 /// List all local optimistic `changing` overlays across all stations.
@@ -610,6 +597,7 @@ fn read_pending_rows(result : sql::SqlResult[Array[Array[base_codec::Json]]]) ->
           key: sql::col_text(r, 0),
           station: sql::col_text(r, 1),
           json: sql::col_text(r, 2),
+          first_send: sql::col_int(r, 3) == 1,
         })
       }
       sql::SqlResult::Ok(out)
