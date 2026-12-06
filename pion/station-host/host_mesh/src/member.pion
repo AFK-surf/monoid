@@ -186,7 +186,7 @@ pub fn MemberQueue::try_take(self : MemberQueue) -> Option[MemberNote] {
   }
 }
 
-fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
+pub fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
   let mut told_key : Option[String] = None
   let mut told_to_key : Option[String] = None
   match note {

@@ -622,7 +622,9 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   await new Promise((r) => setTimeout(r, 40));
   // Turn 2 starts while Turn 1 card creation is still blocked -> FIFO gate ensures Turn 2 opens a 2nd independent card!
   const open3 = ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "working", args: [{ channel: "oc_flat", threadTs: flatThread.threadTs }, flatThread.threadTs, "Turn 2", pageUrl] });
-  await new Promise((r) => setTimeout(r, 40));
+  // Wait past the 1s Feishu status-card throttle window (`station/src/feishu/status.ts` MIN_INTERVAL_MS = 1000)
+  // before releasing `hold2` so queued `mid2` ("Reading files") flushes instead of being superseded by `done2`.
+  await new Promise((r) => setTimeout(r, 1050));
   hold2.release();
   await Promise.all([open2, mid2, done2, open3]);
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-flat", origin: host.id }, op: "post", args: [flatThread, "Turn 2 reply", [], null] });
