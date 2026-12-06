@@ -67,15 +67,15 @@ test("blackbox HTTP: GET /vault/cross-uses & POST /vault/browses enforce RBAC, l
       assert.ok(Array.isArray(cu.json?.uses ?? cu.json), cu.text);
     }
 
-    // 2. POST /vault/browses: viewer refused 403; unlocked workspace refused 409 vault_needs_lock.
+    // 2. POST /vault/browses: viewer refused 403; enrolled unlocked workspace (personalVaultLock) refuses invalid/unknown request with 409 vault_refused.
     assert.equal((await ask(homeViewer, "POST", "/vault/browses", {})).status, 403);
     const b1 = await ask(homeOwner, "POST", "/vault/browses", { request: "req-1" });
     assert.equal(b1.status, 409, b1.text);
-    assert.equal(b1.json?.code, "vault_needs_lock");
+    assert.equal(b1.json?.code, "vault_refused");
 
     const b2 = await ask(joinedOwner, "POST", "/vault/browses", { request: "req-1" });
     assert.equal(b2.status, 409, b2.text);
-    assert.equal(b2.json?.code, "vault_needs_lock");
+    assert.equal(b2.json?.code, "vault_refused");
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

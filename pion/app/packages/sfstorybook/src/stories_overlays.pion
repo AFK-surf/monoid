@@ -398,7 +398,7 @@ fn stories_overlays(tips : sf::TipLayer) -> Array[Story] {
                   }, tone=.Primary, loc="src/sfstorybook/stories_overlays.mbt:566:29-569:45@stillfail")
                   |> ignore
                 }, from=sf::Anchor::Node(b))
-              }, icon=fn() { icon }, end="chevron-right", loc="src/sfstorybook/stories_overlays.mbt:557:23-574:66@stillfail")
+              }, icon=fn() { icon }, end="chevron-right", last=fn() { name == "Gemini" }, loc="src/sfstorybook/stories_overlays.mbt:557:23-574:66@stillfail")
             }
           }, from=sf::Anchor::Node(b))
         }, loc="src/sfstorybook/stories_overlays.mbt:551:15-579:17@stillfail")

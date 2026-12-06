@@ -56,17 +56,20 @@ test("blackbox HTTP: /vault/boxes & /vault/items enforce RBAC, lock gating & mal
     assert.equal((await ask(viewer, "PUT", "/vault/boxes", {})).status, 403);
     assert.equal((await ask(viewer, "PUT", "/vault/items", {})).status, 403);
 
-    // 2. GET /vault/boxes & GET /vault/items respond deterministically (409 vault_needs_lock or 200).
+    // 2. GET /vault/boxes returns 200 with personal-lock metadata; GET /vault/items?vault=v1 returns 404 vault_unknown.
     const boxes = await ask(owner, "GET", "/vault/boxes");
-    assert.ok(boxes.status === 409 || boxes.status === 200, boxes.text);
+    assert.equal(boxes.status, 200, boxes.text);
+    assert.ok(Array.isArray(boxes.json?.boxes), boxes.text);
     const items = await ask(owner, "GET", "/vault/items?vault=v1");
-    assert.ok(items.status === 409 || items.status === 400 || items.status === 200, items.text);
+    assert.equal(items.status, 404, items.text);
+    assert.equal(items.json?.code, "vault_unknown", items.text);
 
-    // 3. PUT /vault/boxes & PUT /vault/items with invalid/unlocked bodies reject cleanly (400/409).
+    // 3. PUT /vault/boxes rejects invalid cert (400/409); PUT /vault/items for unknown vault returns 404 vault_unknown.
     const putBox = await ask(owner, "PUT", "/vault/boxes", { cert: "invalid" });
     assert.ok(putBox.status === 400 || putBox.status === 409, putBox.text);
     const putItem = await ask(owner, "PUT", "/vault/items", { vault: "v1", id: "i1" });
-    assert.ok(putItem.status === 400 || putItem.status === 409, putItem.text);
+    assert.equal(putItem.status, 404, putItem.text);
+    assert.equal(putItem.json?.code, "vault_unknown", putItem.text);
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

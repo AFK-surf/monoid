@@ -76,8 +76,8 @@ const NOT_HELD_ASKS: Record<string, string> = {
 /// reads, KB rounded up to a multiple of 8.
 const OVER_READ: Record<string, number> = {
   "stationPart archiving": 16,
-  // (+profileDisabledModels on station overviews crossed 32.0 KB, 2026-12-01)
-  "stationPart machineLogins": 40,
+  // (profiles / machineLogins read overviewProfiled instead of whole overview, 40 -> 24 KB, 2026-12-07)
+  "stationPart machineLogins": 24,
   "stationPart logins": 40,
   "stationPart updates": 40,
   chats: 80,
@@ -91,8 +91,8 @@ const OVER_READ: Record<string, number> = {
   connect: 216,
   connectCandidates: 112,
   newChat: 40,
-  // (+disabledRuntimes on station overviews crossed 144.0 KB, 2026-11-26)
-  pick: 152,
+  // (other stations read overviewProfiled instead of whole overview, 152 -> 96 KB, 2026-12-07)
+  pick: 96,
   settings: 40,
   // (+the chat's agent in the Slack thread it posts to, a second thread in its session's detail, real-size.ts `detailOf`:
   // what makes its chat read what it said there from its history; crossed 40.0 KB, 2026-12-03)
@@ -150,7 +150,7 @@ const GROWS: Record<string, Partial<Record<Knob, number>>> = {
   "start 大屏/idle": { chats: 1144, stations: 1192 },
   "stationPart archiving": { people: 16 },
   "stationPart automaticDecisions": { people: 16 },
-  "stationPart machineLogins": { profiles: 64 },
+  "stationPart machineLogins": { profiles: 48 },
   "stationPart logins": { profiles: 64 },
   "stationPart updates": { profiles: 64 },
   profiles: { profiles: 80, stations: 96 },
@@ -158,10 +158,8 @@ const GROWS: Record<string, Partial<Record<Knob, number>>> = {
   profile: { profiles: 200, stations: 216 },
   "profile key": { profiles: 200, stations: 216 },
   newChat: { profiles: 64 },
-  // (merged #7744 acceptAutoChats + #7730 startsOnStations across 15 station overviews crossed 416.0 KB, 2026-11-20;
-  // +mcpServers on station overviews crossed 424.0 KB to 424.3 KB, 2026-11-26; each connect's autoModels and an
-  // automatic run crossed 272 KB to 273.9 KB and 432 KB to 435.2 KB, 2026-12-05)
-  pick: { profiles: 280, stations: 440 },
+  // (other stations read overviewProfiled instead of whole overview, 280/440 -> 216/240 KB, 2026-12-07)
+  pick: { profiles: 216, stations: 240 },
   settings: { stations: 96 },
   history: { profiles: 72 },
   agentCard: { profiles: 72 },

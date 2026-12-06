@@ -435,7 +435,7 @@ fn dispatch_connect_inbound(
       false
     }
     Local => {
-      let v = handle_connect_inbound(w, db, owner, ev)
+      let v = handle_connect_inbound(Some(w), db, owner, ev)
       if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, v) }
       v
     }

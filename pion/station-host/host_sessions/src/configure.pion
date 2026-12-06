@@ -238,9 +238,12 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   let repick = prop(change,"repick") is Bool(true)
   let asked_profile = match base_codec::json_get(change,"profile") { Some(Str(p)) => p; _ => "" }
   let profiles = base_codec::json_get(change,"profiles")
-  let named = if repick { "" } else if asked_profile != "" { asked_profile } else {
+  // Match TS `accounts.ts:1366-1368` & `lifecycle.ts:407,436`: an explicit single-element `profiles` or `profile`
+  // pins that account even if `repick: true` is also supplied; `repick: true` alone preserves an unpinned subset.
+  let single_asked = if asked_profile != "" { asked_profile } else {
     match profiles { Some(Arr(xs)) if xs.length() == 1 => match xs[0] { Str(p) => p; _ => "" }; _ => "" }
   }
+  let named = if single_asked != "" { single_asked } else { "" }
   let model_text = match model { Str(m) => optional(m); _ => None }
   let moved = runtime != was
   // (the logins it may run on when more than one: those asked, else those kept; a login of them alone is chosen)
@@ -262,11 +265,17 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     }
     (pick.run)(runtime,model_text,"")
   }
-  let pinned = asked_profile != "" || (match profiles { Some(Arr(xs)) => xs.length() == 1; _ => false })
+  let pinned = single_asked != ""
   let profiles_json = match profiles {
     Some(Arr(xs)) if xs.length() > 0 => base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(xs)))
     Some(_) => base_codec::json_null()
-    None => if pinned { base_codec::json_str(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(asked_profile)]))) } else { base_codec::json_null() }
+    None => if pinned {
+      base_codec::json_str(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(asked_profile)])))
+    } else if repick && !pinned_now && pool.length() > 1 {
+      sql_db::row_val(row, "profiles")
+    } else {
+      base_codec::json_null()
+    }
   }
   if moved {
     let profile = choose(false)?
@@ -291,7 +300,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
       // (a model its login does not serve: another of those it may run on, its list and pin as they were)
       if current != profile.id { let _ = t.run("UPDATE sessions SET profile=?1 WHERE key=?2",[base_codec::json_str(profile.id),k])? }
     } else {
-      let _ = t.run("UPDATE sessions SET profile=?1,profile_pinned=?2,profiles=?3 WHERE key=?4",[base_codec::json_str(profile.id),base_codec::json_int(if pinned && !repick { 1 } else { 0 }),if repick { base_codec::json_null() } else { profiles_json },k])?
+      let _ = t.run("UPDATE sessions SET profile=?1,profile_pinned=?2,profiles=?3 WHERE key=?4",[base_codec::json_str(profile.id),base_codec::json_int(if pinned { 1 } else { 0 }),profiles_json,k])?
     }
   }
   if base_codec::json_get(change,"model").is_some() || base_codec::json_get(change,"effort").is_some() {

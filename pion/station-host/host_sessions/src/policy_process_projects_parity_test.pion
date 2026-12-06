@@ -380,4 +380,151 @@ test "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurr
   debug_assert(writes == 0L, "unrelated update must not rewrite process_job_rows, got " + writes.to_string())
   debug_assert(pji_list_tuples(udb) == pji_raw_oracle(udb), "post-unrelated oracle")
   let _ = udb.close()
+
+  // 5. Readiness check and process groups share one WAL read snapshot (`process-jobs-index.test.ts:110-141`).
+  let sdir = station_sys::tmpdir() + "/pji-snap-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(sdir), "mkdir snap")
+  let spath = sdir + "/stillfail.db"
+  let sdb = match sql_db::Db::create(spath) { Ok(d) => d; Err(e) => panic(e.message) }
+  let old = match sql_db::Db::attach(spath) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(sdb, 1).is_ok(), "init snap")
+  let _ = sdb.exec("DROP TABLE IF EXISTS process_job_meta; DROP TABLE IF EXISTS process_job_rows; DROP TABLE IF EXISTS process_job_replaced")
+  debug_assert(sdb.run(add_sql, [base_codec::json_int(1), base_codec::json_str("first"), base_codec::json_str("first"), base_codec::json_str("one"), base_codec::json_str("running"), base_codec::json_int(1), base_codec::json_str("first"), base_codec::json_null(), base_codec::json_int(1)]).is_ok(), "seed first")
+  debug_assert(builders_legacy::process_jobs_install(sdb).is_ok(), "install snap")
+  pji_finish(sdb, 10)
+  let mut mutated = false
+  sdb.set_query_observer(Some(fn(sql : String, _ : Array[base_codec::Json], _ : Int, _ : Int) -> Unit {
+    if !mutated && sql.starts_with("SELECT version, complete FROM process_job_meta") {
+      mutated = true
+      debug_assert(old.exec("UPDATE jobs SET pgid = NULL WHERE id = 'first'").is_ok(), "old update first")
+      debug_assert(old.run(add_sql, [base_codec::json_int(2), base_codec::json_str("later"), base_codec::json_str("later"), base_codec::json_str("two"), base_codec::json_str("running"), base_codec::json_int(2), base_codec::json_str("later"), base_codec::json_null(), base_codec::json_int(2)]).is_ok(), "old insert later")
+    }
+  }))
+  let snap1 = match station_store::list_process_jobs(sdb) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  sdb.set_query_observer(None)
+  debug_assert(mutated, "observer fired on process_job_meta read")
+  debug_assert(snap1.length() == 1 && snap1[0].id == "first", "first call sees consistent snapshot [first]")
+  let snap2 = match station_store::list_process_jobs(sdb) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  debug_assert(snap2.length() == 1 && snap2[0].id == "later", "second call sees committed [later]")
+  let _ = old.close()
+  let _ = sdb.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(sdir)
+}
+
+// Mirrors `station/test/projects-classification.test.ts:667-760,965-978`:
+// reader emits project/projectLocked/tags/proposal, R4/R5 origin-lock isolation,
+// and dismiss with markCross:true preserves existing locked project.
+test "parity(projects-classification): reader project/projectLocked/tags/proposal, R4/R5 origin isolation, and dismiss markCross on locked chat" {
+  let db = si_open_store()
+  debug_assert(read_indexes(db).is_ok(), "install read indexes")
+  // Seed sessions & home threads: sNone (NULL), sCross (""), sNamed ("still.fail", locked=1),
+  // sOwn (home="Own" lock=0, origin="Origin" lock=1), sNullLocked (home=NULL lock=1, origin="Origin" lock=0).
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      " ('sNone','chat','thread','claude','cc','/w/1','t1',10,10,'ws-1')," +
+      " ('sCross','chat','thread','claude','cc','/w/2','t2',20,20,'ws-1')," +
+      " ('sNamed','chat','thread','claude','cc','/w/3','t3',30,30,'ws-1')," +
+      " ('sOwn','chat','thread','claude','cc','/w/4','t4',40,40,'ws-1')," +
+      " ('sNullLocked','chat','thread','claude','cc','/w/5','t5',50,50,'ws-1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,project,project_locked,tags,created_at) VALUES" +
+      " (1,'chat','CHAT','1.1','sNone',NULL,0,NULL,10)," +
+      " (2,'chat','CHAT','2.1','sCross','',0,'[\"misc\"]',20)," +
+      " (3,'chat','CHAT','3.1','sNamed','still.fail',1,'[\"backend\",\"pr1\"]',30)," +
+      " (4,'chat','CHAT','4.1','sOwn','Own',0,NULL,40)," +
+      " (5,'slack','C-R4','1700000001.000100',NULL,'Origin',1,NULL,41)," +
+      " (6,'chat','CHAT','5.1','sNullLocked',NULL,1,NULL,50)," +
+      " (7,'slack','C-R5','1700000002.000100',NULL,'Origin',0,NULL,51);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      " (1,'sNone','chat',10),(2,'sCross','chat',20),(3,'sNamed','chat',30)," +
+      " (4,'sOwn','chat',40),(5,'sOwn','slack',41),(6,'sNullLocked','chat',50),(7,'sNullLocked','slack',51);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,proposal,at) VALUES" +
+      " (3,1,'message','3.2','agent','sNamed','propose','{\"id\":\"p1\",\"name\":\"new-proj\",\"status\":\"pending\",\"note\":\"New project note\",\"refs\":[\"https://github.com/AFK-surf/monoid\"]}',35);",
+    ).is_ok(),
+    "seed classification fixture",
+  )
+
+  let viewer = base_codec::json_obj([
+    ("sub", base_codec::json_str("u1")),
+    ("email", base_codec::json_str("ada@example.com")),
+    ("name", base_codec::json_str("Ada")),
+    ("role", base_codec::json_str("member")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("device", base_codec::json_str("d1")),
+  ])
+  let ask = base_codec::json_obj([
+    ("args", base_codec::json_obj([
+      ("viewer", viewer),
+      ("archived", base_codec::json_bool(false)),
+      ("words", base_codec::json_obj([])),
+    ])),
+  ])
+  let sh_dir = station_sys::tmpdir() + "/pc-sh-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(sh_dir), "mkdir sh_dir")
+  debug_assert(host_native::acquire_shell(sh_dir + "/shell"), "acquire_shell")
+  let chats_val = match readops_chats::viewer_chat_list(db, builders_core::ShellClient::new(), sh_dir, "/", ask) {
+    Ok(v) => v
+    Err(e) => {
+      host_native::release_shell()
+      panic("viewer_chat_list failed: " + readops_core::read_error_message(e))
+    }
+  }
+  host_native::release_shell()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(sh_dir)
+  let by_id : Map[String, base_codec::Json] = Map::new()
+  match chats_val {
+    Arr(xs) => {
+      for row in xs {
+        let cid = field(row, "id")
+        if cid != "" { by_id.set(cid, row) }
+      }
+    }
+    _ => panic("expected array from shared_chats")
+  }
+  // sNone: no project, no tags
+  let r_none = by_id.get("sNone").unwrap_or(base_codec::json_null())
+  debug_assert(base_codec::json_get(r_none, "project").is_none(), "sNone omits project")
+  debug_assert(base_codec::json_get(r_none, "tags").is_none(), "sNone omits tags")
+  // sCross: project == "", tags == ["misc"]
+  let r_cross = by_id.get("sCross").unwrap_or(base_codec::json_null())
+  debug_assert(field(r_cross, "project") == "", "sCross project empty string")
+  // sNamed: project == "still.fail", projectLocked == true
+  let r_named = by_id.get("sNamed").unwrap_or(base_codec::json_null())
+  debug_assert(field(r_named, "project") == "still.fail", "sNamed project")
+  debug_assert(prop(r_named, "projectLocked") is Bool(true), "sNamed projectLocked true")
+  // R4 Item 4: own unlocked thread ("Own") MUST NOT inherit projectLocked=true from locked Slack origin ("Origin").
+  let r_own = by_id.get("sOwn").unwrap_or(base_codec::json_null())
+  debug_assert(field(r_own, "project") == "Own", "R4 own project wins: " + base_codec::json_stringify(r_own))
+  debug_assert(!(prop(r_own, "projectLocked") is Bool(true)), "R4 unlocked own must not inherit projectLocked=true")
+  // R5 Item 6: own NULL+locked thread MUST NOT inherit "Origin" from unlocked Slack origin, and MUST emit projectLocked=true.
+  let r_null_locked = by_id.get("sNullLocked").unwrap_or(base_codec::json_null())
+  debug_assert(base_codec::json_get(r_null_locked, "project").is_none(), "R5 NULL+locked must not inherit origin project: " + base_codec::json_stringify(r_null_locked))
+  debug_assert(prop(r_null_locked, "projectLocked") is Bool(true), "R5 NULL+locked emits projectLocked=true")
+
+  // Dismissing a proposal with markCross=true on already classified & locked thread preserves project & project_locked=1.
+  let dismiss_res = match resolve_proposal_in_db(
+    db,
+    "3",
+    "1",
+    base_codec::json_int(3),
+    base_codec::json_int(1),
+    "dismiss",
+    None,
+    None,
+    None,
+    None,
+    true,
+    "ada@example.com",
+    100L,
+  ) {
+    Ok(v) => v
+    Err((_, e)) => panic("resolve_proposal_in_db dismiss failed: " + e)
+  }
+  debug_assert(field(dismiss_res.proposal, "status") == "dismissed", "proposal dismissed")
+  let t3 = match db.first("SELECT project, project_locked FROM threads WHERE id = 3", []) {
+    Ok(Some(r)) => r
+    _ => panic("thread 3 missing")
+  }
+  debug_assert(text_column(t3, "project") == "still.fail" && int_column(t3, "project_locked") == 1L, "markCross dismiss preserves locked project")
+  let _ = db.close()
 }

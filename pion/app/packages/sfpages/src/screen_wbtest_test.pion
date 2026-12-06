@@ -39,6 +39,7 @@ struct ScreenRig {
   bitrate : signals::Signal[Int]
   chroma444 : signals::Signal[Bool]
   gamepad_mouse : signals::Signal[Bool]
+  hold_menu : signals::Signal[Bool]
   fps : signals::Signal[Int]
   key_map : signals::Signal[String]
   keep_ctrl : signals::Signal[String]
@@ -102,6 +103,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
   let bitrate_ = signals::signal(0)
   let chroma444_ = signals::signal(false)
   let gamepad_mouse_ = signals::signal(false)
+  let hold_menu_ = signals::signal(false)
   let fps_ = signals::signal(0)
   let key_map_ = signals::signal(key_map)
   let keep_ctrl_ = signals::signal(keep_ctrl)
@@ -127,6 +129,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       bitrate_.get() != 0 ||
       chroma444_.get() ||
       gamepad_mouse_.get() ||
+      hold_menu_.get() ||
       fps_.get() != 0 ||
       key_map_.get() != "" ||
       keep_ctrl_.get() != "") {
@@ -148,6 +151,9 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       }
       if gamepad_mouse_.get() {
         m.set("screenGamepadMouse", mbt_compat::MbtJson::True)
+      }
+      if hold_menu_.get() {
+        m.set("screenHoldMenu", mbt_compat::MbtJson::String("on"))
       }
       if fps_.get() != 0 {
         m.set("screenFps", mbt_compat::MbtJson::Number(fps_.get().to_double(), Option::None))
@@ -187,6 +193,11 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       match settings::field(Some(params), "screenGamepadMouse") {
         Some(mbt_compat::MbtJson::True) => gamepad_mouse_.set(true)
         Some(mbt_compat::MbtJson::False) | Some(mbt_compat::MbtJson::Null) => gamepad_mouse_.set(false)
+        _ => ()
+      }
+      match settings::field(Some(params), "screenHoldMenu") {
+        Some(mbt_compat::MbtJson::String("on")) => hold_menu_.set(true)
+        Some(mbt_compat::MbtJson::Null) => hold_menu_.set(false)
         _ => ()
       }
       match settings::field(Some(params), "screenFps") {
@@ -274,6 +285,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
     bitrate: bitrate_,
     chroma444: chroma444_,
     gamepad_mouse: gamepad_mouse_,
+    hold_menu: hold_menu_,
     fps: fps_,
     key_map: key_map_,
     keep_ctrl: keep_ctrl_,
