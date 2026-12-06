@@ -144,6 +144,24 @@ test "parity(cold-shared-transcripts): indexed TRANSCRIPT_IN_USE plan, runtime s
     Ok(paths) => debug_assert(paths.length() == 2 && paths.contains(shared_rp) && paths.contains(second_rp), "unshared arch now packs both transcripts")
     Err(e) => panic("pack_session_history_paths(arch unshared): " + e)
   }
+  // 6) Nested subagents (`main/subagents/a.jsonl`, `main/subagents/deep/b.jsonl`) discovered while non-jsonl (`note.txt`) is ignored.
+  let sub_deep = tdir + "/solo-id/subagents/deep"
+  debug_assert(station_sys::mkdir_p(sub_deep), "mkdir subagents/deep")
+  let sub_a = tdir + "/solo-id/subagents/a.jsonl"
+  let sub_b = sub_deep + "/b.jsonl"
+  let note_txt = tdir + "/solo-id/subagents/note.txt"
+  debug_assert(station_sys::write_file_atomic(sub_a, "{}\n".to_bytes()), "write sub_a")
+  debug_assert(station_sys::write_file_atomic(sub_b, "{}\n".to_bytes()), "write sub_b")
+  debug_assert(station_sys::write_file_atomic(note_txt, "not a transcript\n".to_bytes()), "write note.txt")
+  let sub_a_rp = station_sys::realpath(sub_a).unwrap_or(sub_a)
+  let sub_b_rp = station_sys::realpath(sub_b).unwrap_or(sub_b)
+  match pack_session_history_paths(db_pack, dir, "solo") {
+    Ok(paths) => {
+      debug_assert(paths.length() == 3, "solo packs main + 2 nested subagents, got " + paths.length().to_string())
+      debug_assert(paths.contains(solo_rp) && paths.contains(sub_a_rp) && paths.contains(sub_b_rp), "exact 3 jsonl paths")
+    }
+    Err(e) => panic("pack_session_history_paths(solo nested): " + e)
+  }
   db_pack.close()
 
   let _ = host_upkeep::remove_tree_under_root(del_dirname(dir), dir)
