@@ -179,7 +179,16 @@ test("a chat archived and packed comes back whole as a member shows it again: it
     assert.equal(back.archived_at, null);
     assert.ok(back.shown_at !== null, "shown by hand: shown_at set");
     assert.equal(rows<{ h: number | null }>(data, "SELECT hidden_at AS h FROM threads WHERE id = ?", thread)[0]!.h, null, "its chat shown");
-    await given("the room restored", () => !existsSync(join(room, "workspace.tar.zst")) && !existsSync(join(room, "cold")) && existsSync(transcript), host.err, 30000);
+    await given(
+      "the room restored",
+      () =>
+        !existsSync(join(room, "workspace.tar.zst")) &&
+        !existsSync(join(room, "cold")) &&
+        existsSync(transcript) &&
+        !existsSync(join(data, "archive", "transcripts", `${key}.jsonl.zst`)),
+      host.err,
+      30000,
+    );
     assert.equal(readFileSync(join(workspace, "a.txt"), "utf8"), "alpha\n");
     assert.equal(readFileSync(join(workspace, "sub", "deep", "b.txt"), "utf8"), "beta\n");
     assert.equal(readFileSync(join(workspace, "link"), "utf8"), "alpha\n", "the link a link again");
@@ -196,12 +205,14 @@ test("a chat archived and packed comes back whole as a member shows it again: it
     await given("the stream told the chat changed", () => told.text.includes("event: chat-changed") && told.text.includes(`"thread":${thread}`), () => told.text.slice(-500));
 
     // Archived and shown again by its chat: answered with the chat.
-    assert.equal((await ask(conn, "POST", `/threads/${thread}/archive`)).status, 200);
+    const rearchived = await ask(conn, "POST", `/threads/${thread}/archive`);
+    assert.equal(rearchived.status, 200, rearchived.text);
     const again = await ask(conn, "DELETE", `/threads/${thread}/archive`);
     assert.equal(again.status, 200, again.text);
     assert.equal(again.json.id, thread, again.text);
     assert.equal(rows<{ a: number | null }>(data, "SELECT archived_at AS a FROM sessions WHERE key = ?", key)[0]!.a, null);
-    assert.equal((await ask(conn, "DELETE", `/threads/999999/archive`)).status, 404, "a chat not here");
+    const missing = await ask(conn, "DELETE", `/threads/999999/archive`);
+    assert.equal(missing.status, 404, `a chat not here: ${missing.text}`);
 
     // Archived by the station and packed: a message brings it back, and its turn waits for its files (hub.ts
     // `restoreArchive`): the agent starts in its whole tree.

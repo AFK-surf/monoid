@@ -500,7 +500,7 @@
   },
   {
     "ts_file": "station/test/runtime-migration-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
@@ -511,11 +511,11 @@
         "test": "runtime-migration-bounded parity: non-rewriting column add, original_runtime trigger, runtime_session_sources, session_of_runtime, and ORIGINAL_RUNTIME_ORDERED index plan"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "pre-upgrade readops_core::runtime_session_sources (readops_core/src/sessions.pion:259) and readops_local::session_of_runtime (readops_local/src/machine.pion:1071) fail with 'no such column: s.original_runtime' before init_schema adds sessions.original_runtime"
+    "bugs_fixed": [
+      "readops_core/src/sessions.pion (query_runtime_session_rows / runtime_session_sources) & readops_local/src/machine.pion (session_of_runtime): added graceful no-such-column / no-such-table schema-generation fallback for pre-upgrade databases lacking sessions.original_runtime (preserving per-transcript r.runtime)"
     ],
-    "notes": "Migration watermarks, non-rewriting runtime_sessions.runtime/sessions.original_runtime column addition (BEFORE UPDATE abort trigger), unindexed zero-runtime_sessions-read guard via set_query_observer, production configure_here/clear_context_in_tx runtime switching & reopen, sessions_original_runtime trigger, and production ORIGINAL_RUNTIME_ORDERED EXPLAIN QUERY PLAN (captured via set_query_observer) are verified; pre-upgrade reader fallback without s.original_runtime remains a production gap."
+    "missing_assertions": [],
+    "notes": "Migration watermarks, non-rewriting runtime_sessions.runtime/sessions.original_runtime column addition (BEFORE UPDATE abort trigger), unindexed zero-runtime_sessions-read guard via set_query_observer, production configure_here/clear_context_in_tx runtime switching & reopen, sessions_original_runtime trigger, pre-upgrade runtime_session_sources/original_runtime/session_of_runtime fallback without sessions.original_runtime, and production ORIGINAL_RUNTIME_ORDERED EXPLAIN QUERY PLAN (captured via set_query_observer) are all verified."
   },
   {
     "ts_file": "station/test/runtime-sessions-page-bounded.test.ts",
