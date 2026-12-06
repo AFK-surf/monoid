@@ -7,8 +7,11 @@ fn hd_j(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j
 test "a station's scheduling is said in its description, raises the generation as it changes, and peers read it" {
   let inbox = PlaneInbox::new()
   let none = base_codec::json_null()
+  let read_at = inbox.scheduling_read_at()
   inbox.set_host_scheduling(hd_j("{\"egressGroup\":\"egress-east\"}"))
-  hd_must(inbox.description_generation.load() == 0 && inbox.host_scheduling() is Null, "nothing to say it in before the first sample")
+  hd_must(inbox.description_generation.load() == 0 && base_codec::json_stringify(inbox.host_scheduling()) == "{\"egressGroup\":\"egress-east\"}", "kept before the first sample")
+  inbox.set_host_description(none, false, false, base_codec::json_obj([]), "normal", read_at=read_at)
+  hd_must(base_codec::json_stringify(inbox.host_scheduling()) == "{\"egressGroup\":\"egress-east\"}", "the first sample, read before it, keeps it")
   inbox.set_host_description(none, false, false, base_codec::json_obj([]), "normal")
   let g0 = inbox.description_generation.load()
   let fields : Array[(String, base_codec::Json)] = []
@@ -28,6 +31,9 @@ test "a station's scheduling is said in its description, raises the generation a
   inbox.set_host_scheduling(hd_j("{\"taskCpuSlots\":0}"))
   hd_must(inbox.description_generation.load() == g1 + 1, "the same again does not raise it")
   hd_must(inbox.host_disk_low() == false && inbox.host_pressure() == Some("normal"), "the rest of the snapshot kept")
+  let g2 = inbox.description_generation.load()
+  inbox.set_host_description(none, false, false, base_codec::json_obj([]), "critical", scheduling=hd_j("{\"taskCpuSlots\":0}"))
+  hd_must(inbox.description_generation.load() == g2 + 1, "pressure alone changing raises it by one")
   let row = described_station(hd_j("{\"id\":\"edge-east-1\",\"name\":\"edge-east-1\"}"), hd_j("{\"version\":\"1\",\"scheduling\":{\"egressGroup\":\"egress-east\"},\"secret\":1}"))
   hd_must(base_codec::json_stringify(row) == "{\"id\":\"edge-east-1\",\"name\":\"edge-east-1\",\"version\":\"1\",\"scheduling\":{\"egressGroup\":\"egress-east\"}}", "a peer's row carries its scheduling: " + base_codec::json_stringify(row))
 }

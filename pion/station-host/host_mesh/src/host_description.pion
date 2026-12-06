@@ -14,11 +14,13 @@ pub fn PlaneInbox::set_host_description(self : PlaneInbox, load : base_codec::Js
   ]))
   self.host_description.set(raw)
   self.host_description.unlock()
+  let pressure_json = base_codec::json_stringify(base_codec::json_str(pressure))
   if (base_codec::json_get(prior,"diskLow") is Some(Bool(true))) != disk_low ||
   (base_codec::json_get(prior,"acceptAutoChats") is Some(Bool(true))) != accepts ||
   base_codec::json_stringify(base_codec::json_get(prior,"connectorModels").unwrap_or(base_codec::json_null())) != base_codec::json_stringify(connector_models) ||
   base_codec::json_stringify(base_codec::json_get(prior,"sandboxes").unwrap_or(base_codec::json_null())) != base_codec::json_stringify(sandboxes) ||
-  base_codec::json_stringify(base_codec::json_get(prior,"scheduling").unwrap_or(base_codec::json_null())) != base_codec::json_stringify(scheduling) {
+  base_codec::json_stringify(base_codec::json_get(prior,"scheduling").unwrap_or(base_codec::json_null())) != base_codec::json_stringify(scheduling) ||
+  base_codec::json_stringify(base_codec::json_get(prior,"pressure").unwrap_or(base_codec::json_null())) != pressure_json {
     let _ = self.description_generation.fetch_add(1)
   }
 }
@@ -29,14 +31,18 @@ pub fn PlaneInbox::set_host_scheduling(self : PlaneInbox, scheduling : base_code
   let old = self.host_description.lock()
   let prior = decoded(old)
   let before = base_codec::json_stringify(base_codec::json_get(prior,"scheduling").unwrap_or(base_codec::json_null()))
-  // (before the first sample there is nothing to say it in: the sampler says it with the rest)
+  // (before the first sample it is kept alone, the sampler's first saying it with the rest: `read_at`)
   let changed = match prior {
     Obj(fields) if before != base_codec::json_stringify(scheduling) => {
       base_codec::json_obj_set(fields,"scheduling",scheduling)
       self.host_description.set(base_codec::json_stringify(prior))
       true
     }
-    _ => false
+    Obj(_) => false
+    _ => {
+      self.host_description.set(base_codec::json_stringify(base_codec::json_obj([("scheduling",scheduling)])))
+      false
+    }
   }
   let _ = self.scheduling_generation.fetch_add(1)
   self.host_description.unlock()

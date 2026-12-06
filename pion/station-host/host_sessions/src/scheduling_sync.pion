@@ -28,10 +28,13 @@ struct SchedSync {
 fn SchedSync::new() -> SchedSync { SchedSync::{shown:Map::new(),flying:Map::new(),retry:Map::new(),unsupported:Map::new()} }
 
 // Whether a refusal says the station does not serve `sched.policy` at all (host_mesh peer_rpc_serve.pion and
-// hub_peer.pion's "unsupported peer request"; Node's unknown method, scope-sync.ts `OLD_PEER`): not a failure to try again.
+// hub_peer.pion's "unsupported peer request"; Node's, scope-sync.ts `OLD_PEER`): not a failure to try again.
 fn sched_unsupported(why : String) -> Bool {
   let e = jscase::lower(why)
-  e.contains("unsupported peer request") || e.contains("unsupported peer method") || e.contains("no such method") || (e.contains("unknown") && (e.contains("method") || e.contains("request")))
+  e.contains("unsupported peer request") || e.contains("unsupported peer method") || e.contains("no such method") ||
+  (e.contains("unknown") && (e.contains("method") || e.contains("request"))) ||
+  // (an older Node station hands a method it does not know to its remote tasks, jobs/remote.ts)
+  e.contains("session and task key")
 }
 
 let SCHED_RETRY_MS : Int64 = 1000L
