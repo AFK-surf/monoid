@@ -1045,10 +1045,59 @@ fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
           stroke(fn(j) { s.input(s.src, j) }, k.key, k.code, mods)
         }
       },
+      // (an arrow held goes on as a keyboard's does: arrow_held)
+      hold: if arrow_repeats(k.key) { Some(fn(down) { arrow_held(parent, s, u, k.key, k.code, down) }) } else { Option::None },
     }
   })
 
   sf::key_pad_row_node(parent, keys, u.keys_turned, look=fn() { keys_row_box }, loc="src/sfpages/screen_bars_node.mbt:1087:3-1087:80@stillfail") |> ignore
+}
+
+///|
+/// Whether a key of the keys row goes on while it is held: the arrows (a caret moved along, or a selection grown with ⇧).
+fn arrow_repeats(key : String) -> Bool {
+  key == "ArrowLeft" || key == "ArrowUp" || key == "ArrowDown" || key == "ArrowRight"
+}
+
+///|
+/// An arrow of the keys row held (`down`) or let go of, as a keyboard's key: sent at once as it goes down, then, held
+/// on, again after screen_arrow_repeat_after and every screen_arrow_repeat_every from then (each at its moment on the
+/// timeline from the press's, whatever frames are drawn), till it is let go of, called off or the view stops driving.
+/// The modifiers the row holds go with every one of them and are let go of only as it is (⇧ then held ←: words chosen
+/// one after another), as a key pressed once lets them go after it.
+fn arrow_held(row : view::View, s : ScreenSess, u : ScreenUi, key : String, code : String, down : Bool) -> Unit {
+  arrow_let_go(u)
+  guard down && s.driving() else { return }
+  let send = fn(j : mbt_compat::MbtJson) { s.input(s.src, j) }
+  let mods = u.held.mods
+  u.arrow_mods = mods
+  stroke(send, key, code, mods)
+  arrow_again(row, s, u, key, code, mods, row.cause_at() + screen_arrow_repeat_after)
+}
+
+///|
+/// arrow_held's next stroke, at the moment `at`: sent while the view still drives it, the one after it then due.
+fn arrow_again(row : view::View, s : ScreenSess, u : ScreenUi, key : String, code : String, mods : Int, at : Double) -> Unit {
+  u.arrow_stop = row.at_moment(at, fn() {
+    if s.driving() {
+      stroke(fn(j) { s.input(s.src, j) }, key, code, mods)
+      arrow_again(row, s, u, key, code, mods, at + screen_arrow_repeat_every)
+    } else {
+      u.arrow_stop = fn() { }
+      u.arrow_mods = 0
+    }
+  }, later=true, loc="src/sfpages/screen_bars_node.pion:arrow_again")
+}
+
+///|
+/// An arrow held let go of: no stroke more, and the modifiers it went with let go of after it (as a single press's).
+fn arrow_let_go(u : ScreenUi) -> Unit {
+  (u.arrow_stop)()
+  u.arrow_stop = fn() { }
+  if u.arrow_mods != 0 {
+    u.arrow_mods = 0
+    u.held.take() |> ignore
+  }
 }
 
 ///|
@@ -1221,18 +1270,30 @@ fn mouse_left_round_node(cap : view::View, s : ScreenSess, u : ScreenUi) -> Unit
 /// and it drives the screen); `sides`: clear of what the system has at the sides (全屏's).
 fn keys_capsule_over_node(fill : view::View, pg : ScreenPage, sides~ : Bool) -> Unit {
   let s = pg.s
+  let u = pg.u
   fill.show(at_once=true, fn() { s.driving_now() && typing_now(fill) }, fn(o) {
     o.over(.Is(true), loc="src/sfpages/screen_bars_node.mbt:1269:5-1269:21@stillfail") |> ignore
+    // (over the stage's foot while it is there: the picture's foot may be panned clear of it)
+    u.keys_over.set(true)
+    o.owns(fn() { u.keys_over.set(false) }) |> ignore
+    let beside = fn() { minimap_beside_keys(u, u.keys_cap) == Some(true) }
+    let over_row = fn() { minimap_beside_keys(u, u.keys_cap) == Some(false) }
     o.box(fn(place) {
       sf::style_node(place, fn() { if sides { screen_foot_center.then(sf::sides_clear(ui::Space::S2.px())) } else { screen_foot_center } }, loc="src/sfpages/screen_bars_node.mbt:1271:7-1271:140@stillfail")
+      // (the screen's map while only part of the picture is in sight: in the stage's foot corner where the row, centred
+      // and never moved for it, leaves it the room (sideways); else over the row's end)
+      screen_minimap_node(place, pg, row=false, lifted=true, under=keys_over_clear + ui::Space::S2.px(), shown=over_row)
       place.box(fn(cap) {
         sf::style_node(cap, fn() { keys_capsule_box }, in_row=true, loc="src/sfpages/screen_bars_node.mbt:1273:9-1273:68@stillfail")
+        u.keys_cap = Some(cap)
         floats_capsule_node(cap)
         keys_row_node(cap, pg)
       }, loc="src/sfpages/screen_bars_node.mbt:1272:7-1276:9@stillfail")
       |> ignore
     }, loc="src/sfpages/screen_bars_node.mbt:1270:5-1278:7@stillfail")
     |> ignore
+    // (made after the row, whose width it is shown by)
+    screen_minimap_corner_node(o, pg, sides=sides, beside=beside)
   }, loc="src/sfpages/screen_bars_node.mbt:1268:3-1280:5@stillfail")
 }
 

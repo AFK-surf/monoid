@@ -49,7 +49,7 @@ fn stories_u9() -> Array[Story] {
       let turned : signals::Signal[Array[String]] = kept([])
       let shift = kept(false)
       let key = fn(cap : String, name : String, icon : String, drop : Int) -> sf::KeyPadKey {
-        sf::KeyPadKey::{ cap: cap, name: name, icon: icon, drop: drop, held: Option::None, felt: Option::None, press: fn() { } }
+        sf::KeyPadKey::{ cap: cap, name: name, icon: icon, drop: drop, held: Option::None, felt: Option::None, press: fn() { }, hold: Option::None }
       }
       card.box(fn(narrow) {
         narrow.width(.Is(Some(260.0)), loc="src/sfstorybook/stories_u9.mbt:53:15-53:44@stillfail") |> ignore
@@ -61,6 +61,7 @@ fn stories_u9() -> Array[Story] {
           held: Some(fn() { shift.get() }),
           felt: Option::None,
           press: fn() { shift.set(!shift.get()) },
+          hold: Option::None,
         }, key("⌥", "Option", "", 1), key("", "左", "arrow-left", 4), key("", "右", "arrow-right", 4)], turned, loc="src/sfstorybook/stories_u9.mbt:54:15-69:25@stillfail")
         |> ignore
       }, loc="src/sfstorybook/stories_u9.mbt:52:13-71:15@stillfail")

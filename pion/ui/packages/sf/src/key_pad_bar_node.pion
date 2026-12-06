@@ -133,7 +133,9 @@ pub fn key_pad_dpad_node(parent : view::View, key_w : Double, key_h : Double, en
 /// A key of key_pad_row_node's row: `cap` (its words) or the mark `icon` names, named `name` (also its key in the row:
 /// one name a key); `drop`, where the row has not the room for every key, the k-th to leave it for its ⋯ (0: never);
 /// `held`, a modifier's, solid while it is held, read out pressed, and never leaving the row then; `felt`, the feel of
-/// a press as it goes down (a mouse's button); `press` done as it is pressed.
+/// a press as it goes down (a mouse's button); `press` done as it is pressed; `hold`, a key that acts while a finger or
+/// the pointer holds it (key_cap_node's `hold`: told as that press goes down and as it ends, `press` then only the
+/// keyboard's and a screen reader's).
 pub struct KeyPadKey {
   pub cap : String
   pub name : String
@@ -142,6 +144,7 @@ pub struct KeyPadKey {
   pub held : Option[() -> Bool]
   pub felt : Option[ui::Haptic]
   pub press : () -> Unit
+  pub hold : Option[(Bool) -> Unit]
 }
 
 ///|
@@ -175,7 +178,7 @@ pub fn key_pad_row_node(parent : view::View, keys : Array[KeyPadKey], turned : s
       row.show(at_once=true, fn() { on_face(k) }, fn(slot) {
         slots.set(k.name, slot)
         slot.drops(.By(fn() { leaves(k) }), loc="src/controls/key_pad_bar_node.mbt:208:9-208:43@ui") |> ignore
-        key_cap_node(slot, k.cap, fn() { k.name }, k.press, icon=k.icon, held?=k.held, felt?=k.felt, loc="src/controls/key_pad_bar_node.mbt:209:9-209:101@ui") |> ignore
+        key_cap_node(slot, k.cap, fn() { k.name }, k.press, icon=k.icon, held?=k.held, felt?=k.felt, hold?=k.hold, loc="src/controls/key_pad_bar_node.mbt:209:9-209:101@ui") |> ignore
       }, loc="src/controls/key_pad_bar_node.mbt:206:7-210:9@ui")
     }
     // (the ⋯: on the first face there only while a key is out; turned, always, the way on or back)
