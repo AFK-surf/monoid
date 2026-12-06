@@ -148,3 +148,67 @@ test "parity(job-ends-bounded): ReadIndexBuilder gates multi-step job_ends backf
   st.close()
   jno_rm_dir(dir)
 }
+
+test "parity(job-ended-time-bounded): ReadIndexBuilder gates multi-step job_ended_time backfill on handover_open until release_handover" {
+  let dir = scratch("job-ended-time-handover")
+  let path = dir + "/stillfail.db"
+  let st = jpi_open_file(path)
+  let db = st.db
+  jno_must_tx(db, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,created_by) VALUES('s1','chat','thread','claude','cc','/w','s1',0,1,1,'ann@x')", [])?
+    for i in 0..<200 {
+      let id = "jt-" + i.to_string()
+      let is_ended = i % 2 == 0
+      let state = if is_ended { "exited" } else { "running" }
+      let ended = if is_ended { sql_db::int64_to_json((2000 + i).to_int64()) } else { base_codec::json_null() }
+      let _ = t.run(
+        "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES(?1,'s1',?1,'true','/',NULL,?1,?2,NULL,0,1000,?3,0,'/dev/null',0)",
+        [base_codec::json_str(id), base_codec::json_str(state), ended],
+      )?
+    }
+    Ok(())
+  })
+  // Reset job_ended_time to incomplete state (simulating an upgraded DB with 200 > 64 pre-existing jobs)
+  jno_must_exec(db, "DELETE FROM job_ended_time_by_id; DELETE FROM job_ended_by_time; UPDATE job_ended_time_meta SET complete=0, cursor=NULL, end_id=(SELECT MAX(rowid) FROM jobs) WHERE id=1;")
+  let c0 = match jp_first(db, "SELECT complete FROM job_ended_time_meta WHERE id=1", []) {
+    Some(r) => match sql_db::row_val(r, "complete") { Num(v, _) => v.to_int(); _ => -1 }
+    None => -1
+  }
+  debug_assert(c0 == 0, "job_ended_time starts incomplete for 200 > 64 jobs")
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(path, stop, handover_open=false)
+  b.enqueue_keys(startup_preenqueue_keys())
+  let ran_before = match b.step_one(db) { Ok(v) => v; Err(_) => panic("step_one before handover") }
+  debug_assert(!ran_before, "step_one returns false while handover is still held")
+  let c1 = match jp_first(db, "SELECT complete FROM job_ended_time_meta WHERE id=1", []) {
+    Some(r) => match sql_db::row_val(r, "complete") { Num(v, _) => v.to_int(); _ => -1 }
+    None => -1
+  }
+  debug_assert(c1 == 0, "job_ended_time remains incomplete before release_handover")
+
+  // Release handover -> multi-step backfill drains to completion
+  b.release_handover()
+  let mut steps = 0
+  while steps < 60 {
+    let did = match b.step_one(db) { Ok(v) => v; Err(_) => panic("step_one after handover") }
+    if !did { break }
+    steps = steps + 1
+  }
+  debug_assert(steps >= 4, "multi-step backfill ran >= 4 bounded batches for 200 jobs, got " + steps.to_string())
+  let c2 = match jp_first(db, "SELECT complete FROM job_ended_time_meta WHERE id=1", []) {
+    Some(r) => match sql_db::row_val(r, "complete") { Num(v, _) => v.to_int(); _ => -1 }
+    None => -1
+  }
+  let cnt_time = match jp_first(db, "SELECT COUNT(*) AS n FROM job_ended_by_time", []) {
+    Some(r) => match sql_db::row_val(r, "n") { Num(v, _) => v.to_int(); _ => -1 }
+    None => -1
+  }
+  let cnt_id = match jp_first(db, "SELECT COUNT(*) AS n FROM job_ended_time_by_id", []) {
+    Some(r) => match sql_db::row_val(r, "n") { Num(v, _) => v.to_int(); _ => -1 }
+    None => -1
+  }
+  debug_assert(c2 == 1 && cnt_time == 100 && cnt_id == 100, "job_ended_time complete=1 with all 100 ended rows, got complete=" + c2.to_string() + " by_time=" + cnt_time.to_string() + " by_id=" + cnt_id.to_string())
+  st.close()
+  jno_rm_dir(dir)
+}

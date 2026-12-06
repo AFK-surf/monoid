@@ -51,7 +51,12 @@ fn Plane::hub_below_capacity(self : Plane, peer : String, method : String) -> Bo
 }
 
 fn Plane::hub_carries(self : Plane, ws : String, secs : Int64) -> Bool {
-  self.hub.settings.is_some() && self.hub.reconfigure_by == 0L && self.hub.workspaces.contains(ws) && !self.hub_locked(ws, secs)
+  self.hub.settings.is_some() &&
+  self.hub.reconfigure_by == 0L &&
+  self.hub.machine.welcomed &&
+  self.hub.announced.contains(ws) &&
+  self.hub.workspaces.contains(ws) &&
+  !self.hub_locked(ws, secs)
 }
 
 fn hub_dir_version(signed : base_codec::Json, field : String) -> Option[(String, Int64)] {

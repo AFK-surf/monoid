@@ -341,3 +341,228 @@ test "parity(jobs-logs): JobManager::upkeep collect retains recent/unended/runni
   jl_must(files.contains("/data/jobs/logs/unended.log"), "unended job kept")
   jl_must(files.contains("/data/jobs/logs/running.log"), "running job kept")
 }
+
+test "parity(jobs-logs): upkeep_with_ends delegates to readops_core::jobs_ends in batches and retains files on DB-locked/reader-closed errors" {
+  let dir = scratch("jobs-logs-ends")
+  let st = jno_open_mem()
+  let db = st.db
+  jp_add_session(db, "s1", None)
+  let now_ms = 1_000_000_000_000L
+  let old_mtime = now_ms - station_jobs::JOB_FILES_ORPHAN_MS - station_jobs::JOB_LOGS_KEPT_MS
+  let logs_dir = dir + "/jobs/logs"
+  let exit_dir = dir + "/jobs/exit"
+  let _ = station_sys::mkdir_p(logs_dir)
+  let _ = station_sys::mkdir_p(exit_dir)
+  let insert_row = fn(id : String, state : String, ended : Option[Int64]) -> Unit {
+    let ended_j = match ended { Some(v) => sql_db::int64_to_json(v); None => base_codec::json_null() }
+    jno_must_run(
+      db,
+      "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES(?1,'s1',?1,'true',?2,NULL,?1,?3,NULL,0,?4,?5,0,?6,0)",
+      [base_codec::json_str(id), base_codec::json_str(dir), base_codec::json_str(state), sql_db::int64_to_json(now_ms - station_jobs::JOB_LOGS_KEPT_MS - 2000L), ended_j, base_codec::json_str(logs_dir + "/" + id + ".log")],
+    )
+  }
+  insert_row("over", "exited", Some(now_ms - station_jobs::JOB_LOGS_KEPT_MS - 1000L))
+  insert_row("recent", "exited", Some(now_ms - 1000L))
+  insert_row("unended", "exited", None)
+
+  // Real files on disk for over, recent, unended, ghost (with mocked old mtime via fs wrapper)
+  let base_fs = station_jobs::sys_fs()
+  for id in ["over", "recent", "unended", "ghost"] {
+    jl_must(station_sys::write_file_atomic(logs_dir + "/" + id + ".log", "x".to_bytes()), "write " + id + ".log")
+    jl_must(station_sys::write_file_atomic(exit_dir + "/" + id, "0".to_bytes()), "write " + id + " exit")
+  }
+  let fs = station_jobs::FsPort::{
+    ..base_fs,
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match (base_fs.lstat)(p) {
+        Some(s) => Some(station_jobs::FsStat::{ ..s, mtime_ms: old_mtime })
+        None => None
+      }
+    },
+  }
+  let jm = station_jobs::JobManager::new(
+    dir,
+    fs,
+    station_jobs::real_proc_backend(),
+    "",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+
+  // 1. Failing lookup ("database is locked" / "readers closed"): retains every file without deleting
+  let r_locked = station_jobs::upkeep_files_with_ends(fs, jm.jobs_dir, [], [], now_ms, fn(_ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    Err("database is locked")
+  })
+  jl_must(r_locked.collected.length() == 0, "nothing collected while DB locked")
+  jl_must((base_fs.lstat)(logs_dir + "/over.log").is_some() && (base_fs.lstat)(logs_dir + "/ghost.log").is_some(), "over and ghost retained on DB lock")
+
+  let r_closed = station_jobs::upkeep_files_with_ends(fs, jm.jobs_dir, [], [], now_ms, fn(_ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    Err("readers closed")
+  })
+  jl_must(r_closed.collected.length() == 0, "nothing collected while readers closed")
+  jl_must((base_fs.lstat)(logs_dir + "/ghost.log").is_some(), "ghost retained when readers closed")
+
+  // 2. Delegating to real readops_core::jobs_ends via upkeep_files_with_ends: each unique job ID queried once
+  let asked : Array[String] = []
+  let batches : Array[Int] = []
+  let r_ok = station_jobs::upkeep_files_with_ends(fs, jm.jobs_dir, [], [], now_ms, fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    batches.push(ids.length())
+    for id in ids { asked.push(id) }
+    query_jobs_ends_from_db(db, ids)
+  })
+  jl_must(batches.length() == 1 && batches[0] == 4, "4 unique job IDs queried once across logs+exit in 1 batch, got " + batches.length().to_string())
+  jl_must(asked.length() == 4, "each unique id queried once across log & exit files")
+  jl_must(r_ok.collected.length() == 2 && r_ok.collected.contains("over") && r_ok.collected.contains("ghost"), "over and ghost collected once lookup succeeds")
+  jl_must((base_fs.lstat)(logs_dir + "/recent.log").is_some() && (base_fs.lstat)(logs_dir + "/unended.log").is_some(), "recent and unended retained")
+  jl_must((base_fs.lstat)(logs_dir + "/over.log").is_none() && (base_fs.lstat)(logs_dir + "/ghost.log").is_none(), "over.log and ghost.log removed")
+  jl_must((base_fs.lstat)(exit_dir + "/over").is_none() && (base_fs.lstat)(exit_dir + "/ghost").is_none(), "over and ghost exit files removed")
+
+  // 3. Single-flight JobUpkeepGate (`actor.pion:694` -> WaitPool -> read-only reader DB):
+  //    - returns None immediately (off-actor) with 0 writer DB queries
+  //    - second concurrent JobUpkeep coalesces into gate.pending (at most 1 WaitPool job in flight)
+  //    - sequential follow-up pass preserves rotated `.1` bytes instead of racing `rotate_in_place`
+  let dir_ro = scratch("jobs-logs-offactor")
+  let db_path = dir_ro + "/stillfail.db"
+  let st_ro = jpi_open_file(db_path)
+  let wdb = st_ro.db
+  jp_add_session(wdb, "s1", None)
+  let logs_ro = dir_ro + "/jobs/logs"
+  let exit_ro = dir_ro + "/jobs/exit"
+  let _ = station_sys::mkdir_p(logs_ro)
+  let _ = station_sys::mkdir_p(exit_ro)
+  jno_must_run(
+    wdb,
+    "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES('over','s1','over','true',?1,NULL,'over','exited',NULL,0,?2,?3,0,?4,0),('recent','s1','recent','true',?1,NULL,'recent','exited',NULL,0,?2,?5,0,?6,0)",
+    [
+      base_codec::json_str(dir_ro),
+      sql_db::int64_to_json(now_ms - station_jobs::JOB_LOGS_KEPT_MS - 2000L),
+      sql_db::int64_to_json(now_ms - station_jobs::JOB_LOGS_KEPT_MS - 1000L),
+      base_codec::json_str(logs_ro + "/over.log"),
+      sql_db::int64_to_json(now_ms - 1000L),
+      base_codec::json_str(logs_ro + "/recent.log"),
+    ],
+  )
+  jl_must(station_sys::write_file_atomic(logs_ro + "/over.log", "x".to_bytes()), "write ro over.log")
+  jl_must(station_sys::write_file_atomic(exit_ro + "/over", "0".to_bytes()), "write ro over exit")
+  jl_must(station_sys::write_file_atomic(logs_ro + "/recent.log", "x".to_bytes()), "write ro recent.log")
+
+  let mut writer_queries = 0
+  wdb.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    writer_queries = writer_queries + 1
+  }))
+  let jm_ro = station_jobs::JobManager::new(
+    dir_ro,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let gate = JobUpkeepGate::new()
+  let waits = WaitPool::new(4, 8)
+  let reply_ch1 : Channel[host_http::Reply] = Channel::new(1)
+  let reply_ch2 : Channel[host_http::Reply] = Channel::new(1)
+  let d1 = gate.request(waits, box, dir_ro, jm_ro, now_ms, host_http::Pending::waiting(reply_ch1))
+  let d2 = gate.request(waits, box, dir_ro, jm_ro, now_ms, host_http::Pending::waiting(reply_ch2))
+  jl_must(d1.is_none() && d2.is_none(), "both concurrent JobUpkeep calls defer off-actor")
+  jl_must(writer_queries == 0, "JobUpkeep dispatch performs 0 writer DB queries")
+  jl_must((base_fs.lstat)(logs_ro + "/over.log").is_some(), "over.log not touched synchronously on actor thread")
+
+  let queued_job1 = match waits.queue.try_recv() {
+    Ok(Some(Job::JobUpkeepAsked(j))) => j
+    _ => panic("expected first JobUpkeepAsked queued in WaitPool")
+  }
+  jl_must(match waits.queue.try_recv() { Ok(Some(_)) => false; _ => true }, "second concurrent JobUpkeep MUST NOT enqueue a parallel WaitPool job (single-flight)")
+  jl_must(gate.in_flight && gate.pending.length() == 1, "gate holds second waiter pending until first completes")
+
+  // Reader-unavailable failure retains files
+  let bad_ch : Channel[host_http::Reply] = Channel::new(1)
+  JobUpkeepJob::{ ..queued_job1, db_path: dir_ro + "/missing/nope.db", waiters: ImmArray::from_array([host_http::Pending::waiting(bad_ch)]), running: AtomicInt::new(1), on_done: None }.run()
+  jl_must((base_fs.lstat)(logs_ro + "/over.log").is_some(), "reader open failure retains over.log")
+
+  // Run pass 1 on real read-only reader connection -> sends JobUpkeepDone to actor mailbox
+  queued_job1.run()
+  wdb.set_query_observer(None)
+  jl_must(writer_queries == 0, "off-actor JobUpkeepJob::run performs 0 queries on writer DB, got " + writer_queries.to_string())
+  jl_must((base_fs.lstat)(logs_ro + "/over.log").is_none() && (base_fs.lstat)(exit_ro + "/over").is_none(), "off-actor reader collected expired over files")
+  jl_must((base_fs.lstat)(logs_ro + "/recent.log").is_some(), "off-actor reader retained recent.log")
+  let got_reply1 = match reply_ch1.try_recv() { Ok(Some(r)) => r; _ => panic("expected first JobUpkeep reply") }
+  jl_must(got_reply1.status == 200, "first JobUpkeep replied 200")
+  jl_must(match box.receive() { Some(Request::JobUpkeepDone) => true; _ => false }, "JobUpkeepJob notified actor with JobUpkeepDone")
+
+  // Actor handles JobUpkeepDone -> launches single coalesced follow-up pass for reply_ch2
+  gate.finished(waits, box, dir_ro, jm_ro, now_ms)
+  let queued_job2 = match waits.queue.try_recv() {
+    Ok(Some(Job::JobUpkeepAsked(j))) => j
+    _ => panic("expected follow-up JobUpkeepAsked after JobUpkeepDone")
+  }
+  queued_job2.run()
+  let got_reply2 = match reply_ch2.try_recv() { Ok(Some(r)) => r; _ => panic("expected second JobUpkeep reply") }
+  jl_must(got_reply2.status == 200, "second JobUpkeep replied 200")
+  jl_must(match box.receive() { Some(Request::JobUpkeepDone) => true; _ => false }, "second pass notified JobUpkeepDone")
+  gate.finished(waits, box, dir_ro, jm_ro, now_ms)
+  jl_must(!gate.in_flight && gate.pending.length() == 0, "gate idle once follow-up pass finishes")
+
+  // Full-mailbox regression (capacity 8): even when the actor mailbox is 100% full when pass 1
+  // finishes and `try_send(JobUpkeepDone)` fails, `running` atomic release + `poll` MUST still
+  // dispatch pass 2 (never deadlocking `in_flight = true`), and shutdown exits cleanly.
+  let full_ch1 : Channel[host_http::Reply] = Channel::new(1)
+  let full_ch2 : Channel[host_http::Reply] = Channel::new(1)
+  jl_must(gate.request(waits, box, dir_ro, jm_ro, now_ms, host_http::Pending::waiting(full_ch1)).is_none(), "full-mailbox pass 1 deferred")
+  jl_must(gate.request(waits, box, dir_ro, jm_ro, now_ms, host_http::Pending::waiting(full_ch2)).is_none(), "full-mailbox pass 2 queued")
+  let full_job1 = match waits.queue.try_recv() {
+    Ok(Some(Job::JobUpkeepAsked(j))) => j
+    _ => panic("expected full-mailbox pass 1 job")
+  }
+  // Fill the capacity-8 mailbox completely so `notify_done`'s `try_send(JobUpkeepDone)` returns false
+  let mut filled = 0
+  while box.try_send(Request::PublishOverview) { filled = filled + 1 }
+  jl_must(filled == 8, "filled capacity-8 mailbox, got " + filled.to_string())
+  // Run production worker while mailbox is full: must NOT block and must reply 200 to pass 1
+  full_job1.run()
+  jl_must(match full_ch1.try_recv() { Ok(Some(r)) => r.status == 200; _ => false }, "full-mailbox pass 1 replied 200")
+  // Drain the 8 filler messages (confirming JobUpkeepDone was dropped due to full mailbox)
+  let mut saw_done = false
+  while true {
+    match box.receive() {
+      Some(Request::JobUpkeepDone) => saw_done = true
+      Some(_) => ()
+      None => break
+    }
+  }
+  jl_must(!saw_done, "JobUpkeepDone was dropped when mailbox was full")
+  // Actor loop's `gate.poll(...)` detects `running == 0` and dispatches pass 2 anyway!
+  gate.poll(waits, box, dir_ro, jm_ro, now_ms)
+  let full_job2 = match waits.queue.try_recv() {
+    Ok(Some(Job::JobUpkeepAsked(j))) => j
+    _ => panic("full-mailbox recovery failed: pass 2 was stranded instead of dispatched")
+  }
+  full_job2.run()
+  jl_must(match full_ch2.try_recv() { Ok(Some(r)) => r.status == 200; _ => false }, "full-mailbox pass 2 dispatched and replied 200")
+  while box.receive().is_some() {}
+  gate.poll(waits, box, dir_ro, jm_ro, now_ms)
+  jl_must(!gate.in_flight && gate.pending.length() == 0, "gate idle after full-mailbox recovery")
+
+  // Refusing a queued job during shutdown releases gate and replies 503 without blocking even on stopped mailbox
+  let reply_ch3 : Channel[host_http::Reply] = Channel::new(1)
+  let reply_ch4 : Channel[host_http::Reply] = Channel::new(1)
+  let _ = gate.request(waits, box, dir_ro, jm_ro, now_ms, host_http::Pending::waiting(reply_ch3))
+  let _ = gate.request(waits, box, dir_ro, jm_ro, now_ms, host_http::Pending::waiting(reply_ch4))
+  let queued_job3 = match waits.queue.try_recv() {
+    Ok(Some(Job::JobUpkeepAsked(j))) => j
+    _ => panic("expected third JobUpkeepAsked")
+  }
+  box.stop()
+  queued_job3.refuse()
+  gate.close()
+  jl_must(match reply_ch3.try_recv() { Ok(Some(r)) => r.status == 503; _ => false }, "refused job replies 503 on stopped mailbox")
+  jl_must(match reply_ch4.try_recv() { Ok(Some(r)) => r.status == 503; _ => false }, "closed gate replies 503 to pending waiter")
+
+  st_ro.close()
+  jno_rm_dir(dir_ro)
+
+  st.close()
+  jno_rm_dir(dir)
+}
