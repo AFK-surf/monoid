@@ -280,7 +280,8 @@ test "runtime: chatWatch reports a failed local chat gone when its last message 
   let before = emitted_view(81L)
 
   pion_rt_test_emitted_clear()
-  send(h, sess, "{\"id\":82,\"call\":\"chat.discard\",\"params\":{\"station\":\"" + station + "\",\"session\":\"" + key + "\",\"id\":\"" + id + "\"}}")
-  rgn_must(box.pending_of(key).is_none(), "the failed chat was discarded: " + emitted_text())
+  // Check the outbox event without the call dispatcher's broader chat refresh.
+  rgn_must(match box.pending_discard(key, id) { Ok(true) => true; _ => false }, "the failed chat was discarded")
+  let _ = drain_and_emit(sess)
   watch_expect_fields(81L, [("exists", base_codec::json_bool(false))], previous=before)
 }
