@@ -479,13 +479,25 @@ fn MemberEvents::wants_ping(self : MemberEvents) -> Bool {
   false
 }
 
-// How long until the streams are due a ping (-1: nobody wants one).
+// How long until the streams are due a ping or idle log linger expires (-1: idle and nothing kept).
 fn MemberEvents::delay(self : MemberEvents, now : Int64) -> Int64 {
-  if !self.wants_ping() { return -1L }
-  if self.next_ping <= now { 0L } else { self.next_ping - now }
+  if self.wants_ping() {
+    return if self.next_ping <= now { 0L } else { self.next_ping - now }
+  }
+  if self.clients.length() == 0 && self.local_clients.length() == 0 && self.listened > 0L {
+    let expire = self.listened + host_http::EVENTS_KEPT_MS
+    return if expire <= now { 0L } else { expire - now }
+  }
+  -1L
 }
 
 fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
+  if self.clients.length() == 0 && self.local_clients.length() == 0 && self.listened > 0L && now - self.listened >= host_http::EVENTS_KEPT_MS {
+    self.log.clear()
+    self.told_overviews.clear()
+    self.listened = 0L
+    return
+  }
   if !self.wants_ping() || now < self.next_ping { return }
   self.next_ping = now + PING_MS
   let members : Array[Int64] = []
@@ -587,7 +599,11 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   for token in self.local_clients.keys() { self.local_clients[token].out.stop() }
   let now = events_now()
   let file = self.data + "/run/events.json"
-  if self.clients.length() == 0 && self.local_clients.length() == 0 && (self.listened == 0L || now - self.listened > host_http::EVENTS_KEPT_MS) { let _ = station_sys::unlink(file); return }
+  if self.clients.length() == 0 && self.local_clients.length() == 0 && (self.listened == 0L || now - self.listened > host_http::EVENTS_KEPT_MS) {
+    self.log.clear()
+    let _ = station_sys::unlink(file)
+    return
+  }
   self.clients.clear()
   self.local_clients.clear()
   let fields : Array[(String,base_codec::Json)] = [("pid",base_codec::json_int(host_shim::pid())),("at",base_codec::json_int64(now)),("log",self.log.kept_json()),("local_listened",base_codec::json_bool(self.local_listened))]

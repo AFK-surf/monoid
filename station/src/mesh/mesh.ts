@@ -64,7 +64,7 @@ export const MeshLive = Layer.effectDiscard(
     const screens = yield* ScreenRegistry;
     const events = yield* Events;
     const rigSide = yield* RigSide;
-    const { restartFront, data } = yield* Paths;
+    const { restartFront, onHubSleep, data } = yield* Paths;
     const run = Effect.gen(function* () {
       // Not in a workspace yet: on the mesh once `enroll` writes cloud.json.
       if (!cloud.state.state) yield* cloud.changes.pipe(Stream.filter(() => cloud.state.state !== null), Stream.runHead);
@@ -149,7 +149,7 @@ export const MeshLive = Layer.effectDiscard(
         (target, workspace) => meshDirectory?.scopeFor(target, workspace));
       const hub = yield* followHub(plane, () => config.raw(), {
         station: endpoint.id(), data, iroh: irohCall, peers, side,
-        admin, up: () => SubscriptionRef.getUnsafe(up), accepted: plane.credential,
+        admin, up: () => SubscriptionRef.getUnsafe(up), accepted: plane.credential, sleep: onHubSleep ? { store, onSleep: onHubSleep } : undefined,
         dial: hubDialFor(native),
         answerDirectory: (peer, workspace, request) => meshDirectory === undefined
           ? Promise.reject(new Error("native mesh directory is not available"))

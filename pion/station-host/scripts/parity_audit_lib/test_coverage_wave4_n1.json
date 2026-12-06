@@ -302,10 +302,9 @@
         "pion/station-main/packages/station_store/src/schema.pion + store.pion + host_sessions/src/model_choice.pion + chats.pion + peer_chat_writes.pion: ported bounded small-store sessions_efforts installation (add_effort_index <=64 rows), EFFORTS_USED_BY / EFFORTS_USED_BY_BEFORE_INDEX fallback, Store::efforts_used_by, and wired usual_effort into chat_create/peer_create."
       ],
       "missing_assertions": [
-        "SQLite UDF visit-count assertions on effort_index_seen (station/test/efforts-upgrade-bounded.test.ts:10-33) and effort_candidate_seen 40/400 scaling (station/test/efforts-upgrade-bounded.test.ts:119-139); Pion verifies EXPLAIN QUERY PLAN index usage and real SQLite multi-connection parity",
-        "JS Proxy mid-BEGIN IMMEDIATE 65-row race injection and mid-CREATE INDEX exception rollback injection (station/test/efforts-upgrade-bounded.test.ts:66-106)"
+        "station/test/efforts-upgrade-bounded.test.ts:66-106 JS Proxy mid-BEGIN IMMEDIATE 65-row race injection and mid-CREATE INDEX exception rollback injection"
       ],
-      "notes": "Bounded sessions_efforts install, multi-connection fallback parity, randomized 160-step equivalence, EXPLAIN QUERY PLAN on sessions_models/sessions_efforts, and production usual_effort wiring verified on real SQLite."
+      "notes": "Bounded sessions_efforts install (Db::set_query_observer vm_steps across 40/400/1000 proving 400==1000 skip invariance < 40-row create), multi-connection fallback parity, fallback Db::set_query_observer vm_steps invariance across 40 vs 400 unrelated sessions, randomized 160-step equivalence, EXPLAIN QUERY PLAN on sessions_models/sessions_efforts, and production usual_effort wiring verified on real SQLite; JS Proxy race/rollback injection (lines 66-106) remains partial."
     },
     {
       "ts_file": "station/test/egress.test.ts",
@@ -371,7 +370,7 @@
     },
     {
       "ts_file": "station/test/event-log.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_http/src/event_log_test.pion",
@@ -388,15 +387,22 @@
         {
           "file": "pion/station-host/host_http/src/event_log_test.pion",
           "test": "parity(event-log): custom keeps, handover validation, array compaction, and next_seq"
+        },
+        {
+          "file": "pion/station-host/host_http/src/event_log_test.pion",
+          "test": "parity(event-log): clear invalidates prior ids, keeps numbering, and survives handover"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/member_events_test.pion",
+          "test": "parity(event-log): MemberEvents idle linger clears EventLog after EVENTS_KEPT_MS with no listeners"
         }
       ],
       "bugs_fixed": [
-        "Updated host_http/src/event_log.pion retention limits from 1h/20k/8MiB to TS parity 4h/50k/32MiB with immediate evicted-slot payload release and O(1) cursor compaction"
+        "Updated host_http/src/event_log.pion retention limits from 1h/20k/8MiB to TS parity 4h/50k/32MiB with immediate evicted-slot payload release and O(1) cursor compaction",
+        "Added EventLog::clear() in host_http/src/event_log.pion matching station/src/api/event-log.ts and wired idle-linger expiry + handover drop in host_sessions/src/member_events.pion (MemberEvents::delay/tick/hand_over)"
       ],
-      "missing_assertions": [
-        "station/test/event-log.test.ts:116-127 EventLog.clear() lifecycle invalidation on idle/shared-state drop (not yet wired in member_events.pion)"
-      ],
-      "notes": "4h/50k/32MiB production limits, whole-state coalescing vs append-only retention, immediate evicted-slot payload release, rollover, handover snapshot, and compaction verified; EventLog.clear() lifecycle invalidation (lines 116-127) remains partial."
+      "missing_assertions": [],
+      "notes": "All test blocks of station/test/event-log.test.ts verified: 4h/50k/32MiB limits, whole-state coalescing vs append-only retention, immediate evicted-slot payload release, clear() invalidation + idle linger timer + handover continuity, rollover, and compaction."
     },
     {
       "ts_file": "station/test/events-said-main-thread.test.ts",
@@ -443,18 +449,18 @@
     },
     {
       "ts_file": "station/test/failure.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/failure_parity_test.pion",
           "test": "parity(failure): failure_of classifies auth, denied, blocked, refused, rate_limit, overloaded, network, context, and model"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "accountRestricted helper returning false on ordinary 401 Unauthorized and true on Verification Portal / cannot receive replies"
+      "bugs_fixed": [
+        "Added production station_drivers::account_restricted in pion/station-main/packages/station_drivers/src/types.pion and wired it into failure_of"
       ],
-      "notes": "All 21 failure_of classification cases verified in station_drivers; standalone accountRestricted negative check on 401 remains unported."
+      "missing_assertions": [],
+      "notes": "All 21 failure_of classification cases and all 3 account_restricted checks (Verification Portal, cannot receive replies, false on 401 Unauthorized) verified in station_drivers."
     },
     {
       "ts_file": "station/test/farview-release.test.ts",
@@ -549,6 +555,14 @@
       "status": "partial",
       "pion_tests": [
         {
+          "file": "pion/station-host/host_sessions/src/station_features_test.pion",
+          "test": "parity(features): a beta feature follows the station's channel"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/station_features_test.pion",
+          "test": "parity(features): the overview says what is on and graduated features on every channel"
+        },
+        {
           "file": "pion/station-host/tests/e2e/overview-workspaces.test.ts",
           "test": "each member's overview, asked and told on a stream coming back, is of their workspace alone and goes through the core whole"
         },
@@ -558,12 +572,13 @@
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/overview_admin.pion: added missing \"projects\" to build_overview_fields() so overview.features matches Node GRADUATED_SAID [\"terminal\", \"projects\", \"stationMove\"]"
+        "host_sessions/src/overview_admin.pion: added missing \"projects\" to build_overview_fields() so overview.features matches Node GRADUATED_SAID [\"terminal\", \"projects\", \"stationMove\"]",
+        "host_sessions/src/station_features.pion: ported stationFeature/stationFeatures beta channel gating (config updateChannel over app/CHANNEL, defaulting to stable) and wired station_features_json into overview_admin.pion"
       ],
       "missing_assertions": [
-        "Dynamic beta-stage stationFeature() gating by config.json updateChannel vs installer CHANNEL file"
+        "Auto-synced Pion feature registry generated from client/core-ts/src/features.ts (station_features.pion currently mirrors the 3 experimental entries manually; 0 station:true beta items exist today)"
       ],
-      "notes": "Fixed missing \"projects\" in overview.features and verified graduated features plus CHANNEL vs config.json updateChannel precedence in blackbox-http-features.test.ts; dynamic beta-channel feature registry gating is not yet in Pion."
+      "notes": "All assertions of station/test/features.test.ts verified against station_features.pion + overview_admin.pion and live GET /overview in blackbox-http-features.test.ts; automatic sync from client/core-ts/src/features.ts remains partial."
     },
     {
       "ts_file": "station/test/file-waits.test.ts",

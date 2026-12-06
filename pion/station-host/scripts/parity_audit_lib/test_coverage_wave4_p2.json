@@ -63,7 +63,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "full Hub turn repick on rate-limit, cheapToLeave compaction threshold, and multi-session load balancing"
+        "station/test/pool-repick.test.ts:8-342 (full Hub turn repick on rate-limit, cheapToLeave compaction threshold, and multi-session load balancing)"
       ],
       "notes": "Core pick_profile spent-fallback and expired-reset recovery verified; full Hub turn repick orchestration remains partial."
     },
@@ -201,7 +201,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "newSession preset_projects auto-application, disabled-feature 403, and remaining R3 regression edge cases"
+        "station/test/preset-projects.test.ts:53-2638 (newSession preset_projects auto-application, disabled-feature 403, and remaining R3-R18 regression edge cases)"
       ],
       "notes": "Core preset_projects merge/rename watermark semantics and real-binary HTTP GET/PUT /preset-projects validation, rev/at LWW merge, null reset, per-user/workspace isolation, and POST /projects/rename propagation verified."
     },
@@ -341,7 +341,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "live WebSocket upgrade/framing proxy and client-close propagation to upstream service"
+        "station/test/preview.test.ts:61-249 (live WebSocket upgrade/framing proxy and client-close propagation to upstream service)"
       ],
       "notes": "Header stripping, body validation, cancellable fd pump and TCP connect verified in preview_test.pion."
     },
@@ -388,13 +388,17 @@
         {
           "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
           "test": "parity(process-jobs-index): recursive_triggers ON/OFF, >2^53 rowids, VACUUM mid-backfill, and failed batch rollback"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
+          "test": "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurrent WAL writes, zero-write unrelated update, and NULL id"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "concurrent two-connection WAL writes during preparation and full index-vs-raw tie oracle (station/test/process-jobs-index.test.ts:118-240)"
+        "station/test/process-jobs-index.test.ts:110-141,209-261 (readiness-check single-snapshot proxy and Node ProcessJobsBuilder handover/worker-restart lifecycle)"
       ],
-      "notes": "Verified prepared-index read path, incompatible version rejection, recursive_triggers ON/OFF backfill, >2^53 rowids (9007199254740993), VACUUM mid-backfill, and atomic failed batch rollback of process_job_rows + process_job_meta cursor."
+      "notes": "400-op PRNG index-vs-raw tie oracle, rowid/_rowid_/oid aliases, concurrent two-connection WAL writes during preparation, unrelated-update zero-write trigger check, >2^53 rowids, VACUUM mid-backfill, and atomic failed batch rollback verified; ProcessJobsBuilder handover/worker-restart remains partial."
     },
     {
       "ts_file": "station/test/process-lines.test.ts",
@@ -458,13 +462,21 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-profiles-service.test.ts",
           "test": "blackbox HTTP: service profiles preserve runtime:null in /overview and dispatch check/quota to service adapter"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/share_test.pion",
+          "test": "parity(profiles-service): sign_in_files and share_refusal dispatch for service profiles without claude fallback"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/bounded_pages_policy_parity_test.pion",
+          "test": "parity(profiles-service): runtime_compatible_reply filters service profiles and backfills runtime for legacy clients"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "checkConfig runtime-forbid validation, signInFiles adapter dispatch, and runtimeCompatible legacy header backfill"
+        "station/test/profiles-service.test.ts:29-47 (checkConfig service registry and runtime-forbid validation)"
       ],
-      "notes": "Service profile share refusal and real-binary HTTP GET /overview runtime:null preservation + POST /profiles/:id/check & /quota service adapter dispatch verified; checkConfig validation and legacy header backfill remain partial."
+      "notes": "Service profile share refusal, sign_in_files adapter dispatch without claude fallback, runtime_compatible_reply legacy filtering & runtime backfill, and real-binary HTTP GET /overview + POST /profiles/:id/check & /quota verified; checkConfig validation remains partial."
     },
     {
       "ts_file": "station/test/progress-prefs.test.ts",

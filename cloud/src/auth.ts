@@ -138,7 +138,7 @@ export function reply(body: unknown, status = 200, headers: HeadersInit = {}): R
 export const denied = () => reply({ error: "invalid_session" }, 401);
 export const limited = (seconds = 60) => reply({ error: "rate_limited" }, 429, { "retry-after": String(seconds) });
 
-export async function readText(request: Request, maximum = 8192): Promise<string> {
+export async function readText(request: Request | Response, maximum = 8192): Promise<string> {
   const reader = request.body?.getReader();
   if (!reader) throw new Error("body_required");
   const chunks: Uint8Array[] = [];

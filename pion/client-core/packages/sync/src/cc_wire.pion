@@ -257,6 +257,13 @@ fn ClientCore::sub_matches_auth_boundary(self : ClientCore, sid : Int64, topic :
 
 fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -> Unit {
   let source = ev.source()
+  let handoff = self.vault.handoff_ws
+  self.vault.handoff_ws = None
+  let except = match source {
+    AuthBoundaryEvent::WorkspaceAndVault(ws, _, _) if handoff == Some(ws) => handoff
+    _ => None
+  }
+  self.vault_prune_keys(except~)
   // 0. Safety-net re-anchor: if a non-downgrade `authGen` bump arrived directly while
   //    `PendingAuthConfirm` is active, re-anchor `pending.gen` preserving already-confirmed keys.
   match source {

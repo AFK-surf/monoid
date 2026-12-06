@@ -23,7 +23,7 @@ import { claimBy, lockClaim } from "../src/lock.ts";
 import { TRACES } from "../src/route.ts";
 import { keptFirst } from "../src/station/calls.ts";
 import { ALPN, BULK_CRAWL_MS, BULK_STALL_MS, LockUnconfirmed, MeshWire, STATION_MESH, meshEnv, presented, refusedForLock } from "../src/station/mesh-wire.ts";
-import { BATCH_LINES, BULK, BULK_LANE, NDJSON, NO_HEDGE, READS } from "../src/station/requests.ts";
+import { BATCH_LINES, BULK, BULK_LANE, NDJSON, NO_HEDGE, READS, WAKE } from "../src/station/requests.ts";
 import { Runner } from "../src/runtime.ts";
 import { StationAddr } from "../src/station/addr.ts";
 import { readAll, type RequestHead } from "../src/station/wire.ts";
@@ -2967,10 +2967,13 @@ sim("prune_keeps_the_fastest_bulk_relay_and_bulk_header_never_reaches_the_statio
   assert.ok(mesh.ways(id).length <= KEEP_WAYS, `${mesh.ways(id).length} ways open`);
   assert.equal(mesh.current(id)?.path(), "direct");
   assert.ok(mesh.ways(id).some((w) => w.link.via() === d), `fastest bulk relay d must survive prune: ${mesh.ways(id).map((w) => w.key()).join(", ")}`);
+  await s.run(Effect.scoped(Effect.flatMap(wire.request(addr, {
+    method: "GET", path: "/admin/api/big", headers: [["Stillfail-Wake", "1"]],
+  }, new Uint8Array()), (r) => readAll(r.body))));
   assert.ok(station.served.length > 0);
   for (const req of station.served) {
     const keys = Object.keys(req.headers ?? {}).map((k) => k.toLowerCase());
-    assert.ok(!keys.includes(BULK), `stillfail-bulk leaked to station: ${JSON.stringify(req.headers)}`);
+    assert.ok(!keys.includes(BULK) && !keys.includes(WAKE), `client routing header leaked to station: ${JSON.stringify(req.headers)}`);
   }
   await close(s, station, mesh);
 });

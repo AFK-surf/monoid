@@ -13,7 +13,7 @@ import "sql_db"
 import "station_store"
 import "station_drivers"
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None) -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None) -> Result[Unit,String] {
   keep_updates_door(ops.updates)
   set_active_read_cancel(Some(stop))
   let engine = match attach(data,admin) {
@@ -344,8 +344,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         profiles.pending_overviews.expire_local(now_mono)
         if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
         awake.sync(w, data, jobs, owner)
-        // (a serverless station sleeps only while no turn or job runs here: host_mesh hub_fanout.pion)
-        match plane { Some(p) => p.busy_sessions(owner.active.length(), running_jobs(jobs)); None => () }
+        if let Some(sp) = status_procs {
+          if sp.sync(owner.active, owner.warm) {
+            remoting.events.notify_status()
+          }
+        }
+        if let Some(p) = plane {
+          let turns = owner.active.length()
+          let up_jobs = running_jobs(jobs)
+          // Keep the original job check, including port services. Also hold for waiting turns.
+          let working = !p.hub_sleep_enabled() || owner.waiting.length() > 0 ||
+          (turns == 0 && up_jobs == 0 && awake_needs_hold_on_db(db, turns, fn() -> Array[station_jobs::JobRecord] { jobs.list() }, now_tick).unwrap_or(true))
+          p.busy_sessions(turns, up_jobs, working)
+        }
         let cur_bgen = bindings_ready_gen()
         if cur_bgen != seen_bindings_gen {
           seen_bindings_gen = cur_bgen

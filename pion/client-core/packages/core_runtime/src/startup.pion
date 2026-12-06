@@ -135,6 +135,8 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   // (the brand as the device last said what app it is, till it says so again: `prefs.followApp`)
   core.asks_follow_app(startup_own_app(prefs_map, db, cached=Some(account_prefs)))
   wire_core_storage(core, sh, prefs_map, tables)
+  wire_vault_verification(core, sh, tables)
+  wire_vault_keys_shown(core, sh, tables)
   wire_drive_kept(core, sh)
   core.set_browse_collation(host_collate_names)
   wire_adb_kept(core, sh)

@@ -391,6 +391,7 @@ test "parity(search-scope-lifecycle): 600-thread merge tie-order parity, two-con
   // 2. Two-connection snapshot + mid-search session move rechecks visibility.
   let path2 = dir + "/snap2.db"
   let writer2 = match sql_db::Db::create(path2) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = writer2.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(writer2, 1).is_ok(), "init writer2")
   spd_add_session(writer2, "s", Some("mine"))
   debug_assert(writer2.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'ember','CHAT','chat','needle',1,'s'); INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s','ember',1)").is_ok(), "seed2")
@@ -416,6 +417,7 @@ test "parity(search-scope-lifecycle): 600-thread merge tie-order parity, two-con
   for recursive in [false, true] {
     let path3 = dir + "/old-writer-" + recursive.to_string() + ".db"
     let w3 = match sql_db::Db::create(path3) { Ok(d) => d; Err(e) => panic(e.message) }
+    let _ = w3.exec("PRAGMA synchronous = OFF;")
     debug_assert(station_store::init_schema(w3, 1).is_ok(), "init w3")
     let old3 = match sql_db::Db::attach(path3, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
     debug_assert(old3.exec(if recursive { "PRAGMA recursive_triggers=ON" } else { "PRAGMA recursive_triggers=OFF" }).is_ok(), "rec")

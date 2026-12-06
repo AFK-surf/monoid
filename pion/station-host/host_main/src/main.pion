@@ -194,7 +194,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
   for fd in [mcp, api, control] { let _ = host_runtime::keep_from_children(fd) }
   let signals = host_signal_fd()
   let watch = host_watch_dir(dir.as_cstr())
-  let channel = Launcher::{fd:control, ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None, updates:None}
+  let channel = Launcher::{fd:control, sleep_capable:args.contains("--launcher-sleep"), sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None, updates:None}
   let ver = version(w,args)
   let result = if mcp < 0 || api < 0 || signals < 0 || watch < 0 { Err("cannot open station listeners") } else {
     let lock = acquire(w,dir,ver,channel,signals,watch)
@@ -221,7 +221,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
         if status >= 0 { tcp_close(w,status) }
         leave_run(dir,getpid().to_int64(),channel,status_id)
         tcp_close(w,fd)
-        match served { Ok(_) => Ok(0); Err(e) => Err(e) }
+        match served { Ok(_) => Ok(channel.sleep_exit.load()); Err(e) => Err(e) }
       }
       Ok(-2) => { io_eprintln(w,"station data directory is in use"); Ok(3) }
       Ok(_) => Ok(0)
@@ -405,8 +405,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     control.attach_passwords(w, passwords)
     let agents_port = shown_port(tcp_local_port(w,mcp),control.shown_mcp)
     let launcher_control_fd = control.fd
+    let status_procs = host_sessions::StatusProcesses::new()
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -446,7 +447,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       spawn(owners, fn() -> Unit { run_member_duplex_dispatcher(w, data, app, station_id, move duplex_devices, move duplex_connects, duplex_queue, plane) })
       let yield_on_became_rig = env_get(w, "STILLFAIL_PION_WHOLE_DAEMON") != Some("1")
       spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token, yield_on_became_rig=yield_on_became_rig) })
-      spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane) })
+      let sleep_host = host_mesh::hub_sleep_host(control.fd, control.sleep_capable, token, control.sleep_exit)
+      spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane,sleep_host=sleep_host) })
       spawn(owners, fn() -> Unit { run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd) })
       scope(w, fn(s : Scope) -> Unit {
         for i in 0..<3 {
@@ -460,7 +462,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           let shown = if i == 0 { control.shown_mcp } else if i == 1 { control.shown_admin } else { -1 }
           spawn(s, fn() -> Unit {
             let report = fn() -> String {
-              station_status(w,db,data,ver)
+              station_status(w,db,data,ver,procs=status_procs.snapshot())
             }
             let routes = host_http::Routes::new()
             if i == 0 {

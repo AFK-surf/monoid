@@ -130,20 +130,21 @@ export const FAMILIES: Record<string, string> = {
 };
 for (const name of ["workspace", "createWorkspace", "updateWorkspace", "deleteWorkspace", "invite", "previewInvitation", "acceptInvitation", "acceptById", "declineById", "revokeInvitation",
   "feedbackOf", "memberFeedbackReply", "setRole", "removeMember", "addMembers", "mailFailed", "removeAdded", "setRelays", "setWay", "manages", "createEnrollment", "createRigEnrollment", "updateStation", "setStationMode", "removeStation", "memberRole", "recordDevice", "credentialDevice", "devices",
-  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "provisionKeys", "createProvisionKey", "revokeProvisionKey"]) FAMILIES[name] = "workspaces";
+  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "provisionKeys", "createProvisionKey", "revokeProvisionKey", "workspaceL4es", "setWorkspaceL4es", "deleteWorkspaceL4es"]) FAMILIES[name] = "workspaces";
 for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", "removePending", "setBlocked", "setBeta", "adminDeleteWorkspace", "adminCreateWorkspace", "adminSetLimits",
   "adminEnrollment", "adminWorkspaces", "inviteCodes", "createInviteCode", "revokeInviteCode", "adminFeedback", "setFeedbackStatus", "replyToFeedback", "adminLoad", "noteOperator", "isAdminAccount",
   "adminFeedbackItem", "adminAddOwners", "adminRemoveAdded", "recordAudit", "adminAudit", "auditName",
   "adminKeys", "createAdminKey", "revokeAdminKey", "verifyAdminKey",
-  "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub"]) FAMILIES[name] = "admin";
+  "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminRotateHubWakeToken"]) FAMILIES[name] = "admin";
 FAMILIES.hubKeys = "me";
+FAMILIES.hubWakeTarget = "stations";
 FAMILIES.hubTokenContextForUser = "me";
 FAMILIES.hubTokenContextForStation = "stations";
 /** The tables that are this object's own, not moved into another cloud: its sockets' generations, the outbox to the
  * objects (made again as things change), its counts, the views as last told (`#told`: begun again by the next change,
  * at a version above any before), who opened its console (noteOperator: noted again as they open the other's), and
  * what its operators changed there (recordAudit: the console's own record, begun again in the other). */
-export const MOVE_SKIPPED = new Set(["outbox", "live", "hits", "told", "operators", "admin_audit", "hub_config"]);
+export const MOVE_SKIPPED = new Set(["outbox", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es"]);
 for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] = "admin";
 // The relays' list: the operator's (a relay's counters and its enrolling are "other"); the cron's reading of it.
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";
@@ -232,7 +233,7 @@ export function viewTold(before: AlikeView, now: AlikeView, manager: boolean): V
   const was = before as unknown as Record<string, unknown>;
   const is = now as unknown as Record<string, unknown>;
   for (const key of new Set([...Object.keys(was), ...Object.keys(is)])) {
-    if (key === "station_memberships" || key in KEYED) continue;
+    if (key === "station_memberships" || (!manager && key === "l4es") || key in KEYED) continue;
     if (!(key in is)) told.unset.push(key);
     else if (JSON.stringify(was[key]) !== JSON.stringify(is[key])) told.set[key] = is[key];
   }

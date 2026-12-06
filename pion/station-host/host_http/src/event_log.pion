@@ -208,3 +208,14 @@ pub fn EventLog::next_seq(self : EventLog) -> Int64 {
 
 // Where the log is: the id a stream goes on from when nothing is told meanwhile.
 pub fn EventLog::at(self : EventLog) -> String { self.run + "." + self.seq.to_string() }
+
+// Lets go of all that is kept (nobody followed for long): nothing before now can be gone on from.
+// Mirrors `EventLog.clear()` in `station/src/api/event-log.ts`.
+pub fn EventLog::clear(self : EventLog) -> Unit {
+  self.kept = []
+  self.head = 0
+  self.bytes = 0
+  self.latest.clear()
+  self.seq += 1L
+  self.forgotten = self.seq
+}

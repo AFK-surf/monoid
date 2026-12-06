@@ -8,7 +8,7 @@ import { branded } from "../../../i18n/brand.ts";
 import * as brand from "../brand.ts";
 import type { Topic } from "../protocol.ts";
 import type { Value } from "../store.ts";
-import { arr as arrU, compareKeys, get as getU, toJson } from "../util.ts";
+import { arr as arrU, compareKeys, get as getU, isObject, toJson } from "../util.ts";
 import { clientMetrics } from "./admin-client-metrics.ts";
 import { hubLoad } from "./admin-hub-load.ts";
 import { relays } from "./admin-relays.ts";
@@ -300,6 +300,7 @@ function auditAction(action: string, detail: string): string {
     case "hub.config":
     case "hub.rotate_key":
     case "hub.rotate_report_token":
+    case "hub.rotate_wake_token":
     case "code.create":
     case "code.revoke":
     case "feedback.status":
@@ -767,6 +768,7 @@ export function workspace(id: string, workspaces: J, users: J, now: number): J {
     limits: whole(seats) && (whole(stationSeats) || get(w, "stations_unlimited") === true) ? { members: seats, stations: whole(stationSeats) ? stationSeats : null } : null,
     // The admin puts a station in only before the company's owners are in (directory.ts adminEnrollment).
     enrollable: get(w, "enrollable") === true,
+    ...(isObject(get(w, "l4es")) ? { l4es: get(w, "l4es") } : {}),
     ...(typeof get(w, "hub_enabled") === "boolean" ? { hubEnabled: get(w, "hub_enabled") === true } : {}),
     members,
     added,

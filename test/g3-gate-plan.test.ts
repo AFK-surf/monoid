@@ -365,3 +365,98 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     rmSync(fakeStationHome, { recursive: true, force: true });
   }
 });
+
+test("station-host-sessions and macOS station-host shards trigger on host_sessions/host_unit paths and block gate on fail/cancel/unexpected skip", () => {
+  const runPlan = (path: string, extraEnv: Record<string, string> = {}) => {
+    const r = spawnSync("bash", ["scripts/plan.sh"], {
+      cwd: root,
+      encoding: "utf8",
+      input: `${path}\n`,
+      env: { ...process.env, ...extraEnv },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+
+  // Every host_unit path (including i18n, codecgen, and mb-harness counterexamples) must enable station_host_sessions.
+  for (const p of [
+    "pion/station-host/host_sessions/src/waiting_timers_test.pion",
+    "client/i18n/catalog/zh/station.json",
+    "pion/tools/codecgen/pion.toml",
+    "station/test/mb-harness.ts",
+  ]) {
+    assert.match(runPlan(p), /^station_host_sessions=true$/m, `${p} must enable station_host_sessions`);
+  }
+  // Push to refs/heads/main must always enable station_host_sessions (matching pion-station-main.yml --main host_unit=true).
+  for (const p of ["station/native/launcher/src/main.rs", "scripts/check.sh"]) {
+    assert.match(
+      runPlan(p, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }),
+      /^station_host_sessions=true$/m,
+      `main push touching ${p} must enable station_host_sessions`,
+    );
+  }
+  assert.match(
+    runPlan("pion/station-host/host_sessions/src/waiting_timers_test.pion"),
+    /^station_host_macos=true$/m,
+    "host_sessions unit test change must enable station_host_macos",
+  );
+
+  const jobBlock = (name: string) => {
+    const start = pipeline.indexOf(`\n  ${name}:\n`);
+    assert.ok(start >= 0, `pipeline.yml has ${name}`);
+    const end = pipeline.slice(start + 1).search(/\n  [a-z0-9-]+:\n/);
+    return pipeline.slice(start, end < 0 ? undefined : start + 1 + end);
+  };
+
+  const macosJobs = [
+    "station-host-macos",
+    "station-host-macos-sessions",
+    "station-host-macos-build",
+  ];
+  const allJobs = ["station-host-sessions", ...macosJobs];
+  const gateBlock = jobBlock("gate");
+  const gateNeeds = /needs: \[([^\]]+)\]/.exec(gateBlock)![1]!.split(",").map((s) => s.trim());
+  for (const name of allJobs) {
+    assert.ok(gateNeeds.includes(name), `gate.needs must include ${name}`);
+  }
+  assert.match(jobBlock("station-host-sessions"), /needs\.plan\.outputs\.station_host_sessions == 'true'/);
+  assert.match(jobBlock("station-host-sessions"), /pionc test --json --package host_sessions pion\/station-host/);
+  for (const name of macosJobs) {
+    assert.match(jobBlock(name), /needs\.plan\.outputs\.station_host_macos == 'true'/, `${name} must trigger on station_host_macos`);
+  }
+  assert.match(jobBlock("station-host-macos"), /pionc test --json --exclude host_sessions pion\/station-host/);
+  assert.match(jobBlock("station-host-macos-sessions"), /pionc test --json --package host_sessions pion\/station-host/);
+
+  // Execute gate's actual result-check script against synthetic results to verify fail, cancel, and unexpected skip all exit non-zero.
+  const runMatch = /STATION_HOST_SESSIONS_REQUIRED: \$\{\{ needs\.plan\.outputs\.station_host_sessions \}\}\n {8}run: \|\n([\s\S]*?)\n {6}- /.exec(gateBlock);
+  assert.ok(runMatch, "gate has STATION_HOST_SESSIONS_REQUIRED check step");
+  const gateScript = runMatch[1]!
+    .split("\n")
+    .map((l) => (l.startsWith("          ") ? l.slice(10) : l))
+    .join("\n");
+
+  const runGate = (results: Record<string, { result: string }>, macReq: string, sessReq: string) =>
+    spawnSync("bash", ["-euo", "pipefail", "-c", gateScript], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        RESULTS: JSON.stringify(results),
+        STATION_HOST_REQUIRED: macReq,
+        STATION_HOST_SESSIONS_REQUIRED: sessReq,
+      },
+    });
+
+  const allOk = Object.fromEntries(allJobs.map((k) => [k, { result: "success" }]));
+  assert.equal(runGate(allOk, "true", "true").status, 0, "all planned station-host shards succeeding must pass gate");
+  for (const badResult of ["failure", "cancelled", "skipped"]) {
+    const mutated = { ...allOk, "station-host-sessions": { result: badResult } };
+    assert.notEqual(
+      runGate(mutated, "false", "true").status,
+      0,
+      `planned station-host-sessions with result=${badResult} must fail gate even when macOS shards are unplanned`,
+    );
+  }
+  const allSkipped = Object.fromEntries(allJobs.map((k) => [k, { result: "skipped" }]));
+  assert.equal(runGate(allSkipped, "false", "false").status, 0, "unplanned station-host shards skipped must pass gate");
+});

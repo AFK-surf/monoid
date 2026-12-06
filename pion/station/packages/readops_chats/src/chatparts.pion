@@ -824,6 +824,19 @@ fn people_after(
   Ok(out)
 }
 
+/// SQLite storage-class ordering for `at >= since` (NULL < numeric < text).
+fn sqlite_at_ge(at : base_codec::Json, since : base_codec::Json) -> Bool {
+  match (at, since) {
+    (base_codec::Json::Null, _) => false
+    (_, base_codec::Json::Null) => false
+    (base_codec::Json::Num(a, _), base_codec::Json::Num(b, _)) => a >= b
+    (base_codec::Json::Num(_, _), base_codec::Json::Str(_)) => false
+    (base_codec::Json::Str(_), base_codec::Json::Num(_, _)) => true
+    (base_codec::Json::Str(a), base_codec::Json::Str(b)) => a >= b
+    _ => readops_core::num(at) >= readops_core::num(since)
+  }
+}
+
 fn answers_of(
   db : sql_db::Db,
   thread : base_codec::Json,
@@ -866,7 +879,7 @@ fn answers_of(
       Ok(None) => return Ok([])
       Err(e) => return Err(e)
     }
-    let first = if readops_core::num(readops_core::field(first_person, "at")) >= readops_core::num(since) {
+    let first = if sqlite_at_ge(readops_core::field(first_person, "at"), since) {
       readops_core::field(first_person, "n")
     } else {
       match first_recent_person(db, thread, since, time_mode) {
@@ -896,7 +909,7 @@ fn answers_of(
         Err(e) => return Err(e)
       }
       n = readops_core::field(person, "n")
-      if readops_core::num(readops_core::field(person, "at")) >= readops_core::num(since) {
+      if sqlite_at_ge(readops_core::field(person, "at"), since) {
         out.push((thread, n))
       } else {
         older = older + 1
@@ -930,7 +943,7 @@ fn answers_of(
       Ok(None) => continue
       Err(e) => return Err(e)
     }
-    if readops_core::num(readops_core::field(next, "at")) < readops_core::num(since) {
+    if !sqlite_at_ge(readops_core::field(next, "at"), since) {
       continue
     }
     let next_n = readops_core::field(next, "n")

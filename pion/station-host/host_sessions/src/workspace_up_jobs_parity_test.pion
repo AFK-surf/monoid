@@ -84,7 +84,7 @@ test "workspace-up-jobs-reader parity: openJobs answers during handover and prep
   ])
   let open_args = [("viewer", viewer), ("lang", base_codec::json_str("en")), ("chats", base_codec::json_bool(false))]
 
-  let bg = ReadIndexBuilder::new(path, host_runtime::CancelToken::new())
+  let bg = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=false)
   set_active_read_index_builder(Some(bg))
   bg.finish_work(ReadIndexWork::JobEnds)
   let holder = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -98,9 +98,15 @@ test "workspace-up-jobs-reader parity: openJobs answers during handover and prep
       debug_assert(r1.status == 200, "first openJobs status 200")
       body1 = r1.body
       debug_assert(wuj_open_jobs_ids(r1.body) == ["job-mine"], "first openJobs ids: " + r1.body)
+      // While handover_open == false (previous station still active), next_work holds WorkspaceUp.
+      match bg.next_work() {
+        NoneWork => ()
+        _ => panic("expected NoneWork while handover gate is closed")
+      }
+      bg.release_handover()
       match bg.next_work() {
         WorkspaceUp => ()
-        _ => panic("expected WorkspaceUp enqueued")
+        _ => panic("expected WorkspaceUp enqueued once handover gate opens")
       }
       // 2. Background step hits SQLITE_BUSY under handover lock and keeps work queued.
       match bg.step_one(bg_db) {

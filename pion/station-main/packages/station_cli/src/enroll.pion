@@ -239,7 +239,7 @@ pub fn enroll_station(
   })
 }
 
-/// `stillfail-station enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] [--data DIR] [--json]`
+/// `stillfail-station enroll <cloud> (<token> | --token-file PATH) [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] [--data DIR] [--json]`
 pub fn run_enroll_command(
   args : Array[String],
   data : String,
@@ -250,7 +250,14 @@ pub fn run_enroll_command(
 ) -> CliResult {
   let pos = station_ops::positionals(args, CLI_VALUED_FLAGS)
   let raw_origin = if pos.length() >= 2 { pos[1] } else { "" }
-  let token = if pos.length() >= 3 { pos[2] } else { "" }
+  let token = match station_ops::flag(args, "--token-file") {
+    Some(_) if pos.length() >= 3 => return CliResult::err(2, cli_usage() + "\n")
+    Some(path) => match (ports.cloud_fs.read_text)(path) {
+      Ok(Some(text)) => text.trim()
+      _ => return CliResult::err(2, "Cannot read enrollment token file.\n")
+    }
+    None => if pos.length() >= 3 { pos[2] } else { "" }
+  }
   let provider_str = station_ops::flag(args, "--provider").unwrap_or("stillfail")
   let lock_opt = station_ops::flag(args, "--lock")
   let rig_opt = station_ops::flag(args, "--rig")

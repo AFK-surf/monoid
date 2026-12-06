@@ -393,18 +393,49 @@
         {
           "file": "pion/station-host/host_sessions/src/warm_handover_test.pion",
           "test": "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel-drain SpawnedOutcome, and unreadable runners dir fail-closed"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/session_handover_parity_test.pion",
+          "test": "parity(sessions-handover): double handover within one turn preserves turn id, notices, wait timer, and settles once"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/session_handover_parity_test.pion",
+          "test": "parity(sessions-handover): ended-while-down turn is not aborted and missing-runner open turn is ended cut-off once"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/session_handover_parity_test.pion",
+          "test": "parity(sessions-handover): ACP warm snapshot round-trip preserves session, owner, models, tools fallback, and retune"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/warm-runners-handover.test.ts",
+          "test": "an Antigravity CLI turn Node handed over after a message took it over (steer) ends here on the prompt that owns it, its first prompt's answer ending nothing"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/warm-runners-handover.test.ts",
+          "test": "a DeepSeek Harness process still opening its session as Pion hands over to Pion is ended, never taken up open: its message given once to the next"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Multi-process Codex FIFO mid-write resume, ACP Grok Build crash resume, ended-while-down completion, and pre-open ACP non-adoption E2E assertions (Antigravity/DSH launcher handover is separately covered by pion/station-host/tests/e2e/warm-runners-handover.test.ts)."
+        "station/test/sessions-handover.test.ts:407-484 (multi-process Codex FIFO mid-write handover/crash resume; Pion host does not keep Codex runners warm and ends codex-* runners on startup)",
+        "station/test/sessions-handover.test.ts:486-557 (multi-process ACP Grok Build crash resume; Pion host keeps Antigravity/DSH warm instead of Grok)",
+        "station/test/sessions-handover.test.ts:566-611 (Codex turn ended while down E2E; skipped in Node as well via ENDED_WHILE_DOWN)",
+        "station/test/sessions-handover.test.ts:616-696 (multi-process pre-open ACP Grok Build non-adoption via SIGKILL worker; DSH pre-open non-adoption is covered in warm-runners-handover.test.ts)"
       ],
-      "notes": "Handover snapshot claim/adoption, dead-process claim recovery, running turn adoption, wait-timer handover, unowned runner cleanup, and disk runner truth are covered in handover_file_test.pion and warm_handover_test.pion; multi-process Codex/Grok FIFO crash E2E remains outside pionc unit tests."
+      "notes": "Handover snapshot claim/adoption, dead-process claim recovery, single/double handover turn continuity, ended-while-down vs missing-runner cut-off handling, ACP warm snapshot/retune round-trip, unowned runner cleanup, and disk runner truth are verified in handover_file_test.pion, warm_handover_test.pion, session_handover_parity_test.pion, and warm-runners-handover.test.ts; multi-process Codex/Grok FIFO crash E2E remains partial."
     },
     {
       "ts_file": "station/test/sessions-program.test.ts",
       "status": "partial",
       "pion_tests": [
+        {
+          "file": "pion/station/packages/reader_sessions/src/reader_sessions_test.pion",
+          "test": "reader_sessions: emits ready without active/seen, handles db:null, quiet, and clean EOF 0"
+        },
+        {
+          "file": "pion/station/packages/reader_sessions/src/reader_sessions_parity_test.pion",
+          "test": "parity(sessions-program): sequential codexReplay IDs isolate state across codexReplayed cleanup and db rotation"
+        },
         {
           "file": "pion/station/packages/sessions_actors/src/actor_run_test.pion",
           "test": "R5 verify: mark receipt after close and adopt must not dispatch an old steer"
@@ -420,9 +451,11 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Node SessionsProgram/ActorsProgram subprocess spawn, shared-process kill notifications, and retired-actor 512-churn RPC routing over stdio"
+        "station/test/sessions-program.test.ts:161-235 (Node SessionsProgram subprocess sharing, dual-actor PID isolation, and kill()+release() exit callback gating)",
+        "station/test/sessions-program.test.ts:237-997 (Node ActorsProgram retired-actor stdio RPC routing, 512-retirement churn pinning/eviction, consumed node.stateWrite token replay refusal, and 2-arg Store batchId stripping)",
+        "station/test/sessions-program.test.ts:999-1203 (Node AgentsHost.where replay ID monotonicity across instances and monotonic session IDs across SessionsProgram restart)"
       ],
-      "notes": "Core W8-E2 R5/R6/R10 actor close/replace/steer/snapshot invariants are verified in pion/station/packages/sessions_actors/src/actor_run_test.pion."
+      "notes": "--sessions handshake, sequential codexReplay ID isolation across db rotation, and core W8-E2 R5/R6/R10 actor close/replace/steer/snapshot invariants are verified in reader_sessions_test.pion, reader_sessions_parity_test.pion, and actor_run_test.pion; Node-side SessionsProgram/ActorsProgram/AgentsHost stdio bridge tests remain partial."
     },
     {
       "ts_file": "station/test/sessions-reader.test.ts",
@@ -435,13 +468,18 @@
         {
           "file": "pion/station/packages/reader_sessions/src/reader_sessions_test.pion",
           "test": "reader_sessions: db rotation rebuilds Jobs/Live/Remote on new HubGen while keeping Agents alive"
+        },
+        {
+          "file": "pion/station/packages/reader_sessions/src/reader_sessions_parity_test.pion",
+          "test": "parity(sessions-reader): 65-line same-chunk drainCapQueue, freeze, and Codex 4-tuple replay kept across db rotation"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Node ActorsProgram.open spawning stillfail-pion binary and exit-70 crash-recovery restart"
+        "station/test/sessions-reader.test.ts:188-233 (Node ActorsProgram.open and AgentsHost.where spawning and sharing the stillfail-pion subprocess)",
+        "station/test/sessions-reader.test.ts:235-330 (Node ActorsProgram exit-70 crash recovery when the stillfail-pion child is SIGKILLed and restarted)"
       ],
-      "notes": "Core --sessions protocol handshake, db:null quiet, and db-rotation Agents survival verified in reader_sessions_test.pion."
+      "notes": "Full --sessions protocol handshake, db:null quiet, db-rotation Agents survival, and 65-line same-chunk drainCapQueue + freeze + Codex 4-tuple notice replay exact 70-frame sequence are verified in reader_sessions_test.pion and reader_sessions_parity_test.pion; Node subprocess spawn and exit-70 crash recovery remain partial."
     }
   ]
 }

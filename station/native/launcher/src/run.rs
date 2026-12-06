@@ -245,7 +245,7 @@ impl Os for System {
             .arg(app)
             .arg("--data")
             .arg(&self.options.data)
-            .args(["--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat", "--launcher-installer"])
+            .args(["--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat", "--launcher-sleep", "--launcher-installer"])
             .stdin(Stdio::null())
             .process_group(0);
         // macOS's malloc keeps what is freed for the next allocation of its size, the pages still the process's: on a

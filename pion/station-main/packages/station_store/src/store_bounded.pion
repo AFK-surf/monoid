@@ -226,8 +226,8 @@ pub fn chat_sessions_page_of_ws(
 ) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
   let home_too = ws == home && ws.length() > 0
   let handed_ws = "handed:" + ws
-  let inner = ws_sessions_page_sql("key, title, ws, profile, last_active_at, archived_at", "", home_too, true)
-  let sql = "SELECT u.key, u.title, u.ws, u.profile, u.last_active_at, u.archived_at, h.station FROM (" + inner + ") u LEFT JOIN handed_over h ON h.session = u.key ORDER BY u.key LIMIT ?2"
+  let inner = ws_sessions_page_sql("key, title, ws, profile, workspace, last_active_at, archived_at", "", home_too, true)
+  let sql = "SELECT u.key, u.title, u.ws, u.profile, u.workspace, u.last_active_at, u.archived_at, h.station FROM (" + inner + ") u LEFT JOIN handed_over h ON h.session = u.key ORDER BY u.key LIMIT ?2"
   db.all(
     sql,
     [base_codec::json_str(after), base_codec::json_int(limit), base_codec::json_str(ws), base_codec::json_str(handed_ws)],
