@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_connects"
+import "host_runtime"
 import "host_upkeep"
 import "station_common"
 
@@ -20,35 +21,145 @@ let SLACK_TRIES : Int = 5
 let SLACK_ROTATE_LOCK : Mutex[Int] = Mutex::new(0)
 let SLACK_EDIT_LOCK : Mutex[Int] = Mutex::new(0)
 let SLACK_APP_OWNER_CACHE : Mutex[Map[String,String]] = Mutex::new(Map::new())
+let SLACK_GRANTED_SCOPES : Mutex[Map[String,Array[String]]] = Mutex::new(Map::new())
 
-// A call as Slack answers it (its status and JSON), 429s waited out (web.ts `send`).
-fn slack_send(w : World, method : String, token : String, params : Array[(String,String)]) -> Result[(Int,base_codec::Json),String] {
+fn slack_header_value(head : String, name : String) -> Option[String] {
+  let want = station_common::ascii_lower(name)
+  for raw_line in head.split("\n") {
+    let line = raw_line.trim()
+    let colon = line.index_of(":")
+    if colon > 0 {
+      let key = station_common::ascii_lower(line.slice(0, colon).trim())
+      if key == want {
+        return Some(line.slice(colon + 1, line.length()).trim())
+      }
+    }
+  }
+  None
+}
+
+/// Parses Slack's `Retry-After` header into milliseconds (Node `slack/web.ts:71-73`):
+/// `/^\d+$/` seconds * 1000 (clamped at 300 s), otherwise 1000 ms.
+fn slack_retry_after_ms(head : String) -> Int {
+  match slack_header_value(head, "retry-after") {
+    Some(said) if said.length() > 0 => {
+      let mut all_digits = true
+      for i in 0..<said.length() {
+        let c = said.code_unit_at(i)
+        if c < 48 || c > 57 { all_digits = false; break }
+      }
+      if !all_digits { return 1000 }
+      match base_codec::parse_int64_str(said) {
+        Some(secs) if secs >= 0L => {
+          let capped = if secs > 300L { 300L } else { secs }
+          (capped * 1000L).to_int()
+        }
+        _ => 1000
+      }
+    }
+    _ => 1000
+  }
+}
+
+/// Parses Slack's `x-oauth-scopes` header into trimmed non-empty scopes (Node `slack/web.ts:68-69`).
+fn slack_parse_oauth_scopes(head : String) -> Option[Array[String]] {
+  match slack_header_value(head, "x-oauth-scopes") {
+    Some(raw) => {
+      let out : Array[String] = []
+      for item in raw.split(",") {
+        let s = item.trim()
+        if s != "" && !out.contains(s) { out.push(s) }
+      }
+      Some(out)
+    }
+    None => None
+  }
+}
+
+fn slack_record_scopes(token : String, head : String) -> Unit {
+  if token == "" { return }
+  match slack_parse_oauth_scopes(head) {
+    Some(scopes) => {
+      SLACK_GRANTED_SCOPES.with_lock(fn(m : Map[String,Array[String]]) -> Unit {
+        m.set(token, scopes)
+      })
+    }
+    None => ()
+  }
+}
+
+/// Whether `token` was granted `want_scope`, as Slack said with its last answer (`SlackClient.hasScope`).
+fn slack_token_has_scope(token : String, want_scope : String) -> Bool {
+  if token == "" { return false }
+  let mut has = false
+  SLACK_GRANTED_SCOPES.with_lock(fn(m : Map[String,Array[String]]) -> Unit {
+    match m.get(token) {
+      Some(scopes) => has = scopes.contains(want_scope)
+      None => ()
+    }
+  })
+  has
+}
+
+fn slack_sleep_cancellable(w : World, stop : Option[host_runtime::CancelToken], ms : Int) -> Bool {
+  match stop {
+    Some(tok) => {
+      if host_runtime::cancelled(tok) { return false }
+      if ms <= 0 { return true }
+      host_sleep_cancellable(w, tok, ms)
+    }
+    None => {
+      if ms > 0 { sleep_ms(w, ms) }
+      true
+    }
+  }
+}
+
+/// Evaluates one HTTP 429 retry decision with cancellable backoff (returns `Ok(true)` to retry,
+/// `Ok(false)` when retries exhausted, or `Err("HTTP request cancelled")` if cancelled).
+fn slack_429_wait_step(tries : Int, head : String, wait_fn : (Int) -> Bool) -> Result[Bool, String] {
+  if tries >= SLACK_TRIES { return Ok(false) }
+  let wait_ms = slack_retry_after_ms(head)
+  if !wait_fn(wait_ms) { return Err("HTTP request cancelled") }
+  Ok(true)
+}
+
+// A call as Slack answers it (its status and JSON), 429s waited out using `Retry-After` (web.ts `send`).
+fn slack_send(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None) -> Result[(Int,base_codec::Json),String] {
   let parts : Array[String] = []
   for p in params { parts.push(host_connects::url_encode_form_part(p.0) + "=" + host_connects::url_encode_form_part(p.1)) }
   let headers : Array[(String,String)] = [("Content-Type","application/x-www-form-urlencoded")]
   if token != "" { headers.push(("Authorization","Bearer " + token)) }
   let url = host_connects::slack_base_url(w) + "/" + method
+  let body = parts.join("&")
   let mut tries = 0
   while true {
-    let (status,text,_) = host_connects::http_request("POST",url,headers,parts.join("&"),30000)?
-    // (Slack's own wait is in a header this client is not given: a second, as web.ts takes when it says none)
-    if status == 429 && tries < SLACK_TRIES { tries = tries + 1; sleep_ms(w,1000); continue }
+    match stop { Some(tok) if host_runtime::cancelled(tok) => return Err("HTTP request cancelled"); _ => () }
+    let (status,text,head) = match stop {
+      Some(tok) => host_connects::http_request_head_cancel(w,tok,"POST",url,headers,body,30000)?
+      None => host_connects::http_request_head("POST",url,headers,body,30000)?
+    }
+    slack_record_scopes(token,head)
+    if status == 429 {
+      let should_retry = slack_429_wait_step(tries, head, fn(ms : Int) -> Bool { slack_sleep_cancellable(w, stop, ms) })?
+      if should_retry { tries = tries + 1; continue }
+    }
     return match base_codec::json_parse(text) { Ok(j) => Ok((status,j)); Err(_) => Err("HTTP " + status.to_string()) }
   }
   Err("unreachable")
 }
 
 // A call of the app API (`app`): its answer, or Slack's code and details.
-fn slack_app(w : World, method : String, token : String, params : Array[(String,String)]) -> Result[base_codec::Json,SlackFail] {
-  let (status,data) = match slack_send(w,method,token,params) { Ok(r) => r; Err(e) => return Err(Unreached(e)) }
+fn slack_app(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,SlackFail] {
+  let (status,data) = match slack_send(w,method,token,params,stop=stop) { Ok(r) => r; Err(e) => return Err(Unreached(e)) }
   if prop(data,"ok") is Bool(true) { return Ok(data) }
   let code = match prop(data,"error") { Str(e) => e; Null => "HTTP " + status.to_string(); other => base_codec::json_stringify(other) }
   Err(Said(method,code,prop(data,"errors")))
 }
 
 // A Web API call as a bot or app-level token (`api`): its answer, or `slack <method>: <code>`.
-fn slack_web(w : World, method : String, token : String, params : Array[(String,String)]) -> Result[base_codec::Json,String] {
-  let (_,data) = slack_send(w,method,token,params)?
+fn slack_web(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,String] {
+  let (_,data) = slack_send(w,method,token,params,stop=stop)?
   if prop(data,"ok") is Bool(true) { return Ok(data) }
   Err("slack " + method + ": " + match prop(data,"error") { Str(e) => e; Null => "undefined"; other => base_codec::json_stringify(other) })
 }

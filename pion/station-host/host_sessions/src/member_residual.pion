@@ -141,7 +141,7 @@ fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
   let parts = path.split("/")
   match (ask.method, parts.length()) {
     ("GET", 2) if parts[1] == "host" => {
-      let job = MemberHostJob::{ stop: owner.stop, data: owner.data, ask: ask }
+      let job = MemberHostJob::{ stop: owner.stop, data: owner.data, plane: plane, ask: ask }
       if pool.submit(Job::MemberHost(job)) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
     }
     ("GET", 2) if parts[1] == "search" => {
