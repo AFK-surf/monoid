@@ -90,7 +90,61 @@ test "parity(old-thread-state-startup): 10000-row add_list_state seeks index bou
     Err(e) => panic(e.message)
   }
 
+  // Measure real SQLite vm_steps emitted directly during add_list_state on 100 vs 10,000 rows.
+  let small_db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    small_db.exec(
+      "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, letter TEXT, PRIMARY KEY (thread, n));" +
+      "CREATE INDEX entries_said ON entries (thread, n, author_kind, author, letter) WHERE kind = 'message' AND letter IS NULL;" +
+      "CREATE INDEX entries_people_by_n ON entries (thread, n) WHERE author_kind = 'person' AND kind = 'message';" +
+      "CREATE INDEX entries_letters ON entries (thread, n) WHERE letter IS NOT NULL;" +
+      "CREATE TABLE deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session));" +
+      "CREATE INDEX deliveries_session ON deliveries (session, thread);",
+    ).is_ok(),
+    "seed small schema",
+  )
+  debug_assert(
+    small_db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for n in 0..<100 {
+        let _ = t.run("INSERT INTO entries VALUES (-5, ?1, 'message', 'agent', 'a', NULL)", [base_codec::json_int(n)])?
+      }
+      let _ = t.exec(
+        "INSERT INTO entries VALUES (77, -2, 'edit', 'agent', 'a', NULL);" +
+        "INSERT INTO entries VALUES (77, 1, 'edit', 'agent', 'a', 'not a message');" +
+        "INSERT INTO entries VALUES (78, -4, 'message', 'person', 'p', 'letter');" +
+        "INSERT INTO entries VALUES (78, 8, 'message', 'agent', 'a', 'letter');" +
+        "INSERT INTO entries VALUES (78, 9, 'message', 'person', 'q', NULL);" +
+        "INSERT INTO entries VALUES (78, 11, 'message', 'person', 'p', NULL);",
+      )?
+      Ok(())
+    }).is_ok(),
+    "seed 100 entries",
+  )
+  let mut vm_100 = 0
+  let mut seen_seek_100 = false
+  small_db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+    if sql.contains("INSERT INTO thread_state") {
+      seen_seek_100 = true
+      vm_100 = vm_100 + vm
+    }
+  }))
+  debug_assert(station_store::add_list_state(small_db).is_ok(), "add_list_state small")
+  small_db.set_query_observer(None)
+  let _ = small_db.close()
+
+  let mut vm_10000 = 0
+  let mut seen_seek_10000 = false
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+    if sql.contains("INSERT INTO thread_state") {
+      seen_seek_10000 = true
+      vm_10000 = vm_10000 + vm
+    }
+  }))
   debug_assert(station_store::add_list_state(db).is_ok(), "add_list_state")
+  db.set_query_observer(None)
+  debug_assert(seen_seek_100 && seen_seek_10000, "add_list_state thread_state INSERT must be observed")
+  debug_assert(vm_100 > 0 && vm_10000 > 0, "add_list_state must emit non-zero vm_steps: " + vm_100.to_string() + " / " + vm_10000.to_string())
+  debug_assert(vm_10000 <= vm_100 + 256, "add_list_state vm_steps must stay bounded from 100 to 10,000 rows: " + vm_100.to_string() + " -> " + vm_10000.to_string())
   let got_state = match db.all("SELECT thread, last_n, said_n, person_n, letters FROM thread_state ORDER BY thread", []) {
     Ok(xs) => xs
     Err(e) => panic(e.message)
@@ -279,9 +333,14 @@ test "parity(opened-chat-said): query observer proves merged never queried, lega
   lp_install_legacy_said(ldb)
   debug_assert(ldb.exec("DROP INDEX IF EXISTS entries_said").is_ok(), "drop entries_said")
   match readops_core::opened_chat_said(ldb, mk_said_args(1L, "opener", true)) {
-    Err(_) => ()
-    Ok(_) => panic("expected pending error on unprepared legacy_said")
+    Err(readops_core::ReadError::Refused(503, msg)) => debug_assert(msg.contains("legacy said lookup pending") || msg.contains("said lookup pending"), "exact pending error: " + msg)
+    _ => panic("expected 503 pending error on unprepared legacy_said")
   }
+  let said_scanned = match ldb.first("SELECT scanned FROM legacy_said_meta WHERE id=1", []) {
+    Ok(Some(r)) => int_column(r, "scanned")
+    _ => -1L
+  }
+  debug_assert(said_scanned == 0L, "legacy_said_meta.scanned stays 0 before step")
   let mut ready = false
   for _ in 0..<20 {
     if builders_legacy::said_step(ldb).unwrap_or(false) { ready = true; break }
