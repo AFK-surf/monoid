@@ -37,6 +37,7 @@
 // there): a cause is measured on the rig as the causes before it left it (its core warmed by them, what they changed
 // changed), so a cause inserted in the middle can move the numbers of those after it.
 import assert from "node:assert/strict";
+import { availableParallelism, totalmem } from "node:os";
 import { test } from "node:test";
 import { Worker } from "node:worker_threads";
 import type { Found, Measured } from "./topic-work-measure.ts";
@@ -218,19 +219,64 @@ const GROWS_WRITE: Record<string, Partial<Record<Knob, number>>> = {
 function measure(realSize: Partial<Size>): Promise<Found> {
   return new Promise((resolve, reject) => {
     const w = new Worker(new URL("./topic-work-measure.ts", import.meta.url), { workerData: { topicWork: true, realSize, skip: Object.keys(NOT_HELD), step } });
+    let settled = false;
+    const finish = (cb: () => void) => {
+      if (settled) return;
+      settled = true;
+      // Wait for the worker isolate to tear down before the pool starts the next one so peak RSS stays bounded.
+      void w.terminate().catch(() => {}).finally(cb);
+    };
     w.once("message", (m) => {
-      void w.terminate();
       const e = (m as { error?: string }).error;
-      if (e !== undefined) reject(new Error(e));
-      else resolve(m as Found);
+      finish(() => (e !== undefined ? reject(new Error(e)) : resolve(m as Found)));
     });
-    w.once("error", reject);
+    w.once("error", (err) => finish(() => reject(err)));
+    w.once("exit", (code) => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(`topic-work worker exited (${code}) without a result`));
+      }
+    });
   });
+}
+
+/// Concurrent worker cap for `everySize()`: each real-size worker peaks at ~2.3-2.6 GiB RSS, so launching all 6 at once
+/// spikes to ~14-15 GiB and OOM-kills 16 GiB CI runners running sibling test files in `run-files.mjs`. Cap by both RAM
+/// (~5 GiB per worker slot, leaving headroom for the OS and sibling test processes) and half the machine's CPUs.
+function workerLimit(count: number): number {
+  const env = Number(process.env.TOPIC_WORK_WORKERS);
+  if (Number.isInteger(env) && env >= 1) return Math.min(count, env);
+  const byMem = Math.max(1, Math.floor(totalmem() / (5 * 1024 ** 3)));
+  const byCpu = Math.max(1, Math.floor(availableParallelism() / 2));
+  return Math.min(count, byMem, byCpu);
+}
+
+async function pool<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (!failed && next < items.length) {
+        const i = next++;
+        try {
+          out[i] = await fn(items[i]!);
+        } catch (err) {
+          failed = true;
+          throw err;
+        }
+      }
+    }),
+  );
+  return out;
 }
 
 /// Every size measured (k = 1, then each knob's), once for both tests.
 let found: Promise<Found[]> | undefined;
-const everySize = () => (found ??= Promise.all([measure({}), ...Object.values(KNOBS).map((size) => measure(size))]));
+const everySize = () => {
+  const sizes: Partial<Size>[] = [{}, ...Object.values(KNOBS)];
+  return (found ??= pool(sizes, workerLimit(sizes.length), measure));
+};
 /// Each size's measures by name, `k = 1` first.
 const bySize = (found: Found[], names: (f: Found) => Map<string, Measured>) =>
   new Map<string, Map<string, Measured>>([["k = 1", names(found[0]!)], ...Object.keys(KNOBS).map((k, i): [string, Map<string, Measured>] => [k, names(found[i + 1]!)])]);
