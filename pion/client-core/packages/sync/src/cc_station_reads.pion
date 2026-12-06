@@ -68,6 +68,7 @@ fn ClientCore::station_get_k(
   may : () -> Bool = fn() -> Bool { true },
   require_json : Bool = false,
   bounded : Bool = false,
+  on_request : Option[(RequestHandle) -> Unit] = None,
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -126,7 +127,10 @@ fn ClientCore::station_get_k(
     if bounded {
       read_json_reply_k(self.station_streams_of(st).unwrap_or(streams_over(tr)), "GET", path, headers, Bytes::new(0), answer, may)
     } else {
-      (tr.request_k)("GET", path, headers, Bytes::new(0), answer)
+      match on_request {
+        Some(started) => started(tr.request_cancelable_k(self.rt, label + ":http", "GET", path, headers, Bytes::new(0), answer, before=may))
+        None => (tr.request_k)("GET", path, headers, Bytes::new(0), answer)
+      }
     }
   })
   true
@@ -165,7 +169,7 @@ fn ClientCore::topic_held_now(self : ClientCore, key : String) -> Bool {
     }
   }
   // (a search a chat's sub-chats shown read for their words: `views.ts` `sources`' `stationSearch`)
-  key.contains("\"stationSearch\"") && self.search_held_by_subchats(key)
+  self.station_searches.readers.get(key).is_some()
 }
 
 /// The topics a station answers itself, read here as they are shown (not kept in the database).
@@ -200,13 +204,12 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.station_topic_shown(topic)
   self.host_topics_moved(topic)
   self.transcript_topic_shown(topic)
+  if topic_has_minute_words(topic) { self.topic_clock_follow(showing=true) }
   if topic.name == "profilePace" || topic.name == "profilesOverview" {
     self.profile_pace_shown(topic)
   }
   if topic.name == "stationSearch" {
     self.search_shown(topic, false)
-  } else if topic.name == "chatSubchats" {
-    self.subchats_shown(topic)
   } else if topic.name == "jobLog" {
     self.job_log_shown(topic)
   } else if topic.name == "driveTransfers" {
@@ -504,8 +507,11 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
 pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.host_topics_moved(topic)
   self.transcripts_hidden(topic)
+  if topic_has_minute_words(topic) || topic.name == "profiles" { self.topic_clock_follow() }
   if topic.name == "stationSearch" {
     self.search_hidden(topic)
+  } else if topic.name == "chatSubchats" && !self.topic_held_now(protocol::topic_key(topic)) {
+    self.subchats_watch(topic, [])
   } else if topic.name == "driveBrowse" {
     self.browse_held.stopped(topic_text(topic, "place"))
   } else if topic.name == "drive" {

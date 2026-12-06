@@ -72,7 +72,27 @@ fn ClientCore::page_chat(self : ClientCore, id : Int64, topic : protocol::Topic)
     self.ensure_confirmed_station_refresh(final_st, key, thread=Some(eff_th))
     return Err(protocol::CoreEvent::Waiting(id))
   }
+  // A deleted thread has no log to wait for. A later summary makes the thread readable again.
+  if self.chat_peeks.removed_threads.get(final_st + "\n" + eff_th.to_string()).is_some() &&
+  self.page_summary(final_st, eff_th).is_none() {
+    return Err(protocol::CoreEvent::Err(id, protocol::CoreError::{
+      code: "http_404", message: i18n::tr(self.lang, "core-views.error.no_chat"),
+    }))
+  }
   Ok((final_st, eff_th))
+}
+
+fn ClientCore::refresh_removed_chat_pages(self : ClientCore, station : String, threads : Array[Int]) -> Unit {
+  let names = chat_page_topic_names()
+  self.push_subs_where(fn(topic : protocol::Topic) -> Bool {
+    if !names.contains(topic.name) || self.membership.canonicalize(topic_text(topic, "station"), fallback_ws=self.workspace) != station {
+      return false
+    }
+    match topic.param("thread") {
+      Some(base_codec::Json::Num(n, _)) => threads.contains(n.to_int())
+      _ => false
+    }
+  })
 }
 
 /// A thread's summary as held (`summary`), none where it is not.
