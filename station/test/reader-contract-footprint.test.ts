@@ -725,14 +725,26 @@ test("--builder footprint --keep-open serves sequential requests on one process 
     const r5 = await ask(JSON.stringify({ path: `${root}\0bad`, base: normalize(root), finding: false, strict: true }));
     assert.deepEqual(r5, { error: "path must not contain NUL bytes", code: "EINVAL" });
 
-    // 5. Trailing unterminated fragment at EOF exits 0 quietly with zero extra replies
+    // 5. Trailing unterminated fragment at EOF exits 0 quietly with zero extra replies (bounded by deadline).
     child.stdin!.end('{"path":"/tmp"}');
-    const done = await closed;
+    const done = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        void closed.finally(() => reject(new Error(`keep-open worker did not exit on EOF within ${CHILD_TIMEOUT_MS}ms (stderr: ${stderr})`)));
+      }, CHILD_TIMEOUT_MS);
+      closed.then(
+        (res) => { clearTimeout(timer); resolve(res); },
+        (err) => { clearTimeout(timer); reject(err); },
+      );
+    });
     assert.equal(done.code, 0, `expected exit 0 on EOF (stderr: ${stderr})`);
     assert.equal(done.signal, null);
     assert.equal(parser.messages.length, 5);
     parser.assertCleanEof();
   } finally {
-    if (!exited) child.kill("SIGKILL");
+    if (!exited) {
+      child.kill("SIGKILL");
+      await closed.catch(() => {});
+    }
   }
 });

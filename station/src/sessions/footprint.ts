@@ -264,16 +264,24 @@ function parseMeasureMessage(raw: unknown): ParsedMeasure {
 
 /// How long an idle `--builder footprint --keep-open` process is kept before being let go.
 export const FOOTPRINT_IDLE_MS = 30_000;
+/// Maximum stdout JSON line length accepted from a footprint worker (64 MiB covers 500k-entry rebuild lists).
+export const FOOTPRINT_MAX_LINE_BYTES = 64 * 1024 * 1024;
 
-type IdleWorker = {
+type Worker = {
   child: MbProcess;
   binary: string;
+  exited: boolean;
+  closed: Promise<void>;
+};
+
+type IdleWorker = {
+  worker: Worker;
   cancelTimer: () => void;
   detach: () => void;
 };
 
 type ActiveHandle = {
-  child: MbProcess;
+  worker: Worker;
   abort: (reason: Error) => void;
 };
 
@@ -284,9 +292,10 @@ export class FootprintProgram {
   readonly #binary: (() => string) | null;
   readonly #after: (ms: number, f: () => void) => () => void;
   readonly #idleMs: number;
+  readonly #maxLineBytes: number;
   #idle: IdleWorker | null = null;
   readonly #active = new Set<ActiveHandle>();
-  readonly #terminating = new Set<Promise<number>>();
+  readonly #liveWorkers = new Set<Worker>();
   #closed = false;
   /// How many `--builder footprint` processes this instance has spawned (tests/benchmarks).
   started = 0;
@@ -295,12 +304,14 @@ export class FootprintProgram {
     binary?: string | (() => string);
     after?: (ms: number, f: () => void) => () => void;
     idleMs?: number;
+    maxLineBytes?: number;
   } = {}) {
     this.#binary = typeof options.binary === "string"
       ? () => options.binary as string
       : (options.binary ?? null);
     this.#after = options.after ?? wall.after;
     this.#idleMs = options.idleMs ?? FOOTPRINT_IDLE_MS;
+    this.#maxLineBytes = options.maxLineBytes ?? FOOTPRINT_MAX_LINE_BYTES;
   }
 
   /// Whether any footprint worker (active or idle) is currently running.
@@ -317,60 +328,87 @@ export class FootprintProgram {
     return this.#binary !== null ? this.#binary() : readerBinary();
   }
 
-  #trackTerminate(child: MbProcess): void {
-    const p = child.terminate();
-    this.#terminating.add(p);
-    void p.finally(() => this.#terminating.delete(p));
+  #spawn(binary: string, engine: TelemetryEngine | undefined): Worker {
+    this.started++;
+    const child = new MbProcess(
+      binary,
+      ["--builder", "footprint", "--sep", sep, "--keep-open"],
+      { background: true, engine, jsonLinesOnly: true, maxLineBytes: this.#maxLineBytes },
+    );
+    let resolveClosed!: () => void;
+    const closed = new Promise<void>((resolve) => { resolveClosed = resolve; });
+    const worker: Worker = { child, binary, exited: false, closed };
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      worker.exited = true;
+      this.#liveWorkers.delete(worker);
+      resolveClosed();
+    };
+    this.#liveWorkers.add(worker);
+    // Keep a process-lifetime 'error' sink so async spawn failures (e.g. ENOENT racing with abort/close)
+    // can never surface as an uncaught Node EventEmitter 'error' crash after per-request listeners detach,
+    // and settle `closed` when the child never spawned (pid === null, where Node may never emit 'close').
+    child.on("error", () => {
+      if (child.pid === null) finish();
+    });
+    child.once("exit", finish);
+    return worker;
   }
 
-  #takeIdle(binary: string): MbProcess | null {
+  #takeIdle(binary: string): Worker | null {
     const entry = this.#idle;
     if (entry === null) return null;
     this.#idle = null;
     entry.cancelTimer();
     entry.detach();
-    if (entry.binary !== binary) {
-      entry.child.ref(true);
-      this.#trackTerminate(entry.child);
+    if (entry.worker.exited) return null;
+    if (entry.worker.binary !== binary) {
+      entry.worker.child.ref(true);
+      void entry.worker.child.terminate();
       return null;
     }
-    entry.child.ref(true);
-    return entry.child;
+    entry.worker.child.ref(true);
+    return entry.worker;
   }
 
-  #parkIdle(child: MbProcess, binary: string): void {
-    if (this.#closed || this.#idle !== null) {
-      child.kill();
+  #parkIdle(worker: Worker): void {
+    if (this.#closed || worker.exited || this.#idle !== null) {
+      worker.child.kill();
       return;
     }
+    const { child } = worker;
     const drop = () => {
-      if (this.#idle?.child !== child) return;
+      if (this.#idle?.worker !== worker) return;
       const entry = this.#idle;
       this.#idle = null;
       entry.cancelTimer();
       entry.detach();
     };
-    const onUnexpectedMessage = () => {
-      if (this.#idle?.child !== child) return;
+    const onUnexpectedOutput = () => {
+      if (this.#idle?.worker !== worker) return;
       drop();
       child.kill();
     };
     const onExit = () => drop();
     const onError = () => drop();
     const detach = () => {
-      child.off("message", onUnexpectedMessage);
+      child.off("message", onUnexpectedOutput);
+      child.off("malformed", onUnexpectedOutput);
       child.off("exit", onExit);
       child.off("error", onError);
     };
-    child.on("message", onUnexpectedMessage);
+    child.on("message", onUnexpectedOutput);
+    child.on("malformed", onUnexpectedOutput);
     child.on("exit", onExit);
     child.on("error", onError);
     child.ref(false);
     // timer: a deadline (an idle footprint program let go)
     const cancelTimer = this.#after(this.#idleMs, () => {
-      if (this.#idle?.child === child) this.#letGoIdle();
+      if (this.#idle?.worker === worker) this.#letGoIdle();
     });
-    this.#idle = { child, binary, cancelTimer, detach };
+    this.#idle = { worker, cancelTimer, detach };
   }
 
   #letGoIdle(): number {
@@ -379,9 +417,10 @@ export class FootprintProgram {
     this.#idle = null;
     entry.cancelTimer();
     entry.detach();
+    if (entry.worker.exited) return 0;
     // (waited for by the process as it ends: not left behind it)
-    entry.child.ref(true);
-    this.#trackTerminate(entry.child);
+    entry.worker.child.ref(true);
+    void entry.worker.child.terminate();
     return 1;
   }
 
@@ -391,13 +430,17 @@ export class FootprintProgram {
     return this.#letGoIdle();
   }
 
-  /// Stops idle and active workers and waits for them to exit.
+  /// Stops idle and active workers and waits until every worker spawned by this program has finished closing.
   async close(): Promise<void> {
     this.#closed = true;
     this.#letGoIdle();
     const stopErr = new Error("station stopping");
     for (const handle of [...this.#active]) handle.abort(stopErr);
-    if (this.#terminating.size > 0) await Promise.all([...this.#terminating]);
+    const pending = [...this.#liveWorkers];
+    for (const worker of pending) {
+      if (!worker.exited) worker.child.ref(true);
+    }
+    if (pending.length > 0) await Promise.all(pending.map((w) => w.closed));
   }
 
   measure(
@@ -410,7 +453,7 @@ export class FootprintProgram {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.#closed) return Promise.reject(new Error("station stopping"));
     const binary = this.#resolveBinary();
-    return this.#run(binary, path, ask, budget, signal, engine, true);
+    return this.#run(binary, path, ask, budget, signal, engine, true, wall.now());
   }
 
   #run(
@@ -421,23 +464,22 @@ export class FootprintProgram {
     signal: AbortSignal | undefined,
     engine: TelemetryEngine | undefined,
     allowReuse: boolean,
+    logicalStartedAt: number,
   ): Promise<Measured> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.#closed) return Promise.reject(new Error("station stopping"));
 
-    const startedAt = wall.now();
-    const reusedChild = allowReuse ? this.#takeIdle(binary) : null;
-    const reused = reusedChild !== null;
-    const p = reusedChild ?? (() => {
-      this.started++;
-      return new MbProcess(binary, ["--builder", "footprint", "--sep", sep, "--keep-open"], { background: true, engine });
-    })();
+    const reusedWorker = allowReuse ? this.#takeIdle(binary) : null;
+    const reused = reusedWorker !== null;
+    const worker = reusedWorker ?? this.#spawn(binary, engine);
+    const p = worker.child;
 
     return new Promise<Measured>((resolve, reject) => {
       let settled = false;
       const cleanup = () => {
         signal?.removeEventListener("abort", onSignalAbort);
         p.off("message", onMessage);
+        p.off("malformed", onMalformed);
         p.off("error", onError);
         p.off("exit", onExit);
         this.#active.delete(handle);
@@ -447,17 +489,17 @@ export class FootprintProgram {
         settled = true;
         cleanup();
         p.kill();
-        if (recordFail) readerTelemetry.recordCall(p.engine, p.mode, wall.now() - startedAt, false);
+        if (recordFail) readerTelemetry.recordCall(p.engine, p.mode, wall.now() - logicalStartedAt, false);
         reject(reason);
       };
       const onSignalAbort = () => killAndSettle(signal!.reason, false);
       const handle: ActiveHandle = {
-        child: p,
+        worker,
         abort: (err: Error) => {
           if (settled) return;
           settled = true;
           cleanup();
-          this.#trackTerminate(p);
+          void p.terminate();
           reject(err);
         },
       };
@@ -466,16 +508,17 @@ export class FootprintProgram {
         settled = true;
         cleanup();
         const parsed = parseMeasureMessage(raw);
-        readerTelemetry.recordCall(p.engine, p.mode, wall.now() - startedAt, parsed.ok);
+        readerTelemetry.recordCall(p.engine, p.mode, wall.now() - logicalStartedAt, parsed.ok);
         if (parsed.ok) {
-          this.#parkIdle(p, binary);
+          this.#parkIdle(worker);
           resolve(parsed.value);
         } else {
           if (parsed.protocolError) p.kill();
-          else this.#parkIdle(p, binary);
+          else this.#parkIdle(worker);
           reject(parsed.error);
         }
       };
+      const onMalformed = (err: Error) => killAndSettle(err, true);
       const failOrRetry = (error: Error) => {
         if (settled) return;
         settled = true;
@@ -483,10 +526,10 @@ export class FootprintProgram {
         if (reused && !signal?.aborted && !this.#closed) {
           // A parked worker may have exited just before reuse (e.g. OS kill or one-shot binary);
           // retry once on a fresh process because footprint reads are strictly idempotent.
-          this.#run(binary, path, ask, budget, signal, engine, false).then(resolve, reject);
+          this.#run(binary, path, ask, budget, signal, engine, false, logicalStartedAt).then(resolve, reject);
           return;
         }
-        readerTelemetry.recordCall(p.engine, p.mode, wall.now() - startedAt, false);
+        readerTelemetry.recordCall(p.engine, p.mode, wall.now() - logicalStartedAt, false);
         reject(error);
       };
       const onError = (e: Error) => failOrRetry(e);
@@ -494,8 +537,8 @@ export class FootprintProgram {
 
       this.#active.add(handle);
       signal?.addEventListener("abort", onSignalAbort, { once: true });
-      // (its bytes said `size`: a line that says `bytes` has a body after it, read/mb-reader.ts `Said`)
       p.on("message", onMessage);
+      p.on("malformed", onMalformed);
       p.on("error", onError);
       p.on("exit", onExit);
       try {

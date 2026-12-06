@@ -350,3 +350,84 @@ test("FootprintProgram retries once when a parked worker exits before answering 
     await program.close();
   }
 });
+
+test("FootprintProgram handles direct-spawn ENOENT racing with abort or close() without unhandled error or hang", async () => {
+  const dir = fresh();
+  const missing = join(dir, "definitely-missing-footprint-bin");
+  const origBackgrounded = platform.backgrounded;
+  // Simulate direct spawn (e.g. Windows / systems without wrapper) where spawn emits async ENOENT with pid === undefined.
+  (platform as { backgrounded: typeof platform.backgrounded }).backgrounded = (cmd, args) => [cmd, args];
+  try {
+    // 1. Race: spawn ENOENT + immediate AbortSignal abort
+    const p1 = new FootprintProgram({ binary: missing });
+    const ac = new AbortController();
+    const m1 = p1.measure(dir, { finding: false, strict: false }, MEASURE_ROOM, ac.signal);
+    ac.abort(new Error("aborted-before-enoent"));
+    await assert.rejects(m1, /aborted-before-enoent/);
+    await p1.close();
+
+    // 2. Race: spawn ENOENT + immediate close()
+    const p2 = new FootprintProgram({ binary: missing });
+    const m2 = p2.measure(dir, { finding: false, strict: false }, MEASURE_ROOM);
+    const closing = p2.close();
+    await assert.rejects(m2, /station stopping|ENOENT/);
+    await closing;
+
+    // Drain event loop ticks so any delayed 'error' event would have surfaced as uncaughtException if unhandled.
+    await new Promise((r) => setTimeout(r, 30));
+  } finally {
+    (platform as { backgrounded: typeof platform.backgrounded }).backgrounded = origBackgrounded;
+  }
+});
+
+test("FootprintProgram rejects and kills persistent workers on malformed non-JSON, binary-header lookalike, or oversized lines", { skip: platform.os === "windows" ? "POSIX shell fake binary" : false }, async () => {
+  const dir = fresh();
+  const makeHangingBadHelper = (name: string, body: string) => {
+    const script = join(dir, name);
+    // Stays open reading stdin after emitting bad stdout so any parser skip/hang would deadlock forever.
+    writeFileSync(script, `#!/bin/sh\nread _line\n${body}\nwhile read _rest; do :; done\n`, { mode: 0o755 });
+    return script;
+  };
+  const nonJson = makeHangingBadHelper("bad-nonjson.sh", `printf 'not valid json\\n'`);
+  const bytesHeader = makeHangingBadHelper("bad-bytes.sh", `printf '{"bytes":999999}\\n'`);
+  const oversized = makeHangingBadHelper("bad-oversized.sh", `printf '{"size":1,"pad":"%0300d","complete":true}\\n' 0`);
+
+  for (const [label, script, opts] of [
+    ["non-JSON", nonJson, {}],
+    ["bytes frame lookalike", bytesHeader, {}],
+    ["oversized line", oversized, { maxLineBytes: 128 }],
+  ] as const) {
+    const program = new FootprintProgram({ binary: script, ...opts });
+    try {
+      await assert.rejects(
+        program.measure(dir, { finding: false, strict: false }, MEASURE_ROOM),
+        /non-JSON|malformed|exceeding/,
+        `expected immediate rejection for ${label}`,
+      );
+      assert.equal(program.hasIdle, false, `${label} worker must not be parked idle`);
+    } finally {
+      await program.close();
+    }
+    assert.equal(
+      MbProcess.live().filter((p) => p.binary === script).length,
+      0,
+      `close() must wait until killed ${label} worker exits`,
+    );
+  }
+});
+
+test("FootprintProgram close() waits until concurrent extra workers have fully exited", { skip }, async () => {
+  const root = fresh();
+  for (let d = 0; d < 8; d++) for (let f = 0; f < 50; f++) write(join(root, `d${d}`, `f${f}`), 16);
+  const program = new FootprintProgram({ binary: binary! });
+  const beforePids = new Set(MbProcess.live().map((p) => p.pid));
+  const [r1, r2] = await Promise.all([
+    program.measure(root, { finding: false, strict: false }, MEASURE_ROOM),
+    program.measure(root, { finding: false, strict: false }, MEASURE_ROOM),
+  ]);
+  assert.equal(r1.bytes, r2.bytes);
+  assert.equal(program.started, 2);
+  await program.close();
+  const leftover = MbProcess.live().filter((p) => !beforePids.has(p.pid) && p.args.includes("--keep-open"));
+  assert.equal(leftover.length, 0, "close() must not return while any spawned worker is still in MbProcess.live()");
+});
