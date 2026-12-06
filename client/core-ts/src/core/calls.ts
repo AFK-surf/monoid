@@ -106,7 +106,9 @@ export type Call =
   /// what lists it (`downloads`' `keeping`, a download) leads back there.
   /// `preview` (with `keep`): an image over PREVIEW_SMALL answered first as its station's preview for the whole-window
   /// viewer, `{ type, preview: true }`, where the image itself is not kept whole (station/calls.ts `preview`).
-  | { kind: "stationFile"; station: string; key: string; name: string; thumb: boolean; progress: boolean; keep: number | null; preview?: true; from?: unknown }
+  /// `previewOnly` (with `preview`): the preview alone; where its station makes none, refused `no_preview` rather than
+  /// the image itself read (one too big to read unasked, the viewer's 查看原图).
+  | { kind: "stationFile"; station: string; key: string; name: string; thumb: boolean; progress: boolean; keep: number | null; preview?: true; previewOnly?: true; from?: unknown }
   /// `quiet`: the core's own (fill.ts), in the background: not waited on, and nothing a viewer let go; `noHedge`: brought
   /// after all else, never asked twice at once (requests.ts NO_HEDGE).
   | { kind: "stationFilePart"; station: string; key: string; name: string; offset: number; length: number; progress: boolean; stream: boolean; keep: number | null; quiet?: boolean; noHedge?: boolean; lane?: number; from?: unknown }
@@ -1248,11 +1250,12 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["keep", "bool", "default"],
         ["size", "f64", "opt"],
         ["preview", "bool", "default"],
+        ["previewOnly", "bool", "default"],
       ]);
       const keep = p.keep && !p.thumb && p.size !== null ? (p.size as number) : null;
       return {
         kind: "stationFile", station: p.station as string, key: p.key as string, name: p.name as string, thumb: p.thumb as boolean, progress: p.progress as boolean,
-        keep, ...(p.preview && keep !== null ? { preview: true as const } : {}), ...fromOf(params),
+        keep, ...(p.preview && keep !== null ? { preview: true as const } : {}), ...(p.preview && p.previewOnly && keep !== null ? { previewOnly: true as const } : {}), ...fromOf(params),
       };
     }
     case "station.file.part": {

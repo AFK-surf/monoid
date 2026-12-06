@@ -28,7 +28,8 @@ import "view"
 /// The step fixture's first picture opened, said to be `size` bytes; its station answering a preview where it is asked
 /// for one and `makes` says so (else the image itself, as a station from before). What each `station.file` of it asked
 /// (whether with `preview`), in turn, and the viewer.
-fn preview_opened(size : Double, makes : Bool) -> (ui::Tester, Array[Bool], sfbase::Viewer) {
+fn preview_opened(size : Double, makes : Bool, refuse? : (Bool, Bool) -> Option[mbt_compat::MbtJson]) -> (ui::Tester, Array[Bool], sfbase::Viewer) {
+  let refuse = match refuse { Some(f) => f, None => fn(_, _) { Option::None } }
   sfapp::new_run()
   let base = sffixture::fixture("chat-preview-step")
   let opened = mbt_compat::opt_unwrap(sfbase::viewer.get())
@@ -40,6 +41,14 @@ fn preview_opened(size : Double, makes : Bool) -> (ui::Tester, Array[Bool], sfba
     if name == "station.file" && settings::text(Some(params), "name") == a.name {
       let preview = settings::field(Some(params), "preview") is Some(mbt_compat::MbtJson::True)
       asked.push(preview)
+      // (refused as `refuse` says, by whether its preview, and its preview alone, was asked)
+      match refuse(preview, settings::field(Some(params), "previewOnly") is Some(mbt_compat::MbtJson::True)) {
+        Some(e) => {
+          done(Err(e))
+          return
+        }
+        Option::None => ()
+      }
       (base.read_going)(name, params, on_value, fn(r) {
         match r {
           Ok((_, _)) if preview && makes =>
@@ -154,6 +163,49 @@ test "viewer preview: an image past big_file opens as its station's preview, nev
   t.run_for(ui::move_most_ms)
   if asked != [true, false] {
     panic("read no more: \{asked.length()} reads")
+  }
+}
+
+///|
+fn refusal(code : String) -> mbt_compat::MbtJson {
+  mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String(code)), ("message", mbt_compat::MbtJson::String("读不了"))]))
+}
+
+///|
+test "viewer preview: an image past big_file its station makes no preview of: its preview alone asked, then told of as before; nothing of the image itself read unasked" {
+  let only : Array[Bool] = []
+  let (_, asked, v) = preview_opened(sfbase::big_file * 2.0, true, refuse=fn(preview, preview_only) {
+    only.push(preview_only)
+    if preview { Some(refusal("no_preview")) } else { Option::None }
+  })
+  if asked != [true] || only != [true] {
+    panic("its preview alone asked, once: \{asked.length()} reads")
+  }
+  if !(v.told_of() && !v.markable() && v.bytes.get() is Option::None && v.error.get() is Option::None) {
+    panic("told of as before, nothing read")
+  }
+}
+
+///|
+test "viewer preview: 查看原图 failing: its preview shown still, a preview still, 查看原图 offered again and read again as it is pressed" {
+  let fails : Array[Bool] = [true]
+  let (t, asked, v) = preview_opened(sfbase::big_file * 2.0, true, refuse=fn(preview, _) {
+    if !preview && fails[0] { Some(refusal("io")) } else { Option::None }
+  })
+  let words = sfbase::whole_words(v.file.size)
+  t.click(view::Role::Button, label=words)
+  t.run_for(ui::move_most_ms)
+  if !(asked == [true, false] && v.previewed.get() && v.bytes.get() is Some(_)) {
+    panic("failed: the preview shown still, a preview: \{asked.length()} reads")
+  }
+  if !(v.whole_offered() && t.find(words) is Some(_)) {
+    panic("查看原图 offered again")
+  }
+  fails[0] = false
+  t.click(view::Role::Button, label=words)
+  t.run_for(ui::move_most_ms)
+  if !(asked == [true, false, false] && !v.previewed.get() && v.error.get() is Option::None) {
+    panic("read again and come: \{asked.length()} reads")
   }
 }
 

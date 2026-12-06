@@ -1374,6 +1374,8 @@ fn tab_picture_node(s : view::View, src : Source, vw : Viewer, chat : String, ta
     tips_at.v = Some(stage.box(fn(l) { l.over(.Is(true), loc="src/sfbase/viewer_tab.mbt:1524:42-1524:58@stillfail") |> ignore }, loc="src/sfbase/viewer_tab.mbt:1524:24-1524:71@stillfail"))
   }, loc="src/sfbase/viewer_tab.mbt:1321:3-1525:5@stillfail")
   |> ignore
+  // (查看原图 at its foot: a big image's preview shown, Viewer::big_previewed)
+  s.show(fn() { !marked() && vw.whole_offered() && !vw.image_loading() }, fn(h) { whole_offer_node(h, vw, fn() { 0.0 }, fn() { 1.0 }) })
   // marking's tools under it while it is marked, the stage giving them their room
   s.show(marked, fn(f) { tab_marks_foot_node(f) }, loc="src/sfbase/viewer_tab.mbt:1528:3-1528:51@stillfail")
   // (what is beside it read ahead once its own has come (or failed), the tab's own: as what is beside it is said)

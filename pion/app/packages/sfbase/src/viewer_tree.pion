@@ -665,7 +665,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   n.show(fn() {
     marks_said()
     !marking.on && vw.whole_offered() && !vw.image_loading() && vw.bars_shown()
-  }, fn(h) { whole_offer_node(h, vw) })
+  }, fn(h) { whole_offer_node(h, vw, fn() { (sf::viewer_host().room)().1 }, fn() { vw.shown_on(h) }) })
   // (the ways to the pictures beside it, its nodes, while it is not marked: a picture's, one too big to show too)
   n.show(fn() {
     marks_said()
@@ -1737,13 +1737,24 @@ fn image_bar(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, D
 }
 
 ///|
-/// 查看原图 in `h`, over viewer `vw`'s stage, in the middle of its foot clear of the system's bar there: the image itself
-/// read in its preview's place once it is pressed (Viewer::whole_wanted), never before; the picture's presses its own
-/// elsewhere.
-fn whole_offer_node(h : view::View, vw : Viewer) -> Unit {
-  h.over(.Is(true)).lines_up(.Is(Some(.Middle))).padding(.By(fn() { (0.0, 0.0, 0.0, (sf::viewer_host().room)().1 + ui::Space::px(.S6)) })) |> ignore
+/// 查看原图 in `h`, over viewer `vw`'s stage, in the middle of its foot `foot` clear of what is there (the system's bar):
+/// the image itself read in its preview's place once it is pressed (Viewer::want_whole), never before; as far in as
+/// `shown` says the viewer is, taking no press while it goes (pv_leaving); the picture's presses its own elsewhere.
+pub fn whole_offer_node(h : view::View, vw : Viewer, foot : () -> Double, shown : () -> Double) -> Unit {
+  h
+  .over(.Is(true))
+  .lines_up(.Is(Some(.Middle)))
+  .padding(.By(fn() { (0.0, 0.0, 0.0, foot() + ui::Space::px(.S6)) }))
+  .alpha(.By(shown))
+  .presses(.By(fn() {
+    match pv_leaving.get() {
+      Some(l) => !physical_equal(l, vw)
+      Option::None => true
+    }
+  }))
+  |> ignore
   h.box(fn(g) { g.grow(.Is(1.0)) |> ignore }) |> ignore
-  sf::button_node(h, fn() { whole_words(vw.file.size) }, fn() { vw.whole_wanted.set(true) }) |> ignore
+  sf::button_node(h, fn() { whole_words(vw.file.size) }, fn() { vw.want_whole() }) |> ignore
 }
 
 ///|
