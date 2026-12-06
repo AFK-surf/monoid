@@ -191,8 +191,9 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     return true
   }
   if q.connection<0L || d.error!="" || q.deadline<=now {
+    let was_connected = !(q.stage is Connect) && q.connection >= 0L && d.error != "" && q.deadline > now
     let why=if q.stage is Connect { "the other station could not be reached: " + (if d.error!="" { d.error } else { "connect failed" }) } else { "the other station's connection was gone: the request got no answer from it" }
-    self.end_unreached(q,why)
+    self.end_unreached(q,why,stopped=was_connected)
     return true
   }
   match q.stage {

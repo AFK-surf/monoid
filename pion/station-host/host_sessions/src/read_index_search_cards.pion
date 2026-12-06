@@ -93,6 +93,20 @@ fn ReadIndexBuilder::step_session_list_audit(self : ReadIndexBuilder, db : sql_d
   }
 }
 
+fn ReadIndexBuilder::begin_fg_write(self : ReadIndexBuilder) -> Unit {
+  let _ = self.fg_writes.fetch_add(1)
+}
+
+fn ReadIndexBuilder::end_fg_write(self : ReadIndexBuilder) -> Unit {
+  if self.fg_writes.fetch_add(-1) <= 1 {
+    self.wake_now()
+  }
+}
+
+fn ReadIndexBuilder::is_bg_busy(self : ReadIndexBuilder) -> Bool {
+  self.bg_busy.load() != 0
+}
+
 fn ReadIndexBuilder::prepare_card_posts(
   self : ReadIndexBuilder,
   threads : Array[Int64],
