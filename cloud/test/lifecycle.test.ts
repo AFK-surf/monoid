@@ -584,6 +584,39 @@ test("idempotent account, directory and socket DO calls retry once on transient 
     assert.equal((await h.fetch("/v1/stations/connect", { headers: connectHeaders })).status, 500);
     assert.equal(await stationObj.connectAskedSince(), 1);
     await stationObj.loseConnect(0);
+
+    // 7. Deterministic program errors (e.g. TypeError on RPC method mismatch) never retry.
+    await dir.loseReadTypeError(1);
+    assert.equal((await h.fetch(`/v1/workspaces/${ws}`, { headers: auth(owner.access_token) })).status, 500);
+    assert.equal(await dir.readAskedSince(), 1, "deterministic TypeError must not retry");
+    await dir.loseRead(0);
+
+    // 8. Late reply loss after Account.live charges slot 120/120: retry succeeds without double-charging; next independent request gets 429.
+    const liveQuotaUser = await h.login("live-quota-retry");
+    const liveClaims = decodeJwt(liveQuotaUser.access_token) as any;
+    const liveAccount = await h.object("ACCOUNTS", liveQuotaUser.subject);
+    await liveAccount.spendQuota(liveClaims, 119);
+    await liveAccount.lose(1, false, true);
+    assert.equal((await h.fetch("/v1/me", { headers: auth(liveQuotaUser.access_token) })).status, 200, "120th request succeeds on late-reply retry");
+    assert.equal(await liveAccount.askedSince(), 2);
+    await liveAccount.lose(0);
+    assert.equal((await h.fetch("/v1/me", { headers: auth(liveQuotaUser.access_token) })).status, 429, "121st independent request is rate-limited");
+
+    // 9. /v1/events failure in Directory.seen AFTER Account.charge consumes slot 120/120: retry succeeds without double-charging; next independent request gets 429.
+    const evQuotaUser = await h.login("events-quota-retry");
+    const evClaims = decodeJwt(evQuotaUser.access_token) as any;
+    const evAccount = await h.object("ACCOUNTS", evQuotaUser.subject);
+    await evAccount.spendQuota(evClaims, 119);
+    await evAccount.loseEvents(0);
+    await evAccount.loseOpened(1);
+    const evRetry = await h.fetch("/v1/events", { headers: { upgrade: "websocket", "sec-websocket-protocol": `stillfail-events, stillfail-token.${evQuotaUser.access_token}` } });
+    assert.equal(evRetry.status, 101, "120th events upgrade succeeds when Directory.seen drops once after charge");
+    assert.equal(await evAccount.eventsAskedSince(), 2);
+    assert.equal(await evAccount.openedAskedSince(), 2);
+    evRetry.webSocket!.accept();
+    evRetry.webSocket!.close(1000);
+    await evAccount.loseOpened(0);
+    assert.equal((await h.fetch("/v1/me", { headers: auth(evQuotaUser.access_token) })).status, 429, "121st independent request after events retry is rate-limited");
   } finally {
     await h.close();
   }

@@ -14,11 +14,11 @@ export { LoginLimiter };
 class Losing {
   #asked = 0;
   #losing = 0;
-  #overloaded = false;
+  #kind: "lost" | "overloaded" | "type_error" = "lost";
   /** The next `times` calls fail. */
-  lose(times: number, overloaded = false) {
+  lose(times: number, overloaded = false, kind?: "lost" | "overloaded" | "type_error") {
     this.#losing = times;
-    this.#overloaded = overloaded;
+    this.#kind = kind ?? (overloaded ? "overloaded" : "lost");
     this.#asked = 0;
   }
   /** How often it was called since `lose`. */
@@ -29,7 +29,9 @@ class Losing {
     this.#asked++;
     if (this.#losing === 0) return;
     this.#losing--;
-    throw this.#overloaded ? Object.assign(new Error("Durable Object is overloaded. Too many requests queued."), { overloaded: true }) : new Error("Network connection lost.");
+    if (this.#kind === "overloaded") throw Object.assign(new Error("Durable Object is overloaded. Too many requests queued."), { overloaded: true, retryable: true });
+    if (this.#kind === "type_error") throw new TypeError('The RPC receiver does not implement the method "verifyHubLoad".');
+    throw new Error("Network connection lost.");
   }
 }
 
@@ -165,6 +167,9 @@ export class Directory extends ProductionDirectory {
   /** The next calls of `workspace`, `credentialDevice` and `me` fail. */
   loseRead(times: number, overloaded?: boolean) {
     this.#readLosing.lose(times, overloaded);
+  }
+  loseReadTypeError(times = 1) {
+    this.#readLosing.lose(times, false, "type_error");
   }
   readAskedSince() {
     return this.#readLosing.askedSince();
@@ -621,20 +626,27 @@ export class Station extends ProductionStation {
 
 export class Account extends ProductionAccount {
   #losing = new Losing();
-  /** The next calls of `signedIn` and `live` fail. */
-  lose(times: number, overloaded?: boolean) {
+  #liveLate = false;
+  /** The next calls of `signedIn` and `live` fail: before, or (`late`) after `live` ran (as an answer lost after charging). */
+  lose(times: number, overloaded?: boolean, late = false) {
     this.#losing.lose(times, overloaded);
+    this.#liveLate = late;
   }
   askedSince() {
     return this.#losing.askedSince();
   }
   override async live(...args: Parameters<ProductionAccount["live"]>) {
-    this.#losing.call();
-    return super.live(...args);
+    if (!this.#liveLate) this.#losing.call();
+    const answer = await super.live(...args);
+    if (this.#liveLate) this.#losing.call();
+    return answer;
   }
   override signedIn(claims: { sub: string; sid: string }): boolean {
     this.#losing.call();
     return super.signedIn(claims);
+  }
+  async spendQuota(claims: Parameters<ProductionAccount["live"]>[0], times: number) {
+    for (let i = 0; i < times; i++) await super.live(claims, false, false);
   }
   #personLockLosing = new Losing();
   losePersonLock(times: number, overloaded = false) {
@@ -691,7 +703,16 @@ export class Account extends ProductionAccount {
   letOpen() {
     this.#late.go();
   }
+  #openedLosing = new Losing();
+  /** The next calls of `opened` (`Directory.seen` during `/v1/events`, after `charge`) fail. */
+  loseOpened(times: number, overloaded?: boolean) {
+    this.#openedLosing.lose(times, overloaded);
+  }
+  openedAskedSince() {
+    return this.#openedLosing.askedSince();
+  }
   protected override opened(sub: string) {
+    this.#openedLosing.call();
     return this.#late.through(super.opened(sub));
   }
   /** Events sockets asked for so far, and those waiting for a count of them (`asked`). */

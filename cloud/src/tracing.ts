@@ -123,16 +123,25 @@ export class TelemetryLimiter extends DurableObject<Env> {
 /** Whether Cloudflare said an object is overloaded: asking it again only adds to that. */
 const isOverloaded = (error: unknown) => Boolean((error as { overloaded?: unknown } | null | undefined)?.overloaded);
 
+/** Whether an error is a transient Cloudflare Durable Object transport/reset failure safe to ask once more. */
+const RETRYABLE_DO_ERROR = /network connection lost|durable object reset|durable object's code has been updated|internal error/i;
+export function isRetryableDoError(error: unknown): boolean {
+  if (isOverloaded(error)) return false;
+  if (Boolean((error as { retryable?: unknown } | null | undefined)?.retryable)) return true;
+  if (!(error instanceof Error) || error.name !== "Error") return false;
+  return RETRYABLE_DO_ERROR.test(error.message);
+}
+
 /**
- * A call to a Durable Object that changes nothing it may not change twice, made once more when it failed (Cloudflare
- * moved or restarted the object), unless it is overloaded or `skip` names an application refusal. `call` gets its stub
- * itself: one whose call failed stays broken.
+ * A call to a Durable Object that changes nothing it may not change twice, made once more when Cloudflare reports a
+ * transient object transport/reset failure (never on overload, deterministic program errors like `TypeError`, or an
+ * application refusal matched by `skip`). `call` gets its stub itself: one whose call failed stays broken.
  */
 export async function onceMore<T>(call: () => Promise<T>, skip?: (error: unknown) => boolean): Promise<T> {
   try {
     return await call();
   } catch (error) {
-    if (isOverloaded(error) || skip?.(error)) throw error;
+    if (!isRetryableDoError(error) || skip?.(error)) throw error;
     return call();
   }
 }

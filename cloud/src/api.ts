@@ -131,7 +131,8 @@ export function liveOf(request: Request, env: Env, claims: Claims): Promise<Live
   if (!live) {
     const pathname = new URL(request.url).pathname;
     const quota = request.method === "POST" && CREDENTIAL_ROUTE.test(pathname) ? "credential" : LOCK_ROUTE.test(pathname);
-    said.set(request, (live = onceMore<Live>(() => env.ACCOUNTS.getByName(claims.sub).live(claims, onTestChannel.has(request), quota))));
+    const requestId = crypto.randomUUID();
+    said.set(request, (live = onceMore<Live>(() => env.ACCOUNTS.getByName(claims.sub).live(claims, onTestChannel.has(request), quota, requestId))));
   }
   return live;
 }
@@ -385,7 +386,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (!socket) return noted(denied(), { "stillfail.ws.reason": "missing_token" });
     const claims = await verifyToken(env, socket.token, "access");
     if (!claims) return noted(denied(), { "stillfail.ws.reason": "invalid_token" });
-    const eventHeaders = { upgrade: "websocket", "x-stillfail-sub": claims.sub, "x-stillfail-sid": claims.sid, "x-stillfail-protocol": socket.protocol, ...(onTestChannel.has(request) ? { "x-stillfail-channel": "beta" } : {}) };
+    const eventHeaders = { upgrade: "websocket", "x-stillfail-sub": claims.sub, "x-stillfail-sid": claims.sid, "x-stillfail-protocol": socket.protocol, "x-stillfail-request-id": crypto.randomUUID(), ...(onTestChannel.has(request) ? { "x-stillfail-channel": "beta" } : {}) };
     const answer = sockets.where(env) === "primary"
       ? await primaryEvents(request, env, claims, socket.protocol)
       // On the account's object, which checks the session itself (and, on the test channel, that it is let in).
