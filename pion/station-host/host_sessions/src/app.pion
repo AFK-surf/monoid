@@ -23,12 +23,23 @@ struct SessionEngine {
   tr : station_sessions_host::InProcessSessionsTransport
 }
 
+// Foreground writes in `host_sessions` (`open_local`, `message`, `SessionEngine::store`, etc.)
+// run directly on this connection without a busy retry loop; match Node `store.ts` (5000 ms) so
+// brief background SQLite writers (`counter_schema`, `ReadIndexBuilder`, `usage_maintenance`) do
+// not surface as HTTP 500 "database is locked". Non-blocking ticks (`actor_card_tick`) explicitly
+// use `station_store::try_now_db` (`PRAGMA busy_timeout = 0`).
+let HOST_DB_BUSY_TIMEOUT_MS : Int = 5000
+
+fn attach_host_db(path : String) -> Result[sql_db::Db, sql_db::SqlError] {
+  sql_db::Db::attach(path, HOST_DB_BUSY_TIMEOUT_MS)
+}
+
 fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication]) -> Result[SessionEngine,String] {
   if !host_native::acquire_shell(data + "/shell") { return Err("cannot start the sessions shell") }
   let live = sessions_core::HostTransport::live()
   let base = sessions_core::HostTransport::{
     ..live,
-    attach_db:fn(path : String, _ : Int) -> Result[sql_db::Db,sql_db::SqlError] { sql_db::Db::attach(path,250) },
+    attach_db:fn(path : String, _ : Int) -> Result[sql_db::Db,sql_db::SqlError] { attach_host_db(path) },
     exit_process:fn(_ : Int) -> Unit { wake() },
   }
   let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(live.now_ms),base,"/",sessions_actors::default_sql_store_db,js_json::num_text)
