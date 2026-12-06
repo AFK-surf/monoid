@@ -13,7 +13,7 @@ fn dm_open_store() -> station_store::Store {
     Err(e) => panic("dm_open_store: " + e.message)
   }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
-  station_store::Store::{ db: db, path: ":memory:", schema_version: 0, tracker: station_store::TimedTracker::new() }
+  station_store::Store::{ db: db, path: ":memory:", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: db.has_schema("index", "sessions_efforts").unwrap_or(false) }
 }
 
 fn dm_count(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Int64 {

@@ -16,7 +16,19 @@ pub struct Store {
   pub path : String
   pub schema_version : Int
   pub tracker : TimedTracker
+  pub efforts_index : Bool
 }
+
+pub struct EffortCount {
+  pub effort : String
+  pub n : Int64
+}
+
+pub let EFFORTS_USED_BY : String =
+"SELECT effort, COUNT(*) AS n, MAX(created_at) AS last FROM sessions INDEXED BY sessions_efforts WHERE created_by = ?1 AND runtime = ?2 AND model IS ?3 AND created_at >= ?4 AND effort IS NOT NULL AND effort != '' GROUP BY effort ORDER BY n DESC, last DESC"
+
+pub let EFFORTS_USED_BY_BEFORE_INDEX : String =
+"SELECT effort, COUNT(*) AS n, MAX(created_at) AS last FROM sessions INDEXED BY sessions_models WHERE created_by = ?1 AND runtime = ?2 AND model IS ?3 AND created_at >= ?4 AND effort IS NOT NULL AND effort != '' GROUP BY effort ORDER BY n DESC, last DESC"
 
 pub struct NewSession {
   pub key : String
@@ -177,7 +189,47 @@ pub fn Store::open(
       return Err(e)
     }
   }
-  Ok(Store::{ db: db, path: path, schema_version: ver, tracker: TimedTracker::new() })
+  let efforts_index = db.has_schema("index", "sessions_efforts").unwrap_or(false)
+  Ok(Store::{ db: db, path: path, schema_version: ver, tracker: TimedTracker::new(), efforts_index: efforts_index })
+}
+
+/// Counts efforts `created_by` used on `(runtime, model)` since `since`, ordered by most used then latest
+/// (`station/src/store/store.ts` `effortsUsedBy`). Uses `sessions_efforts` when installed, else
+/// falls back to `sessions_models` (`EFFORTS_USED_BY_BEFORE_INDEX`) without scanning older or other users' rows.
+pub fn efforts_used_by_db(
+  db : sql_db::Db,
+  has_index : Bool,
+  created_by : String,
+  runtime : String,
+  model : Option[String],
+  since : Int64,
+) -> Result[Array[EffortCount], sql_db::SqlError] {
+  let sql = if has_index { EFFORTS_USED_BY } else { EFFORTS_USED_BY_BEFORE_INDEX }
+  let rows = db.all(sql, [
+    base_codec::json_str(created_by),
+    base_codec::json_str(runtime),
+    opt_str_to_json(model),
+    sql_db::int64_to_json(since),
+  ])?
+  let out : Array[EffortCount] = []
+  for r in rows {
+    let effort = row_str(r, "effort", "")
+    let n = row_i64(r, "n", 0L)
+    if effort != "" && n > 0L {
+      out.push(EffortCount::{ effort: effort, n: n })
+    }
+  }
+  Ok(out)
+}
+
+pub fn Store::efforts_used_by(
+  self : Store,
+  created_by : String,
+  runtime : String,
+  model : Option[String],
+  since : Int64,
+) -> Result[Array[EffortCount], sql_db::SqlError] {
+  efforts_used_by_db(self.db, self.efforts_index, created_by, runtime, model, since)
 }
 
 pub fn Store::close(self : Store) -> Unit {
