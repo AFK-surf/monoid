@@ -472,13 +472,18 @@
   },
   {
     "ts_file": "station/test/hub-sync-scale.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_mesh/src/hub_sync_scale_parity_test.pion",
+        "test": "parity(hub-sync-scale): 100 stations through one hub cost O(N) frames per change and 0 frames for local mirror reads"
+      }
+    ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "100-station HubMirror frame-count upper bound and zero-frame local reads"
+      "memory/lock 2*(N-1) state events, 100-station mark visibility, describe size == N / s63, and station-emitted stale expectedSeq CAS rejection"
     ],
-    "notes": "Multi-station 100-peer HubMirror scale frame-count benchmark and zero-frame local read assertions are not yet ported to Pion."
+    "notes": "100 real host_mesh Plane instances routed through an in-process Hub frame router verifying O(N) frames per scope/mark change (1 state.put + 99 state.event, 0 write-backs), injected cas_mismatch currentSeq sync, and 0-frame local mirror reads; memory/lock 2*(N-1) events, 100-station mark visibility, describe size=N/s63, and station-emitted stale expectedSeq CAS remain partial."
   },
   {
     "ts_file": "station/test/hub-sync.test.ts",
