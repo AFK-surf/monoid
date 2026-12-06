@@ -45,7 +45,7 @@ fn Workbench::update_chat(self : Workbench, value : codec::Json) -> Array[Action
     }
   }
 
-  let needed : Map[String, String] = Map::new()
+  let needed : Map[String, codec::Json] = Map::new()
   for message in rows {
     if message_card(message) == "login" {
       let card = field(message, "card")
@@ -53,7 +53,7 @@ fn Workbench::update_chat(self : Workbench, value : codec::Json) -> Array[Action
       let id = words(card, "login")
       let key = station + "\n" + id
       if id != "" && !(needed.get(key) is Some(_)) {
-        let params = encode([("station", str(station)), ("id", str(id))])
+        let params = object([("station", str(station)), ("id", str(id))])
         needed[key] = params
         if !(self.login_leases.get(key) is Some(_)) { actions.push(Action::Subscribe("machineLogin", params)) }
       }

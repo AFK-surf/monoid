@@ -1,6 +1,8 @@
 import "app_core"
-import "base_codec"
+import "codec"
+import "collections"
 import "core"
+import "surfaces"
 import "tty"
 import "tui_host"
 
@@ -18,6 +20,8 @@ extern "C" fn c_file_read(text : Ptr, len : Int) -> Int = "monoid_tui_file_read"
 extern "C" fn c_file_create(text : Ptr, len : Int) -> Int = "monoid_tui_file_create"
 extern "C" fn c_file_write(fd : Int, bytes : Ptr, len : Int) -> Int = "monoid_tui_file_write"
 extern "C" fn c_file_finish(fd : Int, keep : Int) -> Int = "monoid_tui_file_finish"
+
+fn object(fields : Array[(String, codec::Json)]) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array(fields)) }
 
 fn take_buffer(n : Int) -> String {
   let text = if n > 0 { bytes_from_ptr(c_buffer(), n).to_string() } else { "" }
@@ -54,7 +58,7 @@ fn Host::prompt(self : Host, prompt : String) -> String {
   path
 }
 
-fn Host::choose_upload(self : Host, owner : Int, params : base_codec::Json) -> Unit {
+fn Host::choose_upload(self : Host, owner : Int, params : codec::Json) -> Unit {
   if self.app.options.demo { return }
   let path = self.prompt("Local file to upload (empty to cancel): ")
   if path == "" { return }
@@ -71,10 +75,10 @@ fn Host::choose_upload(self : Host, owner : Int, params : base_codec::Json) -> U
 
 fn Host::upload_part(self : Host, upload : app_core::Upload) -> Unit {
   let (params, bytes) = upload.part()
-  core::call("drive.upload.part", params=app_core::to_wire(params), bytes=Some(bytes), on_done=fn(result) {
+  core::call("drive.upload.part", params=params, bytes=Some(bytes), on_done=fn(result) {
     match result {
       Err(error) => self.app.upload_result(upload, wire_error(error))
-      Ok(reply) => match upload.advance(app_core::from_wire(reply)) {
+      Ok(reply) => match upload.advance(reply) {
         Ok(true) => self.app.upload_result(upload, "")
         Ok(false) => self.enqueue([app_core::HostEffect::Upload(upload)])
         Err(error) => self.app.upload_result(upload, error)
@@ -83,9 +87,9 @@ fn Host::upload_part(self : Host, upload : app_core::Upload) -> Unit {
   })
 }
 
-fn Host::save_exit_draft(self : Host, params : base_codec::Json) -> Unit {
+fn Host::save_exit_draft(self : Host, params : codec::Json) -> Unit {
   let mut saved : Option[String] = None
-  core::call("draft.put", params=app_core::to_wire(params), on_done=fn(result) {
+  core::call("draft.put", params=params, on_done=fn(result) {
     saved = Some(match result { Ok(_) => ""; Err(error) => wire_error(error) })
   })
   // Core stop discards queued sends. Wait for the local draft write before
@@ -112,23 +116,23 @@ fn Host::save_download(self : Host, id : String) -> Unit {
 }
 
 fn Host::download_part(self : Host, id : String, path : String, fd : Int, offset : Int64) -> Unit {
-  let params = app_core::to_wire(base_codec::json_obj([
-    ("id", base_codec::json_str(id)), ("offset", base_codec::json_int64(offset)), ("length", base_codec::json_int(app_core::transfer_part_size)),
-  ]))
+  let params = object([
+    ("id", codec::Json::String(id)), ("offset", surfaces::num64(offset)), ("length", surfaces::num64(app_core::transfer_part_size.to_int64())),
+  ])
   core::call_bytes("download.read", params=params, on_done=fn(result) {
     if result is Ok((answer, payload)) {
       let bytes = payload.unwrap_or(Bytes::new(0))
       if c_file_write(fd, bytes_data_ptr(bytes), bytes.length()) == 0 {
-        let value = app_core::from_wire(answer)
+        let value = answer
         match app_core::download_finished(value, offset, bytes.length()) {
           Ok(true) => {
             if c_file_finish(fd, 1) != 0 {
               self.app.download_status("Cannot finish writing the download. Choose a writable path and try again.")
               return
             }
-            core::call("download.done", params=app_core::to_wire(base_codec::json_obj([
-              ("id", base_codec::json_str(id)), ("at", base_codec::json_str(path)),
-            ])))
+            core::call("download.done", params=object([
+              ("id", codec::Json::String(id)), ("at", codec::Json::String(path)),
+            ]))
             self.app.download_status("Saved " + path)
             return
           }

@@ -1,6 +1,5 @@
 import "app_core"
 import "base64"
-import "base_codec"
 import "core"
 import "codec"
 import "collections"
@@ -11,7 +10,7 @@ struct Subscription {
   owner : Int
   name : String
   key : String
-  params : base_codec::Json
+  params : codec::Json
   lease : tui_host::Lease
   mut version : Int
 }
@@ -47,12 +46,12 @@ fn Host::enqueue(self : Host, effects : Array[app_core::HostEffect]) -> Unit {
   for effect in effects { self.queue.push(effect) }
 }
 
-fn Host::subscribe(self : Host, owner : Int, name : String, params : base_codec::Json) -> Unit {
-  let key = base_codec::json_stringify(params)
+fn Host::subscribe(self : Host, owner : Int, name : String, params : codec::Json) -> Unit {
+  let key = params.stringify()
   for item in self.subscriptions {
     if item.owner == owner && item.name == name && item.key == key { return }
   }
-  if let codec::Json::Object(fields) = app_core::to_wire(params) {
+  if let codec::Json::Object(fields) = params {
     let lease = tui_host::subscribe_topic(name, fields)
     let sub = lease.sub()
     self.subscriptions.push(Subscription::{owner, name, key, params, lease, version: sub.version})
@@ -88,7 +87,7 @@ fn Host::forget_stream(self : Host, owner : Int, ticket : String) -> Unit {
 
 fn Host::drain(self : Host) -> Unit {
   let _ = tui_host::drain(256)
-  let changes : Array[(Int, String, base_codec::Json, codec::Json)] = []
+  let changes : Array[(Int, String, codec::Json, codec::Json)] = []
   for item in self.subscriptions {
     let sub = item.lease.sub()
     if sub.version != item.version {
@@ -136,24 +135,23 @@ fn Host::dispatch(self : Host) -> Unit {
     }
     match effect {
       app_core::HostEffect::Subscribe(owner, name, params) => self.subscribe(owner, name, params)
-      app_core::HostEffect::Unsubscribe(owner, name, params) => self.release_topics(owner, name, base_codec::json_stringify(params))
+      app_core::HostEffect::Unsubscribe(owner, name, params) => self.release_topics(owner, name, params.stringify())
       app_core::HostEffect::Release(owner) => { self.release_topics(owner, "", ""); self.cancel_streams(owner, "") }
       app_core::HostEffect::Call(owner, name, ticket, params, bytes) => {
-        let wire = app_core::to_wire(params)
         if bytes is Some(_) {
-          core::call(name, params=wire, bytes=bytes, on_done=fn(reply) {
+          core::call(name, params=params, bytes=bytes, on_done=fn(reply) {
             let answer = match reply { Ok(value) => Ok((value, None)); Err(error) => Err(error) }
             self.enqueue(self.app.answered(owner, name, ticket, params, answer))
           })
         } else {
-          core::call_bytes(name, params=wire, on_done=fn(reply) {
+          core::call_bytes(name, params=params, on_done=fn(reply) {
             self.enqueue(self.app.answered(owner, name, ticket, params, reply))
           })
         }
       }
       app_core::HostEffect::Stream(owner, ticket, name, params) => {
-        let call = core::stream(name, params=app_core::to_wire(params),
-          on_value=fn(value, bytes) { self.enqueue(self.app.stream_value(owner, ticket, app_core::from_wire(value), bytes)) },
+        let call = core::stream(name, params=params,
+          on_value=fn(value, bytes) { self.enqueue(self.app.stream_value(owner, ticket, value, bytes)) },
           on_done=fn(_) { self.forget_stream(owner, ticket); self.enqueue(self.app.stream_closed(owner, ticket)) })
         self.streams.push(Stream::{owner, ticket, call})
       }
