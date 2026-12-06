@@ -34,7 +34,7 @@ fn listed_key(st : StationBrief, wr : store::ChatWindowRow, thread : Option[Int]
     }
     None => ()
   }
-  "pion/1/" + lang + "/" + base_codec::json_stringify(base_codec::json_obj(inputs))
+  "pion/2/" + lang + "/" + base_codec::json_stringify(base_codec::json_obj(inputs))
 }
 
 // Read kept rows beside their indexed owners. A miss carries its source record
@@ -44,7 +44,7 @@ fn kept_listed_payloads(db : sql::Sql, keys : Array[store::ChatWindowRow]) -> sq
   for wr in keys {
     owners.push(base_codec::json_arr([base_codec::json_str(wr.station), base_codec::json_int(wr.archived), base_codec::json_str(wr.id)]))
   }
-  db.all("SELECT c.station,c.id,CASE WHEN r.key IS NULL THEN c.json END,c.unread,r.key,r.whole,r.sent FROM json_each(?) j CROSS JOIN chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id AND r.key GLOB 'pion/1/*' WHERE c.station=j.value->>0 AND c.archived=j.value->>1 AND c.id=j.value->>2",
+  db.all("SELECT c.station,c.id,CASE WHEN r.key IS NULL THEN c.json END,c.unread,r.key,r.whole,r.sent FROM json_each(?) j CROSS JOIN chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id AND r.key GLOB 'pion/2/*' WHERE c.station=j.value->>0 AND c.archived=j.value->>1 AND c.id=j.value->>2",
     params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(owners)))])
 }
 
@@ -73,7 +73,7 @@ pub fn RowsMemo::flush_listed(self : RowsMemo, db : sql::Sql) -> Unit {
 // Remake a row that a reader already kept, under the exact viewer and station
 // inputs of that key. A new viewer or station state will miss it on the read.
 pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : String, raw : base_codec::Json, pin : Option[Int64], last : Int64, unread : Option[Int64]) -> sql::SqlResult[Int] {
-  if !key.starts_with("pion/1/") { return sql::SqlResult::Ok(0) }
+  if !key.starts_with("pion/2/") { return sql::SqlResult::Ok(0) }
   let suffix = key.slice(7,key.length())
   let end = suffix.index_of("/")
   if end < 1 { return sql::SqlResult::Ok(0) }
@@ -82,7 +82,7 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
   if base_codec::json_get(ctx,"multi").is_none() || j_opt_int(ctx,"thread") != j_opt_int(raw,"thread") { return sql::SqlResult::Ok(0) }
   let st = StationBrief::{address: station, id: station, name: j_str(ctx,"name"), online: j_bool(ctx,"online"),
     emoji: j_opt_str_any(ctx,"emoji"), icon: j_opt_str_any(ctx,"icon"), updating: false, offline_text: None, reconnecting_text: None, running: 0}
-  let marks = ViewerMarks::new(j_str(ctx,"me"))
+  let marks = ViewerMarks::new(j_str(ctx,"me")).with_station_slack_users([(station, ctx)])
   for who in j_arr(ctx,"selves") {
     match who { base_codec::Json::Str(s) => marks.selves.push(s); _ => () }
   }

@@ -3715,3 +3715,44 @@ test("drawing a chat and its neighboring views leaves all shared source records 
     assert.deepEqual(again, values[0], "interleaving other views leaves the held page unchanged");
   } finally { sql.close(); }
 });
+
+test("chat list, row, and watch agree on the station's Slack author", async () => {
+  const places = ["maple", "cedar"];
+  const { sql, row, call } = await listFixture("watch-slack-author", places, 1, 10);
+  try {
+    for (const place of places) {
+      const address = workspace + "/" + place;
+      sql.run("INSERT INTO list(station,list) VALUES (?,'chats')", [address]);
+      const record = row(0, place);
+      record.last = { authorKind: "person", author: "U123", seq: 2, text: "hello", createdAt: now };
+      sql.run("UPDATE chat SET json=? WHERE station=? AND id=?", [JSON.stringify(record), address, record.id]);
+    }
+    await call("budget.link", { station, state: "online" });
+    await call("budget.stationEvent", { event: "overview", body: { online: true, counts: { running: 0 }, slackUsers: ["U123"] } });
+    const list = (await call("budget.listTick", { topic: listTopic, now, first: true })).ok.value;
+    for (const [i, place] of places.entries()) {
+      const address = workspace + "/" + place;
+      const { session } = row(0, place);
+      const one = async (id, topic) =>
+        (await call("core.wire", { msg: { id, subscribe: { topic, station: address, session } } })).ok.value;
+      const item = await one(157 + 2 * i, "chatRow");
+      const watch = await one(158 + 2 * i, "chatWatch");
+      const listed = listItems(list).find(item => item.station === address && item.session === session);
+      assert.equal(watch.exists, true);
+      const mine = place === "maple";
+      assert.deepEqual([listed.last.by.mine, item.last.by.mine, watch.lastMine], [mine, mine, mine], address);
+    }
+  } finally { sql.close(); }
+});
+
+test("a failed agent gives its reason on the compact chat list", async () => {
+  const { sql, row, call } = await listFixture("listed-failure-reason", ["maple"], 1, 10);
+  try {
+    const record = row(0, "maple");
+    record.agents[0].lastTurn = { outcome: "failed", detail: "auth: 401", startedAt: 1, endedAt: 2 };
+    sql.run("UPDATE chat SET json=? WHERE station=? AND id=?", [JSON.stringify(record), station, record.id]);
+    const list = (await call("budget.listTick", { topic: listTopic, now, first: true })).ok.value;
+    const item = listItems(list)[0];
+    assert.deepEqual([item.state, item.tone, item.stateText], ["failed", "alert", "出错：账号认证失败"]);
+  } finally { sql.close(); }
+});

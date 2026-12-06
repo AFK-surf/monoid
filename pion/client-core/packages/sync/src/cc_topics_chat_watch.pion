@@ -1,4 +1,5 @@
 import "base_codec"
+import "i18n"
 import "present"
 import "protocol"
 import "sql"
@@ -49,6 +50,11 @@ fn ClientCore::set_chat_watch_sources(self : ClientCore, topic : protocol::Topic
   } else {
     self.transcripts.watch_sources.set(name, (st, keys))
   }
+  for key in old_keys {
+    if old_st != st || !keys.contains(key) {
+      self.transcript_room_opened(old_st, key, false)
+    }
+  }
   if old_st.length() > 0 && old_st != st {
     self.transcript_wants_again(old_st)
   }
@@ -57,6 +63,7 @@ fn ClientCore::set_chat_watch_sources(self : ClientCore, topic : protocol::Topic
   }
   for key in keys {
     if old_st != st || !old_keys.contains(key) {
+      self.transcript_room_opened(st, key, true)
       self.transcript_bring(st, key, false)
     }
   }
@@ -127,7 +134,8 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
       _ => return waiting()
     }
   }
-  let mut session = topic_text(topic, "session")
+  let requested = topic_text(topic, "session")
+  let mut session = requested
   if session.starts_with("new:") {
     match self.resolve_made_pending_session(st, session) {
       Some((made, _)) => session = made
@@ -157,10 +165,20 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   }
   let preview = self.notify_preview && !self.notify_muted.contains(ws) && !self.notify_muted.contains(dest_ws)
   let briefs = self.station_briefs_for_scope(dest_ws)
+  let part = self.overview_part(dest, "part").unwrap_or(base_codec::Json::Null)
+  let marks = self.viewer_marks.with_station_slack_users([(dest, part)])
   let (row, raw) = match views::project_chat_row_with_source(
-    self.db, st, session, briefs, self.viewer_marks, self.rt.now(), self.lang,
+    self.db, st, session, briefs, marks, self.rt.now(), self.lang,
     Some(fn(s : String) -> Bool { self.can_read_station_key(s, "chats:" + s) }), false,
   ) {
+    sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null)) if dest == st && requested.starts_with("new:") =>
+    match self.local_outbox.pending_of(requested) {
+      Some(op) if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == st => {
+        let title = if op.ask.is_none() && op.title.length() > 0 { op.title } else { i18n::tr(self.lang, "core-views.new_chat") }
+        (base_codec::json_obj([("title", base_codec::json_str(title))]), base_codec::Json::Null)
+      }
+      _ => return empty(true, false, preview)
+    }
     sql::SqlResult::Ok((base_codec::Json::Null, _)) => return empty(true, false, preview)
     sql::SqlResult::Ok(pair) => pair
     sql::SqlResult::Err(_) => return waiting()
@@ -190,10 +208,23 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
 
   let last = present::cj_at(row, "last")
   let last_seq = present::pt_u64(base_codec::json_get(last, "seq")).unwrap_or(0.0)
-  let raw_offline = present::cj_string(row, "offline").unwrap_or("")
-  let raw_reconnecting = present::cj_string(row, "reconnecting").unwrap_or("")
+  let mut station_name = dest
+  let mut online = true
+  for brief in briefs {
+    if brief.address == dest {
+      station_name = brief.name
+      online = brief.online
+      break
+    }
+  }
+  let words = views::row_words(online && !self.station_down(dest), station_name, self.station_link_json(dest).unwrap_or(base_codec::Json::Null), self.lang)
+  let raw_offline = words.offline.unwrap_or("")
+  let raw_reconnecting = words.reconnecting.unwrap_or("")
   let offline = if preview { raw_offline } else if raw_offline.length() > 0 { "offline" } else { "" }
   let reconnecting = if preview { raw_reconnecting } else if raw_reconnecting.length() > 0 { "reconnecting" } else { "" }
+  let state_text = if words.updating && present::cj_string(row, "stateLead") != Some("need") {
+    raw_offline
+  } else { present::cj_string(row, "stateText").unwrap_or("") }
   let private_text = fn(source : base_codec::Json, field : String) -> base_codec::Json {
     base_codec::json_str(if preview { present::cj_string(source, field).unwrap_or("") } else { "" })
   }
@@ -204,7 +235,7 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
     ("title", private_text(row, "title")),
     ("state", base_codec::json_str(present::cj_string(row, "state").unwrap_or(""))),
     ("tone", base_codec::json_str(present::cj_string(row, "tone").unwrap_or(""))),
-    ("stateText", private_text(row, "stateText")),
+    ("stateText", base_codec::json_str(if preview { state_text } else { "" })),
     ("activity", base_codec::json_str(activity)),
     ("lastText", private_text(last, "preview")),
     ("lastMine", base_codec::json_bool(present::cj_true(present::cj_at(last, "by"), "mine"))),

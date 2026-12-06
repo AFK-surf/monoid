@@ -164,3 +164,74 @@ test "runtime: chatWatch waits without opening a deferred account's database" {
   rgn_must(emitted("\"id\":81,\"waiting\":true") == 1, "the other account is still deferred: " + emitted_text())
   rgn_must(h.opened_count("account-u-b") == 0, "chatWatch does not mount a deferred account's database")
 }
+
+test "runtime: chatWatch updates the same row's connection words with previews on and off" {
+  let h = Harness::new()
+  let (sess, _, station) = rgn_session(h)
+  h.canned.set("SELECT 1 FROM list WHERE station = ? AND list = 'chats'", [base_codec::json_arr([base_codec::json_int(1)])])
+  watch_set_row(h, station, "[]")
+  sess.core.note_station_link(station, sync::ConnectionState::Disconnected("offline"))
+  rgn_must(sess.core.station_down(station), "fixture offline")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":81,\"subscribe\":" + watch_topic(station) + "}")
+  let page = emitted_view(81L)
+  watch_expect_fields(81L, [
+    ("exists", base_codec::json_bool(true)), ("offline", base_codec::json_str("S0 离线")),
+    ("reconnecting", base_codec::json_str("")),
+  ])
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":82,\"call\":\"notify.set\",\"params\":{\"preview\":false}}")
+  watch_expect_fields(81L, [
+    ("preview", base_codec::json_bool(false)), ("offline", base_codec::json_str("offline")),
+    ("reconnecting", base_codec::json_str("")), ("title", base_codec::json_str("")),
+  ], previous=page)
+  let hidden = emitted_view(81L, previous=page)
+  let ev = match sess.core.station_events(station) {
+    Some(e) => e
+    None => panic("the station has a stream")
+  }
+  pion_rt_test_emitted_clear()
+  ev.link.opened()
+  sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(station, sync::ConnectionState::Connected))
+  let _ = drain_and_emit(sess)
+  watch_expect_fields(81L, [
+    ("offline", base_codec::json_str("")), ("reconnecting", base_codec::json_str("")),
+  ], previous=hidden)
+  let up = emitted_view(81L, previous=hidden)
+  pion_rt_test_emitted_clear()
+  ev.link.ended(true, false, false, Some(effect::EffectError::Custom("mesh: way gone")))
+  sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(station, sync::ConnectionState::Reconnecting(1000)))
+  let _ = drain_and_emit(sess)
+  watch_expect_fields(81L, [
+    ("offline", base_codec::json_str("")), ("reconnecting", base_codec::json_str("reconnecting")),
+  ], previous=up)
+  let reconnecting = emitted_view(81L, previous=up)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":83,\"call\":\"notify.set\",\"params\":{\"preview\":true}}")
+  watch_expect_fields(81L, [
+    ("preview", base_codec::json_bool(true)), ("offline", base_codec::json_str("")),
+    ("reconnecting", base_codec::json_str("正在重新连接 S0")), ("title", base_codec::json_str("Deploy")),
+  ], previous=reconnecting)
+}
+
+test "runtime: chatWatch sees a local chat before its station lists it" {
+  let h = Harness::new()
+  let (sess, _, station) = rgn_session(h)
+  h.canned.set("SELECT 1 FROM list WHERE station = ? AND list = 'chats'", [base_codec::json_arr([base_codec::json_int(1)])])
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":81,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + station + "\",\"session\":\"new:k1\"}}")
+  watch_expect_fields(81L, [("authorized", base_codec::json_bool(true)), ("exists", base_codec::json_bool(false))])
+  let absent = emitted_view(81L)
+  pion_rt_test_emitted_clear()
+  let _ = sess.core.local_outbox.create_pending_chat(h.rt, "new:k1", "Deploy", 1000L, station=Some(station))
+  let _ = drain_and_emit(sess)
+  watch_expect_fields(81L, [
+    ("exists", base_codec::json_bool(true)), ("title", base_codec::json_str("Deploy")),
+  ], previous=absent)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":82,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + station + "\",\"session\":\"new:k1\"}}")
+  watch_expect_fields(82L, [
+    ("authorized", base_codec::json_bool(true)), ("exists", base_codec::json_bool(true)),
+    ("title", base_codec::json_str("Deploy")),
+  ])
+}

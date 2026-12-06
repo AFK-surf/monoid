@@ -63,6 +63,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let mut refresh_cards = false
     let mut refresh_feedback = false
     let mut refresh_pending_made = false
+    let pending_watches : Array[(String, String)] = []
     let mut refresh_chat_rows_meta = false
     // (the chats' list says whether its stations keep projects, as their overviews say: `#chatsOf`'s `projects`)
     let mut refresh_chats_head = false
@@ -249,6 +250,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           if kind == "pending_made" {
             refresh_pending_made = true
             refresh_jobs = true
+          } else {
+            pending_watches.push((at, target))
           }
         } else if kind == "pending_queue" || kind == "upload" {
           // (a message sent to a chat asked for here, or taken back: its page's outbox; how far a file of a message
@@ -416,8 +419,18 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if refresh_chats || refresh_stations {
       emit_topic_refresh(sess, "agentCard")
     }
-    if refresh_stations {
+    if refresh_stations && !refresh_pending_made {
       emit_topic_refresh(sess, "chatWatch")
+    } else if !refresh_pending_made && pending_watches.length() > 0 {
+      emit_topic_refresh(sess, "chatWatch", only=fn(topic : protocol::Topic) -> Bool {
+        let params = base_codec::json_obj(topic.params)
+        let station = opt_str_param(params, "station").unwrap_or("")
+        let key = opt_str_param(params, "session").unwrap_or("")
+        for pending in pending_watches {
+          if pending.0 == station && pending.1 == key { return true }
+        }
+        false
+      })
     }
     if refresh_station_list || refresh_lock {
       emit_topic_refresh(sess, "stations")

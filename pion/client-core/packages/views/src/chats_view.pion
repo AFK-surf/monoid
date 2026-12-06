@@ -159,6 +159,20 @@ pub fn ViewerMarks::new(me : String) -> ViewerMarks {
   }
 }
 
+/// Slack viewer IDs belong to the station whose overview supplies them.
+pub fn ViewerMarks::with_station_slack_users(self : ViewerMarks, parts : Array[(String, base_codec::Json)]) -> ViewerMarks {
+  let slack_by_station : Map[String, Array[String]] = Map::new()
+  for source in parts {
+    let (station, part) = source
+    let ids : Array[String] = []
+    for user in j_arr(part, "slackUsers") {
+      match user { base_codec::Json::Str(id) => ids.push(id); _ => () }
+    }
+    if ids.length() > 0 { slack_by_station.set(station, ids) }
+  }
+  ViewerMarks::{ ..self, slack_by_station }
+}
+
 pub fn ViewerMarks::set_read(self : ViewerMarks, station : String, thread : Int, seq : Int) -> Unit {
   let k = station + ":" + thread.to_string()
   match self.reads.get(k) {
@@ -706,7 +720,19 @@ fn build_listed_chat(
               break
             }
           }
-        } else if state_opt.is_none() && ended_row(cards) {
+        } else if state_opt != Some("run") && state_opt != Some("block") {
+          for agent in raw_agents {
+            let status = shown_status(agent)
+            if status == "failed" || status == "unexpected" || status == "aborted" {
+              let (line, lead, rest) = agent_status(agent, lang)
+              state_text_out = Some(line)
+              state_lead_out = lead
+              state_rest_out = Some(rest)
+              break
+            }
+          }
+        }
+        if state_text_out.is_none() && state_opt.is_none() && ended_row(cards) {
           state_text_out = Some(i18n::tr(lang, "core-views.present.done"))
           state_lead_out = Some("done")
           state_rest_out = Some("")

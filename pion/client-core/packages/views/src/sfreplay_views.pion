@@ -77,7 +77,8 @@ pub fn project_chat_row(
   }
 }
 
-/// The active row and the record it came from. A watch reads the row without menu details.
+/// The active row and its record. A null row with a record means it was filtered out.
+/// A watch reads the row without menu details.
 pub fn project_chat_row_with_source(
   db : sql::Sql,
   station : String,
@@ -116,7 +117,7 @@ pub fn project_chat_row_with_source(
   }
   let raw = parse_json_or_null(rec.json)
   if j_bool(raw, "archived") {
-    return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null))
+    return sql::SqlResult::Ok((base_codec::Json::Null, raw))
   }
   // Load and apply local `changing` overlays (rename / pin / archive) just like `project_chats`.
   let changing_rows = match store::list_changing_for_station(db, cur_st) {
@@ -144,7 +145,7 @@ pub fn project_chat_row_with_source(
     None => ()
   }
   match overlay.archive_override {
-    Some(true) => return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null))
+    Some(true) => return sql::SqlResult::Ok((base_codec::Json::Null, raw))
     _ => ()
   }
 
@@ -186,7 +187,7 @@ pub fn project_chat_row_with_source(
     lang=lang,
   )
   if eff_archived {
-    return sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null))
+    return sql::SqlResult::Ok((base_codec::Json::Null, raw))
   }
   if !menu {
     return sql::SqlResult::Ok((row_j, raw))

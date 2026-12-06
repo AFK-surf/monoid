@@ -175,20 +175,16 @@ pub fn ClientCore::answer_chats_topic(
   }
   let changed_keys = self.take_dirty_rows(ws_scope, changed_keys)
   let parts : Map[String, base_codec::Json] = Map::new()
-  let slack_by_station : Map[String, Array[String]] = Map::new()
   let briefs : Array[views::StationBrief] = []
+  let row_parts : Array[(String, base_codec::Json)] = []
   for brief in reachable {
     let part = self.overview_part(brief.address, "part").unwrap_or(base_codec::Json::Null)
     parts.set(brief.address, part)
+    row_parts.push((brief.address, part))
     let running = match present::cj_num(part, "running") { Some(n) => n.to_int(); None => brief.running }
     briefs.push(views::StationBrief::{ ..brief, running })
-    let ids : Array[String] = []
-    for user in present::cj_arr(part, "slackUsers") {
-      match user { base_codec::Json::Str(id) => ids.push(id); _ => () }
-    }
-    if ids.length() > 0 { slack_by_station.set(brief.address, ids) }
   }
-  let marks = views::ViewerMarks::{ ..self.viewer_marks, slack_by_station }
+  let marks = self.viewer_marks.with_station_slack_users(row_parts)
   let working : Array[String] = []
   match views::project_chats(
     self.db,
@@ -898,8 +894,10 @@ fn ClientCore::evaluate_chat_row_topic(self : ClientCore, id : Int64, topic : pr
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let briefs = self.station_briefs_for_scope(dest_ws)
+  let part = self.overview_part(final_st, "part").unwrap_or(base_codec::Json::Null)
+  let marks = self.viewer_marks.with_station_slack_users([(final_st, part)])
   match views::project_chat_row_with_source(
-    self.db, st, sess, briefs, self.viewer_marks, self.rt.now(), self.lang,
+    self.db, st, sess, briefs, marks, self.rt.now(), self.lang,
     Some(fn(s : String) -> Bool { self.can_read_station(s) }), true,
   ) {
     sql::SqlResult::Ok((row, raw)) => {
@@ -909,7 +907,6 @@ fn ClientCore::evaluate_chat_row_topic(self : ClientCore, id : Int64, topic : pr
       let origin = present::cj_at(raw, "origin")
       match present::cj_string(raw, "connect") {
         Some(key) if present::cj_is_obj(row) && present::cj_is_obj(origin) && !present::cj_true(raw, "pending") => {
-          let part = self.overview_part(final_st, "part").unwrap_or(base_codec::Json::Null)
           for c in present::cj_arr(part, "connects") {
             if present::cj_string(c, "id") != Some(key) { continue }
             let kind = present::cj_string(c, "kind").unwrap_or("slack")
