@@ -169,7 +169,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   const keyScript = extractStepRun("key");
   const gitBudgetScript = extractStepRun("git-budget");
 
-  const runKey = (slot: string, parts = "") => {
+  const runKey = (slot: string, parts = "", cwd = root) => {
     const tmp = mkdtempSync(join(tmpdir(), "pion-cas-key-"));
     try {
       const ghEnv = join(tmp, "env");
@@ -177,7 +177,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
       writeFileSync(ghEnv, "");
       writeFileSync(ghOut, "");
       const res = spawnSync("bash", ["-euo", "pipefail", "-c", keyScript], {
-        cwd: root,
+        cwd,
         encoding: "utf8",
         env: {
           ...process.env,
@@ -238,6 +238,23 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.equal(out.git_seed_prefix, "");
     assert.equal(out.git_key, `pion-station-git-v1-${"3".repeat(64)}`);
     assert.ok(out.key!.endsWith(`-${"1".repeat(64)}`), `${slot} uses SOURCES`);
+  }
+
+  // Divergent host net rev: host scope switches toolchain segment to the 40-hex net rev (still valid is_long_hex for cache_prune).
+  const divergeDir = mkdtempSync(join(tmpdir(), "pion-cas-diverge-"));
+  try {
+    const hostNetRev = "b".repeat(40);
+    mkdirSync(join(divergeDir, "pion/station"), { recursive: true });
+    mkdirSync(join(divergeDir, "pion/station-host"), { recursive: true });
+    writeFileSync(join(divergeDir, "pion/station/TOOLCHAIN"), `${"c".repeat(40)}\n`);
+    writeFileSync(join(divergeDir, "pion/station-host/pion.lock"), `[[package]]\nname = "net"\nrev = "${hostNetRev}"\nsubdir = "std/net"\n`);
+    const hostOut = runKey("station-host", "", divergeDir);
+    assert.equal(hostOut.prefix, `pion-cas-v2-station-host-${hostNetRev}-`);
+    assert.equal(hostOut.key, `pion-cas-v2-station-host-${hostNetRev}-${"2".repeat(64)}`);
+    const stationOut = runKey("main-unit-linux-x64", "", divergeDir);
+    assert.equal(stationOut.prefix, `pion-cas-v2-main-unit-linux-x64-${"a".repeat(64)}-`);
+  } finally {
+    rmSync(divergeDir, { recursive: true, force: true });
   }
 
   // Parse actual pion/station-host lockfile (rev, subdir) pairs to test git-budget end-to-end.

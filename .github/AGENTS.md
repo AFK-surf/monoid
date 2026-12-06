@@ -22,7 +22,8 @@
   turn kept only the last run's units in one, while multiple runner images carrying the same clang and headers tore main's
   store apart and left a push's image's units hours behind main's.
 - Jobs that build or test the Pion station keep pionc's CAS (`~/.cache/pion/cas`) per job slot (`pion-cas-v2-*`) and
-  share `pion.lock` checkouts (`~/.cache/pion/git`, without bare `repos/` mirrors) once per scope across slots
+  share `pion.lock` checkouts (`~/.cache/pion/git`, bare `repos/` mirrors pruned before save because pionc never reads
+  `repos/` on checkout hits; lockfile bumps re-clone once on main) once per scope across slots
   (`pion-station-git-v1-*` for station/station-main/harness, `pion-station-git-host-v1-*` for `pion/station-host` and
   `station-pion`) through `actions/pion-cas`: restored before the build, saved after it on main alone (the
   repository's Actions cache is full, and a branch's entries were evicted within minutes) with its `reserve` seconds left
