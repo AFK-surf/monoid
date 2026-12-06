@@ -137,16 +137,40 @@ fn resolve_item_for_mutation(
 
 fn unsaved_key(ws : String, req_id : String) -> String { ws + "\n" + req_id }
 
-fn unsaved_put(store : Option[Mutex[Map[String, String]]], ws : String, req_id : String, fields_json : String) -> Unit {
+fn split_unsaved_key(key : String) -> (String, String) {
+  let sep = key.index_of("\n")
+  if sep < 0 { ("", key) } else { (key.slice(0, sep), key.slice(sep + 1, key.length())) }
+}
+
+fn unsaved_unpack(raw : String) -> (String, String) {
+  if raw.starts_with("{") { return ("", raw) }
+  let sep = raw.index_of("\n")
+  if sep < 0 { ("", raw) } else { (raw.slice(0, sep), raw.slice(sep + 1, raw.length())) }
+}
+
+fn unsaved_put(store : Option[Mutex[Map[String, String]]], ws : String, req_id : String, fields_json : String, owner : String = "") -> Unit {
   match store {
-    Some(mu) => { let m = mu.lock(); m.set(unsaved_key(ws, req_id), fields_json); mu.unlock() }
+    Some(mu) => {
+      let encoded = if owner != "" { jscase::lower(owner.trim()) + "\n" + fields_json } else { fields_json }
+      let m = mu.lock()
+      m.set(unsaved_key(ws, req_id), encoded)
+      mu.unlock()
+    }
     None => ()
   }
 }
 
 fn unsaved_get(store : Option[Mutex[Map[String, String]]], ws : String, req_id : String) -> Option[String] {
   match store {
-    Some(mu) => { let m = mu.lock(); let v = m.get(unsaved_key(ws, req_id)); mu.unlock(); v }
+    Some(mu) => {
+      let m = mu.lock()
+      let v = match m.get(unsaved_key(ws, req_id)) {
+        Some(raw) => Some(unsaved_unpack(raw).1)
+        None => None
+      }
+      mu.unlock()
+      v
+    }
     None => None
   }
 }
@@ -498,7 +522,7 @@ pub fn request_save_in_db(
     _ => run_save_tx()?
   }
   if !is_typed {
-    unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields))
+    unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields), owner=owner)
   }
   let primary_mode = if modes.length() > 0 { modes[0] } else { "env" }
   let card_hosts = if primary_mode == "proxy" || primary_mode == "browser" { hosts } else { [] }

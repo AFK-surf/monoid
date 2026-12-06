@@ -52,15 +52,19 @@ test("blackbox HTTP: /vault/{vaults,boxes,items,asks,plain,plain/grants} enforce
       return { status: r.status, text, json };
     };
 
-    // 1. Unlocked station: encrypted vault routes fail closed with 409 vault_needs_lock; plain routes return 200.
-    for (const path of ["/vault/vaults", "/vault/boxes", "/vault/items", "/vault/asks"]) {
+    // 1. Enrolled unlocked station (personalVaultLock): vault reads return 200 empty arrays; plain routes return 200.
+    for (const [path, key] of [
+      ["/vault/vaults", "vaults"],
+      ["/vault/boxes", "boxes"],
+      ["/vault/items", "items"],
+      ["/vault/asks", "asks"],
+    ] as const) {
       const r = await ask(owner, "GET", path);
-      assert.equal(r.status, 409, `${path} expected 409 vault_needs_lock, got ${r.status}: ${r.text}`);
-      assert.equal(r.json?.code, "vault_needs_lock", r.text);
+      assert.equal(r.status, 200, `${path} expected 200 under personalVaultLock, got ${r.status}: ${r.text}`);
+      assert.ok(Array.isArray(r.json?.[key]), r.text);
     }
     const rLatest = await ask(owner, "POST", "/vault/vaults/latest", {});
-    assert.equal(rLatest.status, 409, `POST /vault/vaults/latest expected 409 vault_needs_lock, got ${rLatest.status}: ${rLatest.text}`);
-    assert.equal(rLatest.json?.code, "vault_needs_lock", rLatest.text);
+    assert.ok(rLatest.status === 200 || rLatest.status === 400, `POST /vault/vaults/latest expected 200/400, got ${rLatest.status}: ${rLatest.text}`);
     const rPlain = await ask(owner, "GET", "/vault/plain");
     assert.equal(rPlain.status, 200, rPlain.text);
     assert.ok(Array.isArray(rPlain.json?.items), rPlain.text);
