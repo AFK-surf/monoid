@@ -274,3 +274,44 @@ test "handle_tunnel_io drops connection and marks upstream error on EV_ERR even 
   t_err.on_close(b2)
   debug_assert(b2.resets() == 1, "upstream error must prevent clearing backoff")
 }
+
+test "AgyPostExitDrain drains queued events past idle deadline and flags truncation on hard cutoff or write failure" {
+  // 1. Scheduling pause past 150ms idle deadline: wait_ms returns 0 (never breaks before dequeuing),
+  //    receiving queued output extends idle deadline and keeps truncated=false.
+  let d1 = AgyPostExitDrain::new()
+  d1.on_exit(1000L)
+  debug_assert(d1.wait_ms(1400L, false) == 0L, "expired idle deadline polls immediately with wait_ms=0")
+  debug_assert(!d1.on_output(1400L, true), "queued output past idle deadline does not abort before hard cutoff")
+  debug_assert(!d1.truncated, "queued output drained cleanly is not truncated")
+  debug_assert(!d1.on_empty_wait(1500L), "extended idle deadline keeps waiting until 1550ms")
+  debug_assert(d1.on_empty_wait(1550L) && !d1.truncated, "quiet pipe after idle deadline ends cleanly")
+
+  // 2. Quiet grandchild holding fd 1/2 open past 150ms: stops cleanly with truncated=false.
+  let d2 = AgyPostExitDrain::new()
+  d2.on_exit(2000L)
+  debug_assert(!d2.on_output(2005L, true), "initial child output")
+  debug_assert(d2.wait_ms(2200L, false) == 0L, "post-idle poll")
+  debug_assert(d2.on_empty_wait(2200L) && !d2.truncated, "quiet grandchild exits cleanly without truncation")
+
+  // 3. Slow writer still trickling within 150ms of the 1.5s hard cutoff: hard cutoff flags truncated=true.
+  let d3 = AgyPostExitDrain::new()
+  d3.on_exit(10000L)
+  debug_assert(!d3.on_output(11450L, true), "active trickle 50ms before hard cutoff")
+  debug_assert(d3.on_empty_wait(11500L) && d3.truncated, "hard cutoff interrupting active stream marks truncated")
+
+  // 4. Continuous flood past hard deadline: bounded immediate-drain cap stops and marks truncated=true.
+  let d4 = AgyPostExitDrain::new()
+  d4.on_exit(20000L)
+  let mut stopped = false
+  for _ in 0..<AGY_PROXY_POST_EXIT_HARD_DRAIN_CHUNKS {
+    if d4.on_output(21600L, true) {
+      stopped = true
+      break
+    }
+  }
+  debug_assert(stopped && d4.truncated, "active flood past hard deadline must stop and mark truncated")
+
+  // 5. Downstream write failure immediately marks truncated=true.
+  let d5 = AgyPostExitDrain::new()
+  debug_assert(d5.on_output(100L, false) && d5.truncated, "failed stdout/stderr write marks truncated immediately")
+}

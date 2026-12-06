@@ -218,7 +218,7 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
           Ok(rows) => {
             for r in rows {
               let skey = text_column(r, "key")
-              if skey != "" { evict_idle(owner, skey) }
+              if skey != "" { evict_idle_runner(owner, skey) }
             }
           }
           Err(_) => ()

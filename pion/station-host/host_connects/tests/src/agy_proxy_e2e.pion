@@ -585,13 +585,13 @@ fn test_agy_proxy_early_half_close_and_backpressure_rst(w : World) -> Result[Uni
         let fd = tcp_accept_nb(w, rst_lfd)
         if fd < 0 { sleep_ms(w, 2); continue }
         let _ = tcp_set_nonblock(w, fd, true)
-        let burst = proxy_repeat_char("F", 16384)
+        let burst = proxy_repeat_char("F", 65536)
         // Flood with non-blocking writes until client socket buffer + proxy WriteQueue exceed PROXY_HIGH_WATER.
         for _ in 0..<2000 {
-          let _ = tcp_write_nb(w, fd, burst, 0)
+          let nw = tcp_write_nb(w, fd, burst, 0)
           match rst_trigger.try_recv() {
             Ok(_) => break
-            Err(_) => sleep_ms(w, 1)
+            Err(_) => if nw <= 0 { sleep_ms(w, 1) }
           }
         }
         // Let in-flight loopback packets settle so macOS TCP accepts the RST in-window (RFC 5961).

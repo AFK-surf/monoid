@@ -528,19 +528,22 @@ export function probeAgyProxyVersion(
     let stopSoft: (() => void) | null = null;
     let stopHard: (() => void) | null = null;
     let child: ReturnType<typeof spawn> | null = null;
-    const finish = (ok: boolean) => {
+    let childPid: number | undefined;
+    const finish = (ok: boolean, cancelHard = true) => {
       if (settled) return;
       settled = true;
       stopSoft?.();
       stopSoft = null;
-      stopHard?.();
-      stopHard = null;
+      if (cancelHard) {
+        stopHard?.();
+        stopHard = null;
+      }
       child?.stdout?.destroy();
       child?.stderr?.destroy();
       resolveProbe(ok);
     };
     const killTree = (signal: NodeJS.Signals) => {
-      const pid = child?.pid;
+      const pid = childPid ?? child?.pid;
       if (typeof pid !== "number" || pid <= 1) return;
       if (platform.os !== "windows") {
         try {
@@ -559,6 +562,7 @@ export function probeAgyProxyVersion(
         windowsHide: true,
         detached: platform.os !== "windows",
       });
+      childPid = child.pid;
     } catch {
       return finish(false);
     }
@@ -571,24 +575,25 @@ export function probeAgyProxyVersion(
     child.stderr?.on("data", (chunk: Buffer) => {
       if (err.length < MAX_BYTES) err += chunk.toString("utf8").slice(0, MAX_BYTES - err.length);
     });
-    // timer: soft timeout sends SIGTERM, then hard SIGKILL deadline guarantees no shim can hold launch
+    // timer: soft timeout sends SIGTERM, then hard SIGKILL deadline guarantees neither shim nor grandchildren hold launch
     stopSoft = wall.after(timeoutMs, () => {
       if (settled) return;
       timedOut = true;
       killTree("SIGTERM");
-      // timer: hard SIGKILL escalation if shim traps/ignores SIGTERM or leaves grandchildren holding stdio
+      // timer: hard SIGKILL escalation stays armed for the grace interval even if the leader exits on SIGTERM
       stopHard = wall.after(hardKillMs, () => {
+        stopHard = null;
         killTree("SIGKILL");
-        finish(false);
+        finish(false, false);
       });
     });
-    child.on("error", () => finish(false));
+    child.on("error", () => finish(false, !timedOut));
     child.on("exit", (code, signal) => {
-      if (timedOut || code !== 0 || signal !== null) finish(false);
+      if (timedOut || code !== 0 || signal !== null) finish(false, !timedOut);
     });
     child.on("close", (code, signal) => {
-      if (timedOut || code !== 0 || signal !== null) return finish(false);
-      finish(agyVersionSupportsProxy(`${out}\n${err}`));
+      if (timedOut || code !== 0 || signal !== null) return finish(false, !timedOut);
+      finish(agyVersionSupportsProxy(`${out}\n${err}`), true);
     });
   });
 }
@@ -1403,7 +1408,6 @@ export class AgyDriver extends AcpDriver<AgySession> {
     // Not one the station kept.
     if (options.resume !== undefined && !(await access(join(sessions, `${options.resume}.jsonl`)).then(() => true, () => false))) throw new Error(`no Antigravity conversation ${options.resume}`);
     const stateDir = probe || options.textOnly ? undefined : agyStateDir(this.data, options.key);
-    if (stateDir !== undefined) await mkdir(stateDir, { recursive: true });
     const env = agyEnv(options, stateDir);
     const args = agyArgs(options.profile.home, options.textOnly === true);
     let useProxy = false;
@@ -1433,6 +1437,7 @@ export class AgyDriver extends AcpDriver<AgySession> {
       }
     }
     if (useProxy && proxyBin !== null) {
+      if (stateDir !== undefined) await mkdir(stateDir, { recursive: true });
       for (const k of Object.keys(env)) {
         if (AGY_PROXY_SCRUBBED_ENV.has(k.toLowerCase())) delete env[k];
       }

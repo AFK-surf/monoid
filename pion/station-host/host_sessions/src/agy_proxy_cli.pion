@@ -23,6 +23,83 @@ extern "C" fn host_self_exe_path(out : Ptr, cap : Int) -> Int
 let AGY_PROXY_PROC_EVENT_ID : Int64 = 9101L
 let AGY_PROXY_SIG_EVENT_ID : Int64 = 9102L
 let AGY_PROXY_STDIN_STALL_MS : Int64 = 5000L
+pub let AGY_PROXY_POST_EXIT_HARD_DRAIN_CHUNKS : Int = 64
+
+/// Deterministic state machine for bounded post-exit stdout/stderr draining in `agy-upstream-proxy`.
+/// Always drains immediately-available queued events via `wait(0)` before declaring idle or stopping
+/// at the hard cutoff, and records `truncated = true` whenever a write fails or the hard cutoff
+/// interrupts an active post-exit stream.
+pub struct AgyPostExitDrain {
+  mut exited : Bool
+  mut idle_deadline : Int64
+  mut hard_deadline : Int64
+  mut last_output_ms : Int64
+  mut hard_extra_chunks : Int
+  mut truncated : Bool
+}
+
+pub fn AgyPostExitDrain::new() -> AgyPostExitDrain {
+  AgyPostExitDrain::{
+    exited: false,
+    idle_deadline: 0L,
+    hard_deadline: 0L,
+    last_output_ms: -1L,
+    hard_extra_chunks: 0,
+    truncated: false,
+  }
+}
+
+pub fn AgyPostExitDrain::on_exit(self : AgyPostExitDrain, now_ms : Int64) -> Unit {
+  self.exited = true
+  self.hard_deadline = now_ms + AGY_PROXY_POST_EXIT_HARD_MS
+  self.idle_deadline = now_ms + AGY_PROXY_POST_EXIT_IDLE_MS
+  self.hard_extra_chunks = 0
+}
+
+pub fn AgyPostExitDrain::wait_ms(self : AgyPostExitDrain, now_ms : Int64, stdin_pending : Bool) -> Int64 {
+  if !self.exited {
+    return if stdin_pending { 10L } else { 100L }
+  }
+  let dl = if self.idle_deadline < self.hard_deadline { self.idle_deadline } else { self.hard_deadline }
+  let rem = dl - now_ms
+  if rem <= 0L { 0L } else if rem < 100L { rem } else { 100L }
+}
+
+/// Called when `host_shim::wait(...)` returns `None` (no immediately-available queued event).
+/// Returns `true` when post-exit draining should stop; marks `truncated = true` if the hard deadline
+/// cut off an active stream whose last chunk arrived less than `AGY_PROXY_POST_EXIT_IDLE_MS` ago.
+pub fn AgyPostExitDrain::on_empty_wait(self : AgyPostExitDrain, now_ms : Int64) -> Bool {
+  if !self.exited { return false }
+  if now_ms >= self.hard_deadline {
+    if self.last_output_ms >= 0L && now_ms - self.last_output_ms < AGY_PROXY_POST_EXIT_IDLE_MS {
+      self.truncated = true
+    }
+    return true
+  }
+  now_ms >= self.idle_deadline
+}
+
+/// Called after receiving and writing a `ProcStdout`/`ProcStderr` chunk (`wrote`).
+/// Returns `true` when draining must abort immediately (write failure or active flood past hard cutoff).
+pub fn AgyPostExitDrain::on_output(self : AgyPostExitDrain, now_ms : Int64, wrote : Bool) -> Bool {
+  if !wrote {
+    self.truncated = true
+    return true
+  }
+  if !self.exited { return false }
+  self.last_output_ms = now_ms
+  if now_ms >= self.hard_deadline {
+    self.hard_extra_chunks = self.hard_extra_chunks + 1
+    if self.hard_extra_chunks >= AGY_PROXY_POST_EXIT_HARD_DRAIN_CHUNKS {
+      self.truncated = true
+      return true
+    }
+    return false
+  }
+  let next_idle = now_ms + AGY_PROXY_POST_EXIT_IDLE_MS
+  self.idle_deadline = if next_idle < self.hard_deadline { next_idle } else { self.hard_deadline }
+  false
+}
 
 /// Returns the resolved path of the currently executing `stillfail-station-pion` binary.
 pub fn host_self_executable() -> Option[String] {
@@ -261,13 +338,12 @@ pub fn run_agy_upstream_proxy(w : World, args : Array[String]) -> Int {
     }
 
     let stdin_q = AgyStdinQueue::new()
+    let drain = AgyPostExitDrain::new()
     let mut stdin_stall_since = 0L
     let mut stdin_failed = false
     let mut stdout_eof = false
     let mut stderr_eof = false
     let mut child_exit : Option[station_sys::ExitStatus] = None
-    let mut post_exit_hard = 0L
-    let mut post_exit_idle = 0L
 
     while child_exit.is_none() || (!stdout_eof || !stderr_eof) {
       let now_ms = clock_monotonic_us() / 1000L
@@ -282,18 +358,11 @@ pub fn run_agy_upstream_proxy(w : World, args : Array[String]) -> Int {
           let _ = child.kill(9, false)
         }
       }
-      let wait_ms : Int64 = if child_exit.is_some() {
-        let dl = if post_exit_idle < post_exit_hard { post_exit_idle } else { post_exit_hard }
-        let rem = dl - now_ms
-        if rem <= 0L { break }
-        if rem < 100L { rem } else { 100L }
-      } else if !stdin_q.is_empty() {
-        10L
-      } else {
-        100L
-      }
+      let wait_ms = drain.wait_ms(now_ms, !stdin_q.is_empty())
       match host_shim::wait(wait_ms) {
-        None => ()
+        None => {
+          if drain.on_empty_wait(clock_monotonic_us() / 1000L) { break }
+        }
         Some(host_shim::HostEvent::StdinData(chunk)) => {
           if child_exit.is_none() && !stdin_failed {
             match stdin_q.push_or_write(chunk, fn(b) { child.write_stdin(b) }) {
@@ -317,26 +386,24 @@ pub fn run_agy_upstream_proxy(w : World, args : Array[String]) -> Int {
           if ev_id == AGY_PROXY_PROC_EVENT_ID {
             match station_sys::decode_sys_event(payload) {
               Some(station_sys::SysEvent::ProcStdout(b)) => {
-                let _ = host_shim::write_stdout(b)
-                if child_exit.is_some() {
-                  let next_idle = clock_monotonic_us() / 1000L + AGY_PROXY_POST_EXIT_IDLE_MS
-                  post_exit_idle = if next_idle < post_exit_hard { next_idle } else { post_exit_hard }
+                let wrote = host_shim::write_stdout(b)
+                if drain.on_output(clock_monotonic_us() / 1000L, wrote) {
+                  if child_exit.is_none() { let _ = child.kill(15, false) }
+                  break
                 }
               }
               Some(station_sys::SysEvent::ProcStderr(b)) => {
-                let _ = host_shim::write_stderr(b)
-                if child_exit.is_some() {
-                  let next_idle = clock_monotonic_us() / 1000L + AGY_PROXY_POST_EXIT_IDLE_MS
-                  post_exit_idle = if next_idle < post_exit_hard { next_idle } else { post_exit_hard }
+                let wrote = host_shim::write_stderr(b)
+                if drain.on_output(clock_monotonic_us() / 1000L, wrote) {
+                  if child_exit.is_none() { let _ = child.kill(15, false) }
+                  break
                 }
               }
               Some(station_sys::SysEvent::ProcStdoutEof) => stdout_eof = true
               Some(station_sys::SysEvent::ProcStderrEof) => stderr_eof = true
               Some(station_sys::SysEvent::ProcExit(st)) => {
                 child_exit = Some(st)
-                let t = clock_monotonic_us() / 1000L
-                post_exit_hard = t + AGY_PROXY_POST_EXIT_HARD_MS
-                post_exit_idle = t + AGY_PROXY_POST_EXIT_IDLE_MS
+                drain.on_exit(clock_monotonic_us() / 1000L)
               }
               _ => ()
             }
@@ -355,10 +422,21 @@ pub fn run_agy_upstream_proxy(w : World, args : Array[String]) -> Int {
 
     if sig_watching { let _ = station_sys::signal_unwatch() }
     let _ = child.close()
+    if drain.truncated {
+      let _ = host_shim::write_stderr_line("agy-upstream-proxy: post-exit output drain truncated; failing transport")
+    }
     host_shim::stop()
     proxy.close(w)
     if stdin_failed {
       exit_code = 1
+    } else if drain.truncated {
+      match child_exit {
+        Some(st) => {
+          let rc = if st.signal > 0 { 128 + st.signal } else { st.code }
+          exit_code = if rc != 0 { rc } else { 1 }
+        }
+        None => exit_code = 1
+      }
     } else {
       match child_exit {
         Some(st) => {

@@ -15,6 +15,7 @@ import { ACP_PROXY_MAX_REARMS, ACP_STALL_MS } from "../src/agents/acp.ts";
 import { STOP_GRACE_MS } from "../src/agents/own-process.ts";
 import type { OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
 import { allLeft } from "../src/agents/runner.ts";
+import { runnerId } from "../src/agents/process.ts";
 import { billedPerUse, profileRuntimes, vertexKeyFile } from "../src/agents/profiles.ts";
 import { Accounts, accountEmailSoon } from "../src/accounts/index.ts";
 import { uncheckOutdated } from "../src/accounts/models.ts";
@@ -3658,6 +3659,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     assert.equal(startDefaultOff.agyProxyUrl, null, "proxy must stay off by default when agyFastReset is unset");
     assert.equal(startDefaultOff.nodeDebug, "http", "diagnostic env untouched when agyFastReset is unset");
     assert.equal(existsSync(`${defaultOff.dump}.version`), false, "agy --version must NOT be probed when agyFastReset is unset");
+    assert.equal(existsSync(join(data, "run", "agy-state", runnerId("agy", defaultOff.options.key))), false, "direct launch must not eagerly mkdir proxy stateDir");
     const openDefaultOff = readFileSync(`${defaultOff.dump}.rpc`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.method === "session/new");
     assert.equal(openDefaultOff?.params?.mcpServers?.[0]?.url, defaultOff.options.mcpUrl, "default off keeps HTTP MCP URL");
     await sDefaultOff.dispose();
@@ -3683,6 +3685,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     assert.equal(start1.httpsProxy, null, "HTTPS_PROXY must stay unset so child tools are unaffected");
     if (process.platform !== "win32") {
       assert.ok(testProxyBin && existsSync(testProxyBin));
+      assert.equal(existsSync(join(data, "run", "agy-state", runnerId("agy", sub.options.key))), true, "proxied launch creates stateDir before starting wrapper");
       const expectedUnixUrl = mcpUnixUrl(data);
       assert.match(start1.agyProxyUrl ?? "", /^http:\/\/p:[0-9a-f]{48}@127\.0\.0\.1:\d+$/);
       assert.equal(readFileSync(`${sub.dump}.version`, "utf8").trim().split("\n").length, 1, "agy --version must be probed once per launch");
@@ -3811,6 +3814,8 @@ test("direct AgySession ignores _proxy_reset.json while proxied AgySession re-ar
   await settle(5);
   await time.adjust(AGY_STALL_MS - 40_000);
   await settle(10);
+  assert.equal(existsSync(directStateDir), false, "direct launch must not create stateDir eagerly");
+  mkdirSync(directStateDir, { recursive: true });
   const directResetFile = join(directStateDir, "_proxy_reset.json");
   writeFileSync(`${directResetFile}.1.tmp`, JSON.stringify({ seq: 1, event: "reset", level: 1, at: Date.now() }));
   renameSync(`${directResetFile}.1.tmp`, directResetFile);
@@ -3989,4 +3994,48 @@ done
     await new Promise((r) => setTimeout(r, 25));
   }
   assert.equal(gone, true, "SIGTERM-ignoring shim must be SIGKILLed");
+
+  // Leader exits on SIGTERM while a grandchild in the same process group traps SIGTERM:
+  // group SIGKILL must stay armed for hardKillMs and still terminate the grandchild.
+  const gcDir = join(data, `sigterm-gc-${++n}`);
+  mkdirSync(gcDir, { recursive: true });
+  const gcPidFile = join(gcDir, "gc.pid");
+  const gcTermFile = join(gcDir, "gc.term");
+  const gcChild = join(gcDir, "gc.sh");
+  writeFileSync(
+    gcChild,
+    `#!/bin/sh
+[ "$1" = "--noop" ] && exit 0
+trap 'printf "TERM\\n" >> ${JSON.stringify(gcTermFile)}' TERM
+printf '%s\\n' "$$" > ${JSON.stringify(gcPidFile)}
+while :; do
+  sleep 1
+done
+`,
+  );
+  chmodSync(gcChild, 0o755);
+  assert.equal(spawnSync(gcChild, ["--noop"]).status, 0);
+  const gcLeader = join(gcDir, "agy");
+  writeFileSync(
+    gcLeader,
+    `#!/bin/sh
+[ "$1" = "--noop" ] && exit 0
+${JSON.stringify(gcChild)} &
+while [ ! -s ${JSON.stringify(gcPidFile)} ]; do :; done
+sleep 10
+`,
+  );
+  chmodSync(gcLeader, 0o755);
+  assert.equal(spawnSync(gcLeader, ["--noop"]).status, 0);
+  const okGc = await probeAgyProxyVersion(gcLeader, { PATH: process.env.PATH ?? "/usr/bin:/bin" }, 250, 150);
+  assert.equal(okGc, false, "leader+grandchild timeout returns false");
+  const gcPid = Number(readFileSync(gcPidFile, "utf8").trim());
+  assert.ok(gcPid > 1);
+  let gcGone = false;
+  for (let i = 0; i < 40; i++) {
+    try { process.kill(gcPid, 0); } catch { gcGone = true; break; }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(gcGone, true, "SIGTERM-trapping grandchild must still be SIGKILLed after leader exits on SIGTERM");
+  assert.match(readFileSync(gcTermFile, "utf8"), /TERM/, "grandchild must have received SIGTERM before SIGKILL");
 });

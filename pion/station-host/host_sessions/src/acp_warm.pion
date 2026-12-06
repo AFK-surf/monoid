@@ -96,7 +96,7 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
       self.transport_unknown = false
     }
     Some(false) => {
-      self.proxied = prop(snap,"proxied") is Bool(true)
+      self.proxied = false
       self.transport_unknown = false
     }
     None => {
