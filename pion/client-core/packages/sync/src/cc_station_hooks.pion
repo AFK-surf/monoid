@@ -456,6 +456,9 @@ pub fn ClientCore::prepare_chats_changed_scope(
     Some(d) => d
     None => self.forget_drawn_chats_pages(st, ids)
   }
+  for pk in self.take_pending_drawn_pages(st).keys() {
+    drawn_pages.set(pk, true)
+  }
   let canon_st = self.membership.canonicalize(st, fallback_ws=self.workspace)
   let st_ws = self.membership.station_workspace(canon_st, fallback_ws=self.workspace)
   let batch_threads : Map[Int, Bool] = match preset_threads {
@@ -468,10 +471,22 @@ pub fn ClientCore::prepare_chats_changed_scope(
   }
   for cid in ids {
     batch_sessions.set(cid, true)
+    if cid.starts_with("thread:") {
+      match base_codec::parse_int64_str(cid.slice(7, cid.length())) {
+        Some(n) if n > 0L => batch_threads.set(n.to_int(), true)
+        _ => ()
+      }
+    }
   }
   let mut has_unfound_ids = false
   if ids.length() > 0 && preset_threads.is_none() {
     for cid in ids {
+      if cid.starts_with("thread:") {
+        match base_codec::parse_int64_str(cid.slice(7, cid.length())) {
+          Some(n) if n > 0L => continue
+          _ => ()
+        }
+      }
       let mut row_json : Option[(Option[Int], String)] = None
       match store::search_chat_target(self.db, st, cid) {
         Some(hit) => row_json = Some((hit.thread, hit.json))
@@ -539,6 +554,9 @@ pub fn ClientCore::take_chats_changed_scope(self : ClientCore, st : String, ids 
       for pk in late_drawn.keys() {
         sc.drawn_pages.set(pk, true)
       }
+      for pk in self.take_pending_drawn_pages(st).keys() {
+        sc.drawn_pages.set(pk, true)
+      }
       sc
     }
     None => self.prepare_chats_changed_scope(st, ids)
@@ -600,61 +618,26 @@ pub fn ClientCore::subchats_topic_matches_changed_scope(
   t : protocol::Topic,
   sc : ChatsChangedScope,
 ) -> Bool {
-  let raw_tst = topic_text(t, "station")
-  let eff_tst = self.membership.canonicalize(if raw_tst.length() > 0 { raw_tst } else { self.station }, fallback_ws=self.workspace)
-  match self.subchats_parent(t) {
-    None => eff_tst == sc.canon_st
-    Some((pst, pth, psess)) => if sc.all_dirty {
-      self.membership.station_workspace(pst, fallback_ws=self.workspace) == sc.st_ws
+  match self.subchats_deps.get(protocol::topic_key(t)) {
+    None => true
+    Some(deps) => if sc.all_dirty {
+      deps.pst_ws == sc.st_ws
     } else {
-      let canon_pst = self.membership.canonicalize(pst, fallback_ws=self.workspace)
-      let parent_hit = canon_pst == sc.canon_st && (
-        (match pth { Some(th) => sc.batch_threads.get(th).is_some(); None => false }) ||
-        (match psess { Some(sk) => sc.batch_sessions.get(sk).is_some(); None => false })
-      )
-      if parent_hit {
-        true
-      } else {
-        let mut child_hit = false
-        match self.chat_opened_source(pst, pth, psess) {
-          Some(pdoc) => {
-            if canon_pst == sc.canon_st && sc.has_unfound_ids {
-              let pid = j_str(pdoc, "id")
-              let ps = j_str(pdoc, "session")
-              if (pid.length() > 0 && sc.batch_sessions.get(pid).is_some()) ||
-              (ps.length() > 0 && sc.batch_sessions.get(ps).is_some()) {
-                return true
-              }
-            }
-            for item in present::cj_arr(pdoc, "opened") {
-              let osk = j_str(item, "session")
-              if osk.length() == 0 || sc.batch_sessions.get(osk).is_none() {
-                continue
-              }
-              let raw_ost = j_str(item, "station")
-              let named_ost = if raw_ost.length() > 0 {
-                self.membership.canonicalize(raw_ost, fallback_ws=choose_scope_of(canon_pst))
-              } else {
-                canon_pst
-              }
-              let cur_ost = if named_ost == sc.canon_st {
-                sc.canon_st
-              } else {
-                match store::moved_stations_for(self.db, [(named_ost, osk)]) {
-                  sql::SqlResult::Ok(mv) => self.membership.canonicalize(mv.get(named_ost + "\u{1}" + osk).unwrap_or(named_ost), fallback_ws=self.workspace)
-                  sql::SqlResult::Err(_) => named_ost
-                }
-              }
-              if cur_ost == sc.canon_st {
-                child_hit = true
-                break
-              }
-            }
-          }
+      if deps.canon_pst == sc.canon_st {
+        match deps.pth {
+          Some(th) => if sc.batch_threads.get(th).is_some() { return true }
           None => ()
         }
-        child_hit
+        for sk in deps.psess {
+          if sc.batch_sessions.get(sk).is_some() { return true }
+        }
       }
+      for child in deps.children {
+        if child.0 == sc.canon_st && sc.batch_sessions.get(child.1).is_some() {
+          return true
+        }
+      }
+      false
     }
   }
 }

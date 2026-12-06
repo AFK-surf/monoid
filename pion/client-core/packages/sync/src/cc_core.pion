@@ -30,6 +30,14 @@ struct PendingWireEvent {
   is_handshake : Bool
 }
 
+struct SubchatsDeps {
+  canon_pst : String
+  pst_ws : String
+  pth : Option[Int]
+  psess : Array[String]
+  children : Array[(String, String)]
+}
+
 struct WorkspaceLockSlot {
   mut lock_state : Option[lock::LockState]
   mut lock_root : Option[String]
@@ -186,6 +194,8 @@ pub struct ClientCore {
   pub mut viewer_marks : views::ViewerMarks
   pending_dirty_rows : Array[(String, String)]
   pending_chats_changed_scopes : Array[(String, ChatsChangedScope)]
+  pending_drawn_pages_by_station : Map[String, Map[String, Bool]]
+  subchats_deps : Map[String, SubchatsDeps]
   mut wire_sink : Option[(String, Option[Bytes]) -> Unit]
   pending_wire_events : Array[PendingWireEvent]
   lock_digest_by_ws : Map[String, String]
@@ -502,6 +512,8 @@ pub fn ClientCore::new(
     viewer_marks: views::ViewerMarks::new(""),
     pending_dirty_rows: [],
     pending_chats_changed_scopes: [],
+    pending_drawn_pages_by_station: Map::new(),
+    subchats_deps: Map::new(),
     wire_sink: None,
     pending_wire_events: [],
     lock_digest_by_ws: Map::new(),

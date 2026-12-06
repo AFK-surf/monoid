@@ -130,12 +130,15 @@ fn ClientCore::replace_subchat_searches(self : ClientCore, parent : String, next
 /// its last words, what was said in it held here (`said`), or found by its station's search), the titles' first.
 fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let st = topic_text(topic, "station")
+  let tkey = protocol::topic_key(topic)
   if !self.can_read_station(st) {
     self.subchats_watch(topic, [])
+    self.subchats_deps.remove(tkey)
     return Some(protocol::CoreEvent::Waiting(id))
   }
   if !self.can_read_station_key(st, "chats:" + st) {
     self.subchats_watch(topic, [])
+    self.subchats_deps.remove(tkey)
     self.ensure_confirmed_station_refresh(st, "chats:" + st)
     return Some(protocol::CoreEvent::Waiting(id))
   }
@@ -154,13 +157,60 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   }
   let (pst, th, sess) = match self.subchats_parent(topic) {
     Some(p) => p
-    None => { self.subchats_watch(topic, []); return value([], words_json, false) }
+    None => {
+      self.subchats_watch(topic, [])
+      self.subchats_deps.remove(tkey)
+      return value([], words_json, false)
+    }
   }
   let parent = match self.chat_opened_source(pst, th, sess) {
     Some(r) => r
-    None => { self.subchats_watch(topic, []); return value([], words_json, false) }
+    None => {
+      self.subchats_watch(topic, [])
+      self.subchats_deps.remove(tkey)
+      return value([], words_json, false)
+    }
   }
   let entries = self.chat_opened_entries(pst, parent, self.lang, words.length() > 0)
+  let canon_pst = self.membership.canonicalize(pst, fallback_ws=self.workspace)
+  let pst_ws = self.membership.station_workspace(pst, fallback_ws=self.workspace)
+  let pth : Option[Int] = match th {
+    Some(t) => Some(t)
+    None => match base_codec::json_get(parent, "thread") {
+      Some(base_codec::Json::Num(n, _)) if n.to_int() > 0 => Some(n.to_int())
+      _ => None
+    }
+  }
+  let psess : Array[String] = []
+  match sess {
+    Some(sk) if sk.length() > 0 => psess.push(sk)
+    _ => ()
+  }
+  for k in [j_str(parent, "id"), j_str(parent, "session")] {
+    if k.length() > 0 && !psess.contains(k) {
+      psess.push(k)
+    }
+  }
+  let children : Array[(String, String)] = []
+  for e in entries {
+    let osk = j_str(e.0, "session")
+    if osk.length() > 0 {
+      children.push((self.membership.canonicalize(e.1, fallback_ws=self.workspace), osk))
+    }
+  }
+  for item in present::cj_arr(parent, "opened") {
+    let osk = j_str(item, "session")
+    if osk.length() > 0 {
+      let raw_ost = j_str(item, "station")
+      let named_ost = if raw_ost.length() > 0 {
+        self.membership.canonicalize(raw_ost, fallback_ws=choose_scope_of(canon_pst))
+      } else {
+        canon_pst
+      }
+      children.push((named_ost, osk))
+    }
+  }
+  self.subchats_deps.set(tkey, SubchatsDeps::{ canon_pst, pst_ws, pth, psess, children })
   if words.length() == 0 {
     self.subchats_watch(topic, [])
     let items : Array[base_codec::Json] = []

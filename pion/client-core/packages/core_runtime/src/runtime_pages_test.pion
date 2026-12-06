@@ -3,6 +3,7 @@
 // again as more of it comes, gone with the workspace.
 
 import "base_codec"
+import "sql"
 import "store"
 import "sync"
 
@@ -235,23 +236,29 @@ test "runtime: single-row ChatsChanged skips unrelated open chat and chatSubchat
   })
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":50,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
-  send(h, sess, "{\"id\":51,\"subscribe\":{\"topic\":\"chatSubchats\",\"station\":\"" + station + "\",\"thread\":42}}")
+  send(h, sess, "{\"id\":51,\"subscribe\":{\"topic\":\"chatSubchats\",\"station\":\"" + station + "\",\"thread\":42,\"q\":\"\"}}")
   send(h, sess, "{\"id\":52,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":77}}")
-  send(h, sess, "{\"id\":53,\"subscribe\":{\"topic\":\"chatSubchats\",\"station\":\"" + station + "\",\"thread\":77}}")
+  send(h, sess, "{\"id\":53,\"subscribe\":{\"topic\":\"chatSubchats\",\"station\":\"" + station + "\",\"thread\":77,\"q\":\"\"}}")
   let _ = drain_and_emit(sess)
-  rp_must(emitted("\"id\":50,\"value\"") == 1 && emitted("\"id\":52,\"value\"") == 1, "initial chat 42 and 77 values emitted")
+  rp_must(
+    emitted("\"id\":50,\"value\"") == 1 &&
+    emitted("\"id\":51,\"value\"") == 1 &&
+    emitted("\"id\":52,\"value\"") == 1 &&
+    emitted("\"id\":53,\"value\"") == 1,
+    "initial chat and chatSubchats 42 and 77 values emitted: " + emitted_text(),
+  )
   let init_77 = emitted_view(52L)
 
-  // 1) Unrelated single-row ChatsChanged(station, ["c-99"]): open thread 42 & 77 must NOT be re-read!
+  // 1) Unrelated single-row ChatsChanged(station, ["c-99"]): open thread 42 & 77 and their chatSubchats must do 0 SQL reads!
   seen_threads.clear()
   seen_subchat_threads.clear()
   pion_rt_test_emitted_clear()
   let _ = drain_and_emit(sess)
-  rp_must(seen_threads.length() == 0, "idle baseline")
+  rp_must(seen_threads.length() == 0 && seen_subchat_threads.length() == 0, "idle baseline")
   sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["c-99"]))
   let _ = drain_and_emit(sess)
   rp_must(!seen_threads.contains(42) && !seen_threads.contains(77), "unrelated single-row ChatsChanged must do 0 FROM thread reads on open threads 42 and 77")
-  rp_must(!seen_subchat_threads.contains(42) && !seen_subchat_threads.contains(77), "unrelated single-row ChatsChanged must skip unrelated chatSubchats")
+  rp_must(!seen_subchat_threads.contains(42) && !seen_subchat_threads.contains(77), "unrelated single-row ChatsChanged must do 0 sql_chat_by_thread reads on unrelated chatSubchats")
   rp_must(emitted("\"id\":50,") == 0 && emitted("\"id\":51,") == 0, "zero frames emitted for unrelated thread 42")
 
   // 2) Unfound synthetic row ChatsChanged(station, ["c-unlisted-other"]): thread 42 still does 0 FROM thread reads!
@@ -261,7 +268,7 @@ test "runtime: single-row ChatsChanged skips unrelated open chat and chatSubchat
   let _ = drain_and_emit(sess)
   rp_must(!seen_threads.contains(42), "unlisted unrelated row must still do 0 FROM thread reads on thread 42")
 
-  // 3) Affected single-row ChatsChanged(station, ["c-77"]): thread 77 updates while thread 42 STILL does 0 FROM thread reads!
+  // 3) Affected single-row ChatsChanged(station, ["c-77"]): thread 77 updates while thread 42 STILL does 0 SQL reads!
   row77_title[0] = "T77-v2"
   seen_threads.clear()
   seen_subchat_threads.clear()
@@ -272,4 +279,108 @@ test "runtime: single-row ChatsChanged skips unrelated open chat and chatSubchat
   rp_must(seen_threads.contains(77) && updated_77.contains("T77-v2"), "affected thread 77 refreshed: " + updated_77)
   rp_must(seen_subchat_threads.contains(77) && !seen_subchat_threads.contains(42), "affected chatSubchats 77 refreshed while 42 was skipped")
   rp_must(!seen_threads.contains(42) && emitted("\"id\":50,") == 0, "unrelated thread 42 still did 0 FROM thread reads when thread 77 changed")
+}
+
+test "runtime: apply_marks_to_db thread:<N> tag refreshes visible open chat thread immediately" {
+  let h = Harness::new()
+  let (sess, _, station) = rgn_session(h)
+  let unread = [1]
+  h.extra_sql.push(fn(stmt, p) {
+    if stmt == "SELECT read, last FROM thread WHERE station = ? AND id = ?" {
+      return Some([base_codec::json_arr([base_codec::json_int(1 - unread[0]), base_codec::json_int(1)])])
+    }
+    if stmt == "UPDATE thread SET read = ?, unread = 0 WHERE station = ? AND id = ?" {
+      rp_must(sql::col_int(p, 2) == 42, "only thread 42 marked")
+      unread[0] = 0
+      return Some([])
+    }
+    if stmt == "SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?" {
+      return Some([base_codec::json_arr([
+        base_codec::json_int(42), base_codec::json_int(1), base_codec::json_int(1 - unread[0]), base_codec::json_int(unread[0]), base_codec::json_int(1), base_codec::json_int(1),
+        base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"Lead\"}"),
+      ])])
+    }
+    None
+  })
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":50,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  rgn_settle(h, sess)
+  let initial = emitted_view(50L)
+  rp_must(base_codec::json_stringify(initial).contains("\"unread\":1"), "initial unread: " + emitted_text())
+  pion_rt_test_emitted_clear()
+  let ev = match sess.core.station_events(station) { Some(e) => e; None => panic("no station") }
+  let marks = base_codec::json_obj([("reads", base_codec::json_obj([("42", base_codec::json_int(1))]))])
+  match ev.apply_marks_to_db(marks, false, scoped_threads=[42]) {
+    sql::SqlResult::Ok(ids) => rp_must(ids.contains("thread:42"), "expected real thread tag")
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  rgn_settle(h, sess)
+  rp_must(unread[0] == 0, "read committed")
+  let refreshed = base_codec::json_stringify(emitted_view(50L, previous=initial))
+  rp_must(emitted("\"id\":50,") > 0 && refreshed.contains("\"unread\":0"), "scoped thread:42 refresh delivers unread=0 immediately: " + refreshed)
+}
+
+test "runtime: live restore removal and pre-drain forget_drawn_chats refresh parent chat opened list immediately" {
+  let h = Harness::new()
+  let held : Map[String, (Int, String, String, String)] = Map::new()
+  ro_chats(h, held)
+  let (sess, transport, station) = rgn_session(h)
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(42), base_codec::json_int(2), base_codec::json_int(2), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"Lead\"}"),
+    ]),
+  ])
+  h.canned.set(store::sql_chat_by_thread(), [
+    base_codec::json_arr([
+      base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-42"),
+      base_codec::json_str("{\"id\":\"c-42\",\"thread\":42,\"title\":\"Lead\",\"agents\":[],\"opened\":[{\"session\":\"s-run\",\"led\":true},{\"session\":\"s-two\",\"title\":\"Given\"},{\"session\":\"s-old\"},{\"title\":\"no session\"}]}"),
+    ]),
+  ])
+  held.set(station + "\ns-run", (0, "s-run", "Running one", ro_row("s-run", "Running one", RO_RUN)))
+  held.set(station + "\ns-two", (0, "s-two", "", ro_row("s-two", "", "[]")))
+  held.set(station + "\ns-old", (1, "s-old", "Archived one", ro_row("s-old", "Archived one", RO_FAILED)))
+
+  h.extra_sql.push(fn(stmt, p) {
+    if stmt == "DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?" && param_text(p, 1) == "s-run" {
+      held.remove(station + "\ns-run")
+      return Some([])
+    }
+    if (stmt == store::sql_chat_by_thread() || stmt == store::sql_chat_by_thread_any()) && sql::col_int(p, 1) == 7 && held.get(station + "\ns-run").is_some() {
+      return Some([base_codec::json_arr([base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("s-run"),
+        base_codec::json_str("{\"id\":\"s-run\",\"thread\":7,\"session\":\"s-run\",\"title\":\"Running one\"}")])])
+    }
+    None
+  })
+  sess.core.local_outbox.set_online(true)
+  send(h, sess, "{\"id\":12,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + station + "\",\"session\":\"s-run\",\"thread\":7,\"archived\":false}}")
+  rgn_settle(h, sess)
+  let _ = transport.answer("DELETE", "/threads/7/archive", 200, "{}")
+  rgn_settle(h, sess)
+  rp_must(transport.count("GET", "/chats?shared=1&session=s-run&thread=7") == 1, "restore check issued: " + emitted_text())
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":50,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  let _ = drain_and_emit(sess)
+  let first = emitted_text()
+  ro_must(emitted("\"id\":50,\"value\"") == 1 && first.contains("\"title\":\"Running one\""), "initial parent chat opened list: " + first)
+  let initial = emitted_view(50L)
+
+  // 1) Live restore check returns empty rows -> calls forget_drawn_chats + ChatsChanged(station, ["s-run"]) -> parent refreshes immediately:
+  pion_rt_test_emitted_clear()
+  let _ = transport.answer("GET", "/chats?shared=1&session=s-run&thread=7", 200, "{\"rows\":[]}")
+  rgn_settle(h, sess)
+  rp_must(held.get(station + "\ns-run").is_none(), "confirmed deletion reached SQL")
+  let after_restore = emitted_view(50L, previous=initial)
+  ro_must(emitted("\"id\":50,") > 0 && !base_codec::json_stringify(after_restore).contains("Running one"), "restore removal immediately updates parent page: " + base_codec::json_stringify(after_restore))
+
+  // 2) Direct pre-drain forget_drawn_chats(station, ["s-two"]) + outbox.tell(ChatsChanged(station, ["s-two"])) also refreshes parent immediately:
+  held.remove(station + "\ns-two")
+  sess.core.forget_drawn_chats(station, ["s-two"])
+  sess.core.rows_memo.begin_rows_told()
+  sess.core.rows_memo.row_told(station, "s-two", None, None)
+  pion_rt_test_emitted_clear()
+  sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["s-two"]))
+  let _ = drain_and_emit(sess)
+  let after_two = base_codec::json_stringify(emitted_view(50L, previous=after_restore))
+  ro_must(emitted("\"id\":50,") > 0 && !after_two.contains("\"Given\""), "pre-drain forget_drawn_chats immediately updates parent page: " + after_two)
 }
