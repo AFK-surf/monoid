@@ -2,7 +2,8 @@ import "app_core"
 import "base64"
 import "base_codec"
 import "core"
-import "mbt_compat"
+import "codec"
+import "collections"
 import "tty"
 import "tui_host"
 
@@ -51,11 +52,11 @@ fn Host::subscribe(self : Host, owner : Int, name : String, params : base_codec:
   for item in self.subscriptions {
     if item.owner == owner && item.name == name && item.key == key { return }
   }
-  if let mbt_compat::MbtJson::Object(fields) = app_core::to_wire(params) {
+  if let codec::Json::Object(fields) = app_core::to_wire(params) {
     let lease = tui_host::subscribe_topic(name, fields)
     let sub = lease.sub()
     self.subscriptions.push(Subscription::{owner, name, key, params, lease, version: sub.version})
-    if let Some(value) = sub.value { self.enqueue(self.app.topic(owner, name, params, value)) }
+    if let Some(value) = sub.value_codec() { self.enqueue(self.app.topic(owner, name, params, value)) }
   }
 }
 
@@ -87,16 +88,16 @@ fn Host::forget_stream(self : Host, owner : Int, ticket : String) -> Unit {
 
 fn Host::drain(self : Host) -> Unit {
   let _ = tui_host::drain(256)
-  let changes : Array[(Int, String, base_codec::Json, mbt_compat::MbtJson)] = []
+  let changes : Array[(Int, String, base_codec::Json, codec::Json)] = []
   for item in self.subscriptions {
     let sub = item.lease.sub()
     if sub.version != item.version {
       let before = item.version
       item.version = sub.version
-      if let Some(data) = sub.value {
+      if let Some(data) = sub.value_codec() {
         changes.push((item.owner, item.name, item.params, data))
       } else if before >= 0 && !sub.waiting {
-        changes.push((item.owner, item.name, item.params, mbt_compat::MbtJson::Null))
+        changes.push((item.owner, item.name, item.params, codec::Json::Null))
       }
     }
   }
@@ -104,14 +105,14 @@ fn Host::drain(self : Host) -> Unit {
   self.dispatch()
 }
 
-fn wire_error(value : mbt_compat::MbtJson) -> String {
-  if let mbt_compat::MbtJson::Object(fields) = value {
-    if let Some(mbt_compat::MbtJson::String(text)) = mbt_compat::ordered_map_get_mapkey(fields, "message") { return text }
+fn wire_error(value : codec::Json) -> String {
+  if let codec::Json::Object(fields) = value {
+    if let Some(codec::Json::String(text)) = collections::ordered_map_get_mapkey(fields, "message") { return text }
   }
   "Request failed. Check the connection and try again."
 }
 
-fn Host::auth_result(self : Host, reply : Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit {
+fn Host::auth_result(self : Host, reply : Result[codec::Json, codec::Json]) -> Unit {
   if let Err(error) = reply { self.app.workbench.status(wire_error(error)) }
 }
 
@@ -140,18 +141,18 @@ fn Host::dispatch(self : Host) -> Unit {
       app_core::HostEffect::Call(owner, name, ticket, params, bytes) => {
         let wire = app_core::to_wire(params)
         if bytes is Some(_) {
-          core::call(name, params=wire, bytes=bytes, on_done=fn(reply) {
+          core::call_codec(name, params=wire, bytes=bytes, on_done=fn(reply) {
             let answer = match reply { Ok(value) => Ok((value, None)); Err(error) => Err(error) }
             self.enqueue(self.app.answered(owner, name, ticket, params, answer))
           })
         } else {
-          core::call_bytes(name, params=wire, on_done=fn(reply) {
+          core::call_bytes_codec(name, params=wire, on_done=fn(reply) {
             self.enqueue(self.app.answered(owner, name, ticket, params, reply))
           })
         }
       }
       app_core::HostEffect::Stream(owner, ticket, name, params) => {
-        let call = core::stream(name, params=app_core::to_wire(params),
+        let call = core::stream_codec(name, params=app_core::to_wire(params),
           on_value=fn(value, bytes) { self.enqueue(self.app.stream_value(owner, ticket, app_core::from_wire(value), bytes)) },
           on_done=fn(_) { self.forget_stream(owner, ticket); self.enqueue(self.app.stream_closed(owner, ticket)) })
         self.streams.push(Stream::{owner, ticket, call})

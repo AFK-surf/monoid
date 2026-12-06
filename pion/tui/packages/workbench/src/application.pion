@@ -1,5 +1,5 @@
 import "cellbuf"
-import "mbt_compat"
+import "codec"
 import "richtext"
 import "widgets"
 
@@ -54,7 +54,7 @@ pub fn Workbench::interrupt(self : Workbench) -> Array[Action] {
   [Action::Quit]
 }
 
-pub fn Workbench::station_rows(self : Workbench) -> Array[mbt_compat::MbtJson] { station_items(self.stations) }
+pub fn Workbench::station_rows(self : Workbench) -> Array[codec::Json] { station_items(self.stations) }
 
 pub fn Workbench::new_on(self : Workbench, station : String) -> Array[Action] {
   let actions = self.begin_new_chat()

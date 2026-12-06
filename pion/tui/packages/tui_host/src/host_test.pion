@@ -12,12 +12,12 @@ test "real native core delivers empty accounts through poll and drain" {
   expect(data_directory() == Some(dir), "core uses the TUI data directory")
   let accounts = subscribe(Topic::Accounts)
   let deadline = core::monotonic_ms() + 5000.0
-  while accounts.sub().value is None && core::fatal() is None {
+  while accounts.sub().value_codec() is None && core::fatal() is None {
     let left = (deadline - core::monotonic_ms()).to_int64()
     if left <= 0L || test_wait(wake_fd().to_int64(), left) != 1L { break }
     let _ = drain(32)
   }
-  let value = accounts.sub().value
+  let value = accounts.sub().value_codec()
   let fatal = core::fatal()
   accounts.release()
   shutdown()

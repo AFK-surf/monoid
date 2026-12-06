@@ -1,0 +1,68 @@
+///| core/codec_api: the core's calls and topics in invar's `codec::Json`, for an app that speaks no
+///| `mbt_compat::MbtJson` (pion/tui). Each value crosses as a copy of the same tree (`mbt_compat::json_to_codec`,
+///| `json_of_codec`); these go when the core itself speaks `codec::Json`.
+
+import "codec"
+import "collections"
+import "mbt_compat"
+
+fn codec_result(r : Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Result[codec::Json, codec::Json] {
+  match r {
+    Ok(value) => Ok(mbt_compat::json_to_codec(value))
+    Err(error) => Err(mbt_compat::json_to_codec(error))
+  }
+}
+
+fn codec_params(params : Option[codec::Json]) -> mbt_compat::MbtJson {
+  match params {
+    Some(value) => mbt_compat::json_of_codec(value)
+    None => mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())
+  }
+}
+
+///|
+/// `call` in `codec::Json`.
+pub fn call_codec(name : String, params? : codec::Json, bytes? : Option[Bytes], on_done? : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+  let bytes = match bytes { Some(b) => b, None => Option::None }
+  match on_done {
+    Some(done) => call(name, params=codec_params(params), bytes=bytes, on_done=fn(reply) { done(codec_result(reply)) })
+    None => call(name, params=codec_params(params), bytes=bytes)
+  }
+}
+
+///|
+/// `call_bytes` in `codec::Json`.
+pub fn call_bytes_codec(name : String, params? : codec::Json, on_done~ : (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit) -> Unit {
+  call_bytes(name, params=codec_params(params), on_done=fn(reply) {
+    on_done(match reply {
+      Ok((value, bytes)) => Ok((mbt_compat::json_to_codec(value), bytes))
+      Err(error) => Err(mbt_compat::json_to_codec(error))
+    })
+  })
+}
+
+///|
+/// `stream` in `codec::Json`; the call's id, for `cancel`.
+pub fn stream_codec(name : String, params? : codec::Json, bytes? : Option[Bytes], on_value~ : (codec::Json, Option[Bytes]) -> Unit, on_done? : (Result[codec::Json, codec::Json]) -> Unit) -> Int {
+  let bytes = match bytes { Some(b) => b, None => Option::None }
+  let on_value = fn(value : mbt_compat::MbtJson, more : Option[Bytes]) { on_value(mbt_compat::json_to_codec(value), more) }
+  match on_done {
+    Some(done) => stream(name, params=codec_params(params), bytes=bytes, on_value=on_value, on_done=fn(reply) { done(codec_result(reply)) })
+    None => stream(name, params=codec_params(params), bytes=bytes, on_value=on_value)
+  }
+}
+
+///|
+/// `subscribe` with its params in `codec::Json`.
+pub fn subscribe_codec(topic : String, params : collections::OrderedMap[String, codec::Json]) -> Sub {
+  subscribe(topic, params=mbt_compat::json_map_of_codec(params))
+}
+
+///|
+/// The subscription's whole current `value` in `codec::Json`, copied at each read: read it once a `version`.
+pub fn Sub::value_codec(self : Sub) -> Option[codec::Json] {
+  match self.value {
+    Some(value) => Some(mbt_compat::json_to_codec(value))
+    None => None
+  }
+}

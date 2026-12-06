@@ -1,30 +1,30 @@
 import "collections"
 import "core"
-import "mbt_compat"
+import "codec"
 
-fn object(fields : Array[(String, mbt_compat::MbtJson)]) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array(fields))
+fn object(fields : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(fields))
 }
 
-fn str(value : String) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::String(value)
+fn str(value : String) -> codec::Json {
+  codec::Json::String(value)
 }
 
-fn field(value : mbt_compat::MbtJson, name : String) -> Option[mbt_compat::MbtJson] {
+fn field(value : codec::Json, name : String) -> Option[codec::Json] {
   match value {
-    mbt_compat::MbtJson::Object(fields) => mbt_compat::ordered_map_get_mapkey(fields, name)
+    codec::Json::Object(fields) => collections::ordered_map_get_mapkey(fields, name)
     _ => None
   }
 }
 
-fn text(value : mbt_compat::MbtJson, name : String) -> String {
+fn text(value : codec::Json, name : String) -> String {
   match field(value, name) {
-    Some(mbt_compat::MbtJson::String(s)) => s
+    Some(codec::Json::String(s)) => s
     _ => ""
   }
 }
 
-fn error(code : String, message : String) -> mbt_compat::MbtJson {
+fn error(code : String, message : String) -> codec::Json {
   object([("code", str(code)), ("message", str(message))])
 }
 
@@ -46,13 +46,13 @@ pub enum Topic {
   Lock(String)
 }
 
-fn Topic::request(self : Topic) -> (String, Array[(String, mbt_compat::MbtJson)]) {
+fn Topic::request(self : Topic) -> (String, Array[(String, codec::Json)]) {
   match self {
     Accounts => ("accounts", [])
     Workspaces => ("workspaces", [])
     Workspace(workspace) => ("workspace", [("workspace", str(workspace))])
     Chats(area) => ("chats", [("scope", str(area))])
-    ChatThread(station, thread) => ("chat", [("station", str(station)), ("thread", mbt_compat::MbtJson::Number(thread.to_double(), Some(thread.to_string())))])
+    ChatThread(station, thread) => ("chat", [("station", str(station)), ("thread", codec::Json::Number(thread.to_double(), Some(thread.to_string())))])
     ChatSession(station, session) => ("chat", [("station", str(station)), ("session", str(session))])
     History(station, key) => ("history", [("station", str(station)), ("key", str(key))])
     Stations(area) => ("stations", [("scope", str(area))])
@@ -81,8 +81,8 @@ let topics : Array[SharedTopic] = []
 
 /// Holds a topic until this lease is released. Optional full wire params allow
 /// the TUI to use filters and other topics without duplicating Core's schema.
-pub fn subscribe_topic(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Lease {
-  let sub = core::subscribe(name, params=params)
+pub fn subscribe_topic(name : String, params : collections::OrderedMap[String, codec::Json]) -> Lease {
+  let sub = core::subscribe_codec(name, params)
   for shared in topics {
     if physical_equal(shared.sub, sub) {
       shared.holders += 1
@@ -96,7 +96,7 @@ pub fn subscribe_topic(name : String, params : collections::OrderedMap[String, m
 
 pub fn subscribe(topic : Topic) -> Lease {
   let (name, fields) = topic.request()
-  subscribe_topic(name, mbt_compat::ordered_map_from_array(fields))
+  subscribe_topic(name, collections::ordered_map_from_array(fields))
 }
 
 pub fn Lease::sub(self : Lease) -> core::Sub {
@@ -127,14 +127,14 @@ fn clear_leases() -> Unit {
   topics.clear()
 }
 
-pub fn markdown(source : String, done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit {
-  core::call("markdown", params=object([("text", str(source))]), on_done=done)
+pub fn markdown(source : String, done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+  core::call_codec("markdown", params=object([("text", str(source))]), on_done=done)
 }
 
-pub fn code_ink(code : String, lang : String, done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit {
-  core::call("code.ink", params=object([("code", str(code)), ("lang", str(lang))]), on_done=done)
+pub fn code_ink(code : String, lang : String, done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+  core::call_codec("code.ink", params=object([("code", str(code)), ("lang", str(lang))]), on_done=done)
 }
 
-pub fn commands_find(query : String, offered : Array[mbt_compat::MbtJson], done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit {
-  core::call("commands.find", params=object([("query", str(query)), ("offered", mbt_compat::MbtJson::Array(offered))]), on_done=done)
+pub fn commands_find(query : String, offered : Array[codec::Json], done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+  core::call_codec("commands.find", params=object([("query", str(query)), ("offered", codec::Json::Array(offered))]), on_done=done)
 }

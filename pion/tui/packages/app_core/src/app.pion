@@ -1,7 +1,7 @@
 import "base_codec"
 import "cellbuf"
 import "input"
-import "mbt_compat"
+import "codec"
 import "surfaces"
 import "widgets"
 import "workbench"
@@ -433,7 +433,7 @@ pub fn App::demo_effect(self : App, effect : HostEffect) -> Array[HostEffect] {
       self.topic(owner, name, params, value)
     }
     HostEffect::Call(owner, "drive.read", ticket, params, _) =>
-    self.answered(owner, "drive.read", ticket, params, Ok((mbt_compat::MbtJson::Null, Some("version = 2\nchannel = 'stable'\nchecksum = 'ready'\n".to_bytes()))))
+    self.answered(owner, "drive.read", ticket, params, Ok((codec::Json::Null, Some("version = 2\nchannel = 'stable'\nchecksum = 'ready'\n".to_bytes()))))
     HostEffect::Call(owner, "history.tool", ticket, params, _) =>
     self.answered(owner, "history.tool", ticket, params, Ok((to_wire(json("{\"call\":[{\"kind\":\"diff\",\"rows\":[[\"@\",\"release.toml\"],[\"-\",\"version = 1\"],[\"+\",\"version = 2\"]]}]}")), None)))
     HostEffect::Stream(owner, ticket, "terminal.view", _) => {

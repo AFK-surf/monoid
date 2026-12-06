@@ -11,6 +11,8 @@ on:
       - ".github/actions/pion-ui/**"
       - "pion/app/packages/sfbase/src/pages.pion"
       - "pion/app/packages/settings/src/core.pion"
+      - "pion/app/packages/core/**"
+      - "pion/ui/packages/mbt_compat/**"
       - ".github/workflows/pion-tui.yml"
   pull_request:
     paths:
@@ -21,6 +23,8 @@ on:
       - ".github/actions/pion-ui/**"
       - "pion/app/packages/sfbase/src/pages.pion"
       - "pion/app/packages/settings/src/core.pion"
+      - "pion/app/packages/core/**"
+      - "pion/ui/packages/mbt_compat/**"
       - ".github/workflows/pion-tui.yml"
 
 concurrency:
@@ -72,6 +76,11 @@ jobs:
         run: |
           set -euo pipefail
           sh pion/app/scripts/check-invar-pin.sh
+          # The TUI speaks invar's codec/collections/utf16 directly and crosses the core's JSON only through its
+          # *_codec calls: no package of it names mbt_compat again.
+          if grep -rn --include='*.pion' --include='pion.toml' --include='pion.lock' mbt_compat pion/tui; then
+            echo "::error title=mbt_compat in pion/tui::use codec/collections/utf16 and core's *_codec calls"; exit 1
+          fi
           python3 pion/tui/scripts/gen-width.py --check
           node pion/tui/scripts/check-tui-parity.mjs --check
           "$PIONC" fmt --check pion/tui

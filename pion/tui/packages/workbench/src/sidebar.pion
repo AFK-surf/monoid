@@ -1,9 +1,9 @@
 import "cellbuf"
 import "widgets"
-import "mbt_compat"
+import "codec"
 import "richtext"
 
-fn Workbench::chat_scope(self : Workbench) -> Array[(String, mbt_compat::MbtJson)] {
+fn Workbench::chat_scope(self : Workbench) -> Array[(String, codec::Json)] {
   let params = [("scope", str(self.workspace))]
   if self.filter is Filter::Unread { params.push(("unread", bool(true))) }
   if self.filter is Filter::Mine { params.push(("mine", bool(true))) }
@@ -70,7 +70,7 @@ fn Workbench::group(self : Workbench) -> Array[Action] {
   if encode(old) != encode(next) { [drop("chats", old), sub("chats", next)] } else { [] }
 }
 
-fn chat_mark(row : mbt_compat::MbtJson) -> String {
+fn chat_mark(row : codec::Json) -> String {
   match words(row, "stage") {
     "wait" => "!"
     "watch" => "o"
@@ -83,7 +83,7 @@ fn mark_ink(mark : String, theme : widgets::Theme) -> Int {
   match mark { "!" => theme.need_human_amber; "*" => theme.running_green; "o" | "•" => theme.accent; _ => theme.muted }
 }
 
-fn flatten(value : mbt_compat::MbtJson, key : String) -> Array[mbt_compat::MbtJson] {
+fn flatten(value : codec::Json, key : String) -> Array[codec::Json] {
   let rows = []
   for bucket in list(value, key) {
     for row in list(bucket, "items") { rows.push(row) }
@@ -91,12 +91,12 @@ fn flatten(value : mbt_compat::MbtJson, key : String) -> Array[mbt_compat::MbtJs
   rows
 }
 
-fn Workbench::rows(self : Workbench) -> Array[mbt_compat::MbtJson] {
+fn Workbench::rows(self : Workbench) -> Array[codec::Json] {
   if self.filter is Filter::Archived { return flatten(self.archived, "days") }
   let group = list(self.chats, "groups")
   let rows = flatten(self.chats, if group.length() > 0 { "groups" } else { "days" })
   if self.grouping is Grouping::Stations {
-    let by_station : Map[String, Array[mbt_compat::MbtJson]] = Map::new()
+    let by_station : Map[String, Array[codec::Json]] = Map::new()
     let names = []
     for row in rows {
       let station = words(row, "station")
@@ -208,7 +208,7 @@ fn Workbench::draw_inspector(self : Workbench, screen : cellbuf::ScreenBuf, area
   }
 }
 
-fn Workbench::open_menu(self : Workbench, row : mbt_compat::MbtJson) -> Unit {
+fn Workbench::open_menu(self : Workbench, row : codec::Json) -> Unit {
   self.menu_row = row
   self.overlay = Overlay::Menu
   self.reset_input("", false)
@@ -250,14 +250,14 @@ fn Workbench::finish_edit(self : Workbench, operation : String) -> Array[Action]
     params.push(("title", str(value)))
   } else {
     if target.thread <= 0L { self.result = "对话建立后可以分类。"; return [] }
-    if operation == "project" { params.push(("project", if value == "" { mbt_compat::MbtJson::Null } else { str(value) })) }
+    if operation == "project" { params.push(("project", if value == "" { codec::Json::Null } else { str(value) })) }
     else {
       let tags = []
       for tag in value.split(",") {
         if tag.trim() != "" { tags.push(str(tag.trim())) }
       }
       if tags.length() > 3 { self.result = "最多可设置 3 个标签。"; return [] }
-      params.push(("tags", mbt_compat::MbtJson::Array(tags)))
+      params.push(("tags", codec::Json::Array(tags)))
     }
   }
   self.overlay = Overlay::None

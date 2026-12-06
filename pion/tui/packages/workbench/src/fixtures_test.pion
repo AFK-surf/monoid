@@ -1,11 +1,11 @@
 import "cellbuf"
 import "input"
-import "mbt_compat"
+import "codec"
 import "tuitest"
 import "widgets"
 
-fn test_json(value : String) -> mbt_compat::MbtJson {
-  match mbt_compat::mbt_json_parse(value) {
+fn test_json(value : String) -> codec::Json {
+  match codec::parse_json(value) {
     Ok(data) => data
     Err(error) => panic(error)
   }
@@ -22,7 +22,7 @@ fn lead(ui : Workbench, code : Int) -> Array[Action] {
   key(ui, code)
 }
 
-fn chat_params() -> mbt_compat::MbtJson {
+fn chat_params() -> codec::Json {
   test_json("{\"station\":\"team/maple\",\"thread\":42}")
 }
 
@@ -288,9 +288,9 @@ test "options picker accepts each of the six numbered keys" {
   let ui = demo_workbench()
   let options = []
   for i in 1..<7 { options.push(object([("label", str("Choice " + i.to_string()))])) }
-  let card = object([("type", str("options")), ("options", mbt_compat::MbtJson::Array(options))])
+  let card = object([("type", str("options")), ("options", codec::Json::Array(options))])
   let message = object([("seq", int(11L)), ("thread", int(42L)), ("card", card)])
-  let view = object([("messages", mbt_compat::MbtJson::Array([message]))])
+  let view = object([("messages", codec::Json::Array([message]))])
   let _ = ui.topic("chat", chat_params(), view)
   for i in 1..<7 {
     let _ = ui.open_card(message)

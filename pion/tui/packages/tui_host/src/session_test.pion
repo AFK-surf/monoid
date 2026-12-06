@@ -1,37 +1,37 @@
 import "core"
-import "mbt_compat"
+import "codec"
 
 fn expect(ok : Bool, what : String) -> Unit {
   if !ok { panic(what) }
 }
 
-fn decode(raw : String) -> mbt_compat::MbtJson {
-  match mbt_compat::mbt_json_parse(raw) {
+fn decode(raw : String) -> codec::Json {
+  match codec::parse_json(raw) {
     Ok(value) => value
     Err(_) => panic("invalid test JSON")
   }
 }
 
-fn id_of(request : mbt_compat::MbtJson) -> String {
+fn id_of(request : codec::Json) -> String {
   match field(request, "id") {
     Some(id) => id.stringify()
     None => panic("request has no id")
   }
 }
 
-fn params_of(request : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+fn params_of(request : codec::Json) -> codec::Json {
   match field(request, "params") {
     Some(params) => params
     None => panic("request has no params")
   }
 }
 
-fn reply(request : mbt_compat::MbtJson, value : String) -> Unit {
+fn reply(request : codec::Json, value : String) -> Unit {
   core::receive("{\"id\":" + id_of(request) + ",\"ok\":" + value + "}", None)
 }
 
 test "shared accounts subscription applies keyed delta until the final lease ends" {
-  let requests : Array[mbt_compat::MbtJson] = []
+  let requests : Array[codec::Json] = []
   let _ = core::serve(fn(raw) { requests.push(decode(raw)) })
   let first = subscribe(Topic::Accounts)
   let second = subscribe(Topic::Accounts)
@@ -43,17 +43,17 @@ test "shared accounts subscription applies keyed delta until the final lease end
   first.release()
   expect(requests.length() == 1, "releasing twice preserves the other lease")
   core::receive("{\"id\":" + id + ",\"delta\":[{\"path\":[],\"key\":[\"id\"],\"move\":\"two\",\"before\":\"one\"}]}", None)
-  let value = second.sub().value
+  let value = second.sub().value_codec()
   expect(value is Some(v) && v.stringify() == "[{\"id\":\"two\"},{\"id\":\"one\"}]", "keyed move reached the remaining reader")
   second.release()
-  expect(requests.length() == 2 && field(requests[1], "unsubscribe") is Some(mbt_compat::MbtJson::True), "last reader sends unsubscribe")
+  expect(requests.length() == 2 && field(requests[1], "unsubscribe") is Some(codec::Json::True), "last reader sends unsubscribe")
   core::serve_end()
 }
 
 test "manual OAuth callback matches the active redirect and state" {
-  let requests : Array[mbt_compat::MbtJson] = []
-  let urls : Array[Result[String, mbt_compat::MbtJson]] = []
-  let results : Array[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]] = []
+  let requests : Array[codec::Json] = []
+  let urls : Array[Result[String, codec::Json]] = []
+  let results : Array[Result[codec::Json, codec::Json]] = []
   let _ = core::serve(fn(raw) { requests.push(decode(raw)) })
   begin_auth(fn(answer) { urls.push(answer) })
   expect(text(requests[0], "call") == "auth.begin", "start OAuth in Core")
@@ -74,27 +74,27 @@ test "manual OAuth callback matches the active redirect and state" {
 }
 
 test "safe mode pairing follows the core lock projection" {
-  let requests : Array[mbt_compat::MbtJson] = []
-  let results : Array[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]] = []
+  let requests : Array[codec::Json] = []
+  let results : Array[Result[codec::Json, codec::Json]] = []
   let _ = core::serve(fn(raw) { requests.push(decode(raw)) })
   let lock = subscribe(Topic::Lock("ws"))
   let id = id_of(requests[0])
   begin_pairing("ws", fn(answer) { results.push(answer) })
   expect(text(requests[1], "call") == "lock.pair" && text(params_of(requests[1]), "workspace") == "ws", "pair request")
   core::receive("{\"id\":" + id + ",\"value\":{\"me\":{\"pair\":{\"state\":\"finding\"}}}}", None)
-  expect(lock.sub().value is Some(v) && pair_state(v) is Waiting, "waiting for trusted device")
+  expect(lock.sub().value_codec() is Some(v) && pair_state(v) is Waiting, "waiting for trusted device")
   core::receive("{\"id\":" + id + ",\"delta\":[{\"path\":[\"me\",\"pair\",\"state\"],\"set\":\"code\"}]}", None)
-  expect(lock.sub().value is Some(v) && pair_state(v) is Ready, "enter code")
+  expect(lock.sub().value_codec() is Some(v) && pair_state(v) is Ready, "enter code")
   reply(requests[1], "null")
   submit_pairing_code("ws", "123x56", fn(answer) { results.push(answer) })
   expect(requests.length() == 2 && results[1] is Err(_), "invalid code stays local")
   submit_pairing_code("ws", "012345", fn(answer) { results.push(answer) })
   expect(text(requests[2], "call") == "lock.pairCode" && text(params_of(requests[2]), "code") == "012345", "leading zero reaches Core")
   core::receive("{\"id\":" + id + ",\"delta\":[{\"path\":[\"me\",\"pair\",\"state\"],\"set\":\"checking\"}]}", None)
-  expect(lock.sub().value is Some(v) && pair_state(v) is Checking, "await approval")
+  expect(lock.sub().value_codec() is Some(v) && pair_state(v) is Checking, "await approval")
   reply(requests[2], "null")
   core::receive("{\"id\":" + id + ",\"delta\":[{\"path\":[\"me\",\"pair\",\"state\"],\"set\":\"done\"}]}", None)
-  expect(results[2] is Ok(_) && lock.sub().value is Some(v) && pair_state(v) is Done, "approval ends pairing")
+  expect(results[2] is Ok(_) && lock.sub().value_codec() is Some(v) && pair_state(v) is Done, "approval ends pairing")
   lock.release()
   core::serve_end()
 }

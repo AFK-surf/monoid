@@ -1,5 +1,5 @@
 import "cellbuf"
-import "mbt_compat"
+import "codec"
 import "widgets"
 
 fn require(ok : Bool, message : String) -> Unit { if !ok { panic(message) } }
@@ -45,7 +45,7 @@ test "code.ink counts UTF-16 units and diff uses validated hunk line numbers" {
 test "frozen history caches by message, width and revision and skips the active tail" {
   let kept = HistoryCache::new()
   let theme = widgets::Theme::dark()
-  let empty = mbt_compat::MbtJson::Null
+  let empty = codec::Json::Null
   let _ = kept.message("m", "one", 15, "old", empty, empty, false, theme)
   let _ = kept.message("m", "one", 15, "old", empty, empty, false, theme)
   let _ = kept.message("m", "one", 20, "old", empty, empty, false, theme)
@@ -54,6 +54,6 @@ test "frozen history caches by message, width and revision and skips the active 
   require(kept.hits == 1 && kept.misses == 4 && text_of(updated).contains("edited"), "cache fence")
 }
 
-fn fixture_json(text : String) -> mbt_compat::MbtJson {
-  match mbt_compat::mbt_json_parse(text) { Ok(value) => value; Err(error) => panic(error) }
+fn fixture_json(text : String) -> codec::Json {
+  match codec::parse_json(text) { Ok(value) => value; Err(error) => panic(error) }
 }
