@@ -9,7 +9,6 @@
 import "base_codec"
 import "present"
 import "protocol"
-import "views"
 
 /// What one window shows (`attend.ts` `Focus`: out of view until it says it is). `thread`: the chat it gave the sync
 /// to raise by `client.focus`'s own `thread`, else none.
@@ -18,6 +17,9 @@ pub struct FocusWindow {
   mut focused : Bool
   mut thread : Option[Int]
   mut chat : Option[present::AttendChat]
+  mut chat_end : Bool
+  mut chat_end_seq : Option[Int]
+  mut chat_seen : Option[Int]
   /// The workspace of its chat's station (`attend.ts` `workspaceOf`'s `ofAddress`).
   mut chat_ws : Option[String]
   /// The workspace it says it shows; none where it said none or `""`.
@@ -25,7 +27,17 @@ pub struct FocusWindow {
 }
 
 fn FocusWindow::new() -> FocusWindow {
-  FocusWindow::{ visible: false, focused: false, thread: None, chat: None, chat_ws: None, workspace: None }
+  FocusWindow::{
+    visible: false,
+    focused: false,
+    thread: None,
+    chat: None,
+    chat_end: false,
+    chat_end_seq: None,
+    chat_seen: None,
+    chat_ws: None,
+    workspace: None,
+  }
 }
 
 /// `attend.ts` `workspaceOf`: the workspace it says, else its chat's.
@@ -187,17 +199,12 @@ fn ClientCore::focus_chats_told(self : ClientCore, targets : Array[(String, Opti
 /// `client.focus` as one window says it (`attend.ts` `focus`: each field given changes, the rest stays; `left` lets go
 /// of its chat only where it is the one it shows; `chat: null` none shown; `closed` that window gone). What every
 /// window together says is put in `attend_visible` / `attend_focus_seen` after.
-pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Json) -> Unit {
+pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Json) -> Array[(String, Option[Int], Option[String])] {
   let window = focus_window_of(params)
   let closed = match base_codec::json_get(params, "closed") {
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
-  let client_id = match proto_str(params, "client") {
-    Some(c) if c.length() > 0 => c
-    _ => "default"
-  }
-  let attend_key = client_id + ":" + window.to_string()
   let touched_targets : Array[(String, Option[Int], Option[String])] = []
   if closed {
     match self.notices.windows.get(window) {
@@ -206,9 +213,7 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
     }
     self.notices.windows.remove(window)
     self.focus_windows_summed()
-    self.attend.close_focus(attend_key)
-    self.focus_chats_told(touched_targets)
-    return
+    return touched_targets
   }
   let f = match self.notices.windows.get(window) {
     Some(f) => f
@@ -234,6 +239,9 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
         match f.chat {
           Some(c) => if present::attend_is(c, left.station, left.thread, left.session) {
             f.chat = None
+            f.chat_end = false
+            f.chat_end_seq = None
+            f.chat_seen = None
             f.chat_ws = None
             f.thread = None
           }
@@ -252,12 +260,27 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
   match base_codec::json_get(params, "chat") {
     Some(base_codec::Json::Null) => {
       f.chat = None
+      f.chat_end = false
+      f.chat_end_seq = None
+      f.chat_seen = None
       f.chat_ws = None
       f.thread = None
     }
     Some(c) => {
       f.thread = None
       f.chat = nc_chat_of(c)
+      f.chat_end = match base_codec::json_get(c, "end") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      f.chat_end_seq = match base_codec::json_get(c, "endSeq") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+        _ => None
+      }
+      f.chat_seen = match base_codec::json_get(c, "seen") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+        _ => None
+      }
       f.chat_ws = match f.chat {
         Some(ch) => Some(history_ws_of(ch.station))
         None => None
@@ -287,8 +310,7 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
   }
   push_attend_chat_target(touched_targets, f.chat)
   self.focus_windows_summed()
-  self.attend.focus(attend_key, views::parse_attend_focus(params))
-  self.focus_chats_told(touched_targets)
+  touched_targets
 }
 
 /// Every window, in the order of their numbers.

@@ -116,7 +116,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.ways_drop_stations(stations)
   self.gi_drop_stations(stations)
   self.pills.drop_stations(stations, ws)
-  self.attend.drop_workspace(ws, stations)
+  self.purge_read_recovery_workspace(ws)
   self.station_observation_fences.remove(ws)
   self.discard_observations(fn(rec : StationObservation) -> Bool { rec.ws == ws }, true)
   // (its chats' copying to threads ticked, and its lists' windows, let go of with it)

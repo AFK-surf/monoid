@@ -1474,6 +1474,8 @@ export class Views implements Owner {
   }
   /// Per live view, the topics it watches.
   readonly #views = new Map<string, { topic: Topic; watches: Map<string, Watch>; opening: boolean }>();
+  /// Source currently being registered by `#sync` so synchronous `start` hooks (e.g. `archiveFloor`) see the viewer.
+  #watching: { viewKey: string; depKey: string } | null = null;
   /// Each chat's first window as its page told it (`chat.window`), by station, thread and session.
   readonly #chatWindows = new Map<string, number>();
   /// The latest chats' things read (`#things`), by station and thread, with what they were read from.
@@ -1572,6 +1574,7 @@ export class Views implements Owner {
     this.#sync(view);
     this.#historyShown(view);
     this.#p2pWarmChanged(view);
+    if (view.topic === "archive" || view.topic === "chatSubchats") this.#archivedShown(view);
     this.#core.store.invalidate(view);
   }
 
@@ -1623,6 +1626,7 @@ export class Views implements Owner {
     }
     this.#historyShown(view);
     this.#p2pWarmChanged(view);
+    if (view.topic === "archive" || view.topic === "chatSubchats" || view.topic === "fleet") this.#archivedShown(view);
     if (view.topic !== "search" && view.topic !== "archive" && view.topic !== "chatSubchats") return;
     const live = this.#views.get(topicKey(view));
     for (const key of live?.watches.keys() ?? []) {
@@ -1631,18 +1635,49 @@ export class Views implements Owner {
     }
   }
 
+  /// Ensures `archivedRows` is checked when an active archive/fleet/subchats view starts or resumes (e.g. when `archive`
+  /// opens while `fleet` already holds a bounded watch).
+  #archivedShown(view: Topic): void {
+    const live = this.#views.get(topicKey(view));
+    for (const key of live?.watches.keys() ?? []) {
+      const topic = JSON.parse(key) as Topic;
+      if (topic.topic === "archivedRows") this.#core.resume?.(topic);
+    }
+  }
+
+  /// Oldest `archived.at` timestamp (ms) needed by active viewers of `station`'s `archivedRows`, or `null` when any active
+  /// viewer (`archive`, `chatSubchats`, or a direct `archivedRows` subscriber) needs the full archive. When only `fleet`
+  /// watches `archivedRows`, returns its 8-day window floor so opening the share card does not paginate months of archive.
+  archiveFloor(station: string): number | null {
+    const depKey = topicKey({ topic: "archivedRows", station });
+    if (this.#core.store.subscribed({ topic: "archivedRows", station })) return null;
+    let fleetOnly = false;
+    for (const [k, live] of this.#views) {
+      if (this.#idle.has(k)) continue;
+      if (!live.watches.has(depKey) && !(this.#watching?.viewKey === k && this.#watching.depKey === depKey)) continue;
+      if (live.topic.topic !== "fleet") return null;
+      fleetOnly = true;
+    }
+    if (!fleetOnly) return null;
+    const now = this.#core.host.nowMs();
+    const offset = this.#core.host.utcOffsetMin(now);
+    const today = format.localDay(now, offset) * DAY_MS - offset * 60_000;
+    return today - 8 * DAY_MS;
+  }
+
   idle(view: Topic): void {
-    // Its agents' histories (`live`) let go of at once, not as the page is (EVICT_AFTER_MS): no transcript is kept
-    // current for a page not shown (station/sync.ts `#transcriptSpared`); shown again, they are read up to date (`resume`).
+    // Its agents' histories (`live`) and archived-list watches (`archivedRows`) let go of at once, not as the page is
+    // (EVICT_AFTER_MS): no transcript or paginated archive sweep runs for a page not shown (`#transcriptSpared`,
+    // `archivedHidden`); shown again, they are read up to date (`resume`).
     this.#idle.add(topicKey(view));
     const shown = this.#views.get(topicKey(view));
     const stations = new Set<string>();
     for (const [key, w] of [...(shown?.watches ?? [])]) {
       const topic = JSON.parse(key) as Topic;
-      if (topic.topic !== "live") continue;
+      if (topic.topic !== "live" && topic.topic !== "archivedRows") continue;
       shown!.watches.delete(key);
       w.drop();
-      stations.add(String(topic.station));
+      if (topic.topic === "live") stations.add(String(topic.station));
     }
     for (const station of stations) this.#core.historiesLetGo?.(station);
     this.#p2pWarmChanged(view);
@@ -1809,21 +1844,33 @@ export class Views implements Owner {
   #sync(view: Topic): void {
     const live = this.#views.get(topicKey(view));
     if (!live) return;
-    // (a page not shown keeps no agent's history current: `idle`)
+    // (a page not shown keeps no agent's history or archived-list sweep running: `idle`)
     const idle = this.#idle.has(topicKey(view));
-    const wanted = new Map(this.#sources(view, live.opening).filter((t) => !idle || t.topic !== "live").map((t) => [topicKey(t), t] as [string, Topic]));
+    const wanted = new Map(
+      this.#sources(view, live.opening)
+        .filter((t) => !idle || (t.topic !== "live" && t.topic !== "archivedRows"))
+        .map((t) => [topicKey(t), t] as [string, Topic]),
+    );
     for (const [key, w] of [...live.watches]) {
       if (!wanted.has(key)) {
         live.watches.delete(key);
         w.drop();
       }
     }
+    const viewKey = topicKey(view);
     for (const [key, topic] of wanted) {
       if (live.watches.has(key)) continue;
       // Keep sources prefetched; the values the view actually reads schedule its updates.
-      const watch = this.#core.store.watch(topic, () => {});
+      const prevWatching = this.#watching;
+      this.#watching = { viewKey, depKey: key };
+      let watch: Watch;
+      try {
+        watch = this.#core.store.watch(topic, () => {});
+      } finally {
+        this.#watching = prevWatching;
+      }
       // Released meanwhile (a watch's start can stop the view).
-      if (this.#views.get(topicKey(view)) !== live) {
+      if (this.#views.get(viewKey) !== live) {
         watch.drop();
         return;
       }

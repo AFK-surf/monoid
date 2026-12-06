@@ -177,7 +177,6 @@ fn ClientCore::with_chat_station(
   row_agents : Array[base_codec::Json],
   host : TopicHost,
   overview : base_codec::Json,
-  passed_thread_read : Option[Option[Int]] = None,
 ) -> base_codec::Json {
   let lang = host.lang
   let name = self.chat_station_name(station)
@@ -256,69 +255,11 @@ fn ClientCore::with_chat_station(
   match base_codec::json_get(out, "thread") {
     Some(base_codec::Json::Obj(_)) => {
       out = present::cj_with(out, "publish", base_codec::json_obj([("may", base_codec::json_bool(role != "viewer"))]))
-    }
-    _ => ()
-  }
-  if self.attend.has_focus() {
-    let (th_id_opt, th_read_opt, prev_confirmed) : (Option[Int], Option[Int], Int) = match base_codec::json_get(out, "thread") {
-      Some(th_j) => match proto_int(th_j, "id") {
-        Some(tid) => {
-          let db_read = match passed_thread_read {
-            Some(r) => r
-            None => if self.attend.is_showing(station, Some(tid), session) {
-              match store::get_thread(self.db, station, tid) {
-                sql::SqlResult::Ok(Some(tr)) => tr.read
-                _ => None
-              }
-            } else {
-              None
-            }
-          }
-          let hkey = station + "\u{01}" + tid.to_string()
-          let eff_read = match (db_read, self.attend_held_reads.get(hkey)) {
-            (Some(cur_r), Some((prev_r, held_n))) => if cur_r <= held_n && prev_r < cur_r { Some(prev_r) } else { Some(cur_r) }
-            _ => db_read
-          }
-          let base_prev = match self.attend_held_reads.get(hkey) {
-            Some((prev_r, _)) => prev_r
-            None => db_read.unwrap_or(0)
-          }
-          (Some(tid), eff_read, base_prev)
-        }
-        None => (None, None, 0)
-      }
-      None => (None, None, 0)
-    }
-    let (catching, ep) = self.history_catch_up_state(station, th_id_opt)
-    let (dues, next_out) = self.attend.chat(station, session, out, host.now_ms, catching=catching, epoch=ep, thread_read=th_read_opt)
-    out = next_out
-    if dues.length() > 0 {
-      let req_account_ep = self.account_epoch
-      let req_run_ep = self.run_epoch
-      let req_ws_gen = self.station_gen(station)
-      let req_st_ep = self.local_outbox.station_epoch(station)
-      let tokens : Array[(views::AttendDue, Int64)] = []
-      for di in 0..<dues.length() {
-        let d = dues[di]
-        self.next_attend_read_token += 1L
-        let tok = self.next_attend_read_token
-        self.attend_read_tokens.set(station + "\u{01}" + d.thread.to_string(), tok)
-        tokens.push((d, tok))
-      }
-      self.rt.after(0, fn() -> Unit {
-        for ti in 0..<tokens.length() {
-          let (d, tok) = tokens[ti]
-          self.auto_read_due(station, d, prev_confirmed, req_account_ep, req_run_ep, req_ws_gen, req_st_ep, tok)
-        }
-      })
-    }
-  } else {
-    match base_codec::json_get(out, "thread") {
-      Some(th_j) => if proto_int(th_j, "id").is_some() {
+      if base_codec::json_get(out, "unreadAbove").is_none() {
         out = present::cj_with(out, "unreadAbove", base_codec::json_bool(false))
       }
-      None => ()
     }
+    _ => ()
   }
   if offline {
     out = present::cj_with(out, "offlineNote", base_codec::json_str(views::offline_note(link, name, lang)))
@@ -432,128 +373,6 @@ fn ClientCore::chat_again_in(self : ClientCore, ms : Double, now : Int64) -> Uni
     self.device_pages.cold_at = None
     self.chat_told_again()
   }, true, "chat:cache-cold")
-}
-
-/// Triple-fenced auto-read execution (`station/sync.ts` `read` + `attention.ts:125`):
-/// verifies `(account_epoch, run_epoch, can_read_station, station_gen, station_epoch, task_token)`
-/// before touching SQLite AND before sending `PUT /threads/<thread>/read`, preserves remaining partial
-/// `unread` when `due.seq < last`, and calls `attend.failed` on any HTTP/transport refusal so 5xx retries.
-fn ClientCore::auto_read_due(
-  self : ClientCore,
-  station : String,
-  due : views::AttendDue,
-  prev_confirmed : Int,
-  req_account_ep : Int64,
-  req_run_ep : Int64,
-  req_ws_gen : Int,
-  req_st_ep : Int64,
-  req_token : Int64,
-) -> Unit {
-  let tkey = station + "\u{01}" + due.thread.to_string()
-  let fence_ok = fn() -> Bool {
-    self.account_epoch == req_account_ep &&
-    self.run_epoch == req_run_ep &&
-    self.can_read_station(station) &&
-    self.station_gen(station) == req_ws_gen &&
-    self.local_outbox.station_epoch(station) == req_st_ep &&
-    self.attend_read_tokens.get(tkey) == Some(req_token)
-  }
-  if !fence_ok() {
-    if self.account_epoch == req_account_ep &&
-    self.run_epoch == req_run_ep &&
-    self.station_is_accounts(station) &&
-    self.attend_read_tokens.get(tkey) == Some(req_token) {
-      self.attend.failed(station, due)
-    }
-    return
-  }
-  let base_prev = match self.attend_held_reads.get(tkey) {
-    Some((p, _)) => p
-    None => prev_confirmed
-  }
-  let max_held = match self.attend_held_reads.get(tkey) {
-    Some((_, h)) => if h > due.seq { h } else { due.seq }
-    None => due.seq
-  }
-  self.attend_held_reads.set(tkey, (base_prev, max_held))
-  let (eff_seq, rem_unread) = match store::advance_thread_read(self.db, station, due.thread, due.seq) {
-    sql::SqlResult::Ok(pair) => pair
-    sql::SqlResult::Err(_) => {
-      self.attend_held_reads.remove(tkey)
-      self.attend.failed(station, due)
-      return
-    }
-  }
-  self.viewer_marks.set_read(station, due.thread, eff_seq)
-  self.outbox.tell(CoreEvent::ThreadReadChanged(station, due.thread, eff_seq, rem_unread))
-  if !self.local_outbox.online {
-    self.attend.failed(station, due)
-    return
-  }
-  let transport = match self.local_outbox.transport_for(station) {
-    Some(t) => t
-    None => {
-      self.attend.failed(station, due)
-      return
-    }
-  }
-  let req = chat_read_request(station, due.thread, due.seq)
-  let req_fn = transport.request_k
-  let body = match req.body {
-    Some(b) => base_codec::json_stringify(b).to_bytes()
-    None => Bytes::new(0)
-  }
-  let _ = self.rt.fork_quiet_named("attend-read:" + station + ":" + due.thread.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    if !fence_ok() {
-      k(effect::Exit::Succeeded(()))
-      return
-    }
-    req_fn(req.method, req.path, [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
-      if self.account_epoch != req_account_ep ||
-      self.run_epoch != req_run_ep ||
-      !self.can_read_station(station) ||
-      self.station_gen(station) != req_ws_gen ||
-      self.local_outbox.station_epoch(station) != req_st_ep {
-        k(effect::Exit::Succeeded(()))
-        return
-      }
-      let token_current = self.attend_read_tokens.get(tkey) == Some(req_token)
-      match ex {
-        effect::Exit::Succeeded(reply) =>
-        if reply.status >= 200 && reply.status < 300 {
-          if token_current {
-            self.attend_read_tokens.remove(tkey)
-          }
-          match self.attend_held_reads.get(tkey) {
-            Some((_, h)) => if h <= due.seq { self.attend_held_reads.remove(tkey) }
-            None => ()
-          }
-          let srv_n = match base_codec::json_parse(bytes_to_str(reply.body)) {
-            base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "n") {
-              Some(base_codec::Json::Num(n, _)) if n.to_int() > 0 => n.to_int()
-              _ => due.seq
-            }
-            base_codec::JsonParseResult::Err(_) => due.seq
-          }
-          if srv_n > eff_seq {
-            match store::advance_thread_read(self.db, station, due.thread, srv_n) {
-              sql::SqlResult::Ok((next_s, next_u)) => {
-                self.viewer_marks.set_read(station, due.thread, next_s)
-                self.outbox.tell(CoreEvent::ThreadReadChanged(station, due.thread, next_s, next_u))
-              }
-              sql::SqlResult::Err(_) => ()
-            }
-          }
-        } else if token_current {
-          self.attend.failed(station, due)
-        }
-        _ => if token_current {
-          self.attend.failed(station, due)
-        }
-      }
-      k(effect::Exit::Succeeded(()))
-    })
-  })
 }
 
 /// `station/sync.ts:3188` `checkRestores`: verifies completed optimistic unarchive restores against
@@ -955,8 +774,9 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
     ins.push(shown)
     if i < states.length() { states[i] = present::cj_with(states[i], "state", base_codec::json_str(shown.list_state())) }
   }
-  out = present::cj_with(out,"stations",base_codec::json_arr(states))
-  match views::chats_trouble(ins, host.lang, unknown_runtimes=unknown_runtimes, web=self.device_app == "web") {
+  out = present::cj_with(out, "stations", base_codec::json_arr(states))
+  let app_keys = self.device_kind == "app" && self.device_app != "web"
+  match views::chats_trouble(ins, host.lang, app_keys=app_keys, unknown_runtimes=unknown_runtimes, web=self.device_app == "web") {
     Some(t) => out = present::cj_with(out, "trouble", t)
     None => ()
   }

@@ -220,10 +220,11 @@ pub fn ClientCore::answer_chat_topic(
   id : Int64,
   topic : protocol::Topic,
   host : TopicHost,
+  for_sub : Bool = true,
   attend_session : Option[String] = None,
 ) -> Option[protocol::CoreEvent] {
   // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`)
-  match self.answer_chat_view(id, topic, host, attend_session=attend_session) {
+  match self.answer_chat_view(id, topic, host, for_sub=for_sub, attend_session=attend_session) {
     Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, self.with_chat_tabs(present::chat_known_runtime_agents(v), topic), extra))
     other => other
   }
@@ -234,6 +235,7 @@ fn ClientCore::answer_chat_view(
   id : Int64,
   topic : protocol::Topic,
   host : TopicHost,
+  for_sub : Bool = true,
   attend_session : Option[String] = None,
 ) -> Option[protocol::CoreEvent] {
   let st = match topic.param("station") {
@@ -290,6 +292,13 @@ fn ClientCore::answer_chat_view(
   }
   let online = self.chat_online(host, final_st)
   let window = self.chat_sub_window(id, final_st, eff_th, final_sess)
+  match eff_th {
+    Some(th) => match self.prepare_chat_open_sync(id, final_st, th, online, window.weighted, for_sub) {
+      Some(wait_ev) => return Some(wait_ev)
+      None => ()
+    }
+    None => ()
+  }
   let page = match eff_th {
     Some(th) => self.open_chat_page(final_st, th, window.weighted)
     None => ChatPage::new(window.weighted)
@@ -304,7 +313,6 @@ fn ClientCore::answer_chat_view(
   let part = self.chat_overview(final_st)
   let profile = self.chat_profile_reader(final_st, part)
   let settlements : Array[(String, Int, views::SettledOutbox)] = []
-  let tr_read_cell : Array[Option[Int]] = []
   match views::project_chat_by_params(
     self.db,
     final_st,
@@ -327,7 +335,6 @@ fn ClientCore::answer_chat_view(
     notices=Some(self.notice_context(final_st, part, profile)),
     reads=with_elsewhere(self.chat_reads(final_st, host, part, profile), self.elsewhere_reads(final_st, chat_ident(topic), host.lang, part)),
     md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
-    out_thread_read=Some(tr_read_cell),
   ) {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
     sql::SqlResult::Ok(j0) => {
@@ -341,19 +348,26 @@ fn ClientCore::answer_chat_view(
       // (its agents' Slack, Feishu, Comma and group threads, each ticked or not: `compute`'s `cc`)
       let shared = self.with_chat_cc(self.with_xshare(carded, final_st, host.viewer_email, host.lang), final_st, eff_th, host.lang)
       // (what it says of its station: its link, update, screens, projects, a move, its agent's cache: `compute`)
-      let asked_by = match attend_session {
+      let asked_by = if th_opt.is_none() { sess_opt } else { None }
+      let attend_sess = match attend_session {
         Some(asess) => Some(asess)
-        None => sess_opt
+        None => match final_sess {
+          Some(fs) => Some(fs)
+          None => sess_opt
+        }
       }
       let kept = self.chat_outbox_kept(final_st, eff_th)
       let row_agents = self.chat_row_agents(final_st, eff_th, final_sess)
-      let passed_tr = if tr_read_cell.length() > 0 { Some(tr_read_cell[0]) } else { None }
-      let value = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part, passed_thread_read=passed_tr)
+      let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part)
+      let final_view = match eff_th {
+        Some(th) if for_sub => self.attend_chat_view(final_st, th, attend_sess, station_styled)
+        _ => station_styled
+      }
       for pending in settlements {
         // A failed write leaves the FIFO and its disk row for the next draw.
         let _ = self.settle_chat_outbox(pending.0, pending.1, pending.2)
       }
-      return Some(protocol::CoreEvent::Value(id, value, None))
+      return Some(protocol::CoreEvent::Value(id, final_view, None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
@@ -486,6 +500,7 @@ fn ClientCore::answer_pending_chat_topic(
     None =>
     match self.resolve_made_pending_session(st, key) {
       Some((made_key, th)) if th > 0 => {
+        self.mark_chat_cold_done(st, th)
         let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
         if compact {
           params.push(("compact", base_codec::json_bool(true)))
@@ -500,6 +515,7 @@ fn ClientCore::answer_pending_chat_topic(
   }
   match op.made {
     Some((made_key, th)) => {
+      self.mark_chat_cold_done(st, th)
       let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
       if compact {
         params.push(("compact", base_codec::json_bool(true)))
@@ -515,6 +531,7 @@ fn ClientCore::answer_pending_chat_topic(
         self.ensure_confirmed_station_refresh(st, confirm_key, thread=None)
         return Some(protocol::CoreEvent::Waiting(id))
       }
+      self.note_pending_chat_shown(st, key)
       let view = views::project_pending_chat(
         op.queue,
         op.failed,

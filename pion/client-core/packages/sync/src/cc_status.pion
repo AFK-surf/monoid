@@ -233,20 +233,40 @@ fn ClientCore::status_sync_downs(self : ClientCore) -> Unit {
   }
 }
 
-/// Record Cloud `/v1/events` socket disconnect for `sub` (`status.ts` `socketDown` & `sync/cloud.ts:2675`).
-pub fn ClientCore::socket_down(self : ClientCore, sub : String, message : String, retry_at_ms : Int64) -> Unit {
-  if sub.length() == 0 {
-    return
+fn ClientCore::resolve_socket_sub(self : ClientCore, sub : String) -> String {
+  if sub.length() > 0 {
+    sub
+  } else {
+    let eff = self.membership.effective_sub()
+    if eff.length() > 0 {
+      eff
+    } else {
+      match self.db_account_sub {
+        Some(s) if s.length() > 0 => s
+        _ => "_default"
+      }
+    }
   }
-  let now = self.rt.now()
-  let (since_ms, tries) = match self.status.downs_by_sub.get(sub) {
+}
+
+/// Record that an account's `/v1/events` socket failed to open or dropped and will retry at `retry_at_ms` (`status.ts` `socketDown`).
+pub fn ClientCore::status_socket_down(
+  self : ClientCore,
+  message : String,
+  retry_at_ms : Int64,
+  sub : String = "",
+) -> Unit {
+  let key = self.resolve_socket_sub(sub)
+  let was = self.cloud_down()
+  let now = self.choose_now()
+  let (since_ms, tries) = match self.status.downs_by_sub.get(key) {
     Some(prev) => (prev.since_ms, prev.tries + 1)
     None => {
-      self.status.down_subs_order.push(sub)
+      self.status.down_subs_order.push(key)
       (now, 1)
     }
   }
-  self.status.downs_by_sub.set(sub, views::StatusDownSocket::{
+  self.status.downs_by_sub.set(key, views::StatusDownSocket::{
     since_ms,
     retry_at_ms,
     message,
@@ -255,11 +275,25 @@ pub fn ClientCore::socket_down(self : ClientCore, sub : String, message : String
   self.status_sync_downs()
   self.status_changed()
   self.status_look_again(now)
+  if !was {
+    self.recause_station_links()
+  }
 }
 
-/// Clear Cloud `/v1/events` socket disconnect for `sub` (`status.ts` `socketUp` & `sync/cloud.ts:2665`).
-pub fn ClientCore::socket_up(self : ClientCore, sub : String) -> Unit {
-  if sub.length() == 0 || self.status.downs_by_sub.get(sub).is_none() {
+/// Record that the account's `/v1/events` socket opened or is no longer wanted (`status.ts` `socketUp`).
+pub fn ClientCore::status_socket_up(self : ClientCore, sub : String = "") -> Unit {
+  if sub.length() == 0 {
+    if self.status_downs.length() == 0 && self.status.downs_by_sub.keys().length() == 0 {
+      return
+    }
+    self.status.downs_by_sub.clear()
+    self.status.down_subs_order.clear()
+    self.status_downs.clear()
+    self.status_changed()
+    self.recause_station_links()
+    return
+  }
+  if self.status.downs_by_sub.get(sub).is_none() {
     return
   }
   self.status.downs_by_sub.remove(sub)
@@ -275,13 +309,24 @@ pub fn ClientCore::socket_up(self : ClientCore, sub : String) -> Unit {
   }
   self.status_sync_downs()
   self.status_changed()
+  self.recause_station_links()
 }
 
 /// Bind a `CloudSync` instance's `/v1/events` WebSocket status hooks directly to this `ClientCore`.
 pub fn ClientCore::bind_cloud_sync_status(self : ClientCore, cs : CloudSync) -> Unit {
-  cs.set_ws_status_hooks(
-    Some(fn(sub : String, msg : String, retry_at : Int64) -> Unit { self.socket_down(sub, msg, retry_at) }),
-    Some(fn(sub : String) -> Unit { self.socket_up(sub) }),
+  cs.set_on_socket_down(
+    Some(fn(msg : String, retry_at : Int64) -> Unit {
+      let s = cs.bound_sub()
+      if s.length() > 0 {
+        self.status_socket_down(msg, retry_at, sub=s)
+      }
+    }),
+    on_up=Some(fn() -> Unit {
+      let s = cs.bound_sub()
+      if s.length() > 0 {
+        self.status_socket_up(sub=s)
+      }
+    }),
   )
 }
 
@@ -528,6 +573,11 @@ fn ClientCore::status_look_again(self : ClientCore, now : Int64) -> Unit {
     s.look_at = 0L
     self.status_changed()
   })
+}
+
+/// Whether still.fail cloud is currently unreachable (`status.ts` `cloudDown`: an account's `/v1/events` socket is down).
+pub fn ClientCore::cloud_down(self : ClientCore) -> Bool {
+  self.status_downs.length() > 0
 }
 
 /// The account's waits let go with it: none counted any more, what ends of them changes nothing.

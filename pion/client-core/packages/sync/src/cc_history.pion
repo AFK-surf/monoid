@@ -57,6 +57,7 @@ pub struct HistoryCatching {
   epoch : Int
   mut tallied : Bool
   behind : Map[Int, Bool]
+  boosted : Map[Int, Bool]
 }
 
 /// A station's history as it is brought (`Link`'s `historySweep`, `history`, `idleHistory`, `historyAsked`,
@@ -261,7 +262,7 @@ fn ClientCore::history_told(self : ClientCore, station : String = "") -> Unit {
 fn ClientCore::history_catching_from(self : ClientCore, st : String) -> Unit {
   let link = self.history_link(st)
   link.catching_epoch += 1
-  link.catching = Some(HistoryCatching::{ epoch: link.catching_epoch, tallied: false, behind: Map::new() })
+  link.catching = Some(HistoryCatching::{ epoch: link.catching_epoch, tallied: false, behind: Map::new(), boosted: Map::new() })
   self.history_told(station=st)
 }
 
@@ -288,7 +289,7 @@ fn ClientCore::history_tally(self : ClientCore, st : String) -> Unit {
     for id in behind {
       m.set(id, true)
     }
-    link.catching = Some(HistoryCatching::{ epoch: c.epoch, tallied: true, behind: m })
+    link.catching = Some(HistoryCatching::{ epoch: c.epoch, tallied: true, behind: m, boosted: c.boosted })
   }
   self.history_told(station=st)
 }
@@ -671,13 +672,15 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
       let tkey = tk(st, key)
       if status >= 200 && status < 300 {
         self.transcripts.detail_refused.remove(tkey)
-        let _ = store::session_detail_put(self.db, st, key, body)
+        let changed = store::session_detail_put(self.db, st, key, body)
         let anchor = views::conversation_of_session(self.db, st, key)
-        if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() {
+        if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
           self.session_detail_read(st, anchor)
         }
         self.transcript_touch(st, key)
-        self.chat_told_again()
+        if changed {
+          self.chat_told_again()
+        }
       } else if status >= 400 && status < 500 && store::session_detail(self.db, st, key).is_none() {
         self.transcripts.detail_refused.set(tkey, self.station_refusal(status, body))
         self.transcript_touch(st, key)

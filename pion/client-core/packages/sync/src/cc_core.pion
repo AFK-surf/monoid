@@ -150,6 +150,10 @@ pub struct ClientCore {
   jobs_kept : JobsKeptState
   // a station's history brought in the background and its catching up (cc_history.pion): the account's
   history : HistoryState
+  // read-position reconciliation & focus-driven read recovery (cc_read_recovery.pion): the account's
+  read_recovery : ReadRecoveryState
+  // chat opening sync, visited-open jump/backfill, F2a boost, and live `said` motion (cc_chat_open_sync.pion)
+  chat_open_sync : ChatOpenSyncState
   // how many times this run a newer build of the app may have come out (the `releases` topic, cc_releases.pion)
   mut releases_told : Int64
   /// What the UI asks the core to find out (`cc_asks.pion`) and what changed in still.fail (`cc_changelog.pion`).
@@ -278,8 +282,6 @@ pub struct ClientCore {
   pub notices : NoticesRun
   /// Live `connection` topic pill timings (`cc_pill.pion`).
   pills : PillStore
-  /// Viewer attention, visit tracking, and automatic read-cursor state (`views::AttendState`, `attend.ts`).
-  pub attend : views::AttendState
   /// Files uploaded from this device (`station\nbasename` -> `uploadId`, `views/local.ts` `uploadedHere`, max 64 LRU).
   uploaded_here : Map[String, String]
   uploaded_here_order : Array[String]
@@ -327,9 +329,6 @@ pub struct ClientCore {
   pub mut db_account_sub : Option[String]
   pub mut account_epoch : Int64
   pub mut run_epoch : Int64
-  attend_read_tokens : Map[String, Int64]
-  mut next_attend_read_token : Int64
-  attend_held_reads : Map[String, (Int, Int)]
   restore_check_seqs : Map[String, Int64]
   chat_windows : Map[String, Int]
   /// The `chat` topics `core_runtime`'s own subscriptions hold, by id (`runtime_chat_held`): a chat window they name is
@@ -482,6 +481,8 @@ pub fn ClientCore::new(
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),
     history: HistoryState::new(),
+    read_recovery: ReadRecoveryState::new(),
+    chat_open_sync: ChatOpenSyncState::new(),
     releases_told: 0L,
     asks: AsksState::new(),
     changelog: ChangelogState::new(),
@@ -569,7 +570,6 @@ pub fn ClientCore::new(
     status_db_notes: [],
     notices: NoticesRun::new(),
     pills: PillStore::new(),
-    attend: views::AttendState::new(),
     uploaded_here: Map::new(),
     uploaded_here_order: [],
     runtime_topics: None,
@@ -604,9 +604,6 @@ pub fn ClientCore::new(
     db_account_sub: None,
     account_epoch: 1L,
     run_epoch: 1L,
-    attend_read_tokens: Map::new(),
-    next_attend_read_token: 0L,
-    attend_held_reads: Map::new(),
     restore_check_seqs: Map::new(),
     chat_windows: Map::new(),
     runtime_chats: Map::new(),

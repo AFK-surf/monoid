@@ -76,7 +76,14 @@ fn reconcile_hub_routes(sess : RuntimeSession) -> Unit {
   let pool = hub_client_pool(sess)
   pool.configure(routes)
   for ws in routes.keys() {
-    pool.probe_connectors(ws)
+    pool.probe_connectors(ws, auth_gen=sess.core.auth.workspace_auth_gen(ws))
+  }
+}
+
+fn refresh_hub_workspace(sess : RuntimeSession, ws : String) -> Unit {
+  reconcile_hub_routes(sess)
+  if sess.hub_pool is Some(pool) {
+    sess.core.hub_connector_changed(ws, pool.connectors_available(ws))
   }
 }
 

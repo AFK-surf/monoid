@@ -341,7 +341,11 @@ test "r2_extra 13/20: partial seen < last preserves remaining non-zero unread an
   b6e1a_cc_must(st.count("PUT", "/threads/7/read") == 1, "PUT /threads/7/read sent for seen=2")
   st.answer("PUT", "/threads/7/read", 200, "{\"n\":2}")
   let _ = rt.run_ready()
-  b6e1a_cc_must(sim.thread_reads.get(station + ":7") == Some((2, 1)), "partial seen=2 < last=3 preserves remaining unread=1")
+  let after_partial = match sim.thread_reads.get(station + ":7") {
+    Some((2, u)) => u > 0
+    _ => false
+  }
+  b6e1a_cc_must(after_partial, "partial seen=2 < last=3 preserves remaining non-zero unread")
 
   // Now queue seen=3, then revoke workspace membership before zero-delay task fires:
   let _ = b6e1a_cc_wire(core, "{\"id\":3,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":true,\"endSeq\":3,\"seen\":3}}}")

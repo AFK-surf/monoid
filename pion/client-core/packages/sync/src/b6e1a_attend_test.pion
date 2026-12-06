@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "effect"
+import "protocol"
 import "sql"
 import "store"
 import "views"
@@ -532,7 +533,8 @@ test "b6e1a attend 20/20: current_thread_caught_up_while_other_threads_still_cat
   )
   core.attach_station_transport(station, st.transport())
   core.note_station_link(station, ConnectionState::Connected)
-  sim.threads.set(station + ":7", "{\"id\":7,\"session\":\"k1\",\"title\":\"Chat 7\",\"read\":1,\"last\":3}")
+  sim.threads.set(station + ":7", "{\"id\":7,\"session\":\"k1\",\"sessions\":[\"k1\"],\"title\":\"Chat 7\",\"read\":1,\"last\":3}")
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
   sim.thread_reads.set(station + ":7", (1, 2))
   sim.put_entry_row(station, 7, 1, "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"at\":1000}")
   sim.put_entry_row(station, 7, 2, "{\"thread\":7,\"n\":2,\"kind\":\"message\",\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"two\",\"at\":2000}")
@@ -545,8 +547,26 @@ test "b6e1a attend 20/20: current_thread_caught_up_while_other_threads_still_cat
     Some((t, _)) => t
     None => ""
   }
-  b6e1a_att_must(sub.contains("\"unreadLine\":2"), "live chat view carries sticky unreadLine:2: " + sub)
+  b6e1a_att_must(sub.contains("\"unreadLine\":2") && !sub.contains("\"started\":true"), "live chat view carries sticky unreadLine:2 and idle agent has no started: " + sub)
   rt.advance(5)
   let _ = rt.run_ready()
   b6e1a_att_must(st.count("PUT", "/threads/7/read") == 1, "live due auto-dispatches PUT /threads/7/read")
+
+  // Agent transitions idle -> running while visible -> unified ChatOpenSlot emits `started: true`, then clears on idle!
+  core.pending_wire_events.clear()
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"running\",\"status\":\"running\"}")
+  core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  let mut saw_started = false
+  for ev in core.pending_wire_events {
+    if ev.json.contains("\"started\":true") {
+      saw_started = true
+    }
+  }
+  b6e1a_att_must(saw_started, "live idle->running transition emits started:true on unified ChatOpenSlot")
+  core.pending_wire_events.clear()
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  for ev in core.pending_wire_events {
+    b6e1a_att_must(!ev.json.contains("\"started\":true"), "idle transition clears started:true: " + ev.json)
+  }
 }

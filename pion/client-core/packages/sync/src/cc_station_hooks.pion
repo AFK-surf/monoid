@@ -18,6 +18,30 @@ pub fn ClientCore::recorded_stream_spans(self : ClientCore) -> Array[StreamSpanR
   self.events.woke.span_collector.spans
 }
 
+/// Register a connection performance recorder across all attached station `/events` links (`record.ts` `Recorder`).
+pub fn ClientCore::set_connection_recorder(self : ClientCore, on : () -> Bool, line : (String) -> Unit) -> Unit {
+  self.events.set_recorder(on, line)
+  let ks = self.extra_events.keys()
+  for i in 0..<ks.length() {
+    match self.extra_events.get(ks[i]) {
+      Some(ev) => ev.set_recorder(on, line)
+      None => ()
+    }
+  }
+}
+
+/// Clear any registered connection performance recorder across all attached station `/events` links.
+pub fn ClientCore::clear_connection_recorder(self : ClientCore) -> Unit {
+  self.events.clear_recorder()
+  let ks = self.extra_events.keys()
+  for i in 0..<ks.length() {
+    match self.extra_events.get(ks[i]) {
+      Some(ev) => ev.clear_recorder()
+      None => ()
+    }
+  }
+}
+
 fn ClientCore::wire_station_hooks(
   self : ClientCore,
   station : String,
@@ -34,7 +58,28 @@ fn ClientCore::wire_station_hooks(
   let contacts = self.station_contacts
   let clock = self.choose.wall_now
   let contact_due = self.station_contact_due
-  let _ = self.station_contact(station)
+  let contact_slot = self.station_contact(station)
+  contact_slot.woke = Some(events.woke)
+  events.on_state_changed = fn(next : ConnectionState) -> Unit {
+    match next {
+      ConnectionState::Disconnected("stopped") => ()
+      _ => if self.live { self.note_station_link(station, next) }
+    }
+  }
+  events.woke.on_live_entries = Some(fn(th : Int, seqs : Array[Int]) -> Unit {
+    self.note_live_thread_entries(station, th, seqs)
+  })
+  events.woke.cloud_down_getter = Some(fn() -> Bool {
+    self.cloud_down()
+  })
+  events.woke.on_sql_replay = Some(fn() -> Unit {
+    self.marks_let_go(station)
+    sync.bump_epoch()
+  })
+  match (self.events.woke.recorder_on, self.events.woke.recorder_line) {
+    (Some(on), Some(line)) => events.set_recorder(on, line)
+    _ => ()
+  }
   events.on_contact = fn() -> Unit {
     match contacts.get(station) {
       Some(contact) => contact.heard(contact_clock(clock, rt), rt, contact_due)
@@ -903,7 +948,15 @@ fn ClientCore::schedule_marks_read(
   at_once : Bool = false,
 ) -> Unit {
   let mw = match self.marks_wanted.get(station) {
-    Some(existing) => existing
+    Some(existing) if !(at_once && whole && existing.in_flight) => existing
+    Some(old_inflight) => {
+      // A fresh stream open or `missed` event requires an immediate whole-marks read (`at_once && whole`):
+      // retire any hung pre-rollback / pre-reconnect marks request so the recovery snapshot never stalls behind it.
+      old_inflight.gone = true
+      let created = MarksWanted::{ in_flight: false, gathering: false, gone: false, whole: false, whole_retry_attempt: 0, sessions: [], threads: [] }
+      self.marks_wanted.set(station, created)
+      created
+    }
     None => {
       let created = MarksWanted::{ in_flight: false, gathering: false, gone: false, whole: false, whole_retry_attempt: 0, sessions: [], threads: [] }
       self.marks_wanted.set(station, created)
@@ -1084,6 +1137,7 @@ fn ClientCore::sync_viewer_marks_from_payload(
   scoped_threads : Array[Int],
 ) -> Unit {
   let prefix = station + ":"
+  self.note_confirmed_marks_payload(station, payload, is_whole, scoped_threads)
   if is_whole {
     let clear_prefix = fn(m : Map[String, Bool]) -> Unit {
       let ks = m.keys()

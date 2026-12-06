@@ -75,7 +75,7 @@ test "b6e1a card-topics-down 1/8: login topics of a station down, never read: of
   let s1 = b6e1a_ct_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"machineLogin\",\"station\":\"" + station + "\",\"id\":\"l1\"}}")
   let s2 = b6e1a_ct_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"machineLogins\",\"station\":\"" + station + "\"}}")
   let _ = rt.run_ready()
-  let offline_msg = i18n::tr("zh", "core-views.station.offline", [("name", "studio")])
+  let offline_msg = i18n::tr("zh", "core-views.station.unreachable", [("name", "studio")])
   b6e1a_ct_must(b6e1a_ct_last_for(core, 1, s1).contains(offline_msg), "machineLogin offline at once: " + s1)
   b6e1a_ct_must(b6e1a_ct_last_for(core, 2, s2).contains(offline_msg), "machineLogins offline at once: " + s2)
 
@@ -147,7 +147,7 @@ test "b6e1a card-topics-down 3/8: web service job: kept, shown while its station
   let (core2, station2) = b6e1a_ct_core(rt2, sim2, st2, acct="acct-ct-3b")
   core2.note_station_link(station2, ConnectionState::Reconnecting(1000))
   let d1 = b6e1a_ct_wire(core2, "{\"id\":1,\"subscribe\":{\"topic\":\"job\",\"station\":\"" + station2 + "\",\"id\":\"j-web\"}}")
-  let offline_msg = i18n::tr("zh", "core-views.station.offline", [("name", "studio")])
+  let offline_msg = i18n::tr("zh", "core-views.station.unreachable", [("name", "studio")])
   b6e1a_ct_must(d1.contains(offline_msg), "unheld job while down reports unreachable: " + d1)
   core2.note_station_link(station2, ConnectionState::Connected)
   match core2.station_events(station2) {

@@ -214,19 +214,20 @@ test "r3_probe 4/6: older HTTP 503 refusal does not reset newer live read cursor
   let _ = b6e1a_cc_wire(core, "{\"id\":3,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":true,\"endSeq\":3,\"seen\":3}}}")
   rt.advance(5)
   let _ = rt.run_ready()
-  b6e1a_cc_must(st.count("PUT", "/threads/7/read") == 2, "seen=3 also sent")
-  // Older in-flight request (seen=2) answers 503 first:
+  let tkey = station + "\u{01}7"
+  b6e1a_cc_must(st.count("PUT", "/threads/7/read") == 1 && core.read_recovery.queued_target.get(tkey) == Some(3), "seen=3 coalesced while seen=2 is in flight")
+  // Older in-flight request (seen=2) answers 503 -> immediately pumps coalesced seen=3 without locking attend_failed:
   st.answer("PUT", "/threads/7/read", 503, "{}")
   let _ = rt.run_ready()
+  b6e1a_cc_must(st.count("PUT", "/threads/7/read") == 2, "503 on seen=2 immediately pumped queued seen=3")
   let _ = b6e1a_cc_wire(core, "{\"id\":4,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7}}")
   rt.advance(5)
   let _ = rt.run_ready()
   b6e1a_cc_must(st.count("PUT", "/threads/7/read") == 2, "stale 503 refusal for seen=2 must NOT duplicate seen=3")
-  // Newer in-flight request (seen=3) answers 200 OK -> reclaims both attend_held_reads and attend_read_tokens:
-  let tkey = station + "\u{01}7"
+  // Newer in-flight request (seen=3) answers 200 OK -> reclaims read_recovery held_reads, in_flight, and queued_target:
   st.answer("PUT", "/threads/7/read", 200, "{\"n\":3}")
   let _ = rt.run_ready()
-  b6e1a_cc_must(core.attend_held_reads.get(tkey).is_none() && core.attend_read_tokens.get(tkey).is_none(), "2xx completion reclaimed attend_held_reads and attend_read_tokens")
+  b6e1a_cc_must(core.read_recovery.held_reads.get(tkey).is_none() && core.read_recovery.in_flight.get(tkey).is_none() && core.read_recovery.queued_target.get(tkey).is_none(), "2xx completion reclaimed read_recovery state")
 }
 
 test "r3_probe 5/6: removed workspace purges attend_held_reads, attend_read_tokens, and restore_check_seqs and re-join works cleanly" {
@@ -250,16 +251,16 @@ test "r3_probe 5/6: removed workspace purges attend_held_reads, attend_read_toke
   let key = station + "\u{01}7"
   let rkey = station + "\u{01}99"
   core.restore_check_seqs.set(rkey, 1L)
-  b6e1a_cc_must(core.attend_held_reads.get(key) == Some((1, 2)), "unconfirmed read outstanding")
+  b6e1a_cc_must(core.read_recovery.held_reads.get(key) == Some(2), "unconfirmed read outstanding")
   let _ = core.commit_cloud_me(mt_make_me("s1", "a@example.com", []), req_seq=2L)
   st.answer("PUT", "/threads/7/read", 200, "{\"n\":2}")
   let _ = rt.run_ready()
   b6e1a_cc_must(!core.can_read_station(station), "station actually revoked")
   b6e1a_cc_must(
-    core.attend_held_reads.get(key).is_none() &&
-    core.attend_read_tokens.get(key).is_none() &&
+    core.read_recovery.held_reads.get(key).is_none() &&
+    core.read_recovery.in_flight.get(key).is_none() &&
     core.restore_check_seqs.get(rkey).is_none(),
-    "workspace drop must purge attend_held_reads, attend_read_tokens, and restore_check_seqs",
+    "workspace drop must purge read_recovery and restore_check_seqs",
   )
 
   // Re-join the same workspace and verify auto-read works again cleanly from fresh state:

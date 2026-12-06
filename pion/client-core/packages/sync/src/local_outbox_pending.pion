@@ -661,6 +661,9 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
   if op.made.is_some() || !op.making {
     return
   }
+  if (self.station_down)(op.station) {
+    return
+  }
   let pk = station_item_key(op.station, op.client_key)
   if self.in_flight_pending.get(pk).is_some() {
     return

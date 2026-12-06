@@ -105,6 +105,7 @@ pub fn ClientCore::attach_station_transport(
     self.events.set_transport(transport)
     self.events.set_event_stream(event_stream)
     self.events.woke.mesh_health_k = mesh_health_k
+    self.station_contact(station).woke = Some(self.events.woke)
     self.bind_admitted_epoch_getter(station, self.sync, self.events, admitted_cred_epoch_getter, serving_link_getter)
     self.events.wants_host = self.host_wanted(station)
     self.events.wants_open = Some(self.transcript_open_keys(station))
@@ -124,6 +125,7 @@ pub fn ClientCore::attach_station_transport(
           ev.set_transport(transport)
           ev.set_event_stream(event_stream)
           ev.woke.mesh_health_k = mesh_health_k
+          self.station_contact(station).woke = Some(ev.woke)
           self.bind_admitted_epoch_getter(station, sy, ev, admitted_cred_epoch_getter, serving_link_getter)
           ev.wants_host = self.host_wanted(station)
           ev.wants_open = Some(self.transcript_open_keys(station))
@@ -164,6 +166,10 @@ pub fn ClientCore::attach_station_transport(
   }
   // (how it is reached read while what shows it is shown)
   self.way_samplers_again()
+  match self.station_events(station) {
+    Some(ev) => ev.set_cloud_online(!self.station_cloud_says_offline(station))
+    None => ()
+  }
   if self.local_outbox.has_unreached_for_station(station) {
     self.local_outbox.flush_station_offline(self.rt, station)
   }
@@ -625,6 +631,8 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.station_host.way_readers.remove(station)
   self.transcripts.drop_stations([station])
   self.history.drop_stations([station])
+  self.read_recovery.drop_stations([station])
+  self.chat_open_sync.drop_stations([station])
   self.jobs_kept.drop_stations([station])
   self.marks_let_go(station)
   self.screens.let_go_link(station)
@@ -694,8 +702,6 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
   self.run_epoch += 1L
-  self.attend_read_tokens.clear()
-  self.attend_held_reads.clear()
   self.restore_check_seqs.clear()
   self.status_reset()
   let _ = self.drive_folders.clear()
@@ -721,6 +727,9 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.chat_pages.clear()
   self.transcripts.histories.clear()
   self.rows_memo = views::RowsMemo::new()
+  self.rollback_unconfirmed_held_reads_on_stop()
+  self.read_recovery.clear()
+  self.chat_open_sync.clear()
   self.md_ahead_reset()
   // (what shows a station and who is told of it let go of: nothing of the session held by its core)
   self.runtime_topics = None
@@ -736,6 +745,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.composers.kept_station_of = fn(_ws : String) -> String { "" }
   self.composers.on_tell = fn(_keys : Array[String]) -> Unit { () }
   self.composers.sizes_of = fn(_id : String) -> Option[(Int, Int)] { None }
+  self.clear_connection_recorder()
   self.stale_build_armed_for = 0L
   self.station_usage.clear()
   self.local_outbox.rollback_staged_pending()
@@ -749,7 +759,6 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   // further, and nothing held keeps this core alive through a host's file)
   self.composer_uploads.clear()
   self.pills.clear()
-  self.attend.clear_runtime()
   self.uploaded_here.clear()
   self.uploaded_here_order.clear()
   self.local_outbox.set_online(false)

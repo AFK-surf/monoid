@@ -221,3 +221,19 @@ test "Hub delete waits for a running connector to stop and uses its new revision
     hub_must(completed == [true], "deleting an already removed connector succeeds")
   }
 }
+
+test "Hub connector resume can abort on the Station without a Hub socket" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let params = "{\"workspace\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\",\"id\":\"local\",\"resume\":\"abort\"}"
+  let immediate = ch_call(core, 1, "connect.hubResume", params)
+  hub_must(immediate.is_none(), "abort waits for the Station")
+  let _ = rt.run_ready()
+  let path = "/connects/local/hub/abort"
+  hub_must(station.body_of("POST", path) == "{\"resume\":true}", "Station receives an explicit resume")
+  station.answer("POST", path, 200, "null")
+  let _ = rt.run_ready()
+  let replies = core.drain_pending_wire_events()
+  hub_must(replies.length() == 1 && replies[0].0 == "{\"id\":1,\"ok\":null}", "abort completes without a Hub")
+}

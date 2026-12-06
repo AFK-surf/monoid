@@ -615,13 +615,43 @@
         {
           "file": "pion/station-host/host_upkeep/src/move_parity_test.pion",
           "test": "move-sizes parity: carry_sizes caps walk at most files and reports complete=false with partial bytes"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
+          "test": "move-sizes-wired parity: incremental stamp cache across chat_items, restart, turn/job updates, mid-turn quiet suppression, and handed-over prune"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
+          "test": "move-sizes-wired parity: settle tolerates unreadable subdir and missing session, and logs + clears stale on batch error"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
+          "test": "move-sizes-wired parity: multi-batch (>MOVE_SIZES_BATCH) settles all sessions once, reuses sizes.log across restart, and re-measures single changed session"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
+          "test": "move-sizes-wired parity: move_room_for_all enforces HEADROOM refusal, subtracts target copy, allows below FLOOR_MIN, and falls back on legacy peer"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
+          "test": "move-sizes-wired parity: summarize_move_modules room and roomWords report belowFloor reminder, FLOOR_SHARE 10%, and jobs_mark_of 0-SCAN"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
+          "test": "move-sizes-wired parity: move_room_for_all 1/20 headroom boundary refuses below adds+ceil_twentieth and allows at exact threshold"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/move_sizes_wired_parity_test.pion",
+          "test": "move-sizes-wired parity: mid-measurement stamp update preserves newer stale stamp for re-measurement"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Incremental stamp-based Sizes caching across 30/3000 chats & restarts, mid-turn sizing suppression, HEADROOM 1 GiB whole-move refusal vs FLOOR_MIN reminder (roomWords/belowFloor), and legacy peer without move.sizes fallback (production gap: pion/station-main/packages/station_replica/src/move_kept.pion:122 Sizes ledger is unimplemented)"
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/src/{move_sizes,move_plan}.pion + host_sessions/src/{move,move_station,move_told}.pion + station_store/src/store_bounded.pion: wired MoveSizes incremental stamp ledger (move/sizes.log via KeptLog), move.open disk free/total, mid-turn quiet suppression, resilient catch-and-continue settle, whole-move move_room_for_all HEADROOM preflight, and station_move summary room/roomWords FLOOR_MIN/FLOOR_SHARE reminder"
       ],
-      "notes": "move_sizes_answer batch cap, empty fromData refusal, real room byte sizing, and carry_sizes most-file cap (complete=false, partial bytes) verified in host_upkeep; Sizes incremental cache & FLOOR_MIN reminder remain production gaps."
+      "missing_assertions": [
+        "Single-chat handover_files.pion pre-send handover.lacking byte subtraction on tight disk (currently checks total gathered bytes against HEADROOM)"
+      ],
+      "notes": "Production MoveSizes incremental stamp cache, restart persistence, turn/job invalidation, mid-turn quiet suppression, handed-over prune, resilient catch-and-continue settle, whole-move HEADROOM preflight with target-copy subtraction & legacy peer fallback, and roomWords belowFloor reminder are wired and green; only single-chat tight-disk handover.lacking subtraction remains."
     },
     {
       "ts_file": "station/test/move-tool-bounded.test.ts",

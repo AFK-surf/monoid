@@ -478,6 +478,10 @@ test "b6e1a chat-project-follows 1/1: an_open_chat_shows_the_project_its_row_has
     station + ":7",
     "{\"id\":7,\"session\":\"k1\",\"title\":\"部署\",\"project\":\"3D Artifact\",\"projectLocked\":true,\"last\":3}",
   )
+  for n in 1..<4 {
+    let k = n.to_string()
+    sim.put_entry_row(station, 7, n, "{\"thread\":7,\"n\":" + k + ",\"kind\":\"message\",\"ts\":\"" + k + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"m" + k + "\",\"at\":1000}")
+  }
   sim.chat_order.push(station + ":0:k1")
   sim.chats.set(station + ":0:k1", SimChatRow::{
     station,

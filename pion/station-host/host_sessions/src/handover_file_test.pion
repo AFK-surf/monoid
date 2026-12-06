@@ -1,4 +1,5 @@
 import "base_codec"
+import "builders_replica"
 import "host_passwords"
 import "host_shim"
 import "sql_db"
@@ -286,4 +287,80 @@ test "Round 3 #6: handover strips password item username and custom field values
   ].join("\n")
   let red_u = redact_password_notice_for_handover(raw_u)
   debug_assert(!red_u.contains("ops-user") && !red_u.contains("Injected second line") && !red_u.contains("Injected unicode sep"), "R4 #4: zero username fragments in handover: " + red_u)
+}
+
+test "handover-claim parity: preserves claimed file before settle and on read error, reconciles canonical vs older dead claim by mtime" {
+  // 1) Preserves claimed handover file on disk until settle() is called (never deletes before adopt finishes).
+  let d1 = scratch("handover-claim-preserve")
+  let run1 = d1 + "/run"
+  debug_assert(station_sys::mkdir_p(run1), "run1 dir")
+  debug_assert(station_sys::write_file_mode(run1 + "/handover.json", "{\"sessions\":[{\"key\":\"k1\",\"turn\":{\"id\":\"t1\"}}]}".to_bytes(), 384, false), "write handover.json")
+  let (claimed1, said1) = claim_handover_file(run1)
+  debug_assert(said1.is_none() && claimed1.claimed != "", "claimed cleanly")
+  // Simulate adopt failing before settle(): claimed file must remain on disk.
+  let remaining1 = station_sys::read_dir(run1).unwrap_or([])
+  debug_assert(remaining1.length() == 1 && remaining1[0] == claimed1.claimed, "claimed snapshot preserved before settle")
+  claimed1.settle()
+  debug_assert(station_sys::read_dir(run1).unwrap_or([]).length() == 0, "cleaned after settle")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d1)
+
+  // 2) Preserves handover file on non-ENOENT I/O read error (chmod 000, skipped when running as root).
+  if station_sys::geteuid() != 0 {
+    let d2 = scratch("handover-claim-ioerr")
+    let run2 = d2 + "/run"
+    debug_assert(station_sys::mkdir_p(run2), "run2 dir")
+    let ho2 = run2 + "/handover.json"
+    debug_assert(station_sys::write_file_mode(ho2, "{\"sessions\":[]}".to_bytes(), 384, false), "write ho2")
+    debug_assert(chmod(ho2.as_cstr(), 0) == 0, "chmod 000")
+    let (claimed2, said2) = claim_handover_file(run2)
+    debug_assert(said2.is_some() && !claimed2.has_snapshot, "read error reported and not adopted")
+    let remaining2 = station_sys::read_dir(run2).unwrap_or([])
+    debug_assert(remaining2.length() >= 1, "handover file must survive on non-ENOENT read error")
+    for name in remaining2 {
+      let _ = chmod((run2 + "/" + name).as_cstr(), 384)
+    }
+    let _ = (station_jobs::sys_fs().remove_dir_all)(d2)
+  }
+
+  // 3) Reconciles canonical handover.json (newer mtime) vs older dead-PID claim by mtime and cleans both on settle().
+  let d3 = scratch("handover-claim-reconcile")
+  let run3 = d3 + "/run"
+  debug_assert(station_sys::mkdir_p(run3), "run3 dir")
+  let dead_name = "handover.claimed-99999998-1700000000000.json"
+  let dead_path = run3 + "/" + dead_name
+  let canon_path = run3 + "/handover.json"
+  debug_assert(station_sys::write_file_mode(dead_path, "{\"sessions\":[{\"key\":\"k\",\"turn\":{\"id\":\"old\"}}]}".to_bytes(), 384, false), "write dead claim")
+  debug_assert(builders_replica::c_utimes(dead_path, 1700000000.0) == 0, "set older mtime on dead claim")
+  debug_assert(station_sys::write_file_mode(canon_path, "{\"sessions\":[{\"key\":\"k\",\"turn\":{\"id\":\"new\"}}]}".to_bytes(), 384, false), "write canonical handover")
+  debug_assert(builders_replica::c_utimes(canon_path, 1700000100.0) == 0, "set newer mtime on canonical handover")
+  let (claimed3, said3) = claim_handover_file(run3)
+  debug_assert(said3.is_none() && claimed3.has_snapshot, "canonical winner claimed cleanly")
+  debug_assert(claimed3.turns.get("k") == Some("new"), "newer canonical handover.json wins over older dead claim")
+  debug_assert(claimed3.superseded.length() == 1 && claimed3.superseded[0] == dead_name, "older dead claim tracked as superseded")
+  debug_assert(station_sys::lstat_raw(run3 + "/" + claimed3.claimed).is_some(), "winner claim preserved before settle")
+  debug_assert(station_sys::lstat_raw(dead_path).is_some(), "superseded dead claim preserved until settle")
+  claimed3.settle()
+  debug_assert(station_sys::read_dir(run3).unwrap_or([]).length() == 0, "both winner claim and superseded dead claim cleaned after settle")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d3)
+
+  // 4) Reverse mtime: dead-PID claim newer than canonical handover.json MUST win and supersede canonical.
+  let d4 = scratch("handover-claim-reconcile-rev")
+  let run4 = d4 + "/run"
+  debug_assert(station_sys::mkdir_p(run4), "run4 dir")
+  let dead_name4 = "handover.claimed-99999997-1700000000000.json"
+  let dead_path4 = run4 + "/" + dead_name4
+  let canon_path4 = run4 + "/handover.json"
+  debug_assert(station_sys::write_file_mode(canon_path4, "{\"sessions\":[{\"key\":\"k\",\"turn\":{\"id\":\"canon-older\"}}]}".to_bytes(), 384, false), "write older canonical handover")
+  debug_assert(builders_replica::c_utimes(canon_path4, 1700000000.0) == 0, "set older mtime on canonical handover")
+  debug_assert(station_sys::write_file_mode(dead_path4, "{\"sessions\":[{\"key\":\"k\",\"turn\":{\"id\":\"dead-newer\"}}]}".to_bytes(), 384, false), "write newer dead claim")
+  debug_assert(builders_replica::c_utimes(dead_path4, 1700000200.0) == 0, "set newer mtime on dead claim")
+  let (claimed4, said4) = claim_handover_file(run4)
+  debug_assert(said4.is_none() && claimed4.has_snapshot, "newer dead claim claimed cleanly")
+  debug_assert(claimed4.turns.get("k") == Some("dead-newer"), "newer dead claim must win over older canonical handover.json")
+  debug_assert(claimed4.superseded.length() == 1 && claimed4.superseded[0] == "handover.json", "older canonical handover.json tracked as superseded")
+  debug_assert(station_sys::lstat_raw(run4 + "/" + claimed4.claimed).is_some(), "winner dead claim preserved before settle")
+  debug_assert(station_sys::lstat_raw(canon_path4).is_some(), "superseded canonical handover preserved until settle")
+  claimed4.settle()
+  debug_assert(station_sys::read_dir(run4).unwrap_or([]).length() == 0, "both winner dead claim and superseded canonical cleaned after settle")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d4)
 }

@@ -141,6 +141,18 @@ test "runtime: live restore deletion where child row id differs from session ref
       held.remove(station + "\ns-run")
       return Some([])
     }
+    if stmt == store::sql_search_chat_target() && p.length() == 2 {
+      if param_text(p, 1) == "c-unrelated" {
+        return Some([
+          base_codec::json_arr([
+            base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-unrelated"),
+            base_codec::json_int(99), base_codec::json_int64(2000L),
+            base_codec::json_str("{\"id\":\"c-unrelated\",\"session\":\"s-unrelated\",\"thread\":99,\"title\":\"Unrelated\"}"),
+          ]),
+        ])
+      }
+      return Some([])
+    }
     if stmt == "SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?" && p.length() == 2 {
       let th = sql::col_int(p, 1)
       seen_threads.push(th)
@@ -223,4 +235,8 @@ test "runtime: live restore deletion where child row id differs from session ref
   sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["c-unrelated"]))
   let _ = drain_and_emit(sess)
   rp_must(!seen_threads.contains(42) && !seen_threads.contains(77) && !seen_subchat_threads.contains(42) && !seen_subchat_threads.contains(77), "unrelated ChatsChanged must do 0 SQL reads on parents 42 and 77")
+  seen_threads.clear()
+  sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["c-unlisted-other"]))
+  let _ = drain_and_emit(sess)
+  rp_must(!seen_threads.contains(42) && !seen_threads.contains(77), "unlisted deletion must still do 0 FROM thread reads on parents 42 and 77")
 }
