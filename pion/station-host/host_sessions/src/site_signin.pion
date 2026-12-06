@@ -1,4 +1,5 @@
 import "base_codec"
+import "builders_requested"
 import "host_connects"
 import "host_http"
 import "host_mesh"
@@ -14,6 +15,8 @@ import "station_sys"
 struct SiteSigninLookup {
   connects : host_connects::ConnectsHandle
   box : host_runtime::Mailbox[Request]
+  db_path : String
+  stop : host_runtime::CancelToken
   session : String
   workspace : String
   starter : String
@@ -35,7 +38,45 @@ pub struct SiteSigninReady {
   done : host_http::Pending
 }
 
+fn prepare_signin_latest_thread_on(db : sql_db::Db, session : String, stop : host_runtime::CancelToken) -> Result[Unit,String] {
+  let s = base_codec::json_str(session)
+  let mut has_meta = false
+  let mut ready = false
+  match db.first("SELECT (SELECT version FROM latest_thread_meta WHERE id=1) AS version, COALESCE((SELECT complete FROM latest_thread_scopes WHERE session=?1),0) AS ready", [s]) {
+    Ok(Some(r)) => {
+      has_meta = match sql_db::row_val(r, "version") { Num(v, _) => v == 1.0; _ => false }
+      ready = has_meta && match sql_db::row_val(r, "ready") { Num(v, _) => v == 1.0; _ => false }
+    }
+    _ => ()
+  }
+  if !has_meta || ready { return Ok(()) }
+  if !signin_live_session(db, session) { return Err("This chat is archived or gone.") }
+  let probe = match db.all("SELECT thread FROM thread_sessions WHERE session=?1 LIMIT 2", [s]) {
+    Ok(rows) => rows
+    Err(e) => return Err(e.message)
+  }
+  if probe.length() <= 1 { return Ok(()) }
+  let mut done = false
+  while !done {
+    if host_runtime::cancelled(stop) { return Err("cancelled") }
+    match builders_requested::cc_latest_step(db, session, existing=true, limit=64) {
+      Ok(d) => done = d
+      Err(Sql(e)) => return Err(e.message)
+      Err(App(m)) => return Err(m)
+      Err(Fallback) => return Err("latest thread index fallback")
+    }
+  }
+  Ok(())
+}
+
 fn SiteSigninLookup::run(self : SiteSigninLookup, w : World) -> Unit {
+  if self.db_path != "" {
+    if let Ok(db) = sql_db::Db::attach(self.db_path) {
+      let prep = prepare_signin_latest_thread_on(db, self.session, self.stop)
+      db.close()
+      if let Err(e) = prep { answer(self.rid, Err(e), self.done); return }
+    }
+  }
   match self.connects.find_signin_page(w,self.session,self.target,self.site) {
     Ok(page) => {
       let checked = SiteSigninReady::{session:self.session,workspace:self.workspace,starter:self.starter,site:self.site,reason:self.reason,page,rid:self.rid,done:self.done}
@@ -92,18 +133,65 @@ fn signin_record_state(db : sql_db::Db, now : Int64, row : base_codec::Json, sta
   }
 }
 
+let SIGNIN_LATEST_THREAD_SQL : String =
+"SELECT t.id,t.surface,t.channel,t.thread_ts,m.connect FROM latest_thread_rows r CROSS JOIN thread_sessions m ON m.session=r.session AND m.thread=r.thread CROSS JOIN threads t ON t.id=r.thread WHERE r.session=?1 AND m.left_at IS NULL AND COALESCE(t.hidden_by,'')!='manual' ORDER BY r.has_last DESC,r.last_delivery DESC,r.joined_at DESC,r.member_rowid DESC LIMIT 1"
+
 fn signin_thread(db : sql_db::Db, session : String) -> Result[Map[String,base_codec::Json],String] {
-  let found = db.first("SELECT t.id,t.surface,t.channel,t.thread_ts,m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND COALESCE(t.hidden_by,'')!='manual' ORDER BY (SELECT d.rowid FROM deliveries d INDEXED BY deliveries_session WHERE d.session=m.session AND d.thread=m.thread ORDER BY d.rowid DESC LIMIT 1) DESC,m.joined_at DESC,m.rowid DESC LIMIT 1",[base_codec::json_str(session)])
+  let s = base_codec::json_str(session)
+  let mut has_meta = false
+  let mut ready = false
+  match db.first("SELECT (SELECT version FROM latest_thread_meta WHERE id=1) AS version, COALESCE((SELECT complete FROM latest_thread_scopes WHERE session=?1),0) AS ready", [s]) {
+    Ok(Some(r)) => {
+      has_meta = match sql_db::row_val(r, "version") { Num(v, _) => v == 1.0; _ => false }
+      ready = has_meta && match sql_db::row_val(r, "ready") { Num(v, _) => v == 1.0; _ => false }
+    }
+    _ => ()
+  }
+  if ready {
+    if !signin_live_session(db, session) { return Err("This chat is archived or gone.") }
+    return match db.first(SIGNIN_LATEST_THREAD_SQL, [s]) {
+      Ok(Some(target)) => Ok(target)
+      Ok(None) => Err("This session has no chat to ask in.")
+      Err(e) => Err(e.message)
+    }
+  }
+  if has_meta {
+    if !signin_live_session(db, session) { return Err("This chat is archived or gone.") }
+    // Strictly O(1) probe: fetch at most 2 rows on `session` without filtering `left_at`
+    // so historical exited rows never trigger a linear scan on the actor thread.
+    let probe = match db.all("SELECT thread,connect,left_at FROM thread_sessions WHERE session=?1 LIMIT 2", [s]) {
+      Ok(rows) => rows
+      Err(e) => return Err(e.message)
+    }
+    if probe.length() == 0 { return Err("This session has no chat to ask in.") }
+    if probe.length() == 1 {
+      if !(sql_db::row_val(probe[0], "left_at") is Null) {
+        return Err("This session has no chat to ask in.")
+      }
+      let tid = match row_id(probe[0], "thread") { Ok(id) => id; Err(e) => return Err(e.message) }
+      let conn = text_column(probe[0], "connect")
+      return match db.first("SELECT id,surface,channel,thread_ts,?2 AS connect FROM threads WHERE id=?1 AND COALESCE(hidden_by,'')!='manual' LIMIT 1", [base_codec::json_int64(tid), base_codec::json_str(conn)]) {
+        Ok(Some(target)) => Ok(target)
+        Ok(None) => Err("This session has no chat to ask in.")
+        Err(e) => Err(e.message)
+      }
+    }
+    return Err("This chat's sign-in destination is still preparing; try again shortly.")
+  }
+  let found = db.first("SELECT t.id,t.surface,t.channel,t.thread_ts,m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND COALESCE(t.hidden_by,'')!='manual' ORDER BY (SELECT d.rowid FROM deliveries d INDEXED BY deliveries_session WHERE d.session=m.session AND d.thread=m.thread ORDER BY d.rowid DESC LIMIT 1) DESC,m.joined_at DESC,m.rowid DESC LIMIT 1",[s])
   match found { Ok(Some(target)) => Ok(target); Ok(None) => Err("This session has no chat to ask in."); Err(e) => Err(e.message) }
 }
 
 fn site_signin_post(w : World, db : sql_db::Db, owner : TurnOwner, row : base_codec::Json, target : Map[String,base_codec::Json], empty : Bool) -> Result[Unit,String] {
+  site_signin_post_with(db,owner,row,target,empty,clock_now_ms(w),host_upkeep::config_lang(w,owner.data))
+}
+
+fn site_signin_post_with(db : sql_db::Db, owner : TurnOwner, row : base_codec::Json, target : Map[String,base_codec::Json], empty : Bool, now : Int64, words : host_upkeep::Words) -> Result[Unit,String] {
   let id = field(row,"id")
   let session = field(row,"session")
   let email = field(row,"owner")
   let site = field(row,"site")
   let reason = field(row,"reason")
-  let words = host_upkeep::config_lang(w,owner.data)
   let text = words.tr("station.signin.card.title",[("site",site),("reason",reason)])
   let options = base_codec::json_arr([
     base_codec::json_obj([("label",base_codec::json_str(words.tr("station.signin.card.onScreen",[]))),("detail",base_codec::json_str(words.tr("station.signin.card.onScreenDetail",[])))]),
@@ -117,8 +205,10 @@ fn site_signin_post(w : World, db : sql_db::Db, owner : TurnOwner, row : base_co
   if origin != "" { sign_in.push(("origin",base_codec::json_str(origin))) }
   let card = base_codec::json_obj([("type",base_codec::json_str("options")),("options",options),("assignee",base_codec::json_str(email)),("signin",base_codec::json_obj(sign_in))])
   let card_raw = base_codec::json_stringify(card)
-  let now = clock_now_ms(w)
   let posted = db.tx(fn(tx : sql_db::Db) -> Result[(Int64,base_codec::Json),sql_db::SqlError] {
+    if tx.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL LIMIT 1",[base_codec::json_str(session)])? is None {
+      return Err(reject("This chat is archived or gone."))
+    }
     let thread = row_id(target,"id")?
     if text_column(target,"surface") != "chat" { return Err(reject("Open the chat in the station to ask for a sign-in card.")) }
     if empty {
@@ -154,10 +244,25 @@ fn signin_expired(row : base_codec::Json, now : Int64) -> Bool {
 }
 
 fn site_signin_change(w : World, db : sql_db::Db, owner : TurnOwner, row : base_codec::Json, args : base_codec::Json) -> Result[String,String] {
+  site_signin_change_with(db,owner,row,args,clock_now_ms(w),host_upkeep::config_lang(w,owner.data))
+}
+
+fn signin_saved_thread(db : sql_db::Db, row : base_codec::Json) -> Result[Map[String,base_codec::Json],String] {
+  let session = field(row,"session")
+  if !signin_live_session(db,session) { return Err("This chat is archived or gone.") }
+  let tid = station_common::json_int64_field(row,"thread").unwrap_or(0L)
+  if tid <= 0L { return Err("This session has no chat to ask in.") }
+  match db.first("SELECT t.id,t.surface,t.channel,t.thread_ts,m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.thread=?2 AND m.left_at IS NULL AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",[base_codec::json_str(session),base_codec::json_int64(tid)]) {
+    Ok(Some(target)) => Ok(target)
+    Ok(None) => Err("This session has no chat to ask in.")
+    Err(e) => Err(e.message)
+  }
+}
+
+fn site_signin_change_with(db : sql_db::Db, owner : TurnOwner, row : base_codec::Json, args : base_codec::Json, now : Int64, words : host_upkeep::Words) -> Result[String,String] {
   let site = field(row,"site")
   let id = field(row,"id")
   let status = field(row,"status")
-  let now = clock_now_ms(w)
   if signin_expired(row,now) {
     signin_record_state(db,now,row,"expired",close=true,box=Some(owner.box))?
     return Err("The sign-in to "+site+" expired. Ask for a new sign-in if it is still needed.")
@@ -179,8 +284,8 @@ fn site_signin_change(w : World, db : sql_db::Db, owner : TurnOwner, row : base_
   }
   if status != "left" && !signin_open_card(db,row).unwrap_or(false) {
     if prop(args,"reask") is Bool(true) {
-      let target = signin_thread(db,field(row,"session"))?
-      site_signin_post(w,db,owner,row,target,true)?
+      let target = signin_saved_thread(db,row)?
+      site_signin_post_with(db,owner,row,target,true,now,words)?
     }
     else { return Ok("The sign-in to "+site+" ("+id+") is "+status+", but its card is no longer pending. If it is still needed, call sign_in with site and reask: true.") }
   }
@@ -220,7 +325,8 @@ fn site_signin_mcp(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPoo
   if !starter.contains("@") { return Some(text_result("No one started this chat who can sign in.",true)) }
   let connects = match connects { Some(c) => c; None => return Some(text_result("the station's browser is unavailable",true)) }
   let workspace = workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or(""))
-  let job = SiteSigninLookup::{connects,box:owner.box,session,workspace,starter,site,reason,target:field(args,"tab"),rid:base_codec::json_stringify(rid),done}
+  let db_path = if owner.data != "" { owner.data + "/stillfail.db" } else { "" }
+  let job = SiteSigninLookup::{connects,box:owner.box,db_path,stop:owner.stop,session,workspace,starter,site,reason,target:field(args,"tab"),rid:base_codec::json_stringify(rid),done}
   if pool.submit(SiteSigninLookup(job)) { None } else { Some(text_result("the station's browser is busy",true)) }
 }
 

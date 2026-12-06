@@ -18,35 +18,46 @@ pub fn VaultDoor::restore_browser_use(self : VaultDoor, w : World, ws : String, 
 }
 
 fn VaultDoor::browser_use(self : VaultDoor, w : World, ws : String, request : String, session : String, resume : Bool) -> Result[Option[BrowserUse],String] {
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
   let home = station_cloud_home(w,self.data).unwrap_or("")
+  let now = clock_now_ms(w)/1000L
+  let found = self.browser_use_with(ws,request,session,resume,home,now,fn(workspace : String) -> Bool { plain_library(w,self.data,workspace) })?
+  match found {
+    Some(buse) => if !self.active(w,buse.caller,buse.home,buse.use) { Err("the browser grant ended") } else { Ok(Some(buse)) }
+    None => Ok(None)
+  }
+}
+
+fn VaultDoor::browser_use_with(self : VaultDoor, ws : String, request : String, session : String, resume : Bool, home : String, now : Int64, plain_allowed : (String) -> Bool) -> Result[Option[BrowserUse],String] {
+  let db = match sql_db::Db::attach(self.actor.path) { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
+  let res = self.browser_use_on(db,ws,request,session,resume,home,now,plain_allowed)
+  db.close()
+  res
+}
+
+fn VaultDoor::browser_use_on(self : VaultDoor, db : sql_db::Db, ws : String, request : String, session : String, resume : Bool, home : String, now : Int64, plain_allowed : (String) -> Bool) -> Result[Option[BrowserUse],String] {
   let found = db.first("SELECT r.body,s.token FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=CASE WHEN ?1='' THEN COALESCE(s.ws,?4) ELSE ?1 END AND r.id=?2 AND r.session=?3 AND r.status='granted' AND s.archived_at IS NULL AND COALESCE(s.ws,?4)=r.ws",
     [text(ws),text(request),text(session),text(home)])
   let row = match found {
     Ok(Some(row)) => row
-    Ok(None) => { db.close(); return Ok(None) }
-    Err(_) => { db.close(); return Err("vault storage unavailable") }
+    Ok(None) => return Ok(None)
+    Err(_) => return Err("vault storage unavailable")
   }
-  let decision = match from_row(row,"body") { Ok(doc) => doc; Err(e) => { db.close(); return Err(grant_error(e)) } }
+  let decision = match from_row(row,"body") { Ok(doc) => doc; Err(e) => return Err(grant_error(e)) }
   if field(decision,"mode") != "browser" || base_codec::json_get(decision,"save").is_some() ||
   base_codec::json_get(decision,"describe").is_some() || base_codec::json_get(decision,"remove").is_some() {
-    db.close()
     return Ok(None)
   }
   let workspace = field(decision,"ws")
   let caller = Caller::{token:row_text(row,"token"),workspace}
-  let now = clock_now_ms(w)/1000L
   let grant = if field(decision,"vault") == "plain" {
-    claim_plain(db,caller,home,request,"browser",now,fn() -> Bool { plain_library(w,self.data,workspace) },browser_resume=resume)
+    claim_plain(db,caller,home,request,"browser",now,fn() -> Bool { plain_allowed(workspace) },browser_resume=resume)
   } else if resume {
-    db.close()
     return Ok(None)
   } else {
     self.actor.claim_locked(caller,home,request,"browser",now)
   }
-  db.close()
   let grant = match grant { Ok(grant) => grant; Err(e) => return Err(grant_error(e)) }
-  if grant.run_on != "" || !self.active(w,caller,home,grant) { return Err("the browser grant ended") }
+  if grant.run_on != "" { return Err("the browser grant ended") }
   Ok(Some(BrowserUse::{use:grant,caller,home}))
 }
 

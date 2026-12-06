@@ -277,11 +277,11 @@
     },
     {
       "ts_file": "station/test/vault-renewal-bounded.test.ts",
-      "status": "deferred_parity4",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_renewal_bounded_test.pion", "test": "parity(vault-renewal-bounded): plain browser renewal routes to original workspace in O(1) vm_steps and rejects wrong session or missing workspace"}, {"file": "pion/station-host/host_vault/src/vault_renewal_bounded_test.pion", "test": "parity(vault-renewal-bounded): older kept browser context with empty workspace restores and renews cookies"}],
       "bugs_fixed": [],
-      "missing_assertions": ["browser sign-in cookie renewal routing (pending PR #10347 / Slice 3)"],
-      "notes": "Browser sign-in cookie renewal routing is tracked under Track Parity-4 (PR #10347 / Slice 3); deferred to add Pion regression tests once PR #10347 / Slice 3 merges."
+      "missing_assertions": ["legacy empty-workspace renewal when current session workspace differs from historical request workspace (station/test/vault-renewal-bounded.test.ts:59-76)"],
+      "notes": "Covers O(1) SQLite vm_steps invariance across 40 vs 400 unrelated requests + cross-workspace id collision observed directly inside keep_plain_browser_renewal_on, EXPLAIN QUERY PLAN PK lookup on vault_grants and vault_requests, plain cookie renewal + vault_audit + browser change event, wrong-session and missing-workspace refusal, and same-workspace empty-ws restore + renewal. Kept partial honestly because Pion browser_use_on strictly enforces session workspace isolation."
     },
     {
       "ts_file": "station/test/vault-replace-recovery.test.ts",
@@ -317,19 +317,19 @@
     },
     {
       "ts_file": "station/test/vault-signin-latest-bounded.test.ts",
-      "status": "deferred_parity4",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": ["browser sign-in latest-thread destination preparation (pending PR #10347 / Slice 3)"],
-      "notes": "Browser sign-in latest-thread destination preparation is tracked under Track Parity-4 (PR #10347 / Slice 3); deferred to add Pion regression tests once PR #10347 / Slice 3 merges."
+      "status": "partial",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/vault_signin_latest_bounded_test.pion", "test": "parity(vault-signin-latest-bounded): exited-membership probe is O(1), actor signin_thread is non-blocking, and off-actor prep follows mid-prep delivery"}, {"file": "pion/station-host/host_sessions/src/vault_signin_latest_bounded_test.pion", "test": "parity(vault-signin-latest-bounded): single-thread fast path, concurrent dedup, removed session, and cancelled off-actor prep"}],
+      "bugs_fixed": ["pion/station-host/host_sessions/src/site_signin.pion: replaced unbounded ORDER BY (SELECT d.rowid FROM deliveries ...) in signin_thread with O(1) non-blocking latest_thread_rows PRIMARY KEY lookup and O(1) LIMIT 2 probe (without left_at filter scan), moved bounded builders_requested::cc_latest_step preparation off-actor into SiteSigninLookup::run with CancelToken check, and added live-session recheck in signin_thread and site_signin_post_with."],
+      "missing_assertions": ["concurrent async two-ask interleaving over WaitPool, mid-preparation session removal race, and preparation failure race (station/test/vault-signin-latest-bounded.test.ts:105-147)"],
+      "notes": "Fixed unbounded delivery-sort and exited-row scan in host_sessions/src/site_signin.pion, kept actor signin_thread strictly O(1) non-blocking, and moved bounded cc_latest_step preparation off-actor into SiteSigninLookup::run. Kept partial honestly for async two-ask WaitPool interleaving."
     },
     {
       "ts_file": "station/test/vault-signin.test.ts",
-      "status": "deferred_parity4",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [{"file": "pion/station-host/host_connects/src/browser_signin_parity_test.pion", "test": "parity(vault-signin): signin_site and signin_origin normalize host, preserve www/port, and gate plain HTTP"}, {"file": "pion/station-host/host_connects/src/browser_signin_parity_test.pion", "test": "parity(vault-signin): signin_login_rule and signin_login_matches enforce Base domain (0), Host (1), private suffixes, and Bitwarden blacklist"}, {"file": "pion/station-host/host_connects/src/browser_signin_parity_test.pion", "test": "parity(vault-signin): signin_drive_with enforces exact origin + rule, stops on sibling-subdomain navigation, and tracks typed fields"}, {"file": "pion/station-host/host_sessions/src/vault_signin_parity_test.pion", "test": "parity(vault-signin): active lookup and archive sweep use signin_asks_by_session index without scanning completed rows"}, {"file": "pion/station-host/host_sessions/src/vault_signin_parity_test.pion", "test": "parity(vault-signin): expiry, reask card-occupied guard, cancel, and fresh ask lifecycle"}, {"file": "pion/station-host/host_sessions/src/vault_signin_parity_test.pion", "test": "parity(vault-signin): member fill, code, left, self, stuck, deny, and fill-for (Farview, plain HTTP, expiry) isolation"}],
       "bugs_fixed": [],
-      "missing_assertions": ["browser sign-in card lifecycle, expiry, and handover (pending PR #10347 / Slice 3)"],
-      "notes": "Browser sign-in flow (`station/src/vault/signin.ts`, `browser/signin-form.ts`) is being landed in Pion under Track Parity-4 (PR #10347 / Slice 3); deferred to add Pion regression tests once PR #10347 / Slice 3 merges."
+      "missing_assertions": ["async prepareCardPosts + AbortSignal reask race (station/test/vault-signin.test.ts:125-182)", "sign_in pre-check redirecting to vault listed/held secret before card creation (station/test/vault-signin.test.ts:278-290)", "external Slack non-card screen link posting (station/test/vault-signin.test.ts:312-317)"],
+      "notes": "Covers signin_site/origin, Base domain (0)/Host (1)/private suffix/Bitwarden blacklist/IDNA punycode rules, signin_drive_with sibling-subdomain stop & 2FA step tracking, O(1) indexed active/archive sweeps, expiry/reask/cancel/fresh-ask lifecycle, member fill/code/left/self/stuck/deny/fill-for (Farview, plain HTTP, held expiry), and 130-row legacy save decision recovery. Kept partial honestly for remaining async prepareCardPosts, vault listed/held redirect, and external Slack posting."
     },
     {
       "ts_file": "station/test/vault-use-ambiguity.test.ts",
@@ -382,10 +382,10 @@
     {
       "ts_file": "station/test/vault.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_lifecycle_test.pion", "test": "parity(vault-core-personal-lock-recovery): seal/open context binding, no-lock 409 vault_needs_lock, workspace_check_lock, and recovery convergence"}, {"file": "pion/station-host/host_vault/src/plain_routes_test.pion", "test": "PUT vault/plain keeps an owner's versions in order, shown without fields, refused once security mode is on"}, {"file": "pion/station-host/host_vault/src/plain_routes_test.pion", "test": "PUT vault/plain/lasts keeps the latest word and GET vault/plain tells it"}, {"file": "pion/station-host/host_vault/src/plain_routes_test.pion", "test": "plainOk refuses what vault/plain.ts refuses"}, {"file": "pion/station-host/tests/e2e/vault-plain.test.ts", "test": "the plain library: cards for an agent's asks, decided by their owner, the agent told; items, lasts and uses read and edited"}],
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_lifecycle_test.pion", "test": "parity(vault-core-personal-lock-recovery): seal/open context binding, no-lock 409 vault_needs_lock, workspace_check_lock, and recovery convergence"}, {"file": "pion/station-host/host_vault/src/vault_vectors_parity_test.pion", "test": "parity(vault): cross-implementation vault-vectors.json signatures, sealed boxes, and same-version convergence"}, {"file": "pion/station-host/host_vault/src/plain_routes_test.pion", "test": "PUT vault/plain keeps an owner's versions in order, shown without fields, refused once security mode is on"}, {"file": "pion/station-host/host_vault/src/plain_routes_test.pion", "test": "PUT vault/plain/lasts keeps the latest word and GET vault/plain tells it"}, {"file": "pion/station-host/host_vault/src/plain_routes_test.pion", "test": "plainOk refuses what vault/plain.ts refuses"}, {"file": "pion/station-host/tests/e2e/vault-plain.test.ts", "test": "the plain library: cards for an agent's asks, decided by their owner, the agent told; items, lasts and uses read and edited"}],
       "bugs_fixed": [],
-      "missing_assertions": ["cross-implementation vault-vectors.json parity, ES256 signing, and multi-station same-version item convergence"],
-      "notes": "Covers sealed box context binding, no-lock 409 vault_needs_lock, plain routes & plainOk validation, and end-to-end plain library flow."
+      "missing_assertions": ["ES256 signing and multi-station same-version item convergence (station/test/vault.test.ts:450-777)"],
+      "notes": "Covers cross-implementation vault-vectors.json Ed25519 signatures (all 5 tags) + X25519/HKDF/AES-GCM unsealing + item_supersedes tie-break, sealed box context binding, no-lock 409 vault_needs_lock, plain routes & plainOk validation, and end-to-end plain library flow."
     }
   ]
 }
