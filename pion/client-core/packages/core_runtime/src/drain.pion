@@ -27,11 +27,12 @@ fn push_unique_chat_key(
 fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   let captured_epoch = sess.core.account_epoch
   // the shell's answers and `secure.*`'s (src/secure.pion), each taken as it comes
-  let next_due = sess.sh.turn_taking(fn() -> Bool {
+  let shell_due = sess.sh.turn_taking(fn() -> Bool {
     let shell_took = sess.sh.pump(0L)
     let secure_took = secure_drain()
     shell_took || secure_took
   })
+  let next_due = client_telemetry_turn(sess, shell_due)
   if sess.core.account_epoch != captured_epoch || sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
     sess.core.outbox.clear()
     return next_due
@@ -606,5 +607,5 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   // Draining notifications can enqueue fibers (including the contact commit timer).
   // Report their wake after the drain, even when the shell's turn found no timer.
   let _ = sess.sh.rt.run_ready()
-  sess.sh.rt.next_timer()
+  client_telemetry_turn(sess, sess.sh.rt.next_timer())
 }

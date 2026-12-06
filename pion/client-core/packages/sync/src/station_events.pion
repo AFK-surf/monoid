@@ -106,7 +106,7 @@ pub struct StationEventStream {
 }
 
 /// Build a `StationEventStream` on top of a live `mesh::Link`, forwarding response headers on `2xx`.
-pub fn StationEventStream::from_link(link : mesh::Link) -> StationEventStream {
+pub fn StationEventStream::from_link(link : mesh::Link, trace : Option[(String) -> String] = None) -> StationEventStream {
   StationEventStream::{
     open_live_k: None,
     open_k: fn(
@@ -152,6 +152,7 @@ pub fn StationEventStream::from_link(link : mesh::Link) -> StationEventStream {
           }
         },
         headers=headers,
+        headers_at_send=station_headers_at_send(headers, trace),
       )
     },
   }
@@ -208,7 +209,7 @@ pub fn admin_api_path(path : String) -> String {
 
 /// Build a `StationTransport` directly on top of a live `mesh::Link`: every route goes to the member
 /// door under `/admin/api` (`admin_api_path`).
-pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
+pub fn StationTransport::from_link(link : mesh::Link, trace : Option[(String) -> String] = None) -> StationTransport {
   StationTransport::{
     request_k: fn(
       method_name : String,
@@ -246,6 +247,7 @@ pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
           }
         },
         headers=headers,
+        headers_at_send=station_headers_at_send(headers, trace),
         body=body,
       )
     },
@@ -291,6 +293,7 @@ pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
           }
         },
         headers=headers,
+        headers_at_send=station_headers_at_send(headers, trace),
       )
     },
   }

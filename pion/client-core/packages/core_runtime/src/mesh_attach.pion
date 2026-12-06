@@ -134,7 +134,7 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
   let app = sess.core.device_kind == "app"
   sess.station_mesh_gen += 1
   let gen = sess.station_mesh_gen
-  let sm = sync::StationMesh::new(sess.sh, runtime_mesh_store(sess), takes=if app { [sync::pair_alpn_text()] } else { [] }, recorder=runtime_connection_recorder())
+  let sm = sync::StationMesh::new(sess.sh, runtime_mesh_store(sess), takes=if app { [sync::pair_alpn_text()] } else { [] }, recorder=runtime_connection_recorder(), trace=sess.core.client_mesh_trace())
   sm.set_on_made(fn(m : mesh::Mesh) -> Unit {
     // (its id is this device's base key: known now even before a station is linked)
     publish_mesh_device_id(sess, m.device_id())
@@ -345,6 +345,7 @@ fn runtime_attach_mesh_station(
     None => ()
   }
   let (ctrl, tr) = sync::shell_mesh_transport(sess.sh, cfg)
+  core_ref.bind_mesh_reporting(ctrl)
   sess.mesh_transports.set(target_st, ctrl)
   let station = target_st.slice(target_ws.length() + 1, target_st.length())
   let wrapped = wrap_hub_station(sess, sm, ctrl, target_ws, target_st, station, tr, get_cred)
