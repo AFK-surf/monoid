@@ -1,6 +1,7 @@
 #![deny(unsafe_code)]
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use hayro::hayro_interpret::InterpreterSettings;
@@ -24,7 +25,7 @@ const OPCODE_OPEN: u8 = 1;
 const OPCODE_RENDER: u8 = 2;
 
 struct WorkerState {
-    pdf: Option<Pdf>,
+    pdf: Option<Rc<Pdf>>,
     input: Vec<u8>,
     output: Vec<u8>,
 }
@@ -38,6 +39,7 @@ impl WorkerState {
         }
     }
 
+    #[cfg(test)]
     fn dispatch(&mut self) -> Result<Vec<u8>, String> {
         let Some(&opcode) = self.input.first() else {
             return Err("empty pdf worker request".to_string());
@@ -47,99 +49,103 @@ impl WorkerState {
                 // Move the request buffer in place so opening large PDFs does not double-allocate.
                 let mut pdf_bytes = std::mem::take(&mut self.input);
                 pdf_bytes.drain(..1);
-                if pdf_bytes.is_empty() {
-                    return Err("empty pdf input".to_string());
-                }
-                let pdf = Pdf::new(Arc::new(pdf_bytes))
-                    .map_err(|err| format!("pdf open failed: {err:?}"))?;
-                let pages = pdf.pages();
-                let count = pages.len();
-                let mut frame = Vec::with_capacity(5 + count * 8);
-                frame.push(1);
-                frame.extend_from_slice(&(count as u32).to_le_bytes());
-                for page in pages.iter() {
-                    let (w, h) = page.render_dimensions();
-                    let w = if w.is_finite() && w > 0.0 { w } else { 0.0 };
-                    let h = if h.is_finite() && h > 0.0 { h } else { 0.0 };
-                    frame.extend_from_slice(&w.to_le_bytes());
-                    frame.extend_from_slice(&h.to_le_bytes());
-                }
+                let (pdf, frame) = open_pdf_bytes(pdf_bytes)?;
                 self.pdf = Some(pdf);
                 Ok(frame)
             }
             OPCODE_RENDER => {
-                if self.input.len() != 9 {
-                    return Err("pdf render request needs page_index and max_px".to_string());
-                }
-                let page_index =
-                    u32::from_le_bytes([self.input[1], self.input[2], self.input[3], self.input[4]])
-                        as usize;
-                let max_px =
-                    u32::from_le_bytes([self.input[5], self.input[6], self.input[7], self.input[8]]);
+                let (page_index, max_px) = parse_render_request(&self.input)?;
                 let pdf = self
                     .pdf
-                    .as_ref()
+                    .clone()
                     .ok_or_else(|| "no pdf document is open".to_string())?;
-                let pages = pdf.pages();
-                let page = pages.get(page_index).ok_or_else(|| {
-                    format!("pdf page {page_index} out of range ({})", pages.len())
-                })?;
-
-                let (logical_w, logical_h) = page.render_dimensions();
-                if !logical_w.is_finite()
-                    || !logical_h.is_finite()
-                    || logical_w <= 0.0
-                    || logical_h <= 0.0
-                {
-                    return Err(format!(
-                        "invalid pdf page dimensions: {logical_w}x{logical_h}"
-                    ));
-                }
-
-                let lim = (if max_px > 0 {
-                    max_px.min(MAX_EDGE_PX)
-                } else {
-                    DEFAULT_EDGE_PX
-                }) as f32;
-                let long_edge = logical_w.max(logical_h);
-                let mut scale = (lim / long_edge).clamp(0.05, 8.0);
-                let raw_w = (logical_w * scale).max(1.0);
-                let raw_h = (logical_h * scale).max(1.0);
-                let clamp = (lim / raw_w).min(lim / raw_h).min(1.0);
-                scale *= clamp;
-
-                let cache = RenderCache::new();
-                let interpreter_settings = InterpreterSettings::default();
-                let render_settings = RenderSettings::default();
-                let pixmap_settings = PixmapSettings {
-                    x_scale: scale,
-                    y_scale: scale,
-                    bg_color: AlphaColor::<Srgb>::from_rgba8(255, 255, 255, 255),
-                };
-                let pixmap = hayro::render(
-                    page,
-                    &cache,
-                    &interpreter_settings,
-                    &render_settings,
-                    &pixmap_settings,
-                );
-
-                let width_px = u32::from(pixmap.width());
-                let height_px = u32::from(pixmap.height());
-                let pixels = pixmap.data_as_u8_slice();
-
-                let mut frame = Vec::with_capacity(17 + pixels.len());
-                frame.push(1);
-                frame.extend_from_slice(&width_px.to_le_bytes());
-                frame.extend_from_slice(&height_px.to_le_bytes());
-                frame.extend_from_slice(&logical_w.to_le_bytes());
-                frame.extend_from_slice(&logical_h.to_le_bytes());
-                frame.extend_from_slice(pixels);
-                Ok(frame)
+                render_pdf_page(&pdf, page_index, max_px)
             }
             other => Err(format!("unknown pdf worker opcode: {other}")),
         }
     }
+}
+
+fn open_pdf_bytes(pdf_bytes: Vec<u8>) -> Result<(Rc<Pdf>, Vec<u8>), String> {
+    if pdf_bytes.is_empty() {
+        return Err("empty pdf input".to_string());
+    }
+    let pdf = Pdf::new(Arc::new(pdf_bytes)).map_err(|err| format!("pdf open failed: {err:?}"))?;
+    let pages = pdf.pages();
+    let count = pages.len();
+    let mut frame = Vec::with_capacity(5 + count * 8);
+    frame.push(1);
+    frame.extend_from_slice(&(count as u32).to_le_bytes());
+    for page in pages.iter() {
+        let (w, h) = page.render_dimensions();
+        let w = if w.is_finite() && w > 0.0 { w } else { 0.0 };
+        let h = if h.is_finite() && h > 0.0 { h } else { 0.0 };
+        frame.extend_from_slice(&w.to_le_bytes());
+        frame.extend_from_slice(&h.to_le_bytes());
+    }
+    Ok((Rc::new(pdf), frame))
+}
+
+fn parse_render_request(input: &[u8]) -> Result<(usize, u32), String> {
+    if input.len() != 9 {
+        return Err("pdf render request needs page_index and max_px".to_string());
+    }
+    let page_index = u32::from_le_bytes([input[1], input[2], input[3], input[4]]) as usize;
+    let max_px = u32::from_le_bytes([input[5], input[6], input[7], input[8]]);
+    Ok((page_index, max_px))
+}
+
+fn render_pdf_page(pdf: &Pdf, page_index: usize, max_px: u32) -> Result<Vec<u8>, String> {
+    let pages = pdf.pages();
+    let page = pages
+        .get(page_index)
+        .ok_or_else(|| format!("pdf page {page_index} out of range ({})", pages.len()))?;
+
+    let (logical_w, logical_h) = page.render_dimensions();
+    if !logical_w.is_finite() || !logical_h.is_finite() || logical_w <= 0.0 || logical_h <= 0.0 {
+        return Err(format!("invalid pdf page dimensions: {logical_w}x{logical_h}"));
+    }
+
+    let lim = (if max_px > 0 {
+        max_px.min(MAX_EDGE_PX)
+    } else {
+        DEFAULT_EDGE_PX
+    }) as f32;
+    let long_edge = logical_w.max(logical_h);
+    let mut scale = (lim / long_edge).clamp(0.05, 8.0);
+    let raw_w = (logical_w * scale).max(1.0);
+    let raw_h = (logical_h * scale).max(1.0);
+    let clamp = (lim / raw_w).min(lim / raw_h).min(1.0);
+    scale *= clamp;
+
+    let cache = RenderCache::new();
+    let interpreter_settings = InterpreterSettings::default();
+    let render_settings = RenderSettings::default();
+    let pixmap_settings = PixmapSettings {
+        x_scale: scale,
+        y_scale: scale,
+        bg_color: AlphaColor::<Srgb>::from_rgba8(255, 255, 255, 255),
+    };
+    let pixmap = hayro::render(
+        page,
+        &cache,
+        &interpreter_settings,
+        &render_settings,
+        &pixmap_settings,
+    );
+
+    let width_px = u32::from(pixmap.width());
+    let height_px = u32::from(pixmap.height());
+    let pixels = pixmap.data_as_u8_slice();
+
+    let mut frame = Vec::with_capacity(17 + pixels.len());
+    frame.push(1);
+    frame.extend_from_slice(&width_px.to_le_bytes());
+    frame.extend_from_slice(&height_px.to_le_bytes());
+    frame.extend_from_slice(&logical_w.to_le_bytes());
+    frame.extend_from_slice(&logical_h.to_le_bytes());
+    frame.extend_from_slice(pixels);
+    Ok(frame)
 }
 
 std::thread_local! {
@@ -174,10 +180,56 @@ pub extern "C" fn prepare(len: u32) -> *mut u8 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn invoke() -> u32 {
+    // Take input and Rc<Pdf> out of the RefCell before calling into Hayro so a single-page trap
+    // cannot leave the RefCell permanently borrowed for subsequent requests.
+    enum Job {
+        Open(Vec<u8>),
+        Render(Rc<Pdf>, usize, u32),
+        Err(String),
+    }
+    let job = STATE.with(|cell| {
+        let mut state = cell.borrow_mut();
+        let res = match state.input.first().copied() {
+            Some(OPCODE_OPEN) => {
+                let mut bytes = std::mem::take(&mut state.input);
+                bytes.drain(..1);
+                Job::Open(bytes)
+            }
+            Some(OPCODE_RENDER) => match parse_render_request(&state.input) {
+                Ok((page_index, max_px)) => match state.pdf.clone() {
+                    Some(pdf) => Job::Render(pdf, page_index, max_px),
+                    None => Job::Err("no pdf document is open".to_string()),
+                },
+                Err(e) => Job::Err(e),
+            },
+            Some(other) => Job::Err(format!("unknown pdf worker opcode: {other}")),
+            None => Job::Err("empty pdf worker request".to_string()),
+        };
+        if state.input.capacity() > RETAINED_BUFFER_BYTES {
+            state.input = Vec::new();
+        } else {
+            state.input.clear();
+        }
+        res
+    });
+
+    let outcome = match job {
+        Job::Open(bytes) => open_pdf_bytes(bytes).map(|(pdf, frame)| (Some(pdf), frame)),
+        Job::Render(pdf, page_index, max_px) => {
+            render_pdf_page(&pdf, page_index, max_px).map(|frame| (None, frame))
+        }
+        Job::Err(e) => Err(e),
+    };
+
     STATE.with(|cell| {
         let mut state = cell.borrow_mut();
-        let frame = match state.dispatch() {
-            Ok(ok) => ok,
+        let frame = match outcome {
+            Ok((new_pdf, ok)) => {
+                if let Some(pdf) = new_pdf {
+                    state.pdf = Some(pdf);
+                }
+                ok
+            }
             Err(err) => {
                 let mut out = Vec::with_capacity(1 + err.len());
                 out.push(0);
@@ -185,11 +237,6 @@ pub extern "C" fn invoke() -> u32 {
                 out
             }
         };
-        if state.input.capacity() > RETAINED_BUFFER_BYTES {
-            state.input = Vec::new();
-        } else {
-            state.input.clear();
-        }
         state.output = frame;
         state.output.len() as u32
     })

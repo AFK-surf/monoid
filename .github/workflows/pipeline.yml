@@ -1424,6 +1424,7 @@ jobs:
           - { crate: screen-linux, dir: station/native/screen-linux }
           - { crate: mesh-transport, dir: libs/mesh-transport }
           - { crate: client, dir: client }
+          - { crate: pdf-wasm, dir: client/pdf-wasm }
     env:
       STILLFAIL_CHECK_PART: rust
       STILLFAIL_RUST_CRATE: ${{ matrix.crate }}
@@ -2317,6 +2318,7 @@ jobs:
       - run: |
           set -eu
           node pion/app/scripts/test-stillfail-web.mjs web/public/mbui
+          PDF_WASM_PATH=web/public/mbui/pdf-worker.wasm node --test pion/app/scripts/test-pdf-web.mjs
           wasm=web/public/mbui/stillfail_web.wasm
           size=$(stat -c %s "$wasm")
           ( cd web/public/mbui && for f in stillfail_web.wasm *.js *.mjs; do

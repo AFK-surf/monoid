@@ -1034,3 +1034,44 @@ test "a second finger beside the pages, on the notes, pinches nothing: the first
     { let __mbt_aa_297 = t.drawn_images()[0][2]; let __mbt_aa_298 = p[2]; let __mbt_aa_299 : String = "moved first \{moved}"; if !(__mbt_aa_297 == __mbt_aa_298) { panic("assert_eq failed at pdf_marks_wbtest.mbt:1032" + ": " + __mbt_aa_299) } }
   }
 }
+
+///|
+test "async PDF open shows loading, retry on failure, and pages after retry succeeds" {
+  let t = ui::Tester::new(fn(c) {
+    app_node(c.view(), sf::viewer_host())
+  }, w=1024.0, h=768.0, platform=4)
+  t.pdfs_by_hand()
+  let src = sffixture::preview_source("pdf")
+  sfbase::open_preview(src, sffixture::preview_file("pdf"))
+  t.draw()
+  // While async PDF open is in flight, loading indicator is shown and no pages are drawn yet.
+  let vw = mbt_compat::opt_unwrap(sfbase::viewer.get())
+  let doc1 = match vw.pdf {
+    Some(p) => p.doc_id()
+    Option::None => panic("expected async Pdf handle while loading")
+  }
+  if !(t.drawn_images().length() == 0) {
+    panic("expected 0 drawn PDF pages while loading")
+  }
+  // Failure shows error and retry button.
+  t.pdf_answer(doc1, false)
+  t.draw()
+  if !(t.find("重试") is Some(_)) {
+    panic("expected retry button after async PDF open failure")
+  }
+  // Tapping retry opens a fresh PDF handle; succeeding renders the pages.
+  t.tap_text("重试")
+  t.draw()
+  let doc2 = match vw.pdf {
+    Some(p) => p.doc_id()
+    Option::None => panic("expected reopened Pdf handle after retry")
+  }
+  if !(doc2 != doc1) {
+    panic("expected new Pdf doc_id on retry")
+  }
+  t.pdf_answer(doc2, true)
+  t.draw()
+  if !(t.drawn_images().length() > 0) {
+    panic("expected drawn PDF pages after retry succeeds")
+  }
+}

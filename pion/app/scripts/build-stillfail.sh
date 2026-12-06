@@ -268,12 +268,13 @@ case "$PLATFORM" in
     PDF_WASM_SRC=""
     if [ -n "${PDF_WASM_DIR:-}" ] && [ -f "$PDF_WASM_DIR/pdf-worker.wasm" ]; then
       PDF_WASM_SRC="$PDF_WASM_DIR/pdf-worker.wasm"
-    elif [ -f "$REPO_ROOT/out/pdf-wasm/pdf-worker.wasm" ]; then
-      PDF_WASM_SRC="$REPO_ROOT/out/pdf-wasm/pdf-worker.wasm"
     elif [ "${STILLFAIL_NO_PDF_WASM:-0}" != "1" ] && command -v node >/dev/null 2>&1; then
-      if PDF_FETCHED="$(node "$REPO_ROOT/scripts/native.ts" fetch pdf-wasm wasm32 2>/dev/null)" && [ -f "$PDF_FETCHED/pdf-worker.wasm" ]; then
+      if PDF_FETCHED="$(node "$REPO_ROOT/scripts/native.ts" fetch pdf-wasm wasm32)" && [ -f "$PDF_FETCHED/pdf-worker.wasm" ]; then
         PDF_WASM_SRC="$PDF_FETCHED/pdf-worker.wasm"
       fi
+    fi
+    if [ -z "$PDF_WASM_SRC" ] && [ -f "$REPO_ROOT/out/pdf-wasm/pdf-worker.wasm" ]; then
+      PDF_WASM_SRC="$REPO_ROOT/out/pdf-wasm/pdf-worker.wasm"
     fi
     if [ -n "$PDF_WASM_SRC" ]; then
       cp -f "$PDF_WASM_SRC" "$OUT/pdf-worker.wasm"

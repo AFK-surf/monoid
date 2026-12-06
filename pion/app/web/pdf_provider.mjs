@@ -93,22 +93,36 @@ export function createPdfProvider({ workerUrl, wasmUrl }) {
   }
 
   return {
-    async open(bytes) {
+    async open(bytes, opts) {
+      const signal = opts && opts.signal;
+      if (signal && signal.aborted) {
+        throw new Error("pdf open aborted");
+      }
       if (openDocs >= MAX_OPEN_DOCS) {
         throw new Error(`too many open PDF documents (max ${MAX_OPEN_DOCS})`);
       }
       const mod = await loadModule();
+      if (signal && signal.aborted) {
+        throw new Error("pdf open aborted");
+      }
       const session = makeSession(mod);
       openDocs++;
+      const onAbort = () => session.terminate();
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
       try {
         const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
         const transfer = u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength ? [u8.buffer] : [];
         const res = await session.call({ type: "open", bytes: u8 }, transfer);
+        if (signal && signal.aborted) {
+          throw new Error("pdf open aborted");
+        }
         return { handle: session, pages: res.pages, sizes: res.sizes };
       } catch (err) {
         openDocs = Math.max(0, openDocs - 1);
         session.terminate();
         throw err;
+      } finally {
+        if (signal) signal.removeEventListener("abort", onAbort);
       }
     },
     async render(session, page, maxPx) {
