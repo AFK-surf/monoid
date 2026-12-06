@@ -326,10 +326,11 @@ struct WaitPool {
   threads : Int
   most : Int
   upload_parts : UploadPartsBook
+  poster_flight : PosterFlight
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),threads:threads,most:most,upload_parts:UploadPartsBook::new()} }
+fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),threads:threads,most:most,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new()} }
 
 fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for _ in 0..<self.threads {

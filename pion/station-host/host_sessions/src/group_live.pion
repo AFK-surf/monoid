@@ -117,28 +117,17 @@ fn append_group_edit_in_tx(
     Some(lr) if !matches_null(sql_db::row_val(lr, "quotes")) => sql_db::row_val(lr, "quotes")
     _ => sql_db::row_val(orig, "quotes")
   }
-  let next_n = match t.first(
-    "SELECT COALESCE(MAX(n),0)+1 AS next_n FROM entries WHERE thread=?1",
-    [sql_db::int64_to_json(tid)],
-  )? {
-    Some(r) => match sql_db::row_val(r, "next_n") { Num(d, _) => d.to_int64(); _ => target_n + 1L }
-    None => target_n + 1L
-  }
-  let _ = t.run(
-    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,at,target) VALUES(?1,?2,'edit',NULL,?3,?4,?5,?6,?7,?8,?9)",
-    [
-      sql_db::int64_to_json(tid),
-      sql_db::int64_to_json(next_n),
-      base_codec::json_str(if orig_kind != "" { orig_kind } else { author_kind }),
-      base_codec::json_str(if orig_author != "" { orig_author } else { fallback_author }),
-      base_codec::json_str(text),
-      att_val,
-      quotes_val,
-      sql_db::int64_to_json(now),
-      sql_db::int64_to_json(target_n),
-    ],
-  )?
-  Ok(next_n)
+  insert_edit_entry_in_tx(
+    t,
+    tid,
+    target_n,
+    if orig_kind != "" { orig_kind } else { author_kind },
+    if orig_author != "" { orig_author } else { fallback_author },
+    text,
+    att_val,
+    quotes_val,
+    now,
+  )
 }
 
 fn persist_group_outbound_in_tx(t : sql_db::Db, tid : Int64, session : String, identity : String, state : String, card_raw : Option[String], edit_ts_opt : Option[String], posted_ts : String, text : String, now : Int64) -> Result[Int64, sql_db::SqlError] {
