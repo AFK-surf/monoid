@@ -555,3 +555,57 @@ test "read once: a station a statement names that keeps none is brought the move
   rd_must(w.st2.count("POST /lock {\"entries\":") == 1, "never held it: brought it")
   rd_must(w.core.pinned_held(LW_WS, w.genesis()).get(mv_st2()).is_some(), "seen keeping it once taken")
 }
+
+test "Pion station GET /lock full serves (told/carried/bind/rootout/heads/builds) enters authoritative path and sets readyMoved" {
+  let rt = effect::Runtime::new()
+  let st1 = MhStation::new(rt)
+  let (core, fx, db) = mh_said(rt, "rd-pion-serves", [mv_st()], st1)
+  let pion_serves : Array[base_codec::Json] = [
+    base_codec::json_str("person"),
+    base_codec::json_str("devices"),
+    base_codec::json_str("device-keys"),
+    base_codec::json_str("told"),
+    base_codec::json_str("forks"),
+    base_codec::json_str("bodies"),
+    base_codec::json_str("logs"),
+    base_codec::json_str("builds"),
+    base_codec::json_str("carried"),
+    base_codec::json_str("bind"),
+    base_codec::json_str("rootout"),
+    base_codec::json_str("heads"),
+  ]
+  let head_j = base_codec::json_obj([
+    ("seq", base_codec::json_int(1)),
+    ("hash", base_codec::json_str(lw_hash(fx.chain[1]))),
+    ("genesis", base_codec::json_str(lw_hash(fx.chain[0]))),
+  ])
+  let lock_reply = base_codec::json_obj([
+    ("head", head_j),
+    ("entries", base_codec::json_arr([])),
+    ("after_hash", base_codec::json_str(lw_hash(fx.chain[1]))),
+    ("takes", base_codec::json_arr([base_codec::json_str("person")])),
+    ("serves", base_codec::json_arr(pion_serves)),
+    ("builds", base_codec::json_obj([("since", base_codec::json_int(100)), ("devices", base_codec::json_obj([]))])),
+  ])
+  st1.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(lock_reply)))
+  st1.routes.set("GET /lock/heads", (200, "{\"logs\":[],\"bodies\":[],\"lacking\":[]}"))
+  let out : Array[Option[LockReadOut]] = [None]
+  core.read_lock_of_k(LW_WS, [mv_st()], fn(o : LockReadOut) -> Unit { out[0] = Some(o) })
+  let _ = rt.run_ready()
+  match out[0] {
+    Some(o) => rd_must(o.got && o.err.is_none() && !o.cloud, "authoritative Pion read succeeds without cloud fallback")
+    None => panic("expected read result")
+  }
+  let ls_raw = match store::get_workspace_pref(db, LW_WS, "lockServes") {
+    sql::SqlResult::Ok(Some(s)) => s
+    _ => panic("lockServes not persisted")
+  }
+  let ls = match base_codec::json_parse(ls_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  rd_must(mv_strings(base_codec::json_get(ls, "ready")).contains(mv_st()), "Pion full serves sets readyMoved")
+  rd_must(mv_strings(base_codec::json_get(ls, "rootout")).contains(mv_st()), "Pion full serves sets rootout")
+  rd_must(mv_strings(base_codec::json_get(ls, "heads")).contains(mv_st()), "Pion full serves sets heads")
+  rd_must(core.pinned_held(LW_WS, lw_hash(fx.chain[0])).get(mv_st()).is_some(), "Pion station with told is recorded as authoritative keeper")
+}

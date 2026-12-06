@@ -139,3 +139,48 @@ test "an overview follows the connection's admitted role when the same device re
   let watcher = host_mesh::Viewer::{..member,role:"viewer"}
   debug_assert(overview_key(member,"en") != overview_key(watcher,"en"),"overview request privileges follow the connection")
 }
+
+test "lock and person SSE events enforce workspace and sub isolation including ?since= replay" {
+  let dir = scratch("events-lock-person")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let before = ev.log.at()
+  let lock_to = to([("workspace", base_codec::json_str("w1"))])
+  let lock_data = to([("workspace", base_codec::json_str("w1")), ("head", to([("seq", base_codec::json_int(1)), ("hash", base_codec::json_str("aa")), ("genesis", base_codec::json_str("gg"))]))])
+  ev.tell("lock", lock_data, lock_to, Some("lock\u{0}w1"))
+  let person_to = to([("subs", base_codec::json_arr([base_codec::json_str("alice")]))])
+  let person_data = to([("genesis", base_codec::json_str("pg1")), ("length", base_codec::json_int(2))])
+  ev.tell("person", person_data, person_to, Some("person\u{0}pg1"))
+  let alice_w1 = viewer_of("w1", true, "member")
+  let alice_w2 = viewer_of("w2", false, "member")
+  let bob_w1 = host_mesh::Viewer::{ ..alice_w1, sub: "bob", email: "bob@example.com" }
+  let has = fn(v : host_mesh::Viewer, needle : String) -> Bool {
+    for e in ev.log.after(before) {
+      if ev.replays(v, "zh", e) && e.text.contains(needle) { return true }
+    }
+    false
+  }
+  debug_assert(has(alice_w1, "event: lock\n"), "w1 member replays w1 lock event")
+  debug_assert(!has(alice_w2, "event: lock\n"), "w2 member never replays w1 lock event")
+  debug_assert(has(alice_w1, "event: person\n") && has(alice_w2, "event: person\n"), "alice replays own person event on reconnect")
+  debug_assert(!has(bob_w1, "event: person\n"), "bob never replays alice person event")
+  db.close()
+}
+
+test "ToldTo fails closed on malformed or non-object to_json (never broadcasts)" {
+  let dir = scratch("events-told-to-fail-closed")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let before = ev.log.at()
+  ev.tell_told_to("lock", "{\"workspace\":\"w1\"}", "{malformed", "lock\u{0}w1")
+  ev.tell_told_to("lock", "{\"workspace\":\"w1\"}", "\"everyone\"", "lock\u{0}w1")
+  ev.tell_told_to("lock", "{\"workspace\":\"w1\"}", "[1,2]", "lock\u{0}w1")
+  ev.tell_told_to("lock", "{\"workspace\":\"w1\"}", "null", "lock\u{0}w1")
+  ev.tell_told_to("lock", "{\"workspace\":\"w1\"}", "{}", "lock\u{0}w1")
+  ev.tell_told_to("lock", "{\"workspace\":\"w1\"}", "{\"workspace\":\"\"}", "lock\u{0}w1")
+  ev.tell_told_to("lock", "{\"workspace\":\"w1\"}", "{\"subs\":[]}", "lock\u{0}w1")
+  debug_assert(ev.log.after(before).length() == 0, "malformed, non-object, or empty-scope to_json must be dropped silently")
+  ev.tell_told_to("lock", "{\"workspace\":\"w1\"}", "{\"workspace\":\"w1\"}", "lock\u{0}w1")
+  debug_assert(ev.log.after(before).length() == 1, "valid JSON object to_json is accepted")
+  db.close()
+}

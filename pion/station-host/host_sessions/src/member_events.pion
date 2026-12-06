@@ -424,7 +424,7 @@ fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
 // it says nothing but that something changed (`data: {}`).
 fn MemberEvents::replays(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, e : host_http::Logged) -> Bool {
   if !self.reaches(viewer,lang,e.to) { return false }
-  let scoped = match e.to { Obj(f) => { let mut any = false; for kv in f { if kv.0 == "workspace" || kv.0 == "sees" || kv.0 == "viewer" { any = true } }; any }; _ => false }
+  let scoped = match e.to { Obj(f) => { let mut any = false; for kv in f { if kv.0 == "workspace" || kv.0 == "sees" || kv.0 == "viewer" || kv.0 == "subs" { any = true } }; any }; _ => false }
   scoped || e.text.contains("\ndata: {}\n")
 }
 
@@ -601,4 +601,47 @@ fn serve_local_events_fd(
   reactor.close(w)
   if box.send(Request::LocalEventsGone(token)) { wake() }
   out.release(w)
+}
+
+fn told_to_target_valid(to : base_codec::Json) -> Bool {
+  match base_codec::json_get(to, "workspace") {
+    Some(base_codec::Json::Str(ws)) if ws != "" => return true
+    _ => ()
+  }
+  match base_codec::json_get(to, "subs") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(s) if s != "" => return true
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+/// Dispatches a `MemberNote::ToldTo` event from the Plane, failing closed (dropping the event)
+/// whenever `to_json` does not parse as a non-empty scoped JSON object (requiring non-empty
+/// `"workspace"` or `"subs"`, never degrading to `{}` broadcast).
+fn MemberEvents::tell_told_to(
+  self : MemberEvents,
+  name : String,
+  data_json : String,
+  to_json : String,
+  key : String,
+) -> Unit {
+  let to = match base_codec::json_parse(to_json) {
+    Ok(v) => match v {
+      base_codec::Json::Obj(_) if told_to_target_valid(v) => v
+      _ => return
+    }
+    Err(_) => return
+  }
+  let said = match base_codec::json_parse(data_json) {
+    Ok(v) => v
+    Err(_) => base_codec::json_obj([])
+  }
+  self.tell(name, said, to, if key == "" { None } else { Some(key) })
 }

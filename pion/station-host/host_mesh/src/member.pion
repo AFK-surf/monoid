@@ -105,6 +105,9 @@ pub enum MemberNote {
   Ready(Int64)
   // An event for the members' streams of a workspace the plane keeps (its name, data JSON, workspace, key).
   Told(String, String, String, String)
+  // An event for members' streams with an explicit `to` JSON object (name, data JSON, to JSON, key).
+  // Coalesced by key in `MemberQueue` keeping the latest payload so slow consumers never cause unbounded queue growth.
+  ToldTo(String, String, String, String)
 }
 
 // What the plane hands the part that serves members, counted: never a send that waits (the plane never waits on that
@@ -116,12 +119,19 @@ pub struct MemberQueue {
   // Coalesce duplicate `Told` events by key (e.g. `ways\0<ws>`) while one is already queued untaken,
   // avoiding unbounded queue growth if the sessions actor stalls.
   told_keys : Mutex[Map[String, Bool]]
+  // Latest-wins coalescing for `ToldTo` events by key (e.g. `lock\0<ws>`, `person\0<genesis>`).
+  told_to_latest : Mutex[Map[String, (String, String, String)]]
 }
 
 pub let MEMBER_QUEUED_MOST : Int = 64
 
 pub fn MemberQueue::new() -> MemberQueue {
-  MemberQueue::{ notes: Channel::new(0), queued: AtomicInt::new(0), told_keys: Mutex::new(Map::new()) }
+  MemberQueue::{
+    notes: Channel::new(0),
+    queued: AtomicInt::new(0),
+    told_keys: Mutex::new(Map::new()),
+    told_to_latest: Mutex::new(Map::new()),
+  }
 }
 
 // The next note handed, if one waits.
@@ -134,17 +144,29 @@ pub fn MemberQueue::try_take(self : MemberQueue) -> Option[MemberNote] {
           let keys = self.told_keys.lock()
           let _ = keys.remove(key)
           self.told_keys.unlock()
+          Some(n)
         }
-        _ => ()
+        ToldTo(_, _, _, key) if key != "" => {
+          let latest = self.told_to_latest.lock()
+          let cur = latest.get(key)
+          let _ = latest.remove(key)
+          self.told_to_latest.unlock()
+          match cur {
+            Some((name, data, to_j)) => Some(MemberNote::ToldTo(name, data, to_j, key))
+            None => Some(n)
+          }
+        }
+        _ => Some(n)
       }
-      Some(n)
     }
     _ => None
   }
 }
 
 fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
-  let told_key : Option[String] = match note {
+  let mut told_key : Option[String] = None
+  let mut told_to_key : Option[String] = None
+  match note {
     Told(_, _, _, key) => {
       let keys = self.told_keys.lock()
       if keys.contains(key) {
@@ -154,9 +176,20 @@ fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
       }
       keys.set(key, true)
       self.told_keys.unlock()
-      Some(key)
+      told_key = Some(key)
     }
-    _ => None
+    ToldTo(name, data, to_j, key) if key != "" => {
+      let latest = self.told_to_latest.lock()
+      let already = latest.contains(key)
+      latest.set(key, (name, data, to_j))
+      self.told_to_latest.unlock()
+      if already {
+        // Coalesced keeping latest payload: already queued untaken, skip redundant slot and wake.
+        return false
+      }
+      told_to_key = Some(key)
+    }
+    _ => ()
   }
   let _ = self.queued.fetch_add(1)
   if self.notes.send(move note) {
@@ -168,6 +201,14 @@ fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
         let keys = self.told_keys.lock()
         let _ = keys.remove(key)
         self.told_keys.unlock()
+      }
+      None => ()
+    }
+    match told_to_key {
+      Some(key) => {
+        let latest = self.told_to_latest.lock()
+        let _ = latest.remove(key)
+        self.told_to_latest.unlock()
       }
       None => ()
     }
@@ -260,9 +301,11 @@ struct Members {
   device_keys : DeviceKeysHolder
   // Leaf transport attachments and NDJSON scope streams (member_leaf.pion).
   leaves : MemberLeaves
+  // Workspace & personal lock change events pushed to `/events` (lock_events.pion).
+  lock_events : LockEvents
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:None,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new()} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:None,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new()} }
 
 // A member's device connected (serve.ts `serve`).
 fn Plane::member_accepted(self : Plane, handle : Int64, device : String) -> Unit {
