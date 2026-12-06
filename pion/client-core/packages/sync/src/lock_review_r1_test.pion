@@ -207,7 +207,7 @@ test "review r1: a workspace let go of drops its reads; a roster change of one l
     kk(Ok(base_codec::json_obj([])))
   }
   let req = OpRequest::{ target: OpTarget::Cloud("u-alice"), method: "DELETE", path: "/v1/workspaces/" + LW_WS + "/stations/" + mv_st2(), body: None, fallback: None, effect: OpEffect::None }
-  let _ = m.core.call_cloud_op_moved(5L, req, LW_WS, exec)
+  m.core.call_cloud_op_moved(req, LW_WS, exec, fn(_ : Result[base_codec::Json, protocol::CoreError]) -> Unit {})
   let _ = m.rt.run_ready()
   let _ = m.core.membership.bump_workspace_purge_gen(LW_WS)
   m.cloud.reply(200, base_codec::json_obj([]))

@@ -181,7 +181,7 @@ test "r3 P1-3: invalidate_workspace_credential evicts SQLite persisted cred so n
   sh.answer(
     pending[0].0,
     base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([])), ("redirected", base_codec::json_bool(false))]),
-    bytes=Some("{\"credential\":\"cred-v1\",\"issued_at\":1000,\"expires_at\":5000,\"relay_url\":\"https://r1.example\"}".to_bytes()),
+    bytes=Some("{\"credential\":\"cred-v1\",\"issued_at\":1000,\"expires_at\":5000,\"relay_url\":\"https://r1.example\",\"relay_token\":\"relay-v1\",\"relay_token_expires_at\":5000}".to_bytes()),
   )
   let _ = rt.run_ready()
   r3_must(got1 == "cred-v1", "got cred-v1")

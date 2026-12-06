@@ -1,0 +1,141 @@
+import "base_codec"
+
+test "B6c-2e device preferences persist, merge per workspace and reject malformed patches" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  wire_places_and_prefs(sess.core, h.sh, sess.prefs, sess.device_writes, StorageRead::Absent)
+  let patches = [
+    "{\"driveFavoritesHidden\":{\"w1\":\"[]\",\"w2\":\"[]\"},\"previewSizes\":{\"a\":\"390x844\",\"b\":\"1280\"},\"sidebars\":{\"a\":\"closed\"}}",
+    "{\"driveFavoritesHidden\":{\"w2\":null},\"previewSizes\":{\"b\":null},\"jobsSeen\":{\"w1\":[\"w1/s/job\"]},\"badgeKinds\":{\"services\":false}}",
+    "{\"failsGone\":{\"w1\":[\"w1/s/a@1\"]},\"workspaceOrder\":[\"w2\",\"w1\"],\"appearance\":\"dark\"}",
+    "{\"failsGone\":{\"w1\":[\"w1/s/b@2\",\"w1/s/a@1\"]},\"screenQuality\":\"original\",\"screenBitrate\":35,\"screenFps\":30,\"screenCodec\":\"h264\"," +
+    "\"screenChroma444\":\"on\",\"screenGamepadMouse\":\"on\",\"screenMouse\":\"off\",\"screenKeyMap\":\"off\",\"screenKeepCtrl\":\"off\"}",
+    "{\"screenQuality\":\"qhd\"}",
+    "{\"screenQuality\":\"uhd\"}",
+  ]
+  for i in 0..<patches.length() {
+    let id = (10 + i).to_string()
+    send(h, sess, "{\"id\":" + id + ",\"call\":\"prefs.set\",\"params\":" + patches[i] + "}")
+    rat_must(emitted("\"id\":" + id + ",\"ok\"") == 1, "valid patch: " + patches[i] + " " + emitted_text())
+  }
+  let refused = [
+    "{\"jobsSeen\":{\"w1\":[1]}}",
+    "{\"failsGone\":{\"w1\":[1]}}",
+    "{\"previewSizes\":{\"a\":\"wide\"}}",
+    "{\"workspaceOrder\":[1]}",
+    "{\"screenQuality\":\"8k\"}",
+    "{\"screenBitrate\":42}",
+    "{\"screenFps\":45}",
+    "{\"screenCodec\":\"vp9\"}",
+  ]
+  for i in 0..<refused.length() {
+    let id = (30 + i).to_string()
+    send(h, sess, "{\"id\":" + id + ",\"call\":\"prefs.set\",\"params\":" + refused[i] + "}")
+    rat_must(emitted("\"id\":" + id + ",\"error\"") == 1, "invalid patch refused: " + refused[i])
+  }
+  let kept : Map[String, Bytes] = Map::new()
+  let errors = runtime_flush_device(sess, fn(done : () -> Bool, _ms : Int64) -> Bool {
+    for _ in 0..<40 {
+      if done() { break }
+      rat_storage_one(h, kept)
+      let _ = h.rt.run_ready()
+    }
+    done()
+  })
+  rat_must(errors.length() == 0, errors.join(", "))
+  let data = rv_text(kept, "device/prefs")
+  let prefs = match base_codec::json_parse(data) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("device prefs missing")
+  }
+  let h2 = Harness::new()
+  let next = signed_in_session(h2)
+  if prefs is base_codec::Json::Obj(fields) {
+    for field in fields { next.prefs.set(field.0, field.1) }
+  }
+  let _ = seed_core_prefs(next.db, next.prefs, next.core)
+  pion_rt_test_emitted_clear()
+  send(h2, next, "{\"id\":95,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let restored = emitted_text()
+  for fragment in [
+    "\"driveFavoritesHidden\":{\"w1\":\"[]\"}", "\"previewSizes\":{\"a\":\"390x844\"}", "\"sidebars\":{\"a\":\"closed\"}",
+    "\"jobsSeen\":{\"w1\":[\"w1/s/job\"]}", "\"services\":false",
+    "\"failsGone\":{\"w1\":[\"w1/s/a@1\",\"w1/s/b@2\"]}", "\"workspaceOrder\":[\"w2\",\"w1\"]", "\"appearance\":\"dark\"",
+    "\"screenQuality\":\"uhd\"", "\"screenBitrate\":35", "\"screenFps\":30", "\"screenCodec\":\"h264\"",
+    "\"screenChroma444\":\"on\"", "\"screenGamepadMouse\":\"on\"", "\"screenMouse\":\"off\"", "\"screenKeyMap\":\"off\"", "\"screenKeepCtrl\":\"off\"",
+  ] {
+    rat_must(restored.contains(fragment), "persisted and restored " + fragment + ": " + restored)
+  }
+  pion_rt_test_emitted_clear()
+  send(h2, next, "{\"id\":96,\"call\":\"prefs.set\",\"params\":{\"screenQuality\":null,\"screenBitrate\":null,\"screenFps\":null,\"screenCodec\":null," +
+    "\"screenChroma444\":null,\"screenGamepadMouse\":null,\"screenMouse\":null,\"screenKeyMap\":null,\"screenKeepCtrl\":null}}")
+  send(h2, next, "{\"id\":97,\"subscribe\":{\"topic\":\"prefs\"}}")
+  rat_must(emitted("\"id\":96,\"ok\"") == 1, "clear screen overrides")
+  let cleared = emitted_view(97L)
+  for field in ["screenQuality", "screenBitrate", "screenFps", "screenCodec", "screenChroma444", "screenGamepadMouse", "screenMouse", "screenKeyMap", "screenKeepCtrl"] {
+    rat_must(base_codec::json_get(cleared, field).is_none(), field + " cleared from the fresh subscription")
+  }
+}
+
+test "B6c-2e filling older preferences preserves newer values and keeps only the latest 200 chat tabs" {
+  let h = Harness::new()
+  let (sess, _, addr) = rgn_session(h)
+  wire_places_and_prefs(sess.core, h.sh, sess.prefs, sess.device_writes, StorageRead::Absent)
+  let update = fn(id : Int, patch : String) -> Unit {
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"prefs.set\",\"params\":" + patch + "}")
+  }
+  update(1, "{\"onlyMine\":true,\"appearance\":\"dark\",\"lastChat\":{\"w1\":\"/w/w1/s/st/chats/k1\",\"ws\":\"/w/ws/new\"},\"chatTabs\":{\"ws/st:t\":{\"tabs\":[\"k1\"],\"active\":\"k1\"}}}")
+  update(2, "{\"onlyWatching\":true}")
+  send(h, sess, "{\"id\":3,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let watching = emitted_view(3L)
+  rat_must(base_codec::json_get(watching, "onlyMine") is Some(base_codec::Json::Bool(false)) &&
+    base_codec::json_get(watching, "onlyWatching") is Some(base_codec::Json::Bool(true)), "watching disables only mine")
+  update(4, "{\"onlyMine\":true,\"listFilter\":{\"w1\":\"watching\",\"w2\":\"archive\"},\"lastChat\":{\"ws\":null}}")
+  update(5, "{\"listFilter\":{\"w2\":\"all\"}}")
+  update(6, "{\"fill\":true,\"appearance\":\"light\",\"rowPicture\":\"people\",\"lastChat\":{\"w1\":\"/w/w1/s/st/chats/old\",\"other\":\"/w/other/new\"}}")
+  update(7, "{\"motion\":\"reduce\",\"accent\":\"teal\",\"groundTint\":\"off\",\"invite\":\"ABCD-EFGH\"}")
+  update(8, "{\"accent\":\"custom:210\"}")
+  update(9, "{\"accent\":\"rainbow\"}")
+  update(10, "{\"device\":{\"app\":\"web\"}}")
+  update(11, "{\"appearance\":\"blue\"}")
+  update(12, "{\"listFilter\":{\"w1\":\"everything\"}}")
+  update(13, "{\"motion\":\"slow\"}")
+  update(14, "{\"accent\":\"custom:360\"}")
+  update(15, "{\"accent\":\"#ff0000\"}")
+  update(16, "{\"groundTint\":\"on\"}")
+  for id in 10..<17 {
+    rat_must(emitted("\"id\":" + id.to_string() + ",\"error\"") == 1, "invalid prefs at id " + id.to_string())
+  }
+  send(h, sess, "{\"id\":17,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let kept = emitted_view(17L)
+  let last = base_codec::json_get(kept, "lastChat").unwrap_or(base_codec::Json::Null)
+  let filter = base_codec::json_get(kept, "listFilter").unwrap_or(base_codec::Json::Null)
+  rat_must(opt_str_param(kept, "appearance") == Some("dark") && opt_str_param(kept, "rowPicture") == Some("people") &&
+    opt_str_param(last, "w1") == Some("/w/w1/s/st/chats/k1") && opt_str_param(last, "other") == Some("/w/other/new") && opt_str_param(last, "ws").is_none(), "fill adds only missing entries")
+  rat_must(opt_str_param(filter, "w1") == Some("watching") && opt_str_param(filter, "w2") == Some("all") &&
+    base_codec::json_get(kept, "onlyWatching") is Some(base_codec::Json::Bool(false)) &&
+    base_codec::json_get(kept, "onlyMine") is Some(base_codec::Json::Bool(true)), "workspace filters merge without affecting global filters")
+  rat_must(opt_str_param(kept, "motion") == Some("reduce") && opt_str_param(kept, "accent") == Some("rainbow") &&
+    opt_str_param(kept, "groundTint") == Some("off") && opt_str_param(kept, "invite") == Some("ABCD-EFGH"), "valid device preferences survived invalid patches")
+  update(18, "{\"motion\":null,\"accent\":null,\"groundTint\":null,\"invite\":null}")
+  send(h, sess, "{\"id\":19,\"call\":\"station.updateNotice\",\"params\":{\"station\":\"" + addr + "\",\"action\":\"dismiss\",\"version\":\"stable:2\"}}")
+  let tabs : Array[String] = []
+  for i in 0..<199 { tabs.push("\"ws/st:" + i.to_string() + "\":{\"tabs\":[],\"active\":null}") }
+  update(20, "{\"chatTabs\":{" + tabs.join(",") + "}}")
+  let _ = h.rt.advance(1)
+  update(21, "{\"chatTabs\":{\"ws/st:199\":{\"tabs\":[],\"active\":null},\"ws/st:200\":{\"tabs\":[],\"active\":null}}}")
+  send(h, sess, "{\"id\":22,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let after = emitted_view(22L)
+  for field in ["motion", "accent", "groundTint", "invite"] {
+    rat_must(base_codec::json_get(after, field).is_none(), field + " was cleared")
+  }
+  let dismissed = base_codec::json_get(after, "stationUpdatesDismissed").unwrap_or(base_codec::Json::Null)
+  rat_must(opt_str_param(dismissed, addr) == Some("stable:2"), "the actual station's notice is dismissed")
+  let recent = base_codec::json_get(after, "chatTabs").unwrap_or(base_codec::Json::Null)
+  if recent is base_codec::Json::Obj(entries) {
+    rat_must(entries.length() == 200 && base_codec::json_get(recent, "ws/st:200").is_some() &&
+      base_codec::json_get(recent, "ws/st:t").is_none(), "tab retention evicts the oldest entry")
+  } else {
+    panic("chatTabs did not persist")
+  }
+}

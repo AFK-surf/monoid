@@ -252,23 +252,34 @@
   },
   {
     "ts_file": "station/test/drive-transfers.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_connects/src/drive_http_test.pion",
         "test": "a transfer cancelled is never taken up to run, and one cancelled as it runs keeps nothing its run says after"
       },
       {
+        "file": "pion/station-host/host_connects/src/drive_transfers_parity_test.pion",
+        "test": "parity(drive-transfers): source file mutated mid-chunk restarts from scratch with exact final bytes and size"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/drive_transfers_parity_test.pion",
+        "test": "parity(drive-transfers): mid-transfer disconnect persists progress across restart and retry completes exact bytes"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/drive_transfers_parity_test.pion",
+        "test": "parity(drive-transfers): replacement containing later source, self-replace, and truncated listing refused before mutation"
+      },
+      {
         "file": "pion/station-host/tests/e2e/blackbox-http-drive-transfers.test.ts",
         "test": "blackbox HTTP: drive grants, within-station transfers (keep-both/skip/replace), per-member isolation, and restart reload"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "source file mutated mid-chunk restarting transfer from scratch with exact final bytes and size",
-      "in-flight transfer resume after restart, cross-station disconnect/resume, and replacement-containing-later-source refusal across remaining drive-transfers.test.ts cases"
+    "bugs_fixed": [
+      "pion/station-host/host_connects/src/drive_trash.pion: fixed use-after-free of temporary String passed via .as_cstr() to hc_path_create_excl when writing freedesktop .trashinfo, which caused -ENOENT on Linux replace/trash retries"
     ],
-    "notes": "Cross-station transfer E2E (drive-transfers-stations.test.ts), cancellation (drive_http_test.pion), and real-binary HTTP drive grants, within-station keep/skip/replace transfers, per-member isolation, and completed-transfer reload across restart verified; mid-chunk source mutation restart and in-flight transfer resume after restart remain partial."
+    "missing_assertions": [],
+    "notes": "All drive-transfers.test.ts invariants verified: mid-chunk source mutation restart, mid-transfer disconnect + restart resume, replacement-containing-later-source & self-replace & truncated-listing refusals, cancellation, grants, Finder free_name, and real-binary HTTP E2E."
   },
   {
     "ts_file": "station/test/drive-trash.test.ts",
@@ -285,18 +296,28 @@
   },
   {
     "ts_file": "station/test/drive-watch.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
+      {
+        "file": "pion/station-host/host_connects/src/drive_watch_parity_test.pion",
+        "test": "parity(drive-watch): poll wakes on 250ms coalesced change and keeps changes between asks"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/drive_watch_parity_test.pion",
+        "test": "parity(drive-watch): followed folder coalesces burst into 1 event, stays quiet 60s, and notifies once on gone/error"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/drive_watch_parity_test.pion",
+        "test": "parity(drive-watch): real OS watch descriptor detects file write and folder removal"
+      },
       {
         "file": "pion/station-host/tests/e2e/blackbox-http-drive-watch.test.ts",
         "test": "blackbox HTTP: GET /drive/watch refuses unpinned roots, streams live SSE bursts, and answers legacy ?id= polls"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Deterministic TestClock 250ms burst coalescing count/timing check and folder-deleted/error gone notification on DriveWatches"
-    ],
-    "notes": "Live GET /drive/watch unpinned-root 404 refusal, SSE event: changed delivery, and legacy ?id= poll kept-change delivery verified in blackbox-http-drive-watch.test.ts; deterministic TestClock burst coalescing count/timing and gone/error notification remain partial."
+    "missing_assertions": [],
+    "notes": "Deterministic virtual-clock WatchTable 250ms burst coalescing, 1500ms poll timeout, kept-between-polls change, 60s quiet period, gone/error single notification, real OS inotify watch descriptor, and live HTTP SSE/poll E2E all verified."
   },
   {
     "ts_file": "station/test/handover-bounded.test.ts",
@@ -305,14 +326,19 @@
       {
         "file": "pion/station-host/host_sessions/src/handover_file_test.pion",
         "test": "the handover names each session whose runner is left running, in Node's shape, 0600, whole"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/sending_pack_parity_test.pion",
+        "test": "parity(handover-bounded): move/jobs.json migrates to jobs.log, unlinks legacy json, and survives truncated tail line"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "30 vs 300 kept move-handover records lookup count invariance across two-station chat move/back",
-      "move/jobs.json -> jobs.log migration and truncated tail line recovery"
+    "bugs_fixed": [
+      "pion/station-host/host_upkeep/src/move_jobs.pion: load_jobs_log now persists migrated jobs.log and unlinks legacy move/jobs.json on load"
     ],
-    "notes": "Multi-station move-handover bounded record scan and jobs.log truncation recovery require two-station World/E2E harness."
+    "missing_assertions": [
+      "30 vs 300 kept move-handover records lookup count invariance across two-station chat move/back (station/test/handover-bounded.test.ts:51-125)"
+    ],
+    "notes": "move/jobs.json -> jobs.log migration and truncated tail line recovery verified; two-station 30 vs 300 move-handover record lookup invariance remains partial."
   },
   {
     "ts_file": "station/test/handover-claim.test.ts",

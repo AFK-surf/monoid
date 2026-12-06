@@ -141,6 +141,43 @@ test "parity(move-sizes): send_files asks handover.lacking first on tight disk, 
   debug_assert(res_ample.is_ok(), "ample disk succeeds")
   debug_assert(ample_lacking_calls > 0 && tight_lacking_calls > ample_lacking_calls, "tight disk asks lacking more times than ample: tight=" + tight_lacking_calls.to_string() + " ample=" + ample_lacking_calls.to_string())
   d6_cleanup(d_ample)
+
+  // 4) Tight disk with pack: "zstd" shares the exact same handover.lacking subtraction path (no bypass).
+  let d_pack = d6_tmpdir("ms-pack-tight")
+  d6_setup_move_sizes_data(d_pack, key, 200 * 1024)
+  let mut pack_lacking_calls = 0
+  let begun_pack_tight = base_codec::json_obj([
+    ("free", base_codec::json_num(HEADROOM + 50.0 * 1024.0)),
+    ("pack", base_codec::json_str("zstd")),
+  ])
+  let res_pack_no = send_files_inner(
+    d_pack, "id-pack-no", "ws1", [key], begun_pack_tight, lang, "B", false,
+    fn(req : base_codec::Json, _body : Option[String]) -> Result[base_codec::Json, String] {
+      if jstr(req, "method") == "handover.lacking" {
+        pack_lacking_calls += 1
+        return Ok(base_codec::json_obj([("lacking", jget(req, "hashes"))]))
+      }
+      Ok(base_codec::json_obj([]))
+    },
+    fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      Ok(base_codec::json_obj([]))
+    },
+  )
+  debug_assert(res_pack_no.is_err() && pack_lacking_calls >= 1, "pack:zstd tight disk asks lacking and refuses noRoom")
+  let res_pack_yes = send_files_inner(
+    d_pack, "id-pack-yes", "ws1", [key], begun_pack_tight, lang, "B", false,
+    fn(req : base_codec::Json, _body : Option[String]) -> Result[base_codec::Json, String] {
+      if jstr(req, "method") == "handover.lacking" {
+        return Ok(base_codec::json_obj([("lacking", base_codec::json_arr([]))]))
+      }
+      Ok(base_codec::json_obj([]))
+    },
+    fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      Ok(base_codec::json_obj([]))
+    },
+  )
+  debug_assert(res_pack_yes.is_ok(), "pack:zstd tight disk succeeds when destination already holds copy")
+  d6_cleanup(d_pack)
 }
 
 test "parity(cross-os-move-paths): carried_to, import_rows_tx, import_usage_in_tx, and carry_place rewrite Windows source paths" {

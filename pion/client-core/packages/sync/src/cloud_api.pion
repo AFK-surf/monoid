@@ -698,15 +698,16 @@ pub fn refresh_token_k(
 ) -> Unit {
   let url = join_base_url(origin, "/v1/auth/refresh")
   let req_id = generate_ulid(now_ms, sh.random(16))
-  let body = base_codec::json_stringify(base_codec::json_obj([
-    ("request_id", base_codec::json_str(req_id)),
-    ("refresh_token", base_codec::json_str(refresh_token)),
-  ])).to_bytes()
-  sh.fetch_k("POST", url, cloud_auth_headers(refresh_token, json_body=true, channel=false), Some(body), fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+  let body = base_codec::json_stringify(base_codec::json_obj([("request_id", base_codec::json_str(req_id))])).to_bytes()
+  // timer: the server may leave a refresh unanswered; release all joined callers after 60 seconds.
+  effect::timeout_k(60000, fn(done : (effect::Exit[shell::FetchResponse]) -> Unit) -> Unit {
+    sh.fetch_k("POST", url, cloud_auth_headers(refresh_token, json_body=true, channel=false), Some(body), done)
+  }, fn(ex : effect::Exit[Option[shell::FetchResponse]]) -> Unit {
     match ex {
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Succeeded(resp) => {
+      effect::Exit::Succeeded(None) => k(effect::Exit::Succeeded(Err(RefreshTokenError::Transient("timeout"))))
+      effect::Exit::Succeeded(Some(resp)) => {
         let err_text = bytes_to_str(resp.body)
         if resp.status < 200 || resp.status >= 300 {
           let err_code = match base_codec::json_parse(err_text) {
@@ -904,6 +905,7 @@ pub fn fetch_member_credential_k(
   device : String,
   k : (effect::Exit[MemberCredential]) -> Unit,
   said : Option[DeviceSaid] = None,
+  on_status : (Int) -> Unit = fn(_ : Int) -> Unit {},
 ) -> Unit {
   let url = join_base_url(origin, "/v1/workspaces/" + ws_id + "/credential")
   let body = base_codec::json_stringify(member_credential_body(device, said)).to_bytes()
@@ -912,6 +914,7 @@ pub fn fetch_member_credential_k(
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Succeeded(resp) => {
+        on_status(resp.status)
         if resp.status < 200 || resp.status >= 300 {
           k(effect::Exit::Failed(effect::EffectError::Custom(parse_cloud_error(resp.status, resp.body))))
           return

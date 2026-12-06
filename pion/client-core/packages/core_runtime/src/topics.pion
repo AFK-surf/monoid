@@ -83,6 +83,17 @@ fn clear_runtime_kept_tokens(sess : RuntimeSession, topic : protocol::Topic) -> 
   }
 }
 
+fn flush_unseen_runtime_topics(sess : RuntimeSession) -> Unit {
+  if !sess.core.attend_shown() { return }
+  let names : Array[String] = []
+  for sub in sess.runtime_subs {
+    if sub.unseen_change && !names.contains(sub.topic.name) {
+      names.push(sub.topic.name)
+    }
+  }
+  for name in names { emit_topic_refresh(sess, name) }
+}
+
 fn emit_topic_refresh(
   sess : RuntimeSession,
   topic_name : String,
@@ -150,6 +161,14 @@ fn emit_topic_refresh(
         None => ()
       }
     }
+    if !sess.core.attend_shown() && sub.last_val.is_some() && !protocol::topic_sends_unseen(topic_name) {
+      let (ag, vg) = runtime_gens(sess, sub.topic)
+      if sub.auth_gen == ag && sub.vault_gen == vg {
+        sub.unseen_change = true
+        continue
+      }
+    }
+    sub.unseen_change = false
     match evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only) {
       // (a refusal said once as it comes, the value let go of so the next is said whole: `routing.ts`' `err`, an
       // account signed out among them)

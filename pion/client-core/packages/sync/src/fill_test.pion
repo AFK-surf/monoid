@@ -410,7 +410,7 @@ test "status: a station read waited on a while is said, by its station's name, a
   let _ = rt.run_ready()
   fl_must(core.waited().count() == 1, "waited on")
   core.clear_account_scoped_runtime_state()
-  fl_must(core.waited().count() == 0 && core.status_waits.length() == 0, "let go with the account")
+  fl_must(core.waited().count() == 0 && core.status_waits_of(None).length() == 0, "let go with the account")
 }
 
 /// A chat's file kept whole as it went up from this device (`sentKeptId`).

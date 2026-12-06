@@ -279,7 +279,6 @@ pub struct ClientCore {
   fill : Fill
   /// The requests waited on now (`cc_status.pion`).
   status : Status
-  pub status_waits : Array[views::StatusWaitEntry]
   pub status_downs : Array[views::StatusDownSocket]
   pub status_db_notes : Array[views::StatusDbNote]
   /// The notices noticed of the chats' rows and those shown now (`cc_notices.pion`).
@@ -576,7 +575,6 @@ pub fn ClientCore::new(
     downloads: Downloads::new(),
     fill: Fill::new(),
     status: Status::new(),
-    status_waits: [],
     status_downs: [],
     status_db_notes: [],
     notices: NoticesRun::new(),

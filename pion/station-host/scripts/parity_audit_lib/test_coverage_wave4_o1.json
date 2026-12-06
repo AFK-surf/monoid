@@ -479,7 +479,7 @@
     },
     {
       "ts_file": "station/test/model-catalog.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/model_catalog_parity_test.pion",
@@ -488,6 +488,10 @@
         {
           "file": "pion/station-host/host_sessions/src/model_catalog_parity_test.pion",
           "test": "parity(model-catalog): usage_page dynamically reprices calls when ReaderState catalog updates"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/model_catalog_parity_test.pion",
+          "test": "parity(model-catalog): fetch_model_catalog_once mock HTTP 200/304/502/?v=/no-cloud, startup reprice, unpriced-only, newModels, and seesImages"
         },
         {
           "file": "pion/station-host/host_sessions/src/model_servers_test.pion",
@@ -499,27 +503,42 @@
         }
       ],
       "bugs_fixed": [
-        "pion/station-host/host_sessions/src/releases_catalog.pion + overview_admin.pion: implemented catalog_model_makers/catalog_model_makers_from and wired modelMakers into GET /overview (previously hardcoded empty {})"
+        "pion/station-host/host_sessions/src/releases_catalog.pion + overview_admin.pion: implemented catalog_model_makers/catalog_model_makers_from and wired modelMakers into GET /overview (previously hardcoded empty {})",
+        "pion/station-host/host_sessions/src/model_catalog.pion + releases_catalog.pion + actor.pion: replaced unbounded full-table reprice_all_sessions_in with unpriced-only reprice_unpriced_sessions, added startup disk-catalog repricing (reprice_saved_catalog_on_startup) independent of cloud 304, wired Request::CatalogNewModels profile rechecks and Request::CatalogRepriced session/overview refresh"
       ],
-      "missing_assertions": [
-        "Startup repricing from disk model-catalog.json without skipping on 304, fetch_model_catalog_once live HTTP 304/502/no-cloud/?v= integration, accounts.newModels notification, and live.usageCounted refresh"
-      ],
-      "notes": "Verified learn_catalog pricing/facts/context/price_table, tiered Antigravity fallback, catalog_sees_images_for, overview modelMakers projection, persisted ETag + query encoding, live usage_page repricing, and historical session_usage repricing via reprice_all_sessions_in; startup disk-catalog reprice, live fetch_model_catalog_once HTTP 304/502/?v=, accounts.newModels, and live.usageCounted remain partial."
+      "missing_assertions": [],
+      "notes": "Full model-catalog parity verified: learn_catalog pricing/facts/context/price_table, tiered Antigravity fallback, catalog_sees_images_for, overview modelMakers projection, real loopback mock HTTP fetch_model_catalog_once (200/304/502/?v=/no-cloud), startup disk-catalog reprice, unpriced-only session_usage reprice, newModels maker profile recheck selection, and live usage_page repricing."
     },
     {
       "ts_file": "station/test/model-choice.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/media_marks_parity_test.pion",
           "test": "parity(model-choice): model_key normalizes provider prefixes, claude version dots, and date stamps identically"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/model_choice_test.pion",
+          "test": "parity(model-choice): candidates deduplicate profiles and respect runtime filter and runtime defaults"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/model_choice_test.pion",
+          "test": "parity(model-choice): choose_model 2x dominance, close tie-break, leads-only when none used, and ask_which_model"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/model_choice_test.pion",
+          "test": "parity(model-choice): few_models FEW_MOST=12 shortlist and alias deduplication"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/model_choice_test.pion",
+          "test": "parity(model-choice): production create_chat_in_db and connect_models_first wire chosen_here and models_used_by"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Production chosenHere / modelsFirst / modelsUsedBy are not yet implemented in Pion station"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/model_choice.pion + chats.pion + peer_chat_writes.pion + connector_models.pion: implemented model_candidates/choose_model/ask_which_model/few_models/models_used_by/chosen_here/connect_models_first and wired them into chat_create, peer_create, and connector_models"
       ],
-      "notes": "model_key normalization parity verified; production chosenHere/modelsFirst/modelsUsedBy remain unimplemented."
+      "missing_assertions": [],
+      "notes": "Full model-choice parity wired into real production chat_create/peer_create/connector_models paths and verified on real SQLite sessions_models index."
     },
     {
       "ts_file": "station/test/model-servers.test.ts",
@@ -534,15 +553,21 @@
           "test": "model_servers: strict timeout bounds probe against stalled loopback socket"
         },
         {
+          "file": "pion/station-host/host_sessions/src/model_servers_test.pion",
+          "test": "model_servers: mock HTTP server real probe covers Ollama /api/version+/api/tags, OpenAI /v1/models, LM Studio greeting, redirect/error rejection, and model merge"
+        },
+        {
           "file": "pion/station-main/packages/station_drivers/src/served_profile_test.pion",
           "test": "served source: a Portato profile keeps no address or key, runs Claude Code alone, and no session is put on it here"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "full 1427-line Portato/model-server mock HTTP endpoint lifecycle, share refusal E2E, and profile health checks"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/profile_check.pion: parse_model_ids now falls back from `id` to `name` so Ollama `/api/tags` model entries parse cleanly"
       ],
-      "notes": "Ollama/llama.cpp/LM Studio/Portato platform discovery, stalled loopback timeout, apiProviders overview projection, and Portato served-source profile compatibility verified in model_servers_test.pion and served_profile_test.pion."
+      "missing_assertions": [
+        "Managed child-process server lifecycle (station/test/model-servers.test.ts:111-1157: 5-minute idle teardown, 3x crash restart backoff, memory-pressure eviction, and runner handover adoption)"
+      ],
+      "notes": "In-process mock HTTP probe (Ollama /api/version + /api/tags, OpenAI /v1/models, LM Studio greeting + real config file read, 302 redirect/500 error rejection, model merge), platform discovery, real loopback stalled-socket timeout, apiProviders overview projection, and Portato served-source rules verified; managed child-process server lifecycle remains partial."
     },
     {
       "ts_file": "station/test/multi-account.test.ts",

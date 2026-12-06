@@ -354,3 +354,99 @@ test "move-plan-bounded parity: non-home workspace uses 2-branch pagination (ws 
   }
   db.close()
 }
+
+// Parity test for move-plan-bounded.test.ts: verifies `job_items` batches its session workspace
+// lookup into 1 indexed SQL query (instead of N+1 `db.first`) with bounded `vm_steps` across
+// 30 vs 300 persisted jobs in `move/jobs.log`.
+
+fn move_bounded_tmp(tag : String) -> String {
+  let dir = "/tmp/pion-move-bounded-" + tag + "-" + random_hex(4)
+  let _ = station_sys::mkdir_p(dir)
+  dir
+}
+
+fn seed_jobs_log(dir : String, db : sql_db::Db, count : Int) -> Unit {
+  let _ = station_sys::mkdir_p(dir + "/move")
+  let lines : Array[String] = []
+  for i in 0..<count {
+    let mut num = i.to_string()
+    while num.length() < 4 { num = "0" + num }
+    let skey = "chat:c-" + num
+    let _ = match db.run(
+      "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?1, 'chat', 'thread', 'claude', 'p', '/tmp/w', ?2, 1, 1, 'ws1')",
+      [base_codec::json_str(skey), base_codec::json_str("tok-" + num)],
+    ) {
+      Ok(_) => ()
+      Err(e) => panic(e.message)
+    }
+    let item_id = skey + "#job-" + num
+    let entry = base_codec::json_obj([
+      ("moved", base_codec::json_obj([
+        ("session", base_codec::json_str(skey)),
+        ("name", base_codec::json_str("job-" + num)),
+        ("command", base_codec::json_str("echo " + num)),
+      ])),
+      ("to", base_codec::json_str("st-b")),
+    ])
+    lines.push(base_codec::json_stringify(base_codec::json_obj([
+      ("k", base_codec::json_str(item_id)),
+      ("v", entry),
+    ])))
+  }
+  let _ = write_private(dir + "/move/jobs.log", lines.join("\n") + "\n")
+}
+
+test "move-plan-bounded parity: job_items batches session ws lookup into 1 indexed SQL query across 30 vs 300 jobs" {
+  let measure = fn(n : Int) -> (Int, Int, Int, Int) {
+    let dir = move_bounded_tmp("jobs-" + n.to_string())
+    let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+    seed_jobs_log(dir, db, n)
+
+    let mut stmt_count = 0
+    let mut sess_lookup_stmts = 0
+    let mut total_vm = 0
+    let mut saw_table_scan = false
+    db.set_query_observer(
+      Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+        stmt_count = stmt_count + 1
+        total_vm = total_vm + vm
+        if sql.contains("FROM sessions WHERE key IN") {
+          sess_lookup_stmts = sess_lookup_stmts + 1
+        }
+      }),
+    )
+    let items = match job_items(dir, db, "ws1", "ws1", "st-b") {
+      Ok(xs) => xs
+      Err(e) => panic(e)
+    }
+    db.set_query_observer(None)
+
+    // Verify EXPLAIN QUERY PLAN of the batched session lookup uses PRIMARY KEY SEARCH, never SCAN sessions.
+    let eqp_rows = match db.all(
+      "EXPLAIN QUERY PLAN SELECT key, ws FROM sessions WHERE key IN (SELECT value FROM json_each(?1))",
+      [base_codec::json_str("[\"chat:c-0000\"]")],
+    ) {
+      Ok(rs) => rs
+      Err(e) => panic(e.message)
+    }
+    for r in eqp_rows {
+      match sql_db::row_val(r, "detail") {
+        Str(d) if d.starts_with("SCAN sessions") => saw_table_scan = true
+        _ => ()
+      }
+    }
+    debug_assert(!saw_table_scan, "batched session lookup must use PRIMARY KEY index, not SCAN sessions")
+    let _ = station_sys::unlink(dir + "/move/jobs.log")
+    let _ = station_sys::rmdir(dir + "/move")
+    let _ = station_sys::rmdir(dir)
+    (items.length(), stmt_count, sess_lookup_stmts, total_vm)
+  }
+
+  let (len30, stmts30, lookup30, vm30) = measure(30)
+  let (len300, stmts300, lookup300, vm300) = measure(300)
+  debug_assert(len30 == 30 && len300 == 300, "all jobs returned: " + len30.to_string() + "/" + len300.to_string())
+  debug_assert(lookup30 == 1 && lookup300 == 1, "batched into exactly 1 session lookup query regardless of N: " + lookup30.to_string() + "/" + lookup300.to_string())
+  debug_assert(stmts30 == stmts300, "total SQL statement count invariant between 30 and 300 jobs: " + stmts30.to_string() + " vs " + stmts300.to_string())
+  debug_assert(vm30 > 0 && vm300 > 0 && vm300 < vm30 * 15, "vm_steps scales linearly with PK lookups, not quadratically: " + vm30.to_string() + " vs " + vm300.to_string())
+}

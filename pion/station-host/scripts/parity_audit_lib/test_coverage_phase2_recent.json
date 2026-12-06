@@ -15,15 +15,19 @@
           "test": "a Task is handed only to another station of its workspace, and a relayed connect names its station"
         },
         {
+          "file": "pion/station-host/host_sessions/src/comma_relay_test.pion",
+          "test": "comma-relay: unreachable target preserves local task.leave, formats task.status error, enforces answerBack refusal matrix, and persists relayed tasks across reload"
+        },
+        {
           "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_cmft_test.pion",
           "test": "domain2(comma-relay): posted_file slot serving, target restart persistence, and local leave/fetched invariants"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live two-host unreachable-target task.status error wording ('did not answer...not reachable') and task.file download roundtrip over mesh"
+        "Live two-host mesh task.file inbound attachment download E2E (station/test/comma-relay.test.ts:212-265)"
       ],
-      "notes": "Two-host loopback iroh E2E plus unit tests cover task.invite, comma-tasks.json target restart persistence, local leave/fetched invariants, posted_file range serving, outside-workspace refusal, task.status, task.put, agent task.post, and task.leave."
+      "notes": "Two-host loopback iroh E2E plus unit tests cover task.invite, comma-tasks.json target restart persistence, local leave/fetched invariants, unreachable target error wording & local task.leave preservation, per-method comma_task_back_authorize refusal matrix, posted_file range serving, outside-workspace refusal, task.status, task.put, agent task.post, and task.leave."
     },
     {
       "ts_file": "station/test/config-durable.test.ts",
@@ -151,6 +155,14 @@
           "test": "a dispatch's tier is kept only where its session runs that tier's model now: one no account serves is not said high"
         },
         {
+          "file": "pion/station-host/host_sessions/src/model_tiers_test.pion",
+          "test": "workspace-withheld, failed, and over-quota decision profiles are isolated from other workspaces"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/model_tiers_test.pion",
+          "test": "connect inbound persists pre-selected run configuration without holding in TierWaits"
+        },
+        {
           "file": "pion/station-host/tests/e2e/cmft-auto-tiers.test.ts",
           "test": "a Comma connect's automatic run: answered at once, its first turn held for its tier, a late tier dropped at the deadline"
         },
@@ -161,9 +173,9 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Slack-connect inbound message explicitly naming a model bypassing automatic tier decision"
+        "Slack-connect inbound message explicitly naming a model bypassing automatic tier decision (station/test/model-tiers.test.ts:213; ConnectInboundEvent does not carry an explicit model field yet)"
       ],
-      "notes": "Core model_tiers.pion unit suite (10 tests), workspace-withheld decision profile isolation (domain2(model-tiers)), and live host E2E (cmft-auto-tiers.test.ts) are implemented and passing; Slack-connect explicit model override on ConnectInboundEvent remains partial."
+      "notes": "Core model_tiers.pion unit suite (12 tests: including workspace-withheld/borrowed/failed/spent decision profile isolation and pre-selected inbound run persistence), domain2(model-tiers), and live host E2E (cmft-auto-tiers.test.ts) are implemented and passing; Slack-connect message-level explicit model override bypassing automatic tier decision remains partial."
     }
   ]
 }

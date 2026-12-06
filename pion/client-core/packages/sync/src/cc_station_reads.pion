@@ -40,7 +40,7 @@ fn ClientCore::station_streams_of(self : ClientCore, st : String, on_wire_bytes 
       Some(x.with_decoded_streams(self.db.shell, on_wire_bytes, fn(path : String, body : Bytes, bytes : Int64) -> Unit { reports.back_reply(address, path, body, bytes) }))
     }
     None => match self.station_transport_of(st) {
-      Some(t) => Some(streams_over(t))
+      Some(t) => Some(streams_over(t, on_wire_bytes=on_wire_bytes))
       None => None
     }
   }
@@ -94,7 +94,7 @@ fn ClientCore::station_get_k(
     }
     let answer = fn(ex : effect::Exit[HttpReply]) -> Unit {
       self.status_end(waiting, match ex {
-        effect::Exit::Succeeded(r) => r.body.length().to_int64()
+        effect::Exit::Succeeded(r) => if bounded { 0L } else { r.body.length().to_int64() }
         _ => 0L
       })
       let stands = self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st)
@@ -127,7 +127,9 @@ fn ClientCore::station_get_k(
     }
     let headers = [("accept", "application/json")]
     if bounded {
-      read_json_reply_k(self.station_streams_of(st).unwrap_or(streams_over(tr)), "GET", path, headers, Bytes::new(0), answer, may)
+      let on_wire_bytes = fn(n : Int) -> Unit { self.status_receive(waiting, n.to_int64()) }
+      let streams = self.station_streams_of(st, on_wire_bytes=on_wire_bytes).unwrap_or(streams_over(tr, on_wire_bytes=on_wire_bytes))
+      read_json_reply_k(streams, "GET", path, headers, Bytes::new(0), answer, may)
     } else {
       match on_request {
         Some(started) => started(tr.request_cancelable_k(self.rt, label + ":http", "GET", path, headers, Bytes::new(0), answer, before=may))

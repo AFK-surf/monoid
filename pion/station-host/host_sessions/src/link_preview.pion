@@ -273,8 +273,7 @@ fn job_line(target : RunAt, job : base_codec::Json) -> base_codec::Json {
 
 // ---- videos, by oEmbed ----
 
-fn oembed(endpoint : String, u : url::Url) -> Result[Option[base_codec::Json], String] {
-  let res = match fetch_public(endpoint, "application/json", BodyLimit::{ most: 65536, until_head: false })? { Some(r) if r.ok() => r; _ => return Ok(None) }
+fn oembed_from_fetched(res : Fetched, u : url::Url) -> Result[Option[base_codec::Json], String] {
   let said = match base_codec::json_parse(host_shim::decode_utf8_lossy_bytes(res.body)) { Ok(j) => j; Err(e) => return Err(e) }
   let title = match str_of(said, "title") { Some(t) => html_text(t); None => "" }
   if title == "" { return Ok(None) }
@@ -289,6 +288,11 @@ fn oembed(endpoint : String, u : url::Url) -> Result[Option[base_codec::Json], S
   json_field(fields, "icon", icon)
   json_field(fields, "image", image)
   Ok(Some(base_codec::json_obj(fields)))
+}
+
+fn oembed(endpoint : String, u : url::Url) -> Result[Option[base_codec::Json], String] {
+  let res = match fetch_public(endpoint, "application/json", BodyLimit::{ most: 65536, until_head: false })? { Some(r) if r.ok() => r; _ => return Ok(None) }
+  oembed_from_fetched(res, u)
 }
 
 // ---- any page ----

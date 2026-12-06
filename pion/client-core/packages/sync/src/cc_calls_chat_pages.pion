@@ -377,8 +377,15 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
   let to = if latest - after > CHAT_PAGE { after + CHAT_PAGE } else { latest }
   let finish = fn() -> protocol::CoreEvent {
     if p.first != first || p.last != last { return page_more(id, p.last.is_some() || p.has_gap) }
-    match (self.page_entries(p, st, th, size, self.rt.now()), store::chat_entry_range(self.md_store_for(st), th, after + 1, to)) {
-      (sql::SqlResult::Ok(current), sql::SqlResult::Ok((next, _))) if next.length() > 0 => {
+    // A bounded page is usable only when every requested entry is held (channels.ts range).
+    // Keep partial entries cached for retry without advancing the reader's window.
+    let next = match store::chat_entry_range(self.md_store_for(st), th, after + 1, to) {
+      sql::SqlResult::Ok((rows, _)) if rows.length() == to - after => rows
+      sql::SqlResult::Ok(_) => return protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.incompleteReply") })
+      sql::SqlResult::Err(e) => return protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+    }
+    match self.page_entries(p, st, th, size, self.rt.now()) {
+      sql::SqlResult::Ok(current) => {
         // Filling the gap can grow a following window before this call resumes.
         let joined : Array[(Int, base_codec::Json)] = []
         for row in current { if row.0 > after { break }; joined.push(row) }
@@ -390,8 +397,7 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
         self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
         page_more(id, p.last.is_some())
       }
-      (sql::SqlResult::Err(e), _) | (_, sql::SqlResult::Err(e)) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
-      _ => page_more(id, p.last.is_some() || p.has_gap)
+      sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
     }
   }
   if self.entry_window_numbers(st, th, after + 1, to, to >= latest).length() >= to - after { return Some(finish()) }
