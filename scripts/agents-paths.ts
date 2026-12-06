@@ -27,6 +27,7 @@ const OVER: Record<string, number> = {
   "pion/station/AGENTS.md": 26_809,
   "pion/station-host/host_mesh/AGENTS.md": 16_914,
   "pion/station-main/AGENTS.md": 19_035,
+  "station/src/agents/AGENTS.md": 20_194,
   "station/src/move/AGENTS.md": 17_133,
   "station/src/replica/AGENTS.md": 20_103,
   "station/src/sessions/AGENTS.md": 18_883,
