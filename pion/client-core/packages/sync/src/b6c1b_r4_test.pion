@@ -39,6 +39,73 @@ test "a destination session list removes the cached row of an offline origin" {
   core.stop()
 }
 
+fn r2_destination_batch(fail_write : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let core = ch_core(rt, ChStation::new(), sim_db=sim)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  let dest = ChStation::new()
+  core.attach_station_transport(b, dest.transport())
+  let events = b6b_required(core.station_events(b))
+  for n in 1..<3 {
+    let key = "moved-" + n.to_string()
+    let row = "{\"id\":\"" + key + "\",\"session\":\"" + key + "\",\"thread\":"
+    b6b_event(core, "chat-shared", row + n.to_string() + ",\"title\":\"source\"}")
+    let _ = store::put_draft(core.db, a, key, "{\"text\":\"draft\"}")
+    let placed = row + (n + 10).to_string() + ",\"title\":\"destination\"}"
+    match events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: placed }]) {
+      sql::SqlResult::Err(e) => panic(e.to_string())
+      _ => ()
+    }
+  }
+  let _ = rt.run_ready()
+  let _ = core.outbox.take(most=Some(1000))
+  if fail_write {
+    sim.fail_sql_contains = "INSERT INTO session"
+  }
+  let done : Array[Bool] = []
+  core.sessions_read(b, done=Some(fn(ok : Bool) -> Unit { done.push(ok) }))
+  let _ = rt.run_ready()
+  dest.answer("GET", "/sessions", 200, "[{\"key\":\"moved-1\",\"from\":\"st1\"},{\"key\":\"moved-2\",\"from\":\"st1\"}]")
+  let _ = rt.run_ready()
+  for key in ["moved-1", "moved-2"] {
+    if fail_write {
+      ch_must(b6b_moved_to(core, a, key).is_none(), "a failed summary write must leave routing unchanged")
+      ch_must(store::get_chat_by_session(core.db, a, key) is sql::SqlResult::Ok(Some(_)), "a failed summary write must keep the source row")
+      ch_must(store::get_draft(core.db, a, key) is sql::SqlResult::Ok(Some(_)), "a failed summary write must keep the source draft")
+    } else {
+      ch_must(b6b_moved_to(core, a, key).is_some(), "both routes are committed")
+      ch_must(store::get_chat_by_session(core.db, a, key) is sql::SqlResult::Ok(None), "both source rows are removed")
+      ch_must(store::get_draft(core.db, b, key) is sql::SqlResult::Ok(Some(_)), "both drafts follow the move")
+    }
+  }
+  ch_must(done == [!fail_write], "the list read reports its transaction outcome")
+  let mut source_changes = 0
+  let mut destination_changes = 0
+  let mut draft_changes = 0
+  for event in core.outbox.take(most=Some(1000)) {
+    match event {
+      CoreEvent::ChatsChanged(st, _) if st == a => source_changes += 1
+      CoreEvent::ChatsChanged(st, _) if st == b => destination_changes += 1
+      CoreEvent::OverlayApplied(st, _, "draft") if st == a => draft_changes += 1
+      _ => ()
+    }
+  }
+  let expected = if fail_write { 0 } else { 1 }
+  ch_must(source_changes == expected && destination_changes == expected, "the batch refreshes each station once after commit")
+  ch_must(draft_changes == expected, "the batch refreshes drafts once per source station")
+  core.stop()
+}
+
+test "R2 parity: failed destination summaries leave moves and drafts untouched" {
+  r2_destination_batch(true)
+}
+
+test "R2 parity: incoming summaries refresh each affected station once" {
+  r2_destination_batch(false)
+}
+
 test "r3recheck first unknown destination thread must not use source number" {
   let rt = effect::Runtime::new()
   let source = ChStation::new()

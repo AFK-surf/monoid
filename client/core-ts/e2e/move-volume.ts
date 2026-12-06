@@ -33,6 +33,7 @@ export function mountMoveVolume(work: string, data: string, sizeMiB: number, lab
         "-size", `${sizeMiB}m`, "-fs", "APFS", "-volname", label, image,
       ]);
     }
+    rmSync(saved, { recursive: true, force: true });
     renameSync(data, saved);
     moved = true;
     mkdirSync(data);

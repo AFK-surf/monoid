@@ -45,12 +45,30 @@
 //     station; the first station catches up after it restarts and refuses the removed device.
 // Each check says PASS or FAIL; it goes on after a failure where it can, and exits 1 if any failed. E2E_SF_SRC,
 // E2E_ORIGIN, E2E_PEER_DATA as peer.ts; E2E_WORK, E2E_STATION as e2e-local.sh's.
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { check, Device, dir, fail, failures, type J, log, must, stationDo, stationSays, whenChanged, within } from "./device.ts";
 
 const lockDevices = (l: J): J[] => (l.members ?? []).flatMap((m: J) => (m.groups ?? []).flatMap((g: J) => g.devices ?? []));
 const appIds = (l: J): string[] => lockDevices(l).filter((d) => d.kind === "app").map((d) => d.id.slice(0, 8)).sort();
 const short = (s: J) => JSON.stringify({ state: s.state, cause: s.cause, message: s.message });
+const cloudRun = `${process.env.E2E_WORK}/run`;
+const cloudPlan = `${cloudRun}/lock-test.json`;
+function planCloudWrites(path: string, kind: string, devices: string[], mode: "drop" | "race") {
+  rmSync(`${cloudPlan}.log`, { force: true });
+  writeFileSync(`${cloudPlan}.next`, JSON.stringify({ path, kind, devices, mode }));
+  renameSync(`${cloudPlan}.next`, cloudPlan);
+}
+function cloudWrites() {
+  try {
+    return readFileSync(`${cloudPlan}.log`, "utf8").trim().split("\n").filter(Boolean).map((line) => {
+      const [status, device, parent] = line.split(" ");
+      return { status, device, parent };
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return [];
+  }
+}
 
 // Every app of these rounds says a release before MOVED_FROM_BUILD (station/src/api/moved-from.ts), as a person's app not
 // updated does: an owner's device on such a release moves nothing itself (client/core-ts src/views/lock.ts `heldBack`,
@@ -428,17 +446,34 @@ try {
   const beforeCloudFreeze = stationSays("lock-state");
   const eKey = (await e.personal((p) => p.standing === "member")).devices.find((d: J) => d.me)?.key;
   if (typeof eKey !== "string") throw new Error("A installed anew has no personal-lock key");
-  stationDo("cloud-freeze");
-  try {
-    await check("with the cloud frozen, F's face-to-face approval fails and F cannot open the vault", async () => {
-      const error = await typePersonalCode(b, f).then(() => null, (e) => String(e));
+  const withCloudWriteLost = async (
+    kind: string, target: string, write: () => Promise<unknown>, checkLost: (error: string | null) => Promise<void>,
+  ) => {
+    planCloudWrites("/v1/me/personal-lock", kind, [target], "drop");
+    const settled = write().then(() => null, (error) => String(error));
+    let frozen = false;
+    try {
+      await whenChanged([cloudRun], () => cloudWrites().find((w) => w.status === "attempt" && w.device === target),
+        30_000, () => `B did not submit the signed Cloud CAS for ${kind}`);
+      log(`  Cloud saw B's signed ${kind} CAS before its commit was cut off`);
+      stationDo("cloud-freeze");
+      frozen = true;
+      await checkLost(await settled);
+    } finally {
+      if (frozen) stationDo("cloud-thaw");
+      rmSync(cloudPlan, { force: true });
+    }
+  };
+  await check("with the cloud frozen, F's face-to-face approval fails and F cannot open the vault", async () => {
+    await withCloudWriteLost("device", await baseOf(f), () => typePersonalCode(b, f), async (error) => {
       if (error === null) await f.personal((p) => p.pair?.state === "failed", 90_000);
       else if (!error.includes('"code":"pair_wrong"') && !error.includes('"code":"pair_ended"')) throw new Error(error);
       if ((await f.personal(() => true)).standing === "member") throw new Error("F joined without a Cloud commit");
       await refusedVault(f);
     });
-    await check("with the cloud frozen, B cannot remove A installed anew; both still open the vault", async () => {
-      const error = await b.call("adb.personalRemove", { sub, key: eKey }).then(() => null, (e) => String(e));
+  });
+  await check("with the cloud frozen, B cannot remove A installed anew; both still open the vault", async () => {
+    await withCloudWriteLost("device.remove", eKey, () => b.call("adb.personalRemove", { sub, key: eKey }), async (error) => {
       if (error === null || !error.includes('"code":"cloud_silent"')) throw new Error(`expected the cloud timeout, got ${error}`);
       const p = await b.personal(() => true);
       if (!p.devices.some((d: J) => d.key === eKey) || (p.pending ?? []).length !== 0) throw new Error("the offline write changed the personal lock");
@@ -446,9 +481,7 @@ try {
       await opens(b);
       await opens(e);
     });
-  } finally {
-    stationDo("cloud-thaw");
-  }
+  });
   let fKey = "";
   let fBase = "";
   await must("with the cloud back, F joins alice's own lock face to face with B", async () => {
@@ -714,6 +747,51 @@ try {
       }
       const asked = [b.asked(), e.asked()];
       if (asked.some((n, i) => n !== askedBefore[i])) throw new Error(`asked the person: B ${asked[0]! - askedBefore[0]!}, A installed anew ${asked[1]! - askedBefore[1]!} times (from ${round7b}): B ${b.askedWhat(askedBefore[0]).join("; ") || "-"}; A installed anew ${e.askedWhat(askedBefore[1]).join("; ") || "-"}`);
+    });
+    await must("round 7b: two removals on the same Cloud head conflict, both are kept without prompting", async () => {
+      const pages = [new Device("W3", "alice", { page: true }), new Device("W4", "alice", { page: true })];
+      const ids: string[] = [];
+      try {
+        for (const page of pages) {
+          await page.signIn();
+          ids.push(await baseOf(page));
+          await approvedBy(b, page, true);
+          await b.until({ topic: "lockPrompts" }, (v) => (v?.pairing ?? []).length === 0, 30_000);
+        }
+      } finally {
+        await within(Promise.all(pages.map((page) => page.close())), 5000);
+      }
+      for (const x of [b, e]) await x.lock(workspace, (l) => ids.every((id) => lockDevices(l).some((d) => d.id === id)), 60_000);
+      const head = await whenChanged([first, second], () => {
+        const one = stationLock();
+        const two = stationLock("second");
+        return one.head !== "" && one.head === two.head && ids.every((id) => one.has(id) && two.has(id)) ? one.head : null;
+      }, 60_000, () => "both stations did not take W3 and W4");
+      const asked = [b.asked(), e.asked()];
+      planCloudWrites(`/v1/workspaces/${workspace}/lock`, "device.remove", ids, "race");
+      try {
+        await Promise.all([b, e].map((x, i) => x.call("lock.removeDevice", { workspace, device: ids[i]! })));
+        const writes = cloudWrites();
+        const attempts = writes.filter((w) => w.status === "attempt");
+        const conflicts = writes.filter((w) => w.status === "409");
+        if (!ids.every((id) => attempts.find((w) => w.device === id)?.parent === head) || conflicts.length !== 1 || conflicts[0]!.parent !== head) {
+          throw new Error(`expected two competing writes on the same head and one 409, got ${JSON.stringify(writes)}`);
+        }
+        const loser = conflicts[0]!.device;
+        const retried = writes.find((w) => w.device === loser && w.status === "200" && w.parent !== head);
+        if (!retried || !writes.some((w) => w.device !== loser && w.status === "200" && w.parent === head)) {
+          throw new Error("Cloud did not take both removals, including the re-signed conflict");
+        }
+        log("  Cloud answered one same-parent CAS with 409 and accepted both removals after re-signing");
+        await whenChanged([first, second], () => {
+          const one = stationLock();
+          const two = stationLock("second");
+          return one.head !== head && one.head !== "" && one.head === two.head && ids.every((id) => !one.has(id) && !two.has(id));
+        }, 60_000, () => "both stations did not keep both competing removals");
+        if (b.asked() !== asked[0] || e.asked() !== asked[1]) throw new Error("re-signing asked the person again");
+      } finally {
+        rmSync(cloudPlan, { force: true });
+      }
     });
   }
   // (round 9's devices' ids, as the workspace's lock has them: a device's id is its own, the same in each workspace)
@@ -985,7 +1063,7 @@ try {
   });
   await check("K still refused: the workspace's lock names the lock from before", async () => {
     log(`  K in Dev: ${short(await k.stationState(workspace, (s) => s.state !== "online" && s.state !== "connecting", 60_000))}`);
-    const me = (await k.lock(workspace, (l) => l.locked && !l.signs && l.me?.confirmed === false && l.me?.reboundText, 60_000)).me;
+    const me = (await k.lock(workspace, (l) => l.locked && !l.signs && l.me?.confirmed === false && l.me?.waiting && l.me?.reboundText, 60_000)).me;
     log(`  K's page in Dev: ${me.reboundText}`);
   });
   await must("B takes bob out of the workspace and makes him a member again", async () => {
@@ -1503,6 +1581,9 @@ try {
       log(`  B sees the fourth: ${short(await stationIn(b, fourthId, (s) => s.state === "online", 90_000))}`);
       const a = await b.answered(fourthId, "/lock?after=", enrolledAt, 90_000, true);
       log(`  B's ${a.method} ${a.path} of the fourth answered ${a.at - enrolledAt} ms after it was enrolled`);
+      if (a.method !== "GET" || a.status !== 200 || !a.headNull) {
+        throw new Error(`fourth station must answer HTTP 200 with head:null, got ${a.method} ${a.status ?? "no status"} (null head: ${a.headNull})`);
+      }
       await b.call("lockPrompt.state", {});
       const since = bShown.values.filter((v) => v.at >= enrolledAt);
       log(`  B's lock shown ${bShown.values.length} times since the watch began, ${since.length} since the fourth was enrolled: ${bShown.values.map((v) => (v.value?.locked ? "on" : "off")).join(" ")}`);

@@ -1016,8 +1016,8 @@ fn ClientCore::lock_station_transport(self : ClientCore, ws : String, id : Strin
 }
 
 /// `entries` brought to each of `stations` (`#bring`: `POST /lock { entries }`), each on its own, LOCK_ASKED_MS at
-/// most: what each said (its `head`, or `{ error }`), told `each` as it comes and `k` once all did. A station with no
-/// transport mounted is offline.
+/// most for delivery. When `readback_entry` is set, an uncertain delivery gets one read with its own deadline.
+/// Tell `each` as each station answers and `k` once all did. A station with no transport mounted is offline.
 fn ClientCore::bring_lock_k(
   self : ClientCore,
   fence : LockFence,
@@ -1064,11 +1064,22 @@ fn ClientCore::bring_lock_k(
           answered[0] = true
           one_said(id, v)
         }
+        let delivery_done = [false]
+        let readback = fn(why : String) -> Unit {
+          match readback_entry {
+            Some(entry) if self.fence_broken(fence).is_none() =>
+            self.lock_bring_readback_k(fence, id, entry, why, once)
+            _ => once(base_codec::json_obj([("error", base_codec::json_str(why))]))
+          }
+        }
         let deadline = self.rt.fork_quiet_named("lock-bring-deadline:" + id, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
           // timer: a deadline on bringing a signed entry to a station (`ASKED_MS`)
           effect::sleep_k(LOCK_ASKED_MS, fn(ex : effect::Exit[Unit]) -> Unit {
             match ex {
-              effect::Exit::Succeeded(_) => once(base_codec::json_obj([("error", base_codec::json_str("offline"))]))
+              effect::Exit::Succeeded(_) if !delivery_done[0] => {
+                delivery_done[0] = true
+                readback("offline")
+              }
               _ => ()
             }
             dk(effect::Exit::Succeeded(()))
@@ -1077,10 +1088,15 @@ fn ClientCore::bring_lock_k(
         let _ = self.rt.fork_quiet_named("lock-bring:" + id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
           (tr.request_k)("POST", "/lock", [("content-type", "application/json")], payload, fn(ex : effect::Exit[HttpReply]) -> Unit {
             deadline.interrupt()
+            if delivery_done[0] {
+              fk(effect::Exit::Succeeded(()))
+              return
+            }
+            delivery_done[0] = true
             match (ex, readback_entry) {
-              (effect::Exit::Failed(e), Some(entry)) =>
-              if !answered[0] && is_transient_station_transport_error(e) {
-                self.lock_bring_readback_k(fence, id, entry, e, once)
+              (effect::Exit::Failed(e), Some(_)) =>
+              if is_transient_station_transport_error(e) {
+                readback(effect_error_text(e))
                 fk(effect::Exit::Succeeded(()))
                 return
               }
@@ -1122,7 +1138,7 @@ fn ClientCore::lock_bring_readback_k(
   fence : LockFence,
   id : String,
   entry : form::Json,
-  error : effect::EffectError,
+  why : String,
   k : (base_codec::Json) -> Unit,
 ) -> Unit {
   let ws = fence.ws
@@ -1142,7 +1158,7 @@ fn ClientCore::lock_bring_readback_k(
             proto_str(head, "hash") == Some(hash)
           }
           if may() && took && self.head_on_chain(ws, head, tail) {
-            k(base_codec::json_obj([("head", head)]))
+            k(base_codec::json_obj([("head", head), ("confirmedEntry", base_codec::json_str(hash))]))
             return
           }
         }
@@ -1150,7 +1166,7 @@ fn ClientCore::lock_bring_readback_k(
       }
       None => ()
     }
-    k(base_codec::json_obj([("error", base_codec::json_str(effect_error_text(error)))]))
+    k(base_codec::json_obj([("error", base_codec::json_str(why))]))
   }, may=Some(may))
 }
 
@@ -1173,6 +1189,11 @@ fn ClientCore::taken_by_any_k(
   let hash = lock_entry_hash(entry, c)
   let seq = lock_entry_seq(entry)
   let (id, answer) = said[i]
+  // Only our verified readback sets this field. Ordinary station replies contribute their head alone.
+  if proto_str(answer, "confirmedEntry") == Some(hash) {
+    k(true)
+    return
+  }
   let h = match base_codec::json_get(answer, "head") {
     Some(x) => x
     None => base_codec::json_null()

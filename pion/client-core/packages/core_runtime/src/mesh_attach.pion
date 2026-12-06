@@ -28,6 +28,16 @@ fn e2e_move_stopped(status : Int, path : String, body : Bytes) -> Option[base_co
   }
 }
 
+fn e2e_lock_head_null(status : Int, path : String, body : Bytes) -> Bool {
+  if status != 200 || !path.starts_with("/lock?after=") {
+    return false
+  }
+  match base_codec::json_parse(bytes_to_str(body)) {
+    base_codec::JsonParseResult::Ok(j) => base_codec::json_get(j, "head") is Some(base_codec::Json::Null)
+    base_codec::JsonParseResult::Err(_) => false
+  }
+}
+
 fn e2e_request_observer(station : String) -> Option[(String, String, sync::HttpReply, Int64) -> Unit] {
   if pion_core_e2e_trace_requests() == 0 {
     return None
@@ -43,6 +53,9 @@ fn e2e_request_observer(station : String) -> Option[(String, String, sync::HttpR
     match e2e_move_stopped(reply.status, path, reply.body) {
       Some(stopped) => fields.push(("stopped", stopped))
       None => ()
+    }
+    if method_name == "GET" && e2e_lock_head_null(reply.status, path, reply.body) {
+      fields.push(("headNull", base_codec::json_bool(true)))
     }
     let line = base_codec::json_stringify(base_codec::json_obj(fields))
     let bs = line.to_bytes()

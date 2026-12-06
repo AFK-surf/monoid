@@ -137,9 +137,8 @@ const askedFile = (data: string) => join(data, "asked.log");
 /// of its own, its first write the head line (client/core-ts/src/mesh.ts `#open`: `{"method","path",…}`), its answer
 /// read to its end as that stream reads null, the station the connection's (`remoteId`, a station's id). `told` hears
 /// each such answer; nothing the core sends or reads is changed.
-/// (`body`: given the whole answer, as read, of each request whose path `bodyOf` picks: what a station said, word for
-/// word, where a drill needs it beside what the core made of it)
-function watchRequests(told: (station: string, method: string, path: string, status: string, ms: number) => void, bodyOf?: (path: string) => boolean, body?: (station: string, path: string, raw: Buffer) => void): void {
+/// For paths selected by `bodyOf`, pass the full reply to the same observer as its status.
+function watchRequests(told: (station: string, method: string, path: string, status: number | null, ms: number, raw?: Buffer) => void, bodyOf?: (path: string) => boolean): void {
   // (the object as it is, but for `own`: the native one's methods called on it)
   const over = <T extends object>(target: T, own: Record<string, unknown>): T =>
     new Proxy(target, {
@@ -153,7 +152,7 @@ function watchRequests(told: (station: string, method: string, path: string, sta
     let first = true;
     let head: { method: string; path: string } | null = null;
     // (the answer's head as it is read: its status where it says one)
-    let answered = "";
+    let answered: number | null = null;
     let chunks: Buffer[] | null = null;
     // (when its head was written: how long the station took to answer it, read to its end)
     let began = 0;
@@ -175,17 +174,17 @@ function watchRequests(told: (station: string, method: string, path: string, sta
       },
       read: async () => {
         const b = await s.read();
-        if (answered === "" && b !== null && b !== undefined) answered = /"status"\s*:\s*(\d{3})/.exec(Buffer.from(b).subarray(0, 400).toString("utf8"))?.[1] ?? "-";
+        if (answered === null && b != null) {
+          const status = /"status"\s*:\s*(\d{3})/.exec(Buffer.from(b).subarray(0, 400).toString("utf8"))?.[1];
+          if (status !== undefined) answered = Number(status);
+        }
         if (chunks !== null && b !== null && b !== undefined) chunks.push(Buffer.from(b));
         if ((b === null || b === undefined) && head !== null) {
           const h = head;
           head = null;
-          told(station, h.method, h.path, answered, Date.now() - began);
-          if (chunks !== null) {
-            const raw = Buffer.concat(chunks);
-            chunks = null;
-            body?.(station, h.path, raw);
-          }
+          const raw = chunks === null ? undefined : Buffer.concat(chunks);
+          chunks = null;
+          told(station, h.method, h.path, answered, Date.now() - began, raw);
         }
         return b;
       },
@@ -202,21 +201,20 @@ function watchRequests(told: (station: string, method: string, path: string, sta
   }) as typeof process.dlopen;
 }
 
-/// What a GET /move answer read off its stream says is stopped on its station (`stopped`, routes.ts moveView: each
-/// `{item, waitsFor}` named `module id`); undefined for another answer (a refusal, a POST's). The stream is mesh/wire.ts's:
-/// a head line `{status, headers}`, then the body, compressed where its headers say so (zstd, as the core asks every
-/// answer: client/core-ts/src/station/requests.ts `ZSTD`).
-function moveStopped(raw: Buffer): { item: string; waitsFor: string }[] | undefined {
+const lockReadPath = (path: string) => path.replace(/^\/admin\/api/, "").startsWith("/lock?after=");
+
+/// A successful JSON answer read off its mesh wire: a head line, then a body with the advertised encoding.
+function successfulAnswer(raw: Buffer): { status: 200; value: J } | undefined {
   const end = raw.indexOf(10);
   if (end < 0) return undefined;
   try {
     const head = JSON.parse(raw.subarray(0, end).toString("utf8"));
     if (head?.status !== 200) return undefined;
-    const enc = String(Object.entries(head.headers ?? {}).find(([k]) => k.toLowerCase() === "content-encoding")?.[1] ?? "").toLowerCase();
+    const headers: [string, unknown][] = Array.isArray(head.headers) ? head.headers : Object.entries(head.headers ?? {});
+    const enc = String(headers.find(([k]) => k.toLowerCase() === "content-encoding")?.[1] ?? "").toLowerCase();
     const b = raw.subarray(end + 1);
     const body = enc === "zstd" ? zstdDecompressSync(b) : enc === "gzip" ? gunzipSync(b) : enc === "br" ? brotliDecompressSync(b) : enc === "deflate" ? inflateSync(b) : b;
-    const v = JSON.parse(body.toString("utf8"));
-    return Array.isArray(v?.stopped) && Array.isArray(v?.modules) ? v.stopped : undefined;
+    return { status: 200, value: JSON.parse(body.toString("utf8")) };
   } catch {
     return undefined;
   }
@@ -304,10 +302,10 @@ if (process.argv[2] === "device") {
             const st = String(ev.station ?? "");
             const method = String(ev.method ?? "");
             const p = String(ev.path ?? "");
-            const status = ev.status !== undefined ? String(ev.status) : "-";
+            const status = typeof ev.status === "number" ? ev.status : null;
             const ms = Number(ev.ms ?? 0);
-            appendFileSync(record, `asked: ${new Date().toISOString().slice(11, 23)} ${st.slice(0, 8)} ${method} ${p} -> answered${status !== "" && status !== "-" ? ` ${status}` : ""} in ${ms} ms\n`);
-            if (process.connected) process.send!({ answered: { station: st, method, path: p, ms } });
+            appendFileSync(record, `asked: ${new Date().toISOString().slice(11, 23)} ${st.slice(0, 8)} ${method} ${p} -> answered${status !== null ? ` ${status}` : ""} in ${ms} ms\n`);
+            if (process.connected) process.send!({ answered: { station: st, method, path: p, ms, status, headNull: ev.headNull === true } });
             if (Array.isArray(ev.stopped) && process.connected) {
               process.send!({ moveSaid: { station: st, path: p, stopped: ev.stopped } });
             }
@@ -359,14 +357,19 @@ if (process.argv[2] === "device") {
     await new Promise(() => {});
   }
   // (before the core is loaded: it loads the addon as its host is made)
-  watchRequests((station, method, path, status, ms) => {
-    appendFileSync(record, `asked: ${new Date().toISOString().slice(11, 23)} ${station.slice(0, 8)} ${method} ${path} -> answered${status !== "" && status !== "-" ? ` ${status}` : ""} in ${ms} ms\n`);
-    if (process.connected) process.send!({ answered: { station, method, path, ms } });
-  }, (path) => /^(\/admin\/api)?\/move(\?|$)/.test(path), (station, path, raw) => {
-    // (GET /move's answer as the station gave it: what it says is stopped there, `stopped`, the scheduler's)
-    const stopped = moveStopped(raw);
-    if (stopped !== undefined && process.connected) process.send!({ moveSaid: { station, path, stopped } });
-  });
+  watchRequests((station, method, path, status, ms, raw) => {
+    const answer = raw === undefined ? undefined : successfulAnswer(raw);
+    const code = answer?.status ?? status;
+    const value = answer?.value;
+    const headNull = method === "GET" && lockReadPath(path) && value?.head === null;
+    appendFileSync(record, `asked: ${new Date().toISOString().slice(11, 23)} ${station.slice(0, 8)} ${method} ${path} -> answered${code !== null ? ` ${code}` : ""} in ${ms} ms\n`);
+    if (process.connected) {
+      process.send!({ answered: { station, method, path, ms, status: code, headNull } });
+      if (Array.isArray(value?.stopped) && Array.isArray(value?.modules)) {
+        process.send!({ moveSaid: { station, path, stopped: value.stopped } });
+      }
+    }
+  }, (path) => lockReadPath(path) || /^(\/admin\/api)?\/move(\?|$)/.test(path));
   // (how long this process's own loop was held, where over a second: drill 24 saw a turn's end minutes late and could not
   // tell whose loop it was)
   heldProbe((ms) => appendFileSync(record, `${new Date().toISOString()} held: this device's process did nothing else for ${ms} ms\n`));
@@ -482,6 +485,8 @@ export async function check(what: string, body: () => Promise<unknown>): Promise
   }
 }
 
+type StationAnswer = { station: string; method: string; path: string; at: number; ms?: number; status: number | null; headNull: boolean };
+
 export class Device {
   child: ChildProcess;
   next = 1;
@@ -506,7 +511,7 @@ export class Device {
   build: string | undefined;
   /// Each request of its core's to a station whose answer it read to its end (`watchRequests`), across its restarts,
   /// as this driver heard of it (`at`: its clock then); and the waits for one (`answered`).
-  answers: { station: string; method: string; path: string; at: number; ms?: number }[] = [];
+  answers: StationAnswer[] = [];
   /// Each GET /move its core asked and read to its end, as its station answered it: what that station says is stopped
   /// (`stopped`, its scheduler's), heard at `at`, asked at `asked`.
   moves: { station: string; path: string; at: number; asked: number; stopped: { item: string; waitsFor: string }[] }[] = [];
@@ -715,7 +720,7 @@ export class Device {
   /// were): what a read of the station that ends in it has been given, its core's own handling of it to follow.
   /// `begunSince`: one asked since `since` as well (its answer's time less how long it took), not one asked before and
   /// answered after (a link that answered across a station's restart proves nothing of the link to the new process).
-  answered(station: string, path: string, since: number, ms = 60_000, begunSince = false): Promise<{ station: string; method: string; path: string; at: number; ms?: number }> {
+  answered(station: string, path: string, since: number, ms = 60_000, begunSince = false): Promise<StationAnswer> {
     const find = () => this.answers.find((a) => a.at >= since && (!begunSince || a.at - (a.ms ?? Infinity) >= since) && a.station === station && a.path.replace(/^\/admin\/api/, "").startsWith(path));
     return new Promise((resolve, reject) => {
       const look = () => {

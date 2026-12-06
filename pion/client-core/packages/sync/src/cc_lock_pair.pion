@@ -158,6 +158,7 @@ struct PairState {
   mut touched_prompts : Bool
   mut touched_lock : Bool
   mut serial : Int
+  mut personal_join_serial : Int
   mut runs : Int
 }
 
@@ -172,6 +173,7 @@ fn PairState::new() -> PairState {
     touched_prompts: false,
     touched_lock: false,
     serial: 0,
+    personal_join_serial: 0,
     runs: 0,
   }
 }
