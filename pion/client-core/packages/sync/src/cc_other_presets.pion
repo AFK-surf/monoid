@@ -99,7 +99,7 @@ fn ClientCore::read_other_presets_station(self : ClientCore, ws : String, st : S
     match got {
       StationGot::Answered(status, body) if status >= 200 && status < 300 =>
       heard(self.other_presets_parse(present::cj_arr(body, "records"), None))
-      StationGot::Answered(status, body) if stars_from_before(self.station_refusal(status, body), status) => {
+      StationGot::Answered(status, body) if stars_from_before(status, body) => {
         let asked = self.station_get_k(st, "/presets", "other-presets-legacy", fn(legacy : StationGot) {
           match legacy {
             StationGot::Answered(code, value) if code >= 200 && code < 300 =>
