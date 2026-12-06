@@ -791,6 +791,15 @@ fn ClientCore::pair_mine(self : ClientCore, ws : String, display_ws : Option[Str
   let here = display_ws.unwrap_or(ws)
   let st = self.held_effective_lock(here)
   let seen = views::lock_device_uses(if st.is_some() { vj_arr(self.lock_was(here).seen) } else { [] }, fn(_) { true })
+  let people : Map[String, base_codec::Json] = Map::new()
+  match self.lock_workspace_view(here) {
+    Some(workspace) => {
+      for member in vj_arr(base_codec::json_get(workspace, "members")) {
+        people.set(j_str(member, "sub"), member)
+      }
+    }
+    None => ()
+  }
   let personal_labels : Map[String, String] = Map::new()
   if ws.starts_with("person:") {
     for device in self.personal_dialled() {
@@ -830,9 +839,14 @@ fn ClientCore::pair_mine(self : ClientCore, ws : String, display_ws : Option[Str
       fields.push(("appText", base_codec::json_str(app)))
     }
     match (device, st) {
-      (Some(d), Some(s)) if d.sub != y.sub => match s.state.members.get(d.sub) {
-        Some(m) if m.email.length() > 0 => fields.push(("ownerText", base_codec::json_str(m.email)))
-        _ => ()
+      (Some(d), Some(s)) if d.sub != y.sub => {
+        let person = people.get(d.sub).unwrap_or(base_codec::json_null())
+        let name = j_str(person, "name")
+        let signed_email = match s.state.members.get(d.sub) { Some(m) => m.email; None => "" }
+        let owner = if name.length() > 0 { name } else if signed_email.length() > 0 { signed_email } else { j_str(person, "email") }
+        if owner.length() > 0 {
+          fields.push(("ownerText", base_codec::json_str(owner)))
+        }
       }
       _ => ()
     }

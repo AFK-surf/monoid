@@ -33,11 +33,37 @@ test "b6b2b pair find: approvers show their owner and most recent visit within e
   let both = approvers()
   lw_must(both.length() == 2 && pair_jtrue(both[0], "showing") && pair_jtrue(both[1], "showing"), "both owner devices show a code")
   lw_must(pair_jstr(both[0], "ownerText") == Some("alice@example.com") && pair_jstr(both[1], "ownerText") == Some("alice@example.com"), "approvers name the signed workspace owner")
+  let roster = "{\"id\":\"" + PT_WS + "\",\"role\":\"member\",\"members\":[{\"sub\":\"u-alice\",\"name\":\"Team Owner\",\"email\":\"owner@example.com\"}]}"
+  let _ = w.fresh.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(roster), base_codec::json_int64(1000L)])
+  let named = approvers()
+  lw_must(pair_jstr(named[0], "ownerText") == Some("Team Owner") && pair_jstr(named[1], "ownerText") == Some("Team Owner"), "approver rows prefer the workspace display name")
   lw_must(pair_jstr(both[0], "id") == Some(recent) && pt_js(both[0], "lastSeen") == "57" && pt_js(both[1], "lastSeen") == "42", "approvers with a code are sorted by most recent visit")
   other_end[0].close()
   pt_settle(w.rt)
   let one = approvers()
   lw_must(one.length() == 2 && pair_jstr(one[0], "id") == Some(first) && pair_jtrue(one[0], "showing") && !pair_jtrue(one[1], "showing"), "a displayed code comes before a more recent device without a code")
+}
+
+fn b6b2b_admit_fresh_to_workspace(w : PtWorld, keys : PtKeys) -> Unit {
+  let first = w.fresh.lock_kept_entries()[0]
+  let device = lw_entry(keys.a1_sign, PT_WS, 1, Some(lw_hash(first)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(lw_pub_hex(keys.n_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")),
+    ("label", lw_s("Phone")), ("sign_key", lw_s(ed25519_key_id(keys.n_sign))),
+  ]))
+  match w.fresh.apply_lock_chain([device], lw_hash(first)) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+}
+
+fn b6b2b_read_personal_candidates(w : PtWorld, chains : Array[Array[form::Json]]) -> Unit {
+  let roster = "{\"id\":\"" + PT_WS + "\",\"name\":\"Team\",\"stations\":[{\"id\":\"" + PT_ST + "\",\"last_seen\":0}]}"
+  let _ = w.fresh.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(roster), base_codec::json_int64(1000L)])
+  w.fresh.personal_refresh_k(w.fresh.personal_fence(), None, fn(_) -> Unit {})
+  pt_settle(w.rt)
+  let _ = rg_answer(w.fresh_station, "GET /lock/person", 200, pr_chains(chains))
+  pp_cloud_says(w, [])
+  lw_must(w.fresh.personal_standing() == "outside" && w.fresh.personal_approvers_unverified(), "two verified candidate chains remain unpinned")
 }
 
 test "b6b2b pair find: a confirmed workspace can share personal approval only for the mounted account" {
@@ -47,15 +73,7 @@ test "b6b2b pair find: a confirmed workspace can share personal approval only fo
     let person = pp_genesis(personal_seed, keys.a1_base, keys.a1_sign)
     let (w, _, _) = pp_world("b6b2b-confirmed-scope-" + owned.to_string(), [person], personal_seed, lw_seed(974))
     pl_pin(w.fresh, [person])
-    let first = w.fresh.lock_kept_entries()[0]
-    let device = lw_entry(keys.a1_sign, PT_WS, 1, Some(lw_hash(first)), 1.0, "device", form::Json::Obj([
-      ("id", lw_s(lw_pub_hex(keys.n_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")),
-      ("label", lw_s("Phone")), ("sign_key", lw_s(ed25519_key_id(keys.n_sign))),
-    ]))
-    match w.fresh.apply_lock_chain([device], lw_hash(first)) {
-      Ok(_) => ()
-      Err(e) => panic(e)
-    }
+    b6b2b_admit_fresh_to_workspace(w, keys)
     let second = pt_genesis(keys, PT_WS2, [], named_station=false)
     for core in [w.fresh, w.trusted] {
       core.membership.set_role(PT_WS2, "owner")
@@ -76,6 +94,108 @@ test "b6b2b pair find: a confirmed workspace can share personal approval only fo
     lw_must(pair_hello_workspace_ids(hello) == [PT_WS2] && base_codec::json_get(hello, "personal").is_some() == owned, "personal approval is added only for the workspace owned by the mounted account")
     lw_must(pt_pair_state(w.fresh, PT_WS2) == "code" && (pt_pair_state(w.fresh, PT_WS) == "code") == owned, "the same code appears in both eligible workspaces")
   }
+}
+
+test "b6b2b pair find: personal-only approval begins from another workspace" {
+  for pinned in [true, false] {
+    let keys = pt_keys()
+    let personal_seed = lw_seed(973)
+    let person = pp_genesis(personal_seed, keys.a1_base, keys.a1_sign)
+    let (w, _, _) = pp_world("b6b2b-personal-only-" + pinned.to_string(), [person], personal_seed, lw_seed(974))
+    if pinned {
+      pl_pin(w.fresh, [person])
+    } else {
+      let other = pp_genesis(lw_seed(975), keys.b_base, keys.b_sign)
+      b6b2b_read_personal_candidates(w, [[person], [other]])
+    }
+    b6b2b_admit_fresh_to_workspace(w, keys)
+    w.fresh.membership.set_role(PT_WS2, "owner")
+    let credentials : Array[String] = []
+    let host = match w.fresh.pair.host { Some(h) => h; None => panic("no pairing host") }
+    w.fresh.set_pair_host(PairHost::new(fn(ws, done) -> Unit {
+      credentials.push(ws)
+      (host.credential_k)(ws, done)
+    }, host.dial_k))
+    lw_must(w.fresh.pair_waiting_in(lw_pub_hex(keys.n_base)).0.length() == 0, "there are no ordinary workspaces to pair")
+    pt_call(w.fresh, 949, "lock.pair", pt_ws_param(PT_WS2))
+    pt_settle(w.rt)
+    if !pinned {
+      let other = pp_genesis(lw_seed(975), keys.b_base, keys.b_sign)
+      let _ = rg_answer(w.fresh_station, "GET /lock/person", 200, pr_chains([[person], [other]]))
+    }
+    pp_cloud_says(w, if pinned { [person] } else { [] })
+    lw_must(pt_ok(pt_answer(w.fresh, 949)) && w.ends.length() == 1 && pt_pair_state(w.fresh, PT_WS) == "code", "the other workspace starts a personal-only code exchange")
+    lw_must(credentials.length() == 0, "personal-only pairing never requests a workspace credential")
+  }
+}
+
+test "b6b2b pair find: several candidate roots remain in a combined request" {
+  let keys = pt_keys()
+  let personal_seed = lw_seed(973)
+  let fresh_seed = lw_seed(974)
+  let other_seed = lw_seed(975)
+  let person = pp_genesis(personal_seed, keys.a1_base, keys.a1_sign)
+  let other = pp_genesis(other_seed, keys.b_base, keys.b_sign)
+  let (w, _, _) = pp_world("b6b2b-candidate-roots", [person], personal_seed, fresh_seed)
+  b6b2b_read_personal_candidates(w, [[person], [other]])
+  b6b2b_admit_fresh_to_workspace(w, keys)
+  let second = pt_genesis(keys, PT_WS2, [], named_station=false)
+  for core in [w.fresh, w.trusted] {
+    core.membership.set_role(PT_WS2, "owner")
+    match core.apply_lock_chain_for_workspace(PT_WS2, [second], lw_hash(second)) {
+      Ok(_) => ()
+      Err(e) => panic(e)
+    }
+  }
+
+  let fresh_id = lw_pub_hex(keys.n_base)
+  let other_id = lw_pub_hex(keys.b_base)
+  let candidate_station = LwStation::new(w.rt)
+  let candidate = pt_core(w.rt, "b6b2b-candidate-approver", "u-alice", "alice@example.com", "owner",
+    w.fresh.lock_kept_entries(), keys.b_base, Some(keys.b_sign), candidate_station)
+  let candidate_host = PlHost::new(other_seed)
+  candidate_host.id = Some(ed25519_key_id(other_seed))
+  candidate.set_personal_host(candidate_host.host())
+  pl_pin(candidate, [other])
+  let cloud = LwCloud::new(w.rt)
+  cloud.wire(candidate)
+  let host = match w.fresh.pair.host { Some(h) => h; None => panic("no pairing host") }
+  let candidate_ends : Array[PtEnd] = []
+  w.fresh.set_pair_host(PairHost::new(host.credential_k, fn(id, relays, reply) -> Unit {
+    if id != other_id {
+      (host.dial_k)(id, relays, reply)
+      return
+    }
+    let (end, _, here, there) = pt_link(w.rt, 1)
+    candidate_ends.push(end)
+    candidate.pair_serve(fresh_id, there)
+    reply(Ok(here))
+  }))
+  pt_call(w.fresh, 948, "lock.pair", pt_ws_param(PT_WS2))
+  pt_settle(w.rt)
+  lw_must(pt_ok(pt_answer(w.fresh, 948)) && w.ends.length() == 1, "the ordinary workspace starts pairing")
+  let ordinary = b6b1_json_line(w.ends[0].0.sent[0])
+  lw_must(pair_hello_workspace_ids(ordinary) == [PT_WS2] && base_codec::json_get(ordinary, "personal").is_some() &&
+    pt_pair_state(w.fresh, PT_WS) == "code", "combined pairing keeps the personal scope with multiple candidate roots")
+  lw_must(candidate_ends.length() == 1, "the personal-only candidate is also contacted")
+  let hello = b6b1_json_line(candidate_ends[0].sent[0])
+  let personal = base_codec::json_get(hello, "personal").unwrap_or(base_codec::json_null())
+  lw_must(pair_jtrue(personal, "later") && base_codec::json_get(personal, "key").is_none() &&
+    pair_hello_workspace_ids(hello).length() == 0 && pair_jstr(hello, "label") == Some("") &&
+    pair_jstr(hello, "sign_key").is_none() && base_codec::json_get(hello, "boxCerts").is_none(),
+    "the personal-only candidate receives no credentials or keys before code proof")
+  lw_must(w.fresh.personal_root().is_none(), "discovering devices alone pins no root")
+
+  pt_call(w.fresh, 952, "lock.pairCode", pt_code_param(PT_WS, pt_code(candidate)))
+  pt_settle(w.rt)
+  lw_must(pt_any_sent(candidate_ends[0], ed25519_key_id(fresh_seed)), "the proved code releases the personal key only in confirmation")
+  lw_must(cloud.waiting() == 1, "the proved approver signs for its own root")
+  cloud.reply(200, base_codec::json_obj([]))
+  pp_cloud_says(w, candidate.personal_pinned())
+  lw_must(w.fresh.personal_root() == Some(lw_hash(other)) && w.fresh.personal_standing() == "member",
+    "the proved approver's signed chain is pinned: " + pt_err(pt_answer(w.fresh, 952)) + " / " +
+    pt_pair_state(w.fresh, PT_WS) + " / " + candidate_station.seen.join(" | ") + " / " +
+    candidate.personal_root().unwrap_or("") + " / " + w.fresh.personal_root().unwrap_or(""))
 }
 
 // lock-pair-find.test.ts:871, :900 and :934. The station suggests another root, then the device proves its code.

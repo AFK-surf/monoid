@@ -24,6 +24,40 @@ struct PairTryPersonal {
   mut later : Option[base_codec::Json]
 }
 
+/// The personal scope of a combined try, with the candidate devices captured before any code is typed.
+struct PairPersonalScope {
+  workspace : String
+  root : Option[String]
+  candidates : Option[Array[lock::PersonDevice]]
+}
+
+fn personal_later_hello(sub : String, build : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("t", base_codec::json_str("hello")),
+    ("v", base_codec::json_int(1)),
+    ("workspaces", base_codec::json_arr([])),
+    ("kind", base_codec::json_str("app")),
+    ("build", base_codec::json_str(build)),
+    ("label", base_codec::json_str("")),
+    ("sign_key", base_codec::json_null()),
+    ("personal", base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(sub)])), ("later", base_codec::json_bool(true))])),
+  ])
+}
+
+fn ClientCore::pair_combined_later(self : ClientCore, y : PairTry) -> Option[base_codec::Json] {
+  let parts = match y.hello_parts { Some(p) => p; None => return None }
+  let key = match parts.personal_key { Some(k) => k; None => return None }
+  let signer = match parts.sign_key { Some(s) => s; None => return None }
+  let about = base_codec::json_obj([
+    ("label", base_codec::json_str(self.lock_device_name())),
+    ("sign_key", base_codec::json_str(signer)),
+    ("personal", base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(y.sub)])), ("key", base_codec::json_str(key))])),
+  ])
+  Some(self.vault_hello_boxed(about, y.boxed, fn(ws : String) -> Bool {
+    self.can_read_workspace(ws) && self.workspace_owner(ws) == Some(y.sub)
+  }))
+}
+
 /// The roots a trusted device said (`rootsSaid`): 64-hex hashes by account, None where it said none.
 fn personal_roots_said(raw : Option[base_codec::Json]) -> Option[base_codec::Json] {
   let fs = match raw {
@@ -47,6 +81,10 @@ fn ClientCore::personal_dialled(self : ClientCore) -> Array[lock::PersonDevice] 
   let sub = self.membership.effective_sub()
   match self.pair.trying {
     Some(y) => if self.pair_current(y) {
+      match y.bound_personal {
+        Some(approval) => match approval.candidates { Some(ds) => return ds; None => () }
+        None => ()
+      }
       match y.personal {
         Some(p) => {
           if p.elsewhere == Some(sub) {
@@ -82,6 +120,10 @@ fn ClientCore::personal_unverified_of(self : ClientCore, y : Option[PairTry]) ->
     Some(t) => {
       if t.adopt.is_some() {
         return false
+      }
+      match t.bound_personal {
+        Some(approval) => return approval.candidates.is_some()
+        None => ()
       }
       match t.personal {
         Some(p) => return p.elsewhere == Some(sub) || p.unverified.contains(sub) || self.personal_approvers_unverified()
@@ -292,16 +334,7 @@ fn ClientCore::personal_begin_as_k(
         let hello = if elsewhere.is_some() || several {
           // (the stations alone named whom it dials: its key, name and signer only with the confirmation, `laterHello`)
           p.later = Some(base_codec::json_obj(about))
-          base_codec::json_obj([
-            ("t", base_codec::json_str("hello")),
-            ("v", base_codec::json_int(1)),
-            ("workspaces", base_codec::json_arr([])),
-            ("kind", base_codec::json_str("app")),
-            ("build", base_codec::json_str(build)),
-            ("label", base_codec::json_str("")),
-            ("sign_key", base_codec::json_null()),
-            ("personal", base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(sub)])), ("later", base_codec::json_bool(true))])),
-          ])
+          personal_later_hello(sub, build)
         } else {
           let fs : Array[(String, base_codec::Json)] = [
             ("t", base_codec::json_str("hello")),
@@ -434,14 +467,20 @@ fn ClientCore::personal_approved_now_k(
   }
   let fence = self.personal_fence()
   match y.bound_personal {
-    Some((ws, root)) => {
+    Some(approval) => {
+      let root = personal_root_of(chain)
+      let confirmed_by = if approval.candidates.is_some() {
+        match by { Some(id) => Some([id]); None => return k(Err(self.personal_outside_err())) }
+      } else {
+        None
+      }
       self.in_personal_turn(fn(done : () -> Unit) -> Unit {
-        if !self.pair_current(y) || !self.pair_personal_root_stands(ws, root) || personal_root_of(chain) != root {
+        if !self.pair_current(y) || !self.pair_personal_scope_stands(approval) || approval.root.unwrap_or(root) != root {
           done()
           k(Err(self.personal_outside_err()))
           return
         }
-        self.personal_joined_in_turn_k(fence, chain, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+        self.personal_joined_in_turn_k(fence, chain, confirmed_by, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
           done()
           k(r)
         })
@@ -697,7 +736,7 @@ fn ClientCore::personal_gone_roots(self : ClientCore, y : PairTry, results : Arr
           Some(rs) => match base_codec::json_get(rs, sub) {
             Some(base_codec::Json::Str(root)) => {
               match y.bound_personal {
-                Some((_, bound)) => if root != bound { continue }
+                Some(approval) => if root != approval.root.unwrap_or(root) { continue }
                 None => ()
               }
               if !roots.contains(root) {
@@ -733,7 +772,7 @@ fn ClientCore::personal_signed_look_k(
   // (only while that try is the one going and still waits for it: a look landing after its wait ended pins nothing)
   let still = fn() -> Bool {
     waited() && self.pair_current(y) && match y.bound_personal {
-      Some((ws, root)) => self.pair_personal_root_stands(ws, root)
+      Some(approval) => self.pair_personal_scope_stands(approval)
       None => true
     }
   }

@@ -155,8 +155,8 @@ struct PairTry {
   mut on_signed : Option[(String) -> Unit]
   // a try into the person's own lock (`personalBegin`), None for one into workspaces' locks
   mut personal : Option[PairTryPersonal]
-  // A workspace that needs this person's verified root, alongside ordinary workspace credentials.
-  bound_personal : Option[(String, String)]
+  // Personal approval requested alongside ordinary workspace credentials.
+  bound_personal : Option[PairPersonalScope]
   // a try of a workspace root's confirmation (`lock.adoptNewRoot`, `cc_lock_adopt.pion`)
   mut adopt : Option[PairAdopt]
 }
@@ -259,15 +259,23 @@ fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHos
       }
     }
     if y.bound_personal.is_none() && got.length() == 0 {
-      let first = match failures.get(fks[0]) {
-        Some(f) => f.message
-        None => "no credential"
+      let first = if fks.length() == 0 {
+        "no credential"
+      } else {
+        match failures.get(fks[0]) {
+          Some(f) => f.message
+          None => "no credential"
+        }
       }
       self.pair_fail(y, first)
       return
     }
     self.pair_changed()
     self.pair_search(y, host, got, sign_key, carried_key)
+  }
+  if workspaces.length() == 0 {
+    after_all()
+    return
   }
   for ws in workspaces {
     let answered = [false]
@@ -354,7 +362,7 @@ fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got 
   y.on_signed = None
   self.pair.moved_hook = Some(fn(ws : String) -> Unit {
     // (the try that set it, only)
-    let bound = match y.bound_personal { Some((from, _)) => from == ws; None => false }
+    let bound = match y.bound_personal { Some(approval) => approval.workspace == ws; None => false }
     if !self.pair_current(y) || !y.searching || (!bound && !y.workspaces.contains(ws)) {
       return
     }
@@ -975,6 +983,17 @@ fn ClientCore::pair_try_one_k(
             None => ()
           }
           None => ()
+        }
+        match base_codec::json_get(m.hello, "personal") {
+          Some(personal) if y.bound_personal.is_some() && pair_jtrue(personal, "later") =>
+          match self.pair_combined_later(y) {
+            Some(later) => confirm.push(("later", later))
+            None => {
+              k(PairTried::Ended(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+              return
+            }
+          }
+          _ => ()
         }
         match y.hello {
           Some(checked) => match checked.later {
