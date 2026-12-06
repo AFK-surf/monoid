@@ -211,11 +211,24 @@ fn dec_profile_usable_with(db : sql_db::Db, prof : station_drivers::Profile, at 
   !station_drivers::quota_unavailable(health) && station_drivers::quota_used_max(health.quota, now_ms) < 100
 }
 
-fn dec_profile_usable(w : World, db : sql_db::Db, data : String, p : base_codec::Json, ws : Option[Option[String]]) -> Bool {
+fn dec_profile_usable_in(
+  cfg : base_codec::Json,
+  home : Option[String],
+  db : sql_db::Db,
+  data : String,
+  p : base_codec::Json,
+  ws : Option[Option[String]],
+  now : Int64,
+) -> Bool {
   let at = match ws { Some(a) => a; None => return true }
   let id = field(p, "id")
-  let prof = match profile_config(w, data, id, field(p, "runtime")) { Ok(x) => x; Err(_) => return false }
-  dec_profile_usable_with(db, prof, at, home_workspace(w, data), clock_now_ms(w))
+  let prof = match parse_profile_config(cfg, data, id, field(p, "runtime")) { Ok(x) => x; Err(_) => return false }
+  dec_profile_usable_with(db, prof, at, home, now)
+}
+
+fn dec_profile_usable(w : World, db : sql_db::Db, data : String, p : base_codec::Json, ws : Option[Option[String]]) -> Bool {
+  let cfg = disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())
+  dec_profile_usable_in(cfg, home_workspace(w, data), db, data, p, ws, clock_now_ms(w))
 }
 
 fn dec_models_list(w : World, db : sql_db::Db, data : String, ws : Option[Option[String]] = None) -> Array[base_codec::Json] {

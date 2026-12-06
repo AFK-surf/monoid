@@ -560,6 +560,35 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
             }
             Some(PublishOverview) => if serving { publish(); owner.comma_bridge.push_metadata_all() }
+            Some(CatalogRepriced(keys_raw)) => {
+              let rows : Array[base_codec::Json] = []
+              for k in keys_raw.split("\n") {
+                if k != "" {
+                  rows.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(k))]))
+                }
+              }
+              if rows.length() > 0 { remoting.events.changed(rows) }
+              if serving { publish() }
+            }
+            Some(CatalogNewModels(keys_raw)) => {
+              let keys : Array[String] = []
+              for k in keys_raw.split("\n") {
+                if k != "" { keys.push(k) }
+              }
+              for item in catalog_new_model_profiles(db, data, keys) {
+                let (pid, p) = item
+                if is_borrowed(p) && field(prop(p, "access"), "kind") == "subscription" {
+                  let _ = profiles.submit(AskHost(pid, false), None)
+                } else if claude_subscription(p) && !(prop(p, "machine") is Bool(true)) {
+                  let _ = profiles.check(w, pid, home_of_profile(data, p), false, None)
+                } else {
+                  let (ticket, before) = profiles.tokens.begin_check(pid)
+                  if !profiles.submit(CheckAny(pid, base_codec::json_stringify(p), false, ticket, ""), None) {
+                    profiles.tokens.undo_check(pid, before)
+                  }
+                }
+              }
+            }
             Some(DeleteConnectFinish(done)) => { directory_soon(moves); publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins)) }
             Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
               let due_ws : Array[String] = []
