@@ -3,6 +3,55 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 
 export function registerCoreTests(openDb, getPion, putChat, writes) {
+  for (const change of ["station order", "workspace role"]) {
+    test("an active profiles subscription follows " + change, async () => {
+      const sql = openDb("profiles-" + change + ".db");
+      try {
+        const pion = getPion();
+        await pion.open(sql);
+        const workspace = "01J5N8Y2R4N7SZ6EM8KJQRXDC8";
+        const email = "lin@example.com";
+        const ids = ["oak", "ash"];
+        const roster = (rev, stations, role) => ({
+          id: workspace, rev, role, name: "Example", stations: stations.map(id => ({ id, name: id })),
+        });
+        sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify(roster(1, ids, "member"))]);
+        sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
+          user: { sub: "s1", email }, workspaces: [{ id: workspace, role: "member" }],
+        })]);
+        for (const id of ids) {
+          sql.run("INSERT INTO station(address,kind,json) VALUES (?,'overview',?)", [workspace + "/" + id, JSON.stringify({
+            id, name: id, online: true, profiles: [{ id: "c1", name: "Account", email, runtime: "claude", enabled: true, access: { kind: "subscription" } }],
+          })]);
+        }
+        await pion.call(sql, "budget.open", { workspace, station: workspace + "/oak", email, sub: "s1", openAccount: true, startMs: 60_000 });
+        const subscribe = { topic: "profiles", scope: workspace };
+        const first = (await pion.call(sql, "core.wire", { msg: { id: 1, subscribe } })).value;
+        const read = value => change === "station order" ? value.items[0].station : value.manages;
+        const expected = change === "station order" ? ids.map(id => workspace + "/" + id) : [false, true];
+        assert.equal(read(first), expected[0]);
+        const keptRows = () => sql.all("SELECT address, key, rows FROM profile_row ORDER BY address, key");
+        const kept = keptRows();
+        assert.equal(kept.length, 2);
+        pion.ran = [];
+        const next = change === "station order" ? roster(2, [...ids].reverse(), "member") : roster(2, ids, "admin");
+        const frames = await pion.call(sql, "budget.cloudWorkspace", { value: next });
+        frames.push(...await pion.call(sql, "budget.advance", { ms: 0 }));
+        let current = first;
+        for (const f of frames.filter(f => f.id === 1)) {
+          current = f.value ?? await pion.call(sql, "collections.applyKeyed", { value: current, ops: f.delta });
+        }
+        assert.equal(read(current), expected[1], "the original subscription follows " + change + " in the same turn");
+        if (change === "station order") {
+          assert.ok(writes(pion.ran).every(q => !/\bprofile_row\b/.test(q)), "reordering changes only the roster projection");
+          assert.deepEqual(keptRows(), kept);
+        }
+      } finally {
+        sql.close();
+      }
+    });
+  }
+
   for (const change of ["language", "joined"]) {
     test("an existing static profiles subscription follows " + change + " immediately", async () => {
       const sql = openDb("static-profiles-" + change + ".db");
