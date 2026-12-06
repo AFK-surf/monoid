@@ -31,11 +31,13 @@ int upkeep_write_private(const char *path, const char *bytes, int length) {
     wchar_t *wpath = sf_to_wide(path);
     if (!wpath) return 0;
     size_t n = strlen(path);
-    char *tmp = (char *)malloc(n + 40);
+    char *tmp = (char *)malloc(n + 48);
     if (!tmp) { free(wpath); return 0; }
     DWORD pid = GetCurrentProcessId();
+    static volatile LONG64 sf_win_tmp_seq = 0;
     for (int tries = 0; tries < 16; ++tries) {
-        snprintf(tmp, n + 40, "%s.%lu.%d.tmp", path, (unsigned long)pid, tries);
+        unsigned long long seq = (unsigned long long)InterlockedIncrement64(&sf_win_tmp_seq);
+        snprintf(tmp, n + 48, "%s.%lu.%llu.tmp", path, (unsigned long)pid, seq);
         wchar_t *wtmp = sf_to_wide(tmp);
         if (!wtmp) break;
         HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -112,10 +114,12 @@ void upkeep_config_unlock(void) { ReleaseSRWLockExclusive(&upkeep_config_mutex);
 int upkeep_write_private(const char *path, const char *bytes, int length) {
     if (!path || !bytes || length < 0) return 0;
     size_t n = strlen(path);
-    char *tmp = malloc(n + 32);
+    char *tmp = malloc(n + 48);
     if (!tmp) return 0;
+    static unsigned long long sf_posix_tmp_seq = 0;
     for (int tries = 0; tries < 16; ++tries) {
-        snprintf(tmp, n + 32, "%s.%d.%d.tmp", path, (int)getpid(), tries);
+        unsigned long long seq = __atomic_add_fetch(&sf_posix_tmp_seq, 1ULL, __ATOMIC_RELAXED);
+        snprintf(tmp, n + 48, "%s.%d.%llu.tmp", path, (int)getpid(), seq);
         int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (fd < 0) { if (errno == EEXIST) continue; break; }
         int ok = 1;

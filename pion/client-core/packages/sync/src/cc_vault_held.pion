@@ -142,10 +142,11 @@ fn VaultMem::new() -> VaultMem {
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
-pub fn ClientCore::set_vault_host(self : ClientCore, host : VaultHost) -> Unit {
+pub fn ClientCore::set_vault_host(self : ClientCore, host : VaultHost, on_box_read : () -> Unit = fn() {}) -> Unit {
   self.vault.host = Some(host)
   // (its box key's public half read now, nobody asked: one that cannot be read is none this run, not kept as none)
   host.storage_get(VAULT_BOX_PUB, fn(r : Result[Option[Bytes], String]) -> Unit {
+    on_box_read()
     // (a box key made meanwhile, `vault_ensure_box_k`, stays: this read is older than it)
     match self.vault.box {
       Some(Some(_)) => return

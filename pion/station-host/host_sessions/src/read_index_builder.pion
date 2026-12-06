@@ -22,6 +22,7 @@ let KEY_ARCHIVE_POLICY : String = "\u{0}archive_policy"
 let KEY_LEGACY_SAID : String = "\u{0}legacy_said"
 let KEY_LEGACY_LOGIN : String = "\u{0}legacy_login"
 let KEY_WORKSPACE_UP : String = "\u{0}workspace_up"
+let KEY_ARCHIVE_MARKS : String = "\u{0}archive_marks"
 let KEY_SESSION_BINDINGS : String = "\u{0}session_bindings"
 let KEY_SESSION_LIST : String = "\u{0}session_list"
 let KEY_SESSION_DIR : String = "\u{0}session_dir"
@@ -152,7 +153,7 @@ fn ReadIndexBuilder::enqueue_keys(self : ReadIndexBuilder, keys : Array[String])
   for k in keys {
     if !p.contains(k) {
       p.set(k, true)
-      if k.starts_with(KEY_SESSION_PREFIX) {
+      if k.starts_with(KEY_SESSION_PREFIX) || k.starts_with(KEY_CHAT_PREFIX) || k.starts_with(KEY_LATEST_THREAD_PREFIX) {
         if !q.contains(k) { q.push(k) }
       } else if k.starts_with(KEY_SAID_PREFIX) {
         if !sq.contains(k) { sq.push(k) }
@@ -267,7 +268,7 @@ pub fn ReadIndexBuilder::try_register_waiter(
   let ch : Channel[Result[Unit, String]] = Channel::new(1)
   if !p.contains(key) {
     p.set(key, true)
-    if key.starts_with(KEY_SESSION_PREFIX) {
+    if key.starts_with(KEY_SESSION_PREFIX) || key.starts_with(KEY_CHAT_PREFIX) || key.starts_with(KEY_LATEST_THREAD_PREFIX) {
       if !q.contains(key) { q.push(key) }
     } else if key.starts_with(KEY_SAID_PREFIX) {
       if !sq.contains(key) { sq.push(key) }
@@ -381,37 +382,10 @@ fn ReadIndexBuilder::prune_cancelled_key(self : ReadIndexBuilder, key : String) 
   }
 }
 
-pub fn ReadIndexBuilder::prepare_session_bindings(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
-  self.wait_key(KEY_SESSION_BINDINGS, cancel)
-}
-
-pub fn ReadIndexBuilder::prepare_session_list(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
-  self.wait_key(KEY_SESSION_LIST, cancel)
-}
-
-pub fn ReadIndexBuilder::prepare_session_directory(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
-  self.wait_key(KEY_SESSION_DIR, cancel)
-}
-
-pub fn ReadIndexBuilder::prepare_session_up_jobs(self : ReadIndexBuilder, sessions : Array[String], cancel : host_runtime::CancelToken) -> Result[Unit, String] {
-  for s in sessions {
-    if s == "" { continue }
-    self.wait_key(KEY_SESSION_PREFIX + s, cancel)?
-  }
-  Ok(())
-}
-
-pub fn ReadIndexBuilder::prepare_session_chat(self : ReadIndexBuilder, sessions : Array[String], cancel : host_runtime::CancelToken) -> Result[Unit, String] {
-  for s in sessions {
-    if s == "" { continue }
-    self.wait_key(KEY_CHAT_PREFIX + s, cancel)?
-  }
-  Ok(())
-}
-
 enum ReadIndexWork {
   NoneWork
   SessionList
+  ArchiveMarks
   SessionBindings
   WorkspaceUp
   SessionUp(String)
@@ -430,6 +404,7 @@ enum ReadIndexWork {
 fn work_key(work : ReadIndexWork) -> String {
   match work {
     SessionList => KEY_SESSION_LIST
+    ArchiveMarks => KEY_ARCHIVE_MARKS
     SessionBindings => KEY_SESSION_BINDINGS
     WorkspaceUp => KEY_WORKSPACE_UP
     SessionUp(s) => KEY_SESSION_PREFIX + s
@@ -445,6 +420,26 @@ fn work_key(work : ReadIndexWork) -> String {
     LegacyLogin => KEY_LEGACY_LOGIN
     NoneWork => ""
   }
+}
+
+fn pick_rr_key(p : Map[String, Bool], q : Array[String], prefix : String) -> Option[String] {
+  let mut picked : Option[String] = None
+  let kept : Array[String] = []
+  for k in q {
+    if !p.contains(k) { continue }
+    if picked.is_none() && k.starts_with(prefix) {
+      picked = Some(k)
+    } else {
+      kept.push(k)
+    }
+  }
+  match picked {
+    Some(pk) => kept.push(pk)
+    None => ()
+  }
+  q.clear()
+  for k in kept { q.push(k) }
+  picked
 }
 
 fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
@@ -487,90 +482,43 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
   }
   let work = if p.contains(KEY_SESSION_LIST) {
     ReadIndexWork::SessionList
+  } else if p.contains(KEY_ARCHIVE_MARKS) {
+    ReadIndexWork::ArchiveMarks
   } else if p.contains(KEY_SESSION_BINDINGS) {
     ReadIndexWork::SessionBindings
   } else if p.contains(KEY_WORKSPACE_UP) {
     ReadIndexWork::WorkspaceUp
   } else {
-    let mut picked : Option[String] = None
-    let kept : Array[String] = []
-    for k in q {
-      if p.contains(k) {
-        if picked.is_none() {
-          picked = Some(k)
-        } else {
-          kept.push(k)
-        }
-      }
-    }
-    match picked {
-      Some(pk) => {
-        kept.push(pk)
-        q.clear()
-        for k in kept { q.push(k) }
-        ReadIndexWork::SessionUp(pk.slice(KEY_SESSION_PREFIX.length(), pk.length()))
-      }
-      None => {
-        q.clear()
-        let mut picked_said : Option[String] = None
-        let kept_said : Array[String] = []
-        for k in sq {
-          if p.contains(k) {
-            if picked_said.is_none() {
-              picked_said = Some(k)
-            } else {
-              kept_said.push(k)
-            }
-          }
-        }
-        match picked_said {
-          Some(pk) => {
-            kept_said.push(pk)
-            sq.clear()
-            for k in kept_said { sq.push(k) }
-            match sql_db::parse_int64_strict(pk.slice(KEY_SAID_PREFIX.length(), pk.length())) {
-              Some(tid) => ReadIndexWork::Said(tid)
-              None => {
-                let _ = p.remove(pk)
-                ReadIndexWork::NoneWork
-              }
-            }
-          }
+    match pick_rr_key(p, q, KEY_SESSION_PREFIX) {
+      Some(pk) => ReadIndexWork::SessionUp(pk.slice(KEY_SESSION_PREFIX.length(), pk.length()))
+      None => match pick_rr_key(p, sq, KEY_SAID_PREFIX) {
+        Some(pk) => match sql_db::parse_int64_strict(pk.slice(KEY_SAID_PREFIX.length(), pk.length())) {
+          Some(tid) => ReadIndexWork::Said(tid)
           None => {
-            sq.clear()
-            let mut found_chat : Option[String] = None
-            let mut found_lt : Option[String] = None
-            for k in p.keys() {
-              if k.starts_with(KEY_CHAT_PREFIX) {
-                found_chat = Some(k.slice(KEY_CHAT_PREFIX.length(), k.length()))
-                break
-              }
-              if found_lt.is_none() && k.starts_with(KEY_LATEST_THREAD_PREFIX) {
-                found_lt = Some(k.slice(KEY_LATEST_THREAD_PREFIX.length(), k.length()))
-              }
-            }
-            match found_chat {
-              Some(cs) => ReadIndexWork::SessionChat(cs)
-              None => match found_lt {
-                Some(ls) => ReadIndexWork::LatestThread(ls)
-                None => if p.contains(KEY_SESSION_DIR) {
-                  ReadIndexWork::SessionDir
-                } else if p.contains(KEY_JOB_ENDS) {
-                  ReadIndexWork::JobEnds
-                } else if p.contains(KEY_WORKSPACE_ACTIVITY) {
-                  ReadIndexWork::WorkspaceActivity
-                } else if p.contains(KEY_AWAKE_WAITS) {
-                  ReadIndexWork::AwakeWaits
-                } else if p.contains(KEY_ARCHIVE_POLICY) {
-                  ReadIndexWork::ArchivePolicy
-                } else if p.contains(KEY_LEGACY_SAID) {
-                  ReadIndexWork::LegacySaid
-                } else if p.contains(KEY_LEGACY_LOGIN) {
-                  ReadIndexWork::LegacyLogin
-                } else {
-                  ReadIndexWork::NoneWork
-                }
-              }
+            let _ = p.remove(pk)
+            ReadIndexWork::NoneWork
+          }
+        }
+        None => match pick_rr_key(p, q, KEY_CHAT_PREFIX) {
+          Some(pk) => ReadIndexWork::SessionChat(pk.slice(KEY_CHAT_PREFIX.length(), pk.length()))
+          None => match pick_rr_key(p, q, KEY_LATEST_THREAD_PREFIX) {
+            Some(pk) => ReadIndexWork::LatestThread(pk.slice(KEY_LATEST_THREAD_PREFIX.length(), pk.length()))
+            None => if p.contains(KEY_SESSION_DIR) {
+              ReadIndexWork::SessionDir
+            } else if p.contains(KEY_JOB_ENDS) {
+              ReadIndexWork::JobEnds
+            } else if p.contains(KEY_WORKSPACE_ACTIVITY) {
+              ReadIndexWork::WorkspaceActivity
+            } else if p.contains(KEY_AWAKE_WAITS) {
+              ReadIndexWork::AwakeWaits
+            } else if p.contains(KEY_ARCHIVE_POLICY) {
+              ReadIndexWork::ArchivePolicy
+            } else if p.contains(KEY_LEGACY_SAID) {
+              ReadIndexWork::LegacySaid
+            } else if p.contains(KEY_LEGACY_LOGIN) {
+              ReadIndexWork::LegacyLogin
+            } else {
+              ReadIndexWork::NoneWork
             }
           }
         }
@@ -606,7 +554,7 @@ fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexW
     let _ = waiter.done.send(result)
   }
   match work {
-    SessionBindings => {
+    SessionBindings | ArchiveMarks => {
       if result.is_ok() {
         let _ = AUTOARCHIVE_BINDINGS_GEN.fetch_add(1)
       } else {
@@ -655,6 +603,12 @@ fn ReadIndexBuilder::run_work_with(
   }
   let stepped = match work {
     SessionList => builders_index::session_list_step(db, limit=64)
+    ArchiveMarks => {
+      match station_store::install_archive_mark_index(db) {
+        Ok(_) => builders_core::archive_marks_step(db, limit=64)
+        Err(e) => Err(builders_core::StepError::Sql(e))
+      }
+    }
     SessionBindings => builders_core::session_bindings_step(db, limit=64)
     WorkspaceUp => {
       match station_store::install_workspace_up_jobs(db) {

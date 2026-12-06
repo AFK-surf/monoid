@@ -311,6 +311,21 @@ fn models_used_by(db : sql_db::Db, created_by : String, since : Int64) -> Result
   Ok(out)
 }
 
+/// The effort `created_by` started most of their chats here on `(runtime, model)` with lately
+/// (`station/src/sessions/opened.ts` `usualEffort`), or None when they named none.
+fn usual_effort(
+  db : sql_db::Db,
+  created_by : String,
+  runtime : String,
+  model : Option[String],
+  now : Int64,
+) -> Result[Option[String], sql_db::SqlError] {
+  if created_by == "" || runtime == "" { return Ok(None) }
+  let has_idx = db.has_schema("index", "sessions_efforts").unwrap_or(false)
+  let rows = station_store::efforts_used_by_db(db, has_idx, created_by, runtime, model, now - MODEL_CHOICE_USED_WITHIN_MS)?
+  if rows.length() > 0 { Ok(Some(rows[0].effort)) } else { Ok(None) }
+}
+
 /// Chooses the runtime and model for a chat opened here when the caller named no model (`opened.ts` `chosenHere`).
 fn chosen_here(
   db : sql_db::Db,

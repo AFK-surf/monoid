@@ -307,6 +307,7 @@ fn resolve_due_refill(
 //   `GO_ON_AFTER_OVERLOADED` for overloaded retrying waits).
 fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
   let mut freed = owner.cmft.settle(w, now_mono_ms)
+  for rkey in owner.cmft.take_reopen() { cmft_reopen(owner, rkey) }
   if cmft_turns_tick(w, db, owner, now_mono_ms) { freed = true }
   if tiers_expired(w, owner, now_mono_ms) { freed = true }
   if freed { match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () } }

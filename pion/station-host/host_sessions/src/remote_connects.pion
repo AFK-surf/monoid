@@ -195,16 +195,18 @@ fn remote_inbound(local : String, workspace : String, surface : String, kind : S
         Arr(fs) if fs.length() > 0 => base_codec::json_stringify(base_codec::json_arr(fs))
         _ => ""
       }
+      let explicit_rt = field(prop(m, "model"), "runtime")
+      let explicit_m = field(prop(m, "model"), "model")
       Ok(Some(host_connects::ConnectInboundEvent::{
         kind, connect_id: local, workspace, surface, channel: field(m, "channel"),
         thread_ts: optional(field(m, "threadTs")).unwrap_or(field(m, "ts")), message_ts: field(m, "ts"), author: field(m, "user"),
-        text: field(m, "text"), is_mention: addressed, bind_runtime, bind_profile, attachments: None, ack: None, files_json,
+        text: field(m, "text"), is_mention: addressed, bind_runtime, bind_profile, explicit_runtime: explicit_rt, explicit_model: explicit_m, attachments: None, ack: None, files_json,
       }))
     }
     "changed" => Ok(Some(host_connects::ConnectInboundEvent::{
       kind: "slack-edit", connect_id: local, workspace, surface, channel: field(event, "channel"),
       thread_ts: field(event, "threadTs"), message_ts: field(event, "ts"), author: "", text: field(event, "text"),
-      is_mention: false, bind_runtime, bind_profile, attachments: None, ack: None, files_json: "",
+      is_mention: false, bind_runtime, bind_profile, explicit_runtime: "", explicit_model: "", attachments: None, ack: None, files_json: "",
     }))
     // (the connect's own notice, for its station's echo of a proposal: nothing for a chat here)
     "ownNotice" => Ok(None)
@@ -379,15 +381,15 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       return
     }
     if kind == "stop" {
-      let keys = self.db.all("SELECT m.session FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.connect=?1 AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(s.ws,?4)=?4 AND m.left_at IS NULL LIMIT 200",args)
-      match keys {
-        Ok(rows) => { for row in rows { let _ = stop_session(w,self.db,owner,text_column(row,"session")) } }
-        Err(e) => {
-          if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
-          return
+      match stop_remote_connect_sessions(self.db, owner, self.jobs, local, channel, thread, req.workspace, clock_now_ms(w), fn(key : String) -> Result[Unit, (Int, String)] {
+        match post_session_notice(w, self.db, owner.data, key, "station.notice.stopped") {
+          Err(e) => Err((500, e.message))
+          Ok(_) => Ok(())
         }
+      }) {
+        Ok(()) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None)))
+        Err((busy, msg)) => if from_hub && busy { req.retry_hub_event(msg) } else { req.answer(Err(msg)) }
       }
-      req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None)))
       return
     }
     if kind == "loginCode" {
@@ -413,7 +415,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         Err(e) => { req.answer(Err(e)); return }
       }
       let scoped_surf = surface + "@" + (if req.workspace != "" { req.workspace } else { local })
-      apply_connect_stop_in_db(w, self.db, owner, local, surface, scoped_surf, field(ev, "channel"), field(ev, "threadTs"), field(ev, "ts"), req.workspace, home_ws)
+      apply_connect_stop_in_db(w, self.db, owner, self.jobs, local, surface, scoped_surf, field(ev, "channel"), field(ev, "threadTs"), field(ev, "ts"), req.workspace, home_ws)
       req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
       return
     }
@@ -446,7 +448,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
 
 /// remote.ts `RemoteSurface.post`/`edit`: a chat's post or edit in a thread of another station's connect, made by that
 /// station (`connect.call` `post` or `edit` with Node's arguments). Refuses before sending any RPC if workspace mismatches.
-fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "") -> Option[Result[String, String]] {
+fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None) -> Option[Result[String, String]] {
   let (station, d) = match remote_connect_of(data, local) { Some(r) => r; None => return None }
   let route_ws = field(d, "workspace")
   if route_ws == "" || want_ws == "" || route_ws != want_ws { return Some(Err("remote connect workspace mismatch")) }
@@ -454,7 +456,9 @@ fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mes
   let here = field(remote_connects_here(data), "station")
   let (id, origin) = connect_known_of(local, here)
   let connect_ref = base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])
-  let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
+  let thread_fields : Array[(String, base_codec::Json)] = [("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))]
+  match reply_to { Some(rt) if rt != "" => thread_fields.push(("replyTo", base_codec::json_str(rt))); _ => () }
+  let thread = base_codec::json_obj(thread_fields)
   let card = match card_raw { Some(c) => match base_codec::json_parse(c) { Ok(v) => v; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
   match edit_ts {
     Some(ets) if ets != "" => {

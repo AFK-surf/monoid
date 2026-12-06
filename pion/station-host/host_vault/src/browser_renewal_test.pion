@@ -15,7 +15,7 @@ test "an old vault database accepts its first browser grant request after upgrad
     Err(e) => panic(e)
   }
   let item = Item::{listing,filename:"",username:"",owner:"",value:"",lasts:"",secret:base_codec::json_null()}
-  let request = UseRequest::{id:"first",item:"item",mode:"browser",hosts:[],reason:"test",command:""}
+  let request = UseRequest::{id:"first",item:"item",mode:"browser",hosts:[],reason:"test",command:"",timeout:("idle",3600)}
   let saved = db.tx_err(fn(tx : sql_db::Db) -> Result[Unit,GrantError] {
     insert_request(tx,"w1","s1","v1",item,request,"public-box",100L)
   },storage)
@@ -68,7 +68,7 @@ test "sealed browser renewal is readable by the vault member and consumed only w
     Err(e) => panic(grant_error(e))
   }
   debug_assert(opened == "{\"cookies\":\"refreshed sign-in fixture\"}","the app's existing decryption context reads the updated cookies")
-  let q = UseRequest::{id:"r2",item:"i1",mode:"browser",hosts:[],reason:"test",command:""}
+  let q = UseRequest::{id:"r2",item:"i1",mode:"browser",hosts:[],reason:"test",command:"",timeout:("idle",3600)}
   debug_assert(actor.request_locked(caller,"w1","v1",q,201L,fn(_ : String,_ : String,_ : String) -> Bool { true }).is_ok(),"the next request carries the update")
   let row = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id='r2'",[]) { Ok(Some(row)) => row; _ => panic("no next request") }
   let request = match from_row(row,"body") { Ok(doc) => doc; Err(e) => panic(grant_error(e)) }

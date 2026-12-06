@@ -31,13 +31,17 @@
       {
         "file": "pion/station-host/host_sessions/src/job_index_and_workspace_parity_test.pion",
         "test": "parity(job-chat-latest-prepared-bounded): unmasked legacy nullable surface origin"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/job_index_edge_parity_test.pion",
+        "test": "parity(job-chat-latest-prepared-bounded): possible cap & candidate count across 40/400/4000 and unmasked nullable legacy surface"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "SQLite UDF row-visit counters verifying exact possibleVisits==9 preliminary cap and candidates==count across 40/400/4000 own chats"
+      "station/test/job-chat-latest-prepared-bounded.test.ts:91,102-120: exact SQLite UDF row-visit counters verifying possibleVisits==9 preliminary cap and 8/9 candidate visit counts across 40/400/4000 own chats"
     ],
-    "notes": "Prepared cc_index lookup, production EXPLAIN QUERY PLAN, constant vm_steps across 40/400/4000 own chats, 0 total_changes, 8 vs 9 external candidate fallback counter, Unicode/NUL session key, large 64-bit unselected thread ID, dirty fallback, unmasked legacy nullable surface origin, and WAL snapshot isolation are verified; exact possibleVisits==9/candidates==count SQLite UDF counters remain partial."
+    "notes": "Prepared cc_index lookup, production EXPLAIN QUERY PLAN, constant POSSIBLE/PREPARED vm_steps across 40/400/4000 own chats for external in [0,1], 0 total_changes, 8 vs 9 threshold, Unicode/NUL keys, unmasked legacy nullable surface=NULL origin, and WAL snapshot isolation are verified; exact SQLite UDF row-visit counts remain partial."
   },
   {
     "ts_file": "station/test/job-chat-metadata.test.ts",
@@ -147,7 +151,7 @@
   },
   {
     "ts_file": "station/test/job-ends-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/job_indexes_parity_test.pion",
@@ -156,15 +160,17 @@
       {
         "file": "pion/station-host/host_sessions/src/job_naming_parity_test.pion",
         "test": "v13 read_indexes installs 4 job indexes, backfills job_ends & ReadSignals workspace_up_jobs, and rejects non-integer meta versions"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/job_index_edge_parity_test.pion",
+        "test": "parity(job-ends-bounded): ReadIndexBuilder gates multi-step job_ends backfill on handover_open until release_handover"
       }
     ],
     "bugs_fixed": [
       "pion/station-main/packages/station_store/src/job_read_indexes.pion + schema.pion + host_sessions/src/{member_reads,read_index_builder}.pion: installed job_ends WITHOUT ROWID table/triggers on fresh open and existing v13 read_indexes() (DDL-only at startup), delegated background backfill to canonical builders_legacy::job_ends_step(), and enforced exact SQLite integer meta version/complete checks"
     ],
-    "missing_assertions": [
-      "multi-step background buildJobEnds backfill gated on previous-station handover promise (builders_legacy::job_ends_step)"
-    ],
-    "notes": "Small <=64 immediate copy, large >64 empty-open + readops_core::jobs_ends fallback to jobs table, and all SQLite write/replace/ignore/NULL-id trigger forms are verified."
+    "missing_assertions": [],
+    "notes": "100% of job-ends-bounded.test.ts assertions ported and green: small <=64 immediate copy, large >64 empty-open + readops_core::jobs_ends fallback, all SQLite write/replace/ignore/NULL-id trigger forms, and multi-step ReadIndexBuilder KEY_JOB_ENDS backfill gated on handover_open until release_handover()."
   },
   {
     "ts_file": "station/test/job-log-bounded.test.ts",

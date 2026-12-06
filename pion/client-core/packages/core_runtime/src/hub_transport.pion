@@ -125,5 +125,6 @@ fn wrap_hub_station(
   mesh_standby=Some(fn() -> Bool { ctrl.standby() }),
   mesh_hold_k=Some(fn(reason : String, body : ((effect::Exit[Unit]) -> Unit) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
     ctrl.with_hold_k(reason, body, k)
-  }))
+  }),
+  trace_fence=fn(headers) { ctrl.trace_fence(headers) })
 }

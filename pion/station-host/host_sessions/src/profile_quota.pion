@@ -597,7 +597,13 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
 
   if kind == "anthropic-api" { return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now)) }
   if kind == "env" { return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.envUnsupported", [])), now)) }
-  if kind == "service" { return base_codec::json_obj(make_quota("unsupported", [], None, now)) }
+  if kind == "service" {
+    if field(access, "service") == "colab" {
+      let urls = colab_urls_for(w)
+      return colab_quota_with(w, stop, home, urls, words, now)
+    }
+    return base_codec::json_obj(make_quota("unsupported", [], None, now))
+  }
 
   if kind == "subscription" {
     match runtime {

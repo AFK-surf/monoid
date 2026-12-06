@@ -19,6 +19,35 @@ pub let CURRENT_HOST : String = "https://app.still.fail"
 
 let OFF_LOGS_MAX : Int = 4
 
+// Authoritative per-data-dir monotonic home-workspace generation, bumped atomically whenever
+// `CloudStore` opens, reloads (`reload_state_if_changed` / `reload`), or saves (`save_state`)
+// a different `state.workspace` so readers detect A -> B -> A home transitions with zero
+// intermediate sampling.
+let HOME_WS_STATE : Mutex[Map[String, (String, Int64)]] = Mutex::new(Map::new())
+
+fn record_home_ws_for(data : String, ws : String) -> Unit {
+  let m = HOME_WS_STATE.lock()
+  match m.get(data) {
+    Some((prev_ws, prev_gen)) => {
+      if prev_ws != ws {
+        m.set(data, (ws, prev_gen + 1L))
+      }
+    }
+    None => m.set(data, (ws, 1L))
+  }
+  HOME_WS_STATE.unlock()
+}
+
+pub fn home_workspace_gen(data : String) -> Int64 {
+  let m = HOME_WS_STATE.lock()
+  let g = match m.get(data) {
+    Some((_, gen)) => gen
+    None => 0L
+  }
+  HOME_WS_STATE.unlock()
+  g
+}
+
 // ── Types ──
 
 pub struct Revocation {
@@ -1074,7 +1103,13 @@ pub fn read_state(data : String, fs : CloudFs, sep : String = "/") -> Result[Opt
 }
 
 pub fn write_state(data : String, s : CloudState, fs : CloudFs, sep : String = "/") -> Result[Unit, String] {
-  (fs.write_private_text)(state_path(data, sep=sep), serialize_cloud_state(s))
+  match (fs.write_private_text)(state_path(data, sep=sep), serialize_cloud_state(s)) {
+    Ok(_) => {
+      record_home_ws_for(data, s.workspace)
+      Ok(())
+    }
+    Err(e) => Err(e)
+  }
 }
 
 pub fn read_pending_lock(
@@ -1564,6 +1599,7 @@ pub fn CloudStore::open(
     joined_lock_raw: initial_joined_lock_raw,
     on_person_chains_saved: None,
   }
+  record_home_ws_for(data, match state { Some(s) => s.workspace; None => "" })
   store
 }
 
@@ -1595,6 +1631,7 @@ pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
     None => None
   }
   self.state = next_state
+  record_home_ws_for(self.data, next_ws.unwrap_or(""))
   if prev_ws != next_ws {
     self.home_plane = None
     self.peers_current = false
@@ -1728,6 +1765,7 @@ pub fn CloudStore::reload(self : CloudStore) -> Bool {
     None => None
   }
   self.state = next_state
+  record_home_ws_for(self.data, next_ws.unwrap_or(""))
   let lp = lock_path(self.data, sep=self.sep)
   let home_state = read_lock_file_state(lp, self.fs)
   self.cached_lock_raw = home_state
@@ -3359,6 +3397,7 @@ pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
       match (self.fs.write_private_text)(state_path(self.data, sep=self.sep), body) {
         Ok(_) => {
           self.last_cloud_raw = Some(body)
+          record_home_ws_for(self.data, s.workspace)
           Ok(())
         }
         Err(e) => Err(e)

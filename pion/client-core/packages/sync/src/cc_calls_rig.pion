@@ -348,6 +348,7 @@ fn ClientCore::rig_call_k(
     asked[0] = None
     k(r)
   }
+  let headers = self.trace_call_headers(headers)
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // (looked at again as its task runs: what moved on before it went sends nothing)
     match stop() {

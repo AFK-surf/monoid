@@ -15,6 +15,19 @@ import "station_jobs"
 // Each session's restore by key: "" while one runs, else why the last one failed (said by the next turn, once).
 let RESTORES : Mutex[Map[String,String]] = Mutex::new(Map::new())
 
+fn settle_restore_state(key : String, result : Result[Unit,String]) -> Option[String] {
+  let left = RESTORES.lock()
+  let err_out = match result {
+    Ok(_) => { let _ = left.remove(key); None }
+    Err(e) => {
+      left.set(key,"restoring the archived workspace: " + e)
+      Some(e)
+    }
+  }
+  RESTORES.unlock()
+  err_out
+}
+
 // A restore of `key`'s files begun unless one runs: on a thread of the sessions actor's scope, once it holds the
 // session's room (whoever holds it now, a maintenance pass packing it, a command in it, let go first), told back to
 // the actor by `Release`, which hands the session what waited for it.
@@ -36,15 +49,10 @@ fn begin_restore(w : World, s : Scope, owner : TurnOwner, key : String) -> Unit 
       leased = rooms.start_restore(key)
     }
     let result = if leased { host_upkeep::restore_session(w,stop,data,key) } else { Err("station stopping") }
-    let left = RESTORES.lock()
-    match result {
-      Ok(_) => { let _ = left.remove(key) }
-      Err(e) => {
-        io_eprintln(w,"an archived session's files not restored: " + key + ": " + e)
-        left.set(key,"restoring the archived workspace: " + e)
-      }
+    match settle_restore_state(key, result) {
+      Some(e) => io_eprintln(w,"an archived session's files not restored: " + key + ": " + e)
+      None => ()
     }
-    RESTORES.unlock()
     if leased { if box.send(Request::Release(key)) { wake() } else { rooms.end(key) } }
   })
 }

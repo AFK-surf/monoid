@@ -286,10 +286,8 @@ pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : St
   if kind == "service" {
     let svc = field(access, "service")
     if svc == "colab" {
-      if fs_exists(w, home + "/colab-auth.json") {
-        return check_result(w, "ok", words.tr("station.profile.signedIn", []), None, None)
-      }
-      return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)
+      let urls = colab_urls_for(w)
+      return colab_check_with(w, stop, home, urls, words, clock_now_ms(w))
     }
     return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None)
   }

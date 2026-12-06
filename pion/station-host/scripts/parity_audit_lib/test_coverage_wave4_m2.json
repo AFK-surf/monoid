@@ -96,9 +96,10 @@
         "station_cloud/src/state.pion: hardened cloud_hub_field to validate non-empty url and non-empty trimmed workspaces, wired cloud_hub_field into serialize_cloud_state so invalid/empty hub is dropped on write, and updated read_state invalid-JSON error to include path and encryption hint without leaking file contents"
       ],
       "missing_assertions": [
-        "Node fs.watch EMFILE error recovery (Pion reloads via reload_state_if_changed without fs.watch) and HTTP cloud routing config-document isolation"
+        "station/test/cloud-state.test.ts:71-84 Cloud.reload() notifies listeners on state change",
+        "station/test/cloud-state.test.ts:116-131 corrupt cloud.json / missing dir marks MeshTransport.eligible false"
       ],
-      "notes": "CloudStore hub read/write validation, encrypted/invalid JSON redaction, reload_state_if_changed dedup, membership(ws) vs memberships() consistency (home/waiting/chosen/other/missing + removed_at), workspace_emoji/icon persistence, and peer refusal paths verified in station_cloud and station_mesh; Node fs.watch EMFILE and HTTP cloud route config-document test remain partial."
+      "notes": "CloudStore hub read/write validation, encrypted/invalid JSON redaction, reload_state_if_changed dedup, membership(ws) vs memberships() consistency, workspace_emoji/icon persistence, peer refusal paths, and supplied CloudEntry config-document isolation verified; Node fs.watch EMFILE (lines 71-84) is Node-only as Pion reloads via reload_state_if_changed without fs.watch."
     },
     {
       "ts_file": "station/test/cloud-transport.test.ts",
@@ -233,16 +234,29 @@
     },
     {
       "ts_file": "station/test/colab-service.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "PKCE authorize URL generation, code extraction, and station-browser callback capture",
-        "exchangeColabCode rejecting partial OAuth scope missing colaboratory",
-        "Token refresh, invalid_grant signedOut transition, and ccu-info XSSI stripping + 401 retry",
-        "Accounts.newLogin({ service: 'colab' }) end-to-end profile creation, check, and quota read, plus LoginManager.attach auto-capture from station browser tab"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/colab_config_rows_parity_test.pion",
+          "test": "parity(colab-service): PKCE authorize URL, code extraction, callback capture, and share refusal"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/colab_config_rows_parity_test.pion",
+          "test": "parity(colab-service): scope rejection, atomic 0600 tightening, write error propagation, refresh-only auth, ccu-info XSSI + 401 retry, and invalid_grant signedOut"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-profiles-service.test.ts",
+          "test": "blackbox HTTP: service profiles preserve runtime:null in /overview and dispatch check/quota to service adapter"
+        }
       ],
-      "notes": "Colab OAuth/PKCE/refresh/quota and browser callback login flow tests are not yet ported to Pion."
+      "bugs_fixed": [
+        "Added production Google Colab OAuth2 PKCE + token refresh + /tun/m/ccu-info adapter in pion/station-host/host_sessions/src/colab_service.pion and wired it into profile_check.pion and profile_quota.pion"
+      ],
+      "missing_assertions": [
+        "station/test/colab-service.test.ts:259-360 Accounts.newLogin({ service: 'colab' }) end-to-end HTTP login flow",
+        "station/test/colab-service.test.ts:362-415 HTTP profile/share/login routes end-to-end with mock Colab server"
+      ],
+      "notes": "PKCE authorize URL, code extraction, callback URL capture, partial-scope rejection, 0600 colab-auth.json persistence, near-expiry token refresh, ccu-info XSSI stripping + X-Colab-Client-Agent + 401 retry, invalid_grant signedOut, check/quota, signInFiles, and shareRefusal verified; Accounts.newLogin and browser-tab LoginManager.attach remain partial."
     },
     {
       "ts_file": "station/test/compress.test.ts",
@@ -303,13 +317,17 @@
     },
     {
       "ts_file": "station/test/config-rows.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "rowsMadeWith config fingerprint stability across profile/token edits and invalidation on connect add/remove/rename or automaticDecisions.completion toggle"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/colab_config_rows_parity_test.pion",
+          "test": "parity(config-rows): MemberEvents::config_changed ignores profile/token/share edits and invalidates on connect/review changes"
+        }
       ],
-      "notes": "Node read/views.ts rowsMadeWith helper has no direct Pion unit test yet."
+      "bugs_fixed": [
+        "Added production rows_made_with config fingerprint helper in pion/station-host/host_sessions/src/member_events.pion matching station/src/read/views.ts:53-65"
+      ],
+      "notes": "All assertions of config-rows.test.ts verified against production rows_made_with: profile/share/model/token edits preserve fingerprint while connect add/remove/rename and automaticDecisions.completion toggle invalidate it."
     },
     {
       "ts_file": "station/test/connect-known-bounded.test.ts",
@@ -450,15 +468,19 @@
     },
     {
       "ts_file": "station/test/cpu-profile.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_cli/src/station_cli_test.pion",
+          "test": "parity(cpu-profile): parse_cpu_profile_seconds validates defaults, bounds, flags, and rejects invalid arguments"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "CLI seconds parsing/clamping (1..300 bounds, defaults, invalid flag rejection)",
-        "Concurrent second profile request refusal, 0600 file permissions, keep-latest-only retention, and watcher EMFILE error handling",
-        "V8 node:inspector CPU profiler session lifecycle and .cpuprofile output (Node/V8-specific runtime mechanism)"
+        "station/test/cpu-profile.test.ts:86-146,207-328 V8 node:inspector CPU sampling capture (Node-only)",
+        "station/test/cpu-profile.test.ts:148-205,330-431 station-side cpu-profile.request concurrency guard, 0600 retention, and EMFILE handling"
       ],
-      "notes": "Contains cross-runtime CLI/concurrency/permission/retention assertions alongside V8 inspector profiling; not strictly node_only."
+      "notes": "V8 node:inspector CPU profiler (.cpuprofile); explicitly classified as V8-only / Node-only in station/AGENTS.md, parity_audit_lib/part_a_map.py:462, and part_b.py NODE_ONLY_NAMES."
     },
     {
       "ts_file": "station/test/credential-lease.test.ts",
@@ -469,11 +491,13 @@
           "test": "credential_lease: borrowed agy expiry, hot_reloadable eviction, and external non-eviction"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Structural check across all 11 runtime driver implementations and backward-compatibility fallback for drivers omitting capability methods"
+      "bugs_fixed": [
+        "Promoted driver_capabilities(RuntimeKind) -> DriverCapabilities into production pion/station-main/packages/station_drivers/src/types.pion"
       ],
-      "notes": "hot_reloadable/process_bound/external lease kinds, eviction margin, and borrowed agy lentExpired verified in station_drivers_test.pion."
+      "missing_assertions": [
+        "station/test/credential-lease.test.ts:138-209 RuntimeDriver default lease/credential method dispatch and fallback behavior across concrete drivers"
+      ],
+      "notes": "hot_reloadable/process_bound/external lease kinds, eviction margin, borrowed agy lentExpired, all 11 runtime DriverCapabilities, and external/none lease defaults verified in station_drivers_test.pion."
     },
     {
       "ts_file": "station/test/cross-os-move-paths.test.ts",
@@ -521,7 +545,7 @@
     },
     {
       "ts_file": "station/test/delete-marks-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/delete_marks_parity_test.pion",
@@ -538,19 +562,21 @@
         {
           "file": "pion/station-host/host_sessions/src/delete_marks_parity_test.pion",
           "test": "parity(delete-marks-bounded): failed mark deletion rolls back session and earlier mark removals"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/delete_marks_parity_test.pion",
+          "test": "parity(delete-marks-bounded): 10000-viewer reads deletion keeps all 10000 other-chat reads and 300x150 stays bounded"
         }
       ],
       "bugs_fixed": [
         "Fixed full-table-scan mark deletions in pion/station-main/packages/station_store/src/store.pion (reads, dismissed, kept_chats, hidden_chats, muted_chats, pins) by adding bounded viewer-seeking delete_marks.pion matching Node store.ts deleteViewerMarks"
       ],
-      "missing_assertions": [
-        "JS Proxy UDF visit-count instrumentation across 300x150 and 10000-viewer stress matrices; bounded index seek is verified via EXPLAIN QUERY PLAN on all 6 production DELETE_* SQL constants"
-      ],
-      "notes": "All 6 mark tables' EXPLAIN QUERY PLAN (SEARCH viewer=? AND thread/session=?, zero SCAN), negative rowids, disappearing viewers, empty/Unicode viewers, shared thread preservation, and atomic rollback verified."
+      "missing_assertions": [],
+      "notes": "All 6 mark tables' EXPLAIN QUERY PLAN (SEARCH viewer=? AND thread/session=?, zero SCAN), negative rowids, disappearing viewers, empty/Unicode viewers, shared thread preservation, atomic rollback, 10,000-viewer reads preservation, and 300x150 Db::set_query_observer bounded row visits verified."
     },
     {
       "ts_file": "station/test/device-builds.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/member_builds_test.pion",
@@ -561,15 +587,17 @@
           "test": "parity(device-builds): saw deduplicates same-day, keeps highest build, writes on rise or new day, and persists across restart"
         },
         {
+          "file": "pion/station-host/host_mesh/src/member_builds_test.pion",
+          "test": "parity(device-builds): moved workspace floor 426 enforcement and GET /lock/person per-person builds filtering"
+        },
+        {
           "file": "pion/station-host/tests/e2e/blackbox-http-device-builds.test.ts",
           "test": "blackbox HTTP: pinned-lock GET /lock advertises builds, tracks monotonic stillfail-build per device, and persists across restart"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "movedTooOld/movedFloor 426 enforcement on a cryptographically moved workspace chain and GET /lock/person per-person personal-lock builds filtering"
-      ],
-      "notes": "host_mesh/src/member_builds.pion unit parity plus live pinned-lock GET /lock builds advertisement, monotonic stillfail-build tracking, -1 absent header, and restart persistence in blackbox-http-device-builds.test.ts verified; movedTooOld 426 and personal-lock builds filtering remain partial."
+      "missing_assertions": [],
+      "notes": "host_mesh/src/member_builds.pion unit parity (including moved_workspace_floor 426 enforcement on a cryptographically moved chain and of_person_devices personal-lock filtering) plus live pinned-lock GET /lock builds advertisement, monotonic stillfail-build tracking, -1 absent header, and restart persistence in blackbox-http-device-builds.test.ts verified."
     }
   ]
 }

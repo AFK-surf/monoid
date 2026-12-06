@@ -105,6 +105,15 @@ fn wk_wake(env : WkEnv, id : Int, counts : Bool = true) -> Unit {
   let _ = env.rt.run_ready()
 }
 
+test "wake: disposing station events releases the mesh admission retry callback" {
+  let env = wk_env()
+  env.ev.set_event_stream(None, mesh_lock_retry_at=Some(fn() -> Option[Int64] { Some(3000L) }))
+  wk_must(env.ev.woke.mesh_lock_retry_at.is_some(), "mesh admission retry callback installed")
+  env.ev.dispose()
+  wk_must(env.ev.woke.mesh_lock_retry_at.is_none(), "dispose must release the mesh admission retry callback")
+  let _ = env.rt.run_ready()
+}
+
 test "wake: a plain 40 s silence lets the stream go at STREAM_IDLE_MS and waits RECONNECT_MS" {
   let env = wk_env()
   env.rt.advance(STREAM_IDLE_MS - 200)

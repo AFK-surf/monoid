@@ -169,7 +169,23 @@ fn emit_topic_refresh(
       }
     }
     sub.unseen_change = false
-    match evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only) {
+    let began = sess.sh.rt.now()
+    let got = evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only)
+    let opening = match got {
+      Some(protocol::CoreEvent::Value(_, _, _)) | Some(protocol::CoreEvent::Err(_, _)) =>
+      take_runtime_chat_opening(sess, sub)
+      _ => {
+        match sub.opening {
+          Some(t) => {
+            t.computes += 1L
+            t.work_ms += sess.sh.rt.now() - began
+          }
+          None => ()
+        }
+        None
+      }
+    }
+    match got {
       // (a refusal said once as it comes, the value let go of so the next is said whole: `routing.ts`' `err`, an
       // account signed out among them)
       Some(protocol::CoreEvent::Err(eid, err)) => {
@@ -254,6 +270,7 @@ fn emit_topic_refresh(
       }
       _ => ()
     }
+    finish_runtime_chat_opening(opening, sess.sh.rt.now(), began, got is Some(protocol::CoreEvent::Err(_, _)))
   }
 }
 

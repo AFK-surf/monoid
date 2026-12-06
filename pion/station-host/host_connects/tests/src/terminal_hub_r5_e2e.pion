@@ -241,11 +241,17 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       // Warm up Terminal B shell before measuring latency under Terminal A backpressure.
       let _ = r5_write_all_nb(w, fd_b, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' B_ WARM\n"), 5000)
       let _ = sb.wait_out(w, "B_WARM", 2000)
-      // Silence PTY echo and heredoc PS2 prompts on Terminal A so interactive macOS bash 3.2
-      // does not amplify 64 KiB / 320 KiB pastes into ~70 KiB / ~350 KiB of TTY redraws;
-      // output backpressure is covered separately by r4's 1.5 MiB flood, while r5 (2)/(2a)
-      // verify inbound writer fairness, backpressure cap, and FIFO ordering.
-      let prep_a = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "PS2=''; stty -echo; printf '%s%s\\n' R5_ RDY\n")
+      // Silence PTY echo, heredoc PS2 prompts, and bash readline line-editing on Terminal A:
+      // macOS `/bin/sh` is GNU bash 3.2, whose interactive readline reads heredocs 1 byte at a
+      // time with `tcsetattr` + `tcsetpgrp` per line (65,536 reads + 2,048 tcsetattr per 64 KiB),
+      // starving the PTY under concurrent CI compile/link load. Disabling emacs/vi mode lets bash
+      // read buffered canonical lines without affecting Linux dash (`BASH_VERSION` unset); output
+      // backpressure is covered separately by r4's 1.5 MiB flood, while r5 (2)/(2a) verify inbound
+      // writer fairness, backpressure cap, and FIFO ordering.
+      let prep_a = host_connects::encode_terminal_frame(
+        host_connects::TERM_KIND_INPUT,
+        "if [ -n \"${BASH_VERSION:-}\" ]; then set +o emacs +o vi; fi; PS2=''; stty -echo; printf '%s%s\\n' R5_ RDY\n",
+      )
       if !r5_write_all_nb(w, fd_a, prep_a, 5000) || !sa.wait_out(w, "R5_RDY", 3000) {
         err_msg = Some("P1-2: Terminal A failed to prepare quiet heredoc (" + sa.diag() + ")")
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
@@ -480,19 +486,26 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       let _ = hc_runner_write(probe_fd, attach_line.as_cstr(), attach_line.length())
       sleep_ms(w, 50)
       let _ = hc_fs_close_root(probe_fd)
-      // Detach fd_a (last view leaves Hub 1) and assert metadata file is STILL preserved on disk,
-      // while Hub 1's active Connects terminal list no longer exposes the detached terminal (R9 P2-1)!
+      // Detach fd_a (last view leaves Hub 1) and wait on the subscribed `term_events` queue for
+      // Hub 1's empty-workspace snapshot (bounded deadline, zero fixed sleep), then assert Hub 1's
+      // active list excludes the detached terminal (R9 P2-1) while metadata stays on disk (R7 P1-2)!
       tcp_close(w, fd_a)
-      sleep_ms(w, 100)
-      if !fs_exists(w, data_dir + "/run/terminals/" + live_term_id + ".json") {
-        err_msg = Some("R7 P1-2: control socket disconnect deleted metadata of still-live runner!")
-        host_runtime::cancel(http_tok); return
-      }
-      if h.list_terminals("ws-r5").to_json().contains(live_term_id) {
-        err_msg = Some("R9 P2-1: Hub 1 list_terminals still contains detached " + live_term_id)
-        host_runtime::cancel(http_tok); return
-      }
+      let detach_deadline = clock_monotonic_us() + 2000000L
       let mut saw_empty_ev = false
+      while !saw_empty_ev {
+        for item in term_events.drain() {
+          let (ws, body) = item
+          if ws == "ws-r5" && body == "{\"terminals\":[]}" { saw_empty_ev = true }
+        }
+        if saw_empty_ev { break }
+        let rem_us = detach_deadline - clock_monotonic_us()
+        if rem_us <= 0L { break }
+        let rem_ms = (rem_us + 999L) / 1000L
+        match term_events.wait_timeout(rem_ms) {
+          Ok(Some(_)) => ()
+          Ok(None) | Err(_) => break
+        }
+      }
       for item in term_events.drain() {
         let (ws, body) = item
         if ws == "ws-r5" && body == "{\"terminals\":[]}" { saw_empty_ev = true }
@@ -500,6 +513,14 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       term_events.close()
       if !saw_empty_ev {
         err_msg = Some("R12: missing empty terminals event after detach")
+        host_runtime::cancel(http_tok); return
+      }
+      if h.list_terminals("ws-r5").to_json().contains(live_term_id) {
+        err_msg = Some("R9 P2-1: Hub 1 list_terminals still contains detached " + live_term_id)
+        host_runtime::cancel(http_tok); return
+      }
+      if !fs_exists(w, data_dir + "/run/terminals/" + live_term_id + ".json") {
+        err_msg = Some("R7 P1-2: control socket disconnect deleted metadata of still-live runner!")
         host_runtime::cancel(http_tok); return
       }
 

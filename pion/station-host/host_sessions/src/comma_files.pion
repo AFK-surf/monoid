@@ -503,6 +503,25 @@ fn handle_comma_router_read_file(
   })
 }
 
+fn peer_outflow_read_guarded(
+  peer : String,
+  workspace : String,
+  get_home : () -> String,
+  get_version : () -> Int64,
+  check_member : (String, String) -> Result[Unit, String],
+  run_read : () -> Result[String, String],
+) -> Result[String, String] {
+  let home_before = get_home()
+  let ver_before = get_version()
+  check_member(peer, workspace)?
+  let body = run_read()?
+  if get_version() != ver_before || get_home() != home_before {
+    return Err("workspace changed")
+  }
+  check_member(peer, workspace)?
+  Ok(body)
+}
+
 // Inbound peer handler for `outflow.read` (`op == "outflowMessages"`) in `remote.pion`.
 fn handle_peer_outflow_read(
   db : sql_db::Db,

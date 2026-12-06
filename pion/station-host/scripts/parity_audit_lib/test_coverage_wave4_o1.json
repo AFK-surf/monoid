@@ -23,33 +23,67 @@
     },
     {
       "ts_file": "station/test/linux-portal.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "xdg-desktop-portal consent/session reuse, frame/input forwarding, logind graphical session discovery, and Wayland/X11 switching"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion",
+          "test": "parity(linux-portal): logind discovery accepts only the station user's active graphical sessions"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion",
+          "test": "parity(linux-portal): desktop environment options cleanly isolate Wayland and X11 variables"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion",
+          "test": "parity(linux-portal): framed LinuxPortal wire carries ready, picture, JPEG frame, and refuses input_error"
+        }
       ],
-      "notes": "Linux desktop portal screen capture/control is not yet ported to Pion host_devices."
+      "bugs_fixed": [
+        "pion/station-host/host_connects/src/desktop_linux_session.pion: added linux_access_help parity for Linux desktop failure vs pending consent."
+      ],
+      "missing_assertions": [
+        "accessShown Linux access guidance text (station/test/linux-portal.test.ts:20-25)",
+        "Live Python portal helper subprocess consent/refusal/simultaneous-PID teardown (station/test/linux-portal.test.ts:53-134)",
+        "desktopEnvironment subprocess discovery and X11 stale XAUTHORITY stripping (station/test/linux-portal.test.ts:144-161)",
+        "LinuxDesktop/LinuxNativeDesktop H264 helper spawn and frame streaming (station/test/linux-portal.test.ts:163-177, 212-300)"
+      ],
+      "notes": "Linux access help, logind graphical session discovery, Wayland/X11 env isolation, and DesktopFrames LinuxPortal framed protocol verified in host_connects (alongside existing screen_input_test.pion)."
     },
     {
       "ts_file": "station/test/linux-screen-tools.test.ts",
-      "status": "deferred_gap",
+      "status": "partial",
       "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "private Linux screen tool pair preparation, concurrent sharing, cancellation cleanup, and X11 capture/input E2E"
+        "Private Linux screen tool pair staging, X11Desktop first-open auto-prepare/live frame & input/failure reopen/in-flight cancellation (station/test/linux-screen-tools.test.ts:1-113; host_connects linux-x11.py uses GStreamer rather than ffmpeg/xdotool)",
+        "POSIX process-group FIFO EPIPE kill test and live Xvfb/xdotool disposable X11 desktop E2E (station/test/linux-screen-tools.test.ts:115-166)"
       ],
-      "notes": "Linux screen tool bootstrap/preparation is not yet ported to Pion host_devices."
+      "notes": "Reverted unused ffmpeg/xdotool preparer from desktop_linux_frames.pion because linux-x11.py uses GStreamer."
     },
     {
       "ts_file": "station/test/load-slow.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "non-blocking slow GPU command fallback to cached readings and >1s busy-machine sample caching"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/load_slow_parity_test.pion",
+          "test": "parity(load-slow): slow GPU command never stalls sample; cached reading stands in and refreshes single-flight"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/load_slow_parity_test.pion",
+          "test": "parity(load-slow): GPU reader that never answers falls back to cached() at GPU_SAMPLE_MS"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/load_slow_parity_test.pion",
+          "test": "parity(load-slow): fresh look on busy machine serves <60s stale reading, coalesces concurrent looks, and waits past STALE_MS"
+        }
       ],
-      "notes": "Requires async GPU sampler timeout/cache harness on host_upkeep::gpu_sample."
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/src/host_sample_cache.pion + host_main/src/admin_ops.pion: ported GpuSampleCache and HostSampleCache stale-while-revalidate single-flight caching with GPU_SAMPLE_MS / INFO_WAIT_MS / STALE_MS deadlines and wired into /admin-api/host host_sample_cached."
+      ],
+      "missing_assertions": [
+        "Async fake-timer Host.sample / Gpus.read / measure() integration harness with background timeout scheduling (station/test/load-slow.test.ts:60-105, 107-121, 123-169); Pion verifies GpuSampleCache and HostSampleCache single-flight deadlines wired into /admin-api/host"
+      ],
+      "notes": "GpuSampleCache and HostSampleCache single-flight deadline state machines wired into /admin-api/host host_sample_cached and verified deterministically; async fake-timer Host.sample/Gpus.read/measure() harness tracked as missing_assertions."
     },
     {
       "ts_file": "station/test/load.test.ts",
@@ -251,13 +285,22 @@
     },
     {
       "ts_file": "station/test/main-thread-waits.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "13 runtime tests covering two-connection SQLite write-lock yield without starving concurrent reads, bounded lock waits, and delayed transcript flush on shutdown"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/main_thread_waits_parity_test.pion",
+          "test": "parity(main-thread-waits): try_now_db yields immediately with SQLITE_BUSY under external write lock and succeeds once unlocked"
+        }
       ],
-      "notes": "Real multi-connection SQLite write-lock and transcript-flush runtime contract (not Node-only); deferred for full host runtime harness."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/main_thread_waits_parity_test.pion: verified existing production station_store::try_now_db (non-blocking SQLITE_BUSY yield + busy_timeout restore) on transcript_lengths across two real SQLite connections."
+      ],
+      "missing_assertions": [
+        "First immediate write, 50-update coalescing, and statement budget on transcript-length gatherer (station/test/main-thread-waits.test.ts:116-138)",
+        "Real clock LENGTHS_GATHER_MS scheduling and deferred superseding retry on live gatherer (station/test/main-thread-waits.test.ts:140-179)",
+        "Node single-threaded JS event-loop sync-FS/child_process/statement count budgets via timeFiles()/timeProcesses()/takeQueries() (station/test/main-thread-waits.test.ts:181-537; Pion runs blocking I/O on WaitPool/dedicated OS actor threads)"
+      ],
+      "notes": "Real two-connection SQLite write-lock yield and retry persistence verified directly against production station_store::try_now_db; gatherer scheduling and Node event-loop budgets tracked as missing_assertions."
     },
     {
       "ts_file": "station/test/managed-mcp.test.ts",
@@ -280,13 +323,31 @@
     },
     {
       "ts_file": "station/test/manual-archive-mention.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Mentioning an agent in a manually archived chat must wake/restore the session and deliver the message (station/test/manual-archive-mention.test.ts:84)"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion",
+          "test": "parity(manual-archive-mention): unmentioned message records entry + deferred_files without waking; mention restores session + home thread and delivers"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion",
+          "test": "parity(manual-archive-mention): auto-archived peer wakes on any message, manual-archived stays archived; other bot mention leaves manual-archived untouched"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion",
+          "test": "parity(manual-archive-mention): conversation peers restore together, left_at clears on mention, and single-session connect restores on mention in new channel"
+        }
       ],
-      "notes": "Requires multi-turn Hub/connect mention routing harness."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/connects_live.pion: fixed manual-archive & manual-hidden mention routing so mentions restore the session/conversation/home thread/left_at (ignoring pre-archive replays) with strict verified-workspace isolation on both UPDATE sessions and UPDATE threads (skipping sibling conv restore when workspace cannot be determined), while unmentioned messages record entries + deferred_files without waking."
+      ],
+      "missing_assertions": [
+        "Manual unarchive follow-up delivery and both connect arrival orders (station/test/manual-archive-mention.test.ts:112-125, 127-152)",
+        "Quoted-message edit preservation before deferred fetch and entries_edits EXPLAIN QUERY PLAN (station/test/manual-archive-mention.test.ts:154-211)",
+        "Dual-connect delivery when a non-mentioned connect receives first before the mentioned connect (station/test/manual-archive-mention.test.ts:375-399)",
+        "Cold workspace restore barrier before chat_history fetch and direct sayIn refusal on manually archived still.fail chat (station/test/manual-archive-mention.test.ts:419-472)"
+      ],
+      "notes": "Core manual-archive mention restoration bug fixed in connects_live.pion and verified on real SQLite across thread, conversation, auto-vs-manual, left_at, duplicate, and single-session cases."
     },
     {
       "ts_file": "station/test/many-threads-bounded.test.ts",

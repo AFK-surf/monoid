@@ -291,6 +291,9 @@ fn build_forward_connect_event(
       ("text", base_codec::json_str(ev.text)),
       ("addressed", base_codec::json_bool(ev.is_mention)),
     ]
+    if ev.explicit_runtime != "" || ev.explicit_model != "" {
+      msg_fields.push(("model", base_codec::json_obj([("runtime", base_codec::json_str(ev.explicit_runtime)), ("model", if ev.explicit_model != "" { base_codec::json_str(ev.explicit_model) } else { base_codec::json_null() })])))
+    }
     if ev.files_json != "" {
       match base_codec::json_parse(ev.files_json) {
         Ok(Arr(fs)) if fs.length() > 0 => msg_fields.push(("files", base_codec::json_arr(fs)))

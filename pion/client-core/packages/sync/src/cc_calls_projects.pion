@@ -72,6 +72,7 @@ fn ClientCore::projects_ask_k(
     }
     self.write_refused(st)
   }
+  let headers = self.trace_call_headers(headers)
   let _ = self.rt.fork_quiet_named("projects:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     match fence() {
       Some(e) => {

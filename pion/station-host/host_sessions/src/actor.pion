@@ -63,6 +63,29 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
     link_transcripts(data,fs_read(w,data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
     let counter = UsageCounter::new()
+    let traces_cfg = match base_codec::json_parse(fs_read(w, data + "/config.json").unwrap_or("")) {
+      Ok(doc) => match base_codec::json_get(doc, "telemetry") {
+        Some(t) => base_codec::json_get(t, "traces")
+        None => None
+      }
+      Err(_) => None
+    }
+    let traces_enabled = !(traces_cfg is Some(Bool(false)))
+    let traces_tail = !(traces_cfg is Some(Bool(true)))
+    let traces = host_mesh::Traces::new(
+      traces_enabled,
+      tail_only=traces_tail,
+      wall_ms=fn() -> Int64 { clock_now_ms(w) },
+      on_drop=fn(d : host_mesh::TraceDropLog) -> Unit { io_eprintln(w, "WARN telemetry: traces dropped count=" + d.count.to_string() + " error=" + d.error) },
+    )
+    let trace_tx = TraceExportQueue::new(4)
+    if traces.enabled {
+      traces.export_to(fn(batch : Array[base_codec::Json]) -> Result[Unit, String] {
+        let spans_json = base_codec::json_stringify(base_codec::json_arr(batch))
+        if trace_tx.try_push(spans_json, clock_now_ms(w)) { Ok(()) } else { Err("trace export queue full") }
+      })
+    }
+    let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
     let waits = WaitPool::new(4,16)
     let previews = PreviewPool::new(32)
@@ -120,6 +143,29 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       grants.start(w,s,runs)
       connect_pool.start(w,s,runs)
       connects_door.start_registrar(w,s)
+      if traces.enabled {
+        spawn(s, fn() -> Unit {
+          while true {
+            match trace_tx.recv() {
+              None => break
+              Some((spans_json, ts_ms)) => {
+                if host_runtime::cancelled(stop) { continue }
+                match host_mesh::post_cloud_traces_json(data, spans_json, "", ts_ms) {
+                  Ok(_) => ()
+                  Err(e) => {
+                    if !e.contains("answered 4") && !host_runtime::cancelled(stop) {
+                      match host_mesh::post_cloud_traces_json(data, spans_json, "", clock_now_ms(w)) {
+                        Ok(_) => ()
+                        Err(e2) => io_eprintln(w, "WARN telemetry: traces export failed: " + e2)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        })
+      }
       spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
       spawn(s,fn() -> Unit { run_usage_cache_fill(w,data + "/stillfail.db",stop,counter.cache_wake) })
       let _ = comma_bridge.index_kept.fetch_add(1)
@@ -271,6 +317,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if store_watch.legacy_said { enqueue_legacy_said() }
         }
         engine.tr.drain()
+        drain_mcp_traces(traces, mcp_trace_done)
+        let _ = traces.flush_if_due()
         remoting.fire(remote_now())
         if profile_logins.tick(remote_now()) {
           publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
@@ -316,11 +364,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           )
         }
         let auto_iv = autoarchive_interval_ms(w, data)
-        if auto_iv > 0L && now_tick >= auto_next_at {
+        if serving && auto_iv > 0L && now_tick >= auto_next_at {
           let (auto_days, auto_reviewed) = autoarchive_config(w, data)
           if auto_days > 0.0 && !auto_reviewed {
             auto_timer.fire(db, jobs, owner, auto_days, now_tick, fn(c : host_runtime::CancelToken) -> Bool {
-              enqueue_session_bindings_with_cancel(c)
+              enqueue_autoarchive_prep_with_cancel(db, c)
             })
             drain_archived(w,db,owner,remoting,passwords,connects)
             let next_d = match auto_timer.next_delay_ms {
@@ -351,10 +399,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let expire_due = if expire_next_at > now_tick { expire_next_at - now_tick } else { 0L }
           if wait_ms < 0L || expire_due < wait_ms { wait_ms = expire_due }
         }
-        if auto_iv > 0L {
-          let auto_due = if auto_next_at > now_tick { auto_next_at - now_tick } else { 0L }
-          if wait_ms < 0L || auto_due < wait_ms { wait_ms = auto_due }
-        }
+        let auto_due = autoarchive_wait_delay_ms(serving, auto_iv, auto_next_at, now_tick)
+        if auto_due >= 0L && (wait_ms < 0L || auto_due < wait_ms) { wait_ms = auto_due }
         let signins_wait = signins.delay(w,db,now_tick,box)
         if wait_ms < 0L || signins_wait < wait_ms { wait_ms = signins_wait }
         let (next_outcomes, card_wait) = actor_card_tick(fn(task : () -> Unit) -> Unit { spawn(s, task) }, db, data + "/stillfail.db", now_tick, serving, card_outcomes_ready, card_worker, stop, box)
@@ -374,6 +420,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let wait_timer_ms = waiting_delay_ms(owner,clock_monotonic_us()/1000L)
           if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }
         }
+        let trace_ms = traces.next_flush_delay_ms()
+        if trace_ms >= 0L && (wait_ms < 0L || trace_ms < wait_ms) { wait_ms = trace_ms }
         watch.at(STEP_WAITING)
         let ev = engine.wait(wait_ms)
         watch.at(match ev {
@@ -607,7 +655,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
               let r = match command {
                 Connects(method,path,query,lang,body) => { connects_door.route_local(w,db,owner,remoting.events.local_viewer(),method,path,query,body,lang,done,profiles.pending_overviews); continue }
-                Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app) { Some(r) => r; None => continue }
+                Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done)) { Some(r) => r; None => continue }
                 JobUpkeep => {
                   let result = jobs.upkeep(clock_now_ms(w))
                   reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
@@ -832,6 +880,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               for k in owner.active.keys() { keys.push(k) }
               let _ = ch.send(keys.join("\n"))
             }
+            Some(EvictAllIdle(ch)) => { let _ = ch.send(evict_all_idle(w, owner)) }
             Some(IsSessionRunning(key,ch)) => { let _ = ch.send(owner.active.contains(key)) }
             Some(WorkspaceBack(ws)) => handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws)
             Some(WorkspaceActivityReady) => {
@@ -948,6 +997,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       counter.cache_wake.ch.close()
       awake.release(w)
       jobs.detach_all_for_handover()
+      drain_mcp_traces(traces, mcp_trace_done)
+      traces.flush()
+      traces.close()
+      trace_tx.close()
       owner.once.stopping(); schedule.stop_pending_replies(); unregister_session_counts_sink(data + "/stillfail.db"); unregister_workspace_activity_sink(data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
       drain_tar_waiters_stopping(owner)
       // (the archive reads under way finish before the engine closes: their `.reading-*` files go, their locks are let go)

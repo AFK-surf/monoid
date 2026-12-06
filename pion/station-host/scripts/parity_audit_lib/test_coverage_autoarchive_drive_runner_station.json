@@ -272,14 +272,25 @@
   },
   {
     "ts_file": "station/test/drive-helper.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "macOS Helper native folder-picker RPC and security-scoped bookmark pinning flow",
-      "helper file read/write, post-grant retry, disconnect handling, and access backoff across all 12 drive-helper.test.ts cases"
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_connects/src/drive_helper_parity_test.pion",
+        "test": "parity(drive-helper): files.access parsing and helper_parse_response"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/drive_helper_parity_test.pion",
+        "test": "parity(drive-helper): non-helper OS permission errors and path_escape stay enforced"
+      }
     ],
-    "notes": "macOS Helper Drive bridge (picker, bookmarks, helper file I/O, grant retry, disconnect/backoff) is not yet wired into Pion station-host production routes or tests."
+    "bugs_fixed": [
+      "host_connects/src/{drive_helper,helper_grants}.pion: added files.access row parser (parse_files_access_rows) wired into DesktopHelper::volume_for"
+    ],
+    "missing_assertions": [
+      "macOS protected-folder helper routing and live Unix-socket streaming files.list/files.read/files.write/drive.stage/drive.zip RPCs + live watch refresh (drive-helper.test.ts:130-451,664-704)",
+      "Missing-grant 403 permission window, AGAIN_MS cooldown, folders() grant freshness cache, and 30s helper launch failure backoff (drive-helper.test.ts:484-551,593-663)"
+    ],
+    "notes": "files.access & helper response parsing (parse_files_access_rows / helper_parse_response), existing directory readability (drive_root_view / read_dir_names), non-helper OS permission errors, and path_escape enforcement are verified; macOS protected-folder helper routing, streaming Helper file I/O RPCs, permission window cooldown, grant freshness cache, and launch backoff remain partial."
   },
   {
     "ts_file": "station/test/drive-transfers.test.ts",

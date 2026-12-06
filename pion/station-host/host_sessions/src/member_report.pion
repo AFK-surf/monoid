@@ -251,52 +251,7 @@ fn parse_iso_utc_ms(token : String) -> Int64 {
 }
 
 fn scrub_home_path(line : String, home : String) -> String {
-  let mut out = if home != "" && home != "/" { line.replace(home, "~") } else { line }
-  // Scrub Windows `X:\Users\<name>` / `X:/Users/<name>` / `X:\\Users\\<name>` segments first (Node `ops/telemetry.ts:31`).
-  for sep in ["\\\\", "\\", "/"] {
-    let needle = ":" + sep + "Users" + sep
-    let mut start = 0
-    while true {
-      let rest = out.slice(start, out.length())
-      let at = rest.index_of(needle)
-      if at < 0 { break }
-      let abs = start + at
-      if abs == 0 { start = abs + 1; continue }
-      let drv = out[abs - 1]
-      if !((drv >= 65 && drv <= 90) || (drv >= 97 && drv <= 122)) { start = abs + 1; continue }
-      let after = abs + needle.length()
-      let mut end = after
-      while end < out.length() {
-        let ch = out[end]
-        if ch == 92 || ch == 47 || ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 58 || ch == 39 || ch == 34 || ch == 40 || ch == 41 { break }
-        end += 1
-      }
-      if end == after { start = after; continue }
-      out = out.slice(0, abs - 1) + "~" + out.slice(end, out.length())
-      start = abs
-    }
-  }
-  // Also scrub POSIX `/Users/<name>/` and `/home/<name>/` segments (matching Node `scrubPaths`).
-  for prefix in ["/Users/", "/home/"] {
-    let mut start = 0
-    while true {
-      let rest = out.slice(start, out.length())
-      let at = rest.index_of(prefix)
-      if at < 0 { break }
-      let abs = start + at
-      let after = abs + prefix.length()
-      let mut end = after
-      while end < out.length() {
-        let ch = out[end]
-        if ch == 47 || ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 58 || ch == 39 || ch == 34 || ch == 40 || ch == 41 { break }
-        end += 1
-      }
-      if end == after { start = after; continue }
-      out = out.slice(0, abs) + "~" + out.slice(end, out.length())
-      start = abs + 1
-    }
-  }
-  out
+  host_upkeep::scrub_paths(line, home)
 }
 
 fn report_log_tail(data : String, from_ms : Int64, to_ms : Int64, names : Array[String], runtime : String, home : String) -> String {

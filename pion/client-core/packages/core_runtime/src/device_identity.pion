@@ -844,6 +844,8 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
   if e2e_mode == 2 {
     // E2E `{ page: true }` (web page in a desktop browser): no app keys, no sealer, no personal lock, no vault.
     sess.core.device_kind = "web"
+    client_startup_read(sess, "signer_ms")
+    client_startup_read(sess, "box_ms")
     identity.read_base_k(fn(r : Result[String, String]) -> Unit {
       match r {
         Err(e) => log_runtime_warn(e)
@@ -856,6 +858,7 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
   if e2e_mode == 1 {
     // E2E `{ sealed: false }` (old app with no sealer): plain `lock-signer` only, no personal lock or vault.
     identity.plain_only = true
+    client_startup_read(sess, "box_ms")
     identity.plain_set = Some(fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
       storage_set_k(sess.sh, key, v, k)
     })
@@ -865,7 +868,7 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
     identity.set_personal_keep(runtime_personal_keep(sess.sh))
     sess.core.set_personal_host(runtime_personal_host(sess, identity))
     // (the vault's box key kept for the person, its public half read now with nobody asked)
-    sess.core.set_vault_host(runtime_vault_host(sess))
+    sess.core.set_vault_host(runtime_vault_host(sess), on_box_read=fn() { client_startup_read(sess, "box_ms") })
     // (the password manager's keys and Bitwarden's fetch)
     sess.core.set_passwords_host(runtime_passwords_host(sess))
   }
@@ -894,6 +897,7 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
   // A workspace pairing hello can wait on its open stream while the signer loads.
   sess.core.set_device_identity_loading(true)
   identity.load_k(fn(r : SignerRead) -> Unit {
+    client_startup_read(sess, "signer_ms")
     match r {
       SignerRead::Unreadable(e) => log_runtime_warn("lock signing key unreadable, none this run: " + e)
       _ => ()

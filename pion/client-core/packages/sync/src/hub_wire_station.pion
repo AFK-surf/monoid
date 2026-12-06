@@ -10,6 +10,7 @@ struct HubRequest {
   method_name : String
   path : String
   headers : Array[(String, String)]
+  trace : Option[(String) -> String]
   body : Bytes
   sse : Bool
 }
@@ -21,6 +22,7 @@ pub struct HubWrappedStation {
   eligible : () -> Bool
   get_credential_k : (Bool, (effect::Exit[String]) -> Unit) -> Unit
   mesh_transport : StationTransport
+  trace_fence : (Array[(String, String)]) -> Option[(String) -> String]
   mesh_streams : StationStreams
   mesh_events : StationEventStream
   mesh_way : Option[() -> Option[(Option[String], Option[String])]]
@@ -53,6 +55,7 @@ pub fn HubWrappedStation::new(
   mesh_on_demand : Option[(Bool) -> Unit] = None,
   mesh_standby : Option[() -> Bool] = None,
   mesh_hold_k : Option[(String, ((effect::Exit[Unit]) -> Unit) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  trace_fence : (Array[(String, String)]) -> Option[(String) -> String] = fn(_) { None },
 ) -> HubWrappedStation {
   let wrapped = HubWrappedStation::{
     pool: pool, workspace: workspace, station: station, eligible: eligible,
@@ -61,7 +64,7 @@ pub fn HubWrappedStation::new(
     mesh_way: mesh_way, mesh_net: mesh_net, mesh_warm_k: mesh_warm_k,
     mesh_measure_k: mesh_measure_k,
     mesh_on_demand: mesh_on_demand, mesh_standby: mesh_standby, mesh_hold_k: mesh_hold_k,
-    hub_serves: false, fallen_back: [],
+    trace_fence, hub_serves: false, fallen_back: [],
   }
   // (told as the Hub's presence of it moves: its socket up or down, its roster, its routes)
   pool.watch(workspace + "/" + station, fn() -> Unit { wrapped.sync_on_demand() })
@@ -298,7 +301,14 @@ fn HubWrappedStation::request_of(
   HubRequest::{
     workspace: self.workspace, station: self.station, method_name: method_name,
     path: admin_api_path(if sse { hub_events_path(path) } else { path }),
-    headers: headers, body: body, sse: sse,
+    headers: headers, trace: (self.trace_fence)(headers), body: body, sse: sse,
+  }
+}
+
+fn HubRequest::headers_now(req : HubRequest) -> Array[(String, String)] {
+  match station_headers_at_send(req.headers, req.trace) {
+    Some(at_send) => at_send()
+    None => req.headers
   }
 }
 
@@ -372,9 +382,10 @@ fn HubWrappedStation::route_k(
   req : HubRequest,
   on_head : (Int, Array[(String, String)]) -> Bool,
   on_piece : (Bytes) -> Bool,
-  fallback : () -> Unit,
+  fallback_to_mesh : (Array[(String, String)]) -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
+  let fallback = fn() -> Unit { fallback_to_mesh(req.headers_now()) }
   if !self.eligible() || hub_iroh_only(req.path, req.headers) {
     fallback()
     return
@@ -491,7 +502,7 @@ pub fn HubWrappedStation::transport(self : HubWrappedStation) -> StationTranspor
           chunks.push(chunk)
           size += chunk.length()
           true
-        }, fn() -> Unit { (self.mesh_transport.request_k)(method_name, path, headers, body, k) },
+        }, fn(sent) { (self.mesh_transport.request_k)(method_name, path, sent, body, k) },
         fn(ex : effect::Exit[Unit]) -> Unit {
           match ex {
             effect::Exit::Succeeded(_) => {
@@ -510,7 +521,7 @@ pub fn HubWrappedStation::transport(self : HubWrappedStation) -> StationTranspor
     },
     stream_k: fn(path : String, headers : Array[(String, String)], on_chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.events_k(path, headers, fn(_ : Array[(String, String)]) -> Unit {}, on_chunk,
-        fn() -> Unit { (self.mesh_transport.stream_k)(path, headers, on_chunk, k) }, fn() -> Unit {}, k)
+        fn(sent) { (self.mesh_transport.stream_k)(path, sent, on_chunk, k) }, fn() -> Unit {}, k)
     },
   }
 }
@@ -524,7 +535,7 @@ pub fn HubWrappedStation::streams(self : HubWrappedStation) -> StationStreams {
         on_head(s, hs)
         true
       }, fn(piece : Bytes) -> Bool { on_piece(piece); true },
-      fn() -> Unit { (self.mesh_streams.read_k)(method_name, path, headers, body, on_head, on_piece, k) }, k)
+      fn(sent) { (self.mesh_streams.read_k)(method_name, path, sent, body, on_head, on_piece, k) }, k)
     },
     duplex_k: self.mesh_streams.duplex_k,
     screen_k: self.mesh_streams.screen_k,
@@ -537,7 +548,7 @@ fn HubWrappedStation::events_k(
   headers : Array[(String, String)],
   on_headers : (Array[(String, String)]) -> Unit,
   on_piece : (Bytes) -> Unit,
-  fallback : () -> Unit,
+  fallback : (Array[(String, String)]) -> Unit,
   on_live : () -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
@@ -598,7 +609,7 @@ pub fn HubWrappedStation::event_stream(self : HubWrappedStation) -> StationEvent
   let open = fn(path : String, headers : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit,
     on_piece : (Bytes) -> Unit, on_live : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
     self.events_k(path, headers, on_headers, on_piece,
-      fn() -> Unit { self.fallback_events_k(path, headers, on_headers, on_piece, k) }, on_live, k)
+      fn(sent) { self.fallback_events_k(path, sent, on_headers, on_piece, k) }, on_live, k)
   }
   StationEventStream::{
     open_k: fn(path : String, headers : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit,

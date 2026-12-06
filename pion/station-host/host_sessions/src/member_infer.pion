@@ -197,8 +197,7 @@ fn InferProfile::can_run(self : InferProfile, now : Int64, model : Option[String
   }
 }
 
-// A profile of this station as the helper may use it for session `row` (accounts.ts `profile` and `allows`).
-fn infer_profile(w : World, db : sql_db::Db, data : String, cfg : base_codec::Json, id : String, row : Map[String,base_codec::Json]) -> Option[InferProfile] {
+fn infer_profile_in(db : sql_db::Db, data : String, cfg : base_codec::Json, id : String, row : Map[String,base_codec::Json], home : Option[String], borrowed_ok : (String, Option[String], Option[String]) -> Bool) -> Option[InferProfile] {
   let entry = match prop(cfg,"profiles") {
     Arr(xs) => { let mut found = base_codec::json_null(); for x in xs { if field(x,"id") == id { found = x } }; found }
     _ => return None
@@ -210,10 +209,15 @@ fn infer_profile(w : World, db : sql_db::Db, data : String, cfg : base_codec::Js
   if runtimes.length() == 0 { return None }
   let p = match parse_profile_config(cfg,data,id,runtimes[0]) { Ok(p) => p; Err(_) => return None }
   for k in station_drivers::profile_runtimes(p) { let r = station_drivers::runtime_kind_to_str(k); if !runtimes.contains(r) { runtimes.push(r) } }
-  let home = home_workspace(w,data)
   let ws = optional(text_column(row,"ws"))
-  if !profile_allowed_in(entry,p,ws,home) || !borrowed_serves(w,data,id,ws,home) { return None }
+  if !profile_allowed_in(entry,p,ws,home) || !borrowed_ok(id,ws,home) { return None }
   Some(InferProfile::{p:p,runtimes:runtimes,billed:station_drivers::billed_per_use(p),health:candidate_health(db,id)})
+}
+
+// A profile of this station as the helper may use it for session `row` (accounts.ts `profile` and `allows`).
+fn infer_profile(w : World, db : sql_db::Db, data : String, cfg : base_codec::Json, id : String, row : Map[String,base_codec::Json]) -> Option[InferProfile] {
+  let home = home_workspace(w,data)
+  infer_profile_in(db,data,cfg,id,row,home,fn(pid : String, ws : Option[String], h : Option[String]) -> Bool { borrowed_serves(w,data,pid,ws,h) })
 }
 
 // title-completion.ts `titleCompletion`: a keyed DeepSeek Harness profile whose provider speaks chat completions.
@@ -333,10 +337,7 @@ fn candidate_for(row : Map[String,base_codec::Json], ip : InferProfile, prefer :
   }
 }
 
-// selection-intent.ts `pickCandidates`: usable profiles across the tiers (subscriptions before billed per use in each;
-// the chat's own profiles before the station's others), those whose host is out of reach after, the chat's own that
-// only need signing in again as a last resort, then the broken ones.
-fn pick_candidates(w : World, db : sql_db::Db, data : String, cfg : base_codec::Json, rows : Array[Map[String,base_codec::Json]]) -> Array[Candidate] {
+fn pick_candidates_at(db : sql_db::Db, data : String, cfg : base_codec::Json, rows : Array[Map[String,base_codec::Json]], home : Option[String], now : Int64, borrowed_ok : (String, Option[String], Option[String]) -> Bool) -> Array[Candidate] {
   let active : Array[Map[String,base_codec::Json]] = []
   for r in rows { if sql_db::row_val(r,"archived_at") is Null { active.push(r) } }
   if active.length() == 0 { return [] }
@@ -344,17 +345,16 @@ fn pick_candidates(w : World, db : sql_db::Db, data : String, cfg : base_codec::
   let seen : Array[String] = []
   for r in active {
     let id = text_column(r,"profile")
-    match infer_profile(w,db,data,cfg,id,r) { Some(ip) => { items.push((r,ip,true)); seen.push(id) }; None => () }
+    match infer_profile_in(db,data,cfg,id,r,home,borrowed_ok) { Some(ip) => { items.push((r,ip,true)); seen.push(id) }; None => () }
   }
   match prop(cfg,"profiles") {
     Arr(xs) => { for x in xs {
       let id = field(x,"id")
       if prop(x,"enabled") is Bool(false) || seen.contains(id) { continue }
-      match infer_profile(w,db,data,cfg,id,active[0]) { Some(ip) => items.push((active[0],ip,false)); None => () }
+      match infer_profile_in(db,data,cfg,id,active[0],home,borrowed_ok) { Some(ip) => items.push((active[0],ip,false)); None => () }
     } }
     _ => ()
   }
-  let now = clock_now_ms(w)
   let ready : Array[Candidate] = []
   let degraded : Array[Candidate] = []
   let last : Array[Candidate] = []
@@ -383,12 +383,17 @@ fn pick_candidates(w : World, db : sql_db::Db, data : String, cfg : base_codec::
   broken
 }
 
-// regenerate-title.ts: the first shown session whose profile can make a title, on its own runtime where that is one
-// the helper runs, else by a completion, else on the profile's Codex, Claude Code or Antigravity CLI.
-fn title_candidate(w : World, db : sql_db::Db, data : String, cfg : base_codec::Json, rows : Array[Map[String,base_codec::Json]]) -> Option[Candidate] {
+// selection-intent.ts `pickCandidates`: usable profiles across the tiers (subscriptions before billed per use in each;
+// the chat's own profiles before the station's others), those whose host is out of reach after, the chat's own that
+// only need signing in again as a last resort, then the broken ones.
+fn pick_candidates(w : World, db : sql_db::Db, data : String, cfg : base_codec::Json, rows : Array[Map[String,base_codec::Json]]) -> Array[Candidate] {
+  pick_candidates_at(db,data,cfg,rows,home_workspace(w,data),clock_now_ms(w),fn(pid : String, ws : Option[String], h : Option[String]) -> Bool { borrowed_serves(w,data,pid,ws,h) })
+}
+
+fn title_candidate_in(db : sql_db::Db, data : String, cfg : base_codec::Json, rows : Array[Map[String,base_codec::Json]], home : Option[String], borrowed_ok : (String, Option[String], Option[String]) -> Bool) -> Option[Candidate] {
   for row in rows {
     if !(sql_db::row_val(row,"archived_at") is Null) { continue }
-    let ip = match infer_profile(w,db,data,cfg,text_column(row,"profile"),row) { Some(p) => p; None => continue }
+    let ip = match infer_profile_in(db,data,cfg,text_column(row,"profile"),row,home,borrowed_ok) { Some(p) => p; None => continue }
     if station_drivers::profile_all_models_disabled(ip.p) { continue }
     let row_model = optional(text_column(row,"model"))
     let completion = title_completion(ip,row_model,text_column(row,"key"))
@@ -410,4 +415,10 @@ fn title_candidate(w : World, db : sql_db::Db, data : String, cfg : base_codec::
     return Some(Candidate::{row:row,ip:ip,runtime:rt,model:model,completion:if rt == "api" { completion } else { None }})
   }
   None
+}
+
+// regenerate-title.ts: the first shown session whose profile can make a title, on its own runtime where that is one
+// the helper runs, else by a completion, else on the profile's Codex, Claude Code or Antigravity CLI.
+fn title_candidate(w : World, db : sql_db::Db, data : String, cfg : base_codec::Json, rows : Array[Map[String,base_codec::Json]]) -> Option[Candidate] {
+  title_candidate_in(db,data,cfg,rows,home_workspace(w,data),fn(pid : String, ws : Option[String], h : Option[String]) -> Bool { borrowed_serves(w,data,pid,ws,h) })
 }

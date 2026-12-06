@@ -126,6 +126,7 @@ pub fn project_prefs(
   product : String = "still.fail",
   now_ms : Int64 = 0L,
   own_built_at : Int64 = 0L,
+  traced : Bool = false,
 ) -> sql::SqlResult[base_codec::Json] {
   let stored = match store::get_device_prefs(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -261,6 +262,7 @@ pub fn project_prefs(
     ("experimentalItems", store::experimental_items_of(stored, test_channel)),
   ]
 
+  if traced { fields.push(("traced", base_codec::json_bool(true))) }
   let merged : Map[String, base_codec::Json] = Map::new()
   let order : Array[String] = []
   for i in 0..<fields.length() {

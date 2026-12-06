@@ -119,9 +119,8 @@ fn session_has_up_job_for_archive(db : sql_db::Db, jobs : station_jobs::JobManag
       Ok(false) | Err(_) => return true
     }
   }
-  match db.first("SELECT 1 FROM jobs WHERE session_key = ?1 AND (state = 'running' OR (state = 'exited' AND port IS NOT NULL)) LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(_)) => true
-    Ok(None) => false
+  match station_store::up_job_ids(db, key) {
+    Ok(ids) => ids.length() > 0
     Err(_) => true
   }
 }
@@ -152,9 +151,19 @@ fn autoarchive_turn_blocks(db : sql_db::Db, k : base_codec::Json) -> Result[Bool
 }
 
 fn autoarchive_has_pending_delivery(db : sql_db::Db, k : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
-  if db.first("SELECT 1 FROM deliveries WHERE session = ?1 AND delivered_at IS NULL LIMIT 1", [k])?.is_some() { return Ok(true) }
+  let del_sql = if db.has_schema("index", "deliveries_pending")? {
+    "SELECT 1 FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL LIMIT 1"
+  } else {
+    "SELECT 1 FROM deliveries WHERE session = ?1 AND delivered_at IS NULL LIMIT 1"
+  }
+  if db.first(del_sql, [k])?.is_some() { return Ok(true) }
   if db.has_schema("table", "letter_deliveries")? {
-    if db.first("SELECT 1 FROM letter_deliveries WHERE session = ?1 AND delivered_at IS NULL LIMIT 1", [k])?.is_some() { return Ok(true) }
+    let let_sql = if db.has_schema("index", "letter_deliveries_pending")? {
+      "SELECT 1 FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session = ?1 AND delivered_at IS NULL LIMIT 1"
+    } else {
+      "SELECT 1 FROM letter_deliveries WHERE session = ?1 AND delivered_at IS NULL LIMIT 1"
+    }
+    if db.first(let_sql, [k])?.is_some() { return Ok(true) }
   }
   Ok(false)
 }

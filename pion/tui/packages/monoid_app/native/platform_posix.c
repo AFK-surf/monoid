@@ -1,4 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -11,6 +14,12 @@
 #include <unistd.h>
 
 extern char **environ;
+
+#ifndef MONOID_TUI_VERSION
+#define MONOID_TUI_VERSION "0.1.0-dev"
+#endif
+
+const char *monoid_tui_version(void) { return MONOID_TUI_VERSION; }
 
 enum { LIMIT = 4 * 1024 * 1024 };
 static char *buffer;

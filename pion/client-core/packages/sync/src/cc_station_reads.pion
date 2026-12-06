@@ -84,6 +84,7 @@ fn ClientCore::station_get_k(
   let epoch = self.account_epoch
   // (waited on until it is answered: what is brought after everything else yields to it)
   let waiting = self.status_begin(st, "GET", path)
+  let headers = self.trace_call_headers([("accept", "application/json")])
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // (looked at again as its task runs: what moved on before it went asks nothing, `on_drop` told)
     if !may() {
@@ -125,7 +126,6 @@ fn ClientCore::station_get_k(
       }
       fk(effect::Exit::Succeeded(()))
     }
-    let headers = [("accept", "application/json")]
     if bounded {
       let on_wire_bytes = fn(n : Int) -> Unit { self.status_receive(waiting, n.to_int64()) }
       let streams = self.station_streams_of(st, on_wire_bytes=on_wire_bytes).unwrap_or(streams_over(tr, on_wire_bytes=on_wire_bytes))

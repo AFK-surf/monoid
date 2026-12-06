@@ -22,6 +22,7 @@ fn MeshStationTransport::read_bulk_k(
   on_piece : (Bytes) -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
   tries : Int = 0,
+  trace : Option[(String) -> String] = None,
 ) -> Unit {
   let lane = match header_said(headers, BULK_LANE_HEADER) {
     Some(value) =>
@@ -40,7 +41,7 @@ fn MeshStationTransport::read_bulk_k(
         let m = match self.mesh_inst {
           Some(mesh) => mesh
           None => {
-            let streams = StationStreams::from_link(current)
+            let streams = StationStreams::from_link(current, trace=trace)
             (streams.read_k)(method_name, path, sent, body, on_head, on_piece, k)
             return
           }
@@ -48,7 +49,7 @@ fn MeshStationTransport::read_bulk_k(
         let link = m.bulk_link_at(current, lane)
         let failed = fn(e : effect::EffectError) -> Unit {
           if mesh_lost(e) && link.ended().is_some() && tries < STATION_LOST_TRIES {
-            self.read_bulk_k(method_name, path, headers, body, on_head, on_piece, k, tries=tries + 1)
+            self.read_bulk_k(method_name, path, headers, body, on_head, on_piece, k, tries=tries + 1, trace=trace)
           } else {
             k(effect::Exit::Failed(e))
           }
@@ -56,7 +57,7 @@ fn MeshStationTransport::read_bulk_k(
         let ask = fn(on : mesh::Link, done : (effect::Exit[mesh::Reply]) -> Unit) -> Unit {
           on.admitted_k(fn(admitted : effect::Exit[base_codec::Json]) -> Unit {
             match admitted {
-              effect::Exit::Succeeded(_) => on.request_k(method_name, admin_api_path(path), done, headers=sent, body=body)
+              effect::Exit::Succeeded(_) => on.request_k(method_name, admin_api_path(path), done, headers=sent, body=body, headers_at_send=station_headers_at_send(sent, trace))
               effect::Exit::Interrupted => done(effect::Exit::Interrupted)
               effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
             }
@@ -142,7 +143,7 @@ fn MeshStationTransport::read_bulk_k(
         )
       }
     }
-  })
+  }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace)
 }
 
 /// A late head gets a standby when one is ready. A failed primary wakes the wait immediately.

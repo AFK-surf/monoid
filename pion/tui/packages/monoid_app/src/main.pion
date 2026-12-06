@@ -142,6 +142,7 @@ fn earlier(a : Int64, b : Int64) -> Int64 {
 pub fn main(world : World) -> Int {
   let options = match app_core::parse_args(world_args(world)) {
     app_core::Invocation::Help(help) => { io_println(world, help); return 0 }
+    app_core::Invocation::Version => { io_println(world, "monoid-tui " + cstr_to_str(c_version())); return 0 }
     app_core::Invocation::Invalid(error) => { io_eprintln(world, error); return 2 }
     app_core::Invocation::Run(options) => options
   }
