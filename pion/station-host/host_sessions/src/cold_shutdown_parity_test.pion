@@ -4,6 +4,8 @@
 // 3. A failed archive that releases its lease does not prevent subsequent disposal.
 // 4. In-flight background restores block disposal until released and `settle_restore_state` clears/records restore outcome.
 
+import "base_codec"
+import "host_http"
 import "host_upkeep"
 import "station_sys"
 
@@ -77,4 +79,84 @@ test "parity(cold-shutdown): in-flight background restore blocks disposal until 
   let left = RESTORES.lock()
   let _ = left.remove(key)
   RESTORES.unlock()
+}
+
+test "warm unarchive skips background restore lease while cold, transcript, copy, or held rooms still schedule restore" {
+  let dir = cs_scratch("warm-unarchive")
+  let db = wt_setup_db(dir)
+  let room = dir + "/sessions/chat/warm-1"
+  let ws = room + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws), "mkdir warm workspace")
+  let key = "chat:warm-1"
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,archived_at,archived_by) VALUES(?1,'ember',?1,'claude','cc','m',?2,'tw',0,100,100,200,'manual')",
+      [base_codec::json_str(key), base_codec::json_str(ws)],
+    ).is_ok(),
+    "insert warm archived session",
+  )
+  let owner = wt_test_owner(dir)
+  // 1. Warm session (no cold markers, no runtime_session_id, no transcript copy, no active lease): needs_restore == false.
+  debug_assert(!session_needs_restore(db, owner, key), "warm session needs no background restore")
+
+  // 2. Active room lease -> needs_restore == true.
+  debug_assert(owner.rooms.start(key, true), "acquire maintenance lease")
+  debug_assert(session_needs_restore(db, owner, key), "held room requires restore")
+  owner.rooms.end(key)
+  debug_assert(!session_needs_restore(db, owner, key), "released room returns to warm")
+
+  // 3. Cold marker -> needs_restore == true.
+  let cold_file = room + "/cold"
+  debug_assert(station_sys::write_file_mode(cold_file, "1".to_bytes(), 384, false), "write cold marker")
+  debug_assert(session_needs_restore(db, owner, key), "cold room requires restore")
+  debug_assert(station_sys::unlink(cold_file), "remove cold marker")
+
+  // 4. Worktree lock file -> needs_restore == true.
+  let locks_file = room + "/workspace-locks.json"
+  debug_assert(station_sys::write_file_mode(locks_file, "[]".to_bytes(), 384, false), "write locks file")
+  debug_assert(session_needs_restore(db, owner, key), "locked worktree room requires restore")
+  debug_assert(station_sys::unlink(locks_file), "remove locks file")
+
+  // 5. Transcript archive copy -> needs_restore == true.
+  let copy_dir = dir + "/archive/transcripts"
+  let copy_file = copy_dir + "/" + key + ".jsonl.zst"
+  debug_assert(station_sys::mkdir_p(copy_dir), "mkdir archive transcripts")
+  debug_assert(station_sys::write_file_mode(copy_file, "x".to_bytes(), 384, false), "write transcript copy")
+  debug_assert(session_needs_restore(db, owner, key), "transcript copy requires restore")
+  debug_assert(station_sys::unlink(copy_file), "remove transcript copy")
+
+  // 6. Non-empty runtime_session_id -> needs_restore == true.
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='rt-1' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "set runtime_session_id")
+  debug_assert(session_needs_restore(db, owner, key), "session with runtime_session_id requires restore")
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "clear runtime_session_id")
+  debug_assert(!session_needs_restore(db, owner, key), "warm again")
+
+  // 7. Unarchiving a warm session via show_again_at clears any stale RESTORES error, schedules no restore,
+  // and leaves owner.rooms idle so an immediate delete close gate succeeds without 409.
+  let held = RESTORES.lock()
+  held.set(key, "previous restore error")
+  RESTORES.unlock()
+  let events = MemberEvents::{ data: dir, db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), status_sink: None, last_rows_made_with: None }
+  let warm_plan = match show_again_at(db, owner, events, key, 300L) {
+    Ok(xs) => xs
+    Err(e) => panic("show_again_at warm failed: " + e)
+  }
+  debug_assert(warm_plan.length() == 0, "warm unarchive schedules zero restores")
+  let after = RESTORES.lock()
+  let cleared = after.get(key).is_none()
+  RESTORES.unlock()
+  debug_assert(cleared, "stale restore error cleared even when warm")
+  debug_assert(!owner.rooms.held(key), "warm show_again_at must not take a restore room lease")
+  debug_assert(owner.rooms.try_begin_close(key), "immediate delete close gate succeeds after warm unarchive")
+  owner.rooms.finish_close(key)
+
+  // 8. When cold, show_again_at returns the session in the restore list.
+  debug_assert(station_sys::write_file_mode(cold_file, "1".to_bytes(), 384, false), "re-write cold marker")
+  let cold_plan = match show_again_at(db, owner, events, key, 400L) {
+    Ok(xs) => xs
+    Err(e) => panic("show_again_at cold failed: " + e)
+  }
+  debug_assert(cold_plan == [key], "cold unarchive schedules restore for key")
+  db.close()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
 }
