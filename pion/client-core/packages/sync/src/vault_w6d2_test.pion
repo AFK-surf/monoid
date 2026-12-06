@@ -124,7 +124,7 @@ struct W2 {
   ph : PlHost
 }
 
-fn w2_core(rt : effect::Runtime, name : String, kept : Option[(SimAccountDb, VtStation, VtHost, PlHost)] = None, chain : Option[Array[form::Json]] = None) -> W2 {
+fn w2_core(rt : effect::Runtime, name : String, kept : Option[(SimAccountDb, VtStation, VtHost, PlHost)] = None, chain : Option[Array[form::Json]] = None, pin : Bool = true) -> W2 {
   let k = lw_keys()
   let (sim, st, h, ph) = match kept {
     Some(x) => x
@@ -149,7 +149,9 @@ fn w2_core(rt : effect::Runtime, name : String, kept : Option[(SimAccountDb, VtS
     Some(entries) => entries
     None => [pl_genesis(ph.seed, Some(ed25519_key_id(k.a1_sign)))]
   }
-  lw_must(core.load_person_lock_json(lw_codec(pinned), W2_SUB), "the account has its personal lock")
+  if pin {
+    lw_must(core.load_person_lock_json(lw_codec(pinned), W2_SUB), "the account has its personal lock")
+  }
   let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\"}]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
   let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"}]}"

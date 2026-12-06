@@ -101,6 +101,14 @@ test "vault B6b-3b: conflicting legacy recovery evidence is shown until words he
 }
 
 test "vault B6b-3b: pinned workspace words migrate a distinct-key personal vault in place" {
+  b6b3b_migrate_pinned_words(false)
+}
+
+test "vault B6b-3c R4: lock immediately wipes the working key while recovery PUT waits" {
+  b6b3b_migrate_pinned_words(true)
+}
+
+fn b6b3b_migrate_pinned_words(lock_during_put : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let w = w2_core(rt, "b6b3b-recover-migrate-pin")
   let setup = vt_ok(vt_call(w.core, 1, "vault.setup", "{" + vt_ws() + "}"))
@@ -113,6 +121,30 @@ test "vault B6b-3b: pinned workspace words migrate a distinct-key personal vault
   w.st.vaults.set(W2_VAULT, legacy)
   let _ = vt_topic(w.core, 2, "vaults", "")
   let _ = rt.run_ready()
+  if lock_during_put {
+    let opened : Array[Bytes] = []
+    let cap = w.core.vault_cap(LW_WS, W2_VAULT)
+    w.core.vault_key_k(LW_WS, legacy, w.core.device_id, "Recover", cap, fn(result : Result[Bytes, protocol::CoreError]) -> Unit {
+      match result { Ok(key) => opened.push(key); Err(e) => panic(e.code) }
+    })
+    let _ = rt.run_ready()
+    vt_must(opened.length() == 1, "the cached source key is in hand before recovery")
+    w.st.hold_request = Some("PUT /vault/vaults")
+    let args = "{" + vt_ws()
+    let reply = vt_call(w.core, 3, "vault.recover", args + ",\"words\":\"" + words + "\"}")
+    vt_must(reply is base_codec::Json::Null && w.st.held.length() > 0 &&
+      vj_text(vk_station_vault(w.st, W2_VAULT), "recoveryPub") == pinned_pub, "the station committed the reseal and held its receipt")
+    let working = r2_some(w.core.vault_kept_key(LW_WS, legacy), "missing recovery key")
+    vt_must(physical_equal(opened[0], working), "recovery uses the original tracked buffer throughout the PUT")
+    let _ = vt_ok(vt_call(w.core, 4, "vault.lock", args + "}"))
+    vt_must(vault_core_same(working, Bytes::new(32)) && w.core.vault_kept_key(LW_WS, legacy).is_none(),
+      "lock wipes the working buffer before releasing the station receipt")
+    w.st.hold_request = None
+    vr_release(rt, w.st.held)
+    let _ = rt.run_ready()
+    vt_must(vt_code(r3_answer(w.core, 3)) == "auth_stale", "the late recovery receipt does not reopen the vault")
+    return
+  }
   let recovered = vt_ok(vt_call(w.core, 3, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
   vt_must(vj_num(recovered, "recovered") == 2L, "both vaults recover on the current root")
   let migrated = match w.st.vaults.get(W2_VAULT) { Some(v) => v; None => panic("missing migrated vault") }

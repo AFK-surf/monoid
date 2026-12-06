@@ -184,3 +184,24 @@ test "ToldTo fails closed on malformed or non-object to_json (never broadcasts)"
   debug_assert(ev.log.after(before).length() == 1, "valid JSON object to_json is accepted")
   db.close()
 }
+
+test "parity(event-log): MemberEvents idle linger clears EventLog after EVENTS_KEPT_MS with no listeners" {
+  let dir = scratch("events-idle-linger")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let e1 = ev.log.append("thread", "{\"id\":1}", base_codec::json_str("all"), 1000L, None)
+  let id1 = ev.log.run + "." + e1.n.to_string()
+  ev.listened = 1000L
+  ev.told_overviews.set("dev1", "{\"ok\":true}")
+  // Before EVENTS_KEPT_MS: delay is remaining ms, tick keeps log intact.
+  debug_assert(ev.delay(1000L + 5000L) == host_http::EVENTS_KEPT_MS - 5000L, "delay schedules linger expiry")
+  ev.tick(1000L + host_http::EVENTS_KEPT_MS - 1L)
+  debug_assert(ev.log.seq_of(id1).is_some(), "id1 still resumable before linger expiry")
+  // At EVENTS_KEPT_MS: delay is 0, tick clears EventLog and told_overviews, and stops arming idle timer.
+  debug_assert(ev.delay(1000L + host_http::EVENTS_KEPT_MS) == 0L, "delay is 0 at linger expiry")
+  ev.tick(1000L + host_http::EVENTS_KEPT_MS)
+  debug_assert(ev.log.seq_of(id1).is_none(), "id1 invalidated after idle linger clear")
+  debug_assert(ev.told_overviews.length() == 0, "told_overviews cleared on idle linger")
+  debug_assert(ev.delay(1000L + host_http::EVENTS_KEPT_MS + 1000L) == -1L, "no further timer armed once cleared")
+  db.close()
+}

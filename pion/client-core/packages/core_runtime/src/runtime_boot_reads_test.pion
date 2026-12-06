@@ -8,7 +8,7 @@ test "core-flows: notice settings are read before the account database opens and
     Some(c) => c
     None => panic("the notice read starts beside device preferences before the database opens")
   }
-  for key in ["device/choice", "device/drive_place", sync::host_pending_purges_key_for_sub("u-a"), sync::HOST_PENDING_PURGES_KEY] {
+  for key in ["device/choice", "device/drive_place", vault_verified_storage_key, vault_keys_shown_storage, sync::host_pending_purges_key_for_sub("u-a"), sync::HOST_PENDING_PURGES_KEY] {
     runtime_integration_must(h.take_storage_get(key).is_some(), "startup starts " + key + " without waiting on another read")
   }
   runtime_integration_must(h.opens.length() == 0, "the reads start before opening the account database")

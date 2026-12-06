@@ -129,19 +129,15 @@ fn host_or(self : VerifiedCache, alg : String, key : Bytes, sig : Bytes, msg : B
   }
 }
 
-/// An Ed25519 signature (`ed25519Ok`), checked strictly here (RFC 8032), once. Kept as a strict check is
-/// (`Ed25519-strict`, `ed25519StrictOk`'s), never by the TypeScript core's `Ed25519` (noble's lenient ZIP-215 check):
-/// what that found holds nothing here.
+/// Ed25519 checks share the strict cache namespace. A host refusal is authoritative,
+/// and a host acceptance still requires the portable core's strict RFC 8032 check.
 pub fn VerifiedCache::ed25519_ok(self : VerifiedCache, sig : Bytes, msg : Bytes, pub_key : Bytes) -> Bool {
-  once(self, "Ed25519-strict", pub_key, sig, msg, fn() {
-    host_or(self, "Ed25519", pub_key, sig, msg, fn() { crypto::ed25519_verify(pub_key, msg, sig) })
-  })
+  self.ed25519_strict_ok(sig, msg, pub_key)
 }
 
-/// A strict RFC 8032 Ed25519 signature (`ed25519StrictOk`), kept apart from `ed25519_ok`'s, once.
 pub fn VerifiedCache::ed25519_strict_ok(self : VerifiedCache, sig : Bytes, msg : Bytes, pub_key : Bytes) -> Bool {
   once(self, "Ed25519-strict", pub_key, sig, msg, fn() {
-    host_or(self, "Ed25519", pub_key, sig, msg, fn() { crypto::ed25519_verify(pub_key, msg, sig) })
+    host_or(self, "Ed25519", pub_key, sig, msg, fn() { true }) && crypto::ed25519_verify(pub_key, msg, sig)
   })
 }
 

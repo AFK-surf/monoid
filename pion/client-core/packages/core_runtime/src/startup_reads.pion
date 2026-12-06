@@ -14,7 +14,7 @@ struct BootReads {
 }
 
 fn start_boot_reads(sh : shell::Shell, sub : String) -> BootReads {
-  let device_keys = ["device/conn_seq_floor", "device/auth", "conn_seq", "device/conn_seq", "device/choice", "device/drive_place"]
+  let device_keys = ["device/conn_seq_floor", "device/auth", "conn_seq", "device/conn_seq", "device/choice", "device/drive_place", vault_verified_storage_key, vault_keys_shown_storage]
   if sub != "" {
     device_keys.push(sync::host_pending_purges_key_for_sub(sub))
     device_keys.push(sync::HOST_PENDING_PURGES_KEY)

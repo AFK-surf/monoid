@@ -448,7 +448,7 @@ fn ClientCore::tofu_open_with(self : ClientCore, ws : String, ws_cap : Workspace
   let mut unlocked = false
   for f in h.map("vaults") {
     let v = f.1
-    if vj_true(v, "deleted") || vj_field(v, "scope") == Some("workspace") || vj_field(v, "owner") != Some(sub) || !vault_trusted(lock, v) {
+    if vj_true(v, "deleted") || vj_field(v, "scope") == Some("workspace") || vj_field(v, "owner") != Some(sub) || !self.vault_trusted(lock, v) {
       continue
     }
     for key in vault_keys(v) {
