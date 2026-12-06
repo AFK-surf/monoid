@@ -7,6 +7,7 @@ import "tui_host"
 
 extern "C" fn c_wait_core(fd : Int, timeout_ms : Int) -> Int = "monoid_tui_wait_core"
 extern "C" fn c_process_id() -> Int = "monoid_tui_process_id"
+extern "C" fn c_version() -> Ptr = "monoid_tui_version"
 extern "C" fn c_read_pipe() -> Int = "monoid_tui_read_pipe"
 extern "C" fn c_buffer() -> Ptr = "monoid_tui_buffer"
 extern "C" fn c_free_buffer() -> Unit = "monoid_tui_free_buffer"

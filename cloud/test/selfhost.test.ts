@@ -34,6 +34,7 @@ test("the routes are the wrangler files' on the cloud's own hosts: the API's pat
   assert.equal(to("https://cloud.example/v1/me"), "api");
   assert.equal(to("https://cloud.example/healthz"), "api");
   assert.equal(to("https://cloud.example/install.sh"), "api");
+  assert.equal(to("https://cloud.example/install-tui.sh?channel=beta"), "api");
   assert.equal(to("https://cloud.example/releases/station.json"), "api");
   assert.equal(to("https://cloud.example/"), "web");
   assert.equal(to("https://cloud.example/w/1/s/2"), "web");
