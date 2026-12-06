@@ -223,3 +223,47 @@ test "b6b1 lock-left-out: two approvers reporting off cause one station reread" 
   lw_must(proto_str(state, "error") == Some(i18n::tr(core.lang, "core-misc.lock.pairOff")), "the page reports that the station is being checked")
   lw_must(core.safe_mode_view_for(LW_WS).locked, "an approver's word did not turn safe mode off")
 }
+
+test "r5 review: a personal lock discovered during workspace pairing dials on a vault-capable client" {
+  let seed = lw_seed(590)
+  let w = pr_world("r5-redirect-vault", seed, true)
+  let own = lw_person_genesis(lw_seed(591), "u-alice")
+  let fixture = mv_fixture(lw_keys(), [mv_st()])
+  match w.core.apply_lock_chain(fixture.chain, lw_hash(fixture.chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let sign = ed25519_key_id(pt_keys().n_sign)
+  let _ = w.core.set_device_identity(pm_peer(), None)
+  w.core.set_pair_random(pt_random(600))
+  for station in [w.s1, w.s2] {
+    station.routes.set("GET /lock/person", (200, pr_chains([[own]])))
+  }
+  let made : Array[(Result[String, String]) -> Unit] = []
+  w.core.set_lock_signer_maker(fn(k : (Result[String, String]) -> Unit) -> Unit { made.push(k) })
+  let vault_host = VtHost::new()
+  w.core.set_vault_host(vault_host.host())
+  let vault_reads = vault_host.held.length()
+  let dials : Array[String] = []
+  w.core.set_pair_host(PairHost::new(
+    fn(_, _) -> Unit { panic("redirect should ask only for personal approval") },
+    fn(id, _, k) -> Unit { dials.push(id); k(Err("offline")) },
+  ))
+  b6b1_refusal(w.core, mv_st(), b6b1_first_device([base_codec::json_str(mv_st2())], false))
+  pt_call(w.core, 1, "lock.pair", b6b1_pair_args())
+  pt_settle(w.rt)
+  lw_must(made.length() == 1 && w.core.pair.trying.is_some(), "ordinary workspace try waits for signer")
+  pl_pin(w.core, [own])
+  lw_must(w.core.personal_standing() == "outside" && w.core.lock_outside_own(LW_WS), "device discovered outside personal lock")
+  let _ = w.core.set_device_identity(pm_peer(), Some(sign))
+  vault_host.hold_only = Some(VAULT_BOX_PUB)
+  vault_host.hold_get = true
+  (made[0])(Ok(sign))
+  pt_settle(w.rt)
+  lw_must(dials.length() == 0 && vault_host.held.length() == vault_reads + 1 && w.core.pair.trying.is_some(), "redirected try waits for its vault box")
+  vault_host.hold_get = false
+  (vault_host.held[vault_reads])()
+  pt_settle(w.rt)
+  lw_must(pt_ok(pt_answer(w.core, 1)), "redirected lock.pair answered")
+  lw_must(dials.length() > 0 && dials[0] == lw_pub_hex(lw_seed(3)), "redirected try should dial the personal approver, dials=" + dials.join(", ") + "; try alive=" + w.core.pair.trying.is_some().to_string())
+}

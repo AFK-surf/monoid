@@ -22,7 +22,7 @@ struct LockTurn {
 /// What writes to locks need beside the lock held: the cloud's requests, the host's signing, the person asked before
 /// what only they may do, each workspace's turn, and the person's own lock read again from the cloud.
 struct LockWrites {
-  mut cloud_exec : Option[(String, String, String, Option[base_codec::Json], () -> Bool, (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit]
+  mut cloud_exec : Option[(String, String, String, Option[base_codec::Json], () -> Bool, () -> Unit, (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit]
   mut sign : Option[(Bytes) -> Option[Bytes]]
   mut ask_person : Option[(String, (Result[Unit, String]) -> Unit) -> Unit]
   turns : Map[String, LockTurn]

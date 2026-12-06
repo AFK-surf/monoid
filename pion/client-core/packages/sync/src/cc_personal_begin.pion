@@ -174,11 +174,6 @@ fn ClientCore::personal_stations_keep(self : ClientCore) -> Array[Array[form::Js
   out
 }
 
-/// Whether a genesis publish attempt was blocked before any request went out on the wire.
-fn personal_genesis_never_sent(err : protocol::CoreError, status : Int, ever_allowed : Bool, blocked_before_wire : Bool) -> Bool {
-  !ever_allowed && status == 0 && (blocked_before_wire || err.code == "cloud_request_dropped" || err.code == "cloud_aborted" || err.code == "cloud_transport_required")
-}
-
 /// In the person's turn: a genesis (`body`) signed with the seed under `handle`, kept, committed to the cloud first,
 /// brought to the stations and pinned, all before the turn is given up (`#signHere` for a genesis, `#landed`).
 /// `restart`: the person's own begin anew, in place of `replace` (the root they were shown; None, as yet none known).
@@ -242,16 +237,10 @@ fn ClientCore::personal_sign_genesis_k(
     let left = deadline - self.rt.now()
     if left <= 0L { 0 } else if left > CLOUD_WRITE_MS.to_int64() { CLOUD_WRITE_MS } else { left.to_int() }
   }
-  let ever_allowed = [false]
-  let blocked_before_wire = [false]
+  let sent_on_wire = [false]
+  let on_dispatch = fn() -> Unit { sent_on_wire[0] = true }
   let may = fn() -> Bool {
-    let ok = self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() && still()
-    if ok {
-      ever_allowed[0] = true
-    } else if !ever_allowed[0] {
-      blocked_before_wire[0] = true
-    }
-    ok
+    self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() && still()
   }
   // (refused for good: nothing is begun here any more; what the cloud keeps decided on at once)
   let reject = fn() -> Unit {
@@ -259,7 +248,7 @@ fn ClientCore::personal_sign_genesis_k(
     st.beginning = None
     self.personal_surface_k(fence, restart, fn(err : protocol::CoreError) -> Unit { k(Err(err)) })
   }
-  let post = PersonalGenesisPost::{ sub, e, fence, remaining, may, still }
+  let post = PersonalGenesisPost::{ sub, e, fence, remaining, may, still, on_dispatch }
   let landed = fn() -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
@@ -331,9 +320,9 @@ fn ClientCore::personal_sign_genesis_k(
       }
       match step {
         CloudLockStep::Done(_) => after_cloud()
-        CloudLockStep::Refused(err, status, _) =>
+        CloudLockStep::Refused(err, _, _) =>
         if err.code != "lock_exists" {
-          let never_sent = personal_genesis_never_sent(err, status, ever_allowed[0], blocked_before_wire[0])
+          let never_sent = !sent_on_wire[0]
           if !reused && never_sent {
             self.personal_clear_genesis(fence)
           }
@@ -417,6 +406,7 @@ struct PersonalGenesisPost {
   remaining : () -> Int
   may : () -> Bool
   still : () -> Bool
+  on_dispatch : () -> Unit
 }
 
 /// The genesis posted to the cloud's CAS (`replace`: `rep`), sent again every ten seconds while the cloud asks to wait
@@ -449,7 +439,7 @@ fn ClientCore::personal_genesis_post(self : ClientCore, p : PersonalGenesisPost,
       }
       CloudLockStep::Done(_) => pk(step)
     }
-  })
+  }, on_dispatch=p.on_dispatch)
 }
 
 /// In the person's turn: a genesis signed in place of the lock pinned with root `over` (None: none), brought and pinned

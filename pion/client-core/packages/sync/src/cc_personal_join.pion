@@ -332,7 +332,7 @@ fn ClientCore::personal_begin_as_k(
             Ok(x) => y.boxed = Some(x)
             Err(_) => ()
           }
-          if self.pair_preparation_current(y, self.pair.begin_seq == seq && still()) {
+          if self.pair_preparation_current(y, self.pair.begin_seq == seq) {
             go()
           } else {
             k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))

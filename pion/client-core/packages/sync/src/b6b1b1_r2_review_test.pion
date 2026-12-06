@@ -613,13 +613,13 @@ test "b6b1b1 r2 P2-1: independent 5s timeout + one-shot guard on second carried-
   }
   w40.cloud.wire(core_pre)
   let orig_exec = core_pre.lock_writes.cloud_exec
-  core_pre.set_cloud_lock_exec(fn(sub : String, method : String, path : String, body : Option[base_codec::Json], may : () -> Bool, k_c : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+  core_pre.set_cloud_lock_exec_with_dispatch(fn(sub : String, method : String, path : String, body : Option[base_codec::Json], may : () -> Bool, on_dispatch : () -> Unit, k_c : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
     if method == "GET" && path.starts_with(PERSONAL_LOCK_PATH) {
       parked_cloud.push(k_c)
       return
     }
     match orig_exec {
-      Some(ex) => ex(sub, method, path, body, may, k_c)
+      Some(ex) => ex(sub, method, path, body, may, on_dispatch, k_c)
       None => k_c(Err(protocol::CoreError::{ code: "network", message: "offline" }))
     }
   })

@@ -427,7 +427,7 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String) -> Unit {
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
   let may = fn() -> Bool { self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen }
-  exec(sub, "GET", "/v1/workspaces/" + encode_uri_component(ws) + "/feedback", None, may, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
+  exec(sub, "GET", "/v1/workspaces/" + encode_uri_component(ws) + "/feedback", None, may, fn() -> Unit { () }, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
     if !may() || !self.can_read_workspace(ws) {
       return
     }
