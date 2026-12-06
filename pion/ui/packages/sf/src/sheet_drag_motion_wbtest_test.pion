@@ -846,22 +846,25 @@ test "小屏全宽贴底页原地换成浮岛确认框时，按钮行宽度全�
 }
 
 ///|
-test "小屏同页 panel_reshaped_node 浮岛↔全宽形变期间居中标题与正文控件宽度全程顺滑无单帧跳变" {
+test "小屏同页 panel_reshaped_node 浮岛↔全宽形变期间居中标题与底栏顺滑跟边且正文保宽防重排" {
   let tall_on = signals::signal(false)
   let field_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let prose = "这一段说明用来卡在浮岛和全宽的换行边界上，避免同页形变中正文宽度逐帧变化导致文本反复重排高度跳动。"
   let t = presenting_tester(phone, fn(_) {
     panel_nodes("添加密钥", from=.Unanchored, grows=true, foot=fn(r, close) {
-      button_node(r, fn() { "取消" }, close, loc="src/controls/sheet_drag_motion_wbtest.pion:same_page_cancel") |> ignore
-      button_node(r, fn() { "保存" }, close, loc="src/controls/sheet_drag_motion_wbtest.pion:same_page_save") |> ignore
+      button_node(r, fn() { "取消" }, close, loc="src/controls/sheet_drag_motion_wbtest.pion:same_page_cancel@ui") |> ignore
+      button_node(r, fn() { "保存" }, close, loc="src/controls/sheet_drag_motion_wbtest.pion:same_page_save@ui") |> ignore
     }, fn(v, _) {
       v.reacts(at_start=false, fn() { tall_on.get() }, fn(_) { panel_reshaped_node(v) }) |> ignore
       v.box(fn(b) {
-        b.height(.Is(Some(44.0)), loc="src/controls/sheet_drag_motion_wbtest.pion:field_h") |> ignore
+        b.height(.Is(Some(44.0)), loc="src/controls/sheet_drag_motion_wbtest.pion:field_h@ui") |> ignore
         field_ref.v = Some(b)
-      }, loc="src/controls/sheet_drag_motion_wbtest.pion:field_box") |> ignore
+      }, loc="src/controls/sheet_drag_motion_wbtest.pion:field_box@ui") |> ignore
       v.show(fn() { tall_on.get() }, fn(extra) {
-        extra.box(fn(b) { b.height(.Is(Some(540.0)), loc="src/controls/sheet_drag_motion_wbtest.pion:extra_h") |> ignore }, loc="src/controls/sheet_drag_motion_wbtest.pion:extra_box") |> ignore
-      }, loc="src/controls/sheet_drag_motion_wbtest.pion:extra_show")
+        for _ in 0..<10 {
+          words_node(extra, fn() { prose }, fn() { ui::text_style(size=.Base, w=.Full) }, loc="src/controls/sheet_drag_motion_wbtest.pion:prose@ui") |> ignore
+        }
+      }, loc="src/controls/sheet_drag_motion_wbtest.pion:extra_show@ui")
     })
   })
   open_it(t)
@@ -872,31 +875,55 @@ test "小屏同页 panel_reshaped_node 浮岛↔全宽形变期间居中标题�
       Option::None => panic("missing sheet title 添加密钥")
     }
   }
+  let save_w = fn() -> Double {
+    match t.rect_of("保存") {
+      Some(r) => r.2
+      Option::None => panic("missing foot button 保存")
+    }
+  }
   let base_cx = title_cx()
+  let (gx0, _, _, _) = sheet_glass_box(t)
+  let base_gap = collections::opt_unwrap(field_ref.v).placed_window_now().0 - gx0
   let w0 = collections::opt_unwrap(field_ref.v).placed_window_now().2
-  let mut prev_w = w0
-  let mut max_step = 0.0
+  let mut prev_save_w = save_w()
+  let mut max_foot_step = 0.0
   let mut max_cx_drift = 0.0
+  let mut max_gap_err = 0.0
+  let mut mid_body_w : Option[Double] = Option::None
   tall_on.set(true)
   for _ in 0..<24 {
     t.run_for(16.0)
-    let cur_w = collections::opt_unwrap(field_ref.v).placed_window_now().2
-    let step = (cur_w - prev_w).abs()
-    if step > max_step { max_step = step }
-    prev_w = cur_w
+    let cur_save_w = save_w()
+    let foot_step = (cur_save_w - prev_save_w).abs()
+    if foot_step > max_foot_step { max_foot_step = foot_step }
+    prev_save_w = cur_save_w
     let drift = (title_cx() - base_cx).abs()
     if drift > max_cx_drift { max_cx_drift = drift }
+    let (gx, _, _, _) = sheet_glass_box(t)
+    let fb = collections::opt_unwrap(field_ref.v).placed_window_now()
+    let gap_err = ((fb.0 - gx) - base_gap).abs()
+    if gap_err > max_gap_err { max_gap_err = gap_err }
+    match mid_body_w {
+      Option::None => mid_body_w = Some(fb.2)
+      Some(bw) =>
+      if (fb.2 - bw).abs() > 0.5 {
+        panic("same-page morph body width changed mid-morph (would rewrap prose): \{dmath::format_double_shortest(bw)} -> \{dmath::format_double_shortest(fb.2)}")
+      }
+    }
   }
   t.run_for(ui::move_most_ms)
   let w1 = collections::opt_unwrap(field_ref.v).placed_window_now().2
   if !((w1 - w0 - 2.0 * sheet_float_inset).abs() < 0.5) {
     panic("expected body width to grow by 2*sheet_float_inset: w0=\{dmath::format_double_shortest(w0)} w1=\{dmath::format_double_shortest(w1)}")
   }
-  if !(max_step < 4.0) {
-    panic("same-page morph body width jumped in one frame: max_step=\{dmath::format_double_shortest(max_step)}")
+  if !(max_foot_step < 4.0) {
+    panic("same-page morph foot button jumped in one frame: max_foot_step=\{dmath::format_double_shortest(max_foot_step)}")
   }
   if !(max_cx_drift < 0.5) {
     panic("same-page morph centered title drifted horizontally: max_cx_drift=\{dmath::format_double_shortest(max_cx_drift)}")
+  }
+  if !(max_gap_err < 0.75) {
+    panic("same-page morph body left edge drifted from glass: max_gap_err=\{dmath::format_double_shortest(max_gap_err)}")
   }
   if !(t.audit() == []) { panic("unexpected audit faults after same-page grow morph") }
 }
