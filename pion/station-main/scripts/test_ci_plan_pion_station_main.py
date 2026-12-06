@@ -133,12 +133,26 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(res["test_harness"])
         self.assertEqual(planner.portable_targets_of(res), ["linux-x64"])
 
-    def test_real_e2e_gate_only_runs_x64_portable(self) -> None:
+    def test_real_e2e_gate_suites_enable_x64_portable(self) -> None:
         res = planner.plan_paths(["scripts/pion-station-e2e-gate.mjs"])
         self.assertTrue(res["host_portable_x64"])
         self.assertFalse(res["host_portable_arm64"])
         self.assertFalse(res["host_e2e"])
         self.assertEqual(planner.portable_targets_of(res), ["linux-x64"])
+
+        r_cli = planner.plan_paths(["station/test/mb-admin-cli.test.ts"])
+        self.assertTrue(r_cli["host_unit"])
+        self.assertTrue(r_cli["host_portable_x64"])
+        self.assertFalse(r_cli["host_portable_arm64"])
+
+        for fault_suite in (
+            "station/test/mb-fault-lock-and-mesh.test.ts",
+            "station/test/mb-fault-net-and-backpressure.test.ts",
+        ):
+            r_flt = planner.plan_paths([fault_suite])
+            self.assertTrue(r_flt["host_e2e"], fault_suite)
+            self.assertTrue(r_flt["host_portable_x64"], fault_suite)
+            self.assertFalse(r_flt["host_portable_arm64"], fault_suite)
 
     def test_station_test_harness_only(self) -> None:
         res = planner.plan_paths(["pion/station-test-harness/packages/station_test_harness/src/main.pion"])
@@ -209,6 +223,68 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertTrue(
                 any(res.values()),
                 f"on.push.paths entry {pat!r} (sample {sample!r}) did not enable any job",
+            )
+
+    def test_workflow_job_files_and_gate_suites_map_to_expected_jobs(self) -> None:
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        # Extract each top-level job block in pion-station-main.yml.
+        job_blocks: dict[str, str] = {}
+        cur_job: str | None = None
+        cur_lines: list[str] = []
+        in_jobs = False
+        for line in wf_text.splitlines():
+            if re.match(r"^jobs:\s*$", line):
+                in_jobs = True
+                continue
+            if not in_jobs:
+                continue
+            m = re.match(r"^  ([a-zA-Z0-9_-]+):\s*$", line)
+            if m:
+                if cur_job is not None:
+                    job_blocks[cur_job] = "\n".join(cur_lines)
+                cur_job = m.group(1)
+                cur_lines = []
+            elif cur_job is not None:
+                cur_lines.append(line)
+        if cur_job is not None:
+            job_blocks[cur_job] = "\n".join(cur_lines)
+
+        job_to_key = {
+            "station-host": "host_unit",
+            "station-host-upkeep": "host_upkeep",
+            "station-host-e2e": "host_e2e",
+            "station-host-token": "host_token",
+            "station-host-engines": "host_engines",
+        }
+        path_re = re.compile(
+            r"(?:pion/station-host/(?:tests|host_upkeep/tests)/[A-Za-z0-9_./-]+\.(?:test\.ts|mjs)"
+            r"|station/(?:test|side)/[A-Za-z0-9_./-]+\.(?:test\.ts|ts))"
+        )
+        for job_name, expected_key in job_to_key.items():
+            block = job_blocks[job_name]
+            # Strip YAML comments before scanning referenced test files.
+            code_lines = [ln.split("#", 1)[0] for ln in block.splitlines()]
+            found = sorted(set(path_re.findall("\n".join(code_lines))))
+            self.assertTrue(found, f"expected referenced test files in {job_name}")
+            for ref in found:
+                if ref == "station/test/setup-env.mjs":
+                    continue
+                res = planner.plan_paths([ref])
+                self.assertTrue(
+                    res[expected_key],
+                    f"{job_name} runs {ref!r}, but planner did not enable {expected_key}: {res}",
+                )
+
+        # Every file in scripts/pion-station-e2e-gate.mjs SUITES must enable host_portable_x64.
+        gate_text = (REPO_ROOT / "scripts/pion-station-e2e-gate.mjs").read_text(encoding="utf-8")
+        suites_block = gate_text.split("export const SUITES", 1)[1].split("export const QUARANTINED_SUITES", 1)[0]
+        gate_files = re.findall(r'file:\s*"([^"]+)"', suites_block)
+        self.assertGreaterEqual(len(gate_files), 4)
+        for gf in gate_files:
+            res = planner.plan_paths([gf])
+            self.assertTrue(
+                res["host_portable_x64"],
+                f"pion-station-e2e-gate.mjs SUITES runs {gf!r}, but planner did not enable host_portable_x64: {res}",
             )
 
 

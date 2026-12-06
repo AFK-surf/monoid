@@ -159,6 +159,9 @@ REAL_E2E_EXACT = frozenset({
     "station/side/login-peer-e2e.ts",
     "station/side/multi-workspace-lock-e2e.ts",
     "scripts/pion-station-e2e-gate.mjs",
+    "station/test/mb-admin-cli.test.ts",
+    "station/test/mb-fault-lock-and-mesh.test.ts",
+    "station/test/mb-fault-net-and-backpressure.test.ts",
 })
 
 DOC_BASENAMES = frozenset({"AGENTS.md", "CLAUDE.md", "README.md"})
@@ -298,22 +301,24 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
             out["host_engines"] = True
             continue
 
+        matched_exact = False
         if p in REAL_E2E_EXACT:
             out["host_portable_x64"] = True
-            continue
-
+            matched_exact = True
         if p in HOST_UNIT_TESTS_EXACT:
             out["host_unit"] = True
-            continue
-
+            matched_exact = True
         if p in HOST_TOKEN_TESTS_EXACT:
             out["host_token"] = True
-            continue
-
+            matched_exact = True
         if p in HOST_E2E_ONLY_EXACT:
             out["host_e2e"] = True
+            matched_exact = True
+        if matched_exact:
             continue
 
+        # Note: `station/src/`, `cloud/src/`, and `client/core-ts/src/` are not in `on.push.paths`;
+        # these rules apply when such files change alongside a workflow-triggering path on the same branch.
         if p == "station/test/mb-harness.ts" or p.startswith("station/src/"):
             out["host_unit"] = True
             out["host_portable_x64"] = True

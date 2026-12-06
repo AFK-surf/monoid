@@ -60,7 +60,7 @@ permissions:
 jobs:
   station-host:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && needs.pion-main-unit.outputs.host_unit == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_unit == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -226,7 +226,7 @@ jobs:
   # shell; the script refuses a binary that needs any library glibc does not ship, or a symbol newer than GLIBC_2.28.
   station-host-portable:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && needs.pion-main-unit.outputs.portable_targets != '[]' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.portable_targets != '' && needs.pion-main-unit.outputs.portable_targets != '[]' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     strategy:
@@ -326,7 +326,7 @@ jobs:
   # and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && needs.pion-main-unit.outputs.host_e2e == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_e2e == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     strategy:
@@ -420,6 +420,7 @@ jobs:
           pionc build pion/station-host/host_main -o "$host_bin"
           at "host built"
           wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
+          p_tap=""
           if [ -n "${FILES:-}" ]; then
             # shellcheck disable=SC2086 # (the shard's files, one word each)
             STILLFAIL_MB_STATION_BIN="$host_bin" \
@@ -427,12 +428,11 @@ jobs:
               STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
               STILLFAIL_RESCUE_BIN="$(node scripts/native.ts path rescue linux-x64)/stillfail-rescue" \
               node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
-              --test-skip-pattern='Comma.s socket refused' $FILES > "$RUNNER_TEMP/e2e.tap" 2>&1 || { cat "$RUNNER_TEMP/e2e.tap"; exit 1; }
-            at "tap suites ended"
-            grep -Fx '# fail 0' "$RUNNER_TEMP/e2e.tap"
-            grep -Fx "# pass $PASS" "$RUNNER_TEMP/e2e.tap"
-            if [ -n "${SKIPPED:-}" ]; then grep -Fx "# skipped $SKIPPED" "$RUNNER_TEMP/e2e.tap"; fi
+              --test-skip-pattern='Comma.s socket refused' $FILES > "$RUNNER_TEMP/e2e.tap" 2>&1 &
+            p_tap=$!
           fi
+          p_rig=""
+          p_peers=""
           if [ "${MODE:-}" = "live-peers" ]; then
             exporter="$RUNNER_TEMP/replica-export-stub"
             {
@@ -461,13 +461,23 @@ jobs:
             export STILLFAIL_RUNNER="$RUNNER_FILE"
             STILLFAIL_MESH_NATIVE="$MESH_NATIVE" node pion/station-host/tests/rig_tunnel.mjs "$host_bin" > "$RUNNER_TEMP/rig_tunnel.log" 2>&1 & p_rig=$!
             STILLFAIL_MB_READER="$exporter" node pion/station-host/tests/peers.mjs "$host_bin" > "$RUNNER_TEMP/peers.log" 2>&1 & p_peers=$!
-            rc=0
+          fi
+          rc=0
+          if [ -n "$p_tap" ]; then
+            if ! wait "$p_tap"; then cat "$RUNNER_TEMP/e2e.tap"; rc=1; fi
+          fi
+          if [ -n "$p_peers" ]; then
             wait "$p_peers" || rc=1
             wait "$p_rig" || rc=1
             cat "$RUNNER_TEMP/peers.log"
             cat "$RUNNER_TEMP/rig_tunnel.log"
-            at "peers suites ended"
-            if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          fi
+          at "suites ended"
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          if [ -n "${FILES:-}" ]; then
+            grep -Fx '# fail 0' "$RUNNER_TEMP/e2e.tap"
+            grep -Fx "# pass $PASS" "$RUNNER_TEMP/e2e.tap"
+            if [ -n "${SKIPPED:-}" ]; then grep -Fx "# skipped $SKIPPED" "$RUNNER_TEMP/e2e.tap"; fi
           fi
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
@@ -493,7 +503,7 @@ jobs:
   # shards, which take their 3 minutes.
   station-host-token:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && needs.pion-main-unit.outputs.host_token == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_token == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -577,7 +587,7 @@ jobs:
 
   station-host-upkeep:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && needs.pion-main-unit.outputs.host_upkeep == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_upkeep == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -644,7 +654,7 @@ jobs:
   # side by side in one step (the host's headers, Node's packages, the natives), the cases in three processes.
   station-host-engines:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && needs.pion-main-unit.outputs.host_engines == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_engines == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -1056,7 +1066,7 @@ jobs:
 
   wait-shell:
     needs: [pion-main-unit]
-    if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && needs.pion-main-unit.outputs.shell_missing == 'true' }}
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.shell_missing == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -1097,7 +1107,7 @@ jobs:
 
   station-test-harness:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && needs.pion-main-unit.outputs.test_harness == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.test_harness == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -1190,7 +1200,7 @@ jobs:
   # pion/station-host (scripts/native.ts station-pion), never the full Pion station's.
   pion-station-real-e2e-linux:
     needs: [pion-main-unit, station-host-portable]
-    if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && needs.pion-main-unit.outputs.host_portable_x64 == 'true' && needs.station-host-portable.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_portable_x64 == 'true' && needs.station-host-portable.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -1273,12 +1283,35 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "${GITHUB_EVENT_NAME:-}" = push ] && node scripts/native.ts fetch launcher > /dev/null; then
-            echo "STILLFAIL_LAUNCHER=$(node scripts/native.ts file launcher linux-x64 2>/dev/null | tail -n 1)" >> "$GITHUB_ENV"
+          set -euo pipefail
+          need_rust_test=true
+          if [ "${GITHUB_EVENT_NAME:-}" = push ]; then
+            base=""
+            if [ "$GITHUB_REF" = refs/heads/main ]; then
+              before="${{ github.event.before }}"
+              if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
+                && git fetch --no-tags --depth=1 origin "$before" >/dev/null 2>&1; then
+                base="$before"
+              fi
+            elif bash scripts/git-history.sh main >/dev/null 2>&1; then
+              base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+            fi
+            if [ -n "$base" ] && changed="$(git diff --no-renames --name-only "$base" "$GITHUB_SHA" 2>/dev/null)"; then
+              if ! printf '%s\n' "$changed" | grep -Eq '^(station/native/launcher/|station/src/ops/launcher\.ts$|\.node-version$)'; then
+                need_rust_test=false
+              fi
+            fi
+          fi
+          if [ "$need_rust_test" = false ] && dir="$(node scripts/native.ts fetch launcher)"; then
+            launcher_bin="$dir/stillfail-station"
+            test -x "$launcher_bin"
+            echo "STILLFAIL_LAUNCHER=$launcher_bin" >> "$GITHUB_ENV"
           else
             cargo test --manifest-path station/native/launcher/Cargo.toml
             cargo build --manifest-path station/native/launcher/Cargo.toml
-            echo "STILLFAIL_LAUNCHER=$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station" >> "$GITHUB_ENV"
+            launcher_bin="$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station"
+            test -x "$launcher_bin"
+            echo "STILLFAIL_LAUNCHER=$launcher_bin" >> "$GITHUB_ENV"
           fi
 
       - name: Run W10-0 isolation, workflow paths, cross-engine parity, and static guard tests
