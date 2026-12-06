@@ -175,7 +175,8 @@ fn apply_quoted_context_in_tx(
   let mut final_files_json = files_json
   if quoted_ts != "" && (quoted_text != "" || quoted_files_json != "") {
     let has_quoted = station_store::message_number_at(t, tid, quoted_ts)?
-    if has_quoted.is_none() {
+    let already_quoted = t.first("SELECT 1 FROM entries WHERE thread=?1 AND quotes=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(quoted_ts)])?
+    if has_quoted.is_none() && already_quoted.is_none() {
       if quoted_text != "" {
         let block = "> " + quoted_text.replace("\n", "\n> ")
         final_text = if final_text != "" { block + "\n\n" + final_text } else { block }

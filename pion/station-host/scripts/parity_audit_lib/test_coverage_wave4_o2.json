@@ -88,18 +88,20 @@
     },
     {
       "ts_file": "station/test/normal-login-cards-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/builders_legacy/src/builders_legacy_test.pion",
           "test": "UTF-16 login_card like_text_utf16 and utf16_units_find_from handle CJK, emoji surrogate pairs, ASCII fold, and NUL cut"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part2_test.pion",
+          "test": "domain(normal-login-cards-bounded): 40 vs 400 login cards EQP, close_login_cards, and dropped index fallback"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Store.closeLoginCards SQLite visit-count bound <= 2 across 40 vs 400 login cards, legacy_login_cards backfill, EXPLAIN QUERY PLAN on entries_login_cards, and concurrent index drop fallback"
-      ],
-      "notes": "UTF-16 login card LIKE matching is verified in builders_legacy_test.pion; Store.closeLoginCards SQLite bounds remain."
+      "missing_assertions": [],
+      "notes": "40 vs 400 login cards entries_login_cards EQP, close_login_cards, and concurrent DROP INDEX entries_login_cards fallback verified on real SQLite."
     },
     {
       "ts_file": "station/test/notice-code-e2e.test.ts",
@@ -184,28 +186,36 @@
         {
           "file": "pion/station-host/host_sessions/src/notify_parity_test.pion",
           "test": "parity(notify): turn_notices and said_notices filter muted users without COUNT() or first-message queries"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/notify_parity_test.pion",
+          "test": "parity(notify): blockedAsk need_help and block fresh dedup across turns and person replies on real SQLite"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "blockedAsk need_help/block fresh dedup, 1s Notifier batching on TestClock, login card deadline suffix, and 4h billed-fallback cooldown"
+        "station/test/notify.test.ts:129-311 (1s Notifier batching wired to signed_cloud_post, login card deadline suffix, and 4h billed-fallback cooldown wired to signed_cloud_post + live events)"
       ],
-      "notes": "turn_notice classification, went_wrong warning prefix stripping, and real-SQLite turn_notices/said_notices mute filtering with 0 COUNT()/first-message queries verified on readops_chats."
+      "notes": "turn_notice/went_wrong classification, real-SQLite turn_notices/said_notices mute filtering with 0 COUNT()/first-message queries, and blockedAsk need_help/block fresh dedup verified on readops_chats; 1s Notifier batching, login card deadline suffix, and 4h billed-fallback push wiring remain partial."
     },
     {
       "ts_file": "station/test/old-first-delivery-startup.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/outflow_overview_parity_test.pion",
           "test": "parity(old-first-delivery & old-thread-state): session_first and thread_state triggers match direct aggregation including REPLACE and 64-bit rowid"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part3_test.pion",
+          "test": "domain(old-first-delivery-startup): 10000-row add_list_state migration, SESSION_FIRST_INITIAL EQP, and REPLACE triggers"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "10000-row legacy addListState startup migration UDF visit count <= 350 and EXPLAIN QUERY PLAN on SESSION_FIRST_INITIAL"
+      "bugs_fixed": [
+        "station_store/src/schema.pion: added missing SESSION_FIRST_INITIAL_SQL population inside add_list_state so legacy deliveries seed session_first via covering index"
       ],
-      "notes": "session_first trigger maintenance (including negative/64-bit rowids and INSERT OR REPLACE) verified with bidirectional COUNT(*)==0 parity."
+      "missing_assertions": [],
+      "notes": "Fixed missing SESSION_FIRST_INITIAL_SQL in station_store::add_list_state and verified 10,000-row legacy migration, COVERING INDEX deliveries_session EQP, and INSERT OR REPLACE triggers."
     },
     {
       "ts_file": "station/test/old-thread-state-startup.test.ts",
@@ -396,7 +406,7 @@
     },
     {
       "ts_file": "station/test/outflow-index.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/outflow_overview_parity_test.pion",
@@ -405,13 +415,15 @@
         {
           "file": "pion/station-host/host_sessions/src/outflow_overview_parity_test.pion",
           "test": "parity(outflow-index): production outflow_chats paginates descending by (at, thread) via covering index"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_usage_test.pion",
+          "test": "domain2(outflow-index): zero-usage-read install/step batches of 2 and production OUTFLOW_CHAT_PAGE_SQL tied-timestamp seek"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "SQLite authorizer denying reads on usage/usage_compact/entries during installOutflowChatIndex and outflowChatIndexStep, and UDF visit count <= 3 on 5000 tied timestamps"
-      ],
-      "notes": "Full trigger matrix (recursive OFF/ON, unique-key REPLACE), bidirectional COUNT(*)==0 parity, and EXPLAIN QUERY PLAN verified."
+      "missing_assertions": [],
+      "notes": "Verified full trigger matrix (recursive OFF/ON, unique-key REPLACE), zero-usage-read outflow_install and bounded outflow_step(db, \"WA\", 2) batches, and production readops_usage::OUTFLOW_CHAT_PAGE_SQL tied-timestamp covering-index cursor seek with bounded vm_steps across 50 vs 5000 rows without TEMP B-TREE."
     },
     {
       "ts_file": "station/test/outflow-usage-metadata.test.ts",

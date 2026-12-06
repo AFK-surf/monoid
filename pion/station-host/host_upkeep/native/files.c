@@ -223,6 +223,11 @@ char *upkeep_real(const char *path, int *length) {
     return out;
 }
 
+int upkeep_sync_fs(const char *dir) {
+    (void)dir;
+    return 0;
+}
+
 int upkeep_sync(const char *path) {
     if (!path || !path[0]) return -1;
     wchar_t *wp = wf_utf8_to_wide(path);
@@ -1263,6 +1268,24 @@ int upkeep_sync(const char *path) {
     int result = fsync(fd);
     close(fd);
     return result;
+}
+int upkeep_sync_fs(const char *dir) {
+    if (!dir || !dir[0]) return -1;
+#ifdef __linux__
+    int fd = open(dir, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int rc = syncfs(fd);
+    close(fd);
+    return rc == 0 ? 0 : -1;
+#elif defined(__APPLE__)
+    struct stat st;
+    if (stat(dir, &st) != 0) return -1;
+    sync();
+    return 0;
+#else
+    (void)dir;
+    return 0;
+#endif
 }
 int upkeep_lock_marker(const char *path, const char *marker) {
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);

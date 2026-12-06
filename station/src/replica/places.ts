@@ -10,7 +10,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { type Fs, type Stat, direct } from "../drive/fs.ts";
-import { BATCH, GEN, HASH, STATION, WORKSPACE, type Head, asHead, genMade } from "./format.ts";
+import { BATCH, GEN, HASH, STATION, WORKSPACE, type Head, asHead, genMade, isHex64 } from "./format.ts";
 import { MANIFEST_MAX_BYTES, type ResolvedManifest, loadTranscriptManifest, manifestAllRefs, readStreamBounded } from "./manifest.ts";
 import { isSkippableSendFileError, openVerifiedFile } from "./verified-file.ts";
 import { log } from "../ops/log.ts";
@@ -421,7 +421,7 @@ export class FolderPlace implements Place {
       gens.push({ gen, head: await this.#head(join(dir, gen, "head.json")), batches: (await this.#list(join(dir, gen, "log"))).filter((b) => BATCH.test(b)).sort() });
     }
     gens.sort((a, b) => genMade(a.gen) - genMade(b.gen) || (a.gen < b.gen ? -1 : 1));
-    return { gens, files: (await this.#list(join(dir, "files"))).filter((f) => HASH.test(f)) };
+    return { gens, files: (await this.#list(join(dir, "files"))).filter(isHex64) };
   }
 
   /// Strict inventory for source-side handover: propagates `EACCES`/`EIO` from directory listing instead of returning
@@ -459,7 +459,7 @@ export class FolderPlace implements Place {
       gens.push({ gen, head, batches });
     }
     gens.sort((a, b) => genMade(a.gen) - genMade(b.gen) || (a.gen < b.gen ? -1 : 1));
-    const files = (await this.#listStrict(join(dir, "files"))).filter((f) => HASH.test(f));
+    const files = (await this.#listStrict(join(dir, "files"))).filter(isHex64);
     return {
       gens,
       files,
@@ -1170,24 +1170,30 @@ export async function headsLogicallyEqual(
 
 /// Brings `to` level with what `from` holds of another station's copies (a station that holds them and is not one of
 /// those that should, handing them over): every generation, nothing dropped. Whether `to` holds all of it now.
-export async function handOver(from: FolderPlace, to: Place, ws: string, origin: string): Promise<boolean> {
+export async function handOver(from: FolderPlace, to: Place, ws: string, origin: string, opts?: { mine?: Held }): Promise<boolean> {
   let mine: Held;
-  try {
-    mine = await from.heldStrict(ws, origin);
-  } catch {
-    return false;
+  if (opts?.mine !== undefined) {
+    mine = opts.mine;
+  } else {
+    try {
+      mine = await from.heldStrict(ws, origin);
+    } catch {
+      return false;
+    }
   }
   if (mine.hasUnverifiedHead === true) return false;
   const theirs = await to.held(ws, origin);
   const readMine: ReadPlaceObject = (hash, maxBytes) => from.readBounded(ws, origin, null, hash, maxBytes);
   const readTheirs = placeObjectReader(to, ws, origin);
-  const files = new Set(theirs.files);
+  const files = mine.files.length > 0 ? new Set(theirs.files) : undefined;
+  let uploaded = false;
   for (const hash of mine.files) {
-    if (files.has(hash)) continue;
+    if (files!.has(hash)) continue;
     const path = await from.pathOf(ws, origin, null, hash);
     if (path !== null) {
       try {
         await to.putFile(ws, origin, hash, path);
+        uploaded = true;
       } catch (e) {
         if (isSkippableSendFileError(e)) {
           log.warn("replica", "skipping single unverified/missing file during handOver", { hash: hash.slice(0, 12), error: (e as Error).message });
@@ -1209,7 +1215,10 @@ export async function handOver(from: FolderPlace, to: Place, ws: string, origin:
     for (const b of g.head.batches) {
       if (has.has(b)) continue;
       const bytes = await from.read(ws, origin, g.gen, b);
-      if (bytes !== null) await to.put(ws, origin, g.gen, "batch", b, bytes);
+      if (bytes !== null) {
+        await to.put(ws, origin, g.gen, "batch", b, bytes);
+        uploaded = true;
+      }
     }
     // 2. Decide whether to put head independently from batch upload:
     //    NEVER call `to.put("head")` when `to` already holds a full head at `t.head.to >= g.head.to`
@@ -1261,18 +1270,22 @@ export async function handOver(from: FolderPlace, to: Place, ws: string, origin:
     }
     try {
       await to.put(ws, origin, g.gen, "head", "head.json", Buffer.from(JSON.stringify(wireHead, null, 1)), wireHead);
+      uploaded = true;
     } catch (e) {
       if (e instanceof Error && e.message.includes("head conflict:")) return false;
       throw e;
     }
   }
-  return holdsAllLogical(mine, await to.held(ws, origin), { readMine, readTheirs });
+  const after = uploaded ? await to.held(ws, origin) : theirs;
+  return holdsAllLogical(mine, after, { readMine, readTheirs, ...(uploaded ? {} : { theirsFiles: files }) });
 }
 
 /// Synchronous check whether `theirs` holds as much as `mine` for inline heads (strictly refuses `partial` for full).
 export function holdsAll(mine: Held, theirs: Held): boolean {
-  const files = new Set(theirs.files);
-  if (mine.files.some((f) => !files.has(f))) return false;
+  if (mine.files.length > 0) {
+    const files = new Set(theirs.files);
+    if (mine.files.some((f) => !files.has(f))) return false;
+  }
   return mine.gens.every((g) => {
     if (g.head === null) return g.batches.length === 0;
     const t = theirs.gens.find((x) => x.gen === g.gen);
@@ -1300,10 +1313,9 @@ export function holdsAll(mine: Held, theirs: Held): boolean {
 export async function holdsAllLogical(
   mine: Held,
   theirs: Held,
-  opts: { readMine?: ReadPlaceObject; readTheirs?: ReadPlaceObject } = {},
+  opts: { readMine?: ReadPlaceObject; readTheirs?: ReadPlaceObject; theirsFiles?: ReadonlySet<string> } = {},
 ): Promise<boolean> {
   if (mine.hasUnverifiedHead === true) return false;
-  const theirsFiles = new Set(theirs.files);
   const mineManifestMeta = new Set<string>();
   for (const g of mine.gens) {
     if (g.head === null) {
@@ -1357,9 +1369,12 @@ export async function holdsAllLogical(
       if (!isSubsetFileMap(mineTf, theirsTf)) return false;
     }
   }
-  for (const f of mine.files) {
-    if (mineManifestMeta.has(f)) continue;
-    if (!theirsFiles.has(f)) return false;
+  if (mine.files.length > 0) {
+    const theirsFiles = opts.theirsFiles ?? new Set(theirs.files);
+    for (const f of mine.files) {
+      if (mineManifestMeta.has(f)) continue;
+      if (!theirsFiles.has(f)) return false;
+    }
   }
   return true;
 }

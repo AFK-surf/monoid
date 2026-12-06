@@ -509,6 +509,64 @@ fn ProfileDoor::check(self : ProfileDoor, w : World, id : String, home : String,
   false
 }
 
+// Unchecks outdated models once across `config.json` profiles/connects (`accounts/index.ts:530/1797/1915`),
+// Unchecks outdated models on profiles whose latest check lists a newer sibling (`accounts/index.ts` `uncheckOutdated`),
+// persisting the union of unchecked base keys in `config.json`'s sorted `outdatedUnchecked` array so manual re-checks
+// stay intact across restarts and Node/Pion handovers.
+fn apply_uncheck_outdated_config(
+  raw : base_codec::Json,
+  found : (String) -> Option[Array[String]],
+) -> (base_codec::Json, Array[station_drivers::UncheckedProfile]) {
+  let done : Map[String, Bool] = Map::new()
+  let merged : Array[String] = []
+  for k in string_items(prop(raw, "outdatedUnchecked")) {
+    if !done.contains(k) {
+      done.set(k, true)
+      merged.push(k)
+    }
+  }
+  let (updated, changes, newly_unchecked) = station_drivers::uncheck_outdated_models(raw, found, done)
+  if changes.length() == 0 { return (raw, []) }
+  for k in newly_unchecked {
+    if !done.contains(k) {
+      done.set(k, true)
+      merged.push(k)
+    }
+  }
+  merged.sort()
+  let persisted : Array[base_codec::Json] = []
+  for k in merged { persisted.push(base_codec::json_str(k)) }
+  match updated {
+    Obj(fs) => {
+      let next_fs : Array[(String, base_codec::Json)] = []
+      for kv in fs { next_fs.push(kv) }
+      base_codec::json_obj_set(next_fs, "outdatedUnchecked", base_codec::json_arr(persisted))
+      (base_codec::json_obj(next_fs), changes)
+    }
+    _ => (updated, changes)
+  }
+}
+
+fn ProfileDoor::uncheck_outdated_for(self : ProfileDoor, w : World, id : String, listed : Array[String]) -> Unit {
+  if listed.length() == 0 { return }
+  let _ = host_upkeep::update_config(w, self.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let raw = base_codec::json_obj(fields)
+    let (updated, changes) = apply_uncheck_outdated_config(raw, fn(pid : String) -> Option[Array[String]] {
+      if pid == id { Some(listed) } else { None }
+    })
+    if changes.length() == 0 { return Ok(false) }
+    match updated {
+      Obj(next_fields) => {
+        for kv in next_fields {
+          base_codec::json_obj_set(fields, kv.0, kv.1)
+        }
+        Ok(true)
+      }
+      _ => Ok(false)
+    }
+  })
+}
+
 // What a job came to, kept and answered: whether the overview changed.
 fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, done : ProfileDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild) -> Bool {
   let overview = fn(ask : Option[host_mesh::MemberAsk]) -> OverviewBuild { overview_for(match ask { Some(a) => Some(a.viewer); None => None }) }
@@ -564,6 +622,13 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       match self.on_checked_transition(id,prev_state,prev_quota.is_some(),next_state,prof_opt,cloud_opt,host_upkeep::config_lang(w,self.data),clock_now_ms(w)) {
         Ok(_) => ()
         Err(e) => io_eprintln(w,e)
+      }
+      if next_state == "ok" {
+        let prev_models = match prev_check { Some(c) => string_items(prop(c, "models")); None => [] }
+        let found_models = string_items(prop(check, "models"))
+        if found_models.length() > 0 && (prev_check.is_none() || prev_models != found_models) {
+          self.uncheck_outdated_for(w, id, found_models)
+        }
       }
       answer_json(ask,check)
       if then && next_state == "ok" { let _ = self.token_quota(w,db,owner,id,false,None) }

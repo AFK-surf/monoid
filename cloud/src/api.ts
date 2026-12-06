@@ -298,7 +298,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       }
       if (!live) return denied();
     }
-    return receiveTraces(request, env, claims?.sub ?? null);
+    return receiveTraces(request, env, claims?.sub ?? null, ctx);
   }
 
   // A station's log, signed with its key (tracing.ts).
@@ -955,6 +955,9 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   }
   if (path === "/v1/admin/hub/load" && method === "GET") {
     return reply(await env.RELAY_LOAD.getByName("primary").hubView());
+  }
+  if (path === "/v1/admin/client-metrics" && method === "GET") {
+    return reply(await env.RELAY_LOAD.getByName("primary").clientMetricsView());
   }
   // Each with its sign-up link: that is the web app's, on the other origin (each product's, `links`, where it is two).
   if (path === "/v1/admin/invite-codes" && method === "GET") return directory(async () => ({ codes: (await dir.inviteCodes()).map((c) => ({ ...c, ...inviteLinks(env, c.code) })) }));

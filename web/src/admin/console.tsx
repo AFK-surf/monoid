@@ -4,7 +4,7 @@
 // each page together (views/admin.ts: found, filtered, sorted, counted); this draws it. Where the page is (a list's
 // words, filter and sort, the item open) is in its URL, so a link shows the same. A page's own parts are beside it:
 // feedback.tsx, workspace.tsx, relays.tsx; what they share, shared.tsx; what the core gives, types.ts.
-import { Boxes, ChevronRight, Copy, Key, List as ListIcon, LogOut, Monitor, Plus, Said, Server, Signal, Ticket, Users } from "@stillfail/ui/icons.tsx";
+import { Boxes, Chart, ChevronRight, Copy, Key, List as ListIcon, LogOut, Monitor, Plus, Said, Server, Signal, Ticket, Users } from "@stillfail/ui/icons.tsx";
 import { useEffect, useState, type ReactNode } from "preact/compat";
 import { Link, Redirect, Route, Switch as Routes, useLocation, useParams, useRoute, useSearchParams } from "wouter-preact";
 import { Wordmark } from "../brand.tsx";
@@ -23,6 +23,7 @@ import { NAME } from "../channel.ts";
 import { Detail, Failed, Marks, narrow, PATH, PENDING, SAMPLE_OVERVIEW, SAMPLE_USER, sampleRows, useKept } from "./shared.tsx";
 import { FeedbackDetail } from "./feedback.tsx";
 import { HubPage } from "./hub.tsx";
+import { MetricsPage } from "./metrics.tsx";
 import { NewWorkspaceDialog, WorkspaceDetail } from "./workspace.tsx";
 import { RelaysPage } from "./relays.tsx";
 import type { List, ListView, Overview, Row, UserPage } from "./types.ts";
@@ -46,6 +47,7 @@ export function Console({ account }: { account: Account }) {
           <NavRow to="/feedback"><Said {...ICON} />{t("web-pages.admin.feedback")}</NavRow>
           <NavRow to="/relays"><Server {...ICON} />{t("web-pages.admin.relays")}</NavRow>
           <NavRow to="/hub"><Signal {...ICON} />{t("web-pages.admin.hub")}</NavRow>
+          <NavRow to="/metrics"><Chart {...ICON} />{t("web-pages.admin.metrics")}</NavRow>
           <NavRow to="/keys"><Key {...ICON} />{t("web-pages.admin.keys")}</NavRow>
           <NavRow to="/audit"><ListIcon {...ICON} />{t("web-pages.admin.audit")}</NavRow>
         </div>
@@ -64,6 +66,7 @@ export function Console({ account }: { account: Account }) {
           <Route path="/feedback/:id?"><ListPage account={account} list="feedback" /></Route>
           <Route path="/relays"><RelaysPage account={account} /></Route>
           <Route path="/hub"><HubPage account={account} /></Route>
+          <Route path="/metrics"><MetricsPage account={account} /></Route>
           <Route path="/keys"><ListPage account={account} list="keys" /></Route>
           <Route path="/audit"><ListPage account={account} list="audit" /></Route>
           <Route><Redirect to="/" replace /></Route>

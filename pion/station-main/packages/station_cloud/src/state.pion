@@ -623,7 +623,45 @@ pub fn move_former_host_text(text : String) -> Option[String] {
 /// Parse `cloud.json` text into `CloudState` (1:1 with `readState` in `station/src/cloud/state.ts`).
 fn cloud_hub_field(raw : Option[base_codec::Json]) -> Option[base_codec::Json] {
   match raw {
-    Some(Obj(fields)) => Some(base_codec::json_obj(fields))
+    Some(Obj(fields)) => {
+      let url = match base_codec::json_obj_get(fields, "url") {
+        Some(Str(u)) => station_common::trim_ascii(u)
+        _ => ""
+      }
+      if url == "" {
+        return None
+      }
+      match base_codec::json_obj_get(fields, "workspaces") {
+        Some(Arr(items)) => {
+          let clean : Array[base_codec::Json] = []
+          for it in items {
+            match it {
+              Str(s) => {
+                let t = station_common::trim_ascii(s)
+                if t != "" {
+                  clean.push(base_codec::json_str(t))
+                }
+              }
+              _ => ()
+            }
+          }
+          if clean.length() == 0 {
+            return None
+          }
+          let out : Array[(String, base_codec::Json)] = []
+          for f in fields {
+            if f.0 == "workspaces" {
+              out.push(("workspaces", base_codec::json_arr(clean)))
+            } else {
+              out.push(f)
+            }
+          }
+          Some(base_codec::json_obj(out))
+        }
+        Some(_) => None
+        None => Some(base_codec::json_obj(fields))
+      }
+    }
     _ => None
   }
 }
@@ -919,7 +957,7 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
   fields.push(("relay_url", base_codec::json_str(s.relay_url)))
   fields.push(("relay_urls", str_arr_to_json(s.relay_urls)))
   fields.push(("grant_keys", s.grant_keys))
-  match s.hub { Some(hub) => fields.push(("hub", hub)); None => () }
+  match cloud_hub_field(s.hub) { Some(hub) => fields.push(("hub", hub)); None => () }
   fields.push(("peers", base_codec::json_arr(s.peers)))
   fields.push(("revocations", revocations_to_json(s.revocations)))
   match s.stillfail_relays {
@@ -1028,7 +1066,7 @@ pub fn read_state(data : String, fs : CloudFs, sep : String = "/") -> Result[Opt
     Ok(Some(text)) => {
       match parse_cloud_state(text) {
         Ok(s) => Ok(Some(s))
-        Err(e) => Err(e)
+        Err(e) => Err("could not read " + path + " (invalid JSON; check whether file encryption modified it): " + e)
       }
     }
     Err(e) => Err(e)

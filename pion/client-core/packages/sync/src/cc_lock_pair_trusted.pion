@@ -1022,7 +1022,7 @@ fn ClientCore::pair_approve_k(
     next()
     return
   }
-  let fence = self.lock_fence(p.ws, a.account)
+  let fence = self.lock_fence(p.ws, a.account, by_hand=true)
   let changed = protocol::CoreError::{ code: "lock_refused", message: i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", self.pair_ws_name(p.ws))]) }
   let device_body = fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
     let key = match self.device_sign_key {

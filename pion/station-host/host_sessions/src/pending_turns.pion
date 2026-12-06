@@ -545,7 +545,16 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       if owner.borrow.waits(w,owner,prof_id,rt,text_column(row,"ws")) { continue }
     }
     let keyarg = base_codec::json_str(key)
-    let (prefix,told) = choices(db,keyarg)?
+    let row_connect = text_column(row, "connect")
+    let row_ws = text_column(row, "ws")
+    let choice_lookup : Option[(String) -> Result[Option[String], String]] = if owner.data != "" && row_connect != "" {
+      Some(fn(u : String) -> Result[Option[String], String] {
+        Ok(remote_connect_meta_lookup(owner.stop, None, owner.data, row_ws, row_connect, "userName", u))
+      })
+    } else {
+      None
+    }
+    let (prefix,told) = choices(db,keyarg,resolve_author=choice_lookup)?
     let mut widget_suffix = ""
     let widget_pairs : Array[(String,String)] = []
     match station_store::untold_widget_models(db, key) {

@@ -80,6 +80,7 @@ pub fn ClientCore::attach_station_transport(
   streams : Option[StationStreams] = None,
   event_stream : Option[StationEventStream] = None,
   mesh_health_k : Option[(Bool, (effect::Exit[Bool]) -> Unit) -> Unit] = None,
+  mesh_lock_retry_at : Option[() -> Option[Int64]] = None,
   on_request_done : Option[(String, String, HttpReply, Int64) -> Unit] = None,
 ) -> Unit {
   let target_ws = self.resolve_station_workspace(station, explicit_ws=workspace)
@@ -109,7 +110,7 @@ pub fn ClientCore::attach_station_transport(
     self.sync.set_transport(transport)
     self.events.woke.reports = Some(self.client_reports)
     self.events.set_transport(transport)
-    self.events.set_event_stream(event_stream)
+    self.events.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at)
     self.events.woke.mesh_health_k = mesh_health_k
     self.station_contact(station).woke = Some(self.events.woke)
     self.bind_admitted_epoch_getter(station, self.sync, self.events, admitted_cred_epoch_getter, serving_link_getter)
@@ -129,7 +130,7 @@ pub fn ClientCore::attach_station_transport(
           let was_running = ev.is_running()
           sy.set_transport(transport)
           ev.set_transport(transport)
-          ev.set_event_stream(event_stream)
+          ev.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at)
           ev.woke.mesh_health_k = mesh_health_k
           self.station_contact(station).woke = Some(ev.woke)
           self.bind_admitted_epoch_getter(station, sy, ev, admitted_cred_epoch_getter, serving_link_getter)
@@ -153,7 +154,7 @@ pub fn ClientCore::attach_station_transport(
     if !reuse_existing {
       let ev = StationEvents::new(target_ws, station, self.db, self.outbox, transport)
       ev.woke.reports = Some(self.client_reports)
-      ev.set_event_stream(event_stream)
+      ev.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at)
       ev.woke.mesh_health_k = mesh_health_k
       ev.viewer_email = self.events.viewer_email
       ev.viewer_selves = self.events.viewer_selves
@@ -207,6 +208,12 @@ pub fn ClientCore::attach_mesh_station_transport(
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
     streams=Some(ctrl.streams()),
     event_stream=Some(ctrl.event_stream()),
+    mesh_lock_retry_at=Some(fn() -> Option[Int64] {
+      match ctrl.ordinary_lock_refusal {
+        Some(refusal) => refusal.retry_at
+        None => None
+      }
+    }),
     mesh_health_k=Some(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
       match ctrl.mesh_inst {
         Some(m) => m.health_change_k(ctrl.config.peer_id, was, k, link_scope=ctrl.config.link_scope)
@@ -691,6 +698,7 @@ pub fn ClientCore::unregister_station_transport(self : ClientCore, station : Str
 /// Start live SSE `/events` consumption on the default station and all attached extra stations (never polls).
 pub fn ClientCore::start(self : ClientCore) -> Unit {
   self.live = true
+  self.run_epoch += 1L
   self.resume_station_contacts()
   self.arm_jobs_prune()
   self.arm_pending_made_hook()
@@ -707,6 +715,9 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
+  self.run_epoch += 1L
+  self.restore_check_seqs.clear()
+  self.status_reset()
   self.client_reports.cancel_station_traces()
   let _ = self.drive_folders.clear()
   self.software_batches_stop()
@@ -731,6 +742,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.chat_pages.clear()
   self.transcripts.histories.clear()
   self.rows_memo = views::RowsMemo::new()
+  self.rollback_unconfirmed_held_reads_on_stop()
   self.read_recovery.clear()
   self.chat_open_sync.clear()
   self.md_ahead_reset()
@@ -742,12 +754,18 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   // (the jobs' count lets go of its way back to this core: `start` arms it again)
   self.jobs_kept.count.on_full = fn() -> Unit { () }
   self.local_outbox.on_pending_made = fn(_st : String, _ckey : String) -> Unit { () }
+  self.local_outbox.on_overlay_changed = fn(_st : String) -> Unit { () }
+  self.local_outbox.on_restore_done = fn(_st : String, _op_id : Int) -> Unit { () }
+  self.composers.resolve_alias = fn(_st : String, _sess : String) -> Option[(String, String)] { None }
+  self.composers.kept_station_of = fn(_ws : String) -> String { "" }
+  self.composers.on_tell = fn(_keys : Array[String]) -> Unit { () }
+  self.composers.sizes_of = fn(_id : String) -> Option[(Int, Int)] { None }
   self.clear_connection_recorder()
   self.stale_build_armed_for = 0L
   self.station_usage.clear()
   self.local_outbox.rollback_staged_pending()
-  // (what the password manager unlocked wiped as the session stops)
-  self.passwords_let_go()
+  // (what the password manager unlocked wiped as the session stops, nothing said)
+  self.passwords_let_go(publish=false)
   // (a preview's WebSockets let go of as the session stops, nothing said)
   self.preview_sockets_let_go()
   // (every login's loopback relay let go of, its listeners closed: `stations.close`'s `relays.close`)
@@ -755,6 +773,9 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   // (every file the composers hold let go of on its host, while its channel still answers: what is going up goes no
   // further, and nothing held keeps this core alive through a host's file)
   self.composer_uploads.clear()
+  self.pills.clear()
+  self.uploaded_here.clear()
+  self.uploaded_here_order.clear()
   self.local_outbox.set_online(false)
   self.sync.bump_epoch()
   self.events.stop()

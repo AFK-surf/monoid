@@ -7,6 +7,22 @@ import "mesh"
 import "shell"
 import "sync"
 
+fn wire_lock_signer_recovery(
+  core : sync::ClientCore,
+  identity : DeviceIdentity,
+  past : (String, (Result[Array[Bytes], String]) -> Unit) -> Unit,
+  changed : () -> Unit,
+) -> Unit {
+  core.set_lock_signer_recovery(fn(id : String, may : () -> Bool, replied : (Bool) -> Unit) -> Unit {
+    identity.recover_signer_k(id, may, past, fn(settled : Bool, wrote : Bool) -> Unit {
+      if wrote {
+        changed()
+      }
+      replied(settled)
+    })
+  })
+}
+
 /// An event of account `sub`'s `/v1/events` socket, for the core (a lock that moved on at the cloud).
 fn runtime_cloud_event(sess : RuntimeSession, sub : String, ev : sync::CloudEvent) -> Unit {
   if sess.stopped {

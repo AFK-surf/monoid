@@ -1,0 +1,22 @@
+[package]
+name = "monoid_app"
+version = "0.1.0"
+
+[dependencies]
+app_core = { path = "../app_core" }
+base_codec = { path = "../../../base/packages/base_codec" }
+cellbuf = { path = "../cellbuf" }
+input = { path = "../input" }
+mbt_compat = { path = "../../../ui/packages/mbt_compat" }
+core = { path = "../../../app/packages/core" }
+core_runtime = { path = "../../../client-core/packages/core_runtime" }
+tty = { path = "../tty" }
+tui_host = { path = "../tui_host" }
+surfaces = { path = "../surfaces" }
+base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
+
+[link.linux]
+c_sources = ["native/platform_posix.c"]
+
+[link.macos]
+c_sources = ["native/platform_posix.c"]

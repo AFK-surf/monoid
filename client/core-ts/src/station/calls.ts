@@ -349,7 +349,7 @@ export function install(): void {
     const heard: Progress = (v, b) => {
       if (c.progress) asked(v, b);
     };
-    return once(inner, JSON.stringify([c.station, c.key, c.name, c.thumb, c.keep, c.preview ?? false]), heard, (progress) => {
+    return once(inner, JSON.stringify([c.station, c.key, c.name, c.thumb, c.keep, c.preview ?? false, c.previewOnly ?? false]), heard, (progress) => {
       const readAs = (thumb: boolean | "preview") => Effect.flatMap(parse(c.station), (addr) =>
         Effect.map(
           wholeFile(inner, addr, c.key, c.name, thumb, progress, ctx),
@@ -416,6 +416,8 @@ export function install(): void {
       // Where the station made none, its answer is the image's own part: kept as the chat's file, and the image read on
       // as any (`station(false)`). A station from before preview parts answers as one from before thumb=2 did: the
       // image whole (`previewWhole`), asked so from then on.
+      // (`previewOnly`: no preview to be had, the image itself not read in its place)
+      const noPreview = () => Effect.fail(new CoreError("no_preview", t("station.core.fileUnreadable")));
       const preview = (size: number) => {
         const id = chatKeptId(c.station, c.key, c.name);
         const pid = previewKeptId(c.station, c.key, c.name);
@@ -430,7 +432,7 @@ export function install(): void {
             progress({ loaded: held.size, total: held.size });
             return new Beside({ type: held.type, preview: true }, held.bytes);
           }
-          if (previewWholeAt(inner).has(c.station)) return yield* previewWhole(size);
+          if (previewWholeAt(inner).has(c.station)) return yield* (c.previewOnly ? noPreview() : previewWhole(size));
           const addr = yield* parse(c.station);
           // what came of it before, from its start on
           const was = yield* inner.driveKept.version(pid);
@@ -458,7 +460,7 @@ export function install(): void {
             const said = got._tag === "Success" ? got.success : (head as { type: string; total: number; version: number | null } | null);
             const bytes = joined(came);
             if (said === null) {
-              if (got._tag === "Failure" && got.failure.code === "unsupported") return yield* previewWhole(size);
+              if (got._tag === "Failure" && got.failure.code === "unsupported") return yield* (c.previewOnly ? noPreview() : previewWhole(size));
               if (got._tag === "Failure" && (got.failure.code === "mesh" || got.failure.code === "timeout") && retries < 2) {
                 retries++;
                 continue;
@@ -468,8 +470,9 @@ export function install(): void {
             // the image's own part (no preview made; or a station from before, which says nothing of it)
             if (said.version === null || said.version === 0) {
               if (bytes.length > 0 && said.total === size) yield* inner.driveKept.keep(id, "chat", 0, size, said.type, from, bytes);
+              if (said.version === null) previewWholeAt(inner).add(c.station);
+              if (c.previewOnly) return yield* noPreview();
               if (said.version === null) {
-                previewWholeAt(inner).add(c.station);
                 // (all of it come so: the image itself, not asked again)
                 const all = yield* inner.driveKept.read(id, 0, size, 0, size);
                 if (all !== null) {

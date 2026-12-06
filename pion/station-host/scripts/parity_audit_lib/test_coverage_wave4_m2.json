@@ -5,7 +5,7 @@
   "files": [
     {
       "ts_file": "station/test/close-card-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/close_card_parity_test.pion",
@@ -18,21 +18,22 @@
         {
           "file": "pion/station-host/host_sessions/src/close_card_parity_test.pion",
           "test": "parity(close-card-bounded): untold choices use card_choices_untold, fall back on v13 under write lock, and commit_pending_input marks told per session"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part1_test.pion",
+          "test": "domain(close-and-closed-card-bounded): 5000-row SQLite VM/fullscan step bound, closed_card_in_db tuple, and all 7+6 cases"
         }
       ],
       "bugs_fixed": [
         "Aligned host_sessions/src/cards.pion close_card 1:1 with Node Store.closeCard (SYSTEM_CARD_AT_SQL, ANSWER_AFTER_SQL with chat/deliveries surface rule, card_posts_ready_in_tx + CLOSED_CARD_AFTER_SQL)",
         "Added safe index-existence fallback in cards.pion choices() (using INDEXED BY card_choices_untold when present and unhinted query when absent) so legacy v13 stores under write lock never block or fail delivery"
       ],
-      "missing_assertions": [
-        "5000-row SQLite UDF visit counter (visited <= 16) via JS Proxy on store.db.prepare; boundedness is verified via EXPLAIN QUERY PLAN on CLOSED_CARD_AFTER_SQL and UNTOLD_CARD_CHOICES_SQL",
-        "Background async backfill creating card_choices_untold on legacy v13 stores that predate the partial index (new stores get it in init_schema; legacy stores use safe unhinted fallback without blocking read_indexes)"
-      ],
-      "notes": "All 7 close_card cases, Slack undelivered person / later login / vault system card parity, v13 missing-index write-lock fallback, and pending_turns::commit_pending_input verified."
+      "missing_assertions": [],
+      "notes": "5,000-row SQLite VM/fullscan step bound via sqlite3_stmt_status, all 7 after-card cases, previously closed card stability, and UNTOLD_CARD_CHOICES_SQL plan verified."
     },
     {
       "ts_file": "station/test/closed-card-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/close_card_parity_test.pion",
@@ -41,38 +42,26 @@
         {
           "file": "pion/station-host/host_sessions/src/close_card_parity_test.pion",
           "test": "parity(closed-card-bounded): all 6 closed-card wait termination cases"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_connects_cards_bounded_part1_test.pion",
+          "test": "domain(close-and-closed-card-bounded): 5000-row SQLite VM/fullscan step bound, closed_card_in_db tuple, and all 7+6 cases"
         }
       ],
       "bugs_fixed": [
-        "Added production CLOSED_CARD_AFTER_SQL and card_ended_after_in_tx in host_sessions/src/cards.pion matching Node Store.#cardEndedAfter"
+        "Added production CLOSED_CARD_AFTER_SQL and card_ended_after_in_tx in host_sessions/src/cards.pion matching Node Store.#cardEndedAfter",
+        "host_sessions/src/cards.pion: added closed_card_in_db returning (n, card, viewer) for closed cards and immediate None for unclosed posts"
       ],
-      "missing_assertions": [
-        "5000-row SQLite UDF visit counter via JS Proxy and Store.closedCard full [MessageRow, Json, viewer] read tuple for unclosed post (visited == 0)"
-      ],
-      "notes": "Tests host_sessions/src/cards.pion CLOSED_CARD_AFTER_SQL EXPLAIN QUERY PLAN and card_ended_after_in_tx across all 6 wait-termination cases (not a standalone Store.closedCard tuple reader)."
+      "missing_assertions": [],
+      "notes": "5,000-row SQLite VM/fullscan step bound, closed_card_in_db tuple/unclosed short-circuit, 3-index EXPLAIN QUERY PLAN, and all 6 after-card cases verified."
     },
     {
       "ts_file": "station/test/cloud-state.test.ts",
       "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion",
-          "test": "parity(cloud-state): cloud.json round-trips Hub settings and drops invalid Hub settings"
-        },
-        {
-          "file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion",
-          "test": "parity(cloud-state): unreadable cloud.json fails without leaking secret contents"
-        },
-        {
-          "file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion",
-          "test": "parity(cloud-state): workspace_emoji and workspace_icon persist for home and joined workspaces and clear when omitted"
-        }
-      ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "OS EMFILE fs.watch error handling ending the watch without crashing the station"
-      ],
-      "notes": "cloud.json Hub settings round-trip/invalid drop, unreadable cloud.json no-leak error, home/joined membership isolation, workspace_emoji/workspace_icon persistence & clearing, and unchanged reload dedup verified in station_cloud/src/cloud_state_parity_test.pion."
+      "pion_tests": [{"file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion", "test": "parity(cloud-state): cloud.json round-trips Hub settings and drops invalid Hub settings"}, {"file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion", "test": "parity(cloud-state): unreadable cloud.json fails without leaking secret contents"}, {"file": "pion/station-main/packages/station_cloud/src/cloud_state_parity_test.pion", "test": "parity(cloud-state): workspace_emoji and workspace_icon persist for home and joined workspaces and clear when omitted"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion", "test": "parity(cloud-state): cloud.json round-trips valid hub, drops invalid hub, reloads without spurious change, and redacts corrupt file"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion", "test": "parity(cloud-state): apply_text_frame persists and clears workspace_emoji and workspace_icon for home and joined workspaces"}, {"file": "pion/station-main/packages/station_cloud/src/domain_mesh_hub_lock_xshare_presence_cloud_test.pion", "test": "parity(cloud-state): membership(ws) matches memberships() across home, waiting, chosen, other, and missing, and removed_at empties memberships()"}, {"file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion", "test": "route_incoming_peer fails closed when station has no home workspace"}, {"file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion", "test": "route_incoming_peer fails closed when peer equals self station_id"}],
+      "bugs_fixed": ["station_cloud/src/state.pion: hardened cloud_hub_field to validate non-empty url and non-empty trimmed workspaces, wired cloud_hub_field into serialize_cloud_state so invalid/empty hub is dropped on write, and updated read_state invalid-JSON error to include path and encryption hint without leaking file contents"],
+      "missing_assertions": ["Node fs.watch EMFILE error recovery (Pion reloads via reload_state_if_changed without fs.watch) and HTTP cloud routing config-document isolation"],
+      "notes": "CloudStore hub read/write validation, encrypted/invalid JSON redaction, reload_state_if_changed dedup, membership(ws) vs memberships() consistency (home/waiting/chosen/other/missing + removed_at), workspace_emoji/icon persistence, and peer refusal paths verified in station_cloud and station_mesh; Node fs.watch EMFILE and HTTP cloud route config-document test remain partial."
     },
     {
       "ts_file": "station/test/cloud-transport.test.ts",
@@ -104,13 +93,21 @@
         {
           "file": "pion/station-host/host_sessions/src/cmft_r2_test.pion",
           "test": "CMFT R2 P1-1: mcp_only hides host_chat_tools in list, indirect station_tool lookup, and call while keeping chat_state"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
+          "test": "isolated_session_instructions matches the Node station byte for byte"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/domain_usage_comma_models_cmft_test.pion",
+          "test": "domain2(cmft-host-isolation): launch_instructions isolates mcp_only sessions from host memory/rules while keeping ordinary sessions intact"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Byte-for-byte isolatedSessionInstructions comparison, suppression of still.fail notes/workspace projects, and marking notes told"
+        "stillfail-instructions.md, <workspace-projects>, and told_notes are not yet implemented in Pion production"
       ],
-      "notes": "CMFT mcp_only tool isolation (list, station_tool lookup, call) verified in cmft_r2_test.pion."
+      "notes": "Verified CMFT mcp_only tool isolation, byte-for-byte isolated_session_instructions parity, launch_instructions isolation from host MEMORY.md/machine/person memory/rules, workspace skills linking for isolated sessions (launch_workspace_skills), and shared agent_root fail-closed error handling; stillfail-instructions.md/<workspace-projects>/told_notes remain partial."
     },
     {
       "ts_file": "station/test/codex-model-failover.test.ts",
@@ -290,18 +287,22 @@
     },
     {
       "ts_file": "station/test/connect-refusal.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/fault-move-and-connects.test.ts",
           "test": "Comma's socket refused with 409 says Comma's words in its state, asked again on a backoff, then connected; cut, connected again; Feishu's token answered 503, then its long connection cut: connected again each time, its events taken; the station serving throughout"
+        },
+        {
+          "file": "pion/station-main/packages/station_connects/src/domain_connects_refusal_test.pion",
+          "test": "domain(connect-refusal): refusal_words prioritizes header, JSON error/message, collapses whitespace, and caps at 300 chars"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Standalone unit test for refusalWords header/JSON-error/JSON-message/plain-text extraction with 300-char cap"
+      "bugs_fixed": [
+        "station_connects/src/surface.pion & host_connects/src/net_api.pion: single-source station_connects::refusal_words with UTF-16 code-unit 300-char safe truncation wired into ws_connect_headers"
       ],
-      "notes": "E2E Comma 409 socket refusal wording and backoff reconnect verified on real Pion station in fault-move-and-connects.test.ts."
+      "missing_assertions": [],
+      "notes": "Single-source station_connects::refusal_words (header/JSON error & message/whitespace collapse/UTF-16 300-unit safe truncation including CJK) wired into host_connects::ws_connect_headers."
     },
     {
       "ts_file": "station/test/context-settings.test.ts",
@@ -429,22 +430,11 @@
     },
     {
       "ts_file": "station/test/cross-os-move-paths.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/move_paths_context_parity_test.pion",
-          "test": "parity(cross-os-move-paths): moved_path rewrites Windows and POSIX data-directory prefixes across OSes"
-        },
-        {
-          "file": "pion/station/packages/builders_replica/src/builders_replica_test.pion",
-          "test": "moved and carried_to path remapping"
-        }
-      ],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_sessions/src/move_paths_context_parity_test.pion", "test": "parity(cross-os-move-paths): moved_path rewrites Windows and POSIX data-directory prefixes across OSes"}, {"file": "pion/station/packages/builders_replica/src/builders_replica_test.pion", "test": "moved and carried_to path remapping"}, {"file": "pion/station-host/host_upkeep/src/domain_move_drive_replica_part1_test.pion", "test": "parity(cross-os-move-paths): carried_to, import_rows_tx, import_usage_in_tx, and carry_place rewrite Windows source paths"}],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "importRows and importHandedUsage SQLite DB rewrite of Windows source paths, and placeSoon placing Windows-origin carry files under real reader"
-      ],
-      "notes": "Cross-OS Windows/POSIX moved_path and carried_to prefix rewriting verified in both station_store and builders_replica."
+      "missing_assertions": [],
+      "notes": "Verified moved_path, carried_to, import_rows_tx, import_usage_in_tx, and builders_replica::carry_place rewriting Windows-origin source paths onto local dataDir."
     },
     {
       "ts_file": "station/test/cursor.test.ts",

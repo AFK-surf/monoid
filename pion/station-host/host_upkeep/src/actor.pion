@@ -121,6 +121,7 @@ fn patrol(w : World,t : host_runtime::CancelToken,config : UpkeepConfig,p : Patr
       match quota.consider(w,use.key,use.workspace,now,p.working,p.warn_quota) { Err(e) => (p.error)(e); Ok(_) => () }
     }
     match reap_colab(w,t,config.data,(p.colab_profiles)(),p.node,p.colab_script) { Err(e) => (p.error)(e); Ok(_) => () }
+    let _ = patrol_runner_sweep(config.data,now,t)
     match cadence.run_archive_upkeep_if_due(w,t,db,config.data,now,p.archive_ttl_ms,p.sessions) { Err(e) => (p.error)(e); Ok(_) => () }
     match daily_upkeep(w,t,db,config.data,now,p) { Err(e) => (p.error)(e); Ok(_) => () }
   }

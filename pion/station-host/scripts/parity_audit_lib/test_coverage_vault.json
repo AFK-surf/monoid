@@ -5,11 +5,11 @@
   "entries": [
     {
       "ts_file": "station/test/vault-asks-bounded.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_store_test.pion", "test": "parity(vault-asks-bounded): GET /vault/asks uses vault_asks_vault_at index, skips revoked/other-vault asks, advances past stale rotated signers, R6 P2-3 compat"}, {"file": "pion/station-host/host_vault/src/vault_p3_store_test.pion", "test": "p3(vault-asks-bounded): same-timestamp keyset pagination plans, inspected row upper bound, and 257-device rotated legacy budget"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_store_test.pion", "test": "parity(vault-asks-bounded): GET /vault/asks uses vault_asks_vault_at index, skips revoked/other-vault asks, advances past stale rotated signers, R6 P2-3 compat"}, {"file": "pion/station-host/host_vault/src/vault_p3_store_test.pion", "test": "p3(vault-asks-bounded): same-timestamp keyset pagination plans, inspected row upper bound, and 257-device rotated legacy budget"}, {"file": "pion/station-host/host_vault/src/domain_vault_parity_part1_test.pion", "test": "domain(vault-asks-bounded): functional same-timestamp pagination across LIMIT 64 boundary (at = ? AND device > ?)"}],
       "bugs_fixed": [],
-      "missing_assertions": ["functional same-timestamp pagination across LIMIT 64 boundary (at = ? AND device > ?)"],
-      "notes": "Verified vault_asks_vault_at EXPLAIN QUERY PLAN (no TEMP B-TREE), revoked/other-vault ask skipping, 130 rotated-signer asks on same active device, and R6 P2-3 legacy vault_boxes compat on signer rotation vs active cross-member collision. Phase 3 added VaultDbPort inspected-row bounds, EXPLAIN plans, and 257-device rotated legacy budget; functional same-at page-boundary test remains."
+      "missing_assertions": [],
+      "notes": "Covers vault_asks_vault_at EXPLAIN QUERY PLAN (no TEMP B-TREE), revoked/other-vault ask skipping, 130 rotated-signer asks, 257-device rotated legacy budget, R6 P2-3 compat, and functional same-timestamp pagination across LIMIT 64 boundary."
     },
     {
       "ts_file": "station/test/vault-box-version-race.test.ts",
@@ -38,10 +38,10 @@
     {
       "ts_file": "station/test/vault-cross-workspace.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/browse_test.pion", "test": "secret_list other_workspaces asks its owner; only their device's signed answer lists the secrets for that chat"}, {"file": "pion/station-host/host_vault/src/browse_test.pion", "test": "GET vault/cross-uses tells the person their decided cross-workspace uses, latest first, theirs alone"}, {"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-listings-and-starter): list_plain, listing_owner platform vs app email, cross-workspace browse/collision/index plan"}, {"file": "pion/station-host/host_vault/src/vault_p3_rebox_plain_test.pion", "test": "p3(vault-cross-workspace): local vs cross-workspace name collision disambiguation and archive grant cleanup"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["same-name secret_use rejection (/Multiple secrets named/), cross-ws lookup by item id, cancel (/Withdrew/), reask, and immediate revoke on archive"],
-      "notes": "Existing browse_test.pion covers browse request, signed answer verification, cross_listed, and GET /vault/cross-uses; parity test adds EXPLAIN QUERY PLAN check for vault_cross_use_owner index. Phase 3 added local vs cross-workspace listing disambiguation and restore_plain_batch archive cleanup; full use/cancel/reask/immediate-revoke flow remains."
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/browse_test.pion", "test": "secret_list other_workspaces asks its owner; only their device's signed answer lists the secrets for that chat"}, {"file": "pion/station-host/host_vault/src/browse_test.pion", "test": "GET vault/cross-uses tells the person their decided cross-workspace uses, latest first, theirs alone"}, {"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-listings-and-starter): list_plain, listing_owner platform vs app email, cross-workspace browse/collision/index plan"}, {"file": "pion/station-host/host_vault/src/vault_p3_rebox_plain_test.pion", "test": "p3(vault-cross-workspace): local vs cross-workspace name collision disambiguation and archive grant cleanup"}, {"file": "pion/station-host/host_vault/src/domain_vault_parity_part1_test.pion", "test": "domain(vault-cross-workspace): same-name rejection, item-id disambiguation, cancel, and archive revoke"}, {"file": "pion/station-host/host_vault/src/vault_find_cross_parity_test.pion", "test": "parity(vault-cross-workspace): owner isolation, archived-session guard, no dead-end card, and archive cleanup"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/find.pion, ask.pion & locked_use.pion: enforced strict owner isolation and archived-session guard in cross_rows_for_session, deleted vault_cross_listings in end_session_in_db, and returned an actionable refusal on cross-workspace ask instead of emitting an unapprovable dead-end card."],
+      "missing_assertions": ["cross-workspace grant approval (POST /vault/grants cross verification, sourceWs/vaultLasts checks, and lease consumption in host_vault/src/locked.pion:237)"],
+      "notes": "Covers browse request, signed answer verification, cross_listed, GET /vault/cross-uses, strict owner isolation, archived-session guard, same-name local/cross collision rejection, cancel_request, archive cleanup of vault_cross_listings, and fail-closed refusal without dead-end cards. Kept partial honestly until cross-workspace grant approval is implemented in host_vault/src/locked.pion:237."
     },
     {
       "ts_file": "station/test/vault-delete-atomic.test.ts",
@@ -69,27 +69,27 @@
     },
     {
       "ts_file": "station/test/vault-encrypted-find.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_test.pion", "test": "R2 P1-4: security-mode secret_save seals to device vault_boxes or fails closed; describe/delete search vault_items"}, {"file": "pion/station-host/host_vault/src/vault_parity_store_test.pion", "test": "parity(vault-items-specific): GET /vault/items?vault checks membership, existence, deletion, corrupt other vault, and body key mismatch"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["name/id prefix early-stop bound and cross-connection snapshot consistency"],
-      "notes": "Covers encrypted vault/item lookup with membership, epoch, and deletion checks."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_test.pion", "test": "R2 P1-4: security-mode secret_save seals to device vault_boxes or fails closed; describe/delete search vault_items"}, {"file": "pion/station-host/host_vault/src/vault_parity_store_test.pion", "test": "parity(vault-items-specific): GET /vault/items?vault checks membership, existence, deletion, corrupt other vault, and body key mismatch"}, {"file": "pion/station-host/host_vault/src/vault_find_cross_parity_test.pion", "test": "parity(vault-encrypted-find): 32-row prefix early-stop vm_steps bound, membership/epoch/deletion, corrupt later vault isolation"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/find.pion, ask.pion & mutations.pion: added 32-row prefix early-stop find_encrypted_listing inside a single SQLite snapshot."],
+      "missing_assertions": [],
+      "notes": "Covers 32-row prefix early-stop O(1) vm_steps bound across vaults and items via db.set_query_observer (40 vs 400), membership/epoch/deletion checks, fallback past 32 vaults, and corrupt later vault isolation."
     },
     {
       "ts_file": "station/test/vault-grant-forget-bounded.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_lifecycle_test.pion", "test": "parity(vault-grant-forget-bounded): revoke_plain deletes only (ws,id) for owner via PK, preserves other workspaces and non-plain grants"}, {"file": "pion/station-host/host_vault/src/vault_p3_lifecycle_test.pion", "test": "p3(vault-grant-forget-bounded): O(1) total_changes == 1 across 40 and 400 other workspaces and 0 DELETE on encrypted grant"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_lifecycle_test.pion", "test": "parity(vault-grant-forget-bounded): revoke_plain deletes only (ws,id) for owner via PK, preserves other workspaces and non-plain grants"}, {"file": "pion/station-host/host_vault/src/vault_p3_lifecycle_test.pion", "test": "p3(vault-grant-forget-bounded): O(1) total_changes == 1 across 40 and 400 other workspaces and 0 DELETE on encrypted grant"}, {"file": "pion/station-host/host_vault/src/domain_vault_parity_part2_test.pion", "test": "domain(vault-grant-forget-bounded): real revoke_plain O(1) VM steps across 40/400 workspaces, PK EQP, and 0 SQL on encrypted drop"}],
       "bugs_fixed": [],
-      "missing_assertions": ["real keeper.drop row visit count bound across workspaces (distinct from total_changes == 1) and zero DELETE on encrypted grant drop via production SQL"],
-      "notes": "Covers EXPLAIN QUERY PLAN primary key lookup on vault_grants (ws, id), cross-workspace isolation for identical grant ids, and non-plain grant preservation. Phase 3 added total_changes == 1 across 40/400 workspaces and zero changes on encrypted grant via revoke_plain; per-row visit counting remains."
+      "missing_assertions": [],
+      "notes": "Covers real production revoke_plain SQLite VM-step O(1) invariance across 40/400 workspaces via query observer, PK EXPLAIN QUERY PLAN (ws=? AND id=?), cross-workspace same-id preservation, non-plain refusal, and 0 SQL DELETE on encrypted GrantStore revoke."
     },
     {
       "ts_file": "station/test/vault-held-bounded.test.ts",
       "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_lifecycle_test.pion", "test": "parity(vault-keeper-and-held): claim_plain idle renewal vs fixed deadline, GrantStore session isolation/expiry/revoke"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["row visit count bound on real SQLite vault_grants held path plus ordered end() forget and carry()"],
-      "notes": "Covers GrantStore session isolation, list_for_session, revoke_session, and purge_expired."
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_lifecycle_test.pion", "test": "parity(vault-keeper-and-held): claim_plain idle renewal vs fixed deadline, GrantStore session isolation/expiry/revoke"}, {"file": "pion/station-host/host_vault/src/vault_restore_held_parity_test.pion", "test": "parity(vault-held-bounded): vault_grants_session O(1) vm_steps bound, ordered end_session forget, and exhausted one-use retention"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/schema.pion, listing.pion & locked_use.pion: added vault_grants_session index, INDEXED BY vault_grants_session in list_plain (fixing O(N) scan), and ordered VaultActor::end_session/VaultDoor::end_session wired into host_sessions/src/vault_mcp.pion::VaultRuns::archived."],
+      "missing_assertions": ["cross-process carry() grant handover across station restart (host_vault/src/locked_use.pion:97-136)"],
+      "notes": "Covers vault_grants_session O(1) vm_steps bound via db.set_query_observer across 40 vs 400 sessions, ordered end_session forget of in-memory and SQLite grants, exhausted one-use retention until session end, and GrantStore session isolation/expiry/revoke. Kept partial honestly because cross-process carry() handover is not yet implemented in host_vault/src/locked_use.pion:97-136."
     },
     {
       "ts_file": "station/test/vault-items-specific.test.ts",
@@ -101,19 +101,19 @@
     },
     {
       "ts_file": "station/test/vault-joins-bounded.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_store_test.pion", "test": "parity(vault-joins-bounded): GET /vault/discover minimal metadata, closes PUT/latest leaks, BoxCert guard, early dismiss tombstone, and join approval"}, {"file": "pion/station-host/host_vault/src/vault_p3_lifecycle_test.pion", "test": "p3(vault-joins-bounded): atomic join approval updates vault members and converges join tombstone"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_store_test.pion", "test": "parity(vault-joins-bounded): GET /vault/discover minimal metadata, closes PUT/latest leaks, BoxCert guard, early dismiss tombstone, and join approval"}, {"file": "pion/station-host/host_vault/src/vault_p3_lifecycle_test.pion", "test": "p3(vault-joins-bounded): atomic join approval updates vault members and converges join tombstone"}, {"file": "pion/station-host/host_vault/src/domain_vault_parity_part1_test.pion", "test": "domain(vault-joins-bounded): PUT /vault/vaults route-level join approval validation (400, bad sig, 409 join_cancelled, 200)"}],
       "bugs_fixed": [],
-      "missing_assertions": ["PUT /vault/vaults route-level join approval validation (tombstone check, 409 join_cancelled, 400 validation, and signature verification)"],
-      "notes": "Covers GET /vault/discover minimal metadata, PUT/latest leak closure, unjoined admin rejection, non-canonical X25519 key rejection, early dismiss tombstone, and BoxCert requirement for PUT /vault/joins. Phase 3 added store-level put_vault_checked + ApproveJoinSpec atomic approval; full PUT /vault/vaults route validation remains."
+      "missing_assertions": [],
+      "notes": "Covers GET /vault/discover minimal metadata, BoxCert guard, early dismiss tombstone, and full PUT /vault/vaults route-level join approval validation (400, invalid signer, 409 join_cancelled, 200 atomic approval)."
     },
     {
       "ts_file": "station/test/vault-json-path-guard.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-pending-and-json-path-guard): backfill_pending_preparation bounded batches, duplicate/NUL audits, rollback, owner vs member, surrogates"}, {"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-use-duplicate): duplicate vault/owner/save/at and NUL-suffixed vault key follow last parsed value via use_page and builders_vault"}, {"file": "pion/station-host/host_vault/src/vault_p3_pending_uses_test.pion", "test": "p3(vault-pending-duplicate & vault-json-path-guard): add/remove duplicate preserving first value, interrupted resume, and NUL time key"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["overdue request settlement (status='expired') under NUL-suffixed time key, old prepared writer, and audit snapshot consistency"],
-      "notes": "Covers NUL-suffixed keys in vault_requests flagged by vault_pending_nul_v3 and ignored by use_page/builders_vault. Phase 3 verified vault_pending_nul_v3 flagging and js_json at=10 parsing; overdue settlement, old prepared writer, and audit snapshot remain."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-pending-and-json-path-guard): backfill_pending_preparation bounded batches, duplicate/NUL audits, rollback, owner vs member, surrogates"}, {"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-use-duplicate): duplicate vault/owner/save/at and NUL-suffixed vault key follow last parsed value via use_page and builders_vault"}, {"file": "pion/station-host/host_vault/src/vault_p3_pending_uses_test.pion", "test": "p3(vault-pending-duplicate & vault-json-path-guard): add/remove duplicate preserving first value, interrupted resume, and NUL time key"}, {"file": "pion/station-host/host_vault/src/vault_pending_parity_test.pion", "test": "parity(vault-json-path-guard): NUL-suffixed keys keep actual field and cannot hide overdue expiry"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/pending.pion & member_routes.pion: wired GET /vault/requests through pending_requests using vault_pending_nul_v3 + js_json parsing and overdue settlement."],
+      "missing_assertions": [],
+      "notes": "Covers NUL-suffixed vault/owner/save/at keys via live vault_pending_nul_*_v3 triggers and production pending_requests, overdue request settlement (status='expired') under NUL-suffixed time keys, audit rollback, and use_page/builders_vault scope guard."
     },
     {
       "ts_file": "station/test/vault-keeper.test.ts",
@@ -133,11 +133,11 @@
     },
     {
       "ts_file": "station/test/vault-listing-find.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-listings-and-starter): list_plain, listing_owner platform vs app email, cross-workspace browse/collision/index plan"}, {"file": "pion/station-host/host_vault/src/plain_routes_test.pion", "test": "PUT vault/plain keeps an owner's versions in order, shown without fields, refused once security mode is on"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["plain listing name prefix/fallback early-stop bound and cross-connection snapshot"],
-      "notes": "Covers plain listing lookup, owner isolation, deleted item exclusion, and field redaction."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-listings-and-starter): list_plain, listing_owner platform vs app email, cross-workspace browse/collision/index plan"}, {"file": "pion/station-host/host_vault/src/plain_routes_test.pion", "test": "PUT vault/plain keeps an owner's versions in order, shown without fields, refused once security mode is on"}, {"file": "pion/station-host/host_vault/src/vault_find_cross_parity_test.pion", "test": "parity(vault-listing-find): 32-row prefix early-stop vm_steps bound, 31/32/33 boundaries, corrupt later isolation & savepoint release"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/find.pion, ask.pion & mutations.pion: added 32-row prefix early-stop find_plain_listing inside a single SQLite snapshot."],
+      "missing_assertions": [],
+      "notes": "Covers 32-row prefix early-stop O(1) vm_steps bound via db.set_query_observer (40 vs 400 rows), 31/32/33 boundaries, full fallback for later/absent items, corrupt later item isolation, and corrupt prefix savepoint release."
     },
     {
       "ts_file": "station/test/vault-member-duplicate.test.ts",
@@ -197,43 +197,43 @@
     },
     {
       "ts_file": "station/test/vault-owner-lookup.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_locked_test.pion", "test": "R3 P1-2: security mode fails closed on missing lock, unknown owner, or unverified/foreign vault_boxes"}, {"file": "pion/station-host/host_vault/src/vault_locked_test.pion", "test": "R5 P1-3: seal_save_for_devices merges vault_box_signers and vault_boxes by (device, sig.key) taking latest at"}, {"file": "pion/station-host/host_vault/src/vault_test.pion", "test": "R2 P1-4: security-mode secret_save seals to device vault_boxes or fails closed; describe/delete search vault_items"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["prefix scan row bound, personal-over-shared preference, and early-stop before corrupt later vaults"],
-      "notes": "Covers security-mode owner vault and box key lookup / fail-closed rules in host_vault."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_locked_test.pion", "test": "R3 P1-2: security mode fails closed on missing lock, unknown owner, or unverified/foreign vault_boxes"}, {"file": "pion/station-host/host_vault/src/vault_locked_test.pion", "test": "R5 P1-3: seal_save_for_devices merges vault_box_signers and vault_boxes by (device, sig.key) taking latest at"}, {"file": "pion/station-host/host_vault/src/vault_test.pion", "test": "R2 P1-4: security-mode secret_save seals to device vault_boxes or fails closed; describe/delete search vault_items"}, {"file": "pion/station-host/host_vault/src/vault_find_cross_parity_test.pion", "test": "parity(vault-owner-lookup): zero reads without box key, 32-row early stop, personal-over-shared, and FB-72 healthy preference"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/find.pion & mutations.pion: added choose_owner_vault with zero-read admitted-box gate, 32-row prefix early stop, personal-over-shared preference, and FB-72 healthy personal vault preference."],
+      "missing_assertions": [],
+      "notes": "Covers zero vaults queries without an admitted box key, 32-row prefix early-stop O(1) vm_steps bound via db.set_query_observer (40 vs 400 vaults), personal-over-shared preference, shared fallback, FB-72 healthy personal preference over unrekeyed personal vault, and corrupt later vault isolation."
     },
     {
       "ts_file": "station/test/vault-pending-bounded.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-pending-and-json-path-guard): backfill_pending_preparation bounded batches, duplicate/NUL audits, rollback, owner vs member, surrogates"}, {"file": "pion/station-host/host_vault/src/vault_test.pion", "test": "a request waiting is shown only to whom decides it: a secret to keep or a plain one to its owner alone"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["pending list member-read count bound, overdue expiry events, and archive cleanup"],
-      "notes": "Covers pending lookup excluding decided history, owner vs member decision classification, and bounded backfill preparation."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-pending-and-json-path-guard): backfill_pending_preparation bounded batches, duplicate/NUL audits, rollback, owner vs member, surrogates"}, {"file": "pion/station-host/host_vault/src/vault_test.pion", "test": "a request waiting is shown only to whom decides it: a secret to keep or a plain one to its owner alone"}, {"file": "pion/station-host/host_vault/src/vault_pending_parity_test.pion", "test": "parity(vault-pending-bounded): O(1) vm_steps over 40 vs 400 decided/other-owner rows, vault cache, overdue & archive expiry"}, {"file": "pion/station-host/host_vault/src/vault_pending_parity_test.pion", "test": "parity(vault-pending-bounded): production GET /requests auto-enqueues VaultActor prepare_pending without manual backfill"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/pending.pion & host_sessions/src/vault_mcp.pion: replaced full-table vault_requests scan in requests_at with indexed pending_requests + per-vault cache + expire_session_pending on archive.", "pion/station-host/host_vault/src/actor.pion & member_routes.pion: wired VaultActor::prepare_pending into the existing non-blocking write_indexes queue and auto-enqueued from VaultDoor::requests_at when unprepared."],
+      "missing_assertions": [],
+      "notes": "Covers O(1) vm_steps via db.set_query_observer across 40 vs 400 decided and other-owner rows, per-vault membership caching (1 read for multiple waiting requests), overdue expiration of other owners' requests, and immediate archive expiry via vault_pending_session_v5."
     },
     {
       "ts_file": "station/test/vault-pending-duplicate.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-pending-and-json-path-guard): backfill_pending_preparation bounded batches, duplicate/NUL audits, rollback, owner vs member, surrogates"}, {"file": "pion/station-host/host_vault/src/vault_p3_pending_uses_test.pion", "test": "p3(vault-pending-duplicate & vault-json-path-guard): add/remove duplicate preserving first value, interrupted resume, and NUL time key"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-pending-and-json-path-guard): backfill_pending_preparation bounded batches, duplicate/NUL audits, rollback, owner vs member, surrogates"}, {"file": "pion/station-host/host_vault/src/vault_p3_pending_uses_test.pion", "test": "p3(vault-pending-duplicate & vault-json-path-guard): add/remove duplicate preserving first value, interrupted resume, and NUL time key"}, {"file": "pion/station-host/host_vault/src/vault_pending_parity_test.pion", "test": "parity(vault-pending-duplicate): duplicate keys follow last value, live add/remove updates list, orphan marker ignored"}],
       "bugs_fixed": [],
-      "missing_assertions": ["pending list read behavior under duplicate add/remove, true mid-batch interrupted resume, and background audit availability"],
-      "notes": "Covers vault_pending_duplicates_v2 / vault_pending_audit_v2 flagging duplicate vault/owner/save/at keys in pending requests. Phase 3 verified duplicate flag add/clear via audit; pending list read changes, mid-batch resume, and background availability remain."
+      "missing_assertions": [],
+      "notes": "Covers live vault_pending_duplicate_*_v2 triggers, duplicate vault/owner/save/at keys following last parsed value via pending_requests, add/remove duplicate preserving first value updating the list, and orphan marker exclusion."
     },
     {
       "ts_file": "station/test/vault-pending-index.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-pending-and-json-path-guard): backfill_pending_preparation bounded batches, duplicate/NUL audits, rollback, owner vs member, surrogates"}, {"file": "pion/station-host/host_vault/src/vault_p3_pending_uses_test.pion", "test": "p3(vault-pending-index): cross-batch writes on both sides of cursor and truthy/falsy save classification"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["cross-batch writes behind cursor via live triggers and zero lookup rewrite when only box changes"],
-      "notes": "Covers backfill_pending_preparation resumable batches, failed batch rollback, and by_owner classification. Phase 3 added ahead-of-cursor batch mutations and truthy/falsy save classification; behind-cursor live trigger maintenance and box-only no-op rewrite remain."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-pending-and-json-path-guard): backfill_pending_preparation bounded batches, duplicate/NUL audits, rollback, owner vs member, surrogates"}, {"file": "pion/station-host/host_vault/src/vault_p3_pending_uses_test.pion", "test": "p3(vault-pending-index): cross-batch writes on both sides of cursor and truthy/falsy save classification"}, {"file": "pion/station-host/host_vault/src/vault_pending_parity_test.pion", "test": "parity(vault-pending-index): live triggers guard unprepared ws, skip box-only rewrite, follow behind-cursor writes"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/schema.pion: installed all 15 vault_pending_* live triggers (lookup, duplicate_v2, nul_v3, owner_v4, session_v5) matching station/src/vault/pending-index.ts."],
+      "missing_assertions": [],
+      "notes": "Covers bounded resumable backfill_pending_preparation batches, live vault_pending_{add,change,drop} triggers guarding unprepared workspaces, behind/ahead cursor writes, box-only total_changes==1 no-op, truthy/falsy save classification, and failed batch rollback."
     },
     {
       "ts_file": "station/test/vault-pending-unicode.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-pending-and-json-path-guard): backfill_pending_preparation bounded batches, duplicate/NUL audits, rollback, owner vs member, surrogates"}, {"file": "pion/station/packages/builders_vault/src/builders_vault_test.pion", "test": "js_json parse preserves lone surrogates in request fields"}, {"file": "pion/station-host/host_vault/src/vault_p3_pending_uses_test.pion", "test": "p3(vault-pending-unicode): locked and unlocked pending lookup preserves exact lone-surrogate identities"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["end-to-end locked/unlocked pending query (secrets.pending) returning exact lone-surrogate sub/email request IDs"],
-      "notes": "Covers isolated high/low surrogate preservation and distinctness from U+FFFD in js_json and builders_vault. Phase 3 verified builders_vault pending indexing and js_json UTF-16 units; end-to-end locked/unlocked pending query remains."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-pending-and-json-path-guard): backfill_pending_preparation bounded batches, duplicate/NUL audits, rollback, owner vs member, surrogates"}, {"file": "pion/station/packages/builders_vault/src/builders_vault_test.pion", "test": "js_json parse preserves lone surrogates in request fields"}, {"file": "pion/station-host/host_vault/src/vault_p3_pending_uses_test.pion", "test": "p3(vault-pending-unicode): locked and unlocked pending lookup preserves exact lone-surrogate identities"}, {"file": "pion/station-host/host_vault/src/vault_pending_parity_test.pion", "test": "parity(vault-pending-unicode): end-to-end locked and unlocked pending_requests_u16 preserve lone surrogates"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/pending.pion: pending_requests_u16 falls back to lossless js_json UTF-16 code-unit matching when viewer sub/email contains isolated surrogates."],
+      "missing_assertions": [],
+      "notes": "Covers end-to-end unlocked and locked pending_requests_u16 returning exact lone-surrogate (0xD800/0xDC00) identities distinct from U+FFFD, plus js_json and builders_vault lone-surrogate preservation."
     },
     {
       "ts_file": "station/test/vault-personal-lock.test.ts",
@@ -253,11 +253,11 @@
     },
     {
       "ts_file": "station/test/vault-platform-starter.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-listings-and-starter): list_plain, listing_owner platform vs app email, cross-workspace browse/collision/index plan"}, {"file": "pion/station-host/host_vault/src/vault_p3_rebox_plain_test.pion", "test": "p3(vault-platform-starter): platform starter with unknown email refuses strangers and known app participant email lists secrets"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["status=='unknown' prompt ('still.fail account is not known here'), save/browse rejection for unknown email, and status=='plain' once email is known"],
-      "notes": "Covers listing_owner resolving app email starter, platform starter (slack:...), participant email check, and non-participant refusal. Phase 3 added Slack platform starter stranger refusal and known participant email listing; status unknown/plain and save/browse rejection remain."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-listings-and-starter): list_plain, listing_owner platform vs app email, cross-workspace browse/collision/index plan"}, {"file": "pion/station-host/host_vault/src/vault_p3_rebox_plain_test.pion", "test": "p3(vault-platform-starter): platform starter with unknown email refuses strangers and known app participant email lists secrets"}, {"file": "pion/station-host/host_vault/src/domain_vault_parity_part1_test.pion", "test": "domain(vault-platform-starter): unknown platform starter prompt, save/browse refusal, and plain listing once email is known"}],
+      "bugs_fixed": ["host_vault/src/{listing,browse,mutations}.pion: resolve slack:* starter via session_creators.email_lower (matching session_person), narrow is_platform_starter to starts_with('slack:'), and return PLATFORM_STARTER_UNKNOWN when unresolved"],
+      "missing_assertions": [],
+      "notes": "Covers listing_owner resolving slack:* via session_creators.email_lower, PLATFORM_STARTER_UNKNOWN prompt & 403 refusal on save/browse when unresolved, and same s_slack session flipping to plain listing + 200 save once session_creators maps its email."
     },
     {
       "ts_file": "station/test/vault-rebox-index.test.ts",
@@ -293,11 +293,11 @@
     },
     {
       "ts_file": "station/test/vault-restore-startup.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_lifecycle_test.pion", "test": "parity(vault-restore-startup): restore_plain keyset batching removes expired/archived/missing-session grants, keeps live and non-plain grants"}, {"file": "pion/station-host/host_vault/src/vault_p3_lifecycle_test.pion", "test": "p3(vault-restore-startup): dual-connection concurrent renewal survives cleanup and deleted item invalidates restored grant"}],
-      "bugs_fixed": ["pion/station-host/host_vault/src/restore.pion: restore_plain_batch now uses savepoint_err when !db.autocommit() so startup grant cleanup works inside an enclosing transaction."],
-      "missing_assertions": ["DELETE-trigger-interleaved concurrent renewal inside a single batch, reclaim race, and vault_plain_lasts limit recheck during startup restore"],
-      "notes": "Covers restore_plain_batch keyset pagination (>32 rows), expired/archived/missing-session cleanup, live grant preservation, and non-plain grant preservation. Phase 3 added cross-batch dual-connection renewal survival and deleted-item invalidation; intra-batch DELETE trigger race and limit recheck remain."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_lifecycle_test.pion", "test": "parity(vault-restore-startup): restore_plain keyset batching removes expired/archived/missing-session grants, keeps live and non-plain grants"}, {"file": "pion/station-host/host_vault/src/vault_p3_lifecycle_test.pion", "test": "p3(vault-restore-startup): dual-connection concurrent renewal survives cleanup and deleted item invalidates restored grant"}, {"file": "pion/station-host/host_vault/src/vault_restore_held_parity_test.pion", "test": "parity(vault-restore-startup): vault_plain_lasts limit recheck and intra-batch DELETE-trigger concurrent renewal"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/restore.pion: restore_plain_batch now uses savepoint_err when !db.autocommit() so startup grant cleanup works inside an enclosing transaction.", "pion/station-host/host_vault/src/restore.pion: added 3-attempt vault_plain + vault_plain_lasts limit recheck and atomic CAS DELETE retry in restore_plain_row."],
+      "missing_assertions": [],
+      "notes": "Covers restore_plain_batch keyset pagination (>32 rows), expired/archived/missing-session cleanup, live & non-plain preservation, vault_plain_lasts limit recheck with item-level override, and atomic CAS retry preserving concurrently renewed grants."
     },
     {
       "ts_file": "station/test/vault-save.test.ts",
@@ -309,11 +309,11 @@
     },
     {
       "ts_file": "station/test/vault-schema-handover.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_member_index_test.pion", "test": "parity(vault-schema-handover): ensure_vault_use_index_schema skips write when complete, installs missing trigger atomically, respects query_only"}, {"file": "pion/station-host/host_vault/src/vault_test.pion", "test": "installed vault indexes need no write permission"}, {"file": "pion/station-host/host_vault/src/vault_test.pion", "test": "vault_uses index schema and legacy lookup trigger upgrade"}, {"file": "pion/station-host/host_vault/src/vault_p3_member_index_test.pion", "test": "p3(vault-schema-handover): startup while second connection holds write lock skips write when complete and fails fast when missing"}],
-      "bugs_fixed": [],
-      "missing_assertions": ["unknown DDL statement rejection during schema installation"],
-      "notes": "Covers zero-write schema check under query_only=ON, atomic reinstallation of missing trigger & backfill seed row, and legacy trigger upgrade. Phase 3 added dual-connection WAL startup under active BEGIN IMMEDIATE write lock; unknown DDL rejection remains."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_member_index_test.pion", "test": "parity(vault-schema-handover): ensure_vault_use_index_schema skips write when complete, installs missing trigger atomically, respects query_only"}, {"file": "pion/station-host/host_vault/src/vault_test.pion", "test": "installed vault indexes need no write permission"}, {"file": "pion/station-host/host_vault/src/vault_test.pion", "test": "vault_uses index schema and legacy lookup trigger upgrade"}, {"file": "pion/station-host/host_vault/src/vault_p3_member_index_test.pion", "test": "p3(vault-schema-handover): startup while second connection holds write lock skips write when complete and fails fast when missing"}, {"file": "pion/station-host/host_vault/src/vault_restore_held_parity_test.pion", "test": "parity(vault-schema-handover): install_vault_schema rejects unknown DDL statements fail-closed"}],
+      "bugs_fixed": ["pion/station-host/host_vault/src/schema.pion: added install_vault_schema with account_schema_objects rejecting unknown DDL statements fail-closed while preserving zero-write handover checks."],
+      "missing_assertions": [],
+      "notes": "Covers zero-write schema check under query_only=ON and active WAL write lock, atomic reinstallation of missing trigger & seed row, legacy trigger upgrade, and fail-closed rejection of unknown DDL statements (DROP/ALTER/UPDATE/CREATE without IF NOT EXISTS/unaccounted INSERT)."
     },
     {
       "ts_file": "station/test/vault-signin-latest-bounded.test.ts",
@@ -357,11 +357,11 @@
     },
     {
       "ts_file": "station/test/vault-uses-index.test.ts",
-      "status": "partial",
-      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-uses-index): builders_vault backfill_use_preparation, per-owner plain limit, workspace isolation, changed request moves in/out"}, {"file": "pion/station-host/host_vault/src/vault_p3_lifecycle_test.pion", "test": "p3(vault-uses-index): ready page reads while foreground writer holds lock and post-wait membership check"}],
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-uses-index): builders_vault backfill_use_preparation, per-owner plain limit, workspace isolation, changed request moves in/out"}, {"file": "pion/station-host/host_vault/src/vault_p3_lifecycle_test.pion", "test": "p3(vault-uses-index): ready page reads while foreground writer holds lock and post-wait membership check"}, {"file": "pion/station-host/host_vault/src/domain_vault_parity_part1_test.pion", "test": "domain(vault-uses-index): shutdown cancellation (499) while waiting for preparation"}],
       "bugs_fixed": [],
-      "missing_assertions": ["shutdown cancellation (499) while waiting for handover/preparation"],
-      "notes": "Covers builders_vault backfill_use_preparation, per-owner plain limit, workspace isolation, status mutation updating indexed page, and backfill_next_workspace. Phase 3 added ready page read under foreground writer lock and UseCompletion::finish post-wait membership check; shutdown cancellation remains."
+      "missing_assertions": [],
+      "notes": "Covers builders_vault backfill_use_preparation, per-owner plain limit, workspace isolation, status mutation updating indexed page, ready page read under foreground writer lock, post-wait membership check, and 499 shutdown cancellation."
     },
     {
       "ts_file": "station/test/vault-uses-title-bounded.test.ts",

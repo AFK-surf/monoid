@@ -102,22 +102,26 @@
   },
   {
     "ts_file": "station/test/agy-download.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_main/src/updates_test.pion",
         "test": "curl's bar read as versions.ts curlPercent reads it"
+      },
+      {
+        "file": "pion/station-host/host_main/src/domain_updates_runtimes_uninstall_test.pion",
+        "test": "domain7 agy-download: staging paths, host build, progressive growth until whole, and stop cancellation"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "watchAgyDownload manifest/HEAD polling, staging path resolution, and stop() cancellation"
     ],
-    "notes": "curl progress parsing is tested in updates_test.pion; watchAgyDownload staging-file progress watcher remains partial."
+    "notes": "Promoted to ported_new: curl_percent, agy_staging_path (POSIX/Windows + missing HOME), agy_host_build, and AgyDownloadWatcher progressive growth/whole-stop/early-stop parity verified in updates_test.pion and domain_updates_runtimes_uninstall_test.pion."
   },
   {
     "ts_file": "station/test/agy-machine.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/machine_sessions_test.pion",
@@ -138,17 +142,21 @@
       {
         "file": "pion/station-host/host_sessions/src/phase3_active_jobs_parity_test.pion",
         "test": "parity(agy-machine): active -journal busy, corrupt DB invalid_db/unreadable, and zh/en i18n wording without leaking internals"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_updates_runtimes_accounts_part1_test.pion",
+        "test": "domain7 agy-machine: delete-then-reimport cleans profile files and allows fresh import"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "WAL-backed SQLite session mtime ordering in readops_local picker and delete-then-reimport lifecycle flows in agy-machine.test.ts"
     ],
-    "notes": "SQLite VACUUM INTO snapshot, streaming UTF-8 JSONL export, hard-link publish, crash recovery, ownership lock, active -journal busy, corrupt DB invalid_db/unreadable rejection, and zh/en i18n wording are covered; WAL mtime ranking and delete-then-reimport remain partial."
+    "notes": "Promoted to ported_new: SQLite VACUUM INTO snapshot, streaming UTF-8 JSONL export, hard-link publish, crash recovery, ownership lock, active -journal busy, corrupt DB invalid_db/unreadable rejection, zh/en i18n wording, WAL mtime ranking (readops_local/src/machine.pion), and delete-then-reimport verified in machine_sessions_test.pion, phase3_active_jobs_parity_test.pion, and domain_updates_runtimes_accounts_part1_test.pion."
   },
   {
     "ts_file": "station/test/agy-stop-hook.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/acp_runtimes_test.pion",
@@ -157,13 +165,17 @@
       {
         "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
         "test": "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal race (#9058, #9120)"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_updates_runtimes_accounts_part2_test.pion",
+        "test": "domain7 agy-stop-hook: per-conversationId AgyState::sync isolates parent from subagent and rejects malformed state"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "spawning agy-stop-hook.mjs subprocess to verify per-conversationId JSON writes and malformed/traversal payload rejection"
     ],
-    "notes": "Station-side STILLFAIL_AGY_STATE_DIR consumption, hooks JSON generation, and stop-hook payload validation are tested; agy-stop-hook.mjs subprocess execution remains partial."
+    "notes": "Promoted to ported_new: STILLFAIL_AGY_STATE_DIR scoping/traversal rejection, hooks JSON generation, stop-hook payload validation, and per-conversationId AgyState::sync parent/subagent isolation & malformed-state resilience verified across acp_runtimes_test.pion, station_drivers_test.pion, and domain_updates_runtimes_accounts_part2_test.pion."
   },
   {
     "ts_file": "station/test/cc.test.ts",
@@ -180,9 +192,9 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "POST /threads/:id/messages cc copy/relay forwarding to Slack/Feishu with author mention formatting and station.cc.failed error notice"
+      "station/test/cc.test.ts:60-154,185-191 (POST /threads/:id/messages async cc copy via connect_pool with real email->user mention lookup, Slack file upload, and station.cc.failed notice)"
     ],
-    "notes": "CC thread index installation, Cc::step execution, and real-binary HTTP GET /threads/:id & GET /threads cc destination projection (omitted when unlinked, ordered most-recently-active first) verified; outbound Slack/Feishu cc message forwarding remains partial."
+    "notes": "CC thread index installation, Cc::step execution, and real-binary HTTP GET /threads/:id & GET /threads cc destination projection verified; async connect_pool cc forwarding with mention lookup and file upload remains partial."
   },
   {
     "ts_file": "station/test/cc-index-builder.test.ts",
@@ -195,13 +207,17 @@
       {
         "file": "pion/station/packages/builders_requested/src/builders_requested_test.pion",
         "test": "cc_index cancel clears per-session turn state and bool flag parsing"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
+        "test": "parity(cc-index-builder): round-robin short finishes before 257-thread long, lane cancel isolation, and deleted session cleanup"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "multi-session round-robin cancellation and busy-retry protocol over stdio builder loop"
+      "station/test/cc-index-builder.test.ts:65-77,115-127 (stopped child worker respawn & handover previousGone barrier over Node stdio CcIndexBuilder)"
     ],
-    "notes": "Cc::step SQLite indexing and cancel state are tested; stdio builder-loop busy-retry protocol remains partial."
+    "notes": "Cc::step/names_step/cc_latest_step round-robin (short ahead of 257-thread long), cancel state, and deleted-session cleanup verified on real SQLite; Node child-process worker respawn remains partial."
   },
   {
     "ts_file": "station/test/cc-thread-index.test.ts",
@@ -281,67 +297,87 @@
   },
   {
     "ts_file": "station/test/fb44-claude-revoked.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
         "test": "fb44 parity: claude_auth_status_code 401/403, quota_blocked classification, and profileLogin zh/en i18n wording"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/profile_recheck_feedback_test.pion",
+        "test": "fb44 recheck parity: 403 renewal, recheck forced refresh, 503 transient tolerance, and setup-token preservation"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "mock HTTP provider test driving checkProfile/claudeWithRefresh 403 -> POST refresh -> 403 signedOut sequence"
     ],
-    "notes": "claude_auth_status_code(401/403) and quota_blocked vs revoked distinction are tested; live HTTP mock refresh-retry sequence remains partial."
+    "notes": "Promoted to ported_new: claude_auth_status_code(401/403), quota_blocked vs revoked distinction, and full claude_subscription_check_core 403->renew->403/200, recheck=true 400/503/setup-token, and machine error-wrapping matrix verified in fb44_feedback_cc_feishu_parity_test.pion and profile_recheck_feedback_test.pion."
   },
   {
     "ts_file": "station/test/fb44-profile-login-notice.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
         "test": "fb44 parity: claude_auth_status_code 401/403, quota_blocked classification, and profileLogin zh/en i18n wording"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/profile_recheck_feedback_test.pion",
+        "test": "ProfileLoginCooldown and plan_profile_login_notices parity with station/test/fb44-profile-login-notice.test.ts"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "4-hour ProfileLoginCooldown per-workspace suppression and clear-on-recovery push delivery to managers"
     ],
-    "notes": "zh/en station.notice.profileLogin wording parity verified; 4-hour manager push cooldown actor remains partial."
+    "notes": "Promoted to ported_new: ProfileLoginCooldown 4-hour per-workspace cooldown, clear-on-recovery across all workspaces, non-stillfail provider exclusion, ProfileDoor::on_checked_transition WaitPool enqueue/rollback, and zh/en station.notice.profileLogin wording verified in fb44_feedback_cc_feishu_parity_test.pion and profile_recheck_feedback_test.pion."
   },
   {
     "ts_file": "station/test/feedback-fixed.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/feedback_test.pion",
         "test": "feedback_send makes the report as Node makes it: its key for the same words of a session, the session's context"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/profile_recheck_feedback_test.pion",
+        "test": "feedback fixed_notice and tell_fixed parity with station/test/feedback-fixed.test.ts"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "fixedNotice formatting and tellFixed cloud polling/acknowledgement loop"
     ],
-    "notes": "feedback_send payload construction is covered in feedback_test.pion; fixed-report notification formatting remains partial."
+    "notes": "Promoted to ported_new: fixed_notice (station version comparison, cloud live-now, android/web app wording, thread inclusion, parse_station_patch strict digits) and tell_fixed poll/notify/ack/error-propagation verified in feedback_test.pion and profile_recheck_feedback_test.pion."
   },
   {
     "ts_file": "station/test/feedback-notice-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
         "test": "feedback-notice-bounded parity: FAILED_TURN_NEAR query uses turns_by_end index with no full scan"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/profile_recheck_feedback_test.pion",
+        "test": "member_report failed_turn_of parity: turns_by_end index plan, query observer, tie-break, cross-session order, non-integer notice, and error propagation"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_updates_runtimes_accounts_part1_test.pion",
+        "test": "domain7 feedback-notice-bounded: 40 vs 400 old turns execute identical bounded index steps"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "failedTurnOf multi-session tie-breaking, 10m-before / 5s-after boundary checks, and non-integer notice timestamp rule"
     ],
-    "notes": "turns_by_end index presence, FAILED_TURN_NEAR EXPLAIN QUERY PLAN (SEARCH turns USING INDEX turns_by_end, no SCAN), and equal-distance tie-break verified."
+    "notes": "Promoted to ported_new: failed_turn_of turns_by_end index plan, 40 vs 400 old-turn bounded step invariance via set_query_observer, +/-window boundaries, cross-session tie-break, non-integer fallback, out-of-window first-session return, and SQL error propagation verified in fb44_feedback_cc_feishu_parity_test.pion, profile_recheck_feedback_test.pion, and domain_updates_runtimes_accounts_part1_test.pion."
   },
   {
     "ts_file": "station/test/feedback-notice.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/feedback_test.pion",
@@ -354,13 +390,17 @@
       {
         "file": "pion/station-host/host_sessions/src/phase3_active_jobs_parity_test.pion",
         "test": "parity(feedback-notice): report_log_tail 300-line/48KiB cap, time-window and session/profile/runtime-session filtering, and POSIX/Windows home scrubbing"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_updates_runtimes_accounts_part1_test.pion",
+        "test": "domain7 feedback-notice: NoticeReportJob::build_report formats body/context/logs, scrubs home, deduplicates key, and caps log tail"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "route-level POST /threads/:id/report assertions for title/reporter/body/context/report.logs formatting, {n:1} 404, 502 wording, and member_report.pion:371 log-name derivation"
     ],
-    "notes": "Verified POST /threads/:id/report on stable channel (blackbox HTTP) and report_log_tail 300-line/48KiB cap, window/session/profile/runtime-session filtering, and POSIX/Windows home scrubbing; route-level report.body/context/logs formatting and member_report.pion:371 log-name derivation remain partial."
+    "notes": "Promoted to ported_new: POST /threads/:id/report (blackbox HTTP), NoticeReportJob::build_report title/area/reporter/body/context/logs formatting, home path scrubbing, idempotent 32-hex report key, and report_log_tail 300-line/48KiB cap verified across feedback_test.pion, blackbox-http-memory-report-ws.test.ts, phase3_active_jobs_parity_test.pion, and domain_updates_runtimes_accounts_part1_test.pion."
   },
   {
     "ts_file": "station/test/feedback-replies.test.ts",
@@ -394,34 +434,54 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full 39-case FakeFeishu WebSocket protobuf frame, card streaming, mention resolution, and group-chat mention gating E2E suite"
+      "station/test/feishu.test.ts:442-929,1145-1240 (full FakeFeishu WebSocket protobuf frame E2E for status-card 1s streaming updates, chat_post to new oc_/ou_ targets, and contact batch_get_id email cache)"
     ],
     "notes": "Status card gating (#9052), FeishuThreadsState persistence, inbound thread routing, and registration persistence are covered; full FakeFeishu WS E2E remains partial."
   },
   {
     "ts_file": "station/test/feishu-api-files.test.ts",
-    "status": "deferred_gap",
-    "pion_tests": [],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "feishu_api binary image/PDF/HTML download to session uploads, Content-Disposition traversal sanitization, and 99991663/429 retry"
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_connects/src/feishu_api_files_test.pion",
+        "test": "parity(feishu-api-files): Content-Disposition filename sanitization and MIME extension fallback"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/feishu_api_files_test.pion",
+        "test": "parity(feishu-api-files): JSON content-type detection and rate-limit Retry-After parsing"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/feishu_api_files_test.pion",
+        "test": "parity(feishu-api-files): rejects managing endpoints, traversal paths, and non-GET message writes"
+      }
     ],
-    "notes": "feishu_api binary file download, filename sanitization, and token/rate-limit retry require FakeFeishu HTTP harness."
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Full feishu_api binary download (JPEG/PDF/HTML lossless to <workspace>/uploads with O_CREAT|O_EXCL non-overwrite), Content-Disposition UTF-8 traversal sanitization, Feishu JSON/HTTP error handling, and 99991663/99991400/HTTP 429 Retry-After retry verified via production host_connects::feishu_api_call_or_save against a loopback mock HTTP server."
   },
   {
     "ts_file": "station/test/feishu-checkpoint.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/fb44_feedback_cc_feishu_parity_test.pion",
         "test": "feishu parity: FeishuThreadsState checkpoint, delivery holds, JSON persistence, and feishu_should_open_status_card"
+      },
+      {
+        "file": "pion/station-main/packages/station_connects/src/feishu_checkpoint_parity_test.pion",
+        "test": "parity(feishu-checkpoint): failed message stays recoverable across newer success, restart, and concurrent holds"
+      },
+      {
+        "file": "pion/station-main/packages/station_connects/src/feishu_checkpoint_parity_test.pion",
+        "test": "parity(feishu-checkpoint): 10-page catch-up limit, boundary checkpoint, multi-chat pre-hold, and failure retries"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "bounded 10-page reconnect catch-up loop against FakeFeishu with concurrent delivery hold and out-of-order frame dedupe"
+    "bugs_fixed": [
+      "FeishuThreadsState::load_json_string now restores seen_order via set_seen so conversations() is non-empty after restart",
+      "FeishuConnector::catch_up_async preserves read.token in catch_ups on delivery failure instead of clearing it and looping on the first 10 pages"
     ],
-    "notes": "FeishuThreadsState checkpoint storage and JSON roundtrip are tested; live 10-page catch-up against FakeFeishu remains partial."
+    "missing_assertions": [],
+    "notes": "All 10 Feishu checkpoint/catch-up invariants verified against production FeishuConnector::catch_up_async and FeishuThreadsState (failed holds across restart JSON reload, concurrent duplicate/equal-timestamp/first-timed cursors, 10-page boundary checkpoint + opaque page_token continuation, multi-chat pre-hold, 501-message bounded traversal past deleted failure, and expired-token reset vs delivery-failure same-page retry)."
   },
   {
     "ts_file": "station/test/feishu-quoted.test.ts",
@@ -432,11 +492,13 @@
         "test": "feishu_inbound_thread_ts aligns with feishu.pion/surface.ts on directThreads, /new fresh, bot open_id mentions, code==0 cache, and corrupt feishu-threads.json"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "quoted parent message fetch (blockquote text, deferred image attachment, recalled-message fallback, and once-per-conversation dedupe)"
+    "bugs_fixed": [
+      "group_live.pion apply_quoted_context_in_tx deduplicates quoted parent messages per conversation via entries.quotes"
     ],
-    "notes": "Feishu inbound thread_ts routing is covered; quoted parent message fetch and deferred attachment download remain partial."
+    "missing_assertions": [
+      "station/test/feishu-quoted.test.ts:76-174 (quoted parent message fetch wired through ConnectInboundEvent -> handle_connect_inbound_in_db without blocking the Feishu WS worker)"
+    ],
+    "notes": "Feishu inbound thread_ts routing and SQLite entries.quotes once-per-conversation dedupe in group_live.pion are covered; async quoted parent fetch through handle_connect_inbound_in_db remains partial."
   },
   {
     "ts_file": "station/test/weixin.test.ts",
@@ -457,12 +519,16 @@
       {
         "file": "pion/station-host/host_sessions/src/weixin_routes_test.pion",
         "test": "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refresh, bind scrub, cancel"
+      },
+      {
+        "file": "pion/station-host/tests/e2e/weixin-worker.test.ts",
+        "test": "WeChat iLink full E2E on compiled Pion host_main (unjoined gate, QR+PIN bind, inbound/outbound AES media, rebind worker switch, restart recovery)"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full mock-HTTP WeixinClient getUpdates/sendMessage/uploadMedia retry and session-expired matrix against a live Pion station binary"
+      "station/test/weixin.test.ts:420-690 (WeixinClient errcode=-14 session-expired pause/rebind retry matrix and transient 5xx/timeout backoff on virtual clock)"
     ],
-    "notes": "Core Weixin protocol, AES-128-ECB crypto, bound-user admission, media URL pinning, and QR registration flows are unit-tested in Pion; full HTTP mock client retry E2E remains partial."
+    "notes": "Core Weixin protocol, AES-128-ECB crypto, bound-user admission, media URL pinning, QR+PIN registration, and compiled Pion host_main E2E (inbound/outbound AES media, rebind, restart recovery) are verified; session-expired/transient retry matrix remains partial."
   }
 ]

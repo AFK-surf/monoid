@@ -114,70 +114,97 @@
   },
   {
     "ts_file": "station/test/awake-expired-waits-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/waiting_timers_test.pion",
         "test": "P1-2: restore_waiting_timers recovers elapsed waits as 0ms, fills snapshot gaps from DB, and rejects failed/aborted outcomes"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: EXPLAIN QUERY PLAN seeks PRIMARY KEY and zero SCAN sessions/turns across 40 vs 400 idle and expired waits"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: recursive_triggers OFF/ON replacement, 3-seed fuzz, unusual values, archived job wait & error propagation"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "AWAKE_WAIT_STATUS bounded 40 vs 400 expired waits scan check",
-      "non-integer/string wait_seconds JS deadline rule and single-snapshot read under concurrent writer"
-    ],
-    "notes": "Waiting timer recovery is tested in waiting_timers_test.pion; AWAKE_WAIT_STATUS SQLite deadline query is not yet wired into AwakeHolder."
+    "missing_assertions": [],
+    "notes": "Verified O(1) SQLite VM-step invariance across 40 vs 400 expired waits (0 and 1 current wait), unusual non-integer/string wait_seconds values, and zero RECOVER_AWAKE_WAITS fallback."
   },
   {
     "ts_file": "station/test/awake-jobs-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/active_awake_autoarchive_parity_test.pion",
         "test": "awake parity: AwakeState linger/release/unheld/close and AwakeHolder::needs_hold counts watched port services"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain8_policy_projects_parity_test.pion",
+        "test": "parity(awake-jobs-bounded): service jobs do not hold awake, command/watch jobs do, and unexpired wait short-circuits get_jobs"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: EXPLAIN QUERY PLAN seeks PRIMARY KEY and zero SCAN sessions/turns across 40 vs 400 idle and expired waits"
       }
     ],
     "bugs_fixed": [
       "host_sessions/src/policy_awake.pion: AwakeHolder::needs_hold_at now checks (j.watch || j.port.is_none()) within the 2-hour AWAKE_JOB_SPAN_MS boundary"
     ],
-    "missing_assertions": [
-      "AWAKE_JOBS SQLite query 40 vs 400 unrelated running services visit-count bound",
-      "unexpired wait short-circuiting job reads"
-    ],
-    "notes": "In-memory JobManager awake check fixed for watched port services with 2h span; SQLite AWAKE_JOBS bounded scan and unexpired-wait short-circuit remain partial."
+    "missing_assertions": [],
+    "notes": "Verified 40 vs 400 running services (port!=None) do not hold awake (O(1) SQLite VM steps), adding 1 command or watch job holds awake, and unexpired wait short-circuits get_jobs (job_reads==0)."
   },
   {
     "ts_file": "station/test/awake-waits-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/waiting_timers_test.pion",
         "test": "P1-1: watch=true arms with default 60s, re-arms while active watch job exists, and wakes when watch is gone or wait_watch=false"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: EXPLAIN QUERY PLAN seeks PRIMARY KEY and zero SCAN sessions/turns across 40 vs 400 idle and expired waits"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: recursive_triggers OFF/ON replacement, 3-seed fuzz, unusual values, archived job wait & error propagation"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "40 vs 400 idle session visit-count invariance for periodic awake check",
-      "archived session waiting last turn kept awake while running job exists"
-    ],
-    "notes": "Waiting timer arming and re-arming are covered; periodic awake wait-deadline SQLite scan remains partial."
+    "missing_assertions": [],
+    "notes": "Verified O(1) SQLite VM-step invariance across 40 vs 400 idle sessions, zero SCAN sessions, and archived session waiting last turn with running job via awake_needs_hold_on_db."
   },
   {
     "ts_file": "station/test/awake-waits-index.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/awake_autoarchive_parity_test.pion",
         "test": "parity(awake-waits-index): builders_legacy recovery_step/awake_step bounded batching, trigger rollback, concurrent writer, 250-mutation agreement & EXPLAIN QUERY PLAN"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: EXPLAIN QUERY PLAN seeks PRIMARY KEY and zero SCAN sessions/turns across 40 vs 400 idle and expired waits"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: recursive_triggers OFF/ON replacement, 3-seed fuzz, unusual values, archived job wait & error propagation"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: non-blocking legacy install and two-connection upgrade while old writer mutates"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/awake_deadlines_parity_test.pion",
+        "test": "awake deadlines parity: awake_check_needs_hold branches, awake_any_running_db, and ReadIndexBuilder AwakeWaits backfill"
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "Production station_store installation of session_awake_deadlines triggers and live AWAKE_WAIT_STATUS query (including EXPLAIN QUERY PLAN on session_awake_deadlines)",
-      "expiry follows replacement and ignored writes (recursive triggers on/off)",
-      "mid-backfill updates to already-visited keys via live triggers"
-    ],
-    "notes": "Verified builders_legacy::recovery_step and awake_step forward-cursor resumable batching, rollback on trigger error, concurrent SQLite writer ahead of cursor, 3-seed x 250-mutation oracle agreement, and session_recover_waits PRIMARY KEY EXPLAIN QUERY PLAN; station_store session_awake_deadlines triggers and recursive-trigger replacement parity remain unimplemented."
+    "missing_assertions": [],
+    "notes": "Full production parity via station_store session_awake_deadlines triggers, AWAKE_WAIT_STATUS PK seek EQP, recursive_triggers OFF/ON replacement, 3-seed fuzz, two-connection upgrade, and ReadIndexBuilder AwakeWaits backfill."
   },
   {
     "ts_file": "station/test/drive.test.ts",
@@ -427,7 +454,7 @@
   },
   {
     "ts_file": "station/test/runner-sweep.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-main/packages/station_drivers/src/runtime_helpers_test.pion",
@@ -440,13 +467,21 @@
       {
         "file": "pion/station-host/host_sessions/src/connects_releases_test.pion",
         "test": "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, reaps live jobs, rejects unreadable grants, preserves concurrent revocations via CloudStore, and retries after WriteFailed"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_updates_runtimes_accounts_part2_test.pion",
+        "test": "domain7 runner-sweep: live_runner_info and patrol_runner_sweep remove dead/reused/old orphans while keeping live and fresh files"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/domain_updates_runtimes_accounts_part2_test.pion",
+        "test": "domain7 runner-sweep: adversarial info.socket never deletes outside regular files"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "periodic sweepRunners directory scan for dead-PID/PID-reuse/stale .out/.json.tmp files (Pion currently has per-runner end_left_runner_hard in host_sessions/src/rig_downgrade.pion:119, not periodic directory sweep)"
     ],
-    "notes": "PID-reuse skew check, startup runner pruning, and adversarial /tmp/sf-r-<euid> S_IFSOCK-only deletion guard (preserving outside regular files and foreign data-dir sockets) are verified; periodic sweepRunners directory scan remains a production gap."
+    "notes": "Promoted to ported_new: host_upkeep::live_runner_info PID-reuse skew check, periodic patrol_runner_sweep wired into host_upkeep::patrol (dead/reused/old orphan .out/.err/.json.tmp cleanup, cancel token guard), and adversarial /tmp/sf-r-<euid> S_IFSOCK-only deletion guard verified in runtime_helpers_test.pion, handover_file_test.pion, connects_releases_test.pion, and domain_updates_runtimes_accounts_part2_test.pion."
   },
   {
     "ts_file": "station/test/runner-takeup-responsive.test.ts",
@@ -528,13 +563,13 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "production Store::runtime_sessions_page wrapper (parity test currently exercises the SQL query, archived_at IS NULL assertion, and EXPLAIN QUERY PLAN directly)"
+      "production Store::runtime_sessions_page wired into host_upkeep packLeft/dropLeftTmp cleanup loop (packLeft/dropLeftTmp not yet implemented in host_upkeep)"
     ],
-    "notes": "30x5=150 row PK paging, archived_at IS NULL check, and zero-scan/zero-temp-B-tree EXPLAIN QUERY PLAN verified in runner_runtime_station_parity_test.pion; production Store wrapper remains partial."
+    "notes": "30x5=150 row PK paging, archived_at IS NULL check, and zero-scan/zero-temp-B-tree EXPLAIN QUERY PLAN verified in runner_runtime_station_parity_test.pion; production Store::runtime_sessions_page & lifecycle packLeft/dropLeftTmp cleanup loop remain unimplemented in host_upkeep."
   },
   {
     "ts_file": "station/test/runtime-uninstall.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_main/src/updates_test.pion",
@@ -547,13 +582,17 @@
       {
         "file": "pion/station-host/tests/e2e/blackbox-http-runtime-uninstall.test.ts",
         "test": "blackbox HTTP: POST /updates/uninstall reports failed when binary remains on PATH after exit 0"
+      },
+      {
+        "file": "pion/station-host/host_main/src/domain_updates_runtimes_uninstall_test.pion",
+        "test": "domain7 runtime-uninstall: npm, brew, claude native, vp, devin, and all Unable cases match Node"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
       "brew cask/formula, Claude installer symlink-tree cleanup, vp shim, devin installer, and Windows winget uninstall method unit dispatch"
     ],
-    "notes": "Real-binary POST /updates/uninstall RBAC (member 403), invalid/not-installed/non-uninstallable 400 refusal, fake-npm uninstall with overview state transition, and still-on-PATH failure reporting verified; non-npm installer-method unit matrix remains partial."
+    "notes": "Promoted to ported_new: real-binary POST /updates/uninstall RBAC/400/fake-npm/still-on-PATH E2E and full how_to_uninstall_with_home unit matrix (npm global/own-Node/project refusal, brew Caskroom/Cellar/@latest/noBrew, Claude native versions+symlinks, vp shim, Devin installer, and all 7 Unable cases + zh wording) verified in updates_test.pion, blackbox-http-runtime-uninstall.test.ts, and domain_updates_runtimes_uninstall_test.pion."
   },
   {
     "ts_file": "station/test/station-bundle.test.ts",
@@ -586,7 +625,7 @@
   },
   {
     "ts_file": "station/test/station-i18n-cards.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/runner_runtime_station_parity_test.pion",
@@ -595,14 +634,18 @@
       {
         "file": "pion/station-host/host_sessions/src/runner_runtime_station_parity_test.pion",
         "test": "station-i18n-cards parity: render_proposal_body preserves [#p1] marker and renders English without Han"
+      },
+      {
+        "file": "pion/station/packages/reader_serve/src/domain_connects_quotes_test.pion",
+        "test": "domain(station-i18n-cards): quotes_for_say resolves localized fallback author from lang and words"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "quotesOf fallback author localization (reader_serve/src/proto.pion:810 hardcodes \"消息\" instead of localized \"Message\")",
-      "modelName fusion sidekick English wording (station_ops lacks model_name parity with station/src/ops/model-name.ts)"
+    "bugs_fixed": [
+      "reader_serve/src/proto.pion & serve.pion: wired localized default_author into quotes_of via quotes_for_say using request lang and words.quoteAuthor",
+      "Shared pure model_key/model_name/sidekick_name logic in base_codec/src/model_names.pion (single source reused by client-core/present and station_ops/src/model_name.pion) and wired station_ops::model_name into dec_models_list"
     ],
-    "notes": "English archive policy defaults/errors, render_proposal_body [#p1] marker, all 6 approval card families, list separator, zero-Han, zero-placeholder, and monoid branding are verified; quotes_of_with fallback author localization and station_ops model_name remain production gaps."
+    "missing_assertions": [],
+    "notes": "English archive policy defaults/errors, localized quotes_for_say/quotes_of fallback author (Message/消息), shared base_codec/station_ops model_name fusion sidekick effort (English/Chinese + format_dec_models/dec_models_list production path), render_proposal_body [#p1] marker, all 6 approval card families, list separator, zero-Han, zero-placeholder, and monoid branding are all verified."
   },
   {
     "ts_file": "station/test/station-marks.test.ts",

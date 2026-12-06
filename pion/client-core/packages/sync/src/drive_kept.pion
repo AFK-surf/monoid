@@ -90,6 +90,7 @@ pub let KEPT_ORIGIN_PUT : String = "INSERT OR REPLACE INTO origin (id, json) VAL
 pub let KEPT_ORIGIN_OF : String = "SELECT json FROM origin WHERE id = ?"
 pub let KEPT_IDS_BETWEEN : String = "SELECT id FROM kept WHERE id > ? AND id < ?"
 pub let KEPT_SAVED_DROP_BETWEEN : String = "DELETE FROM saved WHERE id > ? AND id < ?"
+pub let KEPT_HAS_SAVED : String = "SELECT 1 FROM saved WHERE id = ?"
 
 /// A file's own name among those kept: where it is (`keptId`).
 pub fn kept_id(station : String, root : String, path : String) -> String {
@@ -618,6 +619,14 @@ fn DriveKept::drop_all_k(self : DriveKept, db : sql::Sql, ids : Array[String], i
 /// Whether all of the file `id`, `size` long, is kept (its parts from its start to its end, one after another).
 pub fn DriveKept::whole(self : DriveKept, id : String, size : Int64) -> Bool {
   self.complete_size(id) == Some(size)
+}
+
+/// Whether anything of the file `id` is kept or saved (`drive-kept.ts` `has`).
+pub fn DriveKept::has(self : DriveKept, id : String) -> Bool {
+  match self.sql {
+    None => false
+    Some(db) => self.row(db, id).is_some() || kept_rows(db, KEPT_HAS_SAVED, [kj_str(id)]).length() > 0
+  }
 }
 
 /// The original size if the part index covers the whole file. Reads no file bytes.

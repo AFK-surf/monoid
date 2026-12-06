@@ -142,17 +142,26 @@ pub struct ArmedWatch {
   pub handle : Int64
 }
 
+struct InflightLocate {
+  id : Int
+  mut aborted : Bool
+  reply : (Result[base_codec::Json, RpcError]) -> Unit
+}
+
 pub struct LiveHost {
   actors : ActorsHost
   pub ports : LiveHostPorts
   pub fs_watch : FsWatchPort
   pub clock_now : Option[() -> Int64]
   mut next_sub_id : Int
+  mut next_locate_id : Int
   pub subs : Map[Int, LiveSub]
   pub held_keys : Array[String]
   pub watching : Map[String, Bool]
   pub begun : Map[String, Bool]
   pub watchers : Map[String, ArmedWatch]
+  locating : Map[String, Array[InflightLocate]]
+  following : Map[String, Array[InflightLocate]]
   pub mut pending : Bool
   pub mut unfollow_count : Int
   pub mut closed : Bool
@@ -170,11 +179,14 @@ pub fn LiveHost::new(
     fs_watch: fs_watch,
     clock_now: clock_now,
     next_sub_id: 0,
+    next_locate_id: 0,
     subs: Map::new(),
     held_keys: [],
     watching: Map::new(),
     begun: Map::new(),
     watchers: Map::new(),
+    locating: Map::new(),
+    following: Map::new(),
     pending: false,
     unfollow_count: 0,
     closed: false,
@@ -287,7 +299,21 @@ pub fn LiveHost::handle_rpc(
     } else {
       false
     }
-    (self.ports.locate)(key, following, reply)
+    let lid = self.next_locate_id
+    self.next_locate_id = lid + 1
+    let entry = InflightLocate::{ id: lid, aborted: false, reply: reply }
+    let table = if following { self.following } else { self.locating }
+    match table.get(key) {
+      Some(xs) => xs.push(entry)
+      None => table.set(key, [entry])
+    }
+    let wrapped = fn(res : Result[base_codec::Json, RpcError]) -> Unit {
+      self.remove_locate(key, following, lid)
+      if entry.aborted { return }
+      entry.aborted = true
+      (entry.reply)(res)
+    }
+    (self.ports.locate)(key, following, wrapped)
     return
   }
   if f == "page" {
@@ -710,6 +736,7 @@ pub fn LiveHost::handle_tell(self : LiveHost, f : String, args : Array[base_code
         self.watching.set(key, true)
       } else {
         let _ = self.watching.remove(key)
+        self.abort_locates(key, true)
       }
     }
     return
@@ -725,6 +752,12 @@ pub fn LiveHost::handle_tell(self : LiveHost, f : String, args : Array[base_code
   }
   if f == "unfollow" {
     self.unfollow_count = self.unfollow_count + 1
+    if args.length() >= 1 {
+      match args[0] {
+        base_codec::Json::Str(k) => self.abort_locates(k, false)
+        _ => ()
+      }
+    }
     return
   }
   if f == "arm" {
@@ -772,11 +805,64 @@ pub fn LiveHost::handle_tell(self : LiveHost, f : String, args : Array[base_code
   }
 }
 
+fn LiveHost::remove_locate(self : LiveHost, key : String, following : Bool, id : Int) -> Unit {
+  let table = if following { self.following } else { self.locating }
+  match table.get(key) {
+    Some(xs) => {
+      let kept : Array[InflightLocate] = []
+      for i in 0..<xs.length() {
+        if xs[i].id != id { kept.push(xs[i]) }
+      }
+      if kept.length() == 0 {
+        let _ = table.remove(key)
+      } else {
+        table.set(key, kept)
+      }
+    }
+    None => ()
+  }
+}
+
+fn LiveHost::abort_locates(self : LiveHost, key : String, include_initial : Bool) -> Unit {
+  let to_abort : Array[InflightLocate] = []
+  match self.following.get(key) {
+    Some(xs) => {
+      let _ = self.following.remove(key)
+      for i in 0..<xs.length() { to_abort.push(xs[i]) }
+    }
+    None => ()
+  }
+  if include_initial {
+    match self.locating.get(key) {
+      Some(xs) => {
+        let _ = self.locating.remove(key)
+        for i in 0..<xs.length() { to_abort.push(xs[i]) }
+      }
+      None => ()
+    }
+  }
+  for i in 0..<to_abort.length() {
+    let e = to_abort[i]
+    if !e.aborted {
+      e.aborted = true
+      (e.reply)(Err(RpcError::simple("aborted")))
+    }
+  }
+}
+
 pub fn LiveHost::close(self : LiveHost) -> Unit {
   self.closed = true
   let keys = self.watchers.keys()
   for i in 0..<keys.length() {
     self.disarm(keys[i])
+  }
+  let loc_keys = self.locating.keys()
+  for i in 0..<loc_keys.length() {
+    self.abort_locates(loc_keys[i], true)
+  }
+  let fol_keys = self.following.keys()
+  for i in 0..<fol_keys.length() {
+    self.abort_locates(fol_keys[i], false)
   }
   self.subs.clear()
 }

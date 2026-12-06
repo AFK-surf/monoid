@@ -2253,3 +2253,73 @@ test("Copies tells its export no transcripts are wanted until an S3 target wants
   const held = await new S3Place(s3[0]!).held(HOME, origin);
   assert.ok(held.files.length > 0, "and sent to it");
 });
+
+test("handOver reuses preloaded mine and skips redundant second to.held() when nothing was uploaded", async () => {
+  const origin = sid("e");
+  const gen = "100-eeeeeeee";
+  const batch = "0000000001-0000000001-22222222.ndjson.zst";
+  const f1 = sha256("file-one");
+  const fromPlace = new FolderPlace(dataDir("d132-from"));
+  const toPlace = new FolderPlace(dataDir("d132-to"));
+  await fromPlace.put(HOME, origin, gen, "batch", batch, Buffer.from("batch-data"));
+  await fromPlace.putFile(HOME, origin, f1, Buffer.from("file-one"));
+  const head = makeHead({ origin, gen, batches: [batch], files: { [f1]: 8 }, to: 1, made: 1000 });
+  await fromPlace.put(HOME, origin, gen, "head", "head.json", Buffer.from(JSON.stringify(head)));
+
+  let toHeldCalls = 0;
+  const wrappedTo: Place = {
+    held: async (ws, orig) => {
+      toHeldCalls++;
+      return toPlace.held(ws, orig);
+    },
+    put: (ws, orig, g, kind, name, bytes) => toPlace.put(ws, orig, g, kind, name, bytes),
+    putFile: (ws, orig, hash, src) => toPlace.putFile(ws, orig, hash, src),
+    drop: (ws, orig, g, b, f, o) => toPlace.drop(ws, orig, g, b, f, o),
+  };
+
+  // First handOver uploads file, batch, and head -> must re-verify via second to.held() call.
+  assert.equal(await handOver(fromPlace, wrappedTo, HOME, origin), true);
+  assert.equal(toHeldCalls, 2, "uploading handOver must perform post-upload to.held() verification");
+
+  // Second handOver sees destination already caught up -> 0 uploads -> skips redundant second to.held().
+  toHeldCalls = 0;
+  const preloaded = await fromPlace.heldStrict(HOME, origin);
+  let fromStrictCalls = 0;
+  const origStrict = fromPlace.heldStrict.bind(fromPlace);
+  fromPlace.heldStrict = async (ws, orig) => {
+    fromStrictCalls++;
+    return origStrict(ws, orig);
+  };
+  assert.equal(await handOver(fromPlace, wrappedTo, HOME, origin, { mine: preloaded }), true);
+  assert.equal(toHeldCalls, 1, "no-op handOver must not call to.held() a second time");
+  assert.equal(fromStrictCalls, 0, "handOver with preloaded mine must not re-run from.heldStrict()");
+
+  // Unverified preloaded mine must still be rejected immediately without calling to.held().
+  toHeldCalls = 0;
+  assert.equal(
+    await handOver(fromPlace, wrappedTo, HOME, origin, { mine: { ...preloaded, hasUnverifiedHead: true } }),
+    false,
+  );
+  assert.equal(toHeldCalls, 0, "unverified preloaded mine must fail closed before to.held()");
+
+  // No-op conflict (destination has same-to conflicting head and nothing uploaded) still returns false with 1 to.held().
+  const conflictTo = new FolderPlace(dataDir("d132-conflict-to"));
+  const otherBatch = "0000000001-0000000001-33333333.ndjson.zst";
+  await conflictTo.put(HOME, origin, gen, "batch", otherBatch, Buffer.from("other"));
+  await conflictTo.put(HOME, origin, gen, "batch", batch, Buffer.from("batch-data"));
+  await conflictTo.putFile(HOME, origin, f1, Buffer.from("file-one"));
+  const conflictHead = makeHead({ origin, gen, batches: [otherBatch], files: { [f1]: 8 }, to: 1, made: 1001 });
+  await conflictTo.put(HOME, origin, gen, "head", "head.json", Buffer.from(JSON.stringify(conflictHead)));
+  let conflictHeldCalls = 0;
+  const wrappedConflict: Place = {
+    held: async (ws, orig) => {
+      conflictHeldCalls++;
+      return conflictTo.held(ws, orig);
+    },
+    put: (ws, orig, g, kind, name, bytes) => conflictTo.put(ws, orig, g, kind, name, bytes),
+    putFile: (ws, orig, hash, src) => conflictTo.putFile(ws, orig, hash, src),
+    drop: (ws, orig, g, b, f, o) => conflictTo.drop(ws, orig, g, b, f, o),
+  };
+  assert.equal(await handOver(fromPlace, wrappedConflict, HOME, origin, { mine: preloaded }), false);
+  assert.equal(conflictHeldCalls, 1, "no-op conflicting handOver returns false with 1 to.held()");
+});

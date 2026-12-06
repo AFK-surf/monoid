@@ -1,5 +1,6 @@
 // Station admission hints for the lock page. Only verified workspace and person logs decide admission.
 import "base_codec"
+import "effect"
 import "form"
 import "i18n"
 import "lock"
@@ -392,9 +393,73 @@ fn ClientCore::project_lock_with_refusals(
       None => false
     }
   }
-  views::project_safe_mode(effective, inp, lock_corrupt=corrupt, lang=self.lang, cloud_origin=self.cloud_origin,
+  let metadata = if self.can_read_workspace(ws) {
+    match self.lock_was(ws).seen {
+      Some(base_codec::Json::Arr(devices)) => Some(devices)
+      _ => None
+    }
+  } else {
+    None
+  }
+  let station_keeps = fn(id : String) -> Bool {
+    match (effective, self.lock_writes.reads.get(ws)) {
+      (Some(lock), Some(reads)) => match reads.heads.get(id) {
+        Some(Some(head)) => head.genesis == lock.state.genesis
+        Some(None) => false
+        None => true
+      }
+      _ => true
+    }
+  }
+  let view = views::project_safe_mode(effective, inp, lock_corrupt=corrupt, lang=self.lang, cloud_origin=self.cloud_origin,
     station_waiting=self.lock_station_waiting(ws) && !left, station_left=left, station_needs_app=left && self.lock_left_needs_app(ws),
-    removed_out_text=self.lock_out_text(ws), now_secs=self.pair_now_secs(), station_too_old=too_old)
+    removed_out_text=self.lock_out_text(ws), now_secs=self.pair_now_secs(), metadata=metadata, station_too_old=too_old, station_keeps=station_keeps)
+  if !corrupt && view.locked && view.me.confirmed && !view.signs && inp.device_kind == "app" {
+    self.recover_held_lock_signer(ws, effective)
+  }
+  view
+}
+
+/// A verified lock may still name this app's key after an OS update moved the app's secure storage.
+fn ClientCore::recover_held_lock_signer(self : ClientCore, ws : String, effective : Option[views::EffectiveLockState]) -> Unit {
+  if self.pair.keys_loading || !self.can_read_workspace(ws) {
+    return
+  }
+  let recover = match self.lock_writes.recover_signer {
+    Some(f) => f
+    None => return
+  }
+  let sub = self.viewer_sub
+  let device = self.device_id
+  let key = match held_app_signer(effective, sub, device) {
+    Some(id) if self.device_sign_key != Some(id) && !self.lock_writes.recovered_signers.contains(id) => id
+    _ => return
+  }
+  let epoch = self.account_epoch
+  let may = fn() -> Bool {
+    self.account_epoch == epoch && self.viewer_sub == sub && self.device_id == device &&
+    self.can_read_workspace(ws) && self.device_sign_key != Some(key) &&
+    held_app_signer(self.held_effective_lock(ws), sub, device) == Some(key)
+  }
+  self.lock_writes.recovered_signers.set(key, true)
+  let _ = self.rt.fork_quiet_named("lock-signer-recovery", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    recover(key, may, fn(settled : Bool) -> Unit {
+      if !settled && self.account_epoch == epoch {
+        self.lock_writes.recovered_signers.remove(key)
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+fn held_app_signer(effective : Option[views::EffectiveLockState], sub : String, id : String) -> Option[String] {
+  match effective {
+    Some(e) if e.safe_mode => match moved_device_for(e.state, sub, id) {
+      Some(d) if d.sub == sub && d.kind == "app" => d.sign_key
+      _ => None
+    }
+    _ => None
+  }
 }
 
 fn ClientCore::held_effective_lock(self : ClientCore, ws : String) -> Option[views::EffectiveLockState] {

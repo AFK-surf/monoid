@@ -1286,8 +1286,13 @@ pub fn StationEvents::set_hooks(
   self.on_lock_apply = None
 }
 
-pub fn StationEvents::set_event_stream(self : StationEvents, stream : Option[StationEventStream]) -> Unit {
+pub fn StationEvents::set_event_stream(
+  self : StationEvents,
+  stream : Option[StationEventStream],
+  mesh_lock_retry_at : Option[() -> Option[Int64]] = None,
+) -> Unit {
   self.event_stream = stream
+  self.woke.mesh_lock_retry_at = mesh_lock_retry_at
 }
 
 pub fn StationEvents::last_stream_resumed(self : StationEvents) -> Bool {
