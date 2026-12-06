@@ -303,3 +303,16 @@ test "an Antigravity CLI sign-in renewed by agy keeps what the renewed one leave
   let merged = base_codec::json_stringify(agy_merged(had,fresh))
   debug_assert(merged == "{\"token\":{\"access_token\":\"b\",\"refresh_token\":\"r2\",\"expiry\":\"2026-12-05T05:03:50Z\"},\"auth_method\":\"company\",\"project_id\":\"p\"}",merged)
 }
+
+test "parity(profiles-service): sign_in_files and share_refusal dispatch for service profiles without claude fallback" {
+  let colab = share_json("{\"id\":\"gpu-1\",\"home\":\"homes/gpu-1\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}")
+  debug_assert(sign_in_files(colab) == ["colab-auth.json"], "colab service sign_in_files")
+  debug_assert(share_refusal(colab).is_some(), "service profile refuses sharing")
+
+  let unknown_svc = share_json("{\"id\":\"gpu-2\",\"home\":\"homes/gpu-2\",\"access\":{\"kind\":\"service\",\"service\":\"unknown-gpu\"}}")
+  debug_assert(sign_in_files(unknown_svc).length() == 0, "unknown service has no claude fallback files")
+  debug_assert(share_refusal(unknown_svc).is_some(), "unknown service refuses sharing")
+
+  let orphan_sub = share_json("{\"id\":\"orphan\",\"home\":\"homes/orphan\",\"access\":{\"kind\":\"subscription\"}}")
+  debug_assert(sign_in_files(orphan_sub).length() == 0, "subscription without runtime has no claude fallback files")
+}
