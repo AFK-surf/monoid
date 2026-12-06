@@ -7,6 +7,7 @@ import "host_shim"
 import "host_vault"
 import "sql_db"
 import "station_jobs"
+import "station_ops"
 import "station_sessions_host"
 import "station_tools"
 import "station_sys"
@@ -144,7 +145,8 @@ fn open_remoting(w : World, engine : SessionEngine, data : String, assets : Stri
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
   let jobs_host = station_sessions_host::JobsHost::new(actors,r.jobs_ports(),clock_now=Some(remote_now))
   let bulk = station_sessions_host::RemoteBulkQueue::new(now_fn=Some(remote_now))
-  let remote = station_sessions_host::RemoteHost::new(actors,r.remote_ports(),r.places(),bulk,clock_now=Some(remote_now),os=station_sys::os_name(),landing_root=data+"/run/landing",pid=host_shim::pid())
+  let disk_gate = station_ops::DiskLowGate::for_path(data, fn() -> Int64 { host_shim::now_ms() })
+  let remote = station_sessions_host::RemoteHost::new(actors,r.remote_ports(),r.places(),bulk,clock_now=Some(remote_now),os=station_sys::os_name(),landing_root=data+"/run/landing",pid=host_shim::pid(),disk_gate=Some(disk_gate))
   actors.attach_transport()
   let _ = jobs_host.register()
   // (the claims an earlier station left holding the screen: theirs still, jobs.ts `heldClaims`)
@@ -517,6 +519,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     }
   }
   hosts.remote.handle_peer_request(req.workspace,req.peer,request,req.bytes(),fn(r : Result[station_sessions_host::HandleResult,station_sessions_host::RpcError]) -> Unit {
+    if r.is_err() { req.discard_spool() }
     if is_rig_ws && r.is_ok() { record_rig_prepare_command(devs, req.workspace, req.peer, request) }
     req.answer(match r { Ok(h) => Ok(host_mesh::PeerAnswer::of(h.response,h.out_bytes)); Err(e) => Err(e.message) })
   },recheck_peer_auth=Some(recheck),spooled_path=spooled_path)
