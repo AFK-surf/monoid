@@ -4,10 +4,19 @@
 
 import "base_codec"
 import "builders_legacy"
+import "host_runtime"
 import "sql_db"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+
+fn ad_meta_complete(db : sql_db::Db, table : String) -> Bool {
+  match db.first("SELECT complete FROM " + table + " WHERE id = 1", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "complete") { Num(n, _) => n.to_int64() == 1L; _ => false }
+    Ok(None) => false
+    Err(e) => panic("ad_meta_complete(" + table + "): " + e.message)
+  }
+}
 
 fn ad_deadlines_actual(db : sql_db::Db) -> String {
   let rows = match db.all("SELECT session, deadline FROM session_awake_deadlines ORDER BY session", []) {
@@ -108,10 +117,18 @@ fn ad_seed_turn(
 test "awake deadlines parity: EXPLAIN QUERY PLAN seeks PRIMARY KEY and zero SCAN sessions/turns across 40 vs 400 idle and expired waits" {
   // 1. Fresh DB gets session_recover_waits + session_awake_deadlines ready at open (complete=1).
   let db = ad_open_fresh(":memory:")
-  debug_assert(station_store::recover_waits_ready(db) is Ok(true), "fresh recover ready")
-  debug_assert(station_store::awake_waits_ready(db) is Ok(true), "fresh awake ready")
+  debug_assert(ad_meta_complete(db, "session_recover_wait_meta"), "fresh recover ready")
+  debug_assert(ad_meta_complete(db, "session_awake_wait_meta"), "fresh awake ready")
 
-  let plan = ad_explain(db, station_store::AWAKE_WAIT_STATUS_SQL, [sql_db::int64_to_json(100L)])
+  let mut captured_status_sql = ""
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _st : Int) -> Unit {
+    if sql.contains("session_awake_deadlines") { captured_status_sql = sql }
+  }))
+  debug_assert(station_store::awake_wait(db, 100L, 0L) is Ok(Some(false)), "empty awake_wait is false")
+  db.set_query_observer(None)
+  debug_assert(captured_status_sql != "", "awake_wait must query session_awake_deadlines")
+
+  let plan = ad_explain(db, captured_status_sql, [sql_db::int64_to_json(100L)])
   debug_assert(
     plan.contains("SEARCH session_awake_deadlines USING PRIMARY KEY") && plan.contains("deadline=?"),
     "AWAKE_WAIT_STATUS must seek uncertain via PK: " + plan,
@@ -426,8 +443,8 @@ test "awake deadlines parity: non-blocking legacy install and two-connection upg
 
   // O(1) non-blocking install adds awake_deadline, session_awake_deadlines, triggers, and sets complete=0 (not scanning).
   debug_assert(station_store::install_recover_waits(db).is_ok(), "install_recover_waits upgrade")
-  debug_assert(station_store::recover_waits_ready(db) is Ok(true), "recover already ready")
-  debug_assert(station_store::awake_waits_ready(db) is Ok(false), "awake starts pending (non-blocking)")
+  debug_assert(ad_meta_complete(db, "session_recover_wait_meta"), "recover already ready")
+  debug_assert(!ad_meta_complete(db, "session_awake_wait_meta"), "awake starts pending (non-blocking)")
 
   // Bounded backfill step 1 visits 'a', then old_conn writes concurrently without awake_deadline.
   debug_assert(builders_legacy::awake_step(db, limit=1) is Ok(false), "step 1 visits a")
@@ -437,7 +454,7 @@ test "awake deadlines parity: non-blocking legacy install and two-connection upg
 
   // Finish bounded backfill and verify exact agreement.
   while !(match builders_legacy::awake_step(db, limit=1) { Ok(done) => done; Err(_) => panic("awake_step") }) {}
-  debug_assert(station_store::awake_waits_ready(db) is Ok(true), "awake now ready")
+  debug_assert(ad_meta_complete(db, "session_awake_wait_meta"), "awake now ready")
   debug_assert(ad_deadlines_actual(db) == ad_deadlines_expected(db), "post-backfill agreement")
 
   // Continued writes from old_conn keep session_awake_deadlines accurate via triggers.
@@ -459,4 +476,107 @@ test "awake deadlines parity: non-blocking legacy install and two-connection upg
   old_conn.close()
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "awake deadlines parity: awake_check_needs_hold branches, awake_any_running_db, and ReadIndexBuilder AwakeWaits backfill" {
+  // 1. P2-3: active_count == 0 but DB sessions.running == 1 holds awake and short-circuits jobs.
+  let db_run = ad_open_fresh(":memory:")
+  ad_seed_session(db_run, "r1", "tok-r1")
+  debug_assert(db_run.exec("UPDATE sessions SET running = 1 WHERE key = 'r1'").is_ok(), "mark running=1")
+  let mut run_job_reads = 0
+  debug_assert(
+    awake_needs_hold_on_db(db_run, 0, fn() -> Array[station_jobs::JobRecord] { run_job_reads += 1; [] }, 1000L) is Ok(true),
+    "DB sessions.running=1 must hold awake even when active_count==0",
+  )
+  debug_assert(run_job_reads == 0, "DB sessions.running=1 must short-circuit before jobs")
+  debug_assert(db_run.exec("UPDATE sessions SET running = 0 WHERE key = 'r1'").is_ok(), "mark running=0")
+  debug_assert(
+    awake_needs_hold_on_db(db_run, 0, fn() -> Array[station_jobs::JobRecord] { [] }, 1000L) is Ok(false),
+    "DB sessions.running=0 with no waits/jobs must release",
+  )
+  db_run.close()
+
+  // 2. P1-1: Production awake_check_needs_hold covers Ok(true), Ok(false), and Err (reporting error via on_err).
+  let dir = scratch("awake-check-prod")
+  let db_p = ad_open_fresh(dir + "/stillfail.db")
+  ad_seed_session(db_p, "w1", "tok-w1")
+  ad_seed_turn(db_p, "tw1", "w1", 0L, Some(1000L), "completed", "waiting", Some(60L))
+  let owner = wt_test_owner(dir)
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  let errs : Array[String] = []
+  let on_err = fn(msg : String) -> Unit { errs.push(msg) }
+  // Ok(true): unexpired wait (deadline = 1000 + 60000 + 60000 linger = 121000)
+  debug_assert(awake_check_needs_hold(jobs, owner, 120999L, on_err), "awake_check_needs_hold Ok(true)")
+  debug_assert(errs.length() == 0, "no error on Ok(true)")
+  // Ok(false): expired wait
+  debug_assert(!awake_check_needs_hold(jobs, owner, 121000L, on_err), "awake_check_needs_hold Ok(false)")
+  debug_assert(errs.length() == 0, "no error on Ok(false)")
+  // Err: dropped session_awake_deadlines triggers on_err and returns false
+  debug_assert(db_p.exec("DROP TABLE session_awake_deadlines").is_ok(), "drop table to trigger SQL error")
+  debug_assert(!awake_check_needs_hold(jobs, owner, 1000L, on_err), "awake_check_needs_hold Err returns false")
+  debug_assert(errs.length() == 1 && errs[0].length() > 0, "awake_check_needs_hold must surface SQL error via on_err")
+  db_p.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+
+  // 3. P1-2: ReadIndexBuilder AwakeWaits production backfill driver (both pre-upgrade states).
+  for recover_already_done in [true, false] {
+    let bdir = scratch(if recover_already_done { "awake-builder-1" } else { "awake-builder-0" })
+    let bpath = bdir + "/stillfail.db"
+    let bdb = ad_open_fresh(bpath)
+    debug_assert(read_indexes(bdb).is_ok(), "install all read indexes for builder")
+    ad_seed_session(bdb, "s1", "tok-s1")
+    ad_seed_session(bdb, "s2", "tok-s2")
+    ad_seed_turn(bdb, "t1", "s1", 0L, Some(100L), "completed", "waiting", Some(30L))
+    ad_seed_turn(bdb, "t2", "s2", 0L, Some(200L), "completed", "waiting", Some(45L))
+    if recover_already_done {
+      // Case 1: recover complete=1, awake complete=0 with NULL awake_deadline and empty session_awake_deadlines.
+      debug_assert(
+        bdb.exec(
+          "UPDATE session_recover_waits SET awake_deadline = NULL;" +
+          "DELETE FROM session_awake_deadlines;" +
+          "UPDATE session_awake_wait_meta SET cursor = NULL, complete = 0 WHERE id = 1;",
+        ).is_ok(),
+        "seed recover=1 awake=0",
+      )
+    } else {
+      // Case 2: both recover complete=0 and awake complete=0.
+      debug_assert(
+        bdb.exec(
+          "DELETE FROM session_recover_waits;" +
+          "DELETE FROM session_awake_deadlines;" +
+          "UPDATE session_recover_wait_meta SET cursor = NULL, complete = 0 WHERE id = 1;" +
+          "UPDATE session_awake_wait_meta SET cursor = NULL, complete = 0 WHERE id = 1;",
+        ).is_ok(),
+        "seed recover=0 awake=0",
+      )
+    }
+    debug_assert(!ad_meta_complete(bdb, "session_awake_wait_meta"), "awake starts incomplete")
+    let builder = ReadIndexBuilder::new(bpath, host_runtime::CancelToken::new(), handover_open=true)
+    builder.enqueue_keys(startup_preenqueue_keys())
+    let mut guard_steps = 0
+    while guard_steps < 64 {
+      guard_steps += 1
+      match builder.step_one(bdb) {
+        Ok(true) => ()
+        Ok(false) => break
+        Err(e) => panic("builder.step_one failed: " + step_error_text(e))
+      }
+    }
+    debug_assert(guard_steps < 64, "builder must drain all startup work")
+    debug_assert(ad_meta_complete(bdb, "session_recover_wait_meta"), "builder completed recover_waits")
+    debug_assert(ad_meta_complete(bdb, "session_awake_wait_meta"), "builder completed awake_waits")
+    debug_assert(
+      ad_deadlines_actual(bdb) == ad_deadlines_expected(bdb),
+      "builder populated exact session_awake_deadlines",
+    )
+    bdb.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(bdir)
+  }
 }
