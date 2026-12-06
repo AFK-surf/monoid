@@ -299,30 +299,11 @@
     },
     {
       "ts_file": "station/test/elevation.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_upkeep/src/elevation_test.pion",
-          "test": "elevation_kept_in and elevation_on_in strip UTF-8 BOM and parse Node format"
-        },
-        {
-          "file": "pion/station-host/host_upkeep/src/elevation_test.pion",
-          "test": "ElevationDoor enforces notAdmin, notInstalled, busy, and reconciles pre-restart step"
-        },
-        {
-          "file": "pion/station-host/host_upkeep/src/elevation_test.pion",
-          "test": "elevation PowerShell scripts carry UAC RunAs, cancellation code 4, and task cleanup"
-        },
-        {
-          "file": "pion/station-host/host_upkeep/src/elevation_test.pion",
-          "test": "ElevationDoor rolls back on disk write failure and on worker enqueue failure"
-        }
-      ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Monoid-branded .monoid data-dir default task name inference without windows.json and live PowerShell mock spawn exit code handling"
-      ],
-      "notes": "Elevation state parsing, BOM stripping, ElevationDoor admission/rollback, and PowerShell script generation covered in host_upkeep."
+      "status": "ported_new",
+      "pion_tests": [{"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "elevation_kept_in and elevation_on_in strip UTF-8 BOM and parse Node format"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "ElevationDoor enforces notAdmin, notInstalled, busy, and reconciles pre-restart step"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "elevation PowerShell scripts carry UAC RunAs, cancellation code 4, and task cleanup"}, {"file": "pion/station-host/host_upkeep/src/elevation_test.pion", "test": "ElevationDoor rolls back on disk write failure and on worker enqueue failure"}, {"file": "pion/station-host/host_upkeep/src/domain_elevation_parity_test.pion", "test": "domain(elevation): monoid data-dir task inference without windows.json and script invariants"}, {"file": "pion/station-host/host_upkeep/src/domain_elevation_parity_test.pion", "test": "domain(elevation): UAC exit codes (4 declined, -1 unanswered, 5 error, 0 applying/timeout/restarting) and already-elevated no-restart"}],
+      "bugs_fixed": ["host_upkeep/src/elevation.pion: fixed default_windows_task '.monoid' casing from 'Monoid station' to 'monoid station' matching client/i18n/brand.ts and station/src/platform/windows.ts"],
+      "missing_assertions": [],
+      "notes": "Full elevation state machine, BOM stripping, .monoid/.MONOID/.stillfail/.monoid-x task inference, UAC exit codes (4/declined, -1/unanswered, 5/error, 0/applying/timeout/restarting), already-elevated no-restart, and PowerShell script invariants covered in host_upkeep."
     },
     {
       "ts_file": "station/test/event-log.test.ts",
