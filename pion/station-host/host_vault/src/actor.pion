@@ -5,6 +5,32 @@ import "host_runtime"
 import "net"
 import "sql_db"
 
+pub struct VaultHandover {
+  held_order : Mutex[Map[String, Int64]]
+  next_order : AtomicInt
+  by_session : Mutex[Map[String, Array[String]]]
+  carried_saves : Mutex[Array[String]]
+  unscoped_saves : Mutex[Map[String, Bool]]
+  previous_gone : AtomicInt
+  previous_gone_ch : Channel[Bool]
+  frozen : AtomicInt
+}
+
+fn VaultHandover::new(previous_gone : Bool = true) -> VaultHandover {
+  let ch : Channel[Bool] = Channel::new(1)
+  if previous_gone { ch.close() }
+  VaultHandover::{
+    held_order: Mutex::new(Map::new()),
+    next_order: AtomicInt::new(0),
+    by_session: Mutex::new(Map::new()),
+    carried_saves: Mutex::new([]),
+    unscoped_saves: Mutex::new(Map::new()),
+    previous_gone: AtomicInt::new(if previous_gone { 1 } else { 0 }),
+    previous_gone_ch: ch,
+    frozen: AtomicInt::new(0),
+  }
+}
+
 pub struct VaultActor {
   reads : host_runtime::Mailbox[Read]
   path : String
@@ -12,6 +38,7 @@ pub struct VaultActor {
   held : Mutex[Map[String, Held]]
   unsaved : Mutex[Map[String, String]]
   browser_changes : Mutex[Map[String,(String,String,String,String)]]
+  handover : VaultHandover
 }
 
 // Run on a request thread. The member door checks its current lock and vault
@@ -395,7 +422,7 @@ fn reader(w : World, path : String, box : host_runtime::Mailbox[Read], done_box 
 
 // The workers open their own SQLite connections. Closing the scope joins them
 // before the mailbox descriptor is released.
-pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit) -> Result[Unit, String] {
+pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit, previous_gone : Bool = true) -> Result[Unit, String] {
   let opened : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(32)
   let box = opened?
   let done_opened : Result[host_runtime::Mailbox[PrepareDone], String] = host_runtime::Mailbox::new(32)
@@ -416,10 +443,19 @@ pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit) -> Resul
       scope(w, fn(rs : Scope) -> Unit {
         spawn(rs, fn() -> Unit { reader(w, path, box, done_box, writer, stop, ready) })
         if ready.recv() == Some(true) {
-          let actor = VaultActor::{ reads: box, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()) }
+          let actor = VaultActor::{
+            reads: box,
+            path: path,
+            stop: stop,
+            held: Mutex::new(Map::new()),
+            unsaved: Mutex::new(Map::new()),
+            browser_changes: Mutex::new(Map::new()),
+            handover: VaultHandover::new(previous_gone=previous_gone),
+          }
           spawn(rs, fn() -> Unit { recover_grants(w, actor, stop) })
           started.store(1)
           run(actor)
+          actor.wake_previous_waiters(false)
         }
         host_runtime::cancel(stop)
       })
