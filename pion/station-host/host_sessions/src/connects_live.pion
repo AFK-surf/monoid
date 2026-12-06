@@ -450,7 +450,7 @@ fn resolve_inbound_auto(cfg : base_codec::Json, ev : host_connects::ConnectInbou
 }
 
 // (a session it makes for a connect's automatic run held for its tier, asked of the message: model_tiers.pion)
-fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent) -> Bool {
+fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, quoted : String = "", quoted_text : String = "", quoted_files_json : String = "") -> Bool {
   let data = owner.data
   let ack = ev.ack
   let cfg = match w {
@@ -503,7 +503,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   let made : Array[String] = []
   let begun : Array[Int64] = []
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
       // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)
@@ -997,7 +997,11 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
             None => None
           }
           let (feishu_reply_ts, feishu_in_thread, feishu_card_ts) = resolve_feishu_reply_target(job.data, job.connect_id, job.reply_ts_opt, job.explicit_reply_to)
-          host_connects::feishu_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, feishu_reply_ts, job.text, job.files.to_array(), card_opt, reply_in_thread=feishu_in_thread, card_thread_ts=feishu_card_ts)
+          let res = host_connects::feishu_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, feishu_reply_ts, job.text, job.files.to_array(), card_opt, reply_in_thread=feishu_in_thread, card_thread_ts=feishu_card_ts)
+          if res.is_ok() {
+            feishu_mark_spoke(job.stands, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""))
+          }
+          res
         }
         match post_res {
           Err(e) => text_result(e, true)
@@ -1154,6 +1158,7 @@ fn try_post_connect_async(
   plane : Option[host_mesh::PlaneInbox] = None,
   signin : Option[(String,String)] = None,
   target : Option[Map[String,base_codec::Json]] = None,
+  stands : Option[Mutex[Map[String, String]]] = None,
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
@@ -1255,6 +1260,7 @@ fn try_post_connect_async(
   let job = ConnectPostJob::{
     stop: stop,
     plane: plane,
+    stands: stands,
     data: owner.data,
     box: owner.box,
     comma_bridge: owner.comma_bridge.clone(),

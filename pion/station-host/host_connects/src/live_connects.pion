@@ -427,6 +427,10 @@ fn run_feishu_worker(
                           explicit_runtime: "", explicit_model: "", ack: None,
                           files_json: feishu_inbound_files_json(msg, parsed.message_id),
                         }
+                        match parsed.parent_id {
+                          Some(pid) if pid != "" => feishu_record_inbound_parent(cfg.id, parsed.message_id, pid)
+                          _ => ()
+                        }
                         let _ = inbound.send(move ev_item)
                       }
                     }

@@ -289,6 +289,28 @@ pub fn slack_thread_history(
   Ok(base_codec::json_arr(sliced))
 }
 
+/// Looks up a Slack user ID by email (`users.lookupByEmail`, Node `slack/surface.ts` `userOf`).
+pub fn slack_user_of(
+  w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  email : String,
+) -> Option[String] {
+  let clean = http::ascii_lower(email.trim())
+  if clean == "" { return None }
+  let res = match slack_post_form(w, data, connect_id, want_ws, home_ws, "users.lookupByEmail", [
+    ("email", base_codec::json_str(clean)),
+  ]) {
+    Ok(j) => j
+    Err(_) => return None
+  }
+  let user = base_codec::json_get(res, "user").unwrap_or(base_codec::json_null())
+  let uid = j_str(user, "id")
+  if uid != "" { Some(uid) } else { None }
+}
+
 /// Fetches a Slack user (`users.info`) for `person`/`userName`/`userEmail`.
 pub fn slack_user_info(
   w : World,
@@ -341,11 +363,25 @@ fn feishu_check_json_response(st : Int, resp : String, label : String) -> Result
   Ok(parsed)
 }
 
+let FEISHU_EMAIL_CACHE : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
 /// Resolves an email address to a Feishu `open_id` via `contact/v3/users/batch_get_id`
-/// (Node `station/src/feishu/surface.ts:519-534`).
-fn feishu_resolve_open_id(base : String, tok : String, target : String) -> Result[String, String] {
+/// (Node `station/src/feishu/surface.ts:519-534`), caching positive lookups per `(base, app_id, email)`.
+fn feishu_resolve_open_id(base : String, app_id : String, tok : String, target : String) -> Result[String, String] {
   if target.starts_with("ou_") { return Ok(target) }
   let email = http::ascii_lower(target.trim())
+  if email == "" { return Err("no Feishu user found for empty email") }
+  let cache_key = base + "\n" + app_id + "\n" + email
+  let cached : Option[String] = {
+    let g = FEISHU_EMAIL_CACHE.lock()
+    let v = g.get(cache_key)
+    FEISHU_EMAIL_CACHE.unlock()
+    v
+  }
+  match cached {
+    Some(uid) if uid != "" => return Ok(uid)
+    _ => ()
+  }
   let hdrs = [("Authorization", "Bearer " + tok), ("Content-Type", "application/json; charset=utf-8")]
   let body = base_codec::json_stringify(base_codec::json_obj([("emails", base_codec::json_arr([base_codec::json_str(email)]))]))
   let (st, resp, _) = match http_request("POST", base + "/open-apis/contact/v3/users/batch_get_id?user_id_type=open_id", hdrs, body, 15000) {
@@ -359,7 +395,12 @@ fn feishu_resolve_open_id(base : String, tok : String, target : String) -> Resul
       for u in users {
         if http::ascii_lower(j_str(u, "email")) == email {
           let uid = j_str(u, "user_id")
-          if uid != "" { return Ok(uid) }
+          if uid != "" {
+            let g = FEISHU_EMAIL_CACHE.lock()
+            g.set(cache_key, uid)
+            FEISHU_EMAIL_CACHE.unlock()
+            return Ok(uid)
+          }
         }
       }
     }
@@ -383,11 +424,25 @@ pub fn feishu_user_of(
   }
   if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" { return None }
   let base = feishu_base_url(w, cfg.feishu_domain)
+  let email_key = http::ascii_lower(email.trim())
+  if email_key != "" {
+    let cache_key = base + "\n" + cfg.feishu_app_id + "\n" + email_key
+    let cached : Option[String] = {
+      let g = FEISHU_EMAIL_CACHE.lock()
+      let v = g.get(cache_key)
+      FEISHU_EMAIL_CACHE.unlock()
+      v
+    }
+    match cached {
+      Some(uid) if uid != "" => return Some(uid)
+      _ => ()
+    }
+  }
   let tok = match feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret) {
     Ok(t) => t
     Err(_) => return None
   }
-  match feishu_resolve_open_id(base, tok, email) {
+  match feishu_resolve_open_id(base, cfg.feishu_app_id, tok, email) {
     Ok(uid) if uid != "" => Some(uid)
     _ => None
   }
@@ -417,7 +472,7 @@ pub fn feishu_begin_message(
   }
   let base = feishu_base_url(w, cfg.feishu_domain)
   let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
-  let receive_id = if direct { feishu_resolve_open_id(base, tok, target)? } else { target }
+  let receive_id = if direct { feishu_resolve_open_id(base, cfg.feishu_app_id, tok, target)? } else { target }
   let auth = "Authorization: Bearer " + tok
   let uploaded : Array[(String, String, String)] = []
   for fpath in files {
