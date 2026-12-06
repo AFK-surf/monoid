@@ -528,6 +528,15 @@ pub fn project_workspace_marks(
       }
       None => ()
     }
+    match marks_chat_place(prefs, ws_id) {
+      Some((station, key)) => {
+        let allowed = match allow_station { Some(f) => f(station); None => true }
+        if allowed {
+          mf.push(("chat", base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(key))])))
+        }
+      }
+      None => ()
+    }
     ws_entries.push((ws_id, base_codec::json_obj(mf)))
   }
 
@@ -547,4 +556,35 @@ fn marks_badge_kinds_json(bk : MarksBadgeKinds) -> base_codec::Json {
     ("message", base_codec::json_bool(bk.message)),
     ("services", base_codec::json_bool(bk.services)),
   ])
+}
+
+// `marks.ts` `lastChat`: an older app kept a path in place of a station and session.
+fn marks_chat_place(prefs : Option[base_codec::Json], workspace : String) -> Option[(String, String)] {
+  let p = prefs.unwrap_or(base_codec::Json::Null)
+  let open = base_codec::json_get(p, "openChat").unwrap_or(base_codec::Json::Null)
+  match base_codec::json_get(open, workspace) {
+    Some(place) if j_is_obj(Some(place)) => {
+      let station = j_str(place, "station")
+      let key = j_str(place, "key")
+      return if station.starts_with(workspace + "/") && key.length() > 0 && !key.starts_with("new:") { Some((station, key)) } else { None }
+    }
+    _ => ()
+  }
+  let kept = base_codec::json_get(p, "lastChat").unwrap_or(base_codec::Json::Null)
+  let path = j_str(kept, workspace)
+  let prefix = "/w/" + workspace + "/s/"
+  if !path.starts_with(prefix) { return None }
+  let rest = path.slice(prefix.length(), path.length())
+  let at = rest.index_of("/chats/")
+  if at <= 0 { return None }
+  let station = rest.slice(0, at)
+  if station.contains("/") { return None }
+  let raw = rest.slice(at + 7, rest.length())
+  let mut stop = raw.length()
+  for sep in ["?", "#", "/"] {
+    let i = raw.index_of(sep)
+    if i >= 0 && i < stop { stop = i }
+  }
+  let key = decode_uri_component(raw.slice(0, stop)).unwrap_or("")
+  if key.length() == 0 || key.starts_with("new:") { None } else { Some((workspace + "/" + station, key)) }
 }

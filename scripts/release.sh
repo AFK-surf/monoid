@@ -103,7 +103,7 @@ put_feed() {
   whole=yes
   for name in $(cd "$out/deltas-made" && find . -type f | sed 's|^\./||' | sort); do
     [ "$name" != "$feed_name" ] || continue
-    case $name in *.zip) ctype=application/zip ;; *.tar.gz) ctype=application/gzip ;; *) ctype=application/octet-stream ;; esac
+    case $name in *.zip) ctype=application/zip ;; *.tar.gz) ctype=application/gzip ;; *.tar.xz) ctype=application/x-xz ;; *) ctype=application/octet-stream ;; esac
     if r2 put "$name" --file "$out/deltas-made/$name" --content-type "$ctype"; then echo "uploaded $name ($(du -h "$out/deltas-made/$name" | cut -f1))"
     else whole=""; echo "release.sh: $name not put: $feed_name is put without its deltas" >&2; fi
   done
@@ -113,7 +113,7 @@ put_feed() {
   if [ -n "${feed_packages:-}" ]; then
     pids=""
     for package in "$@"; do
-      case ${package%%=*} in *.zip) ctype=application/zip ;; *.tar.gz) ctype=application/gzip ;; *.json) ctype=application/json ;; *) ctype=application/octet-stream ;; esac
+      case ${package%%=*} in *.zip) ctype=application/zip ;; *.tar.gz) ctype=application/gzip ;; *.tar.xz) ctype=application/x-xz ;; *.json) ctype=application/json ;; *) ctype=application/octet-stream ;; esac
       put "${package#*=}" "${package%%=*}" "$ctype" &
       pids="$pids $!"
     done
@@ -131,7 +131,30 @@ if [ "${1:-}" = promote ]; then
       # The tarballs first, the feed that says they are out last: the test channel's without its deltas (from the test
       # channel's builds), with the deltas from the stable channel's own builds before it (put_feed).
       station)
-        for platform in darwin-arm64 linux-x64 linux-arm64; do copy "beta/stillfail-station-$platform.tar.gz" "stillfail-station-$platform.tar.gz" application/gzip; done
+        for platform in darwin-arm64 linux-x64 linux-arm64; do
+          copy "beta/stillfail-station-$platform.tar.gz" "stillfail-station-$platform.tar.gz" application/gzip
+          if [ -n "${RELEASE_DIR:-}" ]; then
+            if [ -f "$RELEASE_DIR/beta/stillfail-station-$platform.tar.xz" ]; then
+              copy "beta/stillfail-station-$platform.tar.xz" "stillfail-station-$platform.tar.xz" application/x-xz
+            else
+              rm -f "$RELEASE_DIR/stillfail-station-$platform.tar.xz"
+            fi
+          elif (cd "$root/cloud" && pnpm exec wrangler r2 object get "stillfail-releases/beta/stillfail-station-$platform.tar.xz" --file "$out/copy-xz" --remote >/dev/null 2>"$out/copy-xz.err"); then
+            r2 put "stillfail-station-$platform.tar.xz" --file "$out/copy-xz" --content-type application/x-xz
+            rm -f "$out/copy-xz" "$out/copy-xz.err"
+            echo "copied beta/stillfail-station-$platform.tar.xz to stillfail-station-$platform.tar.xz"
+          else
+            rm -f "$out/copy-xz"
+            if grep -qF 'The specified key does not exist.' "$out/copy-xz.err"; then
+              rm -f "$out/copy-xz.err"
+              (cd "$root/cloud" && pnpm exec wrangler r2 object delete "stillfail-releases/stillfail-station-$platform.tar.xz" --remote >/dev/null)
+            else
+              cat "$out/copy-xz.err" >&2
+              rm -f "$out/copy-xz.err"
+              exit 1
+            fi
+          fi
+        done
         for platform in win32-x64 win32-arm64; do copy "beta/stillfail-station-$platform.zip" "stillfail-station-$platform.zip" application/zip; done
         if [ -n "${RELEASE_DIR:-}" ]; then cp "$RELEASE_DIR/station-beta.json" "$out/station.json"; else r2 get station-beta.json --file "$out/station.json"; fi
         node -e 'const fs = require("fs"), f = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); delete f.deltas; fs.writeFileSync(process.argv[1], JSON.stringify(f) + "\n")' "$out/station.json"
@@ -407,19 +430,28 @@ for platform in $platforms; do
       # cut at its 10 minutes, 2026-11-19).
       if [ "${platform#win32-}" != "$platform" ]; then
         file="stillfail-station-$platform.zip"
+        station_files="${station_files:-} ${beta:+beta/}$file=$out/$file"
       else
         file="stillfail-station-$platform.tar.gz"
+        xz_file="stillfail-station-$platform.tar.xz"
+        station_files="${station_files:-} ${beta:+beta/}$file=$out/$file ${beta:+beta/}$xz_file=$out/$xz_file"
       fi
-      station_files="${station_files:-} ${beta:+beta/}$file=$out/$file"
       (
         sh "$root/scripts/station-bundle.sh" "$out/$platform" "$platform"
         if [ "${platform#win32-}" != "$platform" ]; then
-          rm -f "$out/$file" && (cd "$out/$platform" && zip -qr "$out/$file" stillfail)
+          rm -f "$out/$file" && (cd "$out/$platform" && zip -9qr "$out/$file" stillfail)
           [ -z "${RELEASE_DIR:-}" ] || put "$out/$file" "${beta:+beta/}$file" application/zip
           node_file="node/node-v$(cat "$root/.node-version")-win-${platform#win32-}.zip"
         else
-          tar -czf "$out/$file" -C "$out/$platform" stillfail
-          [ -z "${RELEASE_DIR:-}" ] || put "$out/$file" "${beta:+beta/}$file" application/gzip
+          tar -cf "$out/stillfail-station-$platform.tar" -C "$out/$platform" stillfail
+          gzip -6 -c "$out/stillfail-station-$platform.tar" > "$out/$file"
+          if command -v xz >/dev/null 2>&1; then
+            xz -6 -T0 -c "$out/stillfail-station-$platform.tar" > "$out/$xz_file"
+          else
+            tar -cJf "$out/$xz_file" -C "$out/$platform" stillfail
+          fi
+          rm -f "$out/stillfail-station-$platform.tar"
+          [ -z "${RELEASE_DIR:-}" ] || { put "$out/$file" "${beta:+beta/}$file" application/gzip; put "$out/$xz_file" "${beta:+beta/}$xz_file" application/x-xz; }
           node_file="node/node-v$(cat "$root/.node-version")-$platform.tar.gz"
         fi
         if [ -f "$out/$platform/stillfail/NODE_VERSION" ]; then

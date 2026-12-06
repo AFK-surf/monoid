@@ -223,6 +223,10 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
 /// The `overview` topic: a station's overview decorated as the clients show it (`present::overview_shown`).
 fn ClientCore::evaluate_overview_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let st = topic_text(topic, "station")
+  match retired_station_error(self.lang, st) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
+  }
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || st.length() == 0 || !self.can_read_station(st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
