@@ -155,6 +155,16 @@ fn ClientCore::forms_operate(self : ClientCore, station : String, form : String,
   })
 }
 
+/// Only the wizard whose model control changed needs another readiness check.
+fn ClientCore::wizard_pick_changed(self : ClientCore, station : String, of_name : String) -> Unit {
+  let prefix = "connect-new:"
+  if !of_name.starts_with(prefix) { return }
+  let form = of_name.slice(prefix.length(), of_name.length())
+  if self.forms.flows.contains(fm_form_key(station, form)) {
+    self.forms_flow_finished(station, form)
+  }
+}
+
 /// After a step's answer: the wizard told, and where it waits on a bot made by scanning, asked again whether it is
 /// ready (`finish`'s `hooks.ready`).
 fn ClientCore::forms_flow_finished(self : ClientCore, station : String, form : String) -> Unit {

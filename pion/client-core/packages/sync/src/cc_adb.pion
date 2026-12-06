@@ -4,11 +4,6 @@
 // taken only under the account and the workspace's `authGen` it was read under; what another account kept on the
 // device is written back as it was read.
 //
-// The lending itself (`Lend`: an offer on the station's link, the tunnels it opens to adbd) needs the host to reach
-// this device's adbd over TCP (`host.tcp`, `host.adb`), which `apps/mbui/src/host/core_api.h` does not give: this core
-// lends nowhere (`lends()` false), as the TypeScript core on a host without TCP, and says so (`adbCard`, `adb.share`,
-// `adb.on`).
-
 import "base_codec"
 import "effect"
 import "form"
@@ -16,10 +11,9 @@ import "i18n"
 import "lock"
 import "protocol"
 
-/// Whether this core can lend this device's adb (`AdbEnv.lends`): never, its host reaching no TCP (see above).
+/// A phone with the native daemon host can lend after the app identifies itself.
 fn ClientCore::adb_lends(self : ClientCore) -> Bool {
-  let _ = self
-  false
+  self.device_app == "android" && self.adb.lend_host.is_some()
 }
 
 /// The host's storage for what is kept on the device of this phone's adb (`GRANTS_KEY`, `ON_KEY`, `REVOKED_KEY`):
@@ -51,7 +45,7 @@ pub fn ClientCore::take_adb_touched(self : ClientCore) -> Bool {
 /// The person's own lock moved (`touched`): what it lets this phone lend for said again, the takings back it could not
 /// check checked again.
 pub fn ClientCore::adb_lock_changed(self : ClientCore) -> Unit {
-  self.adb.touched = true
+  self.adb_sync()
   if self.adb.pending_revokes.length() > 0 {
     self.adb_recheck()
   }
@@ -826,17 +820,23 @@ fn ClientCore::adb_to_confirm(self : ClientCore, g : base_codec::Json) -> Bool {
 }
 
 /// What shows the lending told again, and a wake set for as the first grant it lends on ends by what was signed for it
-/// (`#sync`, `#wakeAtEnd`): this core lends nowhere (`adb_lends`), so what changes is what it says.
+/// (`#sync`, `#wakeAtEnd`).
 fn ClientCore::adb_sync(self : ClientCore) -> Unit {
   self.adb.touched = true
   let all = self.adb_all_grants()
+  let wanted : Array[String] = []
   let mut first : Option[Int64] = None
   for i in 0..<all.length() {
     match self.adb_holds(all[i]) {
-      Some(e) => first = match first { Some(f) => Some(if e < f { e } else { f }); None => Some(e) }
+      Some(e) => {
+        first = match first { Some(f) => Some(if e < f { e } else { f }); None => Some(e) }
+        let st = adb_text(all[i], "station")
+        if st != "" && !wanted.contains(st) { wanted.push(st) }
+      }
       None => ()
     }
   }
+  self.adb_reconcile_lends(wanted)
   // (one wake at a time, set again only where the first end moved)
   if first == self.adb.wake_at {
     return
@@ -871,12 +871,16 @@ fn ClientCore::adb_ask_k(
   ask : Array[(String, base_codec::Json)],
   cap : Option[(String, Int64)],
   k : (Result[base_codec::Json, (protocol::CoreError, Bool)]) -> Unit,
+  may : () -> Bool = fn() -> Bool { true },
+  transport : Option[StationTransport] = None,
+  lifetime : Option[effect::EffectScope] = None,
 ) -> Unit {
   let lang = self.lang
   let stale = fn() -> protocol::CoreError {
     protocol::CoreError::{ code: "auth_stale", message: i18n::tr(lang, "core-misc.auth.stale") }
   }
   let stands = fn() -> Bool {
+    if !may() { return false }
     match cap {
       Some(c) => self.adb_cap_valid(st, c)
       None => true
@@ -886,7 +890,12 @@ fn ClientCore::adb_ask_k(
     k(Err((stale(), false)))
     return
   }
-  let tr = match self.station_transport_of(st) {
+  let selected = match transport {
+    Some(t) => Some(t)
+    None if lifetime.is_none() => self.station_transport_of(st)
+    None => None
+  }
+  let tr = match selected {
     Some(t) => t
     None => {
       k(Err((protocol::CoreError::{ code: "offline", message: i18n::tr(lang, "core-views.station.offline", [("name", self.station_display_name(st))]) }, false)))
@@ -900,52 +909,68 @@ fn ClientCore::adb_ask_k(
   fields.push(("phone", base_codec::json_str(self.device_id)))
   let body = base_codec::json_stringify(base_codec::json_obj([("adb", base_codec::json_obj(fields))])).to_bytes()
   let headers = [("accept", "application/json"), ("content-type", "application/json"), ("stillfail-lang", lang)]
-  let _ = self.rt.fork_quiet_named("adb:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let ask_station = fn(done : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    if stands() { (tr.request_k)("POST", "/adb", headers, body, done) }
+    else { done(effect::Exit::Interrupted) }
+  }
+  let answered = fn(ex : effect::Exit[HttpReply]) -> Unit {
     if !stands() {
-      fk(effect::Exit::Succeeded(()))
       k(Err((stale(), false)))
       return
     }
-    (tr.request_k)("POST", "/adb", headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
-      fk(effect::Exit::Succeeded(()))
-      if !stands() {
-        k(Err((stale(), false)))
-        return
-      }
-      match ex {
-        effect::Exit::Interrupted => k(Err((host_failure(lang, "interrupted"), false)))
-        effect::Exit::Failed(e) => k(Err((host_failure(lang, effect_error_text(e)), false)))
-        effect::Exit::Succeeded(reply) => {
-          let text = bytes_to_str(reply.body)
-          let parsed = match base_codec::json_parse(text) {
-            base_codec::JsonParseResult::Ok(j) => Some(j)
-            base_codec::JsonParseResult::Err(_) => None
-          }
-          let said = match parsed { Some(j) => match adb_str(j, "message") { Some(m) => m; None => "" }; None => "" }
-          if reply.status == 200 {
-            let out : Array[(String, base_codec::Json)] = [("message", base_codec::json_str(said))]
-            match parsed {
-              Some(base_codec::Json::Obj(fs)) => {
-                for i in 0..<fs.length() {
-                  base_codec::json_obj_set(out, fs[i].0, fs[i].1)
-                }
+    match ex {
+      effect::Exit::Interrupted => k(Err((host_failure(lang, "interrupted"), false)))
+      effect::Exit::Failed(e) => k(Err((host_failure(lang, effect_error_text(e)), false)))
+      effect::Exit::Succeeded(reply) => {
+        let text = bytes_to_str(reply.body)
+        let parsed = match base_codec::json_parse(text) {
+          base_codec::JsonParseResult::Ok(j) => Some(j)
+          base_codec::JsonParseResult::Err(_) => None
+        }
+        let said = match parsed { Some(j) => match adb_str(j, "message") { Some(m) => m; None => "" }; None => "" }
+        if reply.status == 200 {
+          let out : Array[(String, base_codec::Json)] = [("message", base_codec::json_str(said))]
+          match parsed {
+            Some(base_codec::Json::Obj(fs)) => {
+              for i in 0..<fs.length() {
+                base_codec::json_obj_set(out, fs[i].0, fs[i].1)
               }
-              _ => ()
             }
-            k(Ok(base_codec::json_obj(out)))
-          } else {
-            // (the station's code where it gives one, which an app goes by: `adb_grant_refused`)
-            let words = if said.length() == 0 { i18n::tr(lang, "core-misc.adb.failed", [("status", reply.status.to_string())]) } else { said }
-            let code = match parsed {
-              Some(j) => match adb_str(j, "code") { Some(c) => if c.length() > 0 { c } else { "invalid_params" }; None => "invalid_params" }
-              None => "invalid_params"
-            }
-            k(Err((protocol::CoreError::{ code, message: words }, true)))
+            _ => ()
           }
+          k(Ok(base_codec::json_obj(out)))
+        } else {
+          // (the station's code where it gives one, which an app goes by: `adb_grant_refused`)
+          let words = if said.length() == 0 { i18n::tr(lang, "core-misc.adb.failed", [("status", reply.status.to_string())]) } else { said }
+          let code = match parsed {
+            Some(j) => match adb_str(j, "code") { Some(c) => if c.length() > 0 { c } else { "invalid_params" }; None => "invalid_params" }
+            None => "invalid_params"
+          }
+          k(Err((protocol::CoreError::{ code, message: words }, true)))
         }
       }
-    })
-  })
+    }
+  }
+  match lifetime {
+    Some(scope_lifetime) => {
+      let work = scope_lifetime.fork_quiet_named("adb:grant:" + st, ask_station)
+      // The caller still gets its one reply if stop closes the scope before the worker starts.
+      let _ = self.rt.fork_quiet_named("adb:grant-reply:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        work.join_k(fn(ex : effect::Exit[HttpReply]) -> Unit {
+          done(effect::Exit::Succeeded(()))
+          answered(ex)
+        })
+      })
+    }
+    None => {
+      let _ = self.rt.fork_quiet_named("adb:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        ask_station(fn(ex : effect::Exit[HttpReply]) -> Unit {
+          done(effect::Exit::Succeeded(()))
+          answered(ex)
+        })
+      })
+    }
+  }
 }
 
 /// A station's grants read whole, as it is reached (`readGrants`; one from before grants answers with none): taken only
@@ -1114,10 +1139,8 @@ fn ClientCore::adb_on_boundary(self : ClientCore, ev : AuthBoundaryEvent) -> Uni
       }
     }
   }
-  if pruned {
-    self.adb_keep()
-    self.adb_sync()
-  }
+  if pruned { self.adb_keep() }
+  self.adb_sync()
   for i in 0..<to_refresh.length() {
     self.adb_schedule_refresh(to_refresh[i].0, to_refresh[i].1)
   }
@@ -1139,6 +1162,7 @@ fn ClientCore::adb_save_pending_grants(self : ClientCore) -> Unit {
 
 /// Let go of the account's grants and any read on its way. Flush its snapshot before the next account rereads.
 fn ClientCore::adb_account_cleared(self : ClientCore) -> Unit {
+  self.adb_end_offers()
   self.adb_save_pending_grants()
   self.adb.clear_account()
   self.adb_keep(changed=false)
@@ -1277,19 +1301,56 @@ fn ClientCore::adb_value(self : ClientCore) -> base_codec::Json {
   for i in 0..<ws.length() {
     wanted.push(base_codec::json_str(ws[i]))
   }
-  base_codec::json_obj([
-    ("sharing", base_codec::json_bool(false)),
-    ("phase", base_codec::json_str("off")),
-    ("tunnels", base_codec::json_int(0)),
+  let focus = self.adb_focused_offer()
+  let lending : Array[(String, base_codec::Json)] = match focus {
+    Some(offer) => {
+      let fields = adb_offer_fields(offer)
+      for pair in [("connectPort", "connect"), ("pairPort", "pair")] {
+        let (name, field) = pair
+        match proto_int(offer.ports, field) {
+          Some(port) => fields.push((name, base_codec::json_int(port)))
+          None => ()
+        }
+      }
+      if offer.manual { fields.push(("until", base_codec::json_int64(offer.until))) }
+      fields
+    }
+    None => [("phase", base_codec::json_str("off")), ("tunnels", base_codec::json_int(0))],
+  }
+  let lends : Array[base_codec::Json] = []
+  let screens : Array[base_codec::Json] = []
+  let screen_ids : Array[String] = []
+  let offers : Array[AdbOffer] = []
+  if self.adb.manual_offer is Some(o) && self.adb_offer_valid(o) { offers.push(o) }
+  for st in ws {
+    if self.adb.grant_offers.get(st) is Some(o) && self.adb_offer_valid(o) {
+      lends.push(base_codec::json_obj(adb_offer_fields(o)))
+      offers.push(o)
+    }
+  }
+  for o in offers {
+    if base_codec::json_get(o.state, "screens") is Some(base_codec::Json::Arr(held)) {
+      for v in held {
+        if v is base_codec::Json::Str(id) && !screen_ids.contains(id) {
+          screen_ids.push(id)
+          screens.push(v)
+        }
+      }
+    }
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("sharing", base_codec::json_bool(focus.is_some())),
     ("on", base_codec::json_bool(self.adb.on)),
     ("grants", base_codec::json_arr(self.adb_grant_rows())),
     ("wanted", base_codec::json_arr(wanted)),
     ("known", base_codec::json_bool(self.adb.known)),
-    ("lends", base_codec::json_arr([])),
-    ("screens", base_codec::json_arr([])),
+    ("lends", base_codec::json_arr(lends)),
+    ("screens", base_codec::json_arr(screens)),
     ("personal", base_codec::json_arr(self.adb_personal())),
     ("toConfirm", base_codec::json_int(to_confirm)),
-  ])
+  ]
+  for field in lending { fields.push(field) }
+  base_codec::json_obj(fields)
 }
 
 fn ClientCore::evaluate_adb_share_topic(self : ClientCore, id : Int64, _topic : protocol::Topic) -> Option[protocol::CoreEvent] {
@@ -1297,6 +1358,6 @@ fn ClientCore::evaluate_adb_share_topic(self : ClientCore, id : Int64, _topic : 
 }
 
 /// The `adbCard` topic (`Adb.card`): on a core that cannot lend, that only the Android app can.
-fn ClientCore::evaluate_adb_card_topic(self : ClientCore, id : Int64, _topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  Some(protocol::CoreEvent::Value(id, adb_card_unlendable(self.lang), None))
+fn ClientCore::evaluate_adb_card_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  Some(protocol::CoreEvent::Value(id, self.adb_card_value(topic_text(topic, "station")), None))
 }

@@ -4,7 +4,7 @@ import "sync"
 
 fn rv_keys_initialize(h : Harness, record : form::Json, cert : form::Json) -> RuntimeSession {
   let sess = rv_session(h)
-  wire_vault_keys_shown(sess.core, h.sh, sess.device_writes)
+  wire_vault_keys_shown(sess.core, h.sh, sess.device_writes, read_storage_json_state(h.sh, vault_keys_shown_storage))
   let signer = sync::ed25519_key_id(seed_of_hex(OTHER_SEED))
   let g = lr_genesis(IT_WS1, seed_of_hex(OTHER_SEED), signer)
   match sess.core.apply_lock_chain([g], lm_hash(g), workspace=IT_WS1) {

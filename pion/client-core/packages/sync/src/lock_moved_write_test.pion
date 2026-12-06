@@ -41,6 +41,8 @@ fn mw_view(stations : Array[String], ws : String = LW_WS) -> String {
 /// Alice's core holding a moved lock whose root log is her own lock pinned here (this device's key the host's), its
 /// state in force said and naming `named`, the view listing `listed`.
 fn mw_world(name : String, named : Array[String], listed : Array[String], web : Option[String] = None, own : Option[form::Json] = None, bob_web : Option[String] = None, carried : Option[form::Json] = None, confirm_signer : Bool = false) -> MwWorld {
+  // Immediate replies from a previous fixture can reuse this fixture's call IDs.
+  LW_NOW.clear()
   let rt = effect::Runtime::new()
   let k = lw_keys()
   let fx00 = mv_fixture(k, named, confirm_signer=confirm_signer)

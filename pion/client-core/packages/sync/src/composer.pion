@@ -2,6 +2,7 @@
 // aligned with `client/core-ts/src/composer.ts` and persisted in SQLite `draft`.
 
 import "base_codec"
+import "effect"
 import "i18n"
 import "sql"
 import "store"
@@ -87,6 +88,9 @@ let COMPOSER_MAX_STATES : Int = 64
 pub struct ComposerManager {
   mut db : sql::Sql
   states : Map[String, ComposerState]
+  draft_saves : Map[String, ComposerState]
+  mut draft_save_scheduled : Bool
+  mut draft_save_generation : Int
   state_order : Array[String]
   mut seq : Int
   mut edits : Int
@@ -101,6 +105,9 @@ pub fn ComposerManager::new(db : sql::Sql) -> ComposerManager {
   ComposerManager::{
     db: db,
     states: Map::new(),
+    draft_saves: Map::new(),
+    draft_save_scheduled: false,
+    draft_save_generation: 0,
     state_order: [],
     seq: 1,
     edits: 0,
@@ -114,6 +121,7 @@ pub fn ComposerManager::new(db : sql::Sql) -> ComposerManager {
 
 /// Switch backing SQLite handle atomically, discarding cached composer states from the prior DB.
 pub fn ComposerManager::switch_db(self : ComposerManager, new_db : sql::Sql) -> Unit {
+  self.flush_draft_saves()
   self.states.clear()
   self.state_order.clear()
   self.edits = 0
@@ -135,6 +143,7 @@ pub fn ComposerManager::clear_station(self : ComposerManager, station : String) 
       None => k.starts_with(pref) || k.starts_with(pref_slash) || k == station
     }
     if matches {
+      self.draft_saves.remove(k)
       self.states.remove(k)
     } else {
       next_order.push(k)
@@ -493,12 +502,20 @@ fn ComposerManager::save_in_burst(self : ComposerManager, b : sql::Burst, key : 
   }
 }
 
-fn ComposerManager::save(self : ComposerManager, key : String, s : ComposerState) -> Unit {
-  match self.resolve_at(key) {
+fn ComposerManager::save(self : ComposerManager, key : String, s : ComposerState, deferred : Bool = false) -> Unit {
+  self.draft_saves.remove(key)
+  let location = if deferred { draft_at_key(key) } else { self.resolve_at(key) }
+  match location {
     None => ()
     Some((st, ch)) => {
       let blank = trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0 && s.recall.length() == 0
       if blank {
+        if deferred {
+          match store::get_draft(self.db, st, ch) {
+            sql::SqlResult::Ok(None) => return ()
+            _ => ()
+          }
+        }
         let _ = store::delete_draft(self.db, st, ch)
       } else {
         let d = self.draft_json(s)
@@ -508,7 +525,14 @@ fn ComposerManager::save(self : ComposerManager, key : String, s : ComposerState
   }
 }
 
-fn ComposerManager::changed(self : ComposerManager, key : String, s : ComposerState, count : Bool = true, edited : Bool = true) -> Int {
+fn ComposerManager::changed(
+  self : ComposerManager,
+  key : String,
+  s : ComposerState,
+  count : Bool = true,
+  edited : Bool = true,
+  defer : Option[effect::Runtime] = None,
+) -> Int {
   if edited {
     self.edits += 1
     s.edited = self.edits
@@ -517,7 +541,10 @@ fn ComposerManager::changed(self : ComposerManager, key : String, s : ComposerSt
     s.version += 1
   }
   let keys = self.alias_keys(key)
-  self.save(keys[0], s)
+  match defer {
+    Some(rt) => self.schedule_draft_save(keys[0], s, rt)
+    None => self.save(keys[0], s)
+  }
   if !self.telling {
     self.telling = true
     (self.on_tell)(keys)
@@ -620,6 +647,7 @@ pub fn ComposerManager::put_draft(
   station : String,
   chat : String,
   value : base_codec::Json,
+  defer : Option[effect::Runtime] = None,
 ) -> base_codec::Json {
   let key = self.alias_keys(draft_key_for(station, chat))[0]
   let was = self.state_for(key)
@@ -642,7 +670,7 @@ pub fn ComposerManager::put_draft(
   }
   self.states.set(key, s)
   self.touch_state_lru(key)
-  let _ = self.changed(key, s, count=true)
+  let _ = self.changed(key, s, count=true, defer=defer)
   base_codec::json_obj([("id", base_codec::json_str(s.id))])
 }
 
