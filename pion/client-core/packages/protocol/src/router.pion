@@ -717,7 +717,9 @@ pub fn Slice1Router::refresh_chat_reads(self : Slice1Router, covered : Array[Str
 }
 
 fn Slice1Router::defer_unseen_refresh(self : Slice1Router, sub : ActiveSub) -> Bool {
-  if !self.in_view && sub.last_value.is_some() && !topic_sends_unseen(sub.topic.name) {
+  // (something went out of it already, a value or a refusal: `store.ts` `entry.sent !== undefined`)
+  let sent = sub.last_value.is_some() || sub.last_error.is_some()
+  if !self.in_view && sent && !topic_sends_unseen(sub.topic.name) {
     let (ag, vg) = self.gens(sub.topic)
     if sub.auth_gen == ag && sub.vault_gen == vg {
       sub.unseen_change = true

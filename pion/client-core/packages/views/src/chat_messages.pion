@@ -69,9 +69,39 @@ pub struct ChatMessages {
   mut delivery_slot : Int
   delivery_order : Array[Int]
   pub mut made : Int
+  /// When each message's words of time were made, of what (`output.ts`: a keyed item made again only as it changes or
+  /// its minute moves on, `#made` reading the clock it was made for): by its seq, as last made.
+  mut times : Map[Int, MessageMade]
+  /// When each thing its agents said elsewhere had its words of time made, by what it is (as a message's).
+  mut elsewhere_times : Map[String, Int64]
 }
 
-pub fn ChatMessages::new() -> ChatMessages { ChatMessages::{ edits: Map::new(), items: Map::new(), delivered: Map::new(), delivery_slot: 0, delivery_order: [], made: 0 } }
+/// A message's words of time as made: of what (`source`), for what clock (`at`, its offset and language).
+struct MessageMade {
+  source : base_codec::Json
+  at : Int64
+  offset : Int
+  lang : String
+}
+
+pub fn ChatMessages::new() -> ChatMessages {
+  ChatMessages::{ edits: Map::new(), items: Map::new(), delivered: Map::new(), delivery_slot: 0, delivery_order: [], made: 0, times: Map::new(), elsewhere_times: Map::new() }
+}
+
+/// When message `seq` (`source`) has its words of time made, asked at `now` (`output.ts` `#made`: an item kept while it
+/// is the same, made again of the clock as its minute moves on): the moment they were made in this minute where it is
+/// the same, else `now`; kept in `next` (what is kept once the page is made).
+fn message_made_at(memo : Option[ChatMessages], next : Map[Int, MessageMade], seq : Int, source : base_codec::Json, now : Int64, offset : Int, lang : String) -> Int64 {
+  let at = match memo {
+    Some(m) => match m.times.get(seq) {
+      Some(t) if t.at / 60000L == now / 60000L && t.offset == offset && t.lang == lang && (physical_equal(t.source, source) || base_codec::json_eq(t.source, source)) => t.at
+      _ => now
+    }
+    None => now
+  }
+  next.set(seq, MessageMade::{ source, at, offset, lang })
+  at
+}
 
 fn sanitize_attachment(att : base_codec::Json) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = [

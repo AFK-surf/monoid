@@ -351,7 +351,7 @@ fn ScreenSess::part_stream(self : ScreenSess) -> ui::Stream {
         self.shown_told()
       }, broken=fn() {
         if self.is_active_principal() && self.call != 0 {
-          screen_tell(self.src, "screen.keyframe", ({ let __mbt_pairs_412_54 : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view))]; collections::ordered_map_from_array(__mbt_pairs_412_54) }))
+          screen_tell(self.src, "screen.keyframe", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view))]; collections::ordered_map_from_array(pairs) }))
         }
       }, layer=true, quiet=Some(fn(ts) {
         match self.part_shown() {
@@ -428,10 +428,10 @@ fn ScreenSess::look(self : ScreenSess, src : sfbase::Source, part : Option[Part]
   self.looked = key
   let region = match part {
     Some(p) =>
-    codec::Json::Object(({ let __mbt_pairs_497_20 : Array[(String, codec::Json)] = [("x", codec::Json::Number(r4(p.x), Option::None)), ("y", codec::Json::Number(r4(p.y), Option::None)), ("w", codec::Json::Number(r4(p.w), Option::None)), ("h", codec::Json::Number(r4(p.h), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_497_20) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("x", codec::Json::Number(r4(p.x), Option::None)), ("y", codec::Json::Number(r4(p.y), Option::None)), ("w", codec::Json::Number(r4(p.w), Option::None)), ("h", codec::Json::Number(r4(p.h), Option::None))]; collections::ordered_map_from_array(pairs) }))
     Option::None => codec::Json::Null
   }
-  screen_tell(src, "screen.look", ({ let __mbt_pairs_505_35 : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("region", region), ("width", codec::Json::Number(dmath::round_half_up(w), Option::None)), ("height", codec::Json::Number(dmath::round_half_up(h), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_505_35) }))
+  screen_tell(src, "screen.look", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("region", region), ("width", codec::Json::Number(dmath::round_half_up(w), Option::None)), ("height", codec::Json::Number(dmath::round_half_up(h), Option::None))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -452,7 +452,7 @@ fn ScreenSess::own_stream(self : ScreenSess) -> Unit {
     self.shown_told()
   }, broken=fn() {
     if self.is_active_principal() && self.call != 0 {
-      screen_tell(self.src, "screen.keyframe", ({ let __mbt_pairs_534_52 : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view))]; collections::ordered_map_from_array(__mbt_pairs_534_52) }))
+      screen_tell(self.src, "screen.keyframe", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view))]; collections::ordered_map_from_array(pairs) }))
     }
   }, layer=true, quiet=Some(fn(_) { self.part_shown() is Option::None }), latched=Some(fn(_) { self.shown_told() })),)
   self.streams_told.set(self.streams_told.untracked() + 1)
@@ -467,7 +467,7 @@ fn screen_tell(src : sfbase::Source, name : String, params : collections::Ordere
 
 ///|
 fn screen_ack(src : sfbase::Source, s : ScreenSess, ts : Double, wait_us? : Double) -> Unit {
-  let wait_us = match wait_us { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let wait_us = match wait_us { Some(v) => v, None => 0.0 }
 
   if !s.is_active_principal() || ts <= s.acked {
     return
@@ -991,7 +991,7 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   if ui::stream_layers_here() { params.set("gamut", codec::Json::String("p3")) }
   match self.fit {
     Some((w, h, scale)) =>
-    params.set("fit", codec::Json::Object(({ let __mbt_pairs_1085_36 : Array[(String, codec::Json)] = [("width", codec::Json::Number(dmath::round_half_up(w), Option::None)), ("height", codec::Json::Number(dmath::round_half_up(h), Option::None)), ("scale", codec::Json::Number(scale, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_1085_36) })))
+    params.set("fit", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("width", codec::Json::Number(dmath::round_half_up(w), Option::None)), ("height", codec::Json::Number(dmath::round_half_up(h), Option::None)), ("scale", codec::Json::Number(scale, Option::None))]; collections::ordered_map_from_array(pairs) })))
     Option::None => ()
   }
   // not said until the person chooses: the core decides (only looking while another drives)
@@ -1106,7 +1106,7 @@ fn ScreenSess::control(self : ScreenSess, src : sfbase::Source, on : Bool) -> Un
     return
   }
   self.wants_control = Some(on)
-  screen_tell(src, "screen.control", ({ let __mbt_pairs_1208_38 : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("control", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_1208_38) }))
+  screen_tell(src, "screen.control", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("control", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -1121,7 +1121,7 @@ fn ScreenSess::input(self : ScreenSess, src : sfbase::Source, input : codec::Jso
     return
   }
   // (its call: where the engine's shell drives the view itself, the input goes from there, as screen_ack's)
-  screen_tell(src, "screen.input", ({ let __mbt_pairs_1223_36 : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("input", input), ("call", codec::Json::Number(self.call.to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_1223_36) }))
+  screen_tell(src, "screen.input", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("input", input), ("call", codec::Json::Number(self.call.to_double(), Option::None))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -1130,7 +1130,7 @@ fn ScreenSess::input(self : ScreenSess, src : sfbase::Source, input : codec::Jso
 fn ScreenSess::choose_pad(self : ScreenSess, src : sfbase::Source, on : Bool, done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
   self.pad_set.set(Some(on))
   let v = if on { codec::Json::Null } else { codec::Json::String("direct") }
-  (src.call)("prefs.set", codec::Json::Object(({ let __mbt_pairs_1241_40 : Array[(String, codec::Json)] = [("screenTouch", v)]; collections::ordered_map_from_array(__mbt_pairs_1241_40) })), done)
+  (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("screenTouch", v)]; collections::ordered_map_from_array(pairs) })), done)
 }
 
 ///|
@@ -1159,8 +1159,8 @@ fn ScreenSess::reveal(self : ScreenSess, src : sfbase::Source, path : String, do
   if !self.is_active_principal() {
     return
   }
-  let input = codec::Json::Object(({ let __mbt_pairs_1293_28 : Array[(String, codec::Json)] = [("t", codec::Json::String("reveal")), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(__mbt_pairs_1293_28) }))
-  (src.call)("screen.input", codec::Json::Object(({ let __mbt_pairs_1294_43 : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("input", input)]; collections::ordered_map_from_array(__mbt_pairs_1294_43) })), done)
+  let input = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("reveal")), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(pairs) }))
+  (src.call)("screen.input", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("input", input)]; collections::ordered_map_from_array(pairs) })), done)
 }
 
 ///|
@@ -1358,7 +1358,7 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
       // (shared before the view was let go of, out of sight: said again to the view opened again, once it says it is
       // there, the core's view of it made by then)
       if !self.heard && self.mic_on.untracked() && self.call != 0 {
-        screen_tell(self.src, "screen.micOn", ({ let __mbt_pairs_1493_47 : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("on", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_1493_47) }))
+        screen_tell(self.src, "screen.micOn", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("on", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
       }
       self.heard = true
       if settings::text(Some(s), "phase") == "live" {
@@ -1606,7 +1606,7 @@ fn ScreenSess::toggle_audio(self : ScreenSess) -> Unit {
   if muted { match self.stream { Some(st) => st.audio(collections::bytes_make(0, 0.to_byte())); Option::None => () } }
   // Muted, the station sends the view no sound till it is on again.
   if self.call != 0 && self.is_active_principal() {
-    screen_tell(self.src, "screen.sound", ({ let __mbt_pairs_1744_43 : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("on", (if (!muted) { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_1744_43) }))
+    screen_tell(self.src, "screen.sound", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("on", (if (!muted) { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }))
   }
 }
 
@@ -1697,6 +1697,6 @@ fn ScreenSess::toggle_mic(self : ScreenSess) -> Unit {
   // (shared no more while nothing records it: the bar's 麦克风 goes along its row, not at once)
   view::transition(fn() { self.mic_on.set(on) })
   if self.call != 0 && self.is_active_principal() {
-    screen_tell(self.src, "screen.micOn", ({ let __mbt_pairs_1835_43 : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("on", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_1835_43) }))
+    screen_tell(self.src, "screen.micOn", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("on", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }))
   }
 }

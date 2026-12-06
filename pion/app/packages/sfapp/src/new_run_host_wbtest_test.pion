@@ -8,10 +8,10 @@ import "ui"
 test "a run begun after an English Tester says its words as a run with no language said does" {
   let t = ui::Tester::new(fn(_c) { }, env=[("MBUI_LOCALE", "en")], loc="src/sfapp/new_run_host_wbtest.mbt:6:11-6:68@stillfail")
   t.frame()
-  { let __mbt_aa_1 = sf::language(); let __mbt_aa_2 = "en"; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at new_run_host_wbtest.mbt:8") } }
+  if !(sf::language() == "en") { panic("assert_eq failed at new_run_host_wbtest.mbt:8") }
   new_run()
-  { let __mbt_aa_3 = sf::language(); let __mbt_aa_4 = "zh"; let __mbt_aa_5 : String = "not the run before's English"; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at new_run_host_wbtest.mbt:10" + ": " + __mbt_aa_5) } }
+  if !(sf::language() == "zh") { panic("assert_eq failed at new_run_host_wbtest.mbt:10: not the run before's English") }
   let u = ui::Tester::new(fn(_c) { }, loc="src/sfapp/new_run_host_wbtest.mbt:11:11-11:39@stillfail")
   u.frame()
-  { let __mbt_aa_6 = sf::language(); let __mbt_aa_7 = "zh"; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at new_run_host_wbtest.mbt:13") } }
+  if !(sf::language() == "zh") { panic("assert_eq failed at new_run_host_wbtest.mbt:13") }
 }

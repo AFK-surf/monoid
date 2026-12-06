@@ -91,5 +91,5 @@ fn rs_pages_before_spread(s : (String, Double, Double, Int)) -> Array[String] {
 
 ///|
 test "read up on a chat's page made as nodes, 大屏: the page before comes as the list nears its top, again and again till the last, eight of them over a core 0, 120 and 400 ms late in turn; the message read stays where it is in every frame" {
-  { let __mbt_aa_1 = rs_pages_before_spread(long_screens[1]); if !(__mbt_aa_1 == []) { panic("assert_eq failed at chat_nodes_read_stays_before_wide_wbtest.mbt:91") } }
+  if !(rs_pages_before_spread(long_screens[1]) == []) { panic("assert_eq failed at chat_nodes_read_stays_before_wide_wbtest.mbt:91") }
 }

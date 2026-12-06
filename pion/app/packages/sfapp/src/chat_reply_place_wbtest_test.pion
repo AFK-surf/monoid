@@ -101,7 +101,7 @@ fn rp_send(t : ui::Tester, words : String) -> Unit {
       t.type_text(words)
       t.click(.Button, label=sf::t("web-main.composer.send"))
     }
-    _ => { { let __mbt_aa_1 = "no composer's field"; panic("abort: fail at chat_reply_place_wbtest.mbt:87: " + __mbt_aa_1) } }
+    _ => { { panic("abort: fail at chat_reply_place_wbtest.mbt:87: no composer's field") } }
   }
 }
 
@@ -122,10 +122,10 @@ fn rp_frames(t : ui::Tester, clock : signals::Ref[Double], cause : () -> Unit, w
 ///|
 /// The agent's message `seq` said now, `text` (its line going as it comes where `ends`).
 fn rp_said(seq : Int, text : String, ends? : Bool) -> Unit {
-  let ends = match ends { Some(__mbt_v) => __mbt_v, None => false }
+  let ends = match ends { Some(v) => v, None => false }
 
   let fc = sffixture::fix_chat("s-c1")
-  fc.sent.push(sffixture::msg(seq, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), text, "刚刚", ({ let __mbt_pairs_112_91 : Array[(String, codec::Json)] = [("ts", codec::Json::String("rp\{seq}")), ("said", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_112_91) })))
+  fc.sent.push(sffixture::msg(seq, "agent", sffixture::by_agent("anthropic", "claude", "s-c1"), text, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ts", codec::Json::String("rp\{seq}")), ("said", codec::Json::True)]; collections::ordered_map_from_array(pairs) })))
   if ends {
     fc.working = -1.0
     fc.about = seq
@@ -209,9 +209,9 @@ test "chat as nodes: an answer taller than the window, its line showing, going a
       let (_, _, ys) = rp_answer(screen, sffixture::long_reply + "\n\n" + rp_paras(30), mode)
       let (wrong, rest) = rp_never_over(screen.0, ys)
       if wrong is Some(w) {
-        { let __mbt_aa_2 = "\{screen.0}, \{mode}: \{w}"; panic("abort: fail at chat_reply_place_wbtest.mbt:204: " + __mbt_aa_2) }
+        panic("abort: fail at chat_reply_place_wbtest.mbt:204: \{screen.0}, \{mode}: \{w}")
       }
-      { let __mbt_aa_3 = (rest - rp_held_at(screen.0)).abs() < rp_half_px; let __mbt_aa_4 : String = "\{screen.0}, \{mode}: its words rest at \{dmath::format_double_shortest(rest)}"; if !(__mbt_aa_3) { panic("assertion failed at chat_reply_place_wbtest.mbt:206: " + __mbt_aa_4) } }
+      if !((rest - rp_held_at(screen.0)).abs() < rp_half_px) { panic("assertion failed at chat_reply_place_wbtest.mbt:206: \{screen.0}, \{mode}: its words rest at \{dmath::format_double_shortest(rest)}") }
     }
   }
   sffixture::fix_clock.v = Option::None
@@ -225,9 +225,9 @@ test "chat as nodes: answers of 8, 11 and 14 paragraphs: never over the margin's
         let (t, _, ys) = rp_answer(screen, rp_first + "\n\n" + rp_paras(n), mode)
         let (wrong, rest) = rp_never_over(screen.0, ys)
         if wrong is Some(w) {
-          { let __mbt_aa_5 = "\{screen.0}, \{n}, \{mode}: \{w}"; panic("abort: fail at chat_reply_place_wbtest.mbt:220: " + __mbt_aa_5) }
+          panic("abort: fail at chat_reply_place_wbtest.mbt:220: \{screen.0}, \{n}, \{mode}: \{w}")
         }
-        { let __mbt_aa_6 = rp_rests_right(t, screen.0, rest); let __mbt_aa_7 : String = "\{screen.0}, \{n}, \{mode}: its words rest at \{dmath::format_double_shortest(rest)}"; if !(__mbt_aa_6) { panic("assertion failed at chat_reply_place_wbtest.mbt:222: " + __mbt_aa_7) } }
+        if !(rp_rests_right(t, screen.0, rest)) { panic("assertion failed at chat_reply_place_wbtest.mbt:222: \{screen.0}, \{n}, \{mode}: its words rest at \{dmath::format_double_shortest(rest)}") }
       }
     }
   }
@@ -240,12 +240,12 @@ test "chat as nodes: an answer of 8 paragraphs rests at the foot, the next messa
     let (t, clock, ys) = rp_answer(screen, rp_first + "\n\n" + rp_paras(8), "work")
     let (wrong, rest) = rp_never_over(screen.0, ys)
     if wrong is Some(w) {
-      { let __mbt_aa_8 = "\{screen.0}: \{w}"; panic("abort: fail at chat_reply_place_wbtest.mbt:235: " + __mbt_aa_8) }
+      panic("abort: fail at chat_reply_place_wbtest.mbt:235: \{screen.0}: \{w}")
     }
-    { let __mbt_aa_9 = rest > rp_held_at(screen.0) + 1.0; let __mbt_aa_10 : String = "\{screen.0}: held at \{dmath::format_double_shortest(rest)}"; if !(__mbt_aa_9) { panic("assertion failed at chat_reply_place_wbtest.mbt:237: " + __mbt_aa_10) } }
+    if !(rest > rp_held_at(screen.0) + 1.0) { panic("assertion failed at chat_reply_place_wbtest.mbt:237: \{screen.0}: held at \{dmath::format_double_shortest(rest)}") }
     let _ = rp_frames(t, clock, fn() { rp_said(171, rp_next) }, rp_first, rp_rest_ms)
     let now = collections::opt_map(t.drawn_of(rp_first), fn(d) { d.1 }).unwrap_or(-1.0e9)
-    { let __mbt_aa_11 = now < rest - 20.0 && t.drawn_of(rp_next) is Some(_); let __mbt_aa_12 : String = "\{screen.0}: \{dmath::format_double_shortest(rest)} → \{dmath::format_double_shortest(now)}"; if !(__mbt_aa_11) { panic("assertion failed at chat_reply_place_wbtest.mbt:240: " + __mbt_aa_12) } }
+    if !(now < rest - 20.0 && t.drawn_of(rp_next) is Some(_)) { panic("assertion failed at chat_reply_place_wbtest.mbt:240: \{screen.0}: \{dmath::format_double_shortest(rest)} → \{dmath::format_double_shortest(now)}") }
   }
   sffixture::fix_clock.v = Option::None
 }
@@ -270,17 +270,17 @@ test "chat as nodes: held by an answer's top, not moved by the reader, it follow
     // the next message, short: followed to the foot, the answer gone up
     let _ = rp_frames(t, clock, fn() { rp_said(171, rp_next) }, rp_first, rp_rest_ms)
     let foot = collections::opt_map(t.drawn_of(rp_next), fn(d) { d.1 }).unwrap_or(-1.0e9)
-    { let __mbt_aa_13 = foot > bar_foot_at(screen.1) && foot < rp_field_top(t); let __mbt_aa_14 : String = "\{screen.0}: the next message not in sight at the foot: \{dmath::format_double_shortest(foot)}"; if !(__mbt_aa_13) { panic("assertion failed at chat_reply_place_wbtest.mbt:265: " + __mbt_aa_14) } }
+    if !(foot > bar_foot_at(screen.1) && foot < rp_field_top(t)) { panic("assertion failed at chat_reply_place_wbtest.mbt:265: \{screen.0}: the next message not in sight at the foot: \{dmath::format_double_shortest(foot)}") }
     let first = collections::opt_map(t.drawn_of(rp_first), fn(d) { d.1 }).unwrap_or(-1.0e9)
-    { let __mbt_aa_15 = first < rest - 20.0; let __mbt_aa_16 : String = "\{screen.0}: the answer held at \{dmath::format_double_shortest(rest)}, now \{dmath::format_double_shortest(first)}"; if !(__mbt_aa_15) { panic("assertion failed at chat_reply_place_wbtest.mbt:267: " + __mbt_aa_16) } }
+    if !(first < rest - 20.0) { panic("assertion failed at chat_reply_place_wbtest.mbt:267: \{screen.0}: the answer held at \{dmath::format_double_shortest(rest)}, now \{dmath::format_double_shortest(first)}") }
     // a tall one after: read from its top, never over the margin's line
     let tall = "又一个长回答"
     let ys = rp_frames(t, clock, fn() { rp_said(172, tall + "\n\n" + rp_paras(30)) }, tall, rp_rest_ms)
     let (wrong, held) = rp_never_over(screen.0, ys)
     if wrong is Some(w) {
-      { let __mbt_aa_17 = "\{screen.0}: the tall one after: \{w}"; panic("abort: fail at chat_reply_place_wbtest.mbt:273: " + __mbt_aa_17) }
+      panic("abort: fail at chat_reply_place_wbtest.mbt:273: \{screen.0}: the tall one after: \{w}")
     }
-    { let __mbt_aa_18 = (held - rp_held_at(screen.0)).abs() < rp_half_px; let __mbt_aa_19 : String = "\{screen.0}: the tall one after rests at \{dmath::format_double_shortest(held)}"; if !(__mbt_aa_18) { panic("assertion failed at chat_reply_place_wbtest.mbt:275: " + __mbt_aa_19) } }
+    if !((held - rp_held_at(screen.0)).abs() < rp_half_px) { panic("assertion failed at chat_reply_place_wbtest.mbt:275: \{screen.0}: the tall one after rests at \{dmath::format_double_shortest(held)}") }
     // read up by the hand: the one after moves nothing that shows (a paragraph of what shows then followed)
     rp_hand(t, screen, -300.0)
     t.run_for(rp_rest_ms)
@@ -296,10 +296,10 @@ test "chat as nodes: held by an answer's top, not moved by the reader, it follow
 
         let after = rp_frames(t, clock, fn() { rp_said(173, rp_after) }, seen, rp_rest_ms)
         for i, y in after {
-          { let __mbt_aa_21 = y is Some(y) && (y - up).abs() < 0.01; let __mbt_aa_22 : String = "\{screen.0}, frame \{i}: \{match (y) { Some(__mbt_dbg_o_0) => repr_some(dmath::format_double_shortest(__mbt_dbg_o_0)), None => "None" }}, read up at \{dmath::format_double_shortest(up)}"; if !(__mbt_aa_21) { panic("assertion failed at chat_reply_place_wbtest.mbt:289: " + __mbt_aa_22) } }
+          if !(y is Some(y) && (y - up).abs() < 0.01) { panic("assertion failed at chat_reply_place_wbtest.mbt:289: \{screen.0}, frame \{i}: \{match (y) { Some(o) => repr_some(dmath::format_double_shortest(o)), None => "None" }}, read up at \{dmath::format_double_shortest(up)}") }
         }
       }
-      _ => { { let __mbt_aa_20 = "\{screen.0}: read up, nothing of the answer drawn"; panic("abort: fail at chat_reply_place_wbtest.mbt:286: " + __mbt_aa_20) } }
+      _ => { { panic("abort: fail at chat_reply_place_wbtest.mbt:286: \{screen.0}: read up, nothing of the answer drawn") } }
     }
   }
   sffixture::fix_clock.v = Option::None
@@ -318,14 +318,14 @@ test "chat as nodes: two tall answers one after the other, the list held by the 
     let ys : Array[Option[Double]] = []
     for f in frames {
       let drawn = collections::arr_iter(f.1).find_first(fn(w) { w.0.contains(tall) && w.5 > 0.0 })
-      { let __mbt_aa_23 = line_shown && drawn is Some(_) && f.0 < out - 1.0; let __mbt_aa_24 : String = "\{screen.0}, +\{dmath::format_double_shortest(f.0 - from)} ms: its words drawn before its picture set out (\{dmath::format_double_shortest(out - from)} ms)"; if __mbt_aa_23 { panic("assertion failed at chat_reply_place_wbtest.mbt:308: " + __mbt_aa_24) } }
+      if (line_shown && drawn is Some(_) && f.0 < out - 1.0) { panic("assertion failed at chat_reply_place_wbtest.mbt:308: \{screen.0}, +\{dmath::format_double_shortest(f.0 - from)} ms: its words drawn before its picture set out (\{dmath::format_double_shortest(out - from)} ms)") }
       ys.push(collections::opt_map(drawn, fn(w) { w.2 }))
     }
     let (wrong, held) = rp_never_over(screen.0, ys)
     if wrong is Some(w) {
-      { let __mbt_aa_25 = "\{screen.0}: the second: \{w}"; panic("abort: fail at chat_reply_place_wbtest.mbt:313: " + __mbt_aa_25) }
+      panic("abort: fail at chat_reply_place_wbtest.mbt:313: \{screen.0}: the second: \{w}")
     }
-    { let __mbt_aa_26 = (held - rp_held_at(screen.0)).abs() < rp_half_px; let __mbt_aa_27 : String = "\{screen.0}: the second rests at \{dmath::format_double_shortest(held)}"; if !(__mbt_aa_26) { panic("assertion failed at chat_reply_place_wbtest.mbt:315: " + __mbt_aa_27) } }
+    if !((held - rp_held_at(screen.0)).abs() < rp_half_px) { panic("assertion failed at chat_reply_place_wbtest.mbt:315: \{screen.0}: the second rests at \{dmath::format_double_shortest(held)}") }
   }
   sffixture::fix_clock.v = Option::None
 }
@@ -375,14 +375,14 @@ test "chat as nodes: an answer that ends its agent's turn waits out of the list 
     let out = from + 1.0 + sfbase::Pose::Fold.ms() + sfbase::Pose::Float.ms()
     for f in frames {
       let drawn = collections::arr_iter(f.1).any(fn(w) { w.0.contains(short) && w.5 > 0.0 })
-      { let __mbt_aa_28 = drawn && f.0 < out - 1.0; let __mbt_aa_29 : String = "\{screen.0}, +\{dmath::format_double_shortest(f.0 - from)} ms: drawn before its picture set out"; if __mbt_aa_28 { panic("assertion failed at chat_reply_place_wbtest.mbt:370: " + __mbt_aa_29) } }
+      if (drawn && f.0 < out - 1.0) { panic("assertion failed at chat_reply_place_wbtest.mbt:370: \{screen.0}, +\{dmath::format_double_shortest(f.0 - from)} ms: drawn before its picture set out") }
       if rp_words_over(f.1, short) is Some(w) {
-        { let __mbt_aa_30 = "\{screen.0}, +\{dmath::format_double_shortest(f.0 - from)} ms: \{w}"; panic("abort: fail at chat_reply_place_wbtest.mbt:372: " + __mbt_aa_30) }
+        panic("abort: fail at chat_reply_place_wbtest.mbt:372: \{screen.0}, +\{dmath::format_double_shortest(f.0 - from)} ms: \{w}")
       }
     }
-    { let __mbt_aa_31 = t.drawn_of(short) is Some(_); let __mbt_aa_32 : String = "\{screen.0}: the answer not drawn at rest"; if !(__mbt_aa_31) { panic("assertion failed at chat_reply_place_wbtest.mbt:375: " + __mbt_aa_32) } }
+    if !(t.drawn_of(short) is Some(_)) { panic("assertion failed at chat_reply_place_wbtest.mbt:375: \{screen.0}: the answer not drawn at rest") }
     if line_shown {
-      { let __mbt_aa_33 = collections::arr_iter(t.words()).any(fn(w) { w.0 == busy && w.5 > 0.0 }); let __mbt_aa_34 : String = "\{screen.0}: the line still drawn at rest"; if __mbt_aa_33 { panic("assertion failed at chat_reply_place_wbtest.mbt:377: " + __mbt_aa_34) } }
+      if collections::arr_iter(t.words()).any(fn(w) { w.0 == busy && w.5 > 0.0 }) { panic("assertion failed at chat_reply_place_wbtest.mbt:377: \{screen.0}: the line still drawn at rest") }
     }
   }
   sffixture::fix_clock.v = Option::None
@@ -411,15 +411,15 @@ test "chat as nodes: two answers of one agent close together, the second ending 
     let first_out = from + 1.0 + sfbase::Pose::Fold.ms() + sfbase::Pose::Float.ms()
     let second_in = first_out + sfbase::Pose::Spit.ms()
     for f in frames {
-      for __mbt_for_38 in [(a, first_out), (b, second_in)] { let (words, at) = __mbt_for_38;
+      for pair in [(a, first_out), (b, second_in)] { let (words, at) = pair;
         let drawn = collections::arr_iter(f.1).any(fn(w) { w.0.contains(words) && w.5 > 0.0 })
-        { let __mbt_aa_35 = drawn && f.0 < at - 1.0; let __mbt_aa_36 : String = "\{screen.0}, +\{dmath::format_double_shortest(f.0 - from)} ms: 「\{words}」 drawn before \{dmath::format_double_shortest(at - from)} ms"; if __mbt_aa_35 { panic("assertion failed at chat_reply_place_wbtest.mbt:408: " + __mbt_aa_36) } }
+        if (drawn && f.0 < at - 1.0) { panic("assertion failed at chat_reply_place_wbtest.mbt:408: \{screen.0}, +\{dmath::format_double_shortest(f.0 - from)} ms: 「\{words}」 drawn before \{dmath::format_double_shortest(at - from)} ms") }
         if rp_words_over(f.1, words) is Some(w) {
-          { let __mbt_aa_37 = "\{screen.0}, +\{dmath::format_double_shortest(f.0 - from)} ms: \{w}"; panic("abort: fail at chat_reply_place_wbtest.mbt:410: " + __mbt_aa_37) }
+          panic("abort: fail at chat_reply_place_wbtest.mbt:410: \{screen.0}, +\{dmath::format_double_shortest(f.0 - from)} ms: \{w}")
         }
       }
     }
-    { let __mbt_aa_39 = t.drawn_of(a) is Some(_) && t.drawn_of(b) is Some(_); let __mbt_aa_40 : String = "\{screen.0}: not both drawn at rest"; if !(__mbt_aa_39) { panic("assertion failed at chat_reply_place_wbtest.mbt:414: " + __mbt_aa_40) } }
+    if !(t.drawn_of(a) is Some(_) && t.drawn_of(b) is Some(_)) { panic("assertion failed at chat_reply_place_wbtest.mbt:414: \{screen.0}: not both drawn at rest") }
   }
   sffixture::fix_clock.v = Option::None
 }
@@ -437,9 +437,9 @@ test "chat as nodes: an answer come as the viewer's own words still fly to their
     let out = sent + sfbase::flight_desk_ms + sfbase::Pose::Fold.ms() + sfbase::Pose::Float.ms()
     for f in frames {
       let drawn = collections::arr_iter(f.1).any(fn(w) { w.0.contains(short) && w.5 > 0.0 })
-      { let __mbt_aa_41 = drawn && f.0 < out - 1.0; let __mbt_aa_42 : String = "\{screen.0}, +\{dmath::format_double_shortest(f.0 - sent)} ms: drawn before what was sent landed and its picture set out (\{dmath::format_double_shortest(out - sent)} ms)"; if __mbt_aa_41 { panic("assertion failed at chat_reply_place_wbtest.mbt:432: " + __mbt_aa_42) } }
+      if (drawn && f.0 < out - 1.0) { panic("assertion failed at chat_reply_place_wbtest.mbt:432: \{screen.0}, +\{dmath::format_double_shortest(f.0 - sent)} ms: drawn before what was sent landed and its picture set out (\{dmath::format_double_shortest(out - sent)} ms)") }
     }
-    { let __mbt_aa_43 = t.drawn_of(short) is Some(_) && t.drawn_of(mine) is Some(_); let __mbt_aa_44 : String = "\{screen.0}: not both drawn at rest"; if !(__mbt_aa_43) { panic("assertion failed at chat_reply_place_wbtest.mbt:434: " + __mbt_aa_44) } }
+    if !(t.drawn_of(short) is Some(_) && t.drawn_of(mine) is Some(_)) { panic("assertion failed at chat_reply_place_wbtest.mbt:434: \{screen.0}: not both drawn at rest") }
   }
   sffixture::fix_clock.v = Option::None
 }
@@ -452,9 +452,9 @@ test "chat as nodes: the viewer's own words sent while an answer's top holds the
     rp_send(t, mine)
     t.run_for(rp_rest_ms)
     let y = collections::opt_map(t.drawn_of(mine), fn(d) { d.1 }).unwrap_or(-1.0e9)
-    { let __mbt_aa_45 = y > bar_foot_at(screen.1) && y < rp_field_top(t); let __mbt_aa_46 : String = "\{screen.0}: what was sent at \{dmath::format_double_shortest(y)}"; if !(__mbt_aa_45) { panic("assertion failed at chat_reply_place_wbtest.mbt:447: " + __mbt_aa_46) } }
+    if !(y > bar_foot_at(screen.1) && y < rp_field_top(t)) { panic("assertion failed at chat_reply_place_wbtest.mbt:447: \{screen.0}: what was sent at \{dmath::format_double_shortest(y)}") }
     let top = collections::opt_map(t.drawn_of(rp_first), fn(d) { d.1 }).unwrap_or(-1.0e9)
-    { let __mbt_aa_47 = top < bar_foot_at(screen.1); let __mbt_aa_48 : String = "\{screen.0}: the answer's top still in sight at \{dmath::format_double_shortest(top)}"; if !(__mbt_aa_47) { panic("assertion failed at chat_reply_place_wbtest.mbt:449: " + __mbt_aa_48) } }
+    if !(top < bar_foot_at(screen.1)) { panic("assertion failed at chat_reply_place_wbtest.mbt:449: \{screen.0}: the answer's top still in sight at \{dmath::format_double_shortest(top)}") }
   }
   sffixture::fix_clock.v = Option::None
 }
@@ -486,11 +486,11 @@ fn rp_bell_wrong(at : Array[(Double, Double)]) -> Option[String] {
     let after = if i + 1 < d.length() { d[i + 1] } else { 0.0 }
     // (a point or less is no step: a Move's spring is at rest within it as its declared end comes, move_spring's)
     if (ys[i + 1] - ys[i]).abs() > 1.0 && x > 2.0 * (if before > after { before } else { after }) {
-      return Some("frame \{i + 1}: a step of \{dmath::format_double_shortest(x)}, \{dmath::format_double_shortest(before)} before it, \{dmath::format_double_shortest(after)} after: \{repr_array(collections::arr_map(ys, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}")
+      return Some("frame \{i + 1}: a step of \{dmath::format_double_shortest(x)}, \{dmath::format_double_shortest(before)} before it, \{dmath::format_double_shortest(after)} after: \{repr_array(collections::arr_map(ys, fn(e) { dmath::format_double_shortest(e) }))}")
     }
   }
   if moved < 1.0 {
-    Some("never moved: \{repr_array(collections::arr_map(ys, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}")
+    Some("never moved: \{repr_array(collections::arr_map(ys, fn(e) { dmath::format_double_shortest(e) }))}")
   } else {
     Option::None
   }
@@ -522,10 +522,10 @@ test "chat as nodes: the bell goes up over the way to the newest as that comes, 
           t.run_shown(rp_rest_ms)
           t.each_frame(Option::None)
           if rp_bell_wrong(collections::arr_filter(ys, fn(y) { y.1 > -1.0e8 })) is Some(w) {
-            { let __mbt_aa_50 = "\{screen.0}, \{cause}: \{w}"; panic("abort: fail at chat_reply_place_wbtest.mbt:515: " + __mbt_aa_50) }
+            panic("abort: fail at chat_reply_place_wbtest.mbt:515: \{screen.0}, \{cause}: \{w}")
           }
         }
-        _ => { { let __mbt_aa_49 = "\{screen.0}: no bell at the foot"; panic("abort: fail at chat_reply_place_wbtest.mbt:502: " + __mbt_aa_49) } }
+        _ => { { panic("abort: fail at chat_reply_place_wbtest.mbt:502: \{screen.0}: no bell at the foot") } }
       }
     }
   }
@@ -547,18 +547,18 @@ test "chat as nodes: the last row going at the foot is no answer come: nothing j
         // the message goes (taken back, by data): the newest is the answer again, come before
         let ys = rp_frames(t, clock, fn() { sffixture::fix_chat("s-c1").sent.pop() |> ignore }, last, rp_rest_ms)
         for i, y in ys {
-          { let __mbt_aa_52 = y is Some(y) && y >= y0 - 0.01 && y <= y0 + 100.0; let __mbt_aa_53 : String = "\{screen.0}, frame \{i}: its last paragraph at \{match (y) { Some(__mbt_dbg_o_0) => repr_some(dmath::format_double_shortest(__mbt_dbg_o_0)), None => "None" }}, at \{dmath::format_double_shortest(y0)} before"; if !(__mbt_aa_52) { panic("assertion failed at chat_reply_place_wbtest.mbt:535: " + __mbt_aa_53) } }
+          if !(y is Some(y) && y >= y0 - 0.01 && y <= y0 + 100.0) { panic("assertion failed at chat_reply_place_wbtest.mbt:535: \{screen.0}, frame \{i}: its last paragraph at \{match (y) { Some(o) => repr_some(dmath::format_double_shortest(o)), None => "None" }}, at \{dmath::format_double_shortest(y0)} before") }
         }
-        { let __mbt_aa_54 = t.drawn_of(rp_next) is Option::None; let __mbt_aa_55 : String = "\{screen.0}: what went still drawn"; if !(__mbt_aa_54) { panic("assertion failed at chat_reply_place_wbtest.mbt:540: " + __mbt_aa_55) } }
+        if !(t.drawn_of(rp_next) is Option::None) { panic("assertion failed at chat_reply_place_wbtest.mbt:540: \{screen.0}: what went still drawn") }
         // the next answer read from its top
         let ys = rp_frames(t, clock, fn() { rp_said(172, "又一个长回答\n\n" + rp_paras(30)) }, "又一个长回答", rp_rest_ms)
         let (wrong, rest) = rp_never_over(screen.0, ys)
         if wrong is Some(w) {
-          { let __mbt_aa_56 = "\{screen.0}: the next answer: \{w}"; panic("abort: fail at chat_reply_place_wbtest.mbt:545: " + __mbt_aa_56) }
+          panic("abort: fail at chat_reply_place_wbtest.mbt:545: \{screen.0}: the next answer: \{w}")
         }
-        { let __mbt_aa_57 = (rest - rp_held_at(screen.0)).abs() < rp_half_px; let __mbt_aa_58 : String = "\{screen.0}: the next answer rests at \{dmath::format_double_shortest(rest)}"; if !(__mbt_aa_57) { panic("assertion failed at chat_reply_place_wbtest.mbt:547: " + __mbt_aa_58) } }
+        if !((rest - rp_held_at(screen.0)).abs() < rp_half_px) { panic("assertion failed at chat_reply_place_wbtest.mbt:547: \{screen.0}: the next answer rests at \{dmath::format_double_shortest(rest)}") }
       }
-      _ => { { let __mbt_aa_51 = "\{screen.0}: the answer's last paragraph not in sight"; panic("abort: fail at chat_reply_place_wbtest.mbt:531: " + __mbt_aa_51) } }
+      _ => { { panic("abort: fail at chat_reply_place_wbtest.mbt:531: \{screen.0}: the answer's last paragraph not in sight") } }
     }
   }
   sffixture::fix_clock.v = Option::None

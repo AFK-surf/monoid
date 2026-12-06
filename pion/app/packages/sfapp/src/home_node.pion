@@ -38,8 +38,8 @@ fn first_reveal_progress_node(v : view::View) -> () -> Double {
 /// Home in node `v` for `src` (as the narrow frame makes it once: narrow_made_as's Home): the lists under the top bar's
 /// room, over the bottom bar's; the top bar over them. Tips in `tips`, pictures asked for on `stint`.
 fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : () -> Int, serial? : Int, shown? : () -> Bool) -> Unit {
-  let serial = match serial { Some(__mbt_v) => __mbt_v, None => 0 }
-  let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let serial = match serial { Some(x) => x, None => 0 }
+  let shown = match shown { Some(x) => x, None => fn() { true } }
 
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   let filter_bar_h = fn() {
@@ -191,9 +191,9 @@ fn home_cold_opens(src : sfbase::Source, ws : String, ask : (String, collections
 /// first unless not `bell` (over the page of a device waiting in the lock: nothing of the workspace's to attend to).
 /// Its tips in `tips`.
 fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, workspace : () -> Option[sfbase::Workspace], view : () -> Option[sfbase::ChatsView], chats_err? : () -> Option[String], bell? : () -> Bool, shown? : () -> Bool) -> Unit {
-  let chats_err = match chats_err { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let bell = match bell { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let chats_err = match chats_err { Some(x) => x, None => fn() { Option::None } }
+  let bell = match bell { Some(x) => x, None => fn() { true } }
+  let shown = match shown { Some(x) => x, None => fn() { true } }
 
   // (Apple iOS 26 UIScrollEdgeEffect.soft: 100% solid behind the system status bar, then full bar_h soft fade
   // so scrolled chat rows refract cleanly through the translucent liquid glass pills and feather into the status bar)
@@ -237,7 +237,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
       keyed() ||
       stations_said() != "" ||
       (match view() {
-        Option::Some(__mbt_sp_1) if (match __mbt_sp_1.syncing { Some(_) => true, _ => false }) => true
+        Option::Some(pos) if (match pos.syncing { Some(_) => true, _ => false }) => true
         _ => false
       })
     }
@@ -328,7 +328,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
           return Option::None
         }
         match view() {
-          Option::Some(__mbt_sp_2) if (match __mbt_sp_2.syncing { Some(y) => true, _ => false }) => match __mbt_sp_2.syncing { Some(y) => Some(y), _ => panic("unreachable") }
+          Option::Some(pos) if (match pos.syncing { Some(y) => true, _ => false }) => match pos.syncing { Some(y) => Some(y), _ => panic("unreachable") }
           _ => Option::None
         }
       }, grace_until=fn() {

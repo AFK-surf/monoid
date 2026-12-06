@@ -295,6 +295,10 @@ fn cp_trimmed(v : base_codec::Json, k : String) -> Option[String] {
 }
 
 /// Who decides a card, in words (`decisions.ts` `labelAssignee`, `decider`).
+pub fn label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
+  cp_label_assignee(card, p, lang)
+}
+
 fn cp_label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
   let who = match cp_trimmed(card, "assignee") {
     Some(w) => Some(w)

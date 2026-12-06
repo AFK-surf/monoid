@@ -73,9 +73,9 @@ fn agent_work_node(v : view::View, src : sfbase::Source, params : collections::O
   // (closed as a card that had either comes to have neither: said once, as it does)
   let had = signals::ref_new(false)
   v.reacts(fn() {
-    { let __mbt_scrut_1 = (now()); match __mbt_scrut_1 {
+    { let subject = (now()); match subject {
       Option::None => 0
-      Option::Some(_) if ({ let c = __mbt_scrut_1; work_has(c) }) => { let c = __mbt_scrut_1; 1 }
+      Option::Some(_) if ({ let c = subject; work_has(c) }) => { let c = subject; 1 }
       Some(_) => 2
     } }
   }, fn(says) {
@@ -197,7 +197,7 @@ fn work_task_node(row : view::View, src : sfbase::Source, task : signals::Signal
 /// What agent `key`'s card on `station` is asked of the core by (a topic and its params): what an agent's history's
 /// details and the mark of its work read it by.
 pub fn agent_card_ask(station : String, key : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("agentCard", ({ let __mbt_pairs_201_17 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_201_17) }))
+  ("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -206,8 +206,8 @@ pub fn agent_card_ask(station : String, key : String) -> (String, collections::O
 /// has not the room (View::shorter), then in place of it a mark with how many (there only while the whole is left out:
 /// View::drops -1); `smallest`, that one alone. Pressed, all of it in a panel beside it. Nothing when it has neither.
 pub fn work_mark_node(parent : view::View, src : sfbase::Source, station : String, key : String, words : ui::TextStyle, hot : ui::TextStyle, link? : ui::TextStyle, lead? : String, smallest? : Bool) -> Unit {
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => "" }
-  let smallest = match smallest { Some(__mbt_v) => __mbt_v, None => false }
+  let lead = match lead { Some(v) => v, None => "" }
+  let smallest = match smallest { Some(v) => v, None => false }
 
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])
   let (card_topic, card_params) = agent_card_ask(station, key)

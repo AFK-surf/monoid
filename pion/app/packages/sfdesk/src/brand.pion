@@ -124,7 +124,7 @@ fn update_key_of(parent : view::View, src : sfbase::Source, tips : sf::TipLayer)
 /// A sidebar's action band with the update at its end (used only alongside the system's bars where there is no rail):
 /// with no update, the other sidebars keep their ordinary band.
 fn update_band(at? : BandAt) -> ui::Style {
-  let at = match at { Some(__mbt_v) => __mbt_v, None => band_at_old() }
+  let at = match at { Some(v) => v, None => band_at_old() }
 
   if !(sf::native_on() && update_shown()) {
     sf::nav_new()

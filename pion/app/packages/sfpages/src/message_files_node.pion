@@ -85,9 +85,9 @@ pub fn message_files_of_node(parent : view::View, src : sfbase::Source, tips : s
 // mbt-attr: #warnings("-unused_value")
 
 fn message_files_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, list : () -> Array[sfbase::Attachment], mine : () -> Bool, by : () -> Option[(String, String, String)], at : () -> String, over? : () -> Double, flies_of? : (String) -> Option[(Double, Double, Double, Double)], fly? : SentFly) -> Unit {
-  let over = match over { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let flies_of = match flies_of { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let fly = match fly { Some(__mbt_v) => __mbt_v, None => sent_fly_alone }
+  let over = match over { Some(v2) => v2, None => fn() { 0.0 } }
+  let flies_of = match flies_of { Some(v2) => v2, None => fn(_) { Option::None } }
+  let fly = match fly { Some(v2) => v2, None => sent_fly_alone }
 
   // (none, as most messages have: nothing worked out for them but whether there are some)
   parent.show(fn() { list().length() > 0 }, fn(s) {
@@ -197,7 +197,7 @@ fn media_size(a : sfbase::Attachment, least : Double, side : Double, room : Doub
 /// it after everything else once opened and let go, how far in its size's place, ✕ to call it off; failed, why, ↻ to
 /// ask it again. Held or right clicked, its menu (引用, 在侧边打开, 下载) where.
 fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, a : () -> sfbase::Attachment, by : () -> Option[(String, String, String)], at : () -> String, embedded? : Bool) -> view::View {
-  let embedded = match embedded { Some(__mbt_v) => __mbt_v, None => false }
+  let embedded = match embedded { Some(v) => v, None => false }
 
   // (what the core says of its download, and of its being brought once opened and let go: kept)
   let coming = fn() { card_coming(src, place.here(), a()) }

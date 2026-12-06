@@ -15,7 +15,7 @@ test "what the core sends for what the app subscribes to: each run and each topi
   for name in names {
     let got = sfreplay::tape_topics(sfreplay::trace(name))
     said.push("    (\"\{name}\", \{got.whole_kb}, \{got.again}, \{got.unheld}),")
-    { let __mbt_mit_13 = collections::ordered_map_iter_lazy(got.topics); while true { match (__mbt_mit_13.next)() { Some((topic, n)) => {
+    { let it = collections::ordered_map_iter_lazy(got.topics); while true { match (it.next)() { Some((topic, n)) => {
       if n > collections::opt_map(collections::ordered_map_get_mapkey(largest, topic), fn(l) { l.0 }).unwrap_or(0) {
         largest.set(topic, (n, name))
       }
@@ -57,7 +57,7 @@ test "what the core sends for what the app subscribes to: each run and each topi
       }
     }
   }
-  { let __mbt_mit_55 = collections::ordered_map_iter_lazy(topic_whole_known); while true { match (__mbt_mit_55.next)() { Some((topic, _)) => {
+  { let it = collections::ordered_map_iter_lazy(topic_whole_known); while true { match (it.next)() { Some((topic, _)) => {
     if !collections::ordered_map_contains_mapkey(largest, topic) {
       wrong.push("\{topic}: no run is sent it any more: its bar goes")
     }
@@ -65,6 +65,6 @@ test "what the core sends for what the app subscribes to: each run and each topi
   if wrong.length() > 0 {
     halt::println(("TOPIC BYTES now, each run:\n" + said.join("\n")).to_string())
     halt::println(("TOPIC BYTES now, each topic:\n" + said_topics.join("\n")).to_string())
-    { let __mbt_aa_1 = wrong.join("\n"); panic("abort: fail at topic_bytes_test.mbt:72: " + __mbt_aa_1) }
+    panic("abort: fail at topic_bytes_test.mbt:72: " + wrong.join("\n"))
   }
 }

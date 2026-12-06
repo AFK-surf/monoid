@@ -45,7 +45,7 @@ test "70-card-motion" {
     let opening = f.t.rest_of("a list's rows' heights")
     if opening > f.t.time() &&
     (match (f.t.locate("=忽略"), f.t.query(view::Role::TextField)) {
-      (__mbt_ap_1, Some(field)) if __mbt_ap_1.length() >= 1 && (match __mbt_ap_1[0] { (_, y) => true, _ => false }) => match __mbt_ap_1[0] { (_, y) => y >= field.rect.1 - 20.0, _ => panic("unreachable") }
+      (xs, Some(field)) if xs.length() >= 1 && (match xs[0] { (_, y) => true, _ => false }) => match xs[0] { (_, y) => y >= field.rect.1 - 20.0, _ => panic("unreachable") }
       _ => false
     }) {
       f.run_to(fn() { opening }, loc="src/sfreplay/flows/card_motion_test.mbt:44:7-44:33@stillfail")

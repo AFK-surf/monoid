@@ -21,7 +21,7 @@ import "view"
 /// its end, pressed its choices beside it; then 连接 (a step further in: the view's figures), who else is on it, 结束其他查看
 /// and 断开. `from` what opened it; `done` closes it.
 fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, close : () -> Unit, done : () -> Unit, on_window? : Option[() -> Unit]) -> Unit {
-  let on_window = match on_window { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let on_window = match on_window { Some(x) => x, None => Option::None }
 
   let src = s.src
   // (what reads the view's state reads it again as another is taken)
@@ -272,7 +272,7 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
           return
         }
         for o in signals::untracked(others) {
-          let params = ({ let __mbt_pairs_345_24 = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("view", codec::Json::String(settings::text(Some(o), "id")))]; collections::ordered_map_from_array(__mbt_pairs_345_24) })
+          let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("view", codec::Json::String(settings::text(Some(o), "id")))]; collections::ordered_map_from_array(pairs) })
           (src.call)("screen.endView", codec::Json::Object(params), sfbase::answer_unread)
         }
         done()
@@ -377,7 +377,7 @@ fn host_display_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
         match signals::untracked(scale) {
           Some((_, _, steps)) =>
           match collections::arr_search_by(steps, fn(p) { "\{p}" == k }) {
-            Some(i) => s.input(src, codec::Json::Object(({ let __mbt_pairs_460_54 : Array[(String, codec::Json)] = [("t", codec::Json::String("scale")), ("percent", codec::Json::Number(steps[i].to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_460_54) })))
+            Some(i) => s.input(src, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("scale")), ("percent", codec::Json::Number(steps[i].to_double(), Option::None))]; collections::ordered_map_from_array(pairs) })))
             None => ()
           }
           Option::None => ()
@@ -410,7 +410,7 @@ fn gamepad_node(v : view::View, s : ScreenSess) -> Unit {
     }, fn(on) {
       s.gamepad_mouse_set.set(Some(on))
       prefs_set(s, "screenGamepadMouse", if on { "true" } else { "" }, if on { codec::Json::True } else { codec::Json::Null })
-      s.input(src, codec::Json::Object(({ let __mbt_pairs_498_35 : Array[(String, codec::Json)] = [("t", codec::Json::String("gamepadMode")), ("mouse", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(__mbt_pairs_498_35) })))
+      s.input(src, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("gamepadMode")), ("mouse", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) })))
     }, note=fn() { sf::t("web-pages.screen.gamepadMouseNote") }, loc="src/sfpages/screen_center_node.mbt:488:5-501:6@stillfail")
   }, loc="src/sfpages/screen_center_node.mbt:479:3-502:5@stillfail")
 }

@@ -41,8 +41,8 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
   // (the core's value, a new JSON each time it changes: told by its object)
   let last : signals::Signal[Option[codec::Json]] = signals::signal_by(Option::None, same=fn(a, b) { physical_equal(a, b) })
   v.reacts(read, fn(r) {
-    { let __mbt_scrut_1 = (r.value); match __mbt_scrut_1 {
-      Option::Some(_) => { let now = __mbt_scrut_1; last.set(now) }
+    { let subject = (r.value); match subject {
+      Option::Some(_) => { let now = subject; last.set(now) }
       None => ()
     } }
   })
@@ -342,7 +342,7 @@ fn archive_restore_from(core : settings::Core, v : Option[codec::Json]) -> Unit 
 fn archive_delete_from(core : settings::Core, v : Option[codec::Json]) -> Unit {
   let title = settings::text(v, "title")
   sf::confirm(sf::t("android-misc.archive.deleteTitle"), sf::t("android-misc.archive.deleteText"), sf::t("common.delete"), danger=true, facts=[(sf::t("common.confirmFact.chat"), title)], fn() {
-    settings::act(core, sf::t("android-misc.archive.deleteWhat"), "session.delete", codec::Json::Object(({ let __mbt_pairs_425_22 : Array[(String, codec::Json)] = [("station", codec::Json::String(settings::text(v, "station"))), ("key", codec::Json::String(settings::text(v, "session")))]; collections::ordered_map_from_array(__mbt_pairs_425_22) })), done=sf::t("android-misc.archive.deleted"))
+    settings::act(core, sf::t("android-misc.archive.deleteWhat"), "session.delete", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(settings::text(v, "station"))), ("key", codec::Json::String(settings::text(v, "session")))]; collections::ordered_map_from_array(pairs) })), done=sf::t("android-misc.archive.deleted"))
   })
 }
 

@@ -34,7 +34,7 @@ fn late_pick_tester(sent : Array[String], w : Double, h : Double, platform : Int
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/new_pick_whole_wbtest.mbt:24:11-24:89@stillfail")
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1 = pick_asked(sent); let __mbt_aa_2 : String = "\{dmath::format_double_shortest(w)}: asked with the page"; if __mbt_aa_1 { panic("assertion failed at new_pick_whole_wbtest.mbt:27: " + __mbt_aa_2) } }
+  if pick_asked(sent) { panic("assertion failed at new_pick_whole_wbtest.mbt:27: \{dmath::format_double_shortest(w)}: asked with the page") }
   // (on 中屏's tape the page is beside the sidebar: a press on it brings it over first, as it does there; what its
   // going down asked let go of as it leaves)
   if w > 600.0 && w < 1000.0 {
@@ -43,8 +43,8 @@ fn late_pick_tester(sent : Array[String], w : Double, h : Double, platform : Int
     t.release(x, y)
     t.move_to(1.0, 1.0)
     t.run_for(late + ui::move_most_ms)
-    { let __mbt_aa_3 = pick_let_go(sent); let __mbt_aa_4 : String = "\{dmath::format_double_shortest(w)}: what the press that brought it over asked"; if !(__mbt_aa_3) { panic("assertion failed at new_pick_whole_wbtest.mbt:36: " + __mbt_aa_4) } }
-    { let __mbt_aa_5 = t.query(view::Role::Dialog) is Option::None; let __mbt_aa_6 : String = "\{dmath::format_double_shortest(w)}: brought over, nothing opened"; if !(__mbt_aa_5) { panic("assertion failed at new_pick_whole_wbtest.mbt:37: " + __mbt_aa_6) } }
+    if !(pick_let_go(sent)) { panic("assertion failed at new_pick_whole_wbtest.mbt:36: \{dmath::format_double_shortest(w)}: what the press that brought it over asked") }
+    if !(t.query(view::Role::Dialog) is Option::None) { panic("assertion failed at new_pick_whole_wbtest.mbt:37: \{dmath::format_double_shortest(w)}: brought over, nothing opened") }
     sent.clear()
   }
   (t, src)
@@ -54,7 +54,7 @@ fn late_pick_tester(sent : Array[String], w : Double, h : Double, platform : Int
 /// The ids the client asked the core for a model control's panel (`pick`) by, in `sent`.
 fn pick_asks(sent : Array[String]) -> Array[Int] {
   collections::arr_filter_map(sent, fn(m) {
-    let j = match codec::parse_json(utf16::slice(m, 4, utf16::len(m))) { Ok(__mbt_ok_117) => __mbt_ok_117, Err(_) => return Option::None }
+    let j = match codec::parse_json(utf16::slice(m, 4, utf16::len(m))) { Ok(v) => v, Err(_) => return Option::None }
     match j {
       codec::Json::Object(o) =>
       match (collections::ordered_map_get_mapkey(o, "id"), collections::ordered_map_get_mapkey(o, "subscribe")) {
@@ -76,7 +76,7 @@ fn pick_asked(sent : Array[String]) -> Bool {
 /// Whether the client let go of each panel it asked for in `sent`.
 fn pick_let_go(sent : Array[String]) -> Bool {
   let gone : Array[Int] = collections::arr_filter_map(sent, fn(m) {
-    let j = match codec::parse_json(utf16::slice(m, 4, utf16::len(m))) { Ok(__mbt_ok_119) => __mbt_ok_119, Err(_) => return Option::None }
+    let j = match codec::parse_json(utf16::slice(m, 4, utf16::len(m))) { Ok(v) => v, Err(_) => return Option::None }
     match j {
       codec::Json::Object(o) =>
       match (collections::ordered_map_get_mapkey(o, "id"), collections::ordered_map_get_mapkey(o, "unsubscribe")) {
@@ -112,9 +112,9 @@ test "a new chat's model control pressed over a core answering its panel 1 s lat
     t.press_at(x, y)
     t.release(x, y)
     t.frame()
-    { let __mbt_aa_7 = pick_asked(sent); let __mbt_aa_8 : String = "\{name}: asked by the press"; if !(__mbt_aa_7) { panic("assertion failed at new_pick_whole_wbtest.mbt:105: " + __mbt_aa_8) } }
+    if !(pick_asked(sent)) { panic("assertion failed at new_pick_whole_wbtest.mbt:105: \{name}: asked by the press") }
     whole_from(words_over(t, start, late + 400.0, pick_panel_words), pick_panel_words, late, late, name)
-    { let __mbt_aa_9 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_10 : String = "\{name}: its panel"; if !(__mbt_aa_9) { panic("assertion failed at new_pick_whole_wbtest.mbt:107: " + __mbt_aa_10) } }
+    if !(t.query(view::Role::Dialog) is Some(_)) { panic("assertion failed at new_pick_whole_wbtest.mbt:107: \{name}: its panel") }
   }
 }
 
@@ -129,10 +129,10 @@ test "a new chat's model control with a mouse: its panel asked as the pointer co
     // (come to rest over it and gone, nothing pressed: asked, then let go of)
     t.move_to(x, y)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_11 = pick_asked(sent); let __mbt_aa_12 : String = "\{name}: asked as the pointer rests over it"; if !(__mbt_aa_11) { panic("assertion failed at new_pick_whole_wbtest.mbt:122: " + __mbt_aa_12) } }
+    if !(pick_asked(sent)) { panic("assertion failed at new_pick_whole_wbtest.mbt:122: \{name}: asked as the pointer rests over it") }
     t.move_to(1.0, 1.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_13 = pick_let_go(sent); let __mbt_aa_14 : String = "\{name}: let go of as it left"; if !(__mbt_aa_13) { panic("assertion failed at new_pick_whole_wbtest.mbt:125: " + __mbt_aa_14) } }
+    if !(pick_let_go(sent)) { panic("assertion failed at new_pick_whole_wbtest.mbt:125: \{name}: let go of as it left") }
     // (over it again, answered by then: the press opens it in its own frame)
     t.move_to(x, y)
     t.run_for(late + 100.0)
@@ -140,7 +140,7 @@ test "a new chat's model control with a mouse: its panel asked as the pointer co
     t.release(x, y)
     t.frame()
     for word in pick_panel_words {
-      { let __mbt_aa_15 = t.find(word) is Some(_); let __mbt_aa_16 : String = "\{name}: \{word} at the press"; if !(__mbt_aa_15) { panic("assertion failed at new_pick_whole_wbtest.mbt:133: " + __mbt_aa_16) } }
+      if !(t.find(word) is Some(_)) { panic("assertion failed at new_pick_whole_wbtest.mbt:133: \{name}: \{word} at the press") }
     }
   }
 }
@@ -153,15 +153,15 @@ test "a finger on a new chat's model control on 小屏: the panel's pick asked a
   let (x, y) = model_control_at(t)
   t.press_at(x, y)
   t.frame()
-  { let __mbt_aa_17 = pick_asked(sent); let __mbt_aa_18 : String = "asked as it went down"; if !(__mbt_aa_17) { panic("assertion failed at new_pick_whole_wbtest.mbt:146: " + __mbt_aa_18) } }
+  if !(pick_asked(sent)) { panic("assertion failed at new_pick_whole_wbtest.mbt:146: asked as it went down") }
   for word in pick_panel_words {
-    { let __mbt_aa_19 = t.find(word) is Option::None; let __mbt_aa_20 : String = "\{word} while it is down"; if !(__mbt_aa_19) { panic("assertion failed at new_pick_whole_wbtest.mbt:148: " + __mbt_aa_20) } }
+    if !(t.find(word) is Option::None) { panic("assertion failed at new_pick_whole_wbtest.mbt:148: \{word} while it is down") }
   }
   t.run_for(6.0 * ui::frame_period_default)
   t.release(x, y)
   t.frame()
   for word in pick_panel_words {
-    { let __mbt_aa_21 = t.find(word) is Some(_); let __mbt_aa_22 : String = "\{word} in the frame it was let go"; if !(__mbt_aa_21) { panic("assertion failed at new_pick_whole_wbtest.mbt:154: " + __mbt_aa_22) } }
+    if !(t.find(word) is Some(_)) { panic("assertion failed at new_pick_whole_wbtest.mbt:154: \{word} in the frame it was let go") }
   }
 }
 
@@ -211,9 +211,9 @@ test "a new chat's model control pressed over a core answering its panel 1 s lat
         }
       }
       if !pick_let_go(sent) {
-        faults.push(at + ": not let go of \{repr_array(collections::arr_map(pick_asks(sent), fn(__mbt_dbg_x_0) { (__mbt_dbg_x_0).to_string() }))} \{repr_array(collections::arr_map(collections::arr_filter(sent, fn(m) { m.contains("unsubscribe") }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}")
+        faults.push(at + ": not let go of \{repr_array(collections::arr_map(pick_asks(sent), fn(e) { (e).to_string() }))} \{repr_array(collections::arr_map(collections::arr_filter(sent, fn(m) { m.contains("unsubscribe") }), fn(e) { utf16::debug_quote(e) }))}")
       }
     }
   }
-  { let __mbt_aa_23 = faults; if !(__mbt_aa_23 == []) { panic("assert_eq failed at new_pick_whole_wbtest.mbt:208") } }
+  if !(faults == []) { panic("assert_eq failed at new_pick_whole_wbtest.mbt:208") }
 }

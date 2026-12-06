@@ -56,7 +56,7 @@ pub fn tape_topics(trace : String) -> TapeTopics {
       None => if line.starts_with("{") { 0 } else { continue }
     }
     let text = utf16::exact_view(line, start=start)
-    let j = match codec::parse_json(text) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => continue }
+    let j = match codec::parse_json(text) { Ok(x) => x, Err(_) => continue }
     guard j is codec::Json::Object(m) else { continue }
     match (collections::ordered_map_get_mapkey(m, "out"), collections::ordered_map_get_mapkey(m, "in")) {
       (Some(.Object(o)), _) =>

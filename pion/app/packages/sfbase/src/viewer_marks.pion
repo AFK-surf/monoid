@@ -96,7 +96,7 @@ pub fn Mark::bounds(self : Mark) -> (Double, Double, Double, Double) {
 
 ///|
 pub fn Mark::moved(self : Mark, dx : Double, dy : Double) -> Mark {
-  { let __mbt_su_b_1 : Mark = self; Mark::{ id: __mbt_su_b_1.id, kind: __mbt_su_b_1.kind, color: __mbt_su_b_1.color, w: __mbt_su_b_1.w, pts: collections::arr_mapi(self.pts, fn(i, v) { if i % 2 == 0 { v + dx } else { v + dy } }), text: __mbt_su_b_1.text } }
+  Mark::{ ..self, pts: collections::arr_mapi(self.pts, fn(i, v) { if i % 2 == 0 { v + dx } else { v + dy } }) }
 }
 
 ///|
@@ -105,9 +105,9 @@ pub fn Mark::moved(self : Mark, dx : Double, dy : Double) -> Mark {
 pub fn Mark::scaled(self : Mark, ax : Double, ay : Double, sx : Double, sy : Double) -> Mark {
   if self.kind == "words" {
     let k = sf::dmax(0.2, sx.abs())
-    { let __mbt_su_b_2 : Mark = self; Mark::{ id: __mbt_su_b_2.id, kind: __mbt_su_b_2.kind, color: __mbt_su_b_2.color, w: self.w * k, pts: [ax + (self.pts[0] - ax) * k, ay + (self.pts[1] - ay) * k], text: __mbt_su_b_2.text } }
+    Mark::{ ..self, w: self.w * k, pts: [ax + (self.pts[0] - ax) * k, ay + (self.pts[1] - ay) * k] }
   } else {
-    { let __mbt_su_b_3 : Mark = self; Mark::{ id: __mbt_su_b_3.id, kind: __mbt_su_b_3.kind, color: __mbt_su_b_3.color, w: __mbt_su_b_3.w, pts: collections::arr_mapi(self.pts, fn(i, v) { if i % 2 == 0 { ax + (v - ax) * sx } else { ay + (v - ay) * sy } }), text: __mbt_su_b_3.text } }
+    Mark::{ ..self, pts: collections::arr_mapi(self.pts, fn(i, v) { if i % 2 == 0 { ax + (v - ax) * sx } else { ay + (v - ay) * sy } }) }
   }
 }
 
@@ -480,9 +480,9 @@ pub fn marks_finger(phase : Int, px : Double, py : Double, r : (Double, Double, 
     match marking.drag {
       Some(.Drawing(m)) => {
         marking.drag = Some(.Drawing(if m.kind == "pen" {
-          { let __mbt_su_b_4 : Mark = m; Mark::{ id: __mbt_su_b_4.id, kind: __mbt_su_b_4.kind, color: __mbt_su_b_4.color, w: __mbt_su_b_4.w, pts: collections::arr_concat(m.pts, [x, y]), text: __mbt_su_b_4.text } }
+          Mark::{ ..m, pts: collections::arr_concat(m.pts, [x, y]) }
         } else {
-          { let __mbt_su_b_5 : Mark = m; Mark::{ id: __mbt_su_b_5.id, kind: __mbt_su_b_5.kind, color: __mbt_su_b_5.color, w: __mbt_su_b_5.w, pts: [m.pts[0], m.pts[1], x, y], text: __mbt_su_b_5.text } }
+          Mark::{ ..m, pts: [m.pts[0], m.pts[1], x, y] }
         }),)
         marks_changed()
       }
@@ -792,9 +792,9 @@ pub fn marks_quotes(made : String, original : String, nw : Double, nh : Double) 
 pub fn marks_json(nw : Double, nh : Double) -> String {
   let numbers = mark_numbers(marking.shapes)
   let list = collections::arr_map(marking.shapes, fn(s) {
-    codec::Json::Object(({ let __mbt_pairs_849_18 : Array[(String, codec::Json)] = [("kind", codec::Json::String(s.kind)), ("color", codec::Json::Number(s.color.to_double(), Option::None)), ("halo", codec::Json::Number(halo_of(s.color).to_double(), Option::None)), ("w", codec::Json::Number(s.w, Option::None)), ("pts", codec::Json::Array(collections::arr_map(s.pts, fn(v) { codec::Json::Number(v, Option::None) }))), ("text", codec::Json::String(s.text)), ("n", codec::Json::Number(collections::ordered_map_get_mapkey(numbers, s.id).unwrap_or(0).to_double(), Option::None))]; collections::ordered_map_from_array(__mbt_pairs_849_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String(s.kind)), ("color", codec::Json::Number(s.color.to_double(), Option::None)), ("halo", codec::Json::Number(halo_of(s.color).to_double(), Option::None)), ("w", codec::Json::Number(s.w, Option::None)), ("pts", codec::Json::Array(collections::arr_map(s.pts, fn(v) { codec::Json::Number(v, Option::None) }))), ("text", codec::Json::String(s.text)), ("n", codec::Json::Number(collections::ordered_map_get_mapkey(numbers, s.id).unwrap_or(0).to_double(), Option::None))]; collections::ordered_map_from_array(pairs) }))
   })
-  codec::Json::Object(({ let __mbt_pairs_859_16 : Array[(String, codec::Json)] = [("w", codec::Json::Number(nw, Option::None)), ("h", codec::Json::Number(nh, Option::None)), ("marks", codec::Json::Array(list))]; collections::ordered_map_from_array(__mbt_pairs_859_16) })).stringify()
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("w", codec::Json::Number(nw, Option::None)), ("h", codec::Json::Number(nh, Option::None)), ("marks", codec::Json::Array(list))]; collections::ordered_map_from_array(pairs) })).stringify()
 }
 
 ///|

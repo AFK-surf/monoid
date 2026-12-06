@@ -90,7 +90,7 @@ fn screen_lock_moved(s : ScreenSess, m : MouseDrive, buttons : Int) -> Unit {
     return
   }
   let (x, y) = m.at.unwrap_or((0.5, 0.5))
-  s.input(s.src, codec::Json::Object(({ let __mbt_pairs_88_18 : Array[(String, codec::Json)] = [("t", codec::Json::String("pointer")), ("kind", codec::Json::String("move")), ("x", codec::Json::Number(x, Option::None)), ("y", codec::Json::Number(y, Option::None)), ("buttons", codec::Json::Number(buttons.to_double(), Option::None)), ("dx", codec::Json::Number(dx, Option::None)), ("dy", codec::Json::Number(dy, Option::None)), ("relative", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_88_18) })))
+  s.input(s.src, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("pointer")), ("kind", codec::Json::String("move")), ("x", codec::Json::Number(x, Option::None)), ("y", codec::Json::Number(y, Option::None)), ("buttons", codec::Json::Number(buttons.to_double(), Option::None)), ("dx", codec::Json::Number(dx, Option::None)), ("dy", codec::Json::Number(dy, Option::None)), ("relative", codec::Json::True)]; collections::ordered_map_from_array(pairs) })))
 }
 
 ///|
@@ -99,7 +99,7 @@ fn screen_lock_moved(s : ScreenSess, m : MouseDrive, buttons : Int) -> Unit {
 fn pointer_held(kind : String, m : MouseDrive, at : (Double, Double), buttons : Int) -> codec::Json {
   if m.locked_now() {
     let (x, y) = m.at.unwrap_or(at)
-    codec::Json::Object(({ let __mbt_pairs_107_18 : Array[(String, codec::Json)] = [("t", codec::Json::String("pointer")), ("kind", codec::Json::String(kind)), ("x", codec::Json::Number(x, Option::None)), ("y", codec::Json::Number(y, Option::None)), ("buttons", codec::Json::Number(buttons.to_double(), Option::None)), ("relative", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_107_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("pointer")), ("kind", codec::Json::String(kind)), ("x", codec::Json::Number(x, Option::None)), ("y", codec::Json::Number(y, Option::None)), ("buttons", codec::Json::Number(buttons.to_double(), Option::None)), ("relative", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
   } else {
     pointer_input(kind, at, buttons)
   }
@@ -195,9 +195,9 @@ fn screen_buttons_let_go(s : ScreenSess, m : MouseDrive) -> Unit {
 fn pad_input(p : Option[hostapi::Gamepad], index : Int) -> codec::Json {
   match p {
     Some(p) =>
-    codec::Json::Object(({ let __mbt_pairs_210_20 : Array[(String, codec::Json)] = [("t", codec::Json::String("gamepad")), ("index", codec::Json::Number(p.index.to_double(), Option::None)), ("connected", codec::Json::True), ("buttons", codec::Json::Number(p.buttons.to_double(), Option::None)), ("lx", codec::Json::Number(p.lx, Option::None)), ("ly", codec::Json::Number(p.ly, Option::None)), ("rx", codec::Json::Number(p.rx, Option::None)), ("ry", codec::Json::Number(p.ry, Option::None)), ("lt", codec::Json::Number(p.lt, Option::None)), ("rt", codec::Json::Number(p.rt, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_210_20) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("gamepad")), ("index", codec::Json::Number(p.index.to_double(), Option::None)), ("connected", codec::Json::True), ("buttons", codec::Json::Number(p.buttons.to_double(), Option::None)), ("lx", codec::Json::Number(p.lx, Option::None)), ("ly", codec::Json::Number(p.ly, Option::None)), ("rx", codec::Json::Number(p.rx, Option::None)), ("ry", codec::Json::Number(p.ry, Option::None)), ("lt", codec::Json::Number(p.lt, Option::None)), ("rt", codec::Json::Number(p.rt, Option::None))]; collections::ordered_map_from_array(pairs) }))
     Option::None =>
-    codec::Json::Object(({ let __mbt_pairs_223_20 : Array[(String, codec::Json)] = [("t", codec::Json::String("gamepad")), ("index", codec::Json::Number(index.to_double(), Option::None)), ("connected", codec::Json::False), ("buttons", codec::Json::Number(0.0, Option::None)), ("lx", codec::Json::Number(0.0, Option::None)), ("ly", codec::Json::Number(0.0, Option::None)), ("rx", codec::Json::Number(0.0, Option::None)), ("ry", codec::Json::Number(0.0, Option::None)), ("lt", codec::Json::Number(0.0, Option::None)), ("rt", codec::Json::Number(0.0, Option::None))]; collections::ordered_map_from_array(__mbt_pairs_223_20) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("gamepad")), ("index", codec::Json::Number(index.to_double(), Option::None)), ("connected", codec::Json::False), ("buttons", codec::Json::Number(0.0, Option::None)), ("lx", codec::Json::Number(0.0, Option::None)), ("ly", codec::Json::Number(0.0, Option::None)), ("rx", codec::Json::Number(0.0, Option::None)), ("ry", codec::Json::Number(0.0, Option::None)), ("lt", codec::Json::Number(0.0, Option::None)), ("rt", codec::Json::Number(0.0, Option::None))]; collections::ordered_map_from_array(pairs) }))
   }
 }
 

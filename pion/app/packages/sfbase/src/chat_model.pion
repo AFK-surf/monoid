@@ -1244,7 +1244,7 @@ fn stations_read(v : Option[codec::Json]) -> Array[Station] {
 /// The workspace's stations as a list's rows (`stations {scope}`: what a row shows, never a station whole), asked one
 /// way wherever they are read so the core is asked them once (the settings' stations_of is the same ask).
 pub fn stations_asked(scope_ : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_1334_3 : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_))]; collections::ordered_map_from_array(__mbt_pairs_1334_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -1277,7 +1277,7 @@ pub fn station_marks(src : Source, scope_ : String) -> Array[Station] {
 ///|
 /// A chat's topics' params: its station and session.
 pub fn chat_params(r : ChatRef) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_1367_3 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session))]; collections::ordered_map_from_array(__mbt_pairs_1367_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -1312,7 +1312,7 @@ pub fn job_chat(job : Option[codec::Json]) -> Option[ChatRef] {
 /// and its jobs' summary too, all its page reads at once as it is first drawn (page_opens), so the composer opens as
 /// tall as its draft and its bar with its jobs' mark, never a frame after.
 pub fn chat_opens(r : ChatRef, ask : (String, collections::OrderedMap[String, codec::Json]) -> TopicState, whole? : Bool) -> Bool {
-  let whole = match whole { Some(__mbt_v) => __mbt_v, None => false }
+  let whole = match whole { Some(x) => x, None => false }
 
   // (asked with its view, not after it: all of it asked at once)
   let mut all = true
@@ -1414,7 +1414,7 @@ fn chat_opening(station : String, v : codec::Json) -> Opening {
     let kind = settings::text(p, "authorKind")
     if settings::field(p, "notice") is Option::None && !["station", "ember", "stillfail"].contains(kind) {
       let links = links_to_of(settings::field(p, "words"), kind, settings::flag(p, "mine"), settings::text(p, "text"), settings::field(p, "md"), told=true)
-      { let __mbt_mit_1409 = collections::ordered_map_iter_lazy(links); while true { match (__mbt_mit_1409.next)() { Some((_, to)) => {
+      { let it = collections::ordered_map_iter_lazy(links); while true { match (it.next)() { Some((_, to)) => {
         if to.station != "" {
           asks.push(.LinkAsk(to))
         }
@@ -1441,7 +1441,7 @@ fn chat_opening(station : String, v : codec::Json) -> Opening {
 /// (the first run of each), or of an agent's Markdown (read as the row is, as its words are); none of a person's words
 /// said without runs; `told`: only as the message tells them (its runs, its tree), none read of its words here.
 pub fn message_links_to(m : Message, told? : Bool) -> collections::OrderedMap[String, sf::LinkTo] {
-  let told = match told { Some(__mbt_v) => __mbt_v, None => false }
+  let told = match told { Some(v) => v, None => false }
 
   links_to_of(m.words, m.author_kind, m.mine, m.text, m.md, told=told)
 }
@@ -1484,14 +1484,14 @@ pub fn card_login_station(chat_station : String, other : String) -> String {
 /// What the core is asked for login `id` of `station` (its card's, and its chat's as it opens: chat_opens): its
 /// `machineLogin`.
 pub fn machine_login_ask(station : String, id : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("machineLogin", ({ let __mbt_pairs_1576_20 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(__mbt_pairs_1576_20) }))
+  ("machineLogin", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 /// What the core is asked for station `station`'s logins (what may be done of them: a login's card's, its page's
 /// 登录's): its `machineLogins`.
 pub fn machine_logins_ask(station : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("machineLogins", ({ let __mbt_pairs_1583_21 : Array[(String, codec::Json)] = [("station", codec::Json::String(station))]; collections::ordered_map_from_array(__mbt_pairs_1583_21) }))
+  ("machineLogins", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|

@@ -433,8 +433,8 @@ fn pm_station_rows(only : String, st : Option[codec::Json], one : Option[codec::
 ///|
 /// The Profiles batch management page (`Route::ProfilesManage(only)`) in node `v`.
 pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, only : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, in_place? : Bool, active? : () -> Bool) -> Unit {
-  let in_place = match in_place { Some(__mbt_v) => __mbt_v, None => false }
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let in_place = match in_place { Some(v2) => v2, None => false }
+  let active = match active { Some(v2) => v2, None => fn() { true } }
 
   let tips = match tips {
     Some(t) => t
@@ -466,7 +466,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     cancel_pending()
   })
   |> ignore
-  let profiles_topic = fn() { (core.topic)("profiles", ({ let __mbt_pairs_473_56 : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_473_56) })).get() }
+  let profiles_topic = fn() { (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get() }
   let stations_topic = fn() { settings::stations_of(core, here()) }
   let stations_now = signals::computed(fn(_) {
     match stations_topic().value {
@@ -514,8 +514,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       if ts.version < -1 {
         Option::None
       } else {
-        { let __mbt_scrut_1 = (ts.value); match __mbt_scrut_1 {
-          Option::Some(_) => { let pv = __mbt_scrut_1; Some(settings::flag(pv, "manages")) }
+        { let subject = (ts.value); match subject {
+          Option::Some(_) => { let pv = subject; Some(settings::flag(pv, "manages")) }
           None => Option::None
         } }
       }
@@ -757,7 +757,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     }
     let stale : Array[String] = []
     signals::untracked(fn() {
-      { let __mbt_it_749 = batch.chosen.iter(); while true { match (__mbt_it_749.next)() { Some(kv) => {
+      { let it = batch.chosen.iter(); while true { match (it.next)() { Some(kv) => {
         let (k, on) = kv
         if on && !collections::ordered_map_contains_mapkey(valid, k) {
           stale.push(k)
@@ -895,9 +895,9 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       match stations_topic().value {
         Option::None => return "waiting"
         Some(codec::Json::Array(_)) =>
-        { let __mbt_scrut_2 = (one_now.get()); match __mbt_scrut_2 {
+        { let subject = (one_now.get()); match subject {
           Option::None => return "station-gone"
-          Option::Some(_) => { let one = __mbt_scrut_2; {
+          Option::Some(_) => { let one = subject; {
             let st_val = station_topic()
             if !settings::flag(one, "online") && settings::field(st_val, "overview") is Option::None {
               return "station-offline"
@@ -923,8 +923,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       let e = if only == "" {
         profiles_topic().error
       } else {
-        { let __mbt_scrut_3 = (stations_topic().error); match __mbt_scrut_3 {
-          Option::Some(_) => { let se = __mbt_scrut_3; se }
+        { let subject = (stations_topic().error); match subject {
+          Option::Some(_) => { let se = subject; se }
           Option::None =>
           match station_read_opt() {
             Some(r) => r.error
@@ -1079,7 +1079,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
   let framed = fn() {
     let f = frame()
     if !sf::width_is_wide(width) && has_selected() {
-      { let __mbt_su_b_4 : sf::PageFrame = f; sf::PageFrame::{ back: __mbt_su_b_4.back, top: __mbt_su_b_4.top, foot: f.foot + profiles_batch_room(narrow=true), named: __mbt_su_b_4.named } }
+      sf::PageFrame::{ ..f, foot: f.foot + profiles_batch_room(narrow=true) }
     } else {
       f
     }
@@ -1263,7 +1263,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
 ///|
 /// Helper to render the right-aligned sharing policy action cell (shared between wide and narrow rows).
 fn pm_build_share_action(parent : view::View, core : settings::Core, row_val : () -> Option[codec::Json], row_key : () -> String, name : () -> String, shareable : () -> Bool, batch : ProfilesBatch, on_edit_one : (codec::Json) -> Unit, loading_key : signals::Signal[String], compact? : Bool) -> Unit {
-  let compact = match compact { Some(__mbt_v) => __mbt_v, None => false }
+  let compact = match compact { Some(v) => v, None => false }
 
   let btn_style = fn() {
     (if compact { pm_narrow_policy_btn } else { pm_policy_btn }).then(ui::style(min_h=.Fixed(sf::button_height())))

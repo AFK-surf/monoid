@@ -26,7 +26,7 @@ import "view"
 ///|
 /// Every Tester starts from the app as at the start (mbui's on_reset), whatever ran before it in the process: what is
 /// kept here from one Tester to the next would be an input the test does not give.
-// moved to 00_init_order.pion: __mbt_init_app_mbt_1
+// moved to 00_init_order.pion: init_app
 
 ///|
 /// A run begun before its Tester is made (the made-up core given what it opens first, then the Tester): the run
@@ -672,7 +672,7 @@ fn shown_now(src : sfbase::Source, width : Double) -> sfbase::Shown {
 /// faces). So the first frame measures its words once, in what they are drawn in, never in the system's face and lines
 /// and then all of them again as the old frame says otherwise; the old frame saying the same after it does nothing.
 fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, host? : () -> Bool) -> Unit {
-  let words_set = match words_set { Some(__mbt_v) => __mbt_v, None => true }
+  let words_set = match words_set { Some(x) => x, None => true }
   // (the prefs' look the process's own: told by its host shell alone, sfbase's process_host_is)
   let host = host.unwrap_or(fn() { true })
 
@@ -965,7 +965,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
         if sfbase::cached_list_query_for(start_ws) is Some(q) {
           own.topic("chats", sfbase::chats_params_query(start_ws, q)).get() |> ignore
         }
-        own.topic("lock", ({ let __mbt_pairs_839_33 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(start_ws))]; collections::ordered_map_from_array(__mbt_pairs_839_33) })).get() |> ignore
+        own.topic("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(start_ws))]; collections::ordered_map_from_array(pairs) })).get() |> ignore
         own.topic("doing", collections::ordered_map_new()).get() |> ignore
         if narrow {
           own.topic("changelog", sfpages::news_params()).get() |> ignore
@@ -1564,7 +1564,7 @@ fn t_reading_workspaces(src : sfbase::Source) -> String {
       _ => Option::None
     }
   })
-  ({ let __mbt_sp_1 = []; __mbt_sp_1.push(sfbase::tr("android-misc.workspaces.loading")); for __mbt_spe_2 in lines { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1 }).join("\n")
+  ({ let at = []; at.push(sfbase::tr("android-misc.workspaces.loading")); for x in lines { at.push(x) }; at }).join("\n")
 }
 
 ///|
@@ -1746,7 +1746,7 @@ fn launch_ease_out_quad(t : Double) -> Double {
 /// `t = 0` for pixel-identical Android system splash continuity, crisp gather (`1.00 -> 0.85`, `0..90ms`), then
 /// continuous forward scale-up (`0.85 -> rest_scale`, `90..900ms`) that keeps expanding without freezing (never loops).
 fn launch_mark_scale(p : Double, vh? : Double) -> Double {
-  let vh = match vh { Some(__mbt_v) => __mbt_v, None => 844.0 }
+  let vh = match vh { Some(v) => v, None => 844.0 }
 
   let rest = launch_rest_scale_for(vh)
   if p <= 0.0 {
@@ -1767,7 +1767,7 @@ fn launch_mark_scale(p : Double, vh? : Double) -> Double {
 /// Closed rounded-rectangle polygon `(x0, y0, ...)` for `(x, y, w, h)` with corner radius `r`, deduplicating
 /// coincident consecutive arc endpoints so the borderless `even_odd` brand-silhouette window stays crisp at every scale.
 fn splash_rounded_rect_outline(x : Double, y : Double, w : Double, h : Double, r : Double, segs? : Int) -> Array[Double] {
-  let segs = match segs { Some(__mbt_v) => __mbt_v, None => 16 }
+  let segs = match segs { Some(v) => v, None => 16 }
 
   let cr = sf::dclamp(r, 0.0, sf::dmin(w, h) / 2.0)
   let pts : Array[Double] = []
@@ -1795,7 +1795,7 @@ fn splash_rounded_rect_outline(x : Double, y : Double, w : Double, h : Double, r
 ///|
 /// Closed circle polygon `(x0, y0, ...)` centered at `(cx, cy)` with radius `r` for smooth GPU `even_odd` eye cutouts.
 fn splash_circle_outline(cx : Double, cy : Double, r : Double, segs? : Int) -> Array[Double] {
-  let segs = match segs { Some(__mbt_v) => __mbt_v, None => 72 }
+  let segs = match segs { Some(v) => v, None => 72 }
 
   let pts : Array[Double] = []
   let step = 2.0 * splash_pi / segs.to_double()
@@ -1814,7 +1814,7 @@ fn splash_circle_outline(cx : Double, cy : Double, r : Double, segs? : Int) -> A
 /// Closed outer boundary polygon of the union of two equal circles of radius `r` centered at `(lx, cy)` and `(rx, cy)`
 /// where `r > (rx - lx) / 2.0` (symmetric binocular/visor contour, zero self-intersection for GPU `even_odd`).
 fn splash_twin_eye_union_outline(lx : Double, rx : Double, cy : Double, r : Double, segs? : Int) -> Array[Double] {
-  let segs = match segs { Some(__mbt_v) => __mbt_v, None => 48 }
+  let segs = match segs { Some(v) => v, None => 48 }
 
   let d = (rx - lx) * 0.5
   let theta = dmath::acos(sf::dclamp(d / r, -1.0, 1.0))
@@ -2002,7 +2002,7 @@ fn splash_arc_segs(r : Double, sweep : Double, min_segs : Int, max_segs : Int) -
 /// Closed concave corner wedge filling the outside of one rounded corner of the mascot body (`corner`: 0=TL, 1=TR,
 /// 2=BR, 3=BL), inset by `0.5pt` under the opaque mascot body so no AA seam can appear.
 fn splash_corner_wedge(bx : Double, by : Double, side : Double, br : Double, corner : Int, segs? : Int) -> Array[Double] {
-  let segs = match segs { Some(__mbt_v) => __mbt_v, None => 10 }
+  let segs = match segs { Some(v) => v, None => 10 }
 
   let r = sf::dmax(0.5, br - 0.5)
   let x0 = bx + 0.5
@@ -2251,11 +2251,11 @@ fn splash_tree(v : view::View, src : sfbase::Source, state : AppIs) -> Unit {
 /// frame 0 and hands off with zero jump to an opaque borderless `even_odd` brand-silhouette mask (`alpha = 1.0`, zero
 /// fade-out, zero ring/border) that sweeps past all 4 corners over full-contrast Home (0 extra nodes, 0 black flash).
 fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool, show_details? : () -> Bool, show_ground? : () -> Bool, is_leaving? : () -> Bool, leave_progress? : () -> Double, leave_start_scale? : () -> Double) -> Unit {
-  let show_details = match show_details { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let show_ground = match show_ground { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let is_leaving = match is_leaving { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let leave_progress = match leave_progress { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let leave_start_scale = match leave_start_scale { Some(__mbt_v) => __mbt_v, None => fn() { launch_rest_scale } }
+  let show_details = match show_details { Some(x) => x, None => fn() { true } }
+  let show_ground = match show_ground { Some(x) => x, None => fn() { true } }
+  let is_leaving = match is_leaving { Some(x) => x, None => fn() { false } }
+  let leave_progress = match leave_progress { Some(x) => x, None => fn() { 0.0 } }
+  let leave_start_scale = match leave_start_scale { Some(x) => x, None => fn() { launch_rest_scale } }
 
   v.ground(.By(fn() { if show_ground() { sf::theme().p.bg } else { 0L } }), loc="src/sfapp/app.mbt:2097:3-2097:75@stillfail") |> ignore
   v.show(fn() { ui::window_inset_now() }, fn(o) {
@@ -2393,7 +2393,7 @@ fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool
 /// moment): the moment it has waited its second kept by `owner`, splash_waited set then, at that moment. On Android,
 /// also kicks off the one-shot `launch_intro` opening motion at `t = 0` in parallel with loading (skipped on `Failed`).
 fn splash_begin(owner : view::View, at : Double, animate_intro? : Bool) -> Unit {
-  let animate_intro = match animate_intro { Some(__mbt_v) => __mbt_v, None => true }
+  let animate_intro = match animate_intro { Some(x) => x, None => true }
 
   if splash_from.v >= 0.0 {
     return
@@ -2445,7 +2445,7 @@ fn page_ready(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Page) -> 
 ///|
 /// page_ready's, each topic asked of `ask`.
 fn page_opens_by(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Page, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState, cold? : Bool) -> Bool {
-  let cold = match cold { Some(__mbt_v) => __mbt_v, None => false }
+  let cold = match cold { Some(v) => v, None => false }
 
   let whole = (src.gates_opens)()
   match p {
@@ -2472,7 +2472,7 @@ fn page_opens_by(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Page, 
 /// and let go of it as its own builds go (the replays' order); only without the tree is it read here.
 fn first_page_shown(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) -> Bool {
   if !first_shown.get() {
-    { let __mbt_r = first_has; __mbt_r.v = (if first_expired.get() {
+    { let r = first_has; r.v = (if first_expired.get() {
       2
     } else if ui::view_tree() is Some(_) {
       if first_answered.get() {

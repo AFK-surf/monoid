@@ -46,7 +46,7 @@ fn parse_memory_diff(raw : Array[codec::Json]) -> Array[MemoryDiffLine] {
   let pairs : Array[(String, String)] = []
   for r in raw {
     match r {
-      __mbt_mc_4 => match __mbt_mc_4 { codec::Json::Array(__mbt_ap_3) => if __mbt_ap_3.length() == 2 { let __mbt_el_5 = __mbt_ap_3[0]; let __mbt_el_6 = __mbt_ap_3[1]; match (__mbt_el_5, __mbt_el_6) { (codec::Json::String(__mbt_pb_mark_1), codec::Json::String(__mbt_pb_line_2)) => { let mark = __mbt_pb_mark_1; let line = __mbt_pb_line_2; pairs.push((mark, line)) }, _ => match __mbt_mc_4 { _ => () } } } else { match __mbt_mc_4 { _ => () } }, _ => match __mbt_mc_4 { _ => () } }
+      j => match j { codec::Json::Array(xs) => if xs.length() == 2 { let el = xs[0]; let item = xs[1]; match (el, item) { (codec::Json::String(mark0), codec::Json::String(line0)) => { let mark = mark0; let line = line0; pairs.push((mark, line)) }, _ => match j { _ => () } } } else { match j { _ => () } }, _ => match j { _ => () } }
     }
   }
   let n = pairs.length()
@@ -217,7 +217,7 @@ fn parse_memory_value(m : Option[codec::Json]) -> MemoryParsed {
       let p_total = proj_raw.length()
       let project_rows : Array[(String, MemoryRow)] = []
       for i, item in proj_raw {
-        project_rows.push((item.0, { let __mbt_su_b_7 : MemoryRow = item.1; MemoryRow::{ title: __mbt_su_b_7.title, sub: __mbt_su_b_7.sub, value: __mbt_su_b_7.value, changed: __mbt_su_b_7.changed, diff: __mbt_su_b_7.diff, skill: __mbt_su_b_7.skill, section_idx: __mbt_su_b_7.section_idx, piece: sf::card_piece_of(i, p_total) } }))
+        project_rows.push((item.0, MemoryRow::{ ..item.1, piece: sf::card_piece_of(i, p_total) }))
       }
       MemoryParsed::{
         loaded: true,
@@ -265,7 +265,7 @@ fn build_memory_page_model(p : MemoryParsed, builtin_open : Bool) -> MemoryPageM
     let total = n_other + (if n_builtin > 0 { 1 } else { 0 }) + (if builtin_open { n_builtin } else { 0 })
     let mut pos = 0
     for item in p.other_skills {
-      let row = { let __mbt_su_b_8 : MemoryRow = item.1; MemoryRow::{ title: __mbt_su_b_8.title, sub: __mbt_su_b_8.sub, value: __mbt_su_b_8.value, changed: __mbt_su_b_8.changed, diff: __mbt_su_b_8.diff, skill: __mbt_su_b_8.skill, section_idx: __mbt_su_b_8.section_idx, piece: sf::card_piece_of(pos, total) } }
+      let row = MemoryRow::{ ..item.1, piece: sf::card_piece_of(pos, total) }
       keys.push(item.0)
       rows.set(item.0, row)
       pos += 1
@@ -277,7 +277,7 @@ fn build_memory_page_model(p : MemoryParsed, builtin_open : Bool) -> MemoryPageM
     }
     if builtin_open {
       for item in p.builtin_skills {
-        let row = { let __mbt_su_b_9 : MemoryRow = item.1; MemoryRow::{ title: __mbt_su_b_9.title, sub: __mbt_su_b_9.sub, value: __mbt_su_b_9.value, changed: __mbt_su_b_9.changed, diff: __mbt_su_b_9.diff, skill: __mbt_su_b_9.skill, section_idx: __mbt_su_b_9.section_idx, piece: sf::card_piece_of(pos, total) } }
+        let row = MemoryRow::{ ..item.1, piece: sf::card_piece_of(pos, total) }
         keys.push(item.0)
         rows.set(item.0, row)
         pos += 1
@@ -404,7 +404,7 @@ pub fn memories_node(v : view::View, core : settings::Core, here : () -> setting
   let read = fn() {
     let a = address()
     if a == "" {
-      ({ let __mbt_asc_10 : settings::MemoryRead = settings::MemoryRead::{ value: Option::None, error: "" }; __mbt_asc_10 })
+      ({ let x : settings::MemoryRead = settings::MemoryRead::{ value: Option::None, error: "" }; x })
     } else {
       settings::memory_of(core, a)
     }
@@ -624,5 +624,5 @@ fn memory_sample() -> codec::Json {
   let row = fn(name : Int, line : Int, group : String) -> codec::Json {
     codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sf::sample_words(name))), ("line", codec::Json::String(sf::sample_words(line))), ("size", codec::Json::String(sf::sample_words(3))), ("group", codec::Json::String(group))]))
   }
-  codec::Json::Object(collections::ordered_map_from_array([("global", codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::String(sf::sample_words(3))), ("sections", codec::Json::Array(collections::arr_map([4, 6, 5], fn(n) { codec::Json::Object(({ let __mbt_pairs_808_44 : Array[(String, codec::Json)] = [("title", codec::Json::String(sf::sample_words(n))), ("note", codec::Json::String(sf::sample_words(3)))]; collections::ordered_map_from_array(__mbt_pairs_808_44) })) })))]))), ("skills", codec::Json::Array([row(6, 18, "project"), row(5, 14, "skill"), row(8, 20, "skill")]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("global", codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::String(sf::sample_words(3))), ("sections", codec::Json::Array(collections::arr_map([4, 6, 5], fn(n) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("title", codec::Json::String(sf::sample_words(n))), ("note", codec::Json::String(sf::sample_words(3)))]; collections::ordered_map_from_array(pairs) })) })))]))), ("skills", codec::Json::Array([row(6, 18, "project"), row(5, 14, "skill"), row(8, 20, "skill")]))]))
 }

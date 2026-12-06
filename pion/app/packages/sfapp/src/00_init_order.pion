@@ -1227,7 +1227,7 @@ let find_around : signals::Ref[Double] = signals::ref_new(-1.0)
 
 // origin: app.mbt:14:1:9:35
 // origin-probes: mbt_val_probe=33:51,35:23;mbt_val_set_probe=15:28,18:23,20:29,22:24,24:26,33:24,38:19
-let __mbt_init_app_mbt_1 : Unit = {
+let init_app : Unit = {
   sfcore::on_accounts_told.v = sfbase::accounts_subs_sync
   // ＋'s Station 文件 (a composer's, sfpages): the station files' picker (sfdesk's station_pick.mbt). Said once, as the
   // app starts (reset runs only as a Tester starts: a wire set there is never set in the app)

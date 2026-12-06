@@ -37,7 +37,7 @@ fn kept[T : Eq](v : T) -> signals::Signal[T] {
 ///|
 /// Every part shown, in the order of the list: `tips` the layer an icon button's name is shown in.
 fn stories(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Story] {
-  let layer = match layer { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
+  let layer = match layer { Some(v2) => v2, None => fn() { Option::None } }
 
   collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat([Story::{
     key: "button",

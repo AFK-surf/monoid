@@ -12,6 +12,6 @@ test "a skill's card: what kind it is and when it is read, its words the card's 
   let (wx, _, _, _) = collections::opt_unwrap(t.rect_of("发布新版本时"))
   // (the card 12 from the page's side, its words card_pad (24) in: both at 36)
   let at = 12.0 + sf::card_pad
-  { let __mbt_aa_1 = (hx - at).abs() < 0.5; let __mbt_aa_2 : String = "head at \{dmath::format_double_shortest(hx)}"; if !(__mbt_aa_1) { panic("assertion failed at memory_share_test.mbt:10: " + __mbt_aa_2) } }
-  { let __mbt_aa_3 = (wx - at).abs() < 0.5; let __mbt_aa_4 : String = "when at \{dmath::format_double_shortest(wx)}"; if !(__mbt_aa_3) { panic("assertion failed at memory_share_test.mbt:11: " + __mbt_aa_4) } }
+  if !((hx - at).abs() < 0.5) { panic("assertion failed at memory_share_test.mbt:10: head at \{dmath::format_double_shortest(hx)}") }
+  if !((wx - at).abs() < 0.5) { panic("assertion failed at memory_share_test.mbt:11: when at \{dmath::format_double_shortest(wx)}") }
 }

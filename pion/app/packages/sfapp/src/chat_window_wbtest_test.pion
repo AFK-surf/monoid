@@ -119,7 +119,7 @@ fn long_value(base : codec::Json, l : LongChat) -> codec::Json {
 /// The long chat's made-up core over the fixture `mode`'s, read as the app's client asks it: what it is told before the
 /// chat is asked (sfbase's chats_told_before, as @core.Client tells it) told first.
 fn long_source(l : LongChat, mode? : String) -> sfbase::Source {
-  let mode = match mode { Some(__mbt_v) => __mbt_v, None => "chat" }
+  let mode = match mode { Some(x) => x, None => "chat" }
 
   let base = sffixture::fixture(mode)
   let answer = fn(f : () -> Unit) {
@@ -128,7 +128,7 @@ fn long_source(l : LongChat, mode? : String) -> sfbase::Source {
       f()
     })
   }
-  { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "chat" && !l.asked.contains("sub") {
       let topic = params.copy()
       topic.set("topic", codec::Json::String("chat"))
@@ -153,8 +153,8 @@ fn long_source(l : LongChat, mode? : String) -> sfbase::Source {
     let got = base.topic(name, params).get().snapshot()
     guard name == "chat" && got.value is Some(v) else { return got }
     let value = long_value(v, l)
-    { let __mbt_su_b_2 : sfbase::Topic = got; sfbase::Topic::{ value: Some(value), error: __mbt_su_b_2.error, version: l.first.get() * 1000 + l.last.get() } }
-  }, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
+    sfbase::Topic::{ ..got, value: Some(value), version: l.first.get() * 1000 + l.last.get() }
+  }, call: fn(name, params, done) {
     match name {
       "chat.older" => {
         // (as many messages more as asked, else the core's page)
@@ -183,7 +183,7 @@ fn long_source(l : LongChat, mode? : String) -> sfbase::Source {
           settings::number(Some(params), "seq").to_int()
         } else {
           let mut n = 0
-          { let __mbt_s_175 = utf16::exact_view(ts, start=2); let __mbt_sn_175 = __mbt_s_175.length(); let mut __mbt_sp_175 = 0; while __mbt_sp_175 < __mbt_sn_175 { let (__mbt_ch_175, __mbt_spn_175) = utf16::cursor_step(__mbt_s_175, __mbt_sp_175); __mbt_sp_175 = __mbt_spn_175; let ch = __mbt_ch_175;
+          { let s = utf16::exact_view(ts, start=2); let len = s.length(); let mut at = 0; while at < len { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
             n = if ch >= '0' && ch <= '9' && n >= 0 { n * 10 + (ch.to_int() - '0'.to_int()) } else { -1 }
           } }
           if n >= 1 && n <= long_count {
@@ -210,16 +210,16 @@ fn long_source(l : LongChat, mode? : String) -> sfbase::Source {
       "chat.find.go" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("k", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), ("position", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))))
       _ => (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: __mbt_su_b_1.reads_ahead, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: __mbt_su_b_1.gates_opens } }
+  } }
 }
 
 ///|
 /// A long chat that opens at its end (`unread`: about that message, unread), its asks.
 fn long_chat(unread? : Int, asks? : Array[Int], notices? : Bool, pieced? : Array[Int]) -> LongChat {
-  let unread = match unread { Some(__mbt_v) => __mbt_v, None => 0 }
-  let asks = match asks { Some(__mbt_v) => __mbt_v, None => [] }
-  let notices = match notices { Some(__mbt_v) => __mbt_v, None => false }
-  let pieced = match pieced { Some(__mbt_v) => __mbt_v, None => [] }
+  let unread = match unread { Some(v) => v, None => 0 }
+  let asks = match asks { Some(v) => v, None => [] }
+  let notices = match notices { Some(v) => v, None => false }
+  let pieced = match pieced { Some(v) => v, None => [] }
 
   let at = if unread > 0 { unread } else { long_count - long_page + 1 }
   LongChat::{
@@ -313,7 +313,7 @@ fn long_drawn(t : ui::Tester, n : Int, h : Double) -> Bool {
 ///|
 /// The long chat opened on screen `s`.
 fn long_open(l : LongChat, s : (String, Double, Double, Int), mode? : String) -> ui::Tester {
-  let mode = match mode { Some(__mbt_v) => __mbt_v, None => "chat" }
+  let mode = match mode { Some(x) => x, None => "chat" }
 
   let (_, w, h, platform) = s
   new_run()
@@ -341,13 +341,13 @@ test "a chat's first ask on 小屏 and 大屏: how many of its last messages it 
   }
   // (30 fill the window, notices joined at 38 points each too; at its end nothing more is asked, as it opens: the page
   // before only once the reader moves it off its end)
-  { let __mbt_aa_3 = said; let __mbt_aa_4 = [
+  if !(said == [
     "小屏: [window 30, sub] held 30, drawn 10, bones 0",
     // (10 on 大屏 since a message's head and words are 4 apart again, msg_main_share's gap: 11 before)
     "大屏: [window 30, sub] held 30, drawn 10, bones 0",
     "小屏 notices: [window 30, sub] held 30, drawn 18, bones 0",
     "大屏 notices: [window 30, sub] held 30, drawn 17, bones 0",
-  ]; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at chat_window_wbtest.mbt:332") } }
+  ]) { panic("assert_eq failed at chat_window_wbtest.mbt:332") }
 }
 
 ///|
@@ -356,7 +356,7 @@ test "a chat's first ask on 小屏 and 大屏: how many of its last messages it 
 fn long_row_heights(t : ui::Tester, h : Double) -> Array[Double] {
   let at = long_places(t.words(), h)
   let out : Array[Double] = []
-  { let __mbt_mit_353 = collections::ordered_map_iter_lazy(at); while true { match (__mbt_mit_353.next)() { Some((n, y)) => {
+  { let it = collections::ordered_map_iter_lazy(at); while true { match (it.next)() { Some((n, y)) => {
     match collections::ordered_map_get_mapkey(at, n + 1) {
       Some(next) => out.push(next - y)
       Option::None => ()
@@ -372,16 +372,16 @@ test "a row the core counts is never shorter than the least a chat's first windo
     let l = long_chat()
     let t = long_open(l, s)
     let least = collections::arr_fold(long_row_heights(t, s.2), 1.0e9, fn(a, h) { if h < a { h } else { a } })
-    { let __mbt_aa_5 = least >= sfbase::chat_row_least; let __mbt_aa_6 : String = "\{s.0}: a message \{dmath::format_double_shortest(least)} high"; if !(__mbt_aa_5) { panic("assertion failed at chat_window_wbtest.mbt:363: " + __mbt_aa_6) } }
+    if !(least >= sfbase::chat_row_least) { panic("assertion failed at chat_window_wbtest.mbt:363: \{s.0}: a message \{dmath::format_double_shortest(least)} high") }
     let n = long_chat(notices=true)
     let t = long_open(n, s)
     let notice = collections::arr_fold(long_row_heights(t, s.2), 1.0e9, fn(a, h) { if h < a { h } else { a } })
-    { let __mbt_aa_7 = notice >= sfbase::chat_row_least; let __mbt_aa_8 : String = "\{s.0}: a notice \{dmath::format_double_shortest(notice)} high"; if !(__mbt_aa_7) { panic("assertion failed at chat_window_wbtest.mbt:367: " + __mbt_aa_8) } }
+    if !(notice >= sfbase::chat_row_least) { panic("assertion failed at chat_window_wbtest.mbt:367: \{s.0}: a notice \{dmath::format_double_shortest(notice)} high") }
     let rows = sfbase::chat_first_window(s.2)
     said.push("\{s.0}: message \{least.floor().to_int()}, notice \{notice.floor().to_int()}, told \{rows}")
-    { let __mbt_aa_9 = rows.to_double() * notice >= s.2; let __mbt_aa_10 : String = "\{s.0}: \{rows} notices \{dmath::format_double_shortest(notice)} high"; if !(__mbt_aa_9) { panic("assertion failed at chat_window_wbtest.mbt:370: " + __mbt_aa_10) } }
+    if !(rows.to_double() * notice >= s.2) { panic("assertion failed at chat_window_wbtest.mbt:370: \{s.0}: \{rows} notices \{dmath::format_double_shortest(notice)} high") }
   }
-  { let __mbt_aa_11 = said; let __mbt_aa_12 = ["小屏: message 55, notice 38, told 30", "大屏: message 61, notice 38, told 30"]; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at chat_window_wbtest.mbt:372") } }
+  if !(said == ["小屏: message 55, notice 38, told 30", "大屏: message 61, notice 38, told 30"]) { panic("assert_eq failed at chat_window_wbtest.mbt:372") }
 }
 
 ///|
@@ -394,7 +394,7 @@ fn long_places(words : Array[(String, Double, Double, Double, Double, Double)], 
     let digits = utf16::exact_view(w.0, start=1)
     let mut n = 0
     let mut any = false
-    { let __mbt_s_391 = digits; let __mbt_sn_391 = __mbt_s_391.length(); let mut __mbt_sp_391 = 0; while __mbt_sp_391 < __mbt_sn_391 { let (__mbt_ch_391, __mbt_spn_391) = utf16::cursor_step(__mbt_s_391, __mbt_sp_391); __mbt_sp_391 = __mbt_spn_391; let c = __mbt_ch_391;
+    { let s = digits; let len = s.length(); let mut at = 0; while at < len { let (ch, next) = utf16::cursor_step(s, at); at = next; let c = ch;
       guard c >= '0' && c <= '9' else { break }
       n = n * 10 + (c.to_int() - '0'.to_int())
       any = true
@@ -432,7 +432,7 @@ test "a chat read back on 小屏 with a finger and on 大屏 with a mouse: a scr
           faults.push("\{name} frame \{frames.v}: its first message of \{long_count - l.first.get() + 1} drawn with more before it")
         }
         let mut most = 0.0
-        { let __mbt_mit_429 = collections::ordered_map_iter_lazy(now); while true { match (__mbt_mit_429.next)() { Some((n, y)) => {
+        { let it = collections::ordered_map_iter_lazy(now); while true { match (it.next)() { Some((n, y)) => {
           match collections::ordered_map_get_mapkey(was.v, n) {
             Some(y0) => {
               let moved = (y - y0).abs()
@@ -503,17 +503,17 @@ test "a chat read back on 小屏 with a finger and on 大屏 with a mouse: a scr
       fastests.push(fastest.v)
     }
   }
-  { let __mbt_aa_13 = faults; if !(__mbt_aa_13 == []) { panic("assert_eq failed at chat_window_wbtest.mbt:494") } }
-  { let __mbt_aa_14 = collections::arr_map(fastests, fn(f) { dmath::round_half_up(f).to_int() }); let __mbt_aa_15 = [41, 30, 41, 30]; if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at chat_window_wbtest.mbt:495") } }
+  if !(faults == []) { panic("assert_eq failed at chat_window_wbtest.mbt:494") }
+  if !(collections::arr_map(fastests, fn(f) { dmath::round_half_up(f).to_int() }) == [41, 30, 41, 30]) { panic("assert_eq failed at chat_window_wbtest.mbt:495") }
   // (20 more each time less than a screen was above what showed: 760 points at the least, while what shows moved 40.5
   // points a frame at the most under the finger and 30 a turn of the wheel, the core answering in a frame; read back
   // through two of them, from the first frame the list left its end: nothing asked while it sat there as it opened)
-  { let __mbt_aa_16 = said; let __mbt_aa_17 = [
+  if !(said == [
     "小屏: [window 30, sub, older 20, older 20] held 70",
     "大屏: [window 30, sub, older 20, older 20] held 70",
     "小屏 notices: [window 30, sub, older 20, older 20, older 20] held 90",
     "大屏 notices: [window 30, sub, older 20, older 20] held 70",
-  ]; if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at chat_window_wbtest.mbt:499") } }
+  ]) { panic("assert_eq failed at chat_window_wbtest.mbt:499") }
 }
 
 ///|
@@ -530,8 +530,8 @@ test "a chat opened at a message before the window it is told (a notification's)
     for _ in 0..<6 {
       long_run(t, l, ui::move_most_ms)
     }
-    { let __mbt_aa_18 = l.first.get() <= 20; let __mbt_aa_19 : String = "\{s.0}: \{ui::list_text(l.asked)}"; if !(__mbt_aa_18) { panic("assertion failed at chat_window_wbtest.mbt:521: " + __mbt_aa_19) } }
-    { let __mbt_aa_20 = long_drawn(t, 20, h); let __mbt_aa_21 : String = "\{s.0}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_20) { panic("assertion failed at chat_window_wbtest.mbt:522: " + __mbt_aa_21) } }
+    if !(l.first.get() <= 20) { panic("assertion failed at chat_window_wbtest.mbt:521: \{s.0}: \{ui::list_text(l.asked)}") }
+    if !(long_drawn(t, 20, h)) { panic("assertion failed at chat_window_wbtest.mbt:522: \{s.0}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   }
 }
 
@@ -546,8 +546,8 @@ test "⌘F in a chat opened on its told window: a message found before it has th
   for _ in 0..<4 {
     long_run(t, l, ui::move_most_ms)
   }
-  { let __mbt_aa_22 = l.asked.contains("around 20"); let __mbt_aa_23 : String = ui::list_text(l.asked); if !(__mbt_aa_22) { panic("assertion failed at chat_window_wbtest.mbt:537: " + __mbt_aa_23) } }
-  { let __mbt_aa_24 = long_drawn(t, 20, 800.0); let __mbt_aa_25 : String = "\{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_24) { panic("assertion failed at chat_window_wbtest.mbt:538: " + __mbt_aa_25) } }
+  if !(l.asked.contains("around 20")) { panic("assertion failed at chat_window_wbtest.mbt:537: " + ui::list_text(l.asked)) }
+  if !(long_drawn(t, 20, 800.0)) { panic("assertion failed at chat_window_wbtest.mbt:538: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
@@ -560,8 +560,8 @@ test "what waits to be decided before a chat's told window: the bell to it shows
     for _ in 0..<6 {
       long_run(t, l, ui::move_most_ms)
     }
-    { let __mbt_aa_26 = l.first.get() <= 20; let __mbt_aa_27 : String = "\{s.0}: \{ui::list_text(l.asked)}"; if !(__mbt_aa_26) { panic("assertion failed at chat_window_wbtest.mbt:551: " + __mbt_aa_27) } }
-    { let __mbt_aa_28 = long_drawn(t, 20, s.2); let __mbt_aa_29 : String = "\{s.0}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_28) { panic("assertion failed at chat_window_wbtest.mbt:552: " + __mbt_aa_29) } }
+    if !(l.first.get() <= 20) { panic("assertion failed at chat_window_wbtest.mbt:551: \{s.0}: \{ui::list_text(l.asked)}") }
+    if !(long_drawn(t, 20, s.2)) { panic("assertion failed at chat_window_wbtest.mbt:552: \{s.0}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   }
 }
 
@@ -570,9 +570,9 @@ test "a chat with something unread further back than its told window opens at it
   for s in long_screens {
     let l = long_chat(unread=60)
     let t = long_open(l, s)
-    { let __mbt_aa_30 = l.first.get(); let __mbt_aa_31 = 10; let __mbt_aa_32 : String = s.0; if !(__mbt_aa_30 == __mbt_aa_31) { panic("assert_eq failed at chat_window_wbtest.mbt:561" + ": " + __mbt_aa_32) } }
-    { let __mbt_aa_33 = t.find(sf::t("web-main.chat.unreadLine")) is Some(_); let __mbt_aa_34 : String = "\{s.0}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_33) { panic("assertion failed at chat_window_wbtest.mbt:562: " + __mbt_aa_34) } }
-    { let __mbt_aa_35 = long_drawn(t, 60, s.2); let __mbt_aa_36 : String = "\{s.0}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_35) { panic("assertion failed at chat_window_wbtest.mbt:563: " + __mbt_aa_36) } }
+    if !(l.first.get() == 10) { panic("assert_eq failed at chat_window_wbtest.mbt:561: " + s.0) }
+    if !(t.find(sf::t("web-main.chat.unreadLine")) is Some(_)) { panic("assertion failed at chat_window_wbtest.mbt:562: \{s.0}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
+    if !(long_drawn(t, 60, s.2)) { panic("assertion failed at chat_window_wbtest.mbt:563: \{s.0}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   }
 }
 
@@ -583,7 +583,7 @@ test "对话目录 of a chat opened on its told window: a row said before it pre
   let base = sffixture::fixture(mode)
   let asked : Array[String] = []
   // (what is told before the chat, as the app's client tells it)
-  let src : sfbase::Source = { let __mbt_su_b_37 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "chat" && !asked.contains("sub") {
       let topic = params.copy()
       topic.set("topic", codec::Json::String("chat"))
@@ -594,25 +594,25 @@ test "对话目录 of a chat opened on its told window: a row said before it pre
       asked.push("sub")
     }
     (base.topic_read)(name, params)
-  }, topic_key: __mbt_su_b_37.topic_key, topic_keyed: __mbt_su_b_37.topic_keyed, topic_scope: __mbt_su_b_37.topic_scope, topic_alive: __mbt_su_b_37.topic_alive, topic_lease_own: __mbt_su_b_37.topic_lease_own, waits: __mbt_su_b_37.waits, generation: __mbt_su_b_37.generation, call: __mbt_su_b_37.call, call_bytes: __mbt_su_b_37.call_bytes, read_bytes: __mbt_su_b_37.read_bytes, read_going: __mbt_su_b_37.read_going, stream: __mbt_su_b_37.stream, cancel: __mbt_su_b_37.cancel, sign_in: __mbt_su_b_37.sign_in, signing_in: __mbt_su_b_37.signing_in, sign_in_step: __mbt_su_b_37.sign_in_step, picture: __mbt_su_b_37.picture, picture_waits: __mbt_su_b_37.picture_waits, fatal: __mbt_su_b_37.fatal, file: __mbt_su_b_37.file, poster: __mbt_su_b_37.poster, draft_picture: __mbt_su_b_37.draft_picture, images: __mbt_su_b_37.images, now: __mbt_su_b_37.now, leave: __mbt_su_b_37.leave, release: __mbt_su_b_37.release, refresh: __mbt_su_b_37.refresh, read_only: __mbt_su_b_37.read_only, reads_ahead: __mbt_su_b_37.reads_ahead, asks_devices: __mbt_su_b_37.asks_devices, asks_outline: __mbt_su_b_37.asks_outline, switches_ahead: __mbt_su_b_37.switches_ahead, asks_station_updates: __mbt_su_b_37.asks_station_updates, asks_station_move: __mbt_su_b_37.asks_station_move, asks_station_workspaces: __mbt_su_b_37.asks_station_workspaces, asks_terminals: __mbt_su_b_37.asks_terminals, asks_agent_rates: __mbt_su_b_37.asks_agent_rates, swr_views: __mbt_su_b_37.swr_views, gates_opens: __mbt_su_b_37.gates_opens } }
+  } }
   open_fixture_over(mode, src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, begun=fn() {
     sfbase::window_tall.v = 844.0
   }, loc="src/sfapp/chat_window_wbtest.mbt:590:11-592:5@stillfail")
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_38 = asked; let __mbt_aa_39 = ["chat.window", "sub"]; if !(__mbt_aa_38 == __mbt_aa_39) { panic("assert_eq failed at chat_window_wbtest.mbt:595") } }
+  if !(asked == ["chat.window", "sub"]) { panic("assert_eq failed at chat_window_wbtest.mbt:595") }
   t.click(.Button, label="对话目录")
   t.run_for(ui::move_most_ms)
   // a row above the reader's: 设计说头图周一给 (Ana's, 星期日 17:30, seq 18), not in the list now
   let row = "设计说头图周一给，到时候我直接换上去，不用再走一遍审核流程了吧？"
-  { let __mbt_aa_40 = t.find(row) is Some(_); if !(__mbt_aa_40) { panic("assertion failed at chat_window_wbtest.mbt:600: expected true") } }
+  if !(t.find(row) is Some(_)) { panic("assertion failed at chat_window_wbtest.mbt:600: expected true") }
   t.tap_text(row)
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_41 = t.find(row) is Some(_); if !(__mbt_aa_41) { panic("assertion failed at chat_window_wbtest.mbt:604: expected true") } }
+  if !(t.find(row) is Some(_)) { panic("assertion failed at chat_window_wbtest.mbt:604: expected true") }
   // (lit as it is gone to)
-  { let __mbt_aa_42 = lit_over(t, row) > 0.0; if !(__mbt_aa_42) { panic("assertion failed at chat_window_wbtest.mbt:606: expected true") } }
+  if !(lit_over(t, row) > 0.0) { panic("assertion failed at chat_window_wbtest.mbt:606: expected true") }
 }
 
 ///|
@@ -658,7 +658,7 @@ test "a chat read back a step at a time inside the rows it shows, a screen above
     // without changing its rows", is the old view's alone)
     said.push("\{name}: away \{l.first.get() < long_count - 30}, laid \{laid}, asked \{l.asked.length() - asked}")
   }
-  { let __mbt_aa_43 = said; let __mbt_aa_44 = ["小屏: away true, laid 0, asked 0"]; if !(__mbt_aa_43 == __mbt_aa_44) { panic("assert_eq failed at chat_window_wbtest.mbt:652") } }
+  if !(said == ["小屏: away true, laid 0, asked 0"]) { panic("assert_eq failed at chat_window_wbtest.mbt:652") }
 }
 
 ///|
@@ -673,7 +673,7 @@ test "a chat whose window grows taller than its first window fills, a station's 
   long_run(t, l, long_opened_ms)
   let drawn = long_places(t.words(), 1600.0)
   let first = l.first.get()
-  { let __mbt_aa_45 = "\{before} then \{ui::list_text(l.asked)} held \{long_count - first + 1}, its first drawn \{drawn.contains(first)}, bones \{t.bones_drawn()}"; let __mbt_aa_46 = "[window 30, sub] then [window 30, sub, older 20] held 50, its first drawn false, bones 0"; if !(__mbt_aa_45 == __mbt_aa_46) { panic("assert_eq failed at chat_window_wbtest.mbt:667") } }
+  if !("\{before} then \{ui::list_text(l.asked)} held \{long_count - first + 1}, its first drawn \{drawn.contains(first)}, bones \{t.bones_drawn()}" == "[window 30, sub] then [window 30, sub, older 20] held 50, its first drawn false, bones 0") { panic("assert_eq failed at chat_window_wbtest.mbt:667") }
 }
 
 ///|
@@ -717,13 +717,13 @@ test "a chat gone to a message with less than a screen above it and more in the 
     }
     said.push("\{name}: \{to} reached \{long_drawn(t, to, h) || l.first.get() < to}, the page before asked \{standing} while it stands, \{stepped} at the first step back, \{olders()} read back")
   }
-  { let __mbt_aa_47 = faults; if !(__mbt_aa_47 == []) { panic("assert_eq failed at chat_window_wbtest.mbt:714") } }
+  if !(faults == []) { panic("assert_eq failed at chat_window_wbtest.mbt:714") }
   // (nothing asked from where the app put it; the reader's first step from there asks, and again each time less than a
   // screen is above what shows: 小屏's first stroke once, as 大屏's wheel)
-  { let __mbt_aa_48 = said; let __mbt_aa_49 = [
+  if !(said == [
     "小屏: 173 reached true, the page before asked 0 while it stands, 1 at the first step back, 2 read back",
     "大屏: 173 reached true, the page before asked 0 while it stands, 1 at the first step back, 1 read back",
-  ]; if !(__mbt_aa_48 == __mbt_aa_49) { panic("assert_eq failed at chat_window_wbtest.mbt:717") } }
+  ]) { panic("assert_eq failed at chat_window_wbtest.mbt:717") }
 }
 
 ///|
@@ -745,16 +745,16 @@ test "a quote's card naming a message before a chat's told window, on a chat's p
     for _ in 0..<6 {
       long_run(t, l, ui::move_most_ms)
     }
-    { let __mbt_aa_50 = l.asked.contains("around ts20"); let __mbt_aa_51 : String = "\{name}: \{ui::list_text(l.asked)}"; if !(__mbt_aa_50) { panic("assertion failed at chat_window_wbtest.mbt:742: " + __mbt_aa_51) } }
-    { let __mbt_aa_52 = !collections::arr_iter(l.asked).any(fn(a) { a.starts_with("older") }); let __mbt_aa_53 : String = "\{name}: \{ui::list_text(l.asked)}"; if !(__mbt_aa_52) { panic("assertion failed at chat_window_wbtest.mbt:743: " + __mbt_aa_53) } }
-    { let __mbt_aa_54 = long_drawn(t, 20, h); let __mbt_aa_55 : String = "\{name}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_54) { panic("assertion failed at chat_window_wbtest.mbt:744: " + __mbt_aa_55) } }
+    if !(l.asked.contains("around ts20")) { panic("assertion failed at chat_window_wbtest.mbt:742: \{name}: \{ui::list_text(l.asked)}") }
+    if !(!collections::arr_iter(l.asked).any(fn(a) { a.starts_with("older") })) { panic("assertion failed at chat_window_wbtest.mbt:743: \{name}: \{ui::list_text(l.asked)}") }
+    if !(long_drawn(t, 20, h)) { panic("assertion failed at chat_window_wbtest.mbt:744: \{name}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
     // (one the chat has nowhere: said, nothing gone to)
     signals::start_batch()
     sfbase::go_to_quoted(src, long_ref, Some(7.0), Option::None, "ts999", "")
     signals::end_batch()
     long_run(t, l, ui::move_most_ms)
-    { let __mbt_aa_56 = sfbase::toast_words(); let __mbt_aa_57 = sf::t("web-main.quote.gone"); let __mbt_aa_58 : String = name; if !(__mbt_aa_56 == __mbt_aa_57) { panic("assert_eq failed at chat_window_wbtest.mbt:750" + ": " + __mbt_aa_58) } }
-    { let __mbt_aa_59 = !collections::ordered_map_contains_mapkey(sfbase::go_tos, long_ref.station + "\u{1}" + long_ref.session); let __mbt_aa_60 : String = name; if !(__mbt_aa_59) { panic("assertion failed at chat_window_wbtest.mbt:751: " + __mbt_aa_60) } }
+    if !(sfbase::toast_words() == sf::t("web-main.quote.gone")) { panic("assert_eq failed at chat_window_wbtest.mbt:750: " + name) }
+    if !(!collections::ordered_map_contains_mapkey(sfbase::go_tos, long_ref.station + "\u{1}" + long_ref.session)) { panic("assertion failed at chat_window_wbtest.mbt:751: " + name) }
   }
 }
 
@@ -776,8 +776,8 @@ test "a chat's page made as nodes gone to a message before its told window, 小�
     for _ in 0..<6 {
       long_run(t, l, ui::move_most_ms)
     }
-    { let __mbt_aa_61 = l.asked.contains("around 20"); let __mbt_aa_62 : String = "\{name}: \{ui::list_text(l.asked)}"; if !(__mbt_aa_61) { panic("assertion failed at chat_window_wbtest.mbt:773: " + __mbt_aa_62) } }
-    { let __mbt_aa_63 = !collections::arr_iter(l.asked).any(fn(a) { a.starts_with("older") }); let __mbt_aa_64 : String = "\{name}: \{ui::list_text(l.asked)}"; if !(__mbt_aa_63) { panic("assertion failed at chat_window_wbtest.mbt:774: " + __mbt_aa_64) } }
-    { let __mbt_aa_65 = long_drawn(t, 20, h); let __mbt_aa_66 : String = "\{name}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_65) { panic("assertion failed at chat_window_wbtest.mbt:775: " + __mbt_aa_66) } }
+    if !(l.asked.contains("around 20")) { panic("assertion failed at chat_window_wbtest.mbt:773: \{name}: \{ui::list_text(l.asked)}") }
+    if !(!collections::arr_iter(l.asked).any(fn(a) { a.starts_with("older") })) { panic("assertion failed at chat_window_wbtest.mbt:774: \{name}: \{ui::list_text(l.asked)}") }
+    if !(long_drawn(t, 20, h)) { panic("assertion failed at chat_window_wbtest.mbt:775: \{name}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   }
 }

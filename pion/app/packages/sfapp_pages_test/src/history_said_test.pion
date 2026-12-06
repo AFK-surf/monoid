@@ -18,11 +18,11 @@ import "utf16"
 /// made. What is wrong, said with `at`; none, "".
 fn name_line_wrong(t : ui::Tester, at : String, name : String, rest : String, w : Double, made : String) -> String {
   let rests = collections::arr_filter(t.words(), fn(x) { x.0.starts_with(rest) })
-  guard rests.length() >= 1 else { return "\{at}: [] \{repr_array(collections::arr_map(rests, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))}" }
+  guard rests.length() >= 1 else { return "\{at}: [] \{repr_array(collections::arr_map(rests, fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4), dmath::format_double_shortest(e.5)]) }))}" }
   let r = rests[0]
   // (the name on what follows it's line: the same name elsewhere (the station's above the composer) not it)
   let names = collections::arr_filter(t.words(), fn(x) { x.0.starts_with(name) && (x.2 - r.2).abs() < 4.0 })
-  guard names.length() >= 1 else { return "\{at}: \{repr_array(collections::arr_map(names, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))} \{repr_array(collections::arr_map(rests, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))}" }
+  guard names.length() >= 1 else { return "\{at}: \{repr_array(collections::arr_map(names, fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4), dmath::format_double_shortest(e.5)]) }))} \{repr_array(collections::arr_map(rests, fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4), dmath::format_double_shortest(e.5)]) }))}" }
   let n = names[0]
   let seen = collections::arr_filter(t
     .glyphs_seen(), fn(g) { (g.0 + g.2) / 2.0 > r.1 && (g.0 + g.2) / 2.0 < r.1 + r.3 && (g.1 + g.3) / 2.0 > r.2 && (g.1 + g.3) / 2.0 < r.2 + r.4 })
@@ -33,9 +33,9 @@ fn name_line_wrong(t : ui::Tester, at : String, name : String, rest : String, w 
   } else if !(r.3 >= sf::name_line_rest_least - 0.5 && r.1 + r.3 <= w + 0.5) {
     "\{at}: what follows the name at \{repr_tuple([utf16::debug_quote(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3), dmath::format_double_shortest(r.4), dmath::format_double_shortest(r.5)])}, no narrower than \{dmath::format_double_shortest(sf::name_line_rest_least)}"
   } else if seen.length() < 3 {
-    "\{at}: of what follows the name, \{seen.length()} glyphs seen (its dot, one at least, its ellipsis): \{repr_array(collections::arr_map(seen, fn(__mbt_dbg_x_0) { repr_tuple([dmath::format_double_shortest(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3)]) }))}"
+    "\{at}: of what follows the name, \{seen.length()} glyphs seen (its dot, one at least, its ellipsis): \{repr_array(collections::arr_map(seen, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3)]) }))}"
   } else if faults.length() > 0 {
-    "\{at}: \{repr_array(collections::arr_map(faults, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"
+    "\{at}: \{repr_array(collections::arr_map(faults, fn(e) { utf16::debug_quote(e) }))}"
   } else {
     ""
   }
@@ -50,10 +50,10 @@ test "the history's details on a phone, the model's name at its longest, at the 
       for scale in [1.0, 1.3] {
         let t = sfapptest::screen_in("history-details", win, "zh", said=true, font_scale=scale, loc="src/sfapp_pages_test/history_said_test.mbt:42:13-42:81@stillfail")
         let wrong = name_line_wrong(t, "phone, words at \{dmath::format_double_shortest(scale)}", "Opus 5.5 — ", " · ", win.1, "sfapp/history.mbt")
-        { let __mbt_aa_2 = wrong; let __mbt_aa_3 = ""; if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at history_said_test.mbt:44") } }
+        if !(wrong == "") { panic("assert_eq failed at history_said_test.mbt:44") }
       }
     }
-    _ => { { let __mbt_aa_1 = "no phone window in corner_windows"; panic("abort: fail at history_said_test.mbt:39: " + __mbt_aa_1) } }
+    _ => { { panic("abort: fail at history_said_test.mbt:39: no phone window in corner_windows") } }
   }
 }
 
@@ -66,9 +66,9 @@ test "the station an agent's history runs on, its name at its longest beside a c
         let win = sfapptest::corner_windows[i]
         let t = sfapptest::screen_in("history-details", win, "zh", said=true, loc="src/sfapp_pages_test/history_said_test.mbt:53:13-53:63@stillfail")
         let wrong = name_line_wrong(t, "\{name} history-details", "Willow — ", " · MacBook", win.1, "sfdesk/history.mbt")
-        { let __mbt_aa_5 = wrong; let __mbt_aa_6 = ""; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at history_said_test.mbt:55") } }
+        if !(wrong == "") { panic("assert_eq failed at history_said_test.mbt:55") }
       }
-      _ => { { let __mbt_aa_4 = "no \{name} window in corner_windows"; panic("abort: fail at history_said_test.mbt:51: " + __mbt_aa_4) } }
+      _ => { { panic("abort: fail at history_said_test.mbt:51: no \{name} window in corner_windows") } }
     }
   }
 }

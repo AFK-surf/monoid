@@ -13,12 +13,12 @@ test "a text read, tapped: its bars fade in as each frame is painted, nothing bu
   t.tap_text("长篇小说.txt")
   sfapptest::nav_rested(t)
   t.run_for(sf::reader_place_ms)
-  { let __mbt_aa_1 = t.find("上一章") is Option::None; if !(__mbt_aa_1) { panic("assertion failed at reader_bars_painted_test.mbt:10: expected true") } }
+  if !(t.find("上一章") is Option::None) { panic("assertion failed at reader_bars_painted_test.mbt:10: expected true") }
   // (tapped: built for that, its bars told to come)
   t.tap(195.0, 420.0)
   let alpha = fn() {
     match collections::arr_filter(t.words(), fn(w) { w.0 == "目录" }) {
-      __mbt_ap_2 if __mbt_ap_2.length() == 1 && (match __mbt_ap_2[0] { w => true, _ => false }) => match __mbt_ap_2[0] { w => w.5, _ => panic("unreachable") }
+      xs if xs.length() == 1 && (match xs[0] { w => true, _ => false }) => match xs[0] { w => w.5, _ => panic("unreachable") }
       _ => -1.0
     }
   }
@@ -49,7 +49,7 @@ test "a text read, tapped: its bars fade in as each frame is painted, nothing bu
   let ascending = seen.length() > 3 &&
   seen[0] >= 0.0 &&
   collections::arr_iter(collections::arr_makei(seen.length() - 1, fn(k) { seen[k] < seen[k + 1] })).all(fn(b) { b })
-  { let __mbt_aa_3 = ascending; let __mbt_aa_4 : String = "\{repr_array(collections::arr_map(seen, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_3) { panic("assertion failed at reader_bars_painted_test.mbt:46: " + __mbt_aa_4) } }
-  { let __mbt_aa_5 = alpha(); let __mbt_aa_6 = 1.0; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at reader_bars_painted_test.mbt:47") } }
-  { let __mbt_aa_7 = built; let __mbt_aa_8 : String = "\{built.length()} frames built: \{repr_array(collections::arr_map(built, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_7 == []) { panic("assert_eq failed at reader_bars_painted_test.mbt:48" + ": " + __mbt_aa_8) } }
+  if !(ascending) { panic("assertion failed at reader_bars_painted_test.mbt:46: \{repr_array(collections::arr_map(seen, fn(x) { dmath::format_double_shortest(x) }))}") }
+  if !(alpha() == 1.0) { panic("assert_eq failed at reader_bars_painted_test.mbt:47") }
+  if !(built == []) { panic("assert_eq failed at reader_bars_painted_test.mbt:48: \{built.length()} frames built: \{repr_array(collections::arr_map(built, fn(x) { utf16::debug_quote(x) }))}") }
 }

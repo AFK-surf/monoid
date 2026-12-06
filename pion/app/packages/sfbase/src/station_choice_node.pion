@@ -31,8 +31,8 @@ pub struct StationChoice {
 /// chevron need, never giving way to what is beside it.
 
 pub fn station_choice_node(parent : view::View, stations : () -> Array[StationChoice], chosen : () -> String, choose : (String) -> Unit, title~ : String, label~ : (String) -> String, round? : Bool, chooser? : Bool, loc~ : String = "") -> Unit {
-  let round = match round { Some(__mbt_v) => __mbt_v, None => false }
-  let chooser = match chooser { Some(__mbt_v) => __mbt_v, None => false }
+  let round = match round { Some(v) => v, None => false }
+  let chooser = match chooser { Some(v) => v, None => false }
 
   let now = fn() -> StationChoice {
     let all = stations()

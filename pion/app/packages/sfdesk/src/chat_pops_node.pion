@@ -119,7 +119,7 @@ fn subchats_pop_room(host : view::View, own : Option[view::View]) -> Double {
 /// the button's, or the system's bars' mark (bar_anchor_node's); none of it where there is nothing to stand beside.
 fn chat_pop_node(host : view::View, open : signals::Signal[Bool], own : Option[view::View], w : Double, was : () -> Int, keep : (Int) -> Unit, body : (view::View) -> Unit, side? : view::Side) -> Unit {
   let pops_ = pops_here()
-  let side = match side { Some(__mbt_v) => __mbt_v, None => .Bottom }
+  let side = match side { Some(x) => x, None => .Bottom }
 
   let gone = signals::ref_new(false)
   let mine = signals::ref_new(0)

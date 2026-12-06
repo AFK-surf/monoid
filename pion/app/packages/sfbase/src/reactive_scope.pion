@@ -33,7 +33,7 @@ fn dispose_if_unwatched[T](c : signals::Computed[T]) -> Bool {
 /// - `after_dispose()` runs last.
 /// Returns `true` if retired, `false` if still watched.
 fn retire_if_unwatched[T](c : signals::Computed[T], before_dispose : () -> Unit, after_dispose? : () -> Unit) -> Bool {
-  let after_dispose = match after_dispose { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let after_dispose = match after_dispose { Some(v) => v, None => fn() { } }
 
   if c.watched() {
     false

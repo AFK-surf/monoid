@@ -26,9 +26,9 @@ test "a chat opened at a message older than its first page: the pages before bro
     Some((_, y)) => {
 
       // (its head's line, Claude and its time, under the bar: its words a line under that)
-      { let __mbt_aa_2 = y > bar_foot_at(390.0) + 14.0 && y < 300.0; let __mbt_aa_3 : String = "\{dmath::format_double_shortest(y)}"; if !(__mbt_aa_2) { panic("assertion failed at go_older_wbtest.mbt:20: " + __mbt_aa_3) } }
-      { let __mbt_aa_4 = t.find("做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。") is Option::None; if !(__mbt_aa_4) { panic("assertion failed at go_older_wbtest.mbt:21: expected true") } }
+      if !(y > bar_foot_at(390.0) + 14.0 && y < 300.0) { panic("assertion failed at go_older_wbtest.mbt:20: \{dmath::format_double_shortest(y)}") }
+      if !(t.find("做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。") is Option::None) { panic("assertion failed at go_older_wbtest.mbt:21: expected true") }
     }
-    _ => { { let __mbt_aa_1 = "not gone to: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; panic("abort: fail at go_older_wbtest.mbt:18: " + __mbt_aa_1) } }
+    _ => { { panic("abort: fail at go_older_wbtest.mbt:18: not gone to: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") } }
   }
 }

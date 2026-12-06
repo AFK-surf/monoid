@@ -21,7 +21,7 @@ fn chat_with_bars(top : Double, bottom : Double) -> ((Double, Double, Double, Do
   t.run_for(ui::move_most_ms)
   match (t.rect_of("整理发布清单"), t.rect_of("发消息")) {
     (Some(a), Some(b)) => (a, b)
-    _ => { let __mbt_aa_1 = "no title or composer"; panic("abort: fail at bars_wbtest.mbt:18: " + __mbt_aa_1) }
+    _ => { panic("abort: fail at bars_wbtest.mbt:18: no title or composer") }
   }
 }
 
@@ -29,8 +29,8 @@ fn chat_with_bars(top : Double, bottom : Double) -> ((Double, Double, Double, Do
 test "bars: a chat's title under the status bar, its composer over the navigation bar" {
   let (title0, words0) = chat_with_bars(0.0, 0.0)
   let (title, words) = chat_with_bars(24.0, 48.0)
-  { let __mbt_aa_2 = (title.1 - title0.1 - 24.0).abs() < 1.0e-9; if !(__mbt_aa_2) { panic("assertion failed at bars_wbtest.mbt:26: expected true") } }
-  { let __mbt_aa_3 = (words.1 - words0.1 + 48.0).abs() < 1.0e-9; if !(__mbt_aa_3) { panic("assertion failed at bars_wbtest.mbt:27: expected true") } }
-  { let __mbt_aa_4 = status_top_now(390.0); let __mbt_aa_5 = 24.0; if !(__mbt_aa_4 == __mbt_aa_5) { panic("assert_eq failed at bars_wbtest.mbt:28") } }
-  { let __mbt_aa_6 = nav_foot(); let __mbt_aa_7 = 48.0; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at bars_wbtest.mbt:29") } }
+  if !((title.1 - title0.1 - 24.0).abs() < 1.0e-9) { panic("assertion failed at bars_wbtest.mbt:26: expected true") }
+  if !((words.1 - words0.1 + 48.0).abs() < 1.0e-9) { panic("assertion failed at bars_wbtest.mbt:27: expected true") }
+  if !(status_top_now(390.0) == 24.0) { panic("assert_eq failed at bars_wbtest.mbt:28") }
+  if !(nav_foot() == 48.0) { panic("assert_eq failed at bars_wbtest.mbt:29") }
 }

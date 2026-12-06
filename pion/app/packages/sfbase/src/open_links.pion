@@ -156,10 +156,10 @@ pub fn signed_out_links(src : Source) -> Unit {
 /// Opens one of still.fail's links (AppState.openLink): what the core says it opens (`link.parse`), else `or_else`.
 /// `outside`: a link from outside the app; `notice`: one a notification opened; `at`: the message it is about.
 pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Double], notice? : Bool, or_else? : () -> Unit) -> Unit {
-  let outside = match outside { Some(__mbt_v) => __mbt_v, None => false }
-  let at = match at { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let notice = match notice { Some(__mbt_v) => __mbt_v, None => false }
-  let or_else = match or_else { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let outside = match outside { Some(v) => v, None => false }
+  let at = match at { Some(v) => v, None => Option::None }
+  let notice = match notice { Some(v) => v, None => false }
+  let or_else = match or_else { Some(v) => v, None => fn() { } }
 
   (src.call)("link.parse", codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url))])), fn(r) {
     match r {
@@ -177,7 +177,7 @@ pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Do
 /// What a link opens, opened (AppState.open): false when it opens nothing here. One act, all its steps (a workspace
 /// switched, the stack put down, a page opened): an entry for where it left from, of where it lands (history_act).
 pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice? : Bool) -> Bool {
-  let notice = match notice { Some(__mbt_v) => __mbt_v, None => false }
+  let notice = match notice { Some(x) => x, None => false }
 
   let opened = signals::ref_new(false)
   history_act(fn() { opened.v = open_target_now(src, t, outside, at, notice) })
@@ -533,7 +533,7 @@ pub fn open_screen(station : String, screen : String, title : Option[String]) ->
 ///|
 /// One of a station's terminals in the viewer (`terminal` "new" opens one).
 pub fn open_terminal(station : String, terminal : String, cwd : String, chat : String, watch? : Bool) -> Unit {
-  let watch = match watch { Some(__mbt_v) => __mbt_v, None => false }
+  let watch = match watch { Some(v) => v, None => false }
 
   open_page(Page::Terminal(TerminalAt::{ station: station, terminal: terminal_with_chat(terminal, chat), watch: watch, cwd: cwd }))
 }

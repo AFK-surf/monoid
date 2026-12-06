@@ -55,7 +55,7 @@ pub fn fixture_service_topic(f : Fixture, name : String, params : collections::O
 /// `station.preview` as a station answers it: the page and its stylesheet, anything else not found; the head, then
 /// the body in one piece.
 pub fn fixture_stream(name : String, params : codec::Json, on_value : (codec::Json, Option[Bytes]) -> Unit, done : (Result[codec::Json, codec::Json]) -> Unit, mode? : String) -> Int {
-  let mode = match mode { Some(__mbt_v) => __mbt_v, None => "" }
+  let mode = match mode { Some(x) => x, None => "" }
 
   if name == "screen.view" {
     // a link's card's preview (screen_links.mbt: peek), or the viewer's (screen.mbt)

@@ -92,8 +92,8 @@ fn safe_mode_action_kind(block : Option[codec::Json], on_station_page : Bool) ->
 ///|
 /// Compact single-row safe-mode strip: short text on the left, direct 1-click action button on the right.
 fn safe_mode_strip_node(parent : view::View, block : () -> Option[codec::Json], words : () -> String, on_protect : () -> Unit, on_update : () -> Unit, on_open_station : () -> Unit, on_open_security : () -> Unit, busy : () -> Bool, compact? : Bool, on_station_page? : Bool) -> Unit {
-  let compact = match compact { Some(__mbt_v) => __mbt_v, None => false }
-  let on_station_page = match on_station_page { Some(__mbt_v) => __mbt_v, None => false }
+  let compact = match compact { Some(v) => v, None => false }
+  let on_station_page = match on_station_page { Some(v) => v, None => false }
 
   parent.box(fn(row) {
     sf::style_node(row, fn() { if compact { sm_strip_compact } else { sm_strip } }, loc="src/sfpages/safe_mode_hint.mbt:98:5-98:84@stillfail")
@@ -126,7 +126,7 @@ fn safe_mode_strip_node(parent : view::View, block : () -> Option[codec::Json], 
 /// Runs 1-click `lock.joinStation` or `software.update` directly in place without leaving the page/popover;
 /// falls back to navigating to Station or Security settings only when in-place action is unavailable.
 fn safe_mode_inline_hint_node(parent : view::View, src : sfbase::Source, station_addr : () -> String, station_name : () -> String, block : () -> Option[codec::Json], on_navigate : (settings::Route) -> Unit, compact? : Bool) -> Unit {
-  let compact = match compact { Some(__mbt_v) => __mbt_v, None => false }
+  let compact = match compact { Some(v) => v, None => false }
 
   let busy : signals::Signal[Bool] = signals::signal(false)
   let on_protect = fn() {
@@ -188,7 +188,7 @@ fn safe_mode_inline_hint_node(parent : view::View, src : sfbase::Source, station
 /// Compact top status strip on an unprotected station's detail page or profiles page.
 /// Supports 1-click in-place `lock.joinStation` (when `canProtect`) or `software.update` (when `tooOld && canUpdate`).
 fn safe_mode_banner_card_node(parent : view::View, core : settings::Core, here : () -> settings::Here, station_id : () -> String, station_name : () -> String, block : () -> Option[codec::Json], on_station_page? : Bool) -> Unit {
-  let on_station_page = match on_station_page { Some(__mbt_v) => __mbt_v, None => false }
+  let on_station_page = match on_station_page { Some(v) => v, None => false }
 
   let addr = fn() {
     let ws = here().workspace

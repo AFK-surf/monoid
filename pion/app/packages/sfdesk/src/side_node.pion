@@ -74,7 +74,7 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
         let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })
         let kept = kept_places.get()
         if ws != "" && (kept.contains("profiles") || kept.contains("stations")) {
-          src.topic("workspace", ({ let __mbt_pairs_70_36 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_70_36) })).get().version
+          src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().version
         } else {
           -1
         }
@@ -418,7 +418,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         k.owns(native_floating_schedule) |> ignore
         sfbase::sync_key_node(k, tips, update_key_side, update_key_mark, fn() {
           match view() {
-            Option::Some(__mbt_sp_1) if (match __mbt_sp_1.syncing { Some(y) => true, _ => false }) => match __mbt_sp_1.syncing { Some(y) => Some(y), _ => panic("unreachable") }
+            Option::Some(pos) if (match pos.syncing { Some(y) => true, _ => false }) => match pos.syncing { Some(y) => Some(y), _ => panic("unreachable") }
             _ => Option::None
           }
         }, loc="src/sfdesk/side_node.mbt:452:9-457:11@stillfail")
@@ -655,7 +655,7 @@ fn workspace_glass_node(r : view::View, src : sfbase::Source, workspace : () -> 
 /// whether it is the one now, its icon, whether a dot is beside it) handed to the host as it is read out, by `key` (what rail_native.mbt does as it
 /// is chosen there), let go with it.
 fn sidebar_glass_node(k : view::View, key : String, title : () -> String, icon : String, menu : () -> Array[(String, String, Bool, String, Bool)], dot? : () -> Bool) -> Unit {
-  let dot = match dot { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let dot = match dot { Some(x) => x, None => fn() { false } }
 
   sf::host_button_anchor_node(k, title, fn(b) {
     b

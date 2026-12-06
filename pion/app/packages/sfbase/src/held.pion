@@ -121,7 +121,7 @@ pub fn let_go(_src : Source, scope_ : String) -> Unit {
   match collections::ordered_map_get_mapkey(held_topics, scope_) {
     Some(m) => {
       held_topics.remove(scope_)
-      { let __mbt_mit_123 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_123.next)() { Some((_, t)) => {
+      { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((_, t)) => {
         if held_building.v && t.read {
           held_deferred.v.push(t)
         } else {
@@ -135,8 +135,8 @@ pub fn let_go(_src : Source, scope_ : String) -> Unit {
 
 ///|
 fn held_reset() -> Unit {
-  { let __mbt_mit_137 = collections::ordered_map_iter_lazy(held_topics); while true { match (__mbt_mit_137.next)() { Some((_, topics)) => {
-    { let __mbt_mit_138 = collections::ordered_map_iter_lazy(topics); while true { match (__mbt_mit_138.next)() { Some((_, topic)) => {
+  { let it = collections::ordered_map_iter_lazy(held_topics); while true { match (it.next)() { Some((_, topics)) => {
+    { let iter = collections::ordered_map_iter_lazy(topics); while true { match (iter.next)() { Some((_, topic)) => {
       topic.watch.stop()
     }, None => break } } }
   }, None => break } } }

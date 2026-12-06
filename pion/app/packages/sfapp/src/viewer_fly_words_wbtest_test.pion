@@ -53,14 +53,14 @@ test "a picture too big to show, in its chat with its picture there and words un
   t.draw()
   t.run_for(ui::image_fade_ms)
   let pics = drawn_of(t, "sent-key")
-  match ({ let __mbt_ap_2 = pics; if __mbt_ap_2.length() >= 1 { let p = __mbt_ap_2[0]; Option::Some({
+  match ({ let xs = pics; if xs.length() >= 1 { let p = xs[0]; Option::Some({
 
     t.tap(p.0 + p.2 / 2.0, p.1 + p.3 / 2.0)
     let v = collections::opt_unwrap(sfbase::viewer.get())
-    { let __mbt_aa_3 = v.told_of(); let __mbt_aa_4 : String = "told of"; if !(__mbt_aa_3) { panic("assertion failed at viewer_fly_words_wbtest.mbt:57: " + __mbt_aa_4) } }
+    if !(v.told_of()) { panic("assertion failed at viewer_fly_words_wbtest.mbt:57: told of") }
     t.draw()
-    { let __mbt_aa_5 = t.find("文件过大，无法在此显示，下载后可打开") is Some(_); let __mbt_aa_6 : String = "its stage told of from its first frame"; if !(__mbt_aa_5) { panic("assertion failed at viewer_fly_words_wbtest.mbt:59: " + __mbt_aa_6) } }
+    if !(t.find("文件过大，无法在此显示，下载后可打开") is Some(_)) { panic("assertion failed at viewer_fly_words_wbtest.mbt:59: its stage told of from its first frame") }
     t.run_for(sfbase::pv_fade_ms + ui::frame_period_default)
-    { let __mbt_aa_7 = t.find("文件过大，无法在此显示，下载后可打开") is Some(_); let __mbt_aa_8 : String = "its stage told of at rest"; if !(__mbt_aa_7) { panic("assertion failed at viewer_fly_words_wbtest.mbt:61: " + __mbt_aa_8) } }
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_9) => __mbt_gv_9, Option::None => { { let __mbt_aa_1 = "no thumbnail"; panic("abort: fail at viewer_fly_words_wbtest.mbt:54: " + __mbt_aa_1) } } }
+    if !(t.find("文件过大，无法在此显示，下载后可打开") is Some(_)) { panic("assertion failed at viewer_fly_words_wbtest.mbt:61: its stage told of at rest") }
+  }) } else { Option::None } }) { Option::Some(x) => x, Option::None => { { panic("abort: fail at viewer_fly_words_wbtest.mbt:54: no thumbnail") } } }
 }

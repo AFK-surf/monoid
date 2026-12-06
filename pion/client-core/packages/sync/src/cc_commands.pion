@@ -273,7 +273,7 @@ pub fn ClientCore::station_briefs_for_scope(
   // A brief's link state: as the host's link says where it knows it, else as kept.
   // (where the station's stream said its link, as `views.ts` `rowWords` makes it of it: taken for up while not
   // `down`, down in words as it says why, coming back or tried again)
-  let link_state = fn(addr : String, name : String, kept_online : Bool, kept_offline : Option[String], kept_reconnecting : Option[String]) -> (Bool, Option[String], Option[String]) {
+  let link_state = fn(addr : String, name : String) -> (Bool, Option[String], Option[String]) {
     match self.station_link_json(addr) {
       Some(link) => {
         let on = !self.station_down(addr)
@@ -286,7 +286,16 @@ pub fn ClientCore::station_briefs_for_scope(
           let on = f(addr)
           (on, if on { None } else { Some(i18n::tr(said_in, "core-views.station.offline", [("name", name)])) }, None)
         }
-        None => (kept_online, kept_offline, kept_reconnecting)
+        // (as the host's link says it where the stream said nothing yet; none known: `connecting`, taken for up as
+        // `views.ts` `stationOnline` takes it)
+        None => match self.station_link_json(addr, untold=true) {
+          Some(link) => {
+            let on = !self.station_down(addr)
+            let w = views::row_words(on, name, link, said_in)
+            (on, w.offline, w.reconnecting)
+          }
+          None => (true, None, None)
+        }
       }
     }
   }
@@ -366,16 +375,7 @@ pub fn ClientCore::station_briefs_for_scope(
           Some(s) => s
           None => if cs.name.length() > 0 { cs.name } else { sid }
         }
-        let (is_online, offline_text, reconnecting_text) = link_state(
-          addr,
-          sname,
-          match base_codec::json_get(doc, "online") {
-            Some(base_codec::Json::Bool(b)) => b
-            _ => cs.online
-          },
-          j_opt_str(doc, "offlineText"),
-          j_opt_str(doc, "reconnectingText"),
-        )
+        let (is_online, offline_text, reconnecting_text) = link_state(addr, sname)
         let emoji = match j_opt_str(doc, "emoji") {
           Some(v) => Some(v)
           None => cs.emoji
@@ -399,7 +399,7 @@ pub fn ClientCore::station_briefs_for_scope(
       }
       None => {
         let sname = if cs.name.length() > 0 { cs.name } else { cs.id }
-        let (is_online, offline_text, reconnecting_text) = link_state(addr, sname, cs.online, None, None)
+        let (is_online, offline_text, reconnecting_text) = link_state(addr, sname)
         out.push(views::StationBrief::{
           address: addr,
           id: cs.id,
@@ -438,16 +438,7 @@ pub fn ClientCore::station_briefs_for_scope(
       Some(s) => s
       None => sid
     }
-    let (is_online, offline_text, reconnecting_text) = link_state(
-      addr,
-      sname,
-      match base_codec::json_get(doc, "online") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => true
-      },
-      j_opt_str(doc, "offlineText"),
-      j_opt_str(doc, "reconnectingText"),
-    )
+    let (is_online, offline_text, reconnecting_text) = link_state(addr, sname)
     out.push(views::StationBrief::{
       address: addr,
       id: sid,
@@ -466,7 +457,7 @@ pub fn ClientCore::station_briefs_for_scope(
   if is_own_scope && !has_self && self.can_read_station(self.station) {
     let self_in_scope = !self.station.contains("/") || prefix.length() == 0 || self.station.starts_with(prefix)
     if self_in_scope {
-      let (is_online, offline_text, reconnecting_text) = link_state(self.station, self.station, true, None, None)
+      let (is_online, offline_text, reconnecting_text) = link_state(self.station, self.station)
       out.push(views::StationBrief::{
         address: self.station,
         id: self.station,
@@ -481,7 +472,29 @@ pub fn ClientCore::station_briefs_for_scope(
       })
     }
   }
-  out
+  // (a station its workspace gave no mark is shown by the system it runs on, as kept: `views.ts` `#stationsOf`, `osIcon`)
+  let systems : Map[String, Map[String, String]] = Map::new()
+  let shown : Array[views::StationBrief] = []
+  for b in out {
+    let ws = station_workspace_prefix(b.address)
+    if b.emoji.is_some() || b.icon.is_some() || ws.length() == 0 {
+      shown.push(b)
+      continue
+    }
+    let kept = match systems.get(ws) {
+      Some(m) => m
+      None => {
+        let m = self.kept_os(ws)
+        systems.set(ws, m)
+        m
+      }
+    }
+    shown.push(match kept.get(b.id) {
+      Some(kind) => views::StationBrief::{ ..b, icon: present::os_icon(kind) }
+      None => b
+    })
+  }
+  shown
 }
 
 /// Project unified `views::SafeModeView` for this workspace (zero 「个人锁」 leakage).

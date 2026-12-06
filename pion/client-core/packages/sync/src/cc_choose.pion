@@ -292,6 +292,43 @@ pub fn ClientCore::set_choose_host(self : ClientCore, online : (String) -> Bool,
   self.router.invalidate_first_reads(fn(t) { t.name == "newChat" || t.name == "pick" })
 }
 
+/// What is told again as what is chosen changed (`choose.ts` `#changed`: a pick, a draft, a borrowing, a pending chat's
+/// key, the person's presets carried): a new chat's page, a model control, a preset's page and a shared thing's sheet;
+/// the subscriptions that read a choice changed (`take_choice_record_refreshes`); and the forms, where one changed or a
+/// wizard's model control did (`hooks.ready`). In the order the runtime tells them. `preset_overview`: the models a
+/// station's overview names may have changed (`StationTally`), a preset's page read again though nothing chosen did.
+pub fn ClientCore::choose_touched_refresh(self : ClientCore, preset_overview : Bool = false) -> Array[(String, (protocol::Topic) -> Bool)] {
+  let out : Array[(String, (protocol::Topic) -> Bool)] = []
+  let touched = self.take_choose_touched()
+  if touched {
+    for name in ["newChat", "pick", "preset", "shareIn"] {
+      out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))
+    }
+    // (a wizard's model control changed: where its bot was made by scanning, the connect is added)
+    self.forms_station_changed("")
+  } else if preset_overview {
+    out.push(("preset", fn(_topic : protocol::Topic) -> Bool { true }))
+  }
+  let choices = self.take_choice_record_refreshes()
+  let names : Array[String] = []
+  for key in choices.keys() {
+    match choices.get(key) {
+      Some(name) if !touched || (name != "newChat" && name != "pick" && name != "preset" && name != "shareIn") =>
+      if !names.contains(name) { names.push(name) }
+      _ => ()
+    }
+  }
+  for name in names {
+    out.push((name, fn(topic : protocol::Topic) -> Bool { choices.contains(protocol::topic_key(topic)) }))
+  }
+  if self.take_forms_touched() || touched {
+    for name in form_topic_names() {
+      out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))
+    }
+  }
+  out
+}
+
 /// Whether `newChat` or `pick` should be answered again (what is chosen changed), taken.
 pub fn ClientCore::take_choose_touched(self : ClientCore) -> Bool {
   let t = self.choose.touched
@@ -332,15 +369,12 @@ fn ClientCore::choose_now(self : ClientCore) -> Int64 {
 
 /// The host as the `stations` topic is answered for a model's choice.
 fn ClientCore::choose_host(self : ClientCore) -> TopicHost {
-  TopicHost::{ now_ms: self.choose_now(), utc_offset_min: self.utc_offset_min, lang: self.lang, viewer_email: self.viewer_marks.me, is_online: self.choose.online }
+  TopicHost::{ now_ms: self.choose_now(), utc_offset_min: self.utc_offset_min, lang: self.lang, viewer_email: self.viewer_marks.me, is_online: self.link_online_of() }
 }
 
 /// `choose.ts` `linkUp`: whether a station's link says it is up (none known: up).
 fn ClientCore::choose_link_up(self : ClientCore, station : String) -> Bool {
-  match self.choose.online {
-    Some(f) => f(station)
-    None => true
-  }
+  self.link_online(station)
 }
 
 // ── the records it keeps ──

@@ -67,7 +67,7 @@ pub fn new_chat_ask(what : String) -> Unit {
 /// Workspace `ws`'s new chat as the core is asked it (`newChat`: where it starts, what it runs on, the stations it
 /// can): one ask wherever it is read.
 pub fn new_chat_asked(ws : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_61_3 : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_61_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|

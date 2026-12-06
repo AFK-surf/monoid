@@ -216,7 +216,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.host_topics_moved(topic)
   self.transcript_topic_shown(topic)
   self.rates_topic_moved(topic)
-  if topic_has_minute_words(topic) { self.topic_clock_follow(showing=true) }
+  // (the minute clock started where it stopped, as `store.ts` `subscribe` does: `#tick`)
+  self.minute_clock_arm()
   if topic.name == "profilesOverview" { self.view_refresh.cancel_profiles_eviction(self.profiles_overview_scope(topic)) }
   if topic.name == "profilePace" || topic.name == "profilesOverview" || topic.name == "modelCache" {
     self.profile_pace_shown(topic)
@@ -517,12 +518,15 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
 pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   if archive_topic(topic.name) { self.archive_topics_moved(topic) }
   let key = protocol::topic_key(topic)
-  if !self.topic_held_now(key) { self.choose.records_by_topic.remove(key) }
+  if !self.topic_held_now(key) {
+    self.choose.records_by_topic.remove(key)
+    self.made.topic_gone(key)
+  }
   if topic.name == "profilesOverview" { self.profiles_overview_hidden(topic) }
   self.host_topics_moved(topic)
   self.transcripts_hidden(topic)
   self.rates_topic_moved(topic)
-  if topic_has_minute_words(topic) || topic.name == "profiles" { self.topic_clock_follow() }
+  if topic.name == "search" || topic.name == "chatSearch" { self.topic_clock_follow() }
   if topic.name == "stationSearch" {
     self.search_hidden(topic)
   } else if topic.name == "search" || topic.name == "chatSearch" {

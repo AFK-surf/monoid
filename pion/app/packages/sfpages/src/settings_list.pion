@@ -63,10 +63,10 @@ pub struct SettingsPart {
 
 ///|
 fn settings_row(route : settings::Route, key : String, icon : String, title : String, value? : String, bad? : Bool, dot? : Bool, words? : String) -> SettingsRow {
-  let value = match value { Some(__mbt_v) => __mbt_v, None => "" }
-  let bad = match bad { Some(__mbt_v) => __mbt_v, None => false }
-  let dot = match dot { Some(__mbt_v) => __mbt_v, None => false }
-  let words = match words { Some(__mbt_v) => __mbt_v, None => "" }
+  let value = match value { Some(v) => v, None => "" }
+  let bad = match bad { Some(v) => v, None => false }
+  let dot = match dot { Some(v) => v, None => false }
+  let words = match words { Some(v) => v, None => "" }
 
   SettingsRow::{ route: route, key: key, lead: .Icon(icon), title: title, line: "", value: value, bad: bad, dot: dot, words: words }
 }
@@ -81,10 +81,10 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
     Some(codec::Json::Array(a)) => Some(a)
     _ => Option::None
   }
-  let connects = (core.topic)("connects", ({ let __mbt_pairs_74_43 : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_74_43) })).get().value
-  let lock = (core.topic)("lock", ({ let __mbt_pairs_75_35 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_75_35) })).get().value
-  let vaults = (core.topic)("vaults", ({ let __mbt_pairs_76_39 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_76_39) })).get().value
-  let profiles = (core.topic)("profiles", ({ let __mbt_pairs_77_43 : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_77_43) })).get().value
+  let connects = (core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value
+  let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
+  let vaults = (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
+  let profiles = (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
   let parts : Array[SettingsPart] = []
   // who is signed in, the workspace in view
   let me = if here.person != "" { here.person } else { here.email }
@@ -355,9 +355,9 @@ fn settings_search_words(query : String) -> Array[String] {
 /// words. `steps`: ↑ and ↓ go along the results while it holds words and finds some (where the list lights the one they
 /// are at: the sidebar's); with no words they are left to what they were.
 pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool, results? : () -> Array[SettingsRow], choose? : (SettingsRow) -> Unit, steps? : Bool) -> Unit {
-  let at = match at { Some(__mbt_v) => __mbt_v, None => .Whole }
-  let page = match page { Some(__mbt_v) => __mbt_v, None => true }
-  let steps = match steps { Some(__mbt_v) => __mbt_v, None => false }
+  let at = match at { Some(v) => v, None => .Whole }
+  let page = match page { Some(v) => v, None => true }
+  let steps = match steps { Some(v) => v, None => false }
 
   let own = ui::Field::new(text=signals::untracked(fn() { settings_search_field.text() }))
   let on_page = page
@@ -448,7 +448,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "workspace" =>
     [("name", sf::t("android-settings.workspace.name"), .Workspace, "工作区名称 重命名 图标 emoji rename icon"), ("members", sf::t("android-settings.members.title"), .Workspace, "成员 邀请 角色 添加成员 移除 member invite role owner admin"), ("relays", sf::t("android-settings.ways.title"), .Workspace, "中继 转发 网络 节点 relay iroh mesh")]
     "security" => {
-      let lock = (core.topic)("lock", ({ let __mbt_pairs_547_39 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_547_39) })).get().value
+      let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
       if settings::flag(lock, "locked") {
         [("my-devices", sf::t("web-pages.security.myDevices"), .Security, "受信任设备 我的设备 本机 续期 移除 trusted my device"), ("other-members", sf::t("web-pages.security.otherMembers"), .Security, "其他成员 成员设备 member device"), ("turn-off", sf::t("web-pages.security.turnOff"), .Security, "关闭安全模式 停用 turn off disable")]
       } else {
@@ -485,7 +485,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "connects" => {
       // (the workspace's connects by name, each straight to its page)
       let a : Array[(String, String, settings::Route, String)] = []
-      let connects = (core.topic)("connects", ({ let __mbt_pairs_593_47 : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(__mbt_pairs_593_47) })).get().value
+      let connects = (core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value
       for x in settings::items(connects, "items") {
         let station = settings::text(Some(x), "station")
         let c = settings::field(Some(x), "connect")
@@ -1093,7 +1093,7 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
 fn settings_space_node(parent : view::View, row : () -> Option[SettingsRow], stint : () -> Int) -> Unit {
   let mark = fn() {
     match row() {
-      Option::Some(__mbt_sp_1) if (match (__mbt_sp_1.lead, __mbt_sp_1.title) { (.Space(emoji, icon), title) => true, _ => false }) => match (__mbt_sp_1.lead, __mbt_sp_1.title) { (.Space(emoji, icon), title) => (emoji, icon, title), _ => panic("unreachable") }
+      Option::Some(at) if (match (at.lead, at.title) { (.Space(emoji, icon), title) => true, _ => false }) => match (at.lead, at.title) { (.Space(emoji, icon), title) => (emoji, icon, title), _ => panic("unreachable") }
       _ => ("", "", "")
     }
   }

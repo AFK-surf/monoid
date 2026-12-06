@@ -33,9 +33,9 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
     role == "owner" || role == "admin"
   }
   // (how its members' devices reach its stations: the core's `workspaceWays`, from what `/v1/me` said, there at once)
-  let ways = fn() { (core.topic)("workspaceWays", ({ let __mbt_pairs_36_51 : Array[(String, codec::Json)] = [("workspace", settings::str(settings::text(view(), "id")))]; collections::ordered_map_from_array(__mbt_pairs_36_51) })).get().value }
+  let ways = fn() { (core.topic)("workspaceWays", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(settings::text(view(), "id")))]; collections::ordered_map_from_array(pairs) })).get().value }
   // (every shell already subscribes to the workspace's `lock`; only shows the switch card while a legacy still.fail origin is active)
-  let lock = fn() { (core.topic)("lock", ({ let __mbt_pairs_38_42 : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_38_42) })).get().value }
+  let lock = fn() { (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
   // (its people each by who they are, and where each is among them: one computed for every row's block)
   let people = ws_people_at(view, manager)
   sf::page_node(v, fn() {
@@ -191,7 +191,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
         sf::link_row_node(at, fn() { sf::t("android-settings.ways.title") }, fn() {
           let (x, y, w, h) = at.placed_window_now()
           ws_ways_panel(core, signals::untracked(here), .At(x, y, w, h))
-        }, value=fn() { settings::text((core.topic)("workspaceWays", ({ let __mbt_pairs_260_61 : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_260_61) })).get().value, "offLabel") }, loc="src/sfpages/workspace_page.mbt:253:11-261:12@stillfail")
+        }, value=fn() { settings::text((core.topic)("workspaceWays", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "offLabel") }, loc="src/sfpages/workspace_page.mbt:253:11-261:12@stillfail")
       }, loc="src/sfpages/workspace_page.mbt:252:9-262:11@stillfail")
       |> ignore
     }, loc="src/sfpages/workspace_page.mbt:251:7-264:9@stillfail")
@@ -240,9 +240,9 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
 /// The workspace's blocks (`people`: its people each by who they are, ws_people's; `ways`: its 中继 row shown): its
 /// name, its people's heading and each of them ("p/<who>"), its 中继, switching to monoid where legacy, leaving it.
 fn ws_block_keys(people : Array[(String, codec::Json)], ways : Bool, auto_chats? : Bool, switch_monoid? : Bool, git_identity? : Bool, l4es : Bool = false) -> Array[String] {
-  let auto_chats = match auto_chats { Some(__mbt_v) => __mbt_v, None => false }
-  let switch_monoid = match switch_monoid { Some(__mbt_v) => __mbt_v, None => false }
-  let git_identity = match git_identity { Some(__mbt_v) => __mbt_v, None => true }
+  let auto_chats = match auto_chats { Some(v) => v, None => false }
+  let switch_monoid = match switch_monoid { Some(v) => v, None => false }
+  let git_identity = match git_identity { Some(v) => v, None => true }
 
   let out = ["name"]
   if switch_monoid {
@@ -376,11 +376,11 @@ fn ws_people(v : Option[codec::Json], manager : Bool) -> Array[(String, codec::J
 /// its end on its first line `value` (their role) or `control` (移除, 撤回); pressed where it `goes` (what can be done
 /// about them, no chevron: it opens beside it), `press` done then. Each as it is said now.
 fn ws_person_node(parent : view::View, picture : (view::View) -> Unit, name : () -> String, under : () -> String, value? : () -> String, tail? : (view::View) -> Unit, tail_shown? : () -> Bool, control? : (view::View) -> Unit, badge? : () -> String, goes? : Bool, press? : () -> Unit) -> Unit {
-  let value = match value { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let tail_shown = match tail_shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let badge = match badge { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let goes = match goes { Some(__mbt_v) => __mbt_v, None => false }
-  let press = match press { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let value = match value { Some(v) => v, None => fn() { "" } }
+  let tail_shown = match tail_shown { Some(v) => v, None => fn() { true } }
+  let badge = match badge { Some(v) => v, None => fn() { "" } }
+  let goes = match goes { Some(v) => v, None => false }
+  let press = match press { Some(v) => v, None => fn() { } }
 
   sf::link_row_node(parent, name, press, value=value, note=under, lead=.LeadMade(picture), face=true, tail?=tail, tail_shown=tail_shown, control?=control, title_after=fn(a) { ws_you_node(a, badge) }, title_after_shown=fn() { badge() != "" }, goes=goes, chevron=false, loc="src/sfpages/workspace_page.mbt:548:3-563:4@stillfail")
 }
@@ -479,7 +479,7 @@ fn ws_gone(core : settings::Core, ws : String, what : String, call : String, par
 /// people.
 fn workspace_sample() -> codec::Json {
   codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sf::sample_words(4))), ("role", codec::Json::String("owner")), ("members", codec::Json::Array(collections::arr_mapi([4, 3, 5, 3, 4], fn(i, n) {
-    codec::Json::Object(({ let __mbt_pairs_698_22 : Array[(String, codec::Json)] = [("sub", codec::Json::String("sample" + i.to_string())), ("email", codec::Json::String(sf::sample_words(n + 8))), ("name", codec::Json::String(sf::sample_words(n))), ("role", codec::Json::String("member"))]; collections::ordered_map_from_array(__mbt_pairs_698_22) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("sub", codec::Json::String("sample" + i.to_string())), ("email", codec::Json::String(sf::sample_words(n + 8))), ("name", codec::Json::String(sf::sample_words(n))), ("role", codec::Json::String("member"))]; collections::ordered_map_from_array(pairs) }))
   })))]))
 }
 
@@ -562,7 +562,7 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
       role == "owner" || role == "admin"
     }
     let ws = fn() { settings::text(view(), "id") }
-    let ways = fn() { settings::items((core.topic)("workspaceWays", ({ let __mbt_pairs_823_59 : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_823_59) })).get().value, "ways") }
+    let ways = fn() { settings::items((core.topic)("workspaceWays", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "ways") }
     let ours_ways = fn() { collections::arr_filter(ways(), fn(w) { settings::text(Some(w), "kind") == "relay" && !settings::flag(Some(w), "own") }) }
     let relays = fn() { collections::arr_map(collections::arr_filter(ways(), fn(w) { settings::flag(Some(w), "own") }), fn(w) { settings::text(Some(w), "id") }) }
     // on only while every one of them is: one turned off alone (by the apps from before this one switch) shows it off,
@@ -656,7 +656,7 @@ fn ws_auto_chats_panel(core : settings::Core, here : settings::Here, from : sf::
     }
     let ws = fn() { settings::text(view(), "id") }
     let stations = fn() {
-      let list = match (core.topic)("stations", ({ let __mbt_pairs_966_51 : Array[(String, codec::Json)] = [("scope", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_966_51) })).get().value {
+      let list = match (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value {
         Some(Array(a)) => a
         _ => []
       }
@@ -702,7 +702,7 @@ fn ws_auto_chats_panel(core : settings::Core, here : settings::Here, from : sf::
 /// (a switch, a button) aligned with its first line (`title`); on the panel's words' line, as its description and its
 /// groups' labels are. Each as it is said now.
 fn ws_way_row_node(parent : view::View, title : () -> String, note : () -> String, end : (view::View) -> Unit, last? : Bool) -> Unit {
-  let last = match last { Some(__mbt_v) => __mbt_v, None => false }
+  let last = match last { Some(v) => v, None => false }
 
   parent.box(fn(r) {
     let line = if last { ws_way_last_line } else { ws_way_line }

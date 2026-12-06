@@ -330,7 +330,7 @@ fn login_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace) -> Un
   let core = sfbase::settings_core(src, w)
   v.pick(fn() { login_link.target.get() }, fn(p, target) {
     guard target is Some((station, id)) else { return }
-    let topic = fn() { src.topic("machineLogin", ({ let __mbt_pairs_351_50 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(__mbt_pairs_351_50) })).get() }
+    let topic = fn() { src.topic("machineLogin", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })).get() }
     p.reacts(fn() { (settings::flag(topic().value, "active"), settings::text(topic().value, "state")) }, fn(k) {
       let (active, state) = k
       if active {

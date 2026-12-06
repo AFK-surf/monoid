@@ -87,8 +87,8 @@ test "profiles_side_node quota room_w matches laid-out nav_quota_compact_node wi
     let src = sfbase::made_source(topic=fn(name, _) {
       match name {
         "workspaces" =>
-        Some(codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_112_30 : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-side-rw")), ("name", codec::Json::String("W"))]))]))]; collections::ordered_map_from_array(__mbt_pairs_112_30) }))]),)
-        "prefs" => Some(codec::Json::Object(({ let __mbt_pairs_119_40 : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws-side-rw"))]; collections::ordered_map_from_array(__mbt_pairs_119_40) })))
+        Some(codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-side-rw")), ("name", codec::Json::String("W"))]))]))]; collections::ordered_map_from_array(pairs) }))]),)
+        "prefs" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws-side-rw"))]; collections::ordered_map_from_array(pairs) })))
         "profiles" => Some(profiles_side_room_w_data())
         _ => Option::None
       }
@@ -113,10 +113,10 @@ test "profiles_side_node quota room_w matches laid-out nav_quota_compact_node wi
         t.frame()
       }
       let (actual, desc) = find_side_quota_width(t.boxes_held(), "80%")
-      { let __mbt_aa_1 = actual > 0.0; let __mbt_aa_2 : String = "\{tag} w=\{dmath::format_double_shortest(w)}: quota chip box not found: \{desc}"; if !(__mbt_aa_1) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:145: " + __mbt_aa_2) } }
+      if !(actual > 0.0) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:145: \{tag} w=\{dmath::format_double_shortest(w)}: quota chip box not found: \{desc}") }
       let expected = profiles_side_quota_room_w(fn() { laid_w.get() }, list_at)()
-      { let __mbt_aa_3 = (expected - actual).abs() <= 0.01; let __mbt_aa_4 : String = "\{tag} w=\{dmath::format_double_shortest(w)}: expected room_w=\{dmath::format_double_shortest(expected)}, actual laid width=\{dmath::format_double_shortest(actual)}, chain=\{desc}"; if !(__mbt_aa_3) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:147: " + __mbt_aa_4) } }
-      { let __mbt_aa_5 = t.audit(); let __mbt_aa_6 : String = "\{tag} w=\{dmath::format_double_shortest(w)}: audit failed"; if !(__mbt_aa_5 == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:151" + ": " + __mbt_aa_6) } }
+      if !((expected - actual).abs() <= 0.01) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:147: \{tag} w=\{dmath::format_double_shortest(w)}: expected room_w=\{dmath::format_double_shortest(expected)}, actual laid width=\{dmath::format_double_shortest(actual)}, chain=\{desc}") }
+      if !(t.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:151: \{tag} w=\{dmath::format_double_shortest(w)}: audit failed") }
     }
   }
 }
@@ -148,17 +148,17 @@ fn side_slot_centers(t : ui::Tester, mark : String) -> Array[Double] {
 
 ///|
 fn open_profiles_side_tester(items : Array[codec::Json], laid_w~ : Double, platform? : Int, words_scale? : Double) -> ui::Tester {
-  let platform = match platform { Some(__mbt_v) => __mbt_v, None => 0 }
-  let words_scale = match words_scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let platform = match platform { Some(x) => x, None => 0 }
+  let words_scale = match words_scale { Some(x) => x, None => 1.0 }
 
   sfbase::reset()
   sf::set_words(sfbase::fill)
   let src = sfbase::made_source(topic=fn(name, _) {
     match name {
       "workspaces" =>
-      Some(codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_196_28 : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-side-align")), ("name", codec::Json::String("W"))]))]))]; collections::ordered_map_from_array(__mbt_pairs_196_28) }))]),)
-      "prefs" => Some(codec::Json::Object(({ let __mbt_pairs_203_38 : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws-side-align"))]; collections::ordered_map_from_array(__mbt_pairs_203_38) })))
-      "profiles" => Some(codec::Json::Object(({ let __mbt_pairs_204_41 : Array[(String, codec::Json)] = [("items", codec::Json::Array(items)), ("manages", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_204_41) })))
+      Some(codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-side-align")), ("name", codec::Json::String("W"))]))]))]; collections::ordered_map_from_array(pairs) }))]),)
+      "prefs" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws-side-align"))]; collections::ordered_map_from_array(pairs) })))
+      "profiles" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("items", codec::Json::Array(items)), ("manages", codec::Json::True)]; collections::ordered_map_from_array(pairs) })))
       _ => Option::None
     }
   })
@@ -189,63 +189,63 @@ test "profiles_side_node aligns quota columns across sibling rows (including mis
   // `pane_view.mbt:304`): all 3 aligned columns (`5h`, `周`, `Fable`, including two refills + `100%`) stay on ONE
   // single horizontal row per account and align vertically across all 3 rows (including missing leading `5h`).
   let t = open_profiles_side_tester([claude_full, claude_refill, claude_no_5h], laid_w=side_own + 8.0)
-  { let __mbt_aa_7 = t.audit(); let __mbt_aa_8 : String = "248pt default claude audit failed"; if !(__mbt_aa_7 == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:345" + ": " + __mbt_aa_8) } }
+  if !(t.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:345: 248pt default claude audit failed") }
   let ww_cx = side_slot_centers(t, "周")
   let fb_cx = side_slot_centers(t, "Fable")
-  { let __mbt_aa_9 = ww_cx.length(); let __mbt_aa_10 = 3; let __mbt_aa_11 : String = "expected 3 周 slots, got \{repr_array(collections::arr_map(ww_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:348" + ": " + __mbt_aa_11) } }
-  { let __mbt_aa_12 = fb_cx.length(); let __mbt_aa_13 = 3; let __mbt_aa_14 : String = "expected 3 Fable slots, got \{repr_array(collections::arr_map(fb_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:349" + ": " + __mbt_aa_14) } }
+  if !(ww_cx.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:348: expected 3 周 slots, got \{repr_array(collections::arr_map(ww_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
+  if !(fb_cx.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:349: expected 3 Fable slots, got \{repr_array(collections::arr_map(fb_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
   for i in 1..<3 {
-    { let __mbt_aa_15 = (ww_cx[i] - ww_cx[0]).abs() <= 0.5; let __mbt_aa_16 : String = "周 column misaligned: \{repr_array(collections::arr_map(ww_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_15) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:351: " + __mbt_aa_16) } }
-    { let __mbt_aa_17 = (fb_cx[i] - fb_cx[0]).abs() <= 0.5; let __mbt_aa_18 : String = "Fable column misaligned: \{repr_array(collections::arr_map(fb_cx, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_17) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:352: " + __mbt_aa_18) } }
+    if !((ww_cx[i] - ww_cx[0]).abs() <= 0.5) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:351: 周 column misaligned: \{repr_array(collections::arr_map(ww_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
+    if !((fb_cx[i] - fb_cx[0]).abs() <= 0.5) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:352: Fable column misaligned: \{repr_array(collections::arr_map(fb_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
   }
   let ww_pts = t.locate("周")
   let fb_pts = t.locate("Fable")
-  { let __mbt_aa_19 = ww_pts.length(); let __mbt_aa_20 = 3; if !(__mbt_aa_19 == __mbt_aa_20) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:356") } }
-  { let __mbt_aa_21 = fb_pts.length(); let __mbt_aa_22 = 3; if !(__mbt_aa_21 == __mbt_aa_22) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:357") } }
+  if !(ww_pts.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:356") }
+  if !(fb_pts.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:357") }
   for i in 0..<3 {
-    { let __mbt_aa_23 = (ww_pts[i].1 - fb_pts[i].1).abs() <= 1.0; let __mbt_aa_24 : String = "row \{i} wrapped at default 248pt: 周 y=\{dmath::format_double_shortest(ww_pts[i].1)}, Fable y=\{dmath::format_double_shortest(fb_pts[i].1)}"; if !(__mbt_aa_23) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:359: " + __mbt_aa_24) } }
+    if !((ww_pts[i].1 - fb_pts[i].1).abs() <= 1.0) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:359: row \{i} wrapped at default 248pt: 周 y=\{dmath::format_double_shortest(ww_pts[i].1)}, Fable y=\{dmath::format_double_shortest(fb_pts[i].1)}") }
   }
   // Confirm normal subscription rows without trouble/sub_line have no phantom 2pt gap (58pt pitch between rows)
   let r1_title = collections::opt_unwrap(t.rect_of("Claude 主账号"))
   let r2_title = collections::opt_unwrap(t.rect_of("afkdev2@proton.me"))
-  { let __mbt_aa_25 = (r2_title.1 - r1_title.1 - 58.0).abs() <= 1.0; let __mbt_aa_26 : String = "unexpected row pitch (phantom gap?): \{dmath::format_double_shortest(r2_title.1 - r1_title.1)}"; if !(__mbt_aa_25) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:364: " + __mbt_aa_26) } }
+  if !((r2_title.1 - r1_title.1 - 58.0).abs() <= 1.0) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:364: unexpected row pitch (phantom gap?): \{dmath::format_double_shortest(r2_title.1 - r1_title.1)}") }
   // English switches 周 back to W (read on `t` before opening the next Tester)
   sf::set_language(Some("en"))
   t.draw()
   let en_w = side_slot_centers(t, "W")
-  { let __mbt_aa_27 = en_w.length(); let __mbt_aa_28 = 3; let __mbt_aa_29 : String = "expected 3 W slots in en, got \{repr_array(collections::arr_map(en_w, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_27 == __mbt_aa_28) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:369" + ": " + __mbt_aa_29) } }
+  if !(en_w.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:369: expected 3 W slots in en, got \{repr_array(collections::arr_map(en_w, fn(x) { dmath::format_double_shortest(x) }))}") }
   sf::set_language(Option::None)
 
   // 2. Pooled Google accounts align vertically at 240pt, 248pt, 280pt, and 320pt
   for w in [240.0, side_own + 8.0, side_stations, 320.0] {
     let tg = open_profiles_side_tester([google_one, google_both], laid_w=w)
-    { let __mbt_aa_30 = tg.audit(); let __mbt_aa_31 : String = "google w=\{dmath::format_double_shortest(w)} audit failed"; if !(__mbt_aa_30 == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:375" + ": " + __mbt_aa_31) } }
+    if !(tg.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:375: google w=\{dmath::format_double_shortest(w)} audit failed") }
     let g5h = side_slot_centers(tg, "5h")
     let gww = side_slot_centers(tg, "周")
-    { let __mbt_aa_32 = g5h.length(); let __mbt_aa_33 = 3; let __mbt_aa_34 : String = "google w=\{dmath::format_double_shortest(w)}: expected 3 5h slots, got \{repr_array(collections::arr_map(g5h, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_32 == __mbt_aa_33) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:378" + ": " + __mbt_aa_34) } }
-    { let __mbt_aa_35 = gww.length(); let __mbt_aa_36 = 3; let __mbt_aa_37 : String = "google w=\{dmath::format_double_shortest(w)}: expected 3 周 slots, got \{repr_array(collections::arr_map(gww, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_35 == __mbt_aa_36) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:379" + ": " + __mbt_aa_37) } }
+    if !(g5h.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:378: google w=\{dmath::format_double_shortest(w)}: expected 3 5h slots, got \{repr_array(collections::arr_map(g5h, fn(x) { dmath::format_double_shortest(x) }))}") }
+    if !(gww.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:379: google w=\{dmath::format_double_shortest(w)}: expected 3 周 slots, got \{repr_array(collections::arr_map(gww, fn(x) { dmath::format_double_shortest(x) }))}") }
     for i in 1..<3 {
-      { let __mbt_aa_38 = (g5h[i] - g5h[0]).abs() <= 0.5; let __mbt_aa_39 : String = "google w=\{dmath::format_double_shortest(w)} 5h misaligned: \{repr_array(collections::arr_map(g5h, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_38) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:381: " + __mbt_aa_39) } }
-      { let __mbt_aa_40 = (gww[i] - gww[0]).abs() <= 0.5; let __mbt_aa_41 : String = "google w=\{dmath::format_double_shortest(w)} 周 misaligned: \{repr_array(collections::arr_map(gww, fn(__mbt_dbg_x_0) { dmath::format_double_shortest(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_40) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:382: " + __mbt_aa_41) } }
+      if !((g5h[i] - g5h[0]).abs() <= 0.5) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:381: google w=\{dmath::format_double_shortest(w)} 5h misaligned: \{repr_array(collections::arr_map(g5h, fn(x) { dmath::format_double_shortest(x) }))}") }
+      if !((gww[i] - gww[0]).abs() <= 0.5) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:382: google w=\{dmath::format_double_shortest(w)} 周 misaligned: \{repr_array(collections::arr_map(gww, fn(x) { dmath::format_double_shortest(x) }))}") }
     }
   }
 
   // 3. Profile with BOTH trouble state AND creditsText renders BOTH lines (P1-3 regression)
   let openrouter_both : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("st1/or1")), ("station", codec::Json::String("st1")), ("group", codec::Json::String("key")), ("groupTitle", codec::Json::String("API key")), ("title", codec::Json::String("OpenRouter")), ("usable", codec::Json::False), ("state", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("Station 离线")), ("tone", codec::Json::String("red"))]))), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("or1")), ("name", codec::Json::String("OpenRouter")), ("runtime", codec::Json::String("openrouter")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("api_key")), ("provider", codec::Json::String("openrouter"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([])), ("creditsText", codec::Json::String("余额 $42.80"))])))])))]))
   let t_or = open_profiles_side_tester([openrouter_both], laid_w=side_own + 8.0)
-  { let __mbt_aa_42 = t_or.audit(); let __mbt_aa_43 : String = "openrouter trouble+credits audit failed"; if !(__mbt_aa_42 == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:404" + ": " + __mbt_aa_43) } }
-  { let __mbt_aa_44 = t_or.find("Station 离线") is Some(_); let __mbt_aa_45 : String = "expected trouble line"; if !(__mbt_aa_44) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:405: " + __mbt_aa_45) } }
-  { let __mbt_aa_46 = t_or.find("余额 $42.80") is Some(_); let __mbt_aa_47 : String = "expected credits line alongside trouble"; if !(__mbt_aa_46) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:406: " + __mbt_aa_47) } }
+  if !(t_or.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:404: openrouter trouble+credits audit failed") }
+  if !(t_or.find("Station 离线") is Some(_)) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:405: expected trouble line") }
+  if !(t_or.find("余额 $42.80") is Some(_)) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:406: expected credits line alongside trouble") }
 
   // 4. Narrow 240pt, extreme narrow `side_min=180pt`, 1.3x font scale, and 180pt + 1.3x pass audit with 0 faults
   let t240 = open_profiles_side_tester([claude_full, claude_refill, claude_no_5h], laid_w=240.0)
-  { let __mbt_aa_48 = t240.audit(); let __mbt_aa_49 : String = "240pt profiles sidebar audit failed: \{repr_array(collections::arr_map(t240.audit(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_48 == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:410" + ": " + __mbt_aa_49) } }
+  if !(t240.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:410: 240pt profiles sidebar audit failed: \{repr_array(collections::arr_map(t240.audit(), fn(x) { utf16::debug_quote(x) }))}") }
   let t180 = open_profiles_side_tester([claude_full, claude_refill, claude_no_5h, google_both], laid_w=side_min)
-  { let __mbt_aa_50 = t180.audit(); let __mbt_aa_51 : String = "180pt profiles sidebar audit failed: \{repr_array(collections::arr_map(t180.audit(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_50 == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:412" + ": " + __mbt_aa_51) } }
+  if !(t180.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:412: 180pt profiles sidebar audit failed: \{repr_array(collections::arr_map(t180.audit(), fn(x) { utf16::debug_quote(x) }))}") }
   let t13 = open_profiles_side_tester([claude_full, claude_refill, claude_no_5h], laid_w=side_own + 8.0, words_scale=1.3)
-  { let __mbt_aa_52 = t13.audit(); let __mbt_aa_53 : String = "248pt 1.3x profiles sidebar audit failed: \{repr_array(collections::arr_map(t13.audit(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_52 == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:414" + ": " + __mbt_aa_53) } }
+  if !(t13.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:414: 248pt 1.3x profiles sidebar audit failed: \{repr_array(collections::arr_map(t13.audit(), fn(x) { utf16::debug_quote(x) }))}") }
   let t180_13 = open_profiles_side_tester([claude_full, claude_no_5h], laid_w=side_min, words_scale=1.3)
-  { let __mbt_aa_54 = t180_13.audit(); let __mbt_aa_55 : String = "180pt 1.3x profiles sidebar audit failed: \{repr_array(collections::arr_map(t180_13.audit(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_54 == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:416" + ": " + __mbt_aa_55) } }
+  if !(t180_13.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:416: 180pt 1.3x profiles sidebar audit failed: \{repr_array(collections::arr_map(t180_13.audit(), fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
@@ -256,13 +256,13 @@ test "profiles_side_node: same-digit-width percentage refresh causes 0 sibling c
   let src = sfbase::made_source(topic=fn(name, _params) {
     match name {
       "workspaces" =>
-      Some(codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_430_28 : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W"))]))]))]; collections::ordered_map_from_array(__mbt_pairs_430_28) }))]),)
-      "prefs" => Some(codec::Json::Object(({ let __mbt_pairs_437_38 : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws1"))]; collections::ordered_map_from_array(__mbt_pairs_437_38) })))
+      Some(codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W"))]))]))]; collections::ordered_map_from_array(pairs) }))]),)
+      "prefs" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws1"))]; collections::ordered_map_from_array(pairs) })))
       "profiles" =>
-      Some(codec::Json::Object(({ let __mbt_pairs_440_26 : Array[(String, codec::Json)] = [("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("st1/c1")), ("station", codec::Json::String("st1")), ("group", codec::Json::String("claude")), ("groupTitle", codec::Json::String("Claude 订阅")), ("title", codec::Json::String("acct1")), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c1")), ("name", codec::Json::String("acct1")), ("runtime", codec::Json::String("claude")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(pct.get(), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(Double::from_bits(0x403C000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("st1/c2")), ("station", codec::Json::String("st1")), ("group", codec::Json::String("claude")), ("groupTitle", codec::Json::String("Claude 订阅")), ("title", codec::Json::String("acct2")), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c2")), ("name", codec::Json::String("acct2")), ("runtime", codec::Json::String("claude")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(Double::from_bits(0x4042000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(Double::from_bits(0x4036000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))]))])), ("machines", codec::Json::Array([])), ("manages", codec::Json::True)]; collections::ordered_map_from_array(__mbt_pairs_440_26) })),)
-      "profilesOverview" => Some(codec::Json::Object(({ let __mbt_pairs_489_49 : Array[(String, codec::Json)] = [("attention", codec::Json::Array([]))]; collections::ordered_map_from_array(__mbt_pairs_489_49) })))
+      Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("st1/c1")), ("station", codec::Json::String("st1")), ("group", codec::Json::String("claude")), ("groupTitle", codec::Json::String("Claude 订阅")), ("title", codec::Json::String("acct1")), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c1")), ("name", codec::Json::String("acct1")), ("runtime", codec::Json::String("claude")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(pct.get(), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(Double::from_bits(0x403C000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("st1/c2")), ("station", codec::Json::String("st1")), ("group", codec::Json::String("claude")), ("groupTitle", codec::Json::String("Claude 订阅")), ("title", codec::Json::String("acct2")), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c2")), ("name", codec::Json::String("acct2")), ("runtime", codec::Json::String("claude")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(Double::from_bits(0x4042000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(Double::from_bits(0x4036000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))]))])), ("machines", codec::Json::Array([])), ("manages", codec::Json::True)]; collections::ordered_map_from_array(pairs) })),)
+      "profilesOverview" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("attention", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) })))
       "stations" => Some(codec::Json::Array([]))
-      "workspace" => Some(codec::Json::Object(({ let __mbt_pairs_491_42 : Array[(String, codec::Json)] = [("role", codec::Json::String("owner"))]; collections::ordered_map_from_array(__mbt_pairs_491_42) })))
+      "workspace" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("role", codec::Json::String("owner"))]; collections::ordered_map_from_array(pairs) })))
       _ => Option::None
     }
   })
@@ -279,16 +279,16 @@ test "profiles_side_node: same-digit-width percentage refresh causes 0 sibling c
   })
   t.draw()
   let before_ww = side_slot_centers(t, "周")
-  { let __mbt_aa_56 = before_ww.length(); let __mbt_aa_57 = 2; if !(__mbt_aa_56 == __mbt_aa_57) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:509") } }
+  if !(before_ww.length() == 2) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:509") }
   // Refresh 48% -> 47% (same digit width): acct2's 周 column does not shift and 0 nodes are made/dropped
   t.tree_frames_from_now()
   pct.set(47.0)
   t.frame()
-  { let __mbt_aa_58 = t.find("47%") is Some(_); if !(__mbt_aa_58) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:514: expected true") } }
+  if !(t.find("47%") is Some(_)) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:514: expected true") }
   let after_ww = side_slot_centers(t, "周")
-  { let __mbt_aa_59 = after_ww; let __mbt_aa_60 = before_ww; let __mbt_aa_61 : String = "sibling column shifted on same-width refresh"; if !(__mbt_aa_59 == __mbt_aa_60) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:516" + ": " + __mbt_aa_61) } }
+  if !(after_ww == before_ww) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:516: sibling column shifted on same-width refresh") }
   let delta = collections::arr_fold(t.tree_frames(), (0, 0), fn(a, f) { (a.0 + f.made, a.1 + f.let_go) })
-  { let __mbt_aa_62 = delta; let __mbt_aa_63 = (0, 0); let __mbt_aa_64 : String = "same-width refresh should make/drop 0 nodes, got \{repr_tuple([(delta.0).to_string(), (delta.1).to_string()])}"; if !(__mbt_aa_62 == __mbt_aa_63) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:518" + ": " + __mbt_aa_64) } }
+  if !(delta == (0, 0)) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:518: same-width refresh should make/drop 0 nodes, got \{repr_tuple([(delta.0).to_string(), (delta.1).to_string()])}") }
 }
 
 ///|
@@ -302,8 +302,8 @@ test "stations_side_node aligns Memory/Disk/Network columns across online statio
   let src = sfbase::made_source(topic=fn(name, params) {
     match name {
       "workspaces" =>
-      Some(codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_549_28 : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W"))]))]))]; collections::ordered_map_from_array(__mbt_pairs_549_28) }))]),)
-      "prefs" => Some(codec::Json::Object(({ let __mbt_pairs_556_38 : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws1"))]; collections::ordered_map_from_array(__mbt_pairs_556_38) })))
+      Some(codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W"))]))]))]; collections::ordered_map_from_array(pairs) }))]),)
+      "prefs" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws1"))]; collections::ordered_map_from_array(pairs) })))
       "stations" =>
       Some(codec::Json::Array([mk_station("st1", "Willow", willow_up.get(), "5.8", "420", 2), mk_station("st2", "Cedar", true, "24", "19.4", 0), mk_station("st3", "Maple", false, "0", "0", 0)]),)
       "stationNet" =>
@@ -330,7 +330,7 @@ test "stations_side_node aligns Memory/Disk/Network columns across online statio
     |> ignore
   })
   t.draw()
-  { let __mbt_aa_65 = t.audit(); let __mbt_aa_66 : String = "280pt stations sidebar audit failed"; if !(__mbt_aa_65 == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:590" + ": " + __mbt_aa_66) } }
+  if !(t.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:590: 280pt stations sidebar audit failed") }
 
   // Memory and Disk columns align pixel-for-pixel across Willow and Cedar, and no middot appears on online rows
   let mem1 = collections::opt_unwrap(t.rect_of("5.8G"))
@@ -339,39 +339,39 @@ test "stations_side_node aligns Memory/Disk/Network columns across online statio
   let disk2 = collections::opt_unwrap(t.rect_of("19.4G"))
   let net1 = collections::opt_unwrap(t.rect_of("38 ms"))
   let net2 = collections::opt_unwrap(t.rect_of("142 ms"))
-  { let __mbt_aa_67 = (mem1.0 - mem2.0).abs() <= 0.5; let __mbt_aa_68 : String = "Memory column misaligned: \{dmath::format_double_shortest(mem1.0)} vs \{dmath::format_double_shortest(mem2.0)}"; if !(__mbt_aa_67) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:599: " + __mbt_aa_68) } }
-  { let __mbt_aa_69 = (disk1.0 - disk2.0).abs() <= 0.5; let __mbt_aa_70 : String = "Disk column misaligned: \{dmath::format_double_shortest(disk1.0)} vs \{dmath::format_double_shortest(disk2.0)}"; if !(__mbt_aa_69) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:600: " + __mbt_aa_70) } }
+  if !((mem1.0 - mem2.0).abs() <= 0.5) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:599: Memory column misaligned: \{dmath::format_double_shortest(mem1.0)} vs \{dmath::format_double_shortest(mem2.0)}") }
+  if !((disk1.0 - disk2.0).abs() <= 0.5) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:600: Disk column misaligned: \{dmath::format_double_shortest(disk1.0)} vs \{dmath::format_double_shortest(disk2.0)}") }
   // Network figures are flush right against the same right-aligned signal icon edge
-  { let __mbt_aa_71 = ((net1.0 + net1.2) - (net2.0 + net2.2)).abs() <= 0.5; let __mbt_aa_72 : String = "Network right edge misaligned: \{repr_tuple([dmath::format_double_shortest(net1.0), dmath::format_double_shortest(net1.1), dmath::format_double_shortest(net1.2), dmath::format_double_shortest(net1.3)])} vs \{repr_tuple([dmath::format_double_shortest(net2.0), dmath::format_double_shortest(net2.1), dmath::format_double_shortest(net2.2), dmath::format_double_shortest(net2.3)])}"; if !(__mbt_aa_71) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:602: " + __mbt_aa_72) } }
+  if !(((net1.0 + net1.2) - (net2.0 + net2.2)).abs() <= 0.5) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:602: Network right edge misaligned: \{repr_tuple([dmath::format_double_shortest(net1.0), dmath::format_double_shortest(net1.1), dmath::format_double_shortest(net1.2), dmath::format_double_shortest(net1.3)])} vs \{repr_tuple([dmath::format_double_shortest(net2.0), dmath::format_double_shortest(net2.1), dmath::format_double_shortest(net2.2), dmath::format_double_shortest(net2.3)])}") }
 
   // Offline Maple shows summary on line 2 (below Maple's title line), not crammed onto line 1
   let maple_title = collections::opt_unwrap(t.rect_of("Maple"))
   let maple_off = collections::opt_unwrap(t.rect_of("离线 · 2 天前"))
-  { let __mbt_aa_73 = maple_off.1 > maple_title.1 + maple_title.3 - 1.0; let __mbt_aa_74 : String = "offline summary should sit on line 2 below Maple: title=\{repr_tuple([dmath::format_double_shortest(maple_title.0), dmath::format_double_shortest(maple_title.1), dmath::format_double_shortest(maple_title.2), dmath::format_double_shortest(maple_title.3)])}, off=\{repr_tuple([dmath::format_double_shortest(maple_off.0), dmath::format_double_shortest(maple_off.1), dmath::format_double_shortest(maple_off.2), dmath::format_double_shortest(maple_off.3)])}"; if !(__mbt_aa_73) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:607: " + __mbt_aa_74) } }
+  if !(maple_off.1 > maple_title.1 + maple_title.3 - 1.0) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:607: offline summary should sit on line 2 below Maple: title=\{repr_tuple([dmath::format_double_shortest(maple_title.0), dmath::format_double_shortest(maple_title.1), dmath::format_double_shortest(maple_title.2), dmath::format_double_shortest(maple_title.3)])}, off=\{repr_tuple([dmath::format_double_shortest(maple_off.0), dmath::format_double_shortest(maple_off.1), dmath::format_double_shortest(maple_off.2), dmath::format_double_shortest(maple_off.3)])}") }
 
   // Online <-> offline flapping on Willow keeps Cedar at the exact same y coordinate (constant 2-line height)
   let cedar_y_online = collections::opt_unwrap(t.rect_of("Cedar")).1
   willow_up.set(false)
   t.draw()
   let cedar_y_offline = collections::opt_unwrap(t.rect_of("Cedar")).1
-  { let __mbt_aa_75 = cedar_y_offline; let __mbt_aa_76 = cedar_y_online; let __mbt_aa_77 : String = "Cedar shifted vertically when Willow went offline"; if !(__mbt_aa_75 == __mbt_aa_76) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:614" + ": " + __mbt_aa_77) } }
+  if !(cedar_y_offline == cedar_y_online) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:614: Cedar shifted vertically when Willow went offline") }
   willow_up.set(true)
   t.draw()
-  { let __mbt_aa_78 = collections::opt_unwrap(t.rect_of("Cedar")).1; let __mbt_aa_79 = cedar_y_online; let __mbt_aa_80 : String = "Cedar shifted vertically when Willow came back online"; if !(__mbt_aa_78 == __mbt_aa_79) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:617" + ": " + __mbt_aa_80) } }
+  if !(collections::opt_unwrap(t.rect_of("Cedar")).1 == cedar_y_online) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:617: Cedar shifted vertically when Willow came back online") }
 
   // Narrow `side_min=180pt` and 1.3x font scale pass audit with 0 faults
   laid_w.set(side_min)
   t.frame()
-  { let __mbt_aa_81 = t.audit(); let __mbt_aa_82 : String = "180pt stations sidebar audit failed"; if !(__mbt_aa_81 == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:622" + ": " + __mbt_aa_82) } }
+  if !(t.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:622: 180pt stations sidebar audit failed") }
   laid_w.set(side_stations)
   t.set_font_scale(1.3)
   t.frame()
-  { let __mbt_aa_83 = t.audit(); let __mbt_aa_84 : String = "280pt 1.3x stations sidebar audit failed"; if !(__mbt_aa_83 == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:626" + ": " + __mbt_aa_84) } }
+  if !(t.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:626: 280pt 1.3x stations sidebar audit failed") }
   // Constant height across online/offline flapping holds at 1.3x too
   let cedar_y_13 = collections::opt_unwrap(t.rect_of("Cedar")).1
   willow_up.set(false)
   t.frame()
-  { let __mbt_aa_85 = collections::opt_unwrap(t.rect_of("Cedar")).1; let __mbt_aa_86 = cedar_y_13; let __mbt_aa_87 : String = "Cedar shifted at 1.3x when Willow went offline"; if !(__mbt_aa_85 == __mbt_aa_86) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:631" + ": " + __mbt_aa_87) } }
+  if !(collections::opt_unwrap(t.rect_of("Cedar")).1 == cedar_y_13) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:631: Cedar shifted at 1.3x when Willow went offline") }
   willow_up.set(true)
   t.frame()
 }
@@ -387,8 +387,8 @@ test "stations_side_node: reconnecting, incompatible, no-meters fallback, touch 
   let src = sfbase::made_source(topic=fn(name, _params) {
     match name {
       "workspaces" =>
-      Some(codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_678_28 : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W"))]))]))]; collections::ordered_map_from_array(__mbt_pairs_678_28) }))]),)
-      "prefs" => Some(codec::Json::Object(({ let __mbt_pairs_685_38 : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws1"))]; collections::ordered_map_from_array(__mbt_pairs_685_38) })))
+      Some(codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W"))]))]))]; collections::ordered_map_from_array(pairs) }))]),)
+      "prefs" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws1"))]; collections::ordered_map_from_array(pairs) })))
       "stations" =>
       Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("online", (if willow_up.get() { codec::Json::True } else { codec::Json::False })), ("reconnecting", (if willow_up.get() { codec::Json::True } else { codec::Json::False })), ("summary", codec::Json::String("离线 · 1 分钟前")), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("running", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])))]))), ("host", collections::opt_unwrap(settings::field(Some(st_reconn), "host")))])), st_incompat, st_nometers]),)
       "stationNet" => Some(codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("24 ms")), ("level", codec::Json::String("ok"))])))])))
@@ -411,15 +411,15 @@ test "stations_side_node: reconnecting, incompatible, no-meters fallback, touch 
     |> ignore
   })
   t.draw()
-  { let __mbt_aa_88 = t.audit(); let __mbt_aa_89 : String = "touch stations edge-cases audit failed"; if !(__mbt_aa_88 == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:724" + ": " + __mbt_aa_89) } }
-  { let __mbt_aa_90 = t.find(sf::t("common.reconnecting")) is Some(_); let __mbt_aa_91 : String = "expected reconnecting status"; if !(__mbt_aa_90) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:725: " + __mbt_aa_91) } }
-  { let __mbt_aa_92 = t.find("版本过旧，请升级") is Some(_); let __mbt_aa_93 : String = "expected incompatible warning"; if !(__mbt_aa_92) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:726: " + __mbt_aa_93) } }
-  { let __mbt_aa_94 = t.find("Linux · 8 核") is Some(_); let __mbt_aa_95 : String = "expected no-meters summary fallback"; if !(__mbt_aa_94) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:727: " + __mbt_aa_95) } }
+  if !(t.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:724: touch stations edge-cases audit failed") }
+  if !(t.find(sf::t("common.reconnecting")) is Some(_)) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:725: expected reconnecting status") }
+  if !(t.find("版本过旧，请升级") is Some(_)) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:726: expected incompatible warning") }
+  if !(t.find("Linux · 8 核") is Some(_)) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:727: expected no-meters summary fallback") }
   // Online <-> offline flapping on touch keeps OldBox y invariant
   let old_y = collections::opt_unwrap(t.rect_of("OldBox")).1
   willow_up.set(false)
   t.draw()
-  { let __mbt_aa_96 = collections::opt_unwrap(t.rect_of("OldBox")).1; let __mbt_aa_97 = old_y; let __mbt_aa_98 : String = "OldBox shifted on touch when Willow went offline"; if !(__mbt_aa_96 == __mbt_aa_97) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:732" + ": " + __mbt_aa_98) } }
+  if !(collections::opt_unwrap(t.rect_of("OldBox")).1 == old_y) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:732: OldBox shifted on touch when Willow went offline") }
   willow_up.set(true)
   t.draw()
 
@@ -439,9 +439,9 @@ test "stations_side_node: reconnecting, incompatible, no-meters fallback, touch 
   let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
   settings::local_station_heard("{\"workspace\":{\"station\":\"st3\"}}")
   td.run_for(ui::move_most_ms)
-  { let __mbt_aa_99 = td.audit(); let __mbt_aa_100 : String = "local_station_heard transition audit failed"; if !(__mbt_aa_99 == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:752" + ": " + __mbt_aa_100) } }
-  { let __mbt_aa_101 = td.find("本机") is Some(_); let __mbt_aa_102 : String = "expected 本机 tag after local_station_heard"; if !(__mbt_aa_101) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:753: " + __mbt_aa_102) } }
-  { let __mbt_aa_103 = collections::opt_unwrap(td.rect_of("PlainBox")).1 < collections::opt_unwrap(td.rect_of("Willow")).1; let __mbt_aa_104 : String = "this machine should sort first in wide stations sidebar"; if !(__mbt_aa_103) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:754: " + __mbt_aa_104) } }
+  if !(td.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:752: local_station_heard transition audit failed") }
+  if !(td.find("本机") is Some(_)) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:753: expected 本机 tag after local_station_heard") }
+  if !(collections::opt_unwrap(td.rect_of("PlainBox")).1 < collections::opt_unwrap(td.rect_of("Willow")).1) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:754: this machine should sort first in wide stations sidebar") }
   // When local station (st3) is NOT first in core order and none is picked yet, `place_reads` pre-reads the exact
   // station that `place_route` / `place_route_first` opens (ws1/st1), and clearing `local_station_heard("")` does not
   // jump the default station page.
@@ -451,7 +451,7 @@ test "stations_side_node: reconnecting, incompatible, no-meters fallback, touch 
     Option::None => []
   }
   let initial_route = place_route(src, w, "stations")
-  { let __mbt_aa_105 = initial_route == Some(settings::Route::Station("ws1/st1")); let __mbt_aa_106 : String = "default station route should follow core order"; if !(__mbt_aa_105) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:767: " + __mbt_aa_106) } }
+  if !(initial_route == Some(settings::Route::Station("ws1/st1"))) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:767: default station route should follow core order") }
   let mut has_st1 = false
   let mut has_st3 = false
   for a in follow_asks {
@@ -462,8 +462,8 @@ test "stations_side_node: reconnecting, incompatible, no-meters fallback, touch 
       has_st3 = true
     }
   }
-  { let __mbt_aa_107 = has_st1; let __mbt_aa_108 : String = "place_reads must pre-read the exact station opened by place_route (ws1/st1)"; if !(__mbt_aa_107) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:781: " + __mbt_aa_108) } }
-  { let __mbt_aa_109 = has_st3; let __mbt_aa_110 : String = "place_reads must not pre-read a different station than place_route"; if __mbt_aa_109 { panic("assertion failed at profiles_side_room_w_wbtest.mbt:785: " + __mbt_aa_110) } }
+  if !(has_st1) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:781: place_reads must pre-read the exact station opened by place_route (ws1/st1)") }
+  if has_st3 { panic("assertion failed at profiles_side_room_w_wbtest.mbt:785: place_reads must not pre-read a different station than place_route") }
   settings::local_station_heard("")
-  { let __mbt_aa_111 = place_route(src, w, "stations") == initial_route; let __mbt_aa_112 : String = "clearing local_station_heard must not jump the default station page"; if !(__mbt_aa_111) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:790: " + __mbt_aa_112) } }
+  if !(place_route(src, w, "stations") == initial_route) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:790: clearing local_station_heard must not jump the default station page") }
 }

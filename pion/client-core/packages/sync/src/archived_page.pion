@@ -249,3 +249,14 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
   }
   sql::SqlResult::Ok((last, count_by, changed))
 }
+
+/// `data.ts` `inWords` (`chat-row.ts` `worded`) of a row a station's archive page gives: its title of what it names,
+/// its last line in words (one only quoting, the local page's admin), what it names let go of.
+fn archived_row_in_words(row : base_codec::Json, lang : String) -> base_codec::Json {
+  let named = base_codec::json_get(row, "named").unwrap_or(base_codec::Json::Null)
+  let last = present::cj_at(row, "last")
+  let quoted_only = present::cj_true(last, "quotedOnly")
+  let local_admin = present::cj_is_obj(last) && present::cj_string(last, "authorName").is_none() &&
+  present::cj_string(last, "authorKind") == Some("person") && present::cj_string(last, "author") == Some("local")
+  j_without_keys(shared_row_words(row, named, quoted_only, local_admin, lang), ["named"])
+}

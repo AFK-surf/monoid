@@ -198,7 +198,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
         match res {
           Ok(_) => {
             record_owner_active(owner, author, clock_now_ms(w), ws=ws)
-            let r = message(w, db, owner.data, thread_id, ask.body, author, events=Some(events))
+            let r = post_member_message_with_cc(w, db, owner, events, ask, thread_id, author)
             drain_archived(w, db, owner, remoting, passwords, connects, devices=devices)
             ask.answer(r.status, "application/json", r.body)
             if r.status == 200 {
@@ -308,7 +308,10 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "settings" => match configure_settings(w,db,owner,key,ask.json()) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
     // (read by the reader's own readops, its window as asked: `member_read`)
     ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); match member_read(w,db,owner.data,owner.names,ask,path,query) { Some(r) => r; None => no_route("GET",path,"this station does not serve GET /admin/api" + path + " yet") } }
-    ("POST",4) if thread != "" && parts[3] == "messages" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); message(w,db,owner.data,thread,ask.body,author,events=Some(events)) }
+    ("POST",4) if thread != "" && parts[3] == "messages" => {
+      record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace)
+      post_member_message_with_cc(w, db, owner, events, ask, thread, author)
+    }
     ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace))
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
     _ => match member_read(w,db,owner.data,owner.names,ask,path,query) {
@@ -316,6 +319,40 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       None => no_route(ask.method,path,"this station does not serve " + ask.method + " /admin/api" + path + " yet")
     }
   }
+}
+
+fn post_member_message_with_cc(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  events : MemberEvents,
+  ask : host_mesh::MemberAsk,
+  thread : String,
+  author : String,
+) -> host_http::Reply {
+  let resp = message(w, db, owner.data, thread, ask.body, author, events=Some(events))
+  if resp.status == 200 {
+    match sql_db::parse_int64_strict(thread) {
+      Some(tid) if tid > 0L => {
+        let files_json : Option[String] = match base_codec::json_parse(resp.body) {
+          Ok(rj) => match prop(rj, "n") {
+            Num(nv, _) => match db.first("SELECT attachments FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(nv.to_int64())]) {
+              Ok(Some(row)) => optional(text_column(row, "attachments"))
+              _ => None
+            }
+            _ => None
+          }
+          Err(_) => None
+        }
+        let viewer = ask.viewer
+        let who = if viewer.name != "" { viewer.name } else { author }
+        let email = if viewer.email != "" { viewer.email } else { author }
+        dispatch_cc_for_message(w, db, owner, owner.cmft.pool, Some(events), tid, ask.body, who, email, viewer.workspace, ask_lang(ask), files_json)
+      }
+      _ => ()
+    }
+  }
+  resp
 }
 
 fn list_pending_rig_requests_json(db : sql_db::Db, ws : String) -> String {

@@ -16,8 +16,8 @@ import "view"
 /// A window with keyboard and mouse holding what `make` makes in a box `w` wide, the system's words at `scale`, what
 /// its round trip is called said as the app's Chinese says it.
 fn net_case(make : (view::View) -> Unit, w? : Double, scale? : Double) -> ui::Tester {
-  let w = match w { Some(__mbt_v) => __mbt_v, None => 360.0 }
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let w = match w { Some(v) => v, None => 360.0 }
+  let scale = match scale { Some(v) => v, None => 1.0 }
 
   sf::presenters_reset()
   sf::set_words(fn(key, args) {
@@ -48,22 +48,22 @@ fn net_case(make : (view::View) -> Unit, w? : Double, scale? : Double) -> ui::Te
 ///|
 test "a figure's ink is its level's: the warning's for amber, the danger's for red, the words' else" {
   let base = ui::text_style(size=.Meta, color=.Fg)
-  { let __mbt_aa_1 = level_figure_style("ok", base).base.color; let __mbt_aa_2 = base.base.color; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at station_net_node_wbtest.mbt:44") } }
-  { let __mbt_aa_3 = level_figure_style("amber", base).base.color; if !(__mbt_aa_3 == Some(.WarnInk)) { panic("assert_eq failed at station_net_node_wbtest.mbt:45") } }
-  { let __mbt_aa_4 = level_figure_style("red", base).base.color; if !(__mbt_aa_4 == Some(.Danger)) { panic("assert_eq failed at station_net_node_wbtest.mbt:46") } }
+  if !(level_figure_style("ok", base).base.color == base.base.color) { panic("assert_eq failed at station_net_node_wbtest.mbt:44") }
+  if !(level_figure_style("amber", base).base.color == Some(.WarnInk)) { panic("assert_eq failed at station_net_node_wbtest.mbt:45") }
+  if !(level_figure_style("red", base).base.color == Some(.Danger)) { panic("assert_eq failed at station_net_node_wbtest.mbt:46") }
 }
 
 ///|
 test "a card's network line: how it goes and its figures on the left, ↑ and ↓ on the right of one line" {
   let t = net_case(fn(b) { station_net_line_node(b, fn() { Some(net_said) }, loc="src/sfapp/settings/station_net_node_wbtest.mbt:51:28-51:77@stillfail") })
   for w in ["中继", "3%", "420 ms", "↑", "1.2 KB/s", "↓", "36 KB/s"] {
-    { let __mbt_aa_5 = t.rect_of(w) is Some(_); let __mbt_aa_6 : String = w; if !(__mbt_aa_5) { panic("assertion failed at station_net_node_wbtest.mbt:53: " + __mbt_aa_6) } }
+    if !(t.rect_of(w) is Some(_)) { panic("assertion failed at station_net_node_wbtest.mbt:53: " + w) }
   }
   let (px, py, _, ph) = collections::opt_unwrap(t.rect_of("中继"))
   let (ux, uy, _, uh) = collections::opt_unwrap(t.rect_of("↑"))
-  { let __mbt_aa_7 = ux > px; let __mbt_aa_8 : String = "↑ right of how it goes"; if !(__mbt_aa_7) { panic("assertion failed at station_net_node_wbtest.mbt:57: " + __mbt_aa_8) } }
-  { let __mbt_aa_9 = py + ph / 2.0; let __mbt_aa_10 = uy + uh / 2.0; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at station_net_node_wbtest.mbt:58") } }
-  { let __mbt_aa_11 = t.audit(); if !(__mbt_aa_11 == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:59") } }
+  if !(ux > px) { panic("assertion failed at station_net_node_wbtest.mbt:57: ↑ right of how it goes") }
+  if !((py + ph / 2.0) == (uy + uh / 2.0)) { panic("assert_eq failed at station_net_node_wbtest.mbt:58") }
+  if !(t.audit() == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:59") }
 }
 
 ///|
@@ -73,9 +73,9 @@ test "a network line short of room puts its speeds under the rest, the figures w
     let t = net_case(fn(b) { station_net_line_node(b, fn() { Some(net_said) }, look=look, loc="src/sfapp/settings/station_net_node_wbtest.mbt:66:30-66:86@stillfail") }, w=170.0)
     let (_, py, _, ph) = collections::opt_unwrap(t.rect_of("中继"))
     let (_, uy, _, _) = collections::opt_unwrap(t.rect_of("↑"))
-    { let __mbt_aa_12 = uy >= py + ph; let __mbt_aa_13 : String = "\{name}: ↑ at \{dmath::format_double_shortest(uy)}, the path's line ends at \{dmath::format_double_shortest(py + ph)}"; if !(__mbt_aa_12) { panic("assertion failed at station_net_node_wbtest.mbt:69: " + __mbt_aa_13) } }
-    { let __mbt_aa_14 = t.rect_of("420 ms") is Some(_); let __mbt_aa_15 : String = name; if !(__mbt_aa_14) { panic("assertion failed at station_net_node_wbtest.mbt:70: " + __mbt_aa_15) } }
-    { let __mbt_aa_16 = t.rect_of("36 KB/s") is Some(_); let __mbt_aa_17 : String = name; if !(__mbt_aa_16) { panic("assertion failed at station_net_node_wbtest.mbt:71: " + __mbt_aa_17) } }
+    if !(uy >= py + ph) { panic("assertion failed at station_net_node_wbtest.mbt:69: \{name}: ↑ at \{dmath::format_double_shortest(uy)}, the path's line ends at \{dmath::format_double_shortest(py + ph)}") }
+    if !(t.rect_of("420 ms") is Some(_)) { panic("assertion failed at station_net_node_wbtest.mbt:70: " + name) }
+    if !(t.rect_of("36 KB/s") is Some(_)) { panic("assertion failed at station_net_node_wbtest.mbt:71: " + name) }
   }
 }
 
@@ -86,18 +86,18 @@ test "where the station's traffic leaves follows its round trip on the left, who
     let t = net_case(fn(b) { station_net_line_node(b, fn() { Some(net_said) }, look=look, egress=fn() { "出口 阿拉伯联合酋长国" }, loc="src/sfapp/settings/station_net_node_wbtest.mbt:79:30-79:117@stillfail") }, w=560.0)
     let (rx, ry, rw, rh) = collections::opt_unwrap(t.rect_of("420 ms"))
     let (ex, ey, _, eh) = collections::opt_unwrap(t.rect_of("出口 阿拉伯联合酋长国"))
-    { let __mbt_aa_18 = ex > rx + rw; let __mbt_aa_19 : String = "\{name}: after its round trip"; if !(__mbt_aa_18) { panic("assertion failed at station_net_node_wbtest.mbt:82: " + __mbt_aa_19) } }
-    { let __mbt_aa_20 = ey + eh / 2.0; let __mbt_aa_21 = ry + rh / 2.0; let __mbt_aa_22 : String = name; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at station_net_node_wbtest.mbt:83" + ": " + __mbt_aa_22) } }
+    if !(ex > rx + rw) { panic("assertion failed at station_net_node_wbtest.mbt:82: \{name}: after its round trip") }
+    if !((ey + eh / 2.0) == (ry + rh / 2.0)) { panic("assert_eq failed at station_net_node_wbtest.mbt:83: " + name) }
     let (ux, _, _, _) = collections::opt_unwrap(t.rect_of("↑"))
-    { let __mbt_aa_23 = ux > ex; let __mbt_aa_24 : String = "\{name}: the speeds still right of it"; if !(__mbt_aa_23) { panic("assertion failed at station_net_node_wbtest.mbt:85: " + __mbt_aa_24) } }
-    { let __mbt_aa_25 = t.audit(); let __mbt_aa_26 : String = name; if !(__mbt_aa_25 == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:86" + ": " + __mbt_aa_26) } }
+    if !(ux > ex) { panic("assertion failed at station_net_node_wbtest.mbt:85: \{name}: the speeds still right of it") }
+    if !(t.audit() == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:86: " + name) }
     let none = net_case(fn(b) { station_net_line_node(b, fn() { Some(net_said) }, look=look, loc="src/sfapp/settings/station_net_node_wbtest.mbt:87:33-87:89@stillfail") })
-    { let __mbt_aa_27 = collections::arr_filter(none.words(), fn(w) { w.0 == "·" }).length(); let __mbt_aa_28 = 1; let __mbt_aa_29 : String = "\{name}: one dot, before its round trip"; if !(__mbt_aa_27 == __mbt_aa_28) { panic("assert_eq failed at station_net_node_wbtest.mbt:88" + ": " + __mbt_aa_29) } }
+    if !(collections::arr_filter(none.words(), fn(w) { w.0 == "·" }).length() == 1) { panic("assert_eq failed at station_net_node_wbtest.mbt:88: \{name}: one dot, before its round trip") }
   }
   // (short of room, the speeds go under and it stays whole)
   let t = net_case(fn(b) { station_net_line_node(b, fn() { Some(net_said) }, egress=fn() { "出口 美国" }, loc="src/sfapp/settings/station_net_node_wbtest.mbt:91:28-91:102@stillfail") }, w=200.0)
-  { let __mbt_aa_30 = t.rect_of("出口 美国") is Some(_); if !(__mbt_aa_30) { panic("assertion failed at station_net_node_wbtest.mbt:92: expected true") } }
-  { let __mbt_aa_31 = t.audit(); if !(__mbt_aa_31 == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:93") } }
+  if !(t.rect_of("出口 美国") is Some(_)) { panic("assertion failed at station_net_node_wbtest.mbt:92: expected true") }
+  if !(t.audit() == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:93") }
 }
 
 ///|
@@ -106,9 +106,9 @@ test "a network line not read yet is the made-up one, as tall as a real one" {
   let (_, _, _, rh) = collections::opt_unwrap(real.rect_of("中继"))
   let t = net_case(fn(b) { station_net_line_node(b, fn() { Option::None }, look=.Peek, loc="src/sfapp/settings/station_net_node_wbtest.mbt:100:28-100:78@stillfail") })
   let (_, _, _, sh) = collections::opt_unwrap(t.rect_of("直连"))
-  { let __mbt_aa_32 = rh; let __mbt_aa_33 = sh; if !(__mbt_aa_32 == __mbt_aa_33) { panic("assert_eq failed at station_net_node_wbtest.mbt:102") } }
-  { let __mbt_aa_34 = t.rect_of("0 ms") is Some(_); if !(__mbt_aa_34) { panic("assertion failed at station_net_node_wbtest.mbt:103: expected true") } }
-  { let __mbt_aa_35 = t.rect_of("0.0 KB/s") is Some(_); if !(__mbt_aa_35) { panic("assertion failed at station_net_node_wbtest.mbt:104: expected true") } }
+  if !(rh == sh) { panic("assert_eq failed at station_net_node_wbtest.mbt:102") }
+  if !(t.rect_of("0 ms") is Some(_)) { panic("assertion failed at station_net_node_wbtest.mbt:103: expected true") }
+  if !(t.rect_of("0.0 KB/s") is Some(_)) { panic("assertion failed at station_net_node_wbtest.mbt:104: expected true") }
 }
 
 ///|
@@ -119,13 +119,13 @@ test "a machine's card: its mark and chevron on its name's line, what is said of
   })
   let (nx, ny, _, nh) = collections::opt_unwrap(t.rect_of("studio"))
   let (sx, sy, _, _) = collections::opt_unwrap(t.rect_of("3 个会话在跑 · 2 个任务排队，还有一个很长的说明，要折到第二行才放得下"))
-  { let __mbt_aa_36 = sx; let __mbt_aa_37 = nx; if !(__mbt_aa_36 == __mbt_aa_37) { panic("assert_eq failed at station_net_node_wbtest.mbt:122") } }
-  { let __mbt_aa_38 = sy >= ny + nh; if !(__mbt_aa_38) { panic("assertion failed at station_net_node_wbtest.mbt:123: expected true") } }
-  { let __mbt_aa_39 = t.rect_of("本机") is Some(_); if !(__mbt_aa_39) { panic("assertion failed at station_net_node_wbtest.mbt:124: expected true") } }
+  if !(sx == nx) { panic("assert_eq failed at station_net_node_wbtest.mbt:122") }
+  if !(sy >= ny + nh) { panic("assertion failed at station_net_node_wbtest.mbt:123: expected true") }
+  if !(t.rect_of("本机") is Some(_)) { panic("assertion failed at station_net_node_wbtest.mbt:124: expected true") }
   t.tap(nx + 2.0, ny + nh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_40 = pressed.get(); let __mbt_aa_41 = 1; if !(__mbt_aa_40 == __mbt_aa_41) { panic("assert_eq failed at station_net_node_wbtest.mbt:127") } }
-  { let __mbt_aa_42 = t.audit(); if !(__mbt_aa_42 == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:128") } }
+  if !(pressed.get() == 1) { panic("assert_eq failed at station_net_node_wbtest.mbt:127") }
+  if !(t.audit() == []) { panic("assert_eq failed at station_net_node_wbtest.mbt:128") }
 }
 
 ///|
@@ -145,10 +145,10 @@ fn net_words_inside(t : ui::Tester, w : Double, at : String) -> Array[(String, D
         let beside = b.2 < x.2 + x.4 && x.2 < b.2 + b.4
         if !beside || b.1 + b.3 <= x.1 + 0.01 {
 
-        } else { halt::saying("\{at}: 「\{b.0}」 runs into 「\{x.0}」: \{repr_array(collections::arr_map(words, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:153:55-153:121@stillfail") }
+        } else { halt::saying("\{at}: 「\{b.0}」 runs into 「\{x.0}」: \{repr_array(collections::arr_map(words, fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4), dmath::format_double_shortest(e.5)]) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:153:55-153:121@stillfail") }
       }
     } else {
-      halt::saying("\{at}: 「\{x.0}」 laid out from \{dmath::format_double_shortest(x.1)} to \{dmath::format_double_shortest(x.1 + x.3)}, past the box's \{dmath::format_double_shortest(w)}: \{repr_array(collections::arr_map(words, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:148:7-148:112@stillfail")
+      halt::saying("\{at}: 「\{x.0}」 laid out from \{dmath::format_double_shortest(x.1)} to \{dmath::format_double_shortest(x.1 + x.3)}, past the box's \{dmath::format_double_shortest(w)}: \{repr_array(collections::arr_map(words, fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4), dmath::format_double_shortest(e.5)]) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:148:7-148:112@stillfail")
     }
   }
   collections::arr_map(words, fn(x) { (x.0, x.3) })
@@ -183,17 +183,17 @@ test "a relay named by its whole address on a phone's card: only its name cut sh
           if net_wide(laid, kept) is Some(k) && net_wide(whole, kept) is Some(k0) && (k - k0).abs() < 0.01 {
 
           } else {
-            halt::saying("\{at}: 「\{kept}」 not whole: \{repr_array(collections::arr_map(laid, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1)]) }))} (whole: \{repr_array(collections::arr_map(whole, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1)]) }))})", loc="src/sfapp/settings/station_net_node_wbtest.mbt:186:13-186:94@stillfail")
+            halt::saying("\{at}: 「\{kept}」 not whole: \{repr_array(collections::arr_map(laid, fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1)]) }))} (whole: \{repr_array(collections::arr_map(whole, fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1)]) }))})", loc="src/sfapp/settings/station_net_node_wbtest.mbt:186:13-186:94@stillfail")
           }
         }
         if net_wide(laid, path) is Some(p) && net_wide(whole, path) is Some(p0) && p < p0 {
 
           let faults = t.audit()
-          match ({ let __mbt_ap_43 = faults; if __mbt_ap_43.length() == 0 { Option::Some({
+          match ({ let xs = faults; if xs.length() == 0 { Option::Some({
 
-          }) } else { Option::None } }) { Option::Some(__mbt_gv_44) => __mbt_gv_44, Option::None => { halt::saying("\{at}: \{repr_array(collections::arr_map(faults, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:193:35-193:73@stillfail") } }
+          }) } else { Option::None } }) { Option::Some(v) => v, Option::None => { halt::saying("\{at}: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:193:35-193:73@stillfail") } }
         } else {
-          halt::saying("\{at}: its name not cut short: \{repr_array(collections::arr_map(laid, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1)]) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:190:11-190:71@stillfail")
+          halt::saying("\{at}: its name not cut short: \{repr_array(collections::arr_map(laid, fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1)]) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:190:11-190:71@stillfail")
         }
       }
     }
@@ -218,13 +218,13 @@ test "a short way of going on a narrow line is kept whole, what its round trip i
         if net_wide(laid, kept) is Some(k) && net_wide(whole, kept) is Some(k0) && (k - k0).abs() < 0.01 {
 
         } else {
-          halt::saying("\{at}: 「\{kept}」 not whole: \{repr_array(collections::arr_map(laid, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1)]) }))} (whole: \{repr_array(collections::arr_map(whole, fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1)]) }))})", loc="src/sfapp/settings/station_net_node_wbtest.mbt:215:11-215:92@stillfail")
+          halt::saying("\{at}: 「\{kept}」 not whole: \{repr_array(collections::arr_map(laid, fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1)]) }))} (whole: \{repr_array(collections::arr_map(whole, fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1)]) }))})", loc="src/sfapp/settings/station_net_node_wbtest.mbt:215:11-215:92@stillfail")
         }
       }
       let faults = t.audit()
-      match ({ let __mbt_ap_45 = faults; if __mbt_ap_45.length() == 0 { Option::Some({
+      match ({ let xs = faults; if xs.length() == 0 { Option::Some({
 
-      }) } else { Option::None } }) { Option::Some(__mbt_gv_46) => __mbt_gv_46, Option::None => { halt::saying("\{at}: \{repr_array(collections::arr_map(faults, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:219:33-219:71@stillfail") } }
+      }) } else { Option::None } }) { Option::Some(v) => v, Option::None => { halt::saying("\{at}: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:219:33-219:71@stillfail") } }
     }
   }
 }
@@ -252,7 +252,7 @@ test "live upload/download speed ticks keep ↑ and ↓ positions steady across 
         }
       })
       let make_net = fn(up : String, down : String) -> codec::Json {
-        codec::Json::Object(({ let __mbt_pairs_275_22 : Array[(String, codec::Json)] = [("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("23 ms")), ("level", codec::Json::String("ok"))]))), ("up", codec::Json::String(up)), ("down", codec::Json::String(down))]; collections::ordered_map_from_array(__mbt_pairs_275_22) }))
+        codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("23 ms")), ("level", codec::Json::String("ok"))]))), ("up", codec::Json::String(up)), ("down", codec::Json::String(down))]; collections::ordered_map_from_array(pairs) }))
       }
       let live = signals::signal(make_net(samples[0].0, samples[0].1))
       let t = ui::Tester::new(fn(_c) { }, w=600.0, h=400.0, platform=platform, loc="src/sfapp/settings/station_net_node_wbtest.mbt:283:15-283:72@stillfail")
@@ -300,13 +300,13 @@ test "live upload/download speed ticks keep ↑ and ↓ positions steady across 
 
                   let _ = net_words_inside(t, w, at)
                   let faults = t.audit()
-                  match ({ let __mbt_ap_47 = faults; if __mbt_ap_47.length() == 0 { Option::Some({
+                  match ({ let xs = faults; if xs.length() == 0 { Option::Some({
 
                     let outgrown = t.fixed_outgrown()
-                    match ({ let __mbt_ap_48 = outgrown; if __mbt_ap_48.length() == 0 { Option::Some({
+                    match ({ let arr = outgrown; if arr.length() == 0 { Option::Some({
 
-                    }) } else { Option::None } }) { Option::Some(__mbt_gv_49) => __mbt_gv_49, Option::None => { halt::saying("\{at}: fixed_outgrown \{repr_array(collections::arr_map(outgrown, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:335:37-335:92@stillfail") } }
-                  }) } else { Option::None } }) { Option::Some(__mbt_gv_50) => __mbt_gv_50, Option::None => { halt::saying("\{at}: \{repr_array(collections::arr_map(faults, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:333:35-333:73@stillfail") } }
+                    }) } else { Option::None } }) { Option::Some(v) => v, Option::None => { halt::saying("\{at}: fixed_outgrown \{repr_array(collections::arr_map(outgrown, fn(x) { utf16::debug_quote(x) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:335:37-335:92@stillfail") } }
+                  }) } else { Option::None } }) { Option::Some(v) => v, Option::None => { halt::saying("\{at}: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}", loc="src/sfapp/settings/station_net_node_wbtest.mbt:333:35-333:73@stillfail") } }
                 } else {
                   halt::saying("\{at}: down rate x=\{dmath::format_double_shortest(dsx)} drifted from \{dmath::format_double_shortest(ds0x)} or detached from ↓ (\{dmath::format_double_shortest(d0x + d0w)})", loc="src/sfapp/settings/station_net_node_wbtest.mbt:329:11-329:107@stillfail")
                 }

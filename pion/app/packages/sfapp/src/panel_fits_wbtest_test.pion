@@ -51,10 +51,10 @@ test "panel fits, 大屏 keyboard and mouse: as wide as its words as they change
   t.run_for(ui::move_most_ms)
   out.push("\{before} | wheel: \{ui::list_text(collections::arr_map(row0(), ui::rect_text))}")
   drawn.push(tree_said(.Dialog, "面板") is Some(_))
-  { let __mbt_aa_1 = drawn; let __mbt_aa_2 = Array::make(drawn.length(), true); if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at panel_fits_wbtest.mbt:53") } }
-  { let __mbt_aa_3 = out; let __mbt_aa_4 : String = (
+  if !(drawn == Array::make(drawn.length(), true)) { panic("assert_eq failed at panel_fits_wbtest.mbt:53") }
+  inspect_eq(repr_array(collections::arr_map(out, fn(e) { utf16::debug_quote(e) })), (
     #|["plain 3: dialog Some((600, 106, 70, 64)) title [(622, 118, 26, 20)] words [(606, 142, 58, 22)] button None end None", "plain 38: dialog Some((600, 106, 400, 86)) title [(622, 118, 356, 20)] words [(606, 142, 388, 44)] button None end None", "plain 8: dialog Some((600, 106, 124, 64)) title [(622, 118, 80, 20)] words [(606, 142, 112, 22)] button None end None", "plain 3: dialog Some((600, 106, 70, 64)) title [(622, 118, 26, 20)] words [(606, 142, 58, 22)] button None end None", "foot 3: dialog Some((600, 106, 70, 106)) title [(622, 118, 26, 20)] words [(606, 142, 58, 22)] button Some((608, 172, 54, 32)) end None", "foot 38: dialog Some((600, 106, 400, 128)) title [(622, 118, 356, 20)] words [(606, 142, 388, 44)] button Some((938, 194, 54, 32)) end None", "foot 8: dialog Some((600, 106, 124, 106)) title [(622, 118, 80, 20)] words [(606, 142, 112, 22)] button Some((662, 172, 54, 32)) end None", "foot 3: dialog Some((600, 106, 70, 106)) title [(622, 118, 26, 20)] words [(606, 142, 58, 22)] button Some((608, 172, 54, 32)) end None", "narrow 3: dialog Some((600, 106, 70, 64)) title [(622, 118, 26, 20)] words [(606, 142, 58, 22)] button None end None", "narrow 38: dialog Some((600, 106, 200, 108)) title [(622, 118, 156, 20)] words [(606, 142, 188, 66)] button None end None", "narrow 8: dialog Some((600, 106, 124, 64)) title [(622, 118, 80, 20)] words [(606, 142, 112, 22)] button None end None", "narrow 3: dialog Some((600, 106, 70, 64)) title [(622, 118, 26, 20)] words [(606, 142, 58, 22)] button None end None", "column: dialog (600, 90, 70, 402) row0 [(606, 126, 58, 22)] | wheel: [(606, 6, 58, 22)]"]
-  ); inspect_eq(repr_array(collections::arr_map(__mbt_aa_3, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) })), __mbt_aa_4, "panel_fits_wbtest.mbt:54") }
+  ), "panel_fits_wbtest.mbt:54")
 }
 
 ///|
@@ -69,7 +69,7 @@ test "panel fits, the model's (model_pop): where it is, its models and how hard 
     // past, not the one picked)
     let runs_on = if mode == "newchat-model" { "Opus 5.5 · High" } else { "DeepSeek V4.1 Flash · DSH · High" }
     let on = t.get(.Button, label=runs_on)
-    { let __mbt_aa_5 = wholly_in_view(t, on.rect); let __mbt_aa_6 : String = "\{mode}: \{runs_on} at \{repr_tuple([dmath::format_double_shortest(on.rect.0), dmath::format_double_shortest(on.rect.1), dmath::format_double_shortest(on.rect.2), dmath::format_double_shortest(on.rect.3)])} out of view"; if !(__mbt_aa_5) { panic("assertion failed at panel_fits_wbtest.mbt:86: " + __mbt_aa_6) } }
+    if !(wholly_in_view(t, on.rect)) { panic("assertion failed at panel_fits_wbtest.mbt:86: \{mode}: \{runs_on} at \{repr_tuple([dmath::format_double_shortest(on.rect.0), dmath::format_double_shortest(on.rect.1), dmath::format_double_shortest(on.rect.2), dmath::format_double_shortest(on.rect.3)])} out of view") }
     drawn.push(tree_said(.Dialog, collections::opt_map(t.query(.Dialog), fn(s) { s.label }).unwrap_or("")) is Some(_))
     if mode == "newchat-crowded-model" {
       for label in ["Low", "Max"] {
@@ -79,8 +79,8 @@ test "panel fits, the model's (model_pop): where it is, its models and how hard 
       }
     }
   }
-  { let __mbt_aa_7 = out; let __mbt_aa_8 : String = (
+  inspect_eq(repr_array(collections::arr_map(out, fn(x) { utf16::debug_quote(x) })), (
     #|["newchat-model: dialog Some((650, 136, 343, 390)) opus Some((656, 172, 179, 36)) high Some((876, 246, 111, 36))", "newchat-tall-model: dialog Some((650, 62, 520, 464)) opus Some((656, -50, 350, 36)) high Some((1047, 209, 117, 36))", "newchat-crowded-model: dialog Some((650, 75.5, 389, 450.5)) opus Some((656, 27.5, 245, 36)) high Some((942, 185.5, 91, 36))", "newchat-crowded-model Low: dialog Some((650, 75.5, 389, 450.5)) high Some((942, 185.5, 91, 36))", "newchat-crowded-model Max: dialog Some((650, 75.5, 389, 450.5)) high Some((942, 185.5, 91, 36))"]
-  ); inspect_eq(repr_array(collections::arr_map(__mbt_aa_7, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) })), __mbt_aa_8, "panel_fits_wbtest.mbt:96") }
-  { let __mbt_aa_9 = drawn; let __mbt_aa_10 = [true, true, true]; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at panel_fits_wbtest.mbt:105") } }
+  ), "panel_fits_wbtest.mbt:96")
+  if !(drawn == [true, true, true]) { panic("assert_eq failed at panel_fits_wbtest.mbt:105") }
 }

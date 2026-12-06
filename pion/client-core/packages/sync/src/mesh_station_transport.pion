@@ -267,8 +267,9 @@ pub fn MeshStationTransport::way(self : MeshStationTransport) -> Option[(Option[
   }
 }
 
-/// The current link's figures (`wire.net`, `#sampleNet`): its way, round trip, bytes and packets (`Link::net`) and
-/// today's bytes to the station (`Mesh::today`); none without a usable link.
+/// The current link's figures (`wire.net`, `#sampleNet`): its way, round trip, bytes and packets (`Link::net`),
+/// today's bytes to the station (`Mesh::today`) and where it said it is on its LAN (`Mesh::lan`, `mesh.ts` `net`'s
+/// `lan`); none without a usable link.
 pub fn MeshStationTransport::net(self : MeshStationTransport) -> Option[base_codec::Json] {
   if self.closed {
     return None
@@ -285,6 +286,16 @@ pub fn MeshStationTransport::net(self : MeshStationTransport) -> Option[base_cod
     }
     None => base_codec::json_null()
   }
+  let lan : Array[base_codec::Json] = []
+  match self.mesh_inst {
+    Some(m) => {
+      let said = m.lan(self.config.peer_id, link_scope=self.config.link_scope)
+      for i in 0..<said.length() {
+        lan.push(base_codec::json_str(said[i]))
+      }
+    }
+    None => ()
+  }
   let opt = fn(s : Option[String]) -> base_codec::Json { match s { Some(v) => base_codec::json_str(v); None => base_codec::json_null() } }
   Some(base_codec::json_obj([
     ("path", opt(n.path)),
@@ -300,6 +311,7 @@ pub fn MeshStationTransport::net(self : MeshStationTransport) -> Option[base_cod
       },
     ),
     ("today", today),
+    ("lan", base_codec::json_arr(lan)),
   ]))
 }
 

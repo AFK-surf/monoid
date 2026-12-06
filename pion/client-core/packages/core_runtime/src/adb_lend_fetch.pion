@@ -25,7 +25,7 @@ fn adb_fetch_word(j : base_codec::Json, field : String) -> String {
 fn adb_fetch_number(j : base_codec::Json, field : String) -> Option[Int64] {
   match base_codec::json_get(j, field) {
     Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n == n.to_int64().to_double() =>
-      Some(n.to_int64())
+    Some(n.to_int64())
     _ => None
   }
 }
@@ -53,11 +53,11 @@ fn adb_fetch_reverse_k(run : AdbLendRun, stream : mesh::Inbound, resources : eff
   adb_fetch_stage_k(fetch, -1L, Bytes::new(0), fn(result : effect::Exit[Result[(String, Int64), String]]) -> Unit {
     match result {
       effect::Exit::Succeeded(Ok((path, had))) if had > 0L && had <= fetch.size =>
-        adb_fetch_part_k(fetch, had, path, done)
+      adb_fetch_part_k(fetch, had, path, done)
       effect::Exit::Succeeded(Ok(_)) =>
-        adb_fetch_stage_k(fetch, 0L, Bytes::new(0), fn(wrote : effect::Exit[Result[(String, Int64), String]]) -> Unit {
-          adb_fetch_staged_k(fetch, 0L, 0L, wrote, done)
-        })
+      adb_fetch_stage_k(fetch, 0L, Bytes::new(0), fn(wrote : effect::Exit[Result[(String, Int64), String]]) -> Unit {
+        adb_fetch_staged_k(fetch, 0L, 0L, wrote, done)
+      })
       _ => adb_fetch_staged_k(fetch, 0L, 0L, result, done)
     }
   })

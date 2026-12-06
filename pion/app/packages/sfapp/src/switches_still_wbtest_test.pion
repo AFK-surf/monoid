@@ -69,7 +69,7 @@ import "view"
 /// but for the answer of a call whose answer nobody reads.
 fn switch_heard_of(m : String) -> Unit {
   if m.starts_with("out ") {
-    let j = match codec::parse_json(utf16::substr(m, start=4, end=utf16::len(m))) { Ok(__mbt_ok_451) => __mbt_ok_451, Err(_) => return }
+    let j = match codec::parse_json(utf16::substr(m, start=4, end=utf16::len(m))) { Ok(v) => v, Err(_) => return }
     guard j is codec::Json::Object(o) && collections::ordered_map_get_mapkey(o, "id") is Some(codec::Json::Number(n, _)) else { return }
     if collections::ordered_map_contains_mapkey(o, "subscribe") || collections::ordered_map_contains_mapkey(o, "call") {
       switch_asked.push(n.to_int())
@@ -77,7 +77,7 @@ fn switch_heard_of(m : String) -> Unit {
     return
   }
   guard m.starts_with("in ") else { return }
-  let j = match codec::parse_json(utf16::substr(m, start=3, end=utf16::len(m))) { Ok(__mbt_ok_453) => __mbt_ok_453, Err(_) => return }
+  let j = match codec::parse_json(utf16::substr(m, start=3, end=utf16::len(m))) { Ok(v) => v, Err(_) => return }
   guard j is codec::Json::Object(o) && collections::ordered_map_get_mapkey(o, "id") is Some(codec::Json::Number(n, _)) else { return }
   // (the answer of a call nobody reads (@core.Client::call: no on_done) runs nothing and builds nothing: no answer
   // that changes what is seen, said or not)
@@ -158,7 +158,7 @@ fn switch_top() -> String {
 /// and swept at rest by corners_wbtest (corner_modes); share-card-dark, another theme, is kept.
 fn switches_share_left(mode : String) -> Bool {
   let kept = ["poster", "senren-adv", "senren-affection"]
-  collections::arr_iter(({ let __mbt_sl_1 = sfpages::share_look_keys(); collections::array_slice_clamp(__mbt_sl_1, 1, __mbt_sl_1.length()) })).any(fn(k) { mode == "share-card-" + k && !kept.contains(k) })
+  collections::arr_iter(({ let xs = sfpages::share_look_keys(); collections::array_slice_clamp(xs, 1, xs.length()) })).any(fn(k) { mode == "share-card-" + k && !kept.contains(k) })
 }
 
 ///|
@@ -255,13 +255,12 @@ fn switch_places(t : ui::Tester) -> collections::OrderedMap[String, (Double, Dou
   let over : Array[Bool] = Array::make(n, false)
   let done : Array[Bool] = Array::make(n, false)
   // (what holds node `i` cuts it to, as (x0, y0, x1, y1), and whether one of its holders shows over the page)
-  let __mbt_cap_1_all = all; let __mbt_cap_1_cut = cut; let __mbt_cap_1_done = done; let __mbt_cap_1_n = n; let __mbt_cap_1_over = over; ()
   let out : collections::OrderedMap[String, (Double, Double, Double, Double)] = collections::ordered_map_new()
   for i, node in all {
     if node.label == "" || node.hidden || switch_over_page(node) {
       continue
     }
-    __mbt_local_switch_places_held_1(__mbt_cap_1_all, __mbt_cap_1_cut, __mbt_cap_1_done, __mbt_cap_1_n, __mbt_cap_1_over, i)
+    switch_places_held(all, cut, done, n, over, i)
     if over[i] {
       continue
     }
@@ -369,7 +368,7 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
     // last crumb of its eased end (a part's way out rising its last hundredths of a point as it fades, let go of the
     // frame after: one change to its end, not one more as it goes); only what a layout's sums leave over is none)
     let mut going = false
-    { let __mbt_mit_375 = collections::ordered_map_iter_lazy(here); while true { match (__mbt_mit_375.next)() { Some((k, r)) => {
+    { let it = collections::ordered_map_iter_lazy(here); while true { match (it.next)() { Some((k, r)) => {
       if collections::ordered_map_contains_mapkey(skip, k) {
         continue
       }
@@ -385,7 +384,7 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
         Option::None => what.push("\{k} came \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])}")
       }
     }, None => break } } }
-    { let __mbt_mit_393 = collections::ordered_map_iter_lazy(last); while true { match (__mbt_mit_393.next)() { Some((k, r)) => {
+    { let it = collections::ordered_map_iter_lazy(last); while true { match (it.next)() { Some((k, r)) => {
       if !collections::ordered_map_contains_mapkey(skip, k) && !collections::ordered_map_contains_mapkey(here, k) {
         what.push("\{k} gone \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])}")
       }
@@ -522,7 +521,7 @@ fn switches_walk(mode : String, s : Screen, ms : Double, found : collections::Or
             continue
           }
           t.ways_set_out() |> ignore
-          let (from, changes) = switch_measure(t, fn() { t.tap(ox, oy) }, ({ let __mbt_pairs_549_75 : Array[(String, Bool)] = [(own, true)]; collections::ordered_map_from_array(__mbt_pairs_549_75) }), top, ms)
+          let (from, changes) = switch_measure(t, fn() { t.tap(ox, oy) }, ({ let pairs : Array[(String, Bool)] = [(own, true)]; collections::ordered_map_from_array(pairs) }), top, ms)
           switch_leaks(at)
           if switch_top() != top {
             halt::println(("SWITCHES_LEFT \{at}").to_string())
@@ -539,7 +538,7 @@ fn switches_walk(mode : String, s : Screen, ms : Double, found : collections::Or
           continue
         }
         let menu : collections::OrderedMap[String, Bool] = collections::ordered_map_from_array([(own, true)])
-        { let __mbt_mit_548 = collections::ordered_map_iter_lazy(switch_places(t)); while true { match (__mbt_mit_548.next)() { Some((k, _)) => {
+        { let iter = collections::ordered_map_iter_lazy(switch_places(t)); while true { match (iter.next)() { Some((k, _)) => {
           if !collections::ordered_map_contains_mapkey(shut, k) {
             menu.set(k, true)
           }
@@ -586,7 +585,7 @@ fn switches_walk(mode : String, s : Screen, ms : Double, found : collections::Or
         }
       } else {
         t.ways_set_out() |> ignore
-        let (from, changes) = switch_measure(t, fn() { t.tap(px, py) }, ({ let __mbt_pairs_613_73 : Array[(String, Bool)] = [(own, true)]; collections::ordered_map_from_array(__mbt_pairs_613_73) }), top, ms)
+        let (from, changes) = switch_measure(t, fn() { t.tap(px, py) }, ({ let pairs : Array[(String, Bool)] = [(own, true)]; collections::ordered_map_from_array(pairs) }), top, ms)
         switch_leaks(at)
         if switch_top() != top {
           halt::println(("SWITCHES_LEFT \{at}").to_string())
@@ -616,7 +615,7 @@ fn switches_walk(mode : String, s : Screen, ms : Double, found : collections::Or
 /// did not walk is another test's.
 fn switches_against_known(walked : Array[String], found : collections::OrderedMap[String, Int]) -> Array[String] {
   let out = []
-  { let __mbt_mit_625 = collections::ordered_map_iter_lazy(found); while true { match (__mbt_mit_625.next)() { Some((row, n)) => {
+  { let it = collections::ordered_map_iter_lazy(found); while true { match (it.next)() { Some((row, n)) => {
     match collections::ordered_map_get_mapkey(switches_known, row) {
       Option::None => out.push("\{row}: changes \{n} times, and has no row in switches_known (a press changes once: mend it)")
       Some(k) if n > k => out.push("\{row}: changes \{n} times, more than its row's \{k} (a press changes once: mend it)")
@@ -624,7 +623,7 @@ fn switches_against_known(walked : Array[String], found : collections::OrderedMa
       Some(_) => ()
     }
   }, None => break } } }
-  { let __mbt_mit_636 = collections::ordered_map_iter_lazy(switches_known); while true { match (__mbt_mit_636.next)() { Some((row, k)) => {
+  { let it = collections::ordered_map_iter_lazy(switches_known); while true { match (it.next)() { Some((row, k)) => {
     if collections::arr_iter(walked).any(fn(w) { row.starts_with(w) }) && !collections::ordered_map_contains_mapkey(found, row) {
       out.push("\{row}: changes once at most now, its row says \{k}: take its row out of switches_known")
     }
@@ -656,7 +655,7 @@ fn switches_part(part : Int, parts : Int) -> Unit {
   }
   let said = switches_against_known(walked, found)
   if said.length() > 0 {
-    { let __mbt_aa_2 = "switches still against switches_known:\n" + said.join("\n"); panic("abort: fail at switches_still_wbtest.mbt:683: " + __mbt_aa_2) }
+    panic("abort: fail at switches_still_wbtest.mbt:683: switches still against switches_known:\n" + said.join("\n"))
   }
 }
 
@@ -2279,20 +2278,20 @@ fn switch_leaks(at : String) -> Unit {
     halt::saying("switches still: \{at} left \{left.join(", ")}", loc="src/sfapp/switches_still_wbtest.mbt:2304:5-2304:66@stillfail")
   }
 }
-fn __mbt_local_switch_places_held_1(__mbt_cap_1_all : Array[ui::SemNode], __mbt_cap_1_cut : Array[(Double, Double, Double, Double)], __mbt_cap_1_done : Array[Bool], __mbt_cap_1_n : Int, __mbt_cap_1_over : Array[Bool], i : Int) -> Unit {
-  if __mbt_cap_1_done[i] {
+fn switch_places_held(all : Array[ui::SemNode], cut : Array[(Double, Double, Double, Double)], done : Array[Bool], n : Int, over : Array[Bool], i : Int) -> Unit {
+  if done[i] {
     return
   }
-  __mbt_cap_1_done[i] = true
-  let up = __mbt_cap_1_all[i].parent
-  if up < 0 || up >= __mbt_cap_1_n || up == i {
-    __mbt_cap_1_cut[i] = (-1.0e18, -1.0e18, 1.0e18, 1.0e18)
+  done[i] = true
+  let up = all[i].parent
+  if up < 0 || up >= n || up == i {
+    cut[i] = (-1.0e18, -1.0e18, 1.0e18, 1.0e18)
     return
   }
-  __mbt_local_switch_places_held_1(__mbt_cap_1_all, __mbt_cap_1_cut, __mbt_cap_1_done, __mbt_cap_1_n, __mbt_cap_1_over, up)
-  let p = __mbt_cap_1_all[up]
+  switch_places_held(all, cut, done, n, over, up)
+  let p = all[up]
   let (px, py, pw, ph) = p.rect
-  let (a0, b0, a1, b1) = __mbt_cap_1_cut[up]
-  __mbt_cap_1_cut[i] = (collections::cmp_maximum(a0, px), collections::cmp_maximum(b0, py), collections::cmp_minimum(a1, px + pw), collections::cmp_minimum(b1, py + ph))
-  __mbt_cap_1_over[i] = __mbt_cap_1_over[up] || switch_over_page(p)
+  let (a0, b0, a1, b1) = cut[up]
+  cut[i] = (collections::cmp_maximum(a0, px), collections::cmp_maximum(b0, py), collections::cmp_minimum(a1, px + pw), collections::cmp_minimum(b1, py + ph))
+  over[i] = over[up] || switch_over_page(p)
 }

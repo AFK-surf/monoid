@@ -201,7 +201,7 @@ fn rs_let_go(t : ui::Tester, s : (String, Double, Double, Int)) -> Unit {
 /// happens; the file and the quote added only `with_cards` (chat_nodes_read_stays_composer_file_wbtest's, left out of
 /// the blocks here).
 fn rs_composer(s : (String, Double, Double, Int), late : Double, at_end : Bool, with_cards? : Bool) -> Array[String] {
-  let with_cards = match with_cards { Some(__mbt_v) => __mbt_v, None => true }
+  let with_cards = match with_cards { Some(v) => v, None => true }
 
   let out : Array[String] = []
   let (t, src, k) = rs_open(s, skip=true)
@@ -248,62 +248,62 @@ fn rs_composer(s : (String, Double, Double, Int), late : Double, at_end : Bool, 
 
 ///|
 test "read up on a chat's page made as nodes, 小屏, the core 0 ms late: the composer given the focus, a second and third line, and let go; the message read stays where it is in every frame" {
-  { let __mbt_aa_1 = rs_composer(long_screens[0], 0.0, false, with_cards=false); if !(__mbt_aa_1 == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:248") } }
+  if !(rs_composer(long_screens[0], 0.0, false, with_cards=false) == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:248") }
 }
 
 ///|
 test "read up on a chat's page made as nodes, 小屏, the core 120 ms late: the composer given the focus, a second and third line, and let go; the message read stays where it is in every frame" {
-  { let __mbt_aa_2 = rs_composer(long_screens[0], 120.0, false, with_cards=false); if !(__mbt_aa_2 == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:253") } }
+  if !(rs_composer(long_screens[0], 120.0, false, with_cards=false) == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:253") }
 }
 
 ///|
 test "read up on a chat's page made as nodes, 小屏, the core 400 ms late: the composer given the focus, a second and third line, and let go; the message read stays where it is in every frame" {
-  { let __mbt_aa_3 = rs_composer(long_screens[0], 400.0, false, with_cards=false); if !(__mbt_aa_3 == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:258") } }
+  if !(rs_composer(long_screens[0], 400.0, false, with_cards=false) == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:258") }
 }
 
 ///|
 test "read up on a chat's page made as nodes, 大屏, the core 0 ms late: the composer let go of and given the focus, a second and third line, and let go; the message read stays where it is in every frame" {
-  { let __mbt_aa_4 = rs_composer(long_screens[1], 0.0, false, with_cards=false); if !(__mbt_aa_4 == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:263") } }
+  if !(rs_composer(long_screens[1], 0.0, false, with_cards=false) == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:263") }
 }
 
 ///|
 test "read up on a chat's page made as nodes, 大屏, the core 120 ms late: the composer let go of and given the focus, a second and third line, and let go; the message read stays where it is in every frame" {
-  { let __mbt_aa_5 = rs_composer(long_screens[1], 120.0, false, with_cards=false); if !(__mbt_aa_5 == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:268") } }
+  if !(rs_composer(long_screens[1], 120.0, false, with_cards=false) == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:268") }
 }
 
 ///|
 test "read up on a chat's page made as nodes, 大屏, the core 400 ms late: the composer let go of and given the focus, a second and third line, and let go; the message read stays where it is in every frame" {
-  { let __mbt_aa_6 = rs_composer(long_screens[1], 400.0, false, with_cards=false); if !(__mbt_aa_6 == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:273") } }
+  if !(rs_composer(long_screens[1], 400.0, false, with_cards=false) == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:273") }
 }
 
 ///|
 test "at the end of a chat's page made as nodes, 小屏, the core 0 ms late: the composer given the focus, a second and third line, and let go; the last row still or up by what the composer grew, the composer never over it nor further from it" {
-  { let __mbt_aa_7 = rs_composer(long_screens[0], 0.0, true, with_cards=false); if !(__mbt_aa_7 == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:278") } }
+  if !(rs_composer(long_screens[0], 0.0, true, with_cards=false) == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:278") }
 }
 
 ///|
 test "at the end of a chat's page made as nodes, 小屏, the core 120 ms late: the composer given the focus, a second and third line, and let go; the last row still or up by what the composer grew, the composer never over it nor further from it" {
-  { let __mbt_aa_8 = rs_composer(long_screens[0], 120.0, true, with_cards=false); if !(__mbt_aa_8 == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:283") } }
+  if !(rs_composer(long_screens[0], 120.0, true, with_cards=false) == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:283") }
 }
 
 ///|
 test "at the end of a chat's page made as nodes, 小屏, the core 400 ms late: the composer given the focus, a second and third line, and let go; the last row still or up by what the composer grew, the composer never over it nor further from it" {
-  { let __mbt_aa_9 = rs_composer(long_screens[0], 400.0, true, with_cards=false); if !(__mbt_aa_9 == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:288") } }
+  if !(rs_composer(long_screens[0], 400.0, true, with_cards=false) == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:288") }
 }
 
 ///|
 test "at the end of a chat's page made as nodes, 大屏, the core 0 ms late: the composer let go of and given the focus, a second and third line, and let go; the last row still or up by what the composer grew, the composer never over it nor further from it" {
-  { let __mbt_aa_10 = rs_composer(long_screens[1], 0.0, true, with_cards=false); if !(__mbt_aa_10 == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:293") } }
+  if !(rs_composer(long_screens[1], 0.0, true, with_cards=false) == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:293") }
 }
 
 ///|
 test "at the end of a chat's page made as nodes, 大屏, the core 120 ms late: the composer let go of and given the focus, a second and third line, and let go; the last row still or up by what the composer grew, the composer never over it nor further from it" {
-  { let __mbt_aa_11 = rs_composer(long_screens[1], 120.0, true, with_cards=false); if !(__mbt_aa_11 == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:298") } }
+  if !(rs_composer(long_screens[1], 120.0, true, with_cards=false) == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:298") }
 }
 
 ///|
 test "at the end of a chat's page made as nodes, 大屏, the core 400 ms late: the composer let go of and given the focus, a second and third line, and let go; the last row still or up by what the composer grew, the composer never over it nor further from it" {
-  { let __mbt_aa_12 = rs_composer(long_screens[1], 400.0, true, with_cards=false); if !(__mbt_aa_12 == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:303") } }
+  if !(rs_composer(long_screens[1], 400.0, true, with_cards=false) == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:303") }
 }
 
 ///|
@@ -334,5 +334,5 @@ test "a chat's page made as nodes, on 小屏: the keyboard coming up and going, 
   rs_skip(t, k, rs_watch_ms)
   rs_push(broken, rs_end_held(t, k, "the keyboard up", up(t)))
   rs_push(broken, rs_end_held(t, k, "the keyboard down", down(t)))
-  { let __mbt_aa_13 = broken; if !(__mbt_aa_13 == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:334") } }
+  if !(broken == []) { panic("assert_eq failed at chat_nodes_read_stays_composer_wbtest.mbt:334") }
 }

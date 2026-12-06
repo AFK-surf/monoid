@@ -193,7 +193,7 @@ pub fn ClientCore::answer_chats_topic(
     let running = match present::cj_num(part, "running") { Some(n) => n.to_int(); None => brief.running }
     briefs.push(views::StationBrief::{ ..brief, running })
   }
-  let marks = self.viewer_marks.with_station_slack_users(row_parts)
+  let marks = self.viewer_marks.with_station_slack_users(row_parts).with_members(self.live_members(ws_scope))
   let working : Array[String] = []
   let unknown : Array[String] = []
   let move_parts = base_codec::json_obj(moves)
@@ -285,9 +285,24 @@ pub fn ClientCore::answer_chat_topic(
   for_sub : Bool = true,
   attend_session : Option[String] = None,
 ) -> Option[protocol::CoreEvent] {
-  // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`)
-  match self.answer_chat_view(id, topic, host, for_sub=for_sub, attend_session=attend_session) {
-    Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, self.with_chat_tabs(present::chat_known_runtime_agents(v), topic), extra))
+  // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`; then as it goes
+  // out, `output.ts` `shape`: its agents' jobs left out of a compact one, `compactChat`, what `present.ts` puts in it)
+  self.attention_asked = Map::new()
+  let made = self.answer_chat_view(id, topic, host, for_sub=for_sub, attend_session=attend_session)
+  let asked = self.attention_asked
+  self.attention_asked = Map::new()
+  match made {
+    Some(protocol::CoreEvent::Value(i, v0, extra)) => {
+      // (its agents' attention of now where the page is made of something else: `views.ts` `agent` runs as it does)
+      let v = self.chat_attention_again(topic, v0, asked, host)
+      let tabbed = self.with_chat_tabs(present::chat_known_runtime_agents(v), topic)
+      let compact = topic.param("compact") is Some(base_codec::Json::Bool(true))
+      let station = match topic.param("station") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+        _ => self.station
+      }
+      Some(protocol::CoreEvent::Value(i, self.chat_shown_out(if compact { views::compact_chat_json(tabbed) } else { tabbed }, station, host, topic=Some(topic)), extra))
+    }
     other => other
   }
 }
@@ -364,10 +379,6 @@ fn ClientCore::answer_chat_view(
     }
     _ => ()
   }
-  let compact = match topic.param("compact") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
   let online = self.chat_online(host, final_st)
   let window = self.chat_sub_window(id, final_st, eff_th, final_sess)
   match eff_th {
@@ -397,7 +408,7 @@ fn ClientCore::answer_chat_view(
     final_st,
     eff_th,
     final_sess,
-    compact,
+    false,
     host.viewer_email,
     host.now_ms,
     rows=window.rows,
@@ -535,6 +546,20 @@ fn ClientCore::chat_profile_reader(self : ClientCore, station : String, part : b
   }
 }
 
+/// When a chat's agent's attention was made (`views.ts` `agent`, called as the chat's view is made, reading
+/// `host.nowMs()`): as it was made while what it is made of is the same; of `now` as that changes. The page made again
+/// of something else makes it again of now too (`chat_attention_again`).
+fn ClientCore::attention_made_at(self : ClientCore, station : String, raw : base_codec::Json, overview : base_codec::Json, now : Int64) -> Int64 {
+  let key = station + "\u{1}" + present::cj_text(raw, "key").unwrap_or("")
+  let of = base_codec::json_stringify(raw) + "\u{1}" + base_codec::json_stringify(overview)
+  match self.attention_made.get(key) {
+    Some((was, at)) => if was == of { return at }
+    None => if self.attention_made.length() >= 256 { self.attention_made.clear() }
+  }
+  self.attention_made.set(key, (of, now))
+  now
+}
+
 fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost, part : base_codec::Json, profile : (String) -> base_codec::Json) -> views::ChatReads {
   let c = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
   let held_members : Array[Array[base_codec::Json]] = []
@@ -554,7 +579,9 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
         Some(id) if present::cj_is_obj(part) => present::cj_with(part, "profiles", base_codec::json_arr([profile(id)]))
         _ => part
       }
-      present::chat_agent_overview_parts(overview, raw, connect, c, profile_by_id=Some(profile))
+      let made = self.attention_made_at(station, raw, overview, c.now)
+      self.attention_asked.set(present::cj_text(raw, "key").unwrap_or(""), AttentionAsked::{ station, raw, overview, connect, part })
+      present::chat_agent_overview_parts(overview, raw, connect, c, profile_by_id=Some(profile), attention_now=Some(made))
     },
     agy_text: fn(path : String) -> Option[String] { self.agy_text_of(station, path) },
     agy_wanted: fn(path : String, key : Option[String]) -> Unit { self.agy_text_wanted(station, path, key) },
@@ -631,7 +658,7 @@ fn ClientCore::answer_pending_chat_topic(
         if compact {
           params.push(("compact", base_codec::json_bool(true)))
         }
-        return match self.answer_chat_topic(id, protocol::Topic::{ name: "chat", params }, host, attend_session=Some(key)) {
+        return match self.answer_chat_view(id, protocol::Topic::{ name: "chat", params }, host, attend_session=Some(key)) {
           Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
           other => other
         }
@@ -646,7 +673,7 @@ fn ClientCore::answer_pending_chat_topic(
       if compact {
         params.push(("compact", base_codec::json_bool(true)))
       }
-      match self.answer_chat_topic(id, protocol::Topic::{ name: "chat", params }, host, attend_session=Some(key)) {
+      match self.answer_chat_view(id, protocol::Topic::{ name: "chat", params }, host, attend_session=Some(key)) {
         Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
         other => other
       }
@@ -664,7 +691,7 @@ fn ClientCore::answer_pending_chat_topic(
         op.failed_code,
         host.viewer_email,
         host.now_ms,
-        compact=compact,
+        compact=false,
         utc_offset_min=host.utc_offset_min,
         lang=host.lang,
         online=self.chat_online(host, st),
@@ -742,16 +769,19 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
           item
         })
       }
+      // (its words and the messages found only where messages are asked: `views.ts` `chatSearch`, the rest its shape's
+      // empty lists)
       let mut found = base_codec::json_arr([])
+      let mut said = base_codec::json_arr([])
       if messages > 0 {
         let local = self.with_local_search_messages(j, topic, ws_scope, briefs, words, messages, only_station=station)
         found = present::cj_at(local, "messages")
+        said = present::cj_at(j, "words")
       }
       let value = base_codec::json_obj([
-        ("items", base_codec::json_arr(items)), ("words", present::cj_at(j, "words")), ("messages", found),
+        ("items", base_codec::json_arr(items)), ("words", said), ("messages", found),
       ])
-      self.search_track_times(id, value, active)
-      return Some(protocol::CoreEvent::Value(id, value, None))
+      return Some(protocol::CoreEvent::Value(id, self.search_out(id, value, active), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
@@ -777,11 +807,9 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
     if views::station_on(station) { online += 1 }
   }
   let errors : Array[base_codec::Json] = []
-  let mut reading = false
   for station in briefs {
     match self.archives.get(station.address) {
       Some(slot) => {
-        reading = reading || slot.reading
         match slot.failure {
           Some(message) => {
             let text = if online > 1 {
@@ -800,8 +828,10 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
   match views::project_archive(
     self.db, ws_scope, briefs, self.choose_now(),
     counts=self.rows_memo.archive_counts, query=q, limit=lim,
-    tz_offset_ms=self.utc_offset_min.to_int64() * 60000L, lang=self.lang, reading=reading, errors=errors,
-    may_read=fn(st) { self.archive_rows_confirmed(st) },
+    offset_at=fn(at : Int64) -> Int { match self.utc_offset_at { Some(f) => f(at); None => self.utc_offset_min } },
+    lang=self.lang, errors=errors,
+    archive_reading=fn(st : String) -> Bool { match self.archives.get(st) { Some(slot) => slot.reading; None => false } },
+    may_read=fn(st) { self.archive_rows_confirmed(st) && self.archive_listed(st) },
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -833,7 +863,8 @@ fn ClientCore::evaluate_workspace_marks_topic(self : ClientCore, id : Int64, top
       self.mark_login(st, id)
     },
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    // (as its shape declares it: `output.ts`)
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, present::as_shaped("WorkspaceMarksView", j), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -944,35 +975,53 @@ fn ClientCore::evaluate_chat_row_topic(self : ClientCore, id : Int64, topic : pr
     self.ensure_confirmed_station_refresh(final_st, "chats:" + final_st)
     return Some(protocol::CoreEvent::Waiting(id))
   }
+  match self.chat_whole_row_shown(st, sess, final_st, dest_ws) {
+    sql::SqlResult::Ok(row) => Some(protocol::CoreEvent::Value(id, row, None))
+    sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// One chat's row whole as it goes out (`views.ts` `#wholeRow`, `#wholeOf`: the list's row with what only it says),
+/// as `ChatItem` with its times in words; null where its station lists no such chat, or it is archived.
+fn ClientCore::chat_whole_row_shown(
+  self : ClientCore,
+  st : String,
+  sess : String,
+  final_st : String,
+  dest_ws : String,
+  raw : Option[base_codec::Json] = None,
+) -> sql::SqlResult[base_codec::Json] {
   let briefs = self.station_briefs_for_scope(dest_ws)
   let part = self.overview_part(final_st, "part").unwrap_or(base_codec::Json::Null)
-  let marks = self.viewer_marks.with_station_slack_users([(final_st, part)])
-  match views::project_chat_row_with_source(
-    self.db, st, sess, briefs, marks, self.rt.now(), self.lang,
-    Some(fn(s : String) -> Bool { self.can_read_station(s) }), true,
-  ) {
+  let marks = self.viewer_marks.with_station_slack_users([(final_st, part)]).with_members(self.live_members(dest_ws))
+  // (`raw`: a row its station said of it, `peekChatRow` of the read's row, unread as it says, `views.ts` `#chatRow`
+  // whole: not where the viewer's marks read its thread to; else its record as held)
+  let made = match raw {
+    Some(r) => {
+      let said_unread = Some(if present::cj_bool(r, "unread") == Some(true) { 1 } else { 0 })
+      views::project_chat_row_of_record(self.db, final_st, sess, present::cj_string(r, "id").unwrap_or(sess), said_unread, r, briefs, marks, self.rt.now(), self.lang, true)
+    }
+    None => views::project_chat_row_with_source(
+      self.db, st, sess, briefs, marks, self.rt.now(), self.lang,
+      Some(fn(s : String) -> Bool { self.can_read_station(s) }), true,
+    )
+  }
+  match made {
+    sql::SqlResult::Ok((base_codec::Json::Null, _)) => sql::SqlResult::Ok(base_codec::Json::Null)
     sql::SqlResult::Ok((row, raw)) => {
       let mut shown = if self.station_down(final_st) {
         present::cj_without(present::cj_without(row, "swipeArchive"), "swipeAsk")
       } else { row }
-      let origin = present::cj_at(raw, "origin")
-      match present::cj_string(raw, "connect") {
-        Some(key) if present::cj_is_obj(row) && present::cj_is_obj(origin) && !present::cj_true(raw, "pending") => {
-          for c in present::cj_arr(part, "connects") {
-            if present::cj_string(c, "id") != Some(key) { continue }
-            let kind = present::cj_string(c, "kind").unwrap_or("slack")
-            let surface = if kind == "slack" { "slack" } else { kind + ":" + key }
-            for link in present::chat_origin_links(surface, origin, [c]) {
-              shown = present::cj_with(shown, link.0, link.1)
-            }
-            break
-          }
-        }
+      shown = with_row_origin_links(shown, raw, part)
+      // (its times in words, as `output.ts` says each: its record's `lastActiveAt` the whole row keeps, `#wholeOf`;
+      // what only the chat's own row says, `ListedChat` none)
+      match base_codec::json_get(raw, "lastActiveAt") {
+        Some(at) if present::cj_is_obj(shown) => shown = present::cj_with(shown, "lastActiveAt", at)
         _ => ()
       }
-      return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", shown, tolerant=true), None))
+      sql::SqlResult::Ok(present::as_shaped("ChatItem", present::present_times(shown, self.station_clock()), tolerant=true))
     }
-    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
@@ -1021,6 +1070,43 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
   if !self.can_read_station_key(final_st, "chats:" + final_st) {
     self.ensure_confirmed_station_refresh(final_st, "chats:" + final_st)
     return Some(protocol::CoreEvent::Waiting(id))
+  }
+  // What its station said of it, read as its card shows (`topics.ts:531-545`: the read's row first, the record held
+  // after): one not archived its row whole (`views.ts` `peekChatRow`'s `#wholeOf`), never said archived.
+  let peek_gen = self.auth.workspace_auth_gen(dest_ws).to_int64()
+  let peeked = match self.chat_peeks.get(final_st, final_sess) {
+    Some(slot) => match slot.state {
+      ChatPeekState::Loaded(Some(row), ag) if ag == peek_gen => Some(row)
+      _ => None
+    }
+    None => None
+  }
+  match peeked {
+    // (`Boolean(row.archived)`, `sync.ts` `chatPeekShown`)
+    Some(row) if !peek_row_archived(row) =>
+    // (in words as the device keeps a row, `data.ts` `inWords`, as `peekChatRow` takes it)
+    match self.chat_whole_row_shown(st, sess, final_st, dest_ws, raw=Some(archived_row_in_words(row, self.lang))) {
+      sql::SqlResult::Ok(base_codec::Json::Obj(fs)) => return Some(protocol::CoreEvent::Value(id, present::cj_without(base_codec::Json::Obj(fs), "archived"), None))
+      sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      _ => ()
+    }
+    _ => ()
+  }
+  // (a chat this device holds listed: its row whole, as the list's; its station asked all the same, as `topics.ts:289-300`
+  // asks it whenever what is held of it is not archived, its answer shown once it comes)
+  match self.chat_whole_row_shown(st, sess, final_st, dest_ws) {
+    sql::SqlResult::Ok(base_codec::Json::Obj(fs)) => {
+      let idle = match self.chat_peeks.get(final_st, final_sess) {
+        Some(slot) => slot.state is ChatPeekState::Idle
+        None => true
+      }
+      if idle && peeked.is_none() {
+        let _ = self.schedule_cold_chat_peek_fetch(st, sess, final_st, final_sess, dest_ws, peek_gen)
+      }
+      return Some(protocol::CoreEvent::Value(id, present::cj_without(base_codec::Json::Obj(fs), "archived"), None))
+    }
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    _ => ()
   }
   let briefs = self.station_briefs_for_scope(dest_ws)
   let allow_pred = Some(fn(s : String) -> Bool { self.can_read_station(s) })
@@ -1085,4 +1171,37 @@ fn brief_addresses(briefs : Array[views::StationBrief]) -> Array[String] {
     out.push(b.address)
   }
   out
+}
+
+/// A chat's whole row with where its Slack, Feishu or Comma thread opens (`#rowMenu`'s `#whereIn`), by its connect as
+/// its station's overview's part lists it.
+fn with_row_origin_links(row : base_codec::Json, raw : base_codec::Json, part : base_codec::Json) -> base_codec::Json {
+  let origin = present::cj_at(raw, "origin")
+  let mut shown = row
+  match present::cj_string(raw, "connect") {
+    Some(key) if present::cj_is_obj(row) && present::cj_is_obj(origin) && !present::cj_true(raw, "pending") => {
+      for c in present::cj_arr(part, "connects") {
+        if present::cj_string(c, "id") != Some(key) { continue }
+        let kind = present::cj_string(c, "kind").unwrap_or("slack")
+        let surface = if kind == "slack" { "slack" } else { kind + ":" + key }
+        for link in present::chat_origin_links(surface, origin, [c]) {
+          shown = present::cj_with(shown, link.0, link.1)
+        }
+        break
+      }
+    }
+    _ => ()
+  }
+  shown
+}
+
+/// `Boolean(row.archived)` of a chat's row as its station said it (`sync.ts` `chatPeekShown`).
+fn peek_row_archived(row : base_codec::Json) -> Bool {
+  match base_codec::json_get(row, "archived") {
+    Some(base_codec::Json::Bool(b)) => b
+    Some(base_codec::Json::Num(n, _)) => n != 0.0
+    Some(base_codec::Json::Str(s)) => s.length() > 0
+    Some(base_codec::Json::Obj(_)) | Some(base_codec::Json::Arr(_)) => true
+    _ => false
+  }
 }

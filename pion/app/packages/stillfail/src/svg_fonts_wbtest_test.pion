@@ -17,7 +17,7 @@ fn sf_push_u32(out : Array[Byte], v : Int) -> Unit {
 
 ///|
 fn sf_push_tag(out : Array[Byte], s : String) -> Unit {
-  { let __mbt_s_16 = s; let __mbt_sn_16 = __mbt_s_16.length(); let mut __mbt_sp_16 = 0; while __mbt_sp_16 < __mbt_sn_16 { let (__mbt_ch_16, __mbt_spn_16) = utf16::cursor_step(__mbt_s_16, __mbt_sp_16); __mbt_sp_16 = __mbt_spn_16; let c = __mbt_ch_16;
+  { let str = s; let n = str.length(); let mut at = 0; while at < n { let (ch, next) = utf16::cursor_step(str, at); at = next; let c = ch;
     out.push((c.to_int() & 0xFF).to_byte())
   } }
 }
@@ -44,7 +44,7 @@ fn sf_minimal_ttf(family : String) -> Bytes {
   os2[5] = 144.to_byte()
   os2[7] = 5.to_byte()
   let str_bytes : Array[Byte] = []
-  { let __mbt_s_43 = family; let __mbt_sn_43 = __mbt_s_43.length(); let mut __mbt_sp_43 = 0; while __mbt_sp_43 < __mbt_sn_43 { let (__mbt_ch_43, __mbt_spn_43) = utf16::cursor_step(__mbt_s_43, __mbt_sp_43); __mbt_sp_43 = __mbt_spn_43; let c = __mbt_ch_43;
+  { let s = family; let n = s.length(); let mut at = 0; while at < n { let (ch, next) = utf16::cursor_step(s, at); at = next; let c = ch;
     sf_push_u16(str_bytes, c.to_int())
   } }
   let name : Array[Byte] = []
@@ -97,7 +97,7 @@ fn sf_minimal_ttf(family : String) -> Bytes {
 test "svg_fonts_for hits on identical references, appends strictly growing prefixes, and rebuilds on same-length swap" {
   let prev = svg_fonts.v
   svg_fonts.v = Option::None
-  let __mbt_defer_fn_1 = fn() -> Unit {
+  let cleanup = fn() -> Unit {
     {
       svg_fonts.v = prev
     }
@@ -110,26 +110,26 @@ test "svg_fonts_for hits on identical references, appends strictly growing prefi
 
   // 1. Initial load builds FontDb with [f0, f1].
   let (db1, own1) = svg_fonts_for([f0, f1])
-  { let __mbt_aa_2 = db1.faces().length(); let __mbt_aa_3 = 2; if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at svg_fonts_wbtest.mbt:106") } }
-  { let __mbt_aa_4 = own1; let __mbt_aa_5 = "AlphaSans"; if !(__mbt_aa_4 == __mbt_aa_5) { panic("assert_eq failed at svg_fonts_wbtest.mbt:107") } }
+  if !(db1.faces().length() == 2) { panic("assert_eq failed at svg_fonts_wbtest.mbt:106") }
+  if !(own1 == "AlphaSans") { panic("assert_eq failed at svg_fonts_wbtest.mbt:107") }
 
   // 2. Identical references hit cache and return the exact same FontDb instance.
   let (db2, own2) = svg_fonts_for([f0, f1])
-  { let __mbt_aa_6 = physical_equal(db1, db2); if !(__mbt_aa_6) { panic("assertion failed at svg_fonts_wbtest.mbt:111: expected true") } }
-  { let __mbt_aa_7 = own2; let __mbt_aa_8 = "AlphaSans"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at svg_fonts_wbtest.mbt:112") } }
+  if !(physical_equal(db1, db2)) { panic("assertion failed at svg_fonts_wbtest.mbt:111: expected true") }
+  if !(own2 == "AlphaSans") { panic("assert_eq failed at svg_fonts_wbtest.mbt:112") }
 
   // 3. Strict prefix append reuses the same FontDb instance and appends only the new face.
   let (db3, own3) = svg_fonts_for([f0, f1, f2])
-  { let __mbt_aa_9 = physical_equal(db1, db3); if !(__mbt_aa_9) { panic("assertion failed at svg_fonts_wbtest.mbt:116: expected true") } }
-  { let __mbt_aa_10 = db3.faces().length(); let __mbt_aa_11 = 3; if !(__mbt_aa_10 == __mbt_aa_11) { panic("assert_eq failed at svg_fonts_wbtest.mbt:117") } }
-  { let __mbt_aa_12 = own3; let __mbt_aa_13 = "AlphaSans"; if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at svg_fonts_wbtest.mbt:118") } }
+  if !(physical_equal(db1, db3)) { panic("assertion failed at svg_fonts_wbtest.mbt:116: expected true") }
+  if !(db3.faces().length() == 3) { panic("assert_eq failed at svg_fonts_wbtest.mbt:117") }
+  if !(own3 == "AlphaSans") { panic("assert_eq failed at svg_fonts_wbtest.mbt:118") }
 
   // 4. Same-length swap with a different Bytes reference rebuilds FontDb instead of reusing stale faces.
   let f0_copy = sf_minimal_ttf("DeltaSans")
   let (db4, own4) = svg_fonts_for([f0_copy, f1, f2])
-  { let __mbt_aa_14 = physical_equal(db3, db4); if __mbt_aa_14 { panic("assertion failed at svg_fonts_wbtest.mbt:123: expected false") } }
-  { let __mbt_aa_15 = db4.faces().length(); let __mbt_aa_16 = 3; if !(__mbt_aa_15 == __mbt_aa_16) { panic("assert_eq failed at svg_fonts_wbtest.mbt:124") } }
-  let __mbt_defer_res_19 = { let __mbt_aa_17 = own4; let __mbt_aa_18 = "DeltaSans"; if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at svg_fonts_wbtest.mbt:125") } }
-  __mbt_defer_fn_1()
-  __mbt_defer_res_19
+  if physical_equal(db3, db4) { panic("assertion failed at svg_fonts_wbtest.mbt:123: expected false") }
+  if !(db4.faces().length() == 3) { panic("assert_eq failed at svg_fonts_wbtest.mbt:124") }
+  let result = { if !(own4 == "DeltaSans") { panic("assert_eq failed at svg_fonts_wbtest.mbt:125") } }
+  cleanup()
+  result
 }

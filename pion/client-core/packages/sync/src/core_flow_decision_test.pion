@@ -64,7 +64,7 @@ test "core-flows: dismissing an agent need is optimistic and rolls back on refus
   let addr = ch_st("st1")
   let agent = #|{"key":"k1","runtime":"claude","profile":"p1","status":"idle","lastTurn":{"id":"turn","kind":"input","startedAt":1,"endedAt":2,"outcome":"completed","declared":"block","ending":"need_help","need":"Try the new list on a phone"}}
   db.sessions.set(addr + ":k1", agent)
-  db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":["k1"],"title":"Example","last":3,"read":0}
+  db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":[{"session":"k1"}],"title":"Example","last":3,"read":0}
   )
   let need = #|{"seq":3,"message":{"seq":3,"thread":7,"ts":"9.000003","authorKind":"agent","author":"k1","authorName":"Example","text":"Try it","attachments":[],"quotes":[],"createdAt":1},"before":[]}
   flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"agents\":[" + agent + "],\"need\":" + need + "}")
@@ -88,7 +88,7 @@ test "core-flows: a need followed by a new message remains marked at its post" {
   let db = SimAccountDb::new(rt)
   let core = ch_core(rt, ChStation::new(), backing=Some(db))
   let addr = ch_st("st1")
-  db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":["k1"],"title":"Example","last":4,"read":0}
+  db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":[{"session":"k1"}],"title":"Example","last":4,"read":0}
   )
   let asked = #|{"kind":"message","seq":3,"thread":7,"ts":"9.000003","authorKind":"agent","author":"k1","authorName":"Example","text":"Try it","attachments":[],"quotes":[],"createdAt":1}
   db.put_entry_row(addr, 7, 3, asked)

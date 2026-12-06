@@ -47,8 +47,8 @@ fn file_card_node(parent : view::View, src : sfbase::Source, station : String, s
   })
   // (its picture's key: "" while it comes, "!" none)
   let picture_key = fn() {
-    { let __mbt_scrut_1 = (value()); match __mbt_scrut_1 {
-      Option::Some(_) => { let v = __mbt_scrut_1; sfbase::file_peek_picture_told(src, station, session, path, line, v) }
+    { let subject = (value()); match subject {
+      Option::Some(_) => { let v = subject; sfbase::file_peek_picture_told(src, station, session, path, line, v) }
       Option::None => ""
     } }
   }
@@ -215,4 +215,4 @@ fn file_foot_node(parent : view::View, path : () -> String, what : () -> String)
 // moved to 00_init_order.pion: path_copied_at
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_peeks_file_node_mbt_1
+// moved to 00_init_order.pion: init_peeks_file_node

@@ -17,7 +17,7 @@ pub fn answered_in_place_node(v : view::View, ended : () -> Option[(Bool, Array[
 /// A request's outcome line in `v`, as they say it now: a dot (green while `granted`) and its `words`, pressed for the
 /// card read again where it has a `history`: @sf.ask_outcome_node's.
 pub fn ask_outcome_node(v : view::View, granted : () -> Bool, words : () -> Array[text::Run], inline : () -> Bool, history? : Option[(view::View) -> Unit]) -> Unit {
-  let history = match history { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let history = match history { Some(x) => x, None => Option::None }
 
   sf::ask_outcome_node(v, granted, words, inline, history=history, loc="src/sfapp/settings/ask_answered_node.mbt:26:3-26:60@stillfail")
 }

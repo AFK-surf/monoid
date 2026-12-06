@@ -9,7 +9,7 @@ import "collections"
 /// What of station `address` moves to `to` ("" none chosen: what its station's page reads), with `opened`'s items
 /// open ("" none), `limit` of them (a page at a time as its list is scrolled: 0 the first page).
 pub fn move_of(core : Core, address : String, to : String, opened : String, limit? : Int) -> Read {
-  let limit = match limit { Some(__mbt_v) => __mbt_v, None => 0 }
+  let limit = match limit { Some(v) => v, None => 0 }
 
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", str(address)), ("to", str(to)), ("module", str(opened))])
   if limit > move_page {

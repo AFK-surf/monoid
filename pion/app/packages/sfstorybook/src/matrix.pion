@@ -58,7 +58,7 @@ struct Env {
 /// MBUI_LANG (zh, en) say, each left as it is where unset.
 fn env_started() -> Env {
   let raw_scale = ui::env("MBUI_FONT_SCALE")
-  let scale = match dmath::parse_double_result(raw_scale) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => 0.0 }
+  let scale = match dmath::parse_double_result(raw_scale) { Ok(v) => v, Err(_) => 0.0 }
   if scale > 0.0 {
     ui::set_font_scale(Some(scale))
   }

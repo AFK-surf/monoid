@@ -15,7 +15,7 @@ import "view"
 /// Counts multi-workspace stations and rigs from `ws_view.station_memberships` when available (including stations homed
 /// here and shared elsewhere, and shared rigs); falls back to `joined` on full stations for non-managers or older clouds.
 pub fn stations_overview_summary(stations : Array[codec::Json], rigs : Array[codec::Json], ws_view? : Option[codec::Json]) -> String {
-  let ws_view = match ws_view { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let ws_view = match ws_view { Some(v) => v, None => Option::None }
 
   let total = stations.length() + rigs.length()
   if total == 0 {

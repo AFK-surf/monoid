@@ -29,22 +29,22 @@ test "归档建议 made once on each screen, as a page of the settings and as a 
       t.run_for(ui::move_most_ms)
       let own = tree_words_drawn()
       for word in ["Willow", "GPT-6 mini", sf::t("web-pages.automaticDecisions.enabled")] {
-        { let __mbt_aa_1 = collections::arr_iter(own).any(fn(o) { o.contains(word) }); let __mbt_aa_2 : String = "\{word} not the tree's own at \{at}: \{repr_array(collections::arr_map(own, fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_1) { panic("assertion failed at completion_made_wbtest.mbt:23: " + __mbt_aa_2) } }
+        if !(collections::arr_iter(own).any(fn(o) { o.contains(word) })) { panic("assertion failed at completion_made_wbtest.mbt:23: \{word} not the tree's own at \{at}: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
       }
-      { let __mbt_aa_3 = named(calls, "automaticDecisions.form.open").length(); let __mbt_aa_4 = 1; let __mbt_aa_5 : String = at; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at completion_made_wbtest.mbt:25" + ": " + __mbt_aa_5) } }
+      if !(named(calls, "automaticDecisions.form.open").length() == 1) { panic("assert_eq failed at completion_made_wbtest.mbt:25: " + at) }
       // 归档策略 over it, as its row opens it: its draft kept; back to it, the same
       sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::AutoPolicy("ws1/st1")))
       sfbase::show_chosen()
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_6 = named(calls, "automaticDecisions.form.drop").length(); let __mbt_aa_7 = 0; let __mbt_aa_8 : String = "\{at}: 归档策略 over it"; if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at completion_made_wbtest.mbt:30" + ": " + __mbt_aa_8) } }
+      if !(named(calls, "automaticDecisions.form.drop").length() == 0) { panic("assert_eq failed at completion_made_wbtest.mbt:30: \{at}: 归档策略 over it") }
       sfbase::app.nav.pop() |> ignore
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_9 = named(calls, "automaticDecisions.form.open").length(); let __mbt_aa_10 = 1; let __mbt_aa_11 : String = "\{at}: back to it"; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at completion_made_wbtest.mbt:33" + ": " + __mbt_aa_11) } }
-      { let __mbt_aa_12 = named(calls, "automaticDecisions.form.drop").length(); let __mbt_aa_13 = 0; let __mbt_aa_14 : String = "\{at}: back to it"; if !(__mbt_aa_12 == __mbt_aa_13) { panic("assert_eq failed at completion_made_wbtest.mbt:34" + ": " + __mbt_aa_14) } }
+      if !(named(calls, "automaticDecisions.form.open").length() == 1) { panic("assert_eq failed at completion_made_wbtest.mbt:33: \{at}: back to it") }
+      if !(named(calls, "automaticDecisions.form.drop").length() == 0) { panic("assert_eq failed at completion_made_wbtest.mbt:34: \{at}: back to it") }
       // left: dropped once
       sfbase::app.nav.replace(sfbase::Page::Settings)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_15 = named(calls, "automaticDecisions.form.drop").length(); let __mbt_aa_16 = 1; let __mbt_aa_17 : String = "\{at}: left"; if !(__mbt_aa_15 == __mbt_aa_16) { panic("assert_eq failed at completion_made_wbtest.mbt:38" + ": " + __mbt_aa_17) } }
+      if !(named(calls, "automaticDecisions.form.drop").length() == 1) { panic("assert_eq failed at completion_made_wbtest.mbt:38: \{at}: left") }
     }
   }
 }

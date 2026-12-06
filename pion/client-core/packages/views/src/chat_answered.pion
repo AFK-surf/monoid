@@ -69,25 +69,3 @@ fn chat_agents_answered(agents : Array[base_codec::Json], raw_agents : Array[bas
     }
   }
 }
-
-/// A local reply temporarily answers the open card. Keep the underlying record
-/// untouched so a failed send makes the card actionable again.
-fn chat_asks_with_sending(messages : Array[base_codec::Json], asks : Array[base_codec::Json], outbox : Array[base_codec::Json], lang : String) -> Unit {
-  if asks.length() == 0 { return }
-  for outgoing in outbox {
-    if j_str(outgoing, "state") == "failed" { continue }
-    asks.clear()
-    let you = i18n::tr(lang, "core-logic.decisions.you")
-    let replied = i18n::tr(lang, "core-logic.decisions.replied", [("name", you)])
-    let decision = base_codec::json_obj([("resolved", base_codec::json_bool(true)), ("text", base_codec::json_str(replied))])
-    let mut i = messages.length()
-    while i > 0 {
-      i -= 1
-      if j_bool(messages[i], "asked") && base_codec::json_get(messages[i], "card").is_some() {
-        messages[i] = nv_set(nv_del(messages[i], "asked"), "decision", decision)
-        break
-      }
-    }
-    return
-  }
-}

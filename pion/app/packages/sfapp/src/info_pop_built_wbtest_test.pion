@@ -8,7 +8,7 @@ import "ui"
 ///|
 /// The frames drawn every 16 ms over `span` ms after `act` that built the chat's old view again, and why each.
 fn info_pop_island_builds(t : ui::Tester, act : () -> Unit, span? : Double) -> Array[String] {
-  let span = match span { Some(__mbt_v) => __mbt_v, None => 240.0 }
+  let span = match span { Some(v) => v, None => 240.0 }
 
   let t0 = t.time()
   t.advance(between_frames_ms)
@@ -40,11 +40,11 @@ test "大屏: the chat's info popover opens and closes without building the chat
   t.run_for(ui::move_most_ms)
   let opened = info_pop_island_builds(t, fn() { t.click(.Button, label="对话信息") })
   // (none at the frames of its way in)
-  { let __mbt_aa_1 = opened.length() <= 1; let __mbt_aa_2 : String = opened.join("\n"); if !(__mbt_aa_1) { panic("assertion failed at info_pop_built_wbtest.mbt:38: " + __mbt_aa_2) } }
-  { let __mbt_aa_3 = t.query(.Dialog) is Some(_); if !(__mbt_aa_3) { panic("assertion failed at info_pop_built_wbtest.mbt:39: expected true") } }
+  if !(opened.length() <= 1) { panic("assertion failed at info_pop_built_wbtest.mbt:38: " + opened.join("\n")) }
+  if !(t.query(.Dialog) is Some(_)) { panic("assertion failed at info_pop_built_wbtest.mbt:39: expected true") }
   t.run_for(ui::move_most_ms)
   let closed = info_pop_island_builds(t, fn() { t.back() })
   // (once as it has gone, none at the frames of its way out)
-  { let __mbt_aa_4 = closed.length() <= 1; let __mbt_aa_5 : String = closed.join("\n"); if !(__mbt_aa_4) { panic("assertion failed at info_pop_built_wbtest.mbt:43: " + __mbt_aa_5) } }
-  { let __mbt_aa_6 = t.query(.Dialog) is Option::None; if !(__mbt_aa_6) { panic("assertion failed at info_pop_built_wbtest.mbt:44: expected true") } }
+  if !(closed.length() <= 1) { panic("assertion failed at info_pop_built_wbtest.mbt:43: " + closed.join("\n")) }
+  if !(t.query(.Dialog) is Option::None) { panic("assertion failed at info_pop_built_wbtest.mbt:44: expected true") }
 }

@@ -65,7 +65,7 @@ fn outside_body(v : view::View, s : sfbase::OutsideAsk, close : () -> Unit) -> U
     sf::style_node(list, fn() { outside_list }, loc="src/sfpages/outside.mbt:67:5-67:48@stillfail")
     // (the chats an asking is about are said before it opens, and are its own: one asked again is another asking, in
     // another panel)
-    { let __mbt_it_62 = s.chats.iter(); while true { match (__mbt_it_62.next)() { Some(x) => {
+    { let it = s.chats.iter(); while true { match (it.next)() { Some(x) => {
       list.box(fn(item) {
         sf::style_node(item, fn() { outside_item }, loc="src/sfpages/outside.mbt:72:9-72:52@stillfail")
         // (wrapping, its lines as far apart as what is on one: an old view's flow)

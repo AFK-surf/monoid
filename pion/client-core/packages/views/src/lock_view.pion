@@ -1013,6 +1013,7 @@ pub fn project_safe_mode(
   metadata : Option[Array[base_codec::Json]] = None,
   station_too_old : (String) -> Bool = fn(_ : String) -> Bool { false },
   station_keeps : (String) -> Bool = fn(_ : String) -> Bool { true },
+  people : Map[String, base_codec::Json] = Map::new(),
 ) -> SafeModeView {
   let is_app = inp.device_kind == "app"
   let is_owner = inp.viewer_role == "owner"
@@ -1322,7 +1323,7 @@ pub fn project_safe_mode(
         }
       }
 
-      let (members_json, renew_json) = lock_members_view(st, inp, signs, now_secs, lang, cloud_origin, metadata)
+      let (members_json, renew_json) = lock_members_view(st, inp, signs, now_secs, lang, cloud_origin, metadata, people)
 
       SafeModeView::{
         available: inp.available,
@@ -1407,9 +1408,7 @@ pub fn SafeModeView::to_json(self : SafeModeView) -> base_codec::Json {
   push_opt_str(out, "pendingText", self.pending_text)
   push_opt_str(out, "rootText", self.root_text)
   push_opt_str(out, "onAgainText", self.on_again_text)
-  if self.lock_corrupt {
-    out.push(("lockCorrupt", base_codec::json_bool(true)))
-    out.push(("recoveryAction", base_codec::json_str("resync_safe_mode")))
-  }
+  // (a lock kept here that could not be read is said in `me.stateText`, its way out, as the TypeScript core's
+  // `LockView` has no field of its own for it)
   base_codec::json_obj(out)
 }

@@ -151,7 +151,7 @@ pub fn relay_mentions_close() -> Unit {
 /// through), with the note: said where it went when done, why not when not; `done` told once it went (the picker
 /// closing on it), what it held left as it was for the picker's way out: put back as it opens next (relay_open).
 pub fn relay_go(src : Source, view : Option[codec::Json], done? : () -> Unit) -> Unit {
-  let done = match done { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let done = match done { Some(x) => x, None => fn() { } }
 
   let p = match relay_target(view) {
     Some(p) => p
@@ -232,7 +232,7 @@ pub fn relay_asks_node(v : view::View, src : Source) -> Unit {
     let thread = relaying.thread.get()
     relaying.people_of.set(of)
     relaying.people.set([])
-    let target = match codec::parse_json(of) { Ok(__mbt_ok_7) => __mbt_ok_7, Err(_) => codec::Json::Null }
+    let target = match codec::parse_json(of) { Ok(x) => x, Err(_) => codec::Json::Null }
     (src.call)("chat.relayPeople", target, fn(res) {
       match res {
         Ok(p) if now(thread) && relaying.people_of.get() == of => relaying.people.set(settings::items(Some(p), "people"))
@@ -246,7 +246,7 @@ pub fn relay_asks_node(v : view::View, src : Source) -> Unit {
     }
     let thread = relaying.thread.get()
     relaying.mentions_asked.set(asked)
-    let params = codec::Json::Object(({ let __mbt_pairs_267_31 : Array[(String, codec::Json)] = [("people", codec::Json::Array(relaying.people.get())), ("note", codec::Json::String(relaying.note.text()))]; collections::ordered_map_from_array(__mbt_pairs_267_31) }))
+    let params = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("people", codec::Json::Array(relaying.people.get())), ("note", codec::Json::String(relaying.note.text()))]; collections::ordered_map_from_array(pairs) }))
     (src.call)("chat.relayMentions", params, fn(res) {
       match res {
         Ok(m) if now(thread) && relaying.mentions_asked.get() == asked => relaying.mentions.set(Some(m))
@@ -294,7 +294,7 @@ fn relay_mentions_asking() -> String {
   if of == "" || relaying.people_of.get() != of {
     return ""
   }
-  codec::Json::Object(({ let __mbt_pairs_315_16 : Array[(String, codec::Json)] = [("people", codec::Json::Array(relaying.people.get())), ("note", codec::Json::String(relaying.note.text()))]; collections::ordered_map_from_array(__mbt_pairs_315_16) })).stringify()
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("people", codec::Json::Array(relaying.people.get())), ("note", codec::Json::String(relaying.note.text()))]; collections::ordered_map_from_array(pairs) })).stringify()
 }
 
 ///|

@@ -483,7 +483,7 @@ fn note_cards_node(r : view::View) -> Unit {
 /// concentric in its corner, its first line level with it): its head row (`head`) over what `body` puts under it,
 /// read out as a button `label` says; pressed (its press let go on it), `press`.
 fn note_tray_card_node(card : view::View, w : Double, head : (view::View) -> Unit, body : (view::View) -> Unit, label~ : () -> String, press~ : () -> Unit, trigger? : Bool, on_card? : (view::View) -> Unit) -> Unit {
-  let trigger = match trigger { Some(__mbt_v) => __mbt_v, None => false }
+  let trigger = match trigger { Some(v) => v, None => false }
 
   let pin_in = paint::capsule_in(note_card_corner, note_pin)
   sf::action_box_node(card, fn() {

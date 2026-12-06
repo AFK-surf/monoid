@@ -52,7 +52,7 @@ fn least_words_walk(w : Double, h : Double, platform : Int, scale : Double) -> U
     t.draw()
     t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms)
   }
-  { let __mbt_aa_1 = !least_words_focused(); let __mbt_aa_2 : String = "\{at}: a capsule as it starts"; if !(__mbt_aa_1) { panic("assertion failed at composer_least_words_wbtest.mbt:47: " + __mbt_aa_2) } }
+  if !(!least_words_focused()) { panic("assertion failed at composer_least_words_wbtest.mbt:47: \{at}: a capsule as it starts") }
   // opened: its field pressed (a finger's), Space (keyboard and mouse: 按空格输入)
   if finger {
     let field = collections::arr_filter(t.semantics(), fn(s) { s.role == .TextField })[0]
@@ -60,7 +60,7 @@ fn least_words_walk(w : Double, h : Double, platform : Int, scale : Double) -> U
   } else {
     t.key(ui::key_space)
   }
-  { let __mbt_aa_3 = least_words_focused(); let __mbt_aa_4 : String = "\{at}: opened"; if !(__mbt_aa_3) { panic("assertion failed at composer_least_words_wbtest.mbt:55: " + __mbt_aa_4) } }
+  if !(least_words_focused()) { panic("assertion failed at composer_least_words_wbtest.mbt:55: \{at}: opened") }
   t.run_for(sfpages::composer_shape_ms)
   let words = "做完了：列表、跳到最新的按钮"
   let opened = collections::opt_unwrap(t.find(words)).1
@@ -71,7 +71,7 @@ fn least_words_walk(w : Double, h : Double, platform : Int, scale : Double) -> U
     t.ctx().blur()
     t.draw()
   }
-  { let __mbt_aa_5 = !least_words_focused(); let __mbt_aa_6 : String = "\{at}: let go of"; if !(__mbt_aa_5) { panic("assertion failed at composer_least_words_wbtest.mbt:66: " + __mbt_aa_6) } }
+  if !(!least_words_focused()) { panic("assertion failed at composer_least_words_wbtest.mbt:66: \{at}: let go of") }
   // (a box a moment longer, let_go_ms, then on its way to its capsule, composer_shape_ms: a quarter, half, all of it)
   t.run_for(sfpages::let_go_ms)
   let mut was = 0.0
@@ -79,7 +79,7 @@ fn least_words_walk(w : Double, h : Double, platform : Int, scale : Double) -> U
     t.run_for(sfpages::composer_shape_ms * k - was)
     was = sfpages::composer_shape_ms * k
     let y = collections::opt_unwrap(t.find(words)).1
-    { let __mbt_aa_7 = y; let __mbt_aa_8 = opened; let __mbt_aa_9 : String = "\{at}: its message where it was opened (\{dmath::format_double_shortest(opened)}), \{dmath::format_double_shortest(k)} of the way to its capsule: \{dmath::format_double_shortest(y)}"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at composer_least_words_wbtest.mbt:74" + ": " + __mbt_aa_9) } }
+    if !(y == opened) { panic("assert_eq failed at composer_least_words_wbtest.mbt:74: \{at}: its message where it was opened (\{dmath::format_double_shortest(opened)}), \{dmath::format_double_shortest(k)} of the way to its capsule: \{dmath::format_double_shortest(y)}") }
   }
 }
 
@@ -133,7 +133,7 @@ test "小屏, a finger's: words of three lines sent hold the composer as tall as
     t.type_text("\n第二行\n第三行")
     t.run_for(ui::move_most_ms)
     let room_three = sent_nodes_room(t, draft)
-    { let __mbt_aa_10 = room_three > room_one + 1.0; let __mbt_aa_11 : String = "words \{dmath::format_double_shortest(scale)}: three lines \{dmath::format_double_shortest(room_three)}, one \{dmath::format_double_shortest(room_one)}"; if !(__mbt_aa_10) { panic("assertion failed at composer_least_words_wbtest.mbt:128: " + __mbt_aa_11) } }
+    if !(room_three > room_one + 1.0) { panic("assertion failed at composer_least_words_wbtest.mbt:128: words \{dmath::format_double_shortest(scale)}: three lines \{dmath::format_double_shortest(room_three)}, one \{dmath::format_double_shortest(room_one)}") }
     tap_send(t)
     let press = t.time()
     let hold = sfbase::sent_out_hold_ms
@@ -141,12 +141,12 @@ test "小屏, a finger's: words of three lines sent hold the composer as tall as
     for k in [0.0, 0.5] {
       t.run_for(press + hold * k - t.time())
       let now_room = sent_nodes_room(t, draft)
-      { let __mbt_aa_12 = now_room >= room_three - 0.5; let __mbt_aa_13 : String = "words \{dmath::format_double_shortest(scale)}, \{dmath::format_double_shortest(k)} of its hold: its room \{dmath::format_double_shortest(now_room)}, \{dmath::format_double_shortest(room_three)} before the press"; if !(__mbt_aa_12) { panic("assertion failed at composer_least_words_wbtest.mbt:136: " + __mbt_aa_13) } }
+      if !(now_room >= room_three - 0.5) { panic("assertion failed at composer_least_words_wbtest.mbt:136: words \{dmath::format_double_shortest(scale)}, \{dmath::format_double_shortest(k)} of its hold: its room \{dmath::format_double_shortest(now_room)}, \{dmath::format_double_shortest(room_three)} before the press") }
     }
     // (let go of: back to its one line)
     t.run_for(press + ui::move_most_ms - t.time())
     let after = sent_nodes_room(t, draft)
-    { let __mbt_aa_14 = (after - room_one).abs() <= 0.5; let __mbt_aa_15 : String = "words \{dmath::format_double_shortest(scale)}: its room \{dmath::format_double_shortest(after)} once let go of, \{dmath::format_double_shortest(room_one)} with one line"; if !(__mbt_aa_14) { panic("assertion failed at composer_least_words_wbtest.mbt:141: " + __mbt_aa_15) } }
+    if !((after - room_one).abs() <= 0.5) { panic("assertion failed at composer_least_words_wbtest.mbt:141: words \{dmath::format_double_shortest(scale)}: its room \{dmath::format_double_shortest(after)} once let go of, \{dmath::format_double_shortest(room_one)} with one line") }
   }
 }
 
@@ -162,9 +162,9 @@ test "小屏, a finger's: more lines typed than it shows, the field grows to a l
     t.type_text("\n" + collections::arr_makei(12, fn(i) { "第\{i + 2}行，一句话写得长一些，让它折成两行再往下" }).join("\n"))
     t.run_for(sfpages::composer_shape_ms + ui::move_most_ms)
     let h = least_words_field_h(t)
-    { let __mbt_aa_16 = h <= most; let __mbt_aa_17 : String = "words \{dmath::format_double_shortest(scale)}: the field \{dmath::format_double_shortest(h)} tall, at most \{dmath::format_double_shortest(most)}"; if !(__mbt_aa_16) { panic("assertion failed at composer_least_words_wbtest.mbt:157: " + __mbt_aa_17) } }
+    if !(h <= most) { panic("assertion failed at composer_least_words_wbtest.mbt:157: words \{dmath::format_double_shortest(scale)}: the field \{dmath::format_double_shortest(h)} tall, at most \{dmath::format_double_shortest(most)}") }
     // (grown as far as a line short of it: a line more would pass it)
     let line = least_words_field_h(least_words_small(scale))
-    { let __mbt_aa_18 = h + line > most; let __mbt_aa_19 : String = "words \{dmath::format_double_shortest(scale)}: the field \{dmath::format_double_shortest(h)} tall, a line \{dmath::format_double_shortest(line)}, at most \{dmath::format_double_shortest(most)}"; if !(__mbt_aa_18) { panic("assertion failed at composer_least_words_wbtest.mbt:160: " + __mbt_aa_19) } }
+    if !(h + line > most) { panic("assertion failed at composer_least_words_wbtest.mbt:160: words \{dmath::format_double_shortest(scale)}: the field \{dmath::format_double_shortest(h)} tall, a line \{dmath::format_double_shortest(line)}, at most \{dmath::format_double_shortest(most)}") }
   }
 }

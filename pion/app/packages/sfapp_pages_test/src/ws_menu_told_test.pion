@@ -31,13 +31,13 @@ fn ws_menu_dismissed(how : (ui::Tester) -> Unit) -> Array[Bool] {
       seen.push(sfpages::workspace_menu_open())
       seen
     }
-    _ => { { let __mbt_aa_1 = "no ＋"; panic("abort: fail at ws_menu_told_test.mbt:12: " + __mbt_aa_1) } }
+    _ => { { panic("abort: fail at ws_menu_told_test.mbt:12: no ＋") } }
   }
 }
 
 ///|
 test "大屏: the ＋'s menu dismissed by Escape: closed as the key is taken; the frame after closes nothing more, opened again its own" {
-  { let __mbt_aa_2 = ws_menu_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_3 = [true, false, false, true, true]; if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at ws_menu_told_test.mbt:31") } }
+  if !(ws_menu_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }) == [true, false, false, true, true]) { panic("assert_eq failed at ws_menu_told_test.mbt:31") }
 }
 
 ///|
@@ -48,7 +48,7 @@ test "大屏: the ＋'s menu dismissed by a press on the page: closed as it goes
     down.push(sfpages::workspace_menu_open())
     t.touch_at(2, 900.0, 300.0, t.time())
   })
-  { let __mbt_aa_4 = (down, seen); let __mbt_aa_5 = ([false], [true, false, false, true, true]); if !(__mbt_aa_4 == __mbt_aa_5) { panic("assert_eq failed at ws_menu_told_test.mbt:42") } }
+  if !((down, seen) == ([false], [true, false, false, true, true])) { panic("assert_eq failed at ws_menu_told_test.mbt:42") }
 }
 
 ///|
@@ -56,5 +56,5 @@ test "大屏: the ＋ pressed again with its menu open, then Escape at once: clo
   let run = fn(frames : Bool) {
     button_then_escape(sfapptest::wide_tester([], loc="src/sfapp_pages_test/ws_menu_told_test.mbt:48:24-48:39@stillfail"), "新建 workspace、添加账号", fn() { sfpages::workspace_menu_open() }, frames)
   }
-  { let __mbt_aa_6 = (run(false), run(true)); let __mbt_aa_7 = ([false, false, false], [false, false, false]); if !(__mbt_aa_6 == __mbt_aa_7) { panic("assert_eq failed at ws_menu_told_test.mbt:50") } }
+  if !((run(false), run(true)) == ([false, false, false], [false, false, false])) { panic("assert_eq failed at ws_menu_told_test.mbt:50") }
 }

@@ -25,11 +25,11 @@ fn shown_like_a_kind(name : String) -> Bool {
 
 ///|
 test "the pattern a kind's name keeps to: no id, address, path or title gets through" {
-  { let __mbt_aa_1 = shown_like_a_kind("Chat"); if !(__mbt_aa_1) { panic("assertion failed at shown_test.mbt:34: expected true") } }
-  { let __mbt_aa_2 = shown_like_a_kind("Setting StationArchiving"); if !(__mbt_aa_2) { panic("assertion failed at shown_test.mbt:35: expected true") } }
-  { let __mbt_aa_3 = shown_like_a_kind("Place stations"); if !(__mbt_aa_3) { panic("assertion failed at shown_test.mbt:36: expected true") } }
+  if !(shown_like_a_kind("Chat")) { panic("assertion failed at shown_test.mbt:34: expected true") }
+  if !(shown_like_a_kind("Setting StationArchiving")) { panic("assertion failed at shown_test.mbt:35: expected true") }
+  if !(shown_like_a_kind("Place stations")) { panic("assertion failed at shown_test.mbt:36: expected true") }
   for name in ["", "Chat ", " Chat", "Chat  x", "Place ws1/st1", "Chat 01HX", "Setting Station ws1", "a-b", "聊天"] {
-    { let __mbt_aa_4 = shown_like_a_kind(name); let __mbt_aa_5 : String = name; if __mbt_aa_4 { panic("assertion failed at shown_test.mbt:38: " + __mbt_aa_5) } }
+    if shown_like_a_kind(name) { panic("assertion failed at shown_test.mbt:38: " + name) }
   }
 }
 
@@ -50,7 +50,7 @@ fn shown_fault(at : String, name : String) -> Option[String] {
 
 ///|
 test "what a screen says it shows is held to shown_known: a name not there, or no kind's name, is a fault" {
-  { let __mbt_aa_6 = shown_fault("phone chat", "Chat"); if !(__mbt_aa_6 == Option::None) { panic("assert_eq failed at shown_test.mbt:59") } }
-  { let __mbt_aa_7 = shown_fault("phone chat", "Setting Brandnew") is Some(_); if !(__mbt_aa_7) { panic("assertion failed at shown_test.mbt:60: expected true") } }
-  { let __mbt_aa_8 = shown_fault("phone chat", "Chat 01HX") is Some(_); if !(__mbt_aa_8) { panic("assertion failed at shown_test.mbt:61: expected true") } }
+  if !(shown_fault("phone chat", "Chat") == Option::None) { panic("assert_eq failed at shown_test.mbt:59") }
+  if !(shown_fault("phone chat", "Setting Brandnew") is Some(_)) { panic("assertion failed at shown_test.mbt:60: expected true") }
+  if !(shown_fault("phone chat", "Chat 01HX") is Some(_)) { panic("assertion failed at shown_test.mbt:61: expected true") }
 }

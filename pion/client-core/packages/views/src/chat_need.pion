@@ -4,14 +4,12 @@ import "i18n"
 
 fn push_chat_need(
   fields : Array[(String, base_codec::Json)],
-  asks : Array[base_codec::Json],
   row : base_codec::Json,
   agents : Array[base_codec::Json],
   shown_agents : Array[base_codec::Json],
   messages : Array[base_codec::Json],
   outbox : Array[base_codec::Json],
   dismissed : Array[Int],
-  viewer_email : String,
   lang : String,
   archived : Bool,
 ) -> Unit {
@@ -55,25 +53,6 @@ fn push_chat_need(
       busy = true
     }
   }
-  if !let_go {
-    let card = base_codec::json_get(need, "card").unwrap_or(base_codec::Json::Null)
-    let creator = base_codec::json_get(row, "creator").unwrap_or(base_codec::Json::Null)
-    let viewer = base_codec::json_obj([("email", base_codec::json_str(viewer_email))])
-    let mine = match decider_of(card, creator) {
-      Some(who) => !is_led_subchat(row) && is_viewer_match(viewer, who)
-      None => false
-    }
-    let words = if waiting_words.length() > 0 { waiting_words } else {
-      let message = base_codec::json_get(need, "message").unwrap_or(base_codec::Json::Null)
-      plain_text_preview(j_str(message, "text"), lang=lang)
-    }
-    asks.push(base_codec::json_obj([
-      ("seq", base_codec::json_int(seq)),
-      ("card", base_codec::json_bool(false)),
-      ("mine", base_codec::json_bool(mine)),
-      ("text", base_codec::json_str(words)),
-    ]))
-  }
   if busy || waiting_words.length() == 0 { return }
   let text = if let_go {
     i18n::tr(lang, "core-logic.decisions.dismissedNeed", [("text", waiting_words)])
@@ -103,7 +82,8 @@ fn finish_chat_asks(fields : Array[(String, base_codec::Json)], asks : Array[bas
   let mut clear = false
   for ask in asks {
     let seq = j_opt_int(ask, "seq")
-    if !j_bool(ask, "card") && seq != state_ask {
+    // (a card's post, and an agent's need where the chat's end does not say it: `views.ts` `#chat`)
+    if j_bool(ask, "card") || seq != state_ask {
       for i in 0..<messages.length() {
         if j_opt_int(messages[i], "seq") == seq {
           messages[i] = nv_set(messages[i], "asked", base_codec::json_bool(true))

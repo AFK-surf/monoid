@@ -39,6 +39,6 @@ test "every change of the workspace of real size reads, and applies to the value
       faults.push("\{name}: applied, no value")
     }
   }
-  { let __mbt_aa_1 = all.length() > 0; if !(__mbt_aa_1) { panic("assertion failed at real_size_changes_test.mbt:37: expected true") } }
-  { let __mbt_aa_2 = faults; if !(__mbt_aa_2 == []) { panic("assert_eq failed at real_size_changes_test.mbt:38") } }
+  if !(all.length() > 0) { panic("assertion failed at real_size_changes_test.mbt:37: expected true") }
+  if !(faults == []) { panic("assert_eq failed at real_size_changes_test.mbt:38") }
 }

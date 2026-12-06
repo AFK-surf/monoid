@@ -10,7 +10,7 @@ test "core-flows: a late chat snapshot cannot put a newly running agent back to 
   let key = ch_s(made, "key")
   let _ = ch_ok(core, 2, "chat.send", "{\"station\":\"" + addr + "\",\"session\":\"" + key + "\",\"text\":\"Deploy the page\"}")
   let _ = rt.run_ready()
-  station.answer("POST", "/sessions", 200, #|{"key":"made-chat","thread":{"id":9,"session":"made-chat","sessions":["made-chat"],"title":"Deployment","last":0}}
+  station.answer("POST", "/sessions", 200, #|{"key":"made-chat","thread":{"id":9,"session":"made-chat","sessions":[{"session":"made-chat"}],"title":"Deployment","last":0}}
   )
   let _ = rt.run_ready()
   station.answer("POST", "/threads/9/messages", 200, "{\"n\":1}")

@@ -238,7 +238,7 @@ test "core-flows: newChat offers the first station up and keeps a chosen station
   let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st2\"}")
   let elm = ch_new_chat(core, 3)
   ch_must(ch_s(elm, "kept") == "st2" && ch_text(elm, ["station", "name"]) == "Elm" && ch_s(elm, "waiting") == "true", "Elm kept: " + base_codec::json_stringify(elm))
-  ch_must(ch_s(elm, "problem") == i18n::tr("zh", "core-logic.choose.problem.loading", args=[("name", "Elm")]) && ch_s(elm, "pick") == "null", "its profiles read: " + ch_s(elm, "problem"))
+  ch_must(ch_s(elm, "problem") == i18n::tr("zh", "core-logic.choose.problem.loading", args=[("name", "Elm")]) && ch_s(elm, "pick") == "absent", "its profiles read: " + ch_s(elm, "problem"))
   ch_must(ch_pref(core, "choice:last") == "\"st2\"", "kept as the TypeScript core keeps it: " + ch_pref(core, "choice:last"))
   // Elm's only profile turned off: blocked, and said so
   ch_overview(core, "st2", "{\"profiles\":[{\"id\":\"e1\",\"enabled\":false,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
@@ -284,7 +284,7 @@ test "newChat: automatic assignment takes the least busy allowlisted station, ne
   ch_overview(core, "st2", "{\"profiles\":[]}")
   ch_overview(core, "st3", "{\"profiles\":[]}")
   let empty = ch_new_chat(core, 5)
-  ch_must(ch_s(empty, "blocked") == "auto_empty" && ch_s(empty, "station") == "null", "none: " + base_codec::json_stringify(empty))
+  ch_must(ch_s(empty, "blocked") == "auto_empty" && ch_s(empty, "station") == "absent", "none: " + base_codec::json_stringify(empty))
 }
 
 test "newChat.pick and newChat.create: what is picked kept, made by the key the page holds, counted among those used most" {
@@ -742,7 +742,7 @@ test "other presets read the station records and show only presets from other pe
     "{\"id\":\"p-other\",\"owner\":\"u-bob\",\"rev\":1,\"name\":\"Review\",\"createdBy\":\"bob@example.com\",\"createdAt\":10,\"updatedAt\":10,\"home\":\"st1\",\"dirs\":[]}, " +
     "{\"id\":\"p-own\",\"owner\":\"u-alice\",\"rev\":1,\"name\":\"My preset\",\"createdBy\":\"lin@example.com\",\"createdAt\":10,\"updatedAt\":10,\"home\":\"st1\",\"dirs\":[]}]}")
   let _ = rt.run_ready()
-  let view = ch_at(ch_later(core, 1), ["value"])
+  let view = ch_at(ch_last(core, 1), ["value"])
   let presets = match base_codec::json_get(view, "presets") {
     Some(base_codec::Json::Arr(rows)) => rows
     _ => panic("missing presets: " + base_codec::json_stringify(view))
@@ -751,4 +751,89 @@ test "other presets read the station records and show only presets from other pe
   ch_must(ch_s(presets[0], "id") == "p-other" && ch_s(presets[0], "stationName") == "Maple", "the listed preset uses its station's name")
   let one = ch_topic(core, 2, "{\"topic\":\"preset\",\"scope\":\"" + CH_WS + "\",\"id\":\"p-other\"}")
   ch_must(ch_s(one, "name") == "Review", "the same workspace's preset detail uses the station's record")
+}
+
+test "other presets say reading while a station's answer is out, and not once it came" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let first = ch_topic(core, 1, "{\"topic\":\"otherPresets\",\"scope\":\"" + CH_WS + "\"}")
+  ch_must(ch_s(first, "reading") == "false", "nothing read yet as it is first shown")
+  let _ = rt.run_ready()
+  ch_must(st.count("GET", "/presets/others") == 1, "the read went out")
+  ch_must(ch_s(ch_at(ch_last(core, 1), ["value"]), "reading") == "true", "its subscriber is told it is reading while the answer is out")
+  st.answer("GET", "/presets/others", 200, "{\"records\":[]}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(ch_at(ch_last(core, 1), ["value"]), "reading") == "false", "and told it is not once it came")
+}
+
+/// The last frame the core sent a subscription, of those it sent since they were last taken.
+fn ch_last(core : ClientCore, id : Int) -> base_codec::Json {
+  let mut found = base_codec::Json::Null
+  for ev in core.drain_pending_wire_events() {
+    match base_codec::json_parse(ev.0) {
+      base_codec::JsonParseResult::Ok(j) => if present::cj_num(j, "id") == Some(id.to_double()) { found = j }
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+  }
+  if present::cj_none(found) { panic("no frame for " + id.to_string()) }
+  found
+}
+
+test "core-flows: a station's link going down tells the new chat's page at once, though it names no station" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let up = [true]
+  core.set_choose_host(fn(a : String) -> Bool { a != ch_st("st2") || up[0] }, fn() -> Int64 { 1000000L })
+  let first = ch_wire(core, "{\"id\":7,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + CH_WS + "\"},\"keyed\":true}")
+  ch_must(base_codec::json_stringify(first.unwrap_or(base_codec::Json::Null)).contains(ch_st("st2")), "Elm offered while up")
+  let _ = core.drain_pending_wire_events()
+  up[0] = false
+  core.note_station_link(ch_st("st2"), ConnectionState::Disconnected("offline"))
+  let told : Array[String] = []
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":7,") {
+      told.push(ev.0)
+    }
+  }
+  ch_must(told.length() == 1, "newChat told once as Elm went down: " + told.length().to_string())
+  ch_must(told[0].contains("st2"), "what changed names Elm: " + told[0])
+}
+
+test "core-flows: times in words go out fresh a second past each minute, as the TypeScript core's clock ticks" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  // (the host's clock the words are made of, and the minute of: the runtime's)
+  core.set_choose_host(fn(a : String) -> Bool { a != ch_st("st2") }, fn() -> Int64 { rt.now() })
+  let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\",\"last_seen\":0}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(2000L)])
+  core.note_station_link(ch_st("st2"), ConnectionState::Disconnected("offline"))
+  let first = base_codec::json_stringify(ch_wire(core, "{\"id\":8,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + CH_WS + "\"},\"keyed\":true}").unwrap_or(base_codec::Json::Null))
+  let _ = ch_wire(core, "{\"id\":9,\"subscribe\":{\"topic\":\"jobLog\",\"station\":\"" + ch_st("st1") + "\",\"job\":\"j1\",\"lines\":300},\"keyed\":true}")
+  ch_must(first.contains("刚刚"), "Elm offline just now: " + first) // non-ui: the words the test reads
+  core.keep_time()
+  let _ = core.drain_pending_wire_events()
+  let told = fn(id : String) -> Int {
+    let mut n = 0
+    for ev in core.drain_pending_wire_events() {
+      if ev.0.contains("\"id\":" + id + ",") { n += 1 }
+    }
+    n
+  }
+  rt.advance(60000)
+  ch_must(told("8") == 0, "nothing at the minute itself")
+  rt.advance(1000)
+  let frames = core.drain_pending_wire_events()
+  let mut stations = 0
+  let mut log = 0
+  for ev in frames {
+    if ev.0.contains("\"id\":8,") { stations += 1 }
+    if ev.0.contains("\"id\":9,") { log += 1 }
+  }
+  ch_must(stations == 1, "stations told a second past the minute: " + stations.to_string())
+  ch_must(log == 0, "a job's log, whose words are not by the minute, told nothing")
+  rt.advance(60000)
+  ch_must(told("8") == 1, "and again the next minute")
 }

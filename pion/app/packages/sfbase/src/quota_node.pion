@@ -16,11 +16,11 @@ import "view"
 /// fills again over it while it is pointed at, in `tips` (`tips_within`: while the pointer is within it, fill_chip_node's).
 /// Use `localized_marks` to translate short period marks such as `W`.
 pub fn quota_chips_node(parent : view::View, q : () -> Option[codec::Json], small? : Bool, marked? : Bool, gap? : Double, tips? : sf::TipLayer, tips_within? : Bool, localized_marks? : Bool) -> Unit {
-  let small = match small { Some(__mbt_v) => __mbt_v, None => false }
-  let marked = match marked { Some(__mbt_v) => __mbt_v, None => true }
-  let gap = match gap { Some(__mbt_v) => __mbt_v, None => 8.0 }
-  let tips_within = match tips_within { Some(__mbt_v) => __mbt_v, None => false }
-  let localized_marks = match localized_marks { Some(__mbt_v) => __mbt_v, None => false }
+  let small = match small { Some(v) => v, None => false }
+  let marked = match marked { Some(v) => v, None => true }
+  let gap = match gap { Some(v) => v, None => 8.0 }
+  let tips_within = match tips_within { Some(v) => v, None => false }
+  let localized_marks = match localized_marks { Some(v) => v, None => false }
 
   let windows = fn() {
     match sf::chip_field(q(), "windows") {
@@ -80,7 +80,7 @@ pub fn meter_chips_node(parent : view::View, meters : () -> Array[codec::Json], 
 /// Pointing at a chip shows its full quota and refill description.
 
 pub fn quota_worded_node(parent : view::View, q : () -> Option[codec::Json], gap? : Double, tips? : sf::TipLayer, room_w? : () -> Double, loc~ : String = "") -> Unit {
-  let gap = match gap { Some(__mbt_v) => __mbt_v, None => 8.0 }
+  let gap = match gap { Some(v) => v, None => 8.0 }
 
   parent.show(fn() { has_quota(q()) }, fn(x) {
     let windows_sig = signals::computed(fn(_) {
@@ -293,7 +293,7 @@ struct QuotaMeasCache {
 // moved to 00_init_order.pion: quota_meas_cache
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_quota_node_mbt_1
+// moved to 00_init_order.pion: init_quota_node
 
 ///|
 /// Return `(hits, misses)` of `quota_meas_cache` in the current run (for budget/regression tests).
@@ -688,7 +688,7 @@ fn quota_compact_order(seen : Array[String]) -> Array[String] {
 /// and guarantees 0 fanout when normal percentage/countdown values refresh (`76% -> 71%`, `4h21m -> 4h19m`).
 fn quota_compact_tabular_sample(s : String) -> String {
   let buf = StringBuilder()
-  { let __mbt_s_683 = s; let __mbt_sn_683 = __mbt_s_683.length(); let mut __mbt_sp_683 = 0; while __mbt_sp_683 < __mbt_sn_683 { let (__mbt_ch_683, __mbt_spn_683) = utf16::cursor_step(__mbt_s_683, __mbt_sp_683); __mbt_sp_683 = __mbt_spn_683; let c = __mbt_ch_683;
+  { let str = s; let n = str.length(); let mut at = 0; while at < n { let (ch, next) = utf16::cursor_step(str, at); at = next; let c = ch;
     if c >= '0' && c <= '9' {
       buf.write_char('8')
     } else {
@@ -707,7 +707,7 @@ fn quota_compact_tabular_sample(s : String) -> String {
 /// active (wide sidebar), omits the extra 1pt slack since `nav_quota_chip_w` already rounds up via `.ceil()`,
 /// keeping 3 aligned Claude columns on one line at the default 240pt/248pt sidebar width.
 pub fn quota_compact_group(v : view::View, quotas : Array[Option[codec::Json]], tight? : Bool) -> QuotaCompactGroup {
-  let tight = match tight { Some(__mbt_v) => __mbt_v, None => false }
+  let tight = match tight { Some(x) => x, None => false }
 
   let _ = sf::theme()
   let _ = v.words_scale()
@@ -839,7 +839,7 @@ fn quota_compact_aligned(windows : Array[codec::Json], columns : Array[String], 
 ///   with group-measured `pool_columns` / `pool_col_widths` on the right.
 
 pub fn quota_compact_node(parent : view::View, q : () -> Option[codec::Json], group? : () -> QuotaCompactGroup, at_foot? : () -> Bool, tips? : sf::TipLayer, loc~ : String = "") -> Unit {
-  let at_foot = match at_foot { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let at_foot = match at_foot { Some(v) => v, None => fn() { true } }
 
   parent.show(at_once=true, loc=loc, fn() { has_quota(q()) }, fn(x) {
     let windows_sig = signals::computed(fn(_) {
@@ -1038,10 +1038,10 @@ pub fn quota_is_pooled(q : Option[codec::Json]) -> Bool {
 /// directly without an extra `pick` wrapper; negative keys (`-(i + 1)`) render a dashed placeholder
 /// (`quota_absent_slot_node`) when a leading/middle column is absent on this row. Shared by `quota_table_chips_node` and `nav_quota_compact_node`.
 fn quota_aligned_chips_node(r : view::View, aligned : () -> Array[(String, Option[codec::Json])], col_widths : () -> Array[Double], mark_of : (Option[codec::Json]) -> String, tips? : sf::TipLayer, tips_within? : Bool, in_place? : Bool, at_once? : Bool, with_says? : Bool) -> Unit {
-  let tips_within = match tips_within { Some(__mbt_v) => __mbt_v, None => false }
-  let in_place = match in_place { Some(__mbt_v) => __mbt_v, None => false }
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
-  let with_says = match with_says { Some(__mbt_v) => __mbt_v, None => false }
+  let tips_within = match tips_within { Some(v) => v, None => false }
+  let in_place = match in_place { Some(v) => v, None => false }
+  let at_once = match at_once { Some(v) => v, None => false }
+  let with_says = match with_says { Some(v) => v, None => false }
 
   let slot_keys = fn() {
     let al = aligned()

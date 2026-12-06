@@ -25,10 +25,10 @@ import "view"
 /// told its station's path and length as the core's row takes it over, has its still read anew for the file it is then
 /// (its station's, or the frame the preview was left at, kept by that file's id) and its capsule's length as told.
 fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, a : () -> sfbase::Attachment, by : () -> Option[(String, String, String)], at : () -> String, w : () -> Double, h : () -> Double, corner? : Double, flies_from? : Option[(Double, Double, Double, Double)], fly? : SentFly, part? : String) -> Unit {
-  let corner = match corner { Some(__mbt_v) => __mbt_v, None => sf::message_file_corner }
-  let flies_from = match flies_from { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let fly = match fly { Some(__mbt_v) => __mbt_v, None => sent_fly_alone }
-  let part = match part { Some(__mbt_v) => __mbt_v, None => "" }
+  let corner = match corner { Some(v) => v, None => sf::message_file_corner }
+  let flies_from = match flies_from { Some(v) => v, None => Option::None }
+  let fly = match fly { Some(v) => v, None => sent_fly_alone }
+  let part = match part { Some(v) => v, None => "" }
 
   let station = fn() { (place.station)() }
   let owner = fn() { owner_of(place.here(), a()) }
@@ -104,8 +104,8 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
         }
         // (being downloaded to be saved, or going up: nothing to load or stop here)
         if !going_up() && !settings::flag(sfbase::download_of(src, here.station, owner, name), "active") {
-          { let __mbt_scrut_1 = (sfbase::keeping_of(src, here.station, owner, name)); match __mbt_scrut_1 {
-            Option::Some(_) => { let brought = __mbt_scrut_1; {
+          { let subject = (sfbase::keeping_of(src, here.station, owner, name)); match subject {
+            Option::Some(_) => { let brought = subject; {
               let id = settings::text(brought, "id")
               items.push(Some(sf::menu_item_of(sf::t("web-main.file.stopLoading"), fn() { sfbase::keeping_stop(src, id) }, icon="stop")))
             } }
@@ -199,8 +199,8 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
         if settings::flag(dl, "active") {
           Some(settings::number(dl, "progress"))
         } else {
-          { let __mbt_scrut_2 = (sfbase::keeping_of(src, station(), owner(), name)); match __mbt_scrut_2 {
-            Option::Some(_) => { let kept = __mbt_scrut_2; Some(settings::number(kept, "progress")) }
+          { let subject = (sfbase::keeping_of(src, station(), owner(), name)); match subject {
+            Option::Some(_) => { let kept = subject; Some(settings::number(kept, "progress")) }
             Option::None => Option::None
           } }
         }

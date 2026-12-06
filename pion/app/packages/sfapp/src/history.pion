@@ -20,7 +20,7 @@ import "view"
 
 ///|
 fn history_params(r : sfbase::ChatRef, key : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_14_3 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(__mbt_pairs_14_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
@@ -196,7 +196,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
 /// context is, each large over its name, side by side; a context worth a look in its level's colour; its tip in
 /// `tips`). None while none is known.
 fn agent_tiles_node(v : view::View, card : () -> Option[codec::Json], top : Double, tips? : sf::TipLayer) -> Unit {
-  let tips = match tips { Some(__mbt_v) => __mbt_v, None => sf::TipLayer::new(fn() { Option::None }) }
+  let tips = match tips { Some(x) => x, None => sf::TipLayer::new(fn() { Option::None }) }
 
   sfpages::usage_tiles_node(v, card, tips, roomy=true, top=top)
 }
@@ -205,8 +205,8 @@ fn agent_tiles_node(v : view::View, card : () -> Option[codec::Json], top : Doub
 /// What is wrong (agent_notes', as nodes) in `v`, `top` over it, as `card` says it now: a line each in its level's
 /// colour. Nothing while nothing is.
 fn agent_notes_node(v : view::View, card : () -> Option[codec::Json], top : Double, px? : Double, pb? : Double) -> Unit {
-  let px = match px { Some(__mbt_v) => __mbt_v, None => sf::text_in }
-  let pb = match pb { Some(__mbt_v) => __mbt_v, None => 8.0 }
+  let px = match px { Some(v2) => v2, None => sf::text_in }
+  let pb = match pb { Some(v2) => v2, None => 8.0 }
 
   let notes = fn() { settings::items(card(), "attention") }
   v.show(at_once=true, fn() { notes().length() > 0 }, fn(b) {

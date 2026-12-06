@@ -60,7 +60,7 @@ fn xsharing_ticks(ws : String) -> Bool {
 fn xsharing_tick(ws : String, on : Bool) -> Unit {
   let was = xsharing.ticked.untracked()
   if on && !was.contains(ws) {
-    xsharing.ticked.set(({ let __mbt_sp_1 : Array[String] = []; let __mbt_sps_3 : Array[String] = was; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1.push(ws); __mbt_sp_1 }))
+    xsharing.ticked.set(({ let out : Array[String] = []; let src : Array[String] = was; for x in src { out.push(x) }; out.push(ws); out }))
   } else if !on {
     xsharing.ticked.set(collections::arr_filter(was, fn(w) { w != ws }))
   }

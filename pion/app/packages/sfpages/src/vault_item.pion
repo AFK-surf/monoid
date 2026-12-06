@@ -24,8 +24,8 @@ import "view"
 /// plus `(account, workspace, vault_gen)` and invalidated on stack exit, stack cover (`active=false` / `on_rest`),
 /// account/workspace switch, or vault lock.
 pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> settings::Here, vault : String, item : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, active? : () -> Bool, stay? : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let stay = match stay { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
+  let active = match active { Some(v2) => v2, None => fn() { true } }
+  let stay = match stay { Some(v2) => v2, None => fn() { 0 } }
 
   let ws = fn() { here().workspace }
   let account = fn() {
@@ -67,9 +67,9 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
   v.owns(fn() { settings::vault_instance_dispose(inst_id) }) |> ignore
   v.reacts(active, fn(on) { if !on { settings::vault_instance_invalidate(inst_id) } }, at_start=false)
   v.reacts(fn() { (account(), ws(), stay()) }, fn(_) { settings::vault_instance_sync_scope(inst_id, signals::untracked(scope_now)) }, at_start=false)
-  let view = fn() { (core.topic)("vaults", ({ let __mbt_pairs_70_44 : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(__mbt_pairs_70_44) })).get().value }
-  let list = fn() { (core.topic)("vaultItems", ({ let __mbt_pairs_71_48 : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(vault))]; collections::ordered_map_from_array(__mbt_pairs_71_48) })).get().value }
-  let uses = fn() { (core.topic)("vaultUses", ({ let __mbt_pairs_72_47 : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(vault)), ("item", settings::str(item))]; collections::ordered_map_from_array(__mbt_pairs_72_47) })).get().value }
+  let view = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
+  let list = fn() { (core.topic)("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(vault))]; collections::ordered_map_from_array(pairs) })).get().value }
+  let uses = fn() { (core.topic)("vaultUses", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(vault)), ("item", settings::str(item))]; collections::ordered_map_from_array(pairs) })).get().value }
   // (its vault as its page shows it: not how many items it keeps, which changes with each one added; worked out once for
   // each change of the library, read by all that shows it)
   let vault_now = signals::computed(fn(_) {
@@ -257,7 +257,7 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
 /// locked said so ("risk"), what it is for where it says ("about"), its content ("content"), how agents may use it
 /// ("use"), optionally saving into Bitwarden ("bitwarden"), when they used it ("uses").
 fn vault_item_keys(rv : Option[codec::Json], plain : Bool, bitwarden? : Bool) -> Array[String] {
-  let bitwarden = match bitwarden { Some(__mbt_v) => __mbt_v, None => false }
+  let bitwarden = match bitwarden { Some(v) => v, None => false }
   let out : Array[String] = []
   if plain {
     out.push("risk")
@@ -273,8 +273,8 @@ fn vault_item_keys(rv : Option[codec::Json], plain : Bool, bitwarden? : Bool) ->
 /// An item's block `key` (vault_item_keys') in `b`, page instance `inst_id` (`rv`, in vault `vv`, its uses `uses`, each
 /// as it is now); its content opened by `open`.
 fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, inst_id : Int, vv : () -> Option[codec::Json], rv : () -> Option[codec::Json], uses : () -> Option[codec::Json], open : (String, (codec::Json) -> Unit) -> Unit, key : String, save_to_bw? : () -> Unit, bw_unlocked? : () -> Bool) -> Unit {
-  let save_to_bw = match save_to_bw { Some(__mbt_v) => __mbt_v, None => fn() { () } }
-  let bw_unlocked = match bw_unlocked { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let save_to_bw = match save_to_bw { Some(v) => v, None => fn() { () } }
+  let bw_unlocked = match bw_unlocked { Some(v) => v, None => fn() { false } }
   // (a section under its title: narrow on a card of the page's, wide as it is, on the page's ground)
   let section = fn(title : String, body : (view::View) -> Unit) {
     sf::section_node(b, fn() { sf::t(title) }, fn(s) { sf::narrow_card_node(s, body, loc="src/sfpages/vault_item.mbt:290:56-290:85@stillfail") }, loc="src/sfpages/vault_item.mbt:290:5-290:88@stillfail")
@@ -475,7 +475,7 @@ fn item_sample() -> codec::Json {
 ///|
 fn uses_sample() -> Array[codec::Json] {
   collections::arr_map([10, 7], fn(n) {
-    codec::Json::Object(({ let __mbt_pairs_487_18 : Array[(String, codec::Json)] = [("chatTitle", codec::Json::String(sf::sample_words(n))), ("howText", codec::Json::String(sf::sample_words(14))), ("at", codec::Json::Object(collections::ordered_map_from_array([("full", codec::Json::String(sf::sample_words(5)))])))]; collections::ordered_map_from_array(__mbt_pairs_487_18) }))
+    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("chatTitle", codec::Json::String(sf::sample_words(n))), ("howText", codec::Json::String(sf::sample_words(14))), ("at", codec::Json::Object(collections::ordered_map_from_array([("full", codec::Json::String(sf::sample_words(5)))])))]; collections::ordered_map_from_array(pairs) }))
   })
 }
 

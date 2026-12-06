@@ -77,7 +77,7 @@ fn phone_decide(core : Core, station : String, card : () -> PhoneCard, scope_ : 
 /// in place once decided), else whose it is. `how`: settings' 共享调试 opened, where this device is
 /// to be approved first.
 pub fn phone_card_node(v : view::View, core : Option[Core], station : String, card : () -> PhoneCard, how? : () -> Unit) -> Unit {
-  let how = match how { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let how = match how { Some(x) => x, None => fn() { } }
 
   let answers = fn() { core is Some(_) && card().mine }
   let key = fn() { "phone/" + card().request }
@@ -244,8 +244,8 @@ fn phone_foot_node(v : view::View, core : Core, station : String, card : () -> P
 /// `history`: ask_outcome_node's. `step_here`: on the phone, a card under the line says what is left to do (sfpages'
 /// phone_ask_node), so the line says no more than what was allowed.
 pub fn phone_outcome_node(v : view::View, status : () -> String, scope_ : () -> String, why : () -> String, link : () -> String, inline : () -> Bool, history? : Option[(view::View) -> Unit], step_here? : () -> Bool) -> Unit {
-  let history = match history { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let step_here = match step_here { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let history = match history { Some(x) => x, None => Option::None }
+  let step_here = match step_here { Some(x) => x, None => fn() { false } }
 
   let granted = fn() { status() == "granted" }
   ask_outcome_node(v, fn() { granted() && (link() == "" || link() == "connected") }, fn() {

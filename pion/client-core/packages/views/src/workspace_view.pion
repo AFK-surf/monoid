@@ -226,73 +226,57 @@ pub fn project_workspaces(
   ]))
 }
 
-/// Project one workspace detail topic (`workspace`).
-pub fn project_workspace(db : sql::Sql, workspace_id : String, lang : String = "zh") -> sql::SqlResult[Option[base_codec::Json]] {
+/// Project one workspace detail topic (`workspace`): client/core-ts/src/data.ts `held`, the workspace as the cloud gave
+/// it and was kept (sync/cloud.ts `#took`), with the cross-workspace `station_memberships` kept beside it
+/// (db/docs.ts `workspaceMemberships`) put back.
+pub fn project_workspace(db : sql::Sql, workspace_id : String) -> sql::SqlResult[Option[base_codec::Json]] {
   let row = match store::get_workspace(db, workspace_id) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(Some(r)) => r
     sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
   }
-  let j = parse_json_or_null(row.json)
-  let name = match j_opt_str(j, "name") {
-    Some(n) => n
-    None => row.id
+  let kept : Array[(String, base_codec::Json)] = match parse_json_or_null(row.json) {
+    base_codec::Json::Obj(fs) => fs
+    _ => return sql::SqlResult::Ok(None)
   }
-  let role_s = match j_opt_str(j, "role") {
-    Some(s) => s
-    None => "member"
+  // (a member's credentials never go out, should a kept record ever carry one: the cloud's workspace view names none)
+  let fields : Array[(String, base_codec::Json)] = []
+  for field in kept {
+    fields.push(if field.0 == "members" { (field.0, without_member_secrets(field.1)) } else { field })
   }
-  // Project members stripping any internal credentials/tokens.
-  let raw_members = j_arr(j, "members")
-  let members_out : Array[base_codec::Json] = []
-  for i in 0..<raw_members.length() {
-    let m = raw_members[i]
-    let mf : Array[(String, base_codec::Json)] = [
-      ("sub", base_codec::json_str(j_str(m, "sub"))),
-      ("email", base_codec::json_str(j_str(m, "email"))),
-      ("name", base_codec::json_str(match j_opt_str(m, "name") { Some(s) => s; None => j_str(m, "email") })),
-      ("role", base_codec::json_str(match j_opt_str(m, "role") { Some(s) => s; None => "member" })),
-    ]
-    push_opt_str(mf, "picture", j_opt_str(m, "picture"))
-    members_out.push(base_codec::json_obj(mf))
-  }
-  let stations_out = match project_stations(db, workspace_id, lang=lang) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(s) => s
-  }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(row.id)),
-    ("name", base_codec::json_str(name)),
-    ("role", base_codec::json_str(role_s)),
-    ("locked", base_codec::json_bool(j_bool(j, "locked"))),
-    ("members", base_codec::json_arr(members_out)),
-    ("stations", stations_out),
-    ("rigs", base_codec::json_arr(j_arr(j, "rigs"))),
-  ]
-  if role_s == "owner" || role_s == "admin" {
-    match base_codec::json_get(j, "l4es") {
-      Some(binding) => {
-        let summary : Array[(String, base_codec::Json)] = []
-        for key in ["url", "org_id", "org_name", "token_prefix", "updated_at"] {
-          match base_codec::json_get(binding, key) {
-            Some(value) => summary.push((key, value))
-            None => ()
-          }
-        }
-        if summary.length() == 5 {
-          fields.push(("l4es", base_codec::json_obj(summary)))
-        }
-      }
-      None => ()
+  for field in fields {
+    if field.0 == "station_memberships" {
+      return sql::SqlResult::Ok(Some(base_codec::Json::Obj(fields)))
     }
   }
-  push_opt_str(fields, "emoji", j_opt_str(j, "emoji"))
-  push_opt_str(fields, "icon", j_opt_str(j, "icon"))
-  match base_codec::json_get(j, "lock") {
-    Some(base_codec::Json::Obj(lfs)) => fields.push(("lock", base_codec::Json::Obj(lfs)))
-    _ => ()
+  match store::get_workspace_pref(db, workspace_id, "station_memberships") {
+    sql::SqlResult::Ok(Some(kept)) => fields.push(("station_memberships", parse_json_or_null(kept)))
+    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  sql::SqlResult::Ok(Some(base_codec::json_obj(fields)))
+  sql::SqlResult::Ok(Some(base_codec::Json::Obj(fields)))
+}
+
+fn without_member_secrets(members : base_codec::Json) -> base_codec::Json {
+  match members {
+    base_codec::Json::Arr(xs) => {
+      let out : Array[base_codec::Json] = []
+      for m in xs {
+        out.push(match m {
+          base_codec::Json::Obj(fs) => {
+            let kept : Array[(String, base_codec::Json)] = []
+            for f in fs {
+              if f.0 != "accessToken" && f.0 != "refreshToken" { kept.push(f) }
+            }
+            base_codec::Json::Obj(kept)
+          }
+          other => other
+        })
+      }
+      base_codec::Json::Arr(out)
+    }
+    other => other
+  }
 }
 
 fn project_host_row(host : base_codec::Json) -> base_codec::Json {

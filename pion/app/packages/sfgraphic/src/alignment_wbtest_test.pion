@@ -17,11 +17,11 @@ fn alignment_positions(text_aligned : Bool) -> (Double, Double, Double) {
 ///|
 test "edge alignment lines up the button, text alignment lines up its label" {
   let edge = alignment_positions(false)
-  { let __mbt_aa_1 = (edge.0 - edge.2).abs() < 0.01; if !(__mbt_aa_1) { panic("assertion failed at alignment_wbtest.mbt:22: expected true") } }
-  { let __mbt_aa_2 = edge.1 > edge.0; if !(__mbt_aa_2) { panic("assertion failed at alignment_wbtest.mbt:23: expected true") } }
+  if !((edge.0 - edge.2).abs() < 0.01) { panic("assertion failed at alignment_wbtest.mbt:22: expected true") }
+  if !(edge.1 > edge.0) { panic("assertion failed at alignment_wbtest.mbt:23: expected true") }
   let words = alignment_positions(true)
-  { let __mbt_aa_3 = (words.0 - words.1).abs() < 0.01; if !(__mbt_aa_3) { panic("assertion failed at alignment_wbtest.mbt:25: expected true") } }
-  { let __mbt_aa_4 = words.2 < words.0; if !(__mbt_aa_4) { panic("assertion failed at alignment_wbtest.mbt:26: expected true") } }
+  if !((words.0 - words.1).abs() < 0.01) { panic("assertion failed at alignment_wbtest.mbt:25: expected true") }
+  if !(words.2 < words.0) { panic("assertion failed at alignment_wbtest.mbt:26: expected true") }
   sf::set_dark(Option::None)
 }
 
@@ -35,42 +35,42 @@ test "the white panels keep their corners and padding, with only the illustrated
   }, w=960.0, h=540.0, corners_held=false, words_over_held=false, theme=sf::ui_theme_now, loc="src/sfgraphic/alignment_wbtest.mbt:34:11-44:4@stillfail")
   let boxes = t.boxes_held()
   let panels = collections::arr_filter(boxes, fn(b) { b.bg == white && b.w == 418.0 })
-  { let __mbt_aa_5 = panels.length(); let __mbt_aa_6 = 2; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at alignment_wbtest.mbt:47") } }
+  if !(panels.length() == 2) { panic("assert_eq failed at alignment_wbtest.mbt:47") }
   let card_ground = sf::theme().p.card
   for panel in panels {
-    { let __mbt_aa_7 = panel.radii; let __mbt_aa_8 = (sf::pane_corner, sf::pane_corner, sf::pane_corner, sf::pane_corner); if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at alignment_wbtest.mbt:50") } }
+    if !(panel.radii == (sf::pane_corner, sf::pane_corner, sf::pane_corner, sf::pane_corner)) { panic("assert_eq failed at alignment_wbtest.mbt:50") }
     let card = collections::opt_unwrap(collections::arr_iter(boxes).find_first(fn(b) {
       b.bg == card_ground && b.x >= panel.x && b.y >= panel.y && b.x + b.w <= panel.x + panel.w && b.y + b.h <= panel.y + panel.h
     }))
-    { let __mbt_aa_9 = card.x - panel.x; let __mbt_aa_10 = sf::corner_inset; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at alignment_wbtest.mbt:54") } }
-    { let __mbt_aa_11 = (panel.x + panel.w - card.x - card.w - sf::corner_inset).abs() < 0.000001; if !(__mbt_aa_11) { panic("assertion failed at alignment_wbtest.mbt:55: expected true") } }
+    if !((card.x - panel.x) == sf::corner_inset) { panic("assert_eq failed at alignment_wbtest.mbt:54") }
+    if !((panel.x + panel.w - card.x - card.w - sf::corner_inset).abs() < 0.000001) { panic("assertion failed at alignment_wbtest.mbt:55: expected true") }
     let caption = collections::opt_unwrap(collections::arr_iter(boxes).find_first(fn(b) {
       (b.text == "The button follows the card's corner." || b.text == "The label starts further in.") &&
       b.x >= panel.x && b.y >= panel.y && b.x + b.w <= panel.x + panel.w && b.y + b.h <= panel.y + panel.h
     }))
-    { let __mbt_aa_12 = panel.y + panel.h - caption.y - caption.h >= sf::card_pad; if !(__mbt_aa_12) { panic("assertion failed at alignment_wbtest.mbt:60: expected true") } }
+    if !(panel.y + panel.h - caption.y - caption.h >= sf::card_pad) { panic("assertion failed at alignment_wbtest.mbt:60: expected true") }
     let right = panel.x > 400.0
     let positions = if right { words_positions } else { edge_positions }
     let button_start = if right { positions.1 } else { positions.2 }
     let guides = collections::arr_filter(boxes, fn(b) {
       (b.w - 0.8).abs() < 0.001 && b.h == 2.0 && b.x >= panel.x && b.x + b.w <= panel.x + panel.w && b.y >= panel.y && b.y + b.h <= panel.y + panel.h
     })
-    { let __mbt_aa_13 = guides.length() > 1; if !(__mbt_aa_13) { panic("assertion failed at alignment_wbtest.mbt:67: expected true") } }
+    if !(guides.length() > 1) { panic("assertion failed at alignment_wbtest.mbt:67: expected true") }
     for guide in guides {
-      { let __mbt_aa_14 = (guide.x + guide.w - card.x - positions.0).abs() < 0.001; if !(__mbt_aa_14) { panic("assertion failed at alignment_wbtest.mbt:69: expected true") } }
-      { let __mbt_aa_15 = (guide.x + guide.w - card.x - button_start).abs() < 0.001; if !(__mbt_aa_15) { panic("assertion failed at alignment_wbtest.mbt:70: expected true") } }
+      if !((guide.x + guide.w - card.x - positions.0).abs() < 0.001) { panic("assertion failed at alignment_wbtest.mbt:69: expected true") }
+      if !((guide.x + guide.w - card.x - button_start).abs() < 0.001) { panic("assertion failed at alignment_wbtest.mbt:70: expected true") }
       for label in collections::arr_filter(boxes, fn(b) {
         b.text == "Quota check failed" || b.text == "Request timed out." ||
         b.text == "Check your connection and try again." || b.text == "Try again"
       }) {
-        { let __mbt_aa_16 = guide.x + guide.w <= label.x + 0.001 || label.x + label.w <= guide.x ||
-          guide.y + guide.h <= label.y || label.y + label.h <= guide.y; let __mbt_aa_17 : String = "the alignment guide covers \{label.text}"; if !(__mbt_aa_16) { panic("assertion failed at alignment_wbtest.mbt:75: " + __mbt_aa_17) } }
+        if !(guide.x + guide.w <= label.x + 0.001 || label.x + label.w <= guide.x ||
+          guide.y + guide.h <= label.y || label.y + label.h <= guide.y) { panic("assertion failed at alignment_wbtest.mbt:75: the alignment guide covers \{label.text}") }
       }
     }
   }
   let faults = t.corner_faults()
-  { let __mbt_aa_18 = alignment_corner_faults_ok(faults); let __mbt_aa_19 : String = faults.join("\n"); if !(__mbt_aa_18) { panic("assertion failed at alignment_wbtest.mbt:84: " + __mbt_aa_19) } }
-  { let __mbt_aa_20 = alignment_corner_faults_ok([]); if __mbt_aa_20 { panic("assertion failed at alignment_wbtest.mbt:85: expected false") } }
-  { let __mbt_aa_21 = alignment_corner_faults_ok(collections::arr_concat(faults, ["an unrelated corner"])); if __mbt_aa_21 { panic("assertion failed at alignment_wbtest.mbt:86: expected false") } }
+  if !(alignment_corner_faults_ok(faults)) { panic("assertion failed at alignment_wbtest.mbt:84: " + faults.join("\n")) }
+  if alignment_corner_faults_ok([]) { panic("assertion failed at alignment_wbtest.mbt:85: expected false") }
+  if alignment_corner_faults_ok(collections::arr_concat(faults, ["an unrelated corner"])) { panic("assertion failed at alignment_wbtest.mbt:86: expected false") }
   sf::set_dark(Option::None)
 }

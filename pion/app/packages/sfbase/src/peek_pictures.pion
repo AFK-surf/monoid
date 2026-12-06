@@ -71,7 +71,7 @@ fn link_picture_id(station : String, url : String, v : Option[codec::Json], whic
 ///|
 /// What picture `which` of link `url`'s card on `station` is asked of the core with (`link.preview.picture`).
 fn link_picture_params(station : String, url : String, which : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let __mbt_pairs_67_3 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("url", codec::Json::String(url)), ("which", codec::Json::String(which))]; collections::ordered_map_from_array(__mbt_pairs_67_3) })
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("url", codec::Json::String(url)), ("which", codec::Json::String(which))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|

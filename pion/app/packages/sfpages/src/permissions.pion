@@ -128,7 +128,7 @@ pub fn archiving_node(v : view::View, core : settings::Core, here : () -> settin
     }
   }
   let read = fn() { settings::stations_of(core, here()).value }
-  let said = fn() { (core.topic)("settings", ({ let __mbt_pairs_172_46 : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(__mbt_pairs_172_46) })).get().value }
+  let said = fn() { (core.topic)("settings", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
   sf::page_node(v, fn() { sf::t("web-pages.archiving.title") }, on_back=on_back, frame=frame, said?=told, width?=width, fn() { ["hint", "auto"] }, fn(b, key) {
     match key {
       "hint" =>
@@ -155,9 +155,9 @@ pub fn archiving_node(v : view::View, core : settings::Core, here : () -> settin
             sf::waiting_node(p, fn(s) {
               archiving_rows_node(s, core.quiet(), stint, fn() {
                 collections::arr_mapi([5, 3], fn(i, n) {
-                  codec::Json::Object(({ let __mbt_pairs_213_38 : Array[(String, codec::Json)] = [("station", codec::Json::String("sample/" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("online", codec::Json::True), ("overview", codec::Json::Object(collections::ordered_map_new()))]; collections::ordered_map_from_array(__mbt_pairs_213_38) }))
+                  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("sample/" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n))), ("online", codec::Json::True), ("overview", codec::Json::Object(collections::ordered_map_new()))]; collections::ordered_map_from_array(pairs) }))
                 })
-              }, fn(_) { Some(codec::Json::Object(({ let __mbt_pairs_221_47 : Array[(String, codec::Json)] = [("lineText", codec::Json::String(sf::sample_words(12)))]; collections::ordered_map_from_array(__mbt_pairs_221_47) }))) })
+              }, fn(_) { Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("lineText", codec::Json::String(sf::sample_words(12)))]; collections::ordered_map_from_array(pairs) }))) })
             }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.readingStations"), failing: [] } }, loc="src/sfpages/permissions.mbt:204:15-225:16@stillfail")
           } else {
             archiving_rows_node(p, core, stint, fn() {

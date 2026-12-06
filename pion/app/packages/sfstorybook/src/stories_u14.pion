@@ -30,9 +30,9 @@ fn u14_net_phones(card : view::View, net : codec::Json, look : settings::NetLook
 fn u14_net(path : String, loss : String, rtt : String, level : String) -> codec::Json {
   let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("path", codec::Json::String(path)), ("up", codec::Json::String("1.2 KB/s")), ("down", codec::Json::String("36 KB/s"))])
   if loss != "" {
-    o.set("loss", codec::Json::Object(({ let __mbt_pairs_27_30 : Array[(String, codec::Json)] = [("text", codec::Json::String(loss)), ("level", codec::Json::String(level))]; collections::ordered_map_from_array(__mbt_pairs_27_30) })))
+    o.set("loss", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("text", codec::Json::String(loss)), ("level", codec::Json::String(level))]; collections::ordered_map_from_array(pairs) })))
   }
-  o.set("rtt", codec::Json::Object(({ let __mbt_pairs_29_27 : Array[(String, codec::Json)] = [("text", codec::Json::String(rtt)), ("level", codec::Json::String(level))]; collections::ordered_map_from_array(__mbt_pairs_29_27) })))
+  o.set("rtt", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("text", codec::Json::String(rtt)), ("level", codec::Json::String(level))]; collections::ordered_map_from_array(pairs) })))
   codec::Json::Object(o)
 }
 
@@ -50,7 +50,7 @@ fn stories_u14() -> Array[Story] {
     cases: [("分级数字", fn(card) {
       side_by_side(card, fn(r) {
         for level in [("ok", "38 ms"), ("amber", "260 ms"), ("red", "1.2 s")] {
-          settings::level_figure_node(r, fn() { Some(codec::Json::Object(({ let __mbt_pairs_55_73 : Array[(String, codec::Json)] = [("text", codec::Json::String(level.1)), ("level", codec::Json::String(level.0))]; collections::ordered_map_from_array(__mbt_pairs_55_73) }))) }, loc="src/sfstorybook/stories_u14.mbt:55:17-55:143@stillfail")
+          settings::level_figure_node(r, fn() { Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("text", codec::Json::String(level.1)), ("level", codec::Json::String(level.0))]; collections::ordered_map_from_array(pairs) }))) }, loc="src/sfstorybook/stories_u14.mbt:55:17-55:143@stillfail")
           |> ignore
         }
       })

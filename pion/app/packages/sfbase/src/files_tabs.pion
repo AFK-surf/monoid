@@ -54,7 +54,7 @@ fn tabs_of(v : Option[codec::Json]) -> Option[FilesTabs] {
 ///|
 /// The workspace's tabs as kept: None until the core says, Some(None) before any.
 pub fn files_tabs(src : Source, ws : String) -> Option[Option[FilesTabs]] {
-  let t = src.topic("filesTabs", ({ let __mbt_pairs_51_34 : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(__mbt_pairs_51_34) })).get().snapshot()
+  let t = src.topic("filesTabs", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().snapshot()
   match t.value {
     Option::None => Option::None
     Some(codec::Json::Null) => Some(Option::None)

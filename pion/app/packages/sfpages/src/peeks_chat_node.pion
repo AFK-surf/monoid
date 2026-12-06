@@ -37,7 +37,7 @@ enum ChatShows {
 // mbt-attr: #warnings("-unused_value")
 
 fn chat_card_node(parent : view::View, src : sfbase::Source, scope_ : String, here : String, href : () -> String, linked : () -> Option[sfbase::LinkedChat], link_label? : () -> String) -> Unit {
-  let link_label = match link_label { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let link_label = match link_label { Some(v) => v, None => fn() { "" } }
 
   // (asked once the link is known, as it changes: chat_named asks the core only for one it has not)
   parent.reacts(href, fn(h) { chat_named(src, here, h) |> ignore })

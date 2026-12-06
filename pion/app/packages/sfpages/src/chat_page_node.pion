@@ -24,12 +24,12 @@ import "view"
 /// what is read told the core while `shows` (chat_read_node). `cover_to`: how tall what covers it comes to be, as
 /// chat_body_node takes it.
 pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips~ : sf::TipLayer, stint~ : () -> Int, shows~ : () -> Bool, visible? : () -> Bool, cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, on_stack? : () -> Bool) -> Unit {
-  let cover = match cover { Some(__mbt_v) => __mbt_v, None => fn() { bar_foot } }
-  let room = match room { Some(__mbt_v) => __mbt_v, None => list_room }
-  let foot = match foot { Some(__mbt_v) => __mbt_v, None => fn() { list_foot } }
-  let foot_clear_extra = match foot_clear_extra { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => unread_lead }
-  let on_stack = match on_stack { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let cover = match cover { Some(v3) => v3, None => fn() { bar_foot } }
+  let room = match room { Some(v3) => v3, None => list_room }
+  let foot = match foot { Some(v3) => v3, None => fn() { list_foot } }
+  let foot_clear_extra = match foot_clear_extra { Some(v3) => v3, None => fn() { 0.0 } }
+  let lead = match lead { Some(v3) => v3, None => unread_lead }
+  let on_stack = match on_stack { Some(v3) => v3, None => fn() { true } }
 
   // (what changes on it moves only for a cause said (a press, a key, a live cause its list judges so): what the core
   // brings or a page coming to show is there at once, @view.transition)

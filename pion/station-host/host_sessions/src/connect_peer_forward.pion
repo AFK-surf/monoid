@@ -534,6 +534,118 @@ fn dispatch_connect_inbound_with_cb(
   }
 }
 
+let FEISHU_QUOTED_INFLIGHT : Mutex[Map[String, Array[host_connects::ConnectInboundEvent]]] = Mutex::new(Map::new())
+
+fn feishu_quoted_inflight_key(ws : String, connect_id : String, channel : String, thread_ts : String, parent_id : String) -> String {
+  ws + "\n" + connect_id + "\n" + channel + "\n" + thread_ts + "\n" + parent_id
+}
+
+fn feishu_quoted_try_begin_inflight(key : String, ev : host_connects::ConnectInboundEvent) -> Bool {
+  let m = FEISHU_QUOTED_INFLIGHT.lock()
+  match m.get(key) {
+    Some(waiters) => {
+      waiters.push(ev)
+      FEISHU_QUOTED_INFLIGHT.unlock()
+      false
+    }
+    None => {
+      m.set(key, [])
+      FEISHU_QUOTED_INFLIGHT.unlock()
+      true
+    }
+  }
+}
+
+fn feishu_quoted_finish_inflight(key : String) -> Array[host_connects::ConnectInboundEvent] {
+  let m = FEISHU_QUOTED_INFLIGHT.lock()
+  let waiters = m.get(key).unwrap_or([])
+  let _ = m.remove(key)
+  FEISHU_QUOTED_INFLIGHT.unlock()
+  waiters
+}
+
+/// Checks whether a Feishu inbound message's `parent_id` needs an HTTP GET from Feishu
+/// (`station/test/feishu-quoted.test.ts:128,173`): returns `false` (0 GETs) if the conversation
+/// already contains `parent_id` or already quoted `parent_id` once.
+fn feishu_should_fetch_quoted(
+  db : sql_db::Db,
+  home_ws : Option[String],
+  ev : host_connects::ConnectInboundEvent,
+  parent_id : String,
+) -> Bool {
+  if parent_id == "" { return false }
+  let home_ws_str = home_ws.unwrap_or("")
+  let target_ws_str = if ev.workspace != "" { ev.workspace } else { home_ws_str }
+  let tid = match find_workspace_thread_in_tx(db, ev.surface, ev.channel, ev.thread_ts, target_ws_str, home_ws_str, ev.connect_id) {
+    Ok((Some((id, _)), _)) => id
+    _ => return true
+  }
+  match station_store::message_number_at(db, tid, parent_id) {
+    Ok(Some(_)) => return false
+    _ => ()
+  }
+  match db.first("SELECT 1 FROM entries WHERE thread=?1 AND quotes=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(parent_id)]) {
+    Ok(Some(_)) => return false
+    _ => ()
+  }
+  true
+}
+
+struct FeishuQuotedFetchJob {
+  data : String
+  home_ws : String
+  inflight_key : String
+  ev : host_connects::ConnectInboundEvent
+  parent_id : String
+  box : host_runtime::Mailbox[Request]
+}
+
+fn FeishuQuotedFetchJob::run(self : FeishuQuotedFetchJob, w : World) -> Unit {
+  let (q_text, q_files) = match host_connects::feishu_fetch_quoted_message(w, self.data, self.ev.connect_id, self.ev.workspace, self.home_ws, self.parent_id) {
+    Ok(pair) => pair
+    Err(_) => ("", "")
+  }
+  if self.box.send(Request::FeishuQuotedDone(self.inflight_key, self.ev, self.parent_id, q_text, q_files)) { wake() }
+}
+
+fn finish_connect_inbound_with_quoted(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  remoting : Remoting,
+  connects : Option[host_connects::ConnectsHandle],
+  plane : Option[host_mesh::PlaneInbox],
+  connect_pool : WaitPool,
+  waits : WaitPool,
+  stop : host_runtime::CancelToken,
+  ev : host_connects::ConnectInboundEvent,
+  parent_id : String,
+  quoted_text : String,
+  quoted_files_json : String,
+) -> Bool {
+  let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
+  let card_ts = ev.message_ts
+  let on_done : Option[(World, Bool) -> Unit] = if is_feishu_card {
+    Some(fn(_w : World, ok : Bool) -> Unit { host_connects::feishu_card_delivery_done(card_ts, ok) })
+  } else {
+    None
+  }
+  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=on_done, quoted=parent_id, quoted_text=quoted_text, quoted_files_json=quoted_files_json, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
+    Handled => false
+    ForwardFailed => {
+      if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, false) }
+      false
+    }
+    Local => {
+      let v = handle_connect_inbound(Some(w), db, owner, ev, quoted=parent_id, quoted_text=quoted_text, quoted_files_json=quoted_files_json)
+      if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, v) }
+      v
+    }
+  }
+}
+
+/// Dispatches an inbound Slack/Feishu connect event, notifying `feishu_card_delivery_done` once
+/// the owning station (local or remote via `connect.event`) confirms or fails delivery of a Feishu card answer.
 fn dispatch_connect_inbound(
   w : World,
   db : sql_db::Db,
@@ -548,6 +660,42 @@ fn dispatch_connect_inbound(
 ) -> Bool {
   // (a message of someone else's is the thread's newest now: where it stands goes under none of the bot's before it)
   if ev.kind == "slack" { slack_heard_other(Some(remoting.connect_stands), ev.connect_id, ev.channel, ev.thread_ts) }
+  let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
+  let parent_id = if ev.kind == "feishu" && !is_feishu_card {
+    host_connects::feishu_take_inbound_parent(ev.connect_id, ev.message_ts)
+  } else {
+    ""
+  }
+  // Fetch quoted Feishu parent off-actor BEFORE local delivery or peer forwarding so routed
+  // cross-station `connect.event` deliveries carry `quotedText`/`quotedFiles` as well.
+  if ev.kind == "feishu" && !is_feishu_card && parent_id != "" {
+    let home_ws = home_workspace(w, owner.data)
+    if feishu_should_fetch_quoted(db, home_ws, ev, parent_id) {
+      let ws = if ev.workspace != "" { ev.workspace } else { home_ws.unwrap_or("") }
+      let ikey = feishu_quoted_inflight_key(ws, ev.connect_id, ev.channel, ev.thread_ts, parent_id)
+      if !feishu_quoted_try_begin_inflight(ikey, ev) {
+        return false
+      }
+      let qjob = FeishuQuotedFetchJob::{
+        data: owner.data,
+        home_ws: home_ws.unwrap_or(""),
+        inflight_key: ikey,
+        ev: ev,
+        parent_id: parent_id,
+        box: owner.box,
+      }
+      if connect_pool.submit(Job::FeishuQuotedFetch(qjob)) {
+        return false
+      }
+      let dropped = feishu_quoted_finish_inflight(ikey)
+      let mut woke = finish_connect_inbound_with_quoted(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, parent_id, "", "")
+      for wev in dropped {
+        if finish_connect_inbound_with_quoted(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, wev, parent_id, "", "") { woke = true }
+      }
+      return woke
+    }
+    return finish_connect_inbound_with_quoted(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, parent_id, "", "")
+  }
   dispatch_connect_inbound_with_cb(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
 }
 

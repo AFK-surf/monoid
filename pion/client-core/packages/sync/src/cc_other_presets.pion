@@ -65,6 +65,8 @@ fn ClientCore::read_other_presets_station(self : ClientCore, ws : String, st : S
   let prior = match held { Some(r) => r.records; None => [] }
   let read = OtherPresetsRead::{ ws, generation: self.station_gen(st), records: prior, reading: true, dirty: false }
   self.other_presets_reads.set(st, read)
+  // (said reading at once, while its answer is out: `presets.ts` `readOthers`' `#marks.touch(ws)`)
+  self.other_presets_refresh(ws)
   let current = fn() -> Bool {
     match self.other_presets_read(ws, st) { Some(r) => physical_equal(r, read); None => false }
   }

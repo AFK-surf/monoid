@@ -4,15 +4,15 @@ import "collections"
 ///|
 test "is_boot_ready blocks Starting and Failed states and permits SignedOut and SignedIn" {
   // Core still starting (async thread has not published accounts yet)
-  { let __mbt_aa_1 = is_boot_ready(Option::None, Option::None); if __mbt_aa_1 { panic("assertion failed at boot_ready_wbtest.mbt:4: expected false") } }
+  if is_boot_ready(Option::None, Option::None) { panic("assertion failed at boot_ready_wbtest.mbt:4: expected false") }
   // Core linked but startup failed (e.g. mbc_start fatal or async init fatal before accounts)
-  { let __mbt_aa_2 = is_boot_ready(Option::None, Some("core init failed")); if __mbt_aa_2 { panic("assertion failed at boot_ready_wbtest.mbt:6: expected false") } }
+  if is_boot_ready(Option::None, Some("core init failed")) { panic("assertion failed at boot_ready_wbtest.mbt:6: expected false") }
   // Fatal reported even if accounts were previously populated
-  { let __mbt_aa_3 = is_boot_ready(Some(codec::Json::Array([])), Some("fatal after boot")); if __mbt_aa_3 { panic("assertion failed at boot_ready_wbtest.mbt:8: expected false") } }
+  if is_boot_ready(Some(codec::Json::Array([])), Some("fatal after boot")) { panic("assertion failed at boot_ready_wbtest.mbt:8: expected false") }
   // Non-array accounts payload is not ready
-  { let __mbt_aa_4 = is_boot_ready(Some(codec::Json::Null), Option::None); if __mbt_aa_4 { panic("assertion failed at boot_ready_wbtest.mbt:10: expected false") } }
+  if is_boot_ready(Some(codec::Json::Null), Option::None) { panic("assertion failed at boot_ready_wbtest.mbt:10: expected false") }
   // Healthy SignedOut launch (empty accounts array, no fatal)
-  { let __mbt_aa_5 = is_boot_ready(Some(codec::Json::Array([])), Option::None); if !(__mbt_aa_5) { panic("assertion failed at boot_ready_wbtest.mbt:12: expected true") } }
+  if !(is_boot_ready(Some(codec::Json::Array([])), Option::None)) { panic("assertion failed at boot_ready_wbtest.mbt:12: expected true") }
   // Healthy SignedIn launch (populated accounts array, no fatal)
-  { let __mbt_aa_6 = is_boot_ready(Some(codec::Json::Array([codec::Json::Object(({ let __mbt_pairs_14_60 : Array[(String, codec::Json)] = [("sub", codec::Json::String("u-1"))]; collections::ordered_map_from_array(__mbt_pairs_14_60) }))])), Option::None); if !(__mbt_aa_6) { panic("assertion failed at boot_ready_wbtest.mbt:14: expected true") } }
+  if !(is_boot_ready(Some(codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("sub", codec::Json::String("u-1"))]; collections::ordered_map_from_array(pairs) }))])), Option::None)) { panic("assertion failed at boot_ready_wbtest.mbt:14: expected true") }
 }

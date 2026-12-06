@@ -208,8 +208,8 @@ fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
 /// work, red failed) ringed in the page's ground (or `around`: what it stands on, a sheet's); `plain`: no tile, the
 /// maker's mark alone (an agent's card's head), as wide and tall as that mark, with a smaller badge on its corner.
 fn model_mark_big_node(v : view::View, maker : () -> String, runtime : () -> String, size : Double, state : () -> String, around? : () -> Int64, plain? : Bool, corner? : Double) -> Unit {
-  let around = match around { Some(__mbt_v) => __mbt_v, None => fn() { sf::theme().p.bg } }
-  let plain = match plain { Some(__mbt_v) => __mbt_v, None => false }
+  let around = match around { Some(x) => x, None => fn() { sf::theme().p.bg } }
+  let plain = match plain { Some(x) => x, None => false }
 
   let xs = size < 30.0
   let glyph = size * (if xs { 0.6 } else { 0.56 })

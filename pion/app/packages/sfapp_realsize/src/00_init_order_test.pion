@@ -207,7 +207,7 @@ let home_again_peak : signals::Ref[(Int, Int, Int)] = signals::ref_new((0, 0, 0)
 let home_again_periods : Array[(String, Double)] = [("60", 1000.0 / 60.0), ("120", 1000.0 / 120.0)]
 
 // origin: host_image_bytes_known_test.mbt:5:1:9:59
-let __mbt_init_host_image_bytes_known_test_mbt_1 : Unit = {
+let init_host_image_bytes_known_test : Unit = {
   ui::host_image_bytes_known([// (大屏 rail 停驻实测：真实尺寸工作区打开首条对话页的头像解码量，与 medium_switch_corners_test / real_size_new_chat_send_test 一致)
     ("src/sfapp_realsize/bar_places_kept_test.mbt", 38548), // (a chat of real size opened as nodes: the pictures of the rows round what shows, as chat_page_nodes_wbtest's)
     ("src/sfapp_realsize/chat_nodes_open_budget_test.mbt", 40824), // (the same chat opened again on each page, old and as nodes: the pictures of the rows round what shows, 2026-11-16)
@@ -222,7 +222,7 @@ let __mbt_init_host_image_bytes_known_test_mbt_1 : Unit = {
 
 // origin: kept_test.mbt:3:1:9:41
 // origin-probes: mbt_val_set_probe=4:17
-let __mbt_init_kept_test_mbt_1 : Unit = {
+let init_kept_test : Unit = {
   sf::kept_call.v = Some(sfkept::answer)
 }
 
@@ -464,7 +464,7 @@ let real_size_change_channel : String = "real-size"
 let shown_known : Array[String] = ["Starting", "Sign in", "Landing", "Share", "Home", "Chat", "Archived", "History", "NewChat", "Files", "Drive", "DriveRead", "DrivePlay", "Service", "Screen", "Terminal", "SideTab", "Place remote", "Place stations", "Place profiles", "Settings", "Setting Appearance", "Setting Experimental", "Setting Projects", "Setting Project", "Setting Me", "Setting Workspace", "Setting Security", "Setting SecurityOpen", "Setting Vault", "Setting VaultItems", "Setting VaultItem", "Setting Plugins", "Setting Plugin", "Setting Stations", "Setting StationsOverview", "Setting Station", "Setting StationMove", "Setting AdbShare", "Setting Profiles", "Setting ProfilesOverview", "Setting ProfilesManage", "Setting Profile", "Setting ProfileAccount", "Setting NewProfile", "Setting Connects", "Setting Connect", "Setting Memory", "Setting MemoryDoc", "Setting McpServers", "Setting Usage", "Setting Archive", "Setting KeptFiles", "Setting Fonts", "Setting AutoPolicy", "Setting AutoDecisions", "Setting Progress", "Setting AutoCompletion", "Setting BarSettings", "Setting About", "Setting Changelog", "Setting UsagePrices", "Setting Notifications", "Setting Backup", "Setting StationBackup"]
 
 // origin: sizes_across_known_test.mbt:5:1:9:55
-let __mbt_init_sizes_across_known_test_mbt_1 : Unit = {
+let init_sizes_across_known_test : Unit = {
   ui::sizes_across_known([])
 }
 

@@ -11,7 +11,7 @@ pub fn rigs_listed(core : Core, here : Here) -> Array[codec::Json] {
   if items(workspace_view(core, here).value, "rigs").length() == 0 {
     return []
   }
-  items((core.topic)("rigs", ({ let __mbt_pairs_11_30 : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(__mbt_pairs_11_30) })).get().value, "rigs")
+  items((core.topic)("rigs", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value, "rigs")
 }
 
 ///|

@@ -39,7 +39,7 @@ fn journal_laid_from(from : Int) -> Array[(Int, Int)] {
       continue
     }
     match e {
-      .Work(__mbt_sp_1) if (match __mbt_sp_1.what { .Frame(f) => true, _ => false }) => match __mbt_sp_1.what { .Frame(f) => out.push((f.laid, f.passes)), _ => panic("unreachable") }
+      .Work(at) if (match at.what { .Frame(f) => true, _ => false }) => match at.what { .Frame(f) => out.push((f.laid, f.passes)), _ => panic("unreachable") }
       _ => ()
     }
   }
@@ -71,12 +71,12 @@ test "wide, a workspace of real size: a new chat's first words sent by Enter, th
   t.enter()
   t.run_for(new_chat_send_after_ms)
   let laid = journal_laid_from(from)
-  { let __mbt_aa_2 = laid.length() > 0; let __mbt_aa_3 : String = "no frame drawn after the send"; if !(__mbt_aa_2) { panic("assertion failed at real_size_new_chat_send_test.mbt:74: " + __mbt_aa_3) } }
+  if !(laid.length() > 0) { panic("assertion failed at real_size_new_chat_send_test.mbt:74: no frame drawn after the send") }
   let most = collections::arr_fold(laid, 0, fn(a, n) { if n.0 > a { n.0 } else { a } })
   let passes = collections::arr_fold(laid, 0, fn(a, n) { if n.1 > a { n.1 } else { a } })
   // (the window's tree's nodes, made and not let go)
   let nodes = collections::opt_unwrap(ui::view_tree()).alive()
   halt::println(("NEW-CHAT-SEND laid \{most} of \{nodes} nodes, \{passes} passes at most, \{laid.length()} frames").to_string())
-  { let __mbt_aa_4 = most <= 2 * nodes; let __mbt_aa_5 : String = "a frame after the send laid \{most} nodes out of a tree of \{nodes}"; if !(__mbt_aa_4) { panic("assertion failed at real_size_new_chat_send_test.mbt:80: " + __mbt_aa_5) } }
-  { let __mbt_aa_6 = passes <= new_chat_send_passes_most; let __mbt_aa_7 : String = "a frame after the send laid its tree out in \{passes} passes: a structure's change settled as one of its own"; if !(__mbt_aa_6) { panic("assertion failed at real_size_new_chat_send_test.mbt:81: " + __mbt_aa_7) } }
+  if !(most <= 2 * nodes) { panic("assertion failed at real_size_new_chat_send_test.mbt:80: a frame after the send laid \{most} nodes out of a tree of \{nodes}") }
+  if !(passes <= new_chat_send_passes_most) { panic("assertion failed at real_size_new_chat_send_test.mbt:81: a frame after the send laid its tree out in \{passes} passes: a structure's change settled as one of its own") }
 }

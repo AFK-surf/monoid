@@ -30,7 +30,7 @@ fn need_chat(calls : Array[Made], asking : signals::Signal[Bool]) -> ui::Tester 
       _ => need
     }
     let said = "已忽略：" + sffixture::need_state.2
-    { let __mbt_su_b_1 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(sffixture::with_state(gone, (said, "dismissed", sffixture::need_state.2))), error: __mbt_su_b_1.error, version: tp.version + 1 } }
+    sfbase::Topic::{ ..tp, value: Some(sffixture::with_state(gone, (said, "dismissed", sffixture::need_state.2))), version: tp.version + 1 }
   })
 }
 
@@ -48,10 +48,10 @@ test "a need let go: its card goes as its room closes, what is over it coming do
 
       // (its 忽略 the last on the page: the card at the list's end)
       let (dx, dy) = collections::opt_unwrap(t.find_last("忽略"))
-      { let __mbt_aa_3 = (dy - need_y).abs() < 20.0; let __mbt_aa_4 : String = "\{dmath::format_double_shortest(dy)} \{dmath::format_double_shortest(need_y)}"; if !(__mbt_aa_3) { panic("assertion failed at need_card_wbtest.mbt:40: " + __mbt_aa_4) } }
+      if !((dy - need_y).abs() < 20.0) { panic("assertion failed at need_card_wbtest.mbt:40: \{dmath::format_double_shortest(dy)} \{dmath::format_double_shortest(need_y)}") }
       t.tap(dx, dy)
       t.draw()
-      { let __mbt_aa_5 = named(calls, "decision.dismiss").length(); let __mbt_aa_6 = 1; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at need_card_wbtest.mbt:43") } }
+      if !(named(calls, "decision.dismiss").length() == 1) { panic("assert_eq failed at need_card_wbtest.mbt:43") }
       t.run_for(ui::move_most_ms)
       let (_, was) = collections::opt_unwrap(t.find(above))
       // the core says it let go
@@ -62,17 +62,17 @@ test "a need let go: its card goes as its room closes, what is over it coming do
       for _ in 0..<40 {
         t.run_for(ui::frame_period_default)
         let (_, y) = collections::opt_unwrap(t.find(above))
-        { let __mbt_aa_7 = y >= last - 0.01 && y - last < 4.0; let __mbt_aa_8 : String = "at \{dmath::format_double_shortest(t.time())}: \{dmath::format_double_shortest(last)} to \{dmath::format_double_shortest(y)}"; if !(__mbt_aa_7) { panic("assertion failed at need_card_wbtest.mbt:54: " + __mbt_aa_8) } }
+        if !(y >= last - 0.01 && y - last < 4.0) { panic("assertion failed at need_card_wbtest.mbt:54: at \{dmath::format_double_shortest(t.time())}: \{dmath::format_double_shortest(last)} to \{dmath::format_double_shortest(y)}") }
         last = y
         let now = seen()
-        { let __mbt_aa_9 = !(now.contains(need) && now.contains(said)); let __mbt_aa_10 : String = "both at \{dmath::format_double_shortest(t.time())}"; if !(__mbt_aa_9) { panic("assertion failed at need_card_wbtest.mbt:57: " + __mbt_aa_10) } }
+        if !(!(now.contains(need) && now.contains(said))) { panic("assertion failed at need_card_wbtest.mbt:57: both at \{dmath::format_double_shortest(t.time())}") }
       }
-      { let __mbt_aa_11 = last > was + 1.0; let __mbt_aa_12 : String = "\{dmath::format_double_shortest(was)} \{dmath::format_double_shortest(last)}"; if !(__mbt_aa_11) { panic("assertion failed at need_card_wbtest.mbt:59: " + __mbt_aa_12) } }
+      if !(last > was + 1.0) { panic("assertion failed at need_card_wbtest.mbt:59: \{dmath::format_double_shortest(was)} \{dmath::format_double_shortest(last)}") }
       // how it went, whole, where the card was; its 忽略 gone with it (the options card's further up stays)
-      { let __mbt_aa_13 = seen().contains(said); let __mbt_aa_14 : String = "\{repr_array(collections::arr_map(seen(), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; if !(__mbt_aa_13) { panic("assertion failed at need_card_wbtest.mbt:61: " + __mbt_aa_14) } }
-      { let __mbt_aa_15 = !seen().contains(need); if !(__mbt_aa_15) { panic("assertion failed at need_card_wbtest.mbt:62: expected true") } }
-      { let __mbt_aa_16 = collections::arr_iter(t.words()).all(fn(w) { w.0 != "忽略" || w.5 == 0.0 || w.2 < last }); let __mbt_aa_17 : String = "\{repr_array(collections::arr_map(t.words(), fn(__mbt_dbg_x_0) { repr_tuple([utf16::debug_quote(__mbt_dbg_x_0.0), dmath::format_double_shortest(__mbt_dbg_x_0.1), dmath::format_double_shortest(__mbt_dbg_x_0.2), dmath::format_double_shortest(__mbt_dbg_x_0.3), dmath::format_double_shortest(__mbt_dbg_x_0.4), dmath::format_double_shortest(__mbt_dbg_x_0.5)]) }))}"; if !(__mbt_aa_16) { panic("assertion failed at need_card_wbtest.mbt:63: " + __mbt_aa_17) } }
+      if !(seen().contains(said)) { panic("assertion failed at need_card_wbtest.mbt:61: \{repr_array(collections::arr_map(seen(), fn(x) { utf16::debug_quote(x) }))}") }
+      if !(!seen().contains(need)) { panic("assertion failed at need_card_wbtest.mbt:62: expected true") }
+      if !(collections::arr_iter(t.words()).all(fn(w) { w.0 != "忽略" || w.5 == 0.0 || w.2 < last })) { panic("assertion failed at need_card_wbtest.mbt:63: \{repr_array(collections::arr_map(t.words(), fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)]) }))}") }
     }
-    _ => { { let __mbt_aa_2 = "no need: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(__mbt_dbg_x_0) { utf16::debug_quote(__mbt_dbg_x_0) }))}"; panic("abort: fail at need_card_wbtest.mbt:37: " + __mbt_aa_2) } }
+    _ => { { panic("abort: fail at need_card_wbtest.mbt:37: no need: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") } }
   }
 }

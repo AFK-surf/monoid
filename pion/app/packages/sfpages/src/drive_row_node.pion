@@ -61,15 +61,15 @@ pub struct Shown {
 ///|
 /// Row `key`'s menu of `items`, from `from`: the row marked while it is up (`title` over it where a finger held it).
 fn drive_row_menu(key : String, items : Array[Option[sf::MenuItem]], from : sf::Beside, along? : view::Along, title? : String) -> Unit {
-  let along = match along { Some(__mbt_v) => __mbt_v, None => .Start }
-  let title = match title { Some(__mbt_v) => __mbt_v, None => "" }
+  let along = match along { Some(v) => v, None => .Start }
+  let title = match title { Some(v) => v, None => "" }
 
   let done = collections::arr_map(items, fn(x) {
     collections::opt_map(x, fn(m) {
-      { let __mbt_su_b_1 : sf::MenuItem = m; sf::MenuItem::{ label: __mbt_su_b_1.label, icon: __mbt_su_b_1.icon, danger: __mbt_su_b_1.danger, disabled: __mbt_su_b_1.disabled, chosen: __mbt_su_b_1.chosen, checkbox: __mbt_su_b_1.checkbox, heading: __mbt_su_b_1.heading, further: __mbt_su_b_1.further, select: fn() {
+      sf::MenuItem::{ ..m, select: fn() {
         row_menu_up.set("")
         (m.select)()
-      } } }
+      } }
     })
   })
   row_menu_up.set(key)
@@ -82,11 +82,11 @@ fn drive_row_menu(key : String, items : Array[Option[sf::MenuItem]], from : sf::
 /// as `expanded` says, `on_toggle` as it is pressed), in columns (`column`: the folder open beside, `along`, marked, a
 /// › at its end).
 pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : () -> sfbase::DvEntry, compact? : Bool, depth? : Int, expanded? : () -> Bool, on_toggle? : () -> Unit, column? : Bool, along? : () -> Bool) -> Unit {
-  let compact = match compact { Some(__mbt_v) => __mbt_v, None => false }
-  let expanded = match expanded { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let on_toggle = match on_toggle { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let column = match column { Some(__mbt_v) => __mbt_v, None => false }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let compact = match compact { Some(v) => v, None => false }
+  let expanded = match expanded { Some(v) => v, None => fn() { false } }
+  let on_toggle = match on_toggle { Some(v) => v, None => fn() { } }
+  let column = match column { Some(v) => v, None => false }
+  let along = match along { Some(v) => v, None => fn() { false } }
 
   let src = s.src
   let root = at.root.unwrap_or("")
@@ -408,7 +408,7 @@ fn read_share_node(parent : view::View, src : sfbase::Source, station : String, 
     if !shown() {
       return 0.0
     }
-    let place = src.topic("drivePlace", ({ let __mbt_pairs_450_41 : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(__mbt_pairs_450_41) })).get().value
+    let place = src.topic("drivePlace", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(pairs) })).get().value
     let of = settings::number(place, "of")
     if of <= 0.0 {
       return 0.0

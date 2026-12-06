@@ -256,6 +256,7 @@ fn ClientCore::merge_search(
   let failing : Array[base_codec::Json] = []
   let lang = self.lang
   let clock = self.station_clock()
+  let hint = store::device_archive_hint(self.db)
   for brief in briefs {
     if !views::station_on(brief) || !self.station_read_open(brief.address) || self.station_transport_of(brief.address).is_none() {
       continue
@@ -346,19 +347,33 @@ fn ClientCore::merge_search(
             }
             None => seen_messages.set(key, messages.length())
           }
-          let chat = match store::search_chat_thread(self.db, brief.address, thread.to_int()) {
-            Some(row) => views::search_message_chat(
-              brief, briefs.length() > 1, row.id, thread.to_int(), search_decode(row.json), row.last_active,
-              self.viewer_marks, lang, pinned_at=row.pinned_at, unread=row.unread,
-            )
-            _ => search_hit_chat(hit, brief, search_text(hit, "chatTitle"), lang)
+          // (its chat as the device lists it, whole (`src.whole(row)`); else drawn of what the station said of it; its
+          // agents as the list's row holds them, who said it named of them: `lastBy`)
+          let (chat, said_agents) = match store::search_chat_thread(self.db, brief.address, thread.to_int()) {
+            Some(row) => {
+              let doc = views::with_search_thread(search_decode(row.json), thread.to_int())
+              match self.search_listed_whole(briefs, brief.address, 0, row.id, doc, row.pinned_at, row.last_active, row.unread, hint) {
+                Some(whole) => (present::as_shaped("ChatItem", present::present_times(whole, clock), tolerant=true), doc)
+                None => {
+                  let shown = views::search_message_chat(
+                    brief, briefs.length() > 1, row.id, thread.to_int(), search_decode(row.json), row.last_active,
+                    self.viewer_marks, lang, pinned_at=row.pinned_at, unread=row.unread,
+                  )
+                  (shown, shown)
+                }
+              }
+            }
+            _ => {
+              let shown = present::as_shaped("ChatItem", present::present_times(search_hit_chat(hit, brief, search_text(hit, "chatTitle"), lang), clock), tolerant=true)
+              (shown, shown)
+            }
           }
           let fields = search_marked(search_text(hit, "text"), words)
           fields.push(("station", base_codec::json_str(brief.address)))
           fields.push(("thread", present::cj_at(hit, "thread")))
           fields.push(("seq", present::cj_at(hit, "seq")))
           fields.push(("chat", chat))
-          fields.push(("by", base_codec::json_str(self.search_message_author(hit, chat, brief.address, false))))
+          fields.push(("by", base_codec::json_str(self.search_message_author(hit, said_agents, brief.address, false))))
           match present::cj_get(hit, "at") {
             Some(base_codec::Json::Num(n, r)) => fields.push(("createdAt", base_codec::Json::Num(n, r)))
             _ => ()
@@ -526,8 +541,7 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
         }
         self.merge_search(local, briefs, topic, words, limit, active)
       }
-      self.search_track_times(id, out, active)
-      Some(protocol::CoreEvent::Value(id, out, None))
+      Some(protocol::CoreEvent::Value(id, self.search_out(id, out, active), None))
     }
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }

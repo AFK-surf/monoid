@@ -20,7 +20,7 @@ pub let on_accounts_told : signals::Ref[(Array[String]) -> Unit] = signals::ref_
 
 // origin: signin.mbt:255:1:9:38
 // origin-probes: mbt_val_set_probe=256:33
-let __mbt_init_signin_mbt_1 : Unit = {
+let init_signin : Unit = {
   ui::on_reset(fn() { signed_in.v = Option::None })
 }
 

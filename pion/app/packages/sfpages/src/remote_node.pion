@@ -32,7 +32,7 @@ import "view"
 // moved to 00_init_order.pion: remote_agent_last
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_remote_node_mbt_1
+// moved to 00_init_order.pion: init_remote_node
 
 ///|
 /// Whether an agent is known to be driving a remote screen in workspace `ws` without adding idle subscriptions on Home.
@@ -99,11 +99,11 @@ pub fn remote_close_tab_clean(src : sfbase::Source, ws : String, key : String) -
 /// and still lists `r.id` as a real (non-ended / non-optimistic) target.
 fn remote_row_confirmed(src : sfbase::Source, r : RemoteRow) -> Bool {
   if r.kind == "terminal" {
-    let tr = src.topic("terminals", ({ let __mbt_pairs_97_37 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_97_37) })).get()
+    let tr = src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get()
     tr.is_confirmed_known() &&
     remote_live_terminal(settings::items(tr.value, "terminals"), r.id) is Some(_)
   } else {
-    sfbase::live_screen_confirmed(src.topic("screens", ({ let __mbt_pairs_101_56 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_101_56) })).get(), r.id)
+    sfbase::live_screen_confirmed(src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get(), r.id)
   }
 }
 
@@ -111,7 +111,7 @@ fn remote_row_confirmed(src : sfbase::Source, r : RemoteRow) -> Bool {
 /// Open a browser tab on `station` into workspace `ws`'s remote workbench (reusing last seen or creating a new tab).
 pub fn remote_open_station_browser_tab(src : sfbase::Source, ws : String, station : String) -> Unit {
   let sr = signals::untracked(fn() {
-    src.topic("screens", ({ let __mbt_pairs_109_26 : Array[(String, codec::Json)] = [("station", codec::Json::String(station))]; collections::ordered_map_from_array(__mbt_pairs_109_26) })).get()
+    src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station))]; collections::ordered_map_from_array(pairs) })).get()
   })
   if !sr.is_confirmed_known() {
     return
@@ -197,7 +197,7 @@ fn remote_screen_line(sv : Option[codec::Json]) -> String {
 /// open on it (where the app asks for them, `asks_t`).
 fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool) -> Array[RemoteRow] {
   let rows : Array[RemoteRow] = []
-  let screens = settings::items(src.topic("screens", ({ let __mbt_pairs_193_44 : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(__mbt_pairs_193_44) })).get().value, "screens")
+  let screens = settings::items(src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get().value, "screens")
   let agent_said = sf::t("web-pages.remote.agentDriving")
   for sc in screens {
     let sv = Some(sc)
@@ -270,7 +270,7 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool) ->
     })
   }
   if asks_t {
-    let tv_root = src.topic("terminals", ({ let __mbt_pairs_266_42 : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(__mbt_pairs_266_42) })).get().value
+    let tv_root = src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get().value
     let watch = !settings::flag(tv_root, "open")
     for tm in settings::items(tv_root, "terminals") {
       let tv = Some(tm)
@@ -329,7 +329,7 @@ fn remote_lines(src : sfbase::Source, ws : String, asks_t : Bool) -> Array[Remot
     out.push(RemoteLine::Head(st.0, st.1))
     let rows = remote_station_rows(src, st.0, asks_t)
     for i, r in rows {
-      out.push(RemoteLine::Row({ let __mbt_su_b_1 : RemoteRow = r; RemoteRow::{ key: __mbt_su_b_1.key, station: __mbt_su_b_1.station, kind: __mbt_su_b_1.kind, id: __mbt_su_b_1.id, icon: __mbt_su_b_1.icon, title: __mbt_su_b_1.title, under: __mbt_su_b_1.under, agent: __mbt_su_b_1.agent, closable: __mbt_su_b_1.closable, cwd: __mbt_su_b_1.cwd, watch: __mbt_su_b_1.watch, last: i == rows.length() - 1 } }))
+      out.push(RemoteLine::Row(RemoteRow::{ ..r, last: i == rows.length() - 1 }))
     }
   }
   out.push(RemoteLine::Foot)
@@ -490,7 +490,7 @@ pub fn remote_row_step(src : sfbase::Source, ws : String, delta : Int) -> Unit {
 /// workbench beside it, brought to the front. Re-reads live confirmed `terminals`/`screens` at invocation time.
 fn remote_row_open(src : sfbase::Source, ws : String, at : sf::ListAt, r : RemoteRow) -> Unit {
   if r.kind == "terminal" {
-    let tr = signals::untracked(fn() { src.topic("terminals", ({ let __mbt_pairs_486_63 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_486_63) })).get() })
+    let tr = signals::untracked(fn() { src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
     guard tr.is_confirmed_known() else { return }
     let live = remote_live_terminal(settings::items(tr.value, "terminals"), r.id)
     guard live is Some(t) else { return }
@@ -501,7 +501,7 @@ fn remote_row_open(src : sfbase::Source, ws : String, at : sf::ListAt, r : Remot
       _ => remote_tab_show(src, ws, sfbase::RemoteTab::Terminal(sfbase::TerminalAt::{ station: r.station, terminal: r.id, watch: live_watch, cwd: live_cwd }))
     }
   } else {
-    let sr = signals::untracked(fn() { src.topic("screens", ({ let __mbt_pairs_497_61 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_497_61) })).get() })
+    let sr = signals::untracked(fn() { src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
     guard sr.is_confirmed_known() else { return }
     let live = remote_live_screen(settings::items(sr.value, "screens"), r.id)
     guard live is Some(sc) else { return }
@@ -519,14 +519,14 @@ fn remote_row_open(src : sfbase::Source, ws : String, at : sf::ListAt, r : Remot
 fn remote_row_close(src : sfbase::Source, ws : String, r : RemoteRow) -> Unit {
   let on : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station))])
   if r.kind == "terminal" {
-    let tr = signals::untracked(fn() { src.topic("terminals", ({ let __mbt_pairs_515_63 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_515_63) })).get() })
+    let tr = signals::untracked(fn() { src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
     guard tr.is_confirmed_known() && settings::flag(tr.value, "open") else { return }
     let exists = remote_live_terminal(settings::items(tr.value, "terminals"), r.id) is Some(_)
     guard exists else { return }
     on.set("terminal", codec::Json::String(r.id))
     (src.call)("terminal.end", codec::Json::Object(on), sfbase::answer_unread)
   } else {
-    let sr = signals::untracked(fn() { src.topic("screens", ({ let __mbt_pairs_522_61 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_522_61) })).get() })
+    let sr = signals::untracked(fn() { src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
     guard sr.is_confirmed_known() && settings::flag(sr.value, "control") else { return }
     let mut closable_now = false
     for sc in settings::items(sr.value, "screens") {
@@ -562,7 +562,7 @@ fn remote_row_menu_items(src : sfbase::Source, ws : String, r : RemoteRow) -> Ar
   if sfbase::window_opens_for(page) {
     out.push(Some(sf::menu_item_of(sf::t("web-pages.screen.window"), icon="external", fn() {
       let live_page : Option[sfbase::Page] = if r.kind == "terminal" {
-        let tr = signals::untracked(fn() { src.topic("terminals", ({ let __mbt_pairs_564_71 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_564_71) })).get() })
+        let tr = signals::untracked(fn() { src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
         if !tr.is_confirmed_known() {
           Option::None
         } else {
@@ -573,7 +573,7 @@ fn remote_row_menu_items(src : sfbase::Source, ws : String, r : RemoteRow) -> Ar
           }
         }
       } else {
-        let sr = signals::untracked(fn() { src.topic("screens", ({ let __mbt_pairs_575_69 : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(__mbt_pairs_575_69) })).get() })
+        let sr = signals::untracked(fn() { src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
         if !sr.is_confirmed_known() {
           Option::None
         } else {
@@ -782,7 +782,7 @@ fn remote_empty_node(v : view::View, at : sf::ListAt) -> Unit {
 /// keeps over it (what covers it: a bar, a band), `foot` under it. In a side column the tab shown in the workbench beside
 /// it is its selected row, and a row pressed is opened there, then `on_pick`.
 pub fn remote_list_node(v : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, top~ : () -> Double, foot~ : () -> Double, on_pick? : () -> Unit) -> Unit {
-  let on_pick = match on_pick { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let on_pick = match on_pick { Some(x) => x, None => fn() { } }
 
   let asks_t = (src.asks_terminals)()
   // (an agent driving a screen anywhere in it: the bar's and the rail's dot, remote_agent_lit)
@@ -791,7 +791,7 @@ pub fn remote_list_node(v : view::View, src : sfbase::Source, ws : () -> String,
     let mut any_agent = false
     let by_station : Array[(String, Bool)] = []
     for st in remote_online_stations(src, cur_ws) {
-      let sval = src.topic("screens", ({ let __mbt_pairs_829_41 : Array[(String, codec::Json)] = [("station", codec::Json::String(st.0))]; collections::ordered_map_from_array(__mbt_pairs_829_41) })).get().value
+      let sval = src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st.0))]; collections::ordered_map_from_array(pairs) })).get().value
       if sval is Some(_) {
         let driven = collections::arr_any(settings::items(sval, "screens"), fn(sc) { settings::flag(Some(sc), "agent") })
         by_station.push((st.0, driven))
@@ -858,7 +858,7 @@ pub fn remote_list_node(v : view::View, src : sfbase::Source, ws : () -> String,
 /// narrow shell's, on its glass: 远程, settings at its end), over the bottom bar (no ＋ in its notch: each station's
 /// heading has its own, remote_station_head_node).
 pub fn remote_page_node(v : view::View, src : sfbase::Source, ws : () -> String, frame~ : () -> sf::PageFrame, stint? : () -> Int) -> Unit {
-  let stint = match stint { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
+  let stint = match stint { Some(x) => x, None => fn() { 0 } }
 
   ignore(stint)
   let tips = sf::TipLayer::new(fn() { Option::None })
@@ -871,7 +871,7 @@ pub fn remote_page_node(v : view::View, src : sfbase::Source, ws : () -> String,
 /// this person open terminals.
 fn remote_can_term(src : sfbase::Source, address : String) -> Bool {
   guard (src.asks_terminals)() else { return false }
-  let tr = src.topic("terminals", ({ let __mbt_pairs_934_35 : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(__mbt_pairs_934_35) })).get()
+  let tr = src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get()
   tr.is_confirmed_known() && settings::flag(tr.value, "open")
 }
 
@@ -879,7 +879,7 @@ fn remote_can_term(src : sfbase::Source, address : String) -> Bool {
 /// Whether station `address`'s browser can be reached from here: confirmed, and either a tab of its own can be made
 /// where it lets this person drive it, or it already has browser tabs.
 fn remote_can_browse(src : sfbase::Source, address : String) -> Bool {
-  let sr = src.topic("screens", ({ let __mbt_pairs_942_33 : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(__mbt_pairs_942_33) })).get()
+  let sr = src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get()
   sr.is_confirmed_known() && (
     (settings::flag(sr.value, "browser") && settings::flag(sr.value, "control")) ||
     collections::arr_any(settings::items(sr.value, "screens"), fn(sc) { settings::text(Some(sc), "kind") == "browser" })
@@ -897,7 +897,7 @@ fn remote_terminal_stations(src : sfbase::Source, ws : String) -> Array[(String,
 /// only to look at) the one last seen or its last; across the whole screen (`at` Whole) its page, in a side column a tab
 /// of workspace `ws`'s workbench brought to the front.
 fn remote_new_browser_view(src : sfbase::Source, ws : String, at : sf::ListAt, address : String) -> Unit {
-  let sr = signals::untracked(fn() { src.topic("screens", ({ let __mbt_pairs_960_59 : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(__mbt_pairs_960_59) })).get() })
+  let sr = signals::untracked(fn() { src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get() })
   if !sr.is_confirmed_known() {
     return
   }
@@ -1029,14 +1029,14 @@ pub fn remote_has_screen(src : sfbase::Source, station : String, screen : String
 /// the pane's foot corners where they are round. The tabs opened stay open behind as another is shown (a screen covered, a terminal kept) till their
 /// row's × closes them; none online, the stations to add one from.
 pub fn remote_workbench_node(v : view::View, src : sfbase::Source, ws : () -> String, tips : sf::TipLayer, bar_ends? : sf::BarEnds, foot_pad? : () -> Double, width? : () -> Double, shown? : () -> Bool, keep_screen? : (String, String) -> Bool) -> Unit {
-  let bar_ends = match bar_ends { Some(__mbt_v) => __mbt_v, None => sf::BarEnds::{
+  let bar_ends = match bar_ends { Some(v2) => v2, None => sf::BarEnds::{
     start: fn() { 12.0 },
     end: fn() { 12.0 },
     over: sf::window_keys_bar_over_now,
   } }
-  let foot_pad = match foot_pad { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let keep_screen = match keep_screen { Some(__mbt_v) => __mbt_v, None => fn(_, _) { false } }
+  let foot_pad = match foot_pad { Some(v2) => v2, None => fn() { 0.0 } }
+  let shown = match shown { Some(v2) => v2, None => fn() { true } }
+  let keep_screen = match keep_screen { Some(v2) => v2, None => fn(_, _) { false } }
 
   let asks_t = (src.asks_terminals)()
   let pads = bar_ends
@@ -1195,7 +1195,7 @@ pub fn remote_workbench_node(v : view::View, src : sfbase::Source, ws : () -> St
           (p.1 is sfbase::RemoteTab::Terminal(x) && x.station == at.station && x.terminal == at.terminal && !at.terminal.starts_with("new"))
         })
       }, on_resolved=fn(real_id, real_cwd) {
-        tab_key.v = sfbase::remote_tab_replace(src, signals::untracked(ws), tab_key.v, sfbase::RemoteTab::Terminal({ let __mbt_su_b_2 : sfbase::TerminalAt = at; sfbase::TerminalAt::{ station: __mbt_su_b_2.station, terminal: real_id, watch: __mbt_su_b_2.watch, cwd: if real_cwd != "" { real_cwd } else { at.cwd } } }))
+        tab_key.v = sfbase::remote_tab_replace(src, signals::untracked(ws), tab_key.v, sfbase::RemoteTab::Terminal(sfbase::TerminalAt::{ ..at, terminal: real_id, cwd: if real_cwd != "" { real_cwd } else { at.cwd } }))
       }, on_switch_page=switch_in_workbench)
     }
   }, loc="src/sfpages/remote_node.mbt:1258:3-1338:5@stillfail")

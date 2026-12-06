@@ -702,6 +702,8 @@ pub fn ClientCore::unregister_station_transport(self : ClientCore, station : Str
 pub fn ClientCore::start(self : ClientCore) -> Unit {
   self.live = true
   self.run_epoch += 1L
+  // (times in words kept fresh as every host's core keeps them: `core.ts` `keepTime`)
+  self.keep_time()
   self.resume_station_contacts()
   self.arm_jobs_prune()
   self.arm_pending_made_hook()
@@ -717,6 +719,8 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
+  self.minute_clock.on = false
+  self.minute_clock.let_go()
   self.composers.flush_draft_saves()
   self.adb_end_offers()
   self.view_refresh.clear()
@@ -740,9 +744,11 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.chat_move_reads.clear()
   self.profile_pace_reads.clear()
   self.profiles_overview.clear()
+  self.attention_made.clear()
+  self.made.clear()
+  self.chat_rows_moved.clear()
+  self.frame_touched.let_go()
   self.search_stamps.clear()
-  self.search_stamps.profiles.clear()
-  self.search_stamps.cancel_wake()
   self.station_searches.clear()
   self.link_cards.clear_shown()
   self.workspace_marks.clear()

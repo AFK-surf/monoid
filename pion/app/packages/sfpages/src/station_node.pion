@@ -29,7 +29,7 @@ import "view"
 /// by one as the core answers them. What it reads by (@settings.station_parts: the part shown) changes only then; another
 /// part pressed, or the page left, gives the wait up, the choice back on what is shown.
 pub fn station_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, address : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, stint? : () -> Int) -> Unit {
-  let stint = match stint { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
+  let stint = match stint { Some(x) => x, None => fn() { 0 } }
 
   // (that station alone, whole: none while the stations are not known, null where the workspace has no such station)
   let listed = fn() {
@@ -383,13 +383,13 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
 /// Worked out once of it whole, told only as that comes out otherwise (a computed, Json's equality): a change of what
 /// the part does not read (a profile's quota, its 归档's line, the machine's meters) runs none of what shows it.
 fn station_narrowed(s : () -> Option[codec::Json], overview : Array[String], host? : Bool) -> () -> Option[codec::Json] {
-  let host = match host { Some(__mbt_v) => __mbt_v, None => false }
+  let host = match host { Some(v2) => v2, None => false }
 
   let now = signals::computed(fn(_) {
     match s() {
       Some(codec::Json::Object(m)) => {
         let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-        { let __mbt_mit_380 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_380.next)() { Some((k, v)) => {
+        { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
           if k == "overview" {
             let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
             for f in overview {
@@ -429,7 +429,7 @@ fn station_overview_of(s : () -> Option[codec::Json], key : String) -> () -> Opt
 /// silent, what is left of the machine (live or last known snapshot), its screens, profiles, connects, folders and
 /// devices.
 fn station_overview_keys(core : settings::Core, here : () -> settings::Here, s : Option[codec::Json], manager? : Bool) -> Array[String] {
-  let manager = match manager { Some(__mbt_v) => __mbt_v, None => false }
+  let manager = match manager { Some(v) => v, None => false }
 
   let address = settings::text(s, "station")
   let id = settings::text(s, "id")
@@ -446,9 +446,9 @@ fn station_overview_keys(core : settings::Core, here : () -> settings::Here, s :
 ///|
 /// The keys of its overview's parts (station_overview_keys'), its screens as `screens` says them (None: not answered).
 fn station_overview_keys_by(s : Option[codec::Json], screens : Option[codec::Json], terminals? : Bool, has_devices? : Bool, workspaces? : Bool) -> Array[String] {
-  let terminals = match terminals { Some(__mbt_v) => __mbt_v, None => false }
-  let has_devices = match has_devices { Some(__mbt_v) => __mbt_v, None => false }
-  let workspaces = match workspaces { Some(__mbt_v) => __mbt_v, None => false }
+  let terminals = match terminals { Some(x) => x, None => false }
+  let has_devices = match has_devices { Some(x) => x, None => false }
+  let workspaces = match workspaces { Some(x) => x, None => false }
 
   let o = settings::field(s, "overview")
   let out = []
@@ -538,31 +538,31 @@ pub fn station_shown_at(address : String) -> String {
 ///|
 /// Its screens (the core's `screens` of station `address`): what its overview's keys and its screens' parts read.
 fn station_screens_ask(address : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("screens", ({ let __mbt_pairs_620_15 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_620_15) }))
+  ("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 /// How this device reaches station `address` (the core's `stationNet`): its resources' line.
 fn station_net_ask(address : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("stationNet", ({ let __mbt_pairs_626_18 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_626_18) }))
+  ("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 /// Local connection diagnostics of station `address` (the core's `stationDiag`): subscribed only while offline or silent.
 fn station_diag_ask(address : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("stationDiag", ({ let __mbt_pairs_632_19 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_632_19) }))
+  ("stationDiag", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 /// The workspaces station `address` is in (the core's `memberships`): its 设置's, for its managers.
 fn station_memberships_ask(address : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("memberships", ({ let __mbt_pairs_638_19 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_638_19) }))
+  ("memberships", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 /// The draft `form` of station `address`'s agents' variables (the core's `agentEnvForm`): its 设置's editor's.
 fn station_env_form_ask(address : String, form : String) -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("agentEnvForm", ({ let __mbt_pairs_644_20 : Array[(String, codec::Json)] = [("station", settings::str(address)), ("form", settings::str(form))]; collections::ordered_map_from_array(__mbt_pairs_644_20) }))
+  ("agentEnvForm", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address)), ("form", settings::str(form))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -573,7 +573,7 @@ fn station_block_asks(core : settings::Core, here : settings::Here, address : St
   match key {
     "diag" => [station_diag_ask(address)]
     "resources" => if settings::flag(s, "online") { [station_net_ask(address), resources_ask(here, address)] } else { [resources_ask(here, address)] }
-    "allScreens" => ({ let __mbt_sp_1 : Array[(String, collections::OrderedMap[String, codec::Json])] = []; __mbt_sp_1.push(station_screens_ask(address)); let __mbt_sps_3 : Array[(String, collections::OrderedMap[String, codec::Json])] = if terminals_offered(core, s) { [terminals_ask(address)] } else { [] }; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1 })
+    "allScreens" => ({ let out : Array[(String, collections::OrderedMap[String, codec::Json])] = []; out.push(station_screens_ask(address)); let src : Array[(String, collections::OrderedMap[String, codec::Json])] = if terminals_offered(core, s) { [terminals_ask(address)] } else { [] }; for x in src { out.push(x) }; out })
     "userPages" | "agentPages" | "screens" => [station_screens_ask(address)]
     "devices" => if (core.devices_on)() { [settings::devices_ask(here)] } else { [] }
     "processes" => [resources_ask(here, address)]
@@ -599,7 +599,7 @@ fn station_part_asks(core : settings::Core, here : settings::Here, address : Str
   let keys = match part {
     "processes" => ["processes"]
     "settings" => station_settings_keys(s, manager)
-    _ => ({ let __mbt_sp_4 : Array[String] = []; __mbt_sp_4.push("screens"); let __mbt_sps_6 : Array[String] = station_overview_keys_by(s, Option::None, terminals=terminals_offered(core, s), has_devices=true, workspaces=manager && (core.workspaces_on)()); for __mbt_spe_5 in __mbt_sps_6 { __mbt_sp_4.push(__mbt_spe_5) }; __mbt_sp_4 })
+    _ => ({ let joined : Array[String] = []; joined.push("screens"); let src : Array[String] = station_overview_keys_by(s, Option::None, terminals=terminals_offered(core, s), has_devices=true, workspaces=manager && (core.workspaces_on)()); for x in src { joined.push(x) }; joined })
   }
   let out : Array[(String, collections::OrderedMap[String, codec::Json])] = []
   let said : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -647,8 +647,8 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
   let online = fn() { settings::flag(s(), "online") }
   let dot = fn() { if online() { "online" } else { "offline" } }
   let state = fn() {
-    { let __mbt_scrut_7 = (stopped()); match __mbt_scrut_7 {
-      Option::Some(_) => { let st = __mbt_scrut_7; (local_stopped_words(st), settings::text(st, "doing") != "") }
+    { let subject = (stopped()); match subject {
+      Option::Some(_) => { let st = subject; (local_stopped_words(st), settings::text(st, "doing") != "") }
       Option::None => (settings::text(s(), "stateText"), settings::flag(s(), "stateBusy"))
     } }
   }
@@ -777,8 +777,8 @@ fn station_parts_node(b : view::View, chosen : () -> String, press : (String) ->
 /// A section of the page (st_section's), titled `title`, `count` beside its title where it is one or more (wide),
 /// `note` what it holds said by it, `ends` what it does at its title's end.
 fn st_section_node(b : view::View, title : () -> String, body : (view::View) -> Unit, count? : () -> Int, note? : () -> String, ends? : (() -> Bool, (view::View) -> Unit)) -> Unit {
-  let count = match count { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
-  let note = match note { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let count = match count { Some(v) => v, None => fn() { 0 } }
+  let note = match note { Some(v) => v, None => fn() { "" } }
 
   let ends = match ends {
     Some((shown, make)) => Some(fn(e : view::View) { e.show(shown, make, loc="src/sfpages/station_node.mbt:918:54-918:73@stillfail") })
@@ -792,8 +792,8 @@ fn st_section_node(b : view::View, title : () -> String, body : (view::View) -> 
 ///|
 /// A row that says how something stands, going nowhere (said_row's: its title, `note` under it).
 fn said_row_node(g : view::View, title : () -> String, note? : () -> String, lead? : sf::RowLead) -> Unit {
-  let note = match note { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => .NoLead }
+  let note = match note { Some(v) => v, None => fn() { "" } }
+  let lead = match lead { Some(v) => v, None => .NoLead }
 
   sf::link_row_node(g, title, fn() { }, note=note, goes=false, lead=lead, loc="src/sfpages/station_node.mbt:929:3-929:67@stillfail")
 }
@@ -976,13 +976,13 @@ fn all_screens_title(core : settings::Core, s : Option[codec::Json]) -> String {
 ///|
 /// Its screens' topic (`screens`).
 fn all_screens_v(core : settings::Core, address : String) -> Option[codec::Json] {
-  (core.topic)("screens", ({ let __mbt_pairs_1142_27 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_1142_27) })).get().value
+  (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value
 }
 
 ///|
 /// The live `screens` read for `address`.
 fn all_screens_read(core : settings::Core, address : String) -> settings::Read {
-  (core.topic)("screens", ({ let __mbt_pairs_1148_27 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_1148_27) })).get()
+  (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get()
 }
 
 ///|
@@ -998,7 +998,7 @@ fn all_screens_count(core : settings::Core, address : String, s : () -> Option[c
   let screens = collections::arr_filter(settings::items(v, "screens"), fn(sc) { !is_browser_screen(Some(sc)) }).length()
   let tabs = collections::arr_filter(settings::items(v, "screens"), fn(sc) { is_agent_screen(Some(sc)) }).length()
   let terminals = if terminals_offered(core, s()) && settings::flag(s(), "online") {
-    let tv = (core.topic)("terminals", ({ let __mbt_pairs_1164_40 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_1164_40) })).get().value
+    let tv = (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value
     if terminals_shown(s(), tv) { settings::items(tv, "terminals").length() } else { 0 }
   } else {
     0
@@ -1137,7 +1137,7 @@ fn all_screens_block(b : view::View, core : settings::Core, here : () -> setting
 fn station_user_pages_node(b : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[codec::Json]) -> Unit {
   ignore(here)
   let address = settings::text(signals::untracked(s), "station")
-  let v = fn() { (core.topic)("screens", ({ let __mbt_pairs_1316_42 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_1316_42) })).get().value }
+  let v = fn() { (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value }
   let tabs = fn() { collections::arr_filter(settings::items(v(), "screens"), fn(sc) { is_user_screen(Some(sc)) }) }
   st_section_node(b, fn() { sf::t("web-pages.screen.browser") }, fn(sec) {
     sf::group_node(sec, fn(g) {
@@ -1154,7 +1154,7 @@ fn station_user_pages_node(b : view::View, core : settings::Core, here : () -> s
 /// Agent-opened and login browser pages on this station (`station_overview`'s Agent 页面), kept apart from user pages.
 fn station_agent_pages_node(b : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[codec::Json]) -> Unit {
   let address = settings::text(signals::untracked(s), "station")
-  let v = fn() { (core.topic)("screens", ({ let __mbt_pairs_1339_42 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_1339_42) })).get().value }
+  let v = fn() { (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value }
   let tabs = fn() { collections::arr_filter(settings::items(v(), "screens"), fn(sc) { is_agent_screen(Some(sc)) }) }
   st_section_node(b, fn() { sf::t("web-pages.screen.agentPages") }, count=fn() { tabs().length() }, fn(sec) {
     sf::group_node(sec, fn(g) {
@@ -1205,7 +1205,7 @@ fn station_browser_row_node(row : view::View, core : settings::Core, here : () -
 /// lacks in amber, who is on it under it; one from before them says so quietly.
 fn station_screens_node(b : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[codec::Json]) -> Unit {
   let address = settings::text(signals::untracked(s), "station")
-  let v = fn() { (core.topic)("screens", ({ let __mbt_pairs_1403_42 : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(__mbt_pairs_1403_42) })).get().value }
+  let v = fn() { (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value }
   let screens = fn() { collections::arr_filter(settings::items(v(), "screens"), fn(sc) { !is_browser_screen(Some(sc)) }) }
   st_section_node(b, fn() { sf::t("web-pages.screen.section") }, count=fn() { screens().length() }, fn(sec) {
     sf::group_node(sec, fn(g) {
@@ -1271,7 +1271,7 @@ fn screen_views_node(g : view::View, core : settings::Core, here : () -> setting
         }
       }
     }
-    settings::act(core, what, name, settings::obj(({ let __mbt_sp_8 : Array[(String, codec::Json)] = []; __mbt_sp_8.push(("station", settings::str(address))); __mbt_sp_8.push(("screen", settings::str(id))); __mbt_sp_8.push(("account", settings::str(signals::untracked(here).sub))); let __mbt_sps_10 : Array[(String, codec::Json)] = params; for __mbt_spe_9 in __mbt_sps_10 { __mbt_sp_8.push(__mbt_spe_9) }; __mbt_sp_8 })))
+    settings::act(core, what, name, settings::obj(({ let out : Array[(String, codec::Json)] = []; out.push(("station", settings::str(address))); out.push(("screen", settings::str(id))); out.push(("account", settings::str(signals::untracked(here).sub))); let src : Array[(String, codec::Json)] = params; for item in src { out.push(item) }; out })))
   }
   g.each(fn() { settings::items(screen(), "views") }, fn(v) { settings::text(Some(v), "id") }, fn(row, vs) {
     let vv = fn() { Some(vs.get()) }
@@ -1568,7 +1568,7 @@ fn station_logins_node(b : view::View, core : settings::Core, station : String, 
             out
           }
           let tool_of = fn(name : String) { collections::arr_iter(tools()).find_first(fn(t) { settings::text(Some(t), "name") == name }) }
-          g.each(rows, fn(r) { ({ let __mbt_asc_11 : LoginRowKey = LoginRowKey::{ name: r.0, at: r.1 }; __mbt_asc_11 }) }, fn(row, r) {
+          g.each(rows, fn(r) { ({ let v : LoginRowKey = LoginRowKey::{ name: r.0, at: r.1 }; v }) }, fn(row, r) {
             let (name, at) = r.untracked()
             if at < 0 {
               login_tool_row_node(row, station, name, fn() { tool_of(name) })
@@ -1774,8 +1774,8 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     }
   })
   let source = fn() {
-    { let __mbt_scrut_12 = (draft.pending.get()); match __mbt_scrut_12 {
-      Option::Some(_) => { let p = __mbt_scrut_12; p }
+    { let subject = (draft.pending.get()); match subject {
+      Option::Some(_) => { let p = subject; p }
       Option::None => known.get()
     } }
   }
@@ -1879,7 +1879,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
 /// turned (the core's `call` with `key` set to what it is to be, said `what`) by its managers only; waiting on what was
 /// set meanwhile.
 fn st_switch_node(g : view::View, core : settings::Core, address : String, title : () -> String, on : () -> Bool, note : () -> String, call : String, key : String, what : () -> String, can : () -> Bool, busy? : () -> Bool) -> Unit {
-  let busy = match busy { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let busy = match busy { Some(v) => v, None => fn() { false } }
 
   let busy = fn() { settings::is_doing(core, [call], [("station", address)]) || busy() }
   sf::switch_row_node(g, title, on, fn(now) { settings::act(core, what(), call, settings::obj([("station", settings::str(address)), (key, (if now { codec::Json::True } else { codec::Json::False }))])) }, note=note, disabled=fn() { !can() }, busy=busy, loc="src/sfpages/station_node.mbt:2247:3-2255:4@stillfail")
@@ -2002,7 +2002,7 @@ fn station_network_node(b : view::View, core : settings::Core, address : String,
 ///|
 /// The workspaces this station (or rig) is in, for its managers: its home first, showing mode and each workspace's owner(s).
 fn station_workspaces_node(b : view::View, core : settings::Core, address : String, station_name? : () -> String) -> Unit {
-  let station_name = match station_name { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
+  let station_name = match station_name { Some(v) => v, None => fn() { "" } }
 
   let m = fn() { station_part_read(core, address, station_memberships_ask(address)).value }
   let ws = fn() { settings::items(m(), "workspaces") }
@@ -2177,8 +2177,8 @@ fn software_list_node(g : view::View, core : settings::Core, station : String, u
 /// cannot be updated and the station's own
 /// switches (its channel, updating by itself, for its managers) under them, as wide as its words.
 fn software_row_node(row : view::View, core : settings::Core, station : String, v : () -> Option[codec::Json], manager : Bool, busy : () -> Bool, beta : () -> Bool, online : () -> Bool, tips : sf::TipLayer, supports_disable? : () -> Bool, disabled? : () -> Bool, active_token? : () -> Int) -> Unit {
-  let supports_disable = match supports_disable { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let supports_disable = match supports_disable { Some(x) => x, None => fn() { false } }
+  let disabled = match disabled { Some(x) => x, None => fn() { false } }
 
   let id = settings::text(signals::untracked(v), "id")
   let own = id == "station"
@@ -2448,8 +2448,8 @@ fn software_said(v : Option[codec::Json]) -> String {
 /// What software_end says is at its first line's end, made in `e`: its words, and the button that does it (where its
 /// managers may: updating it, or repairing it where that is what it needs; not again while that is under way).
 fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json], manager : Bool, busy : () -> Bool, call : (String, Array[(String, codec::Json)]) -> Unit, take_token? : () -> Int, call_for_token? : (Int) -> (String, Array[(String, codec::Json)]) -> Unit) -> Unit {
-  let take_token = match take_token { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
-  let call_for_token = match call_for_token { Some(__mbt_v) => __mbt_v, None => fn(_) { call } }
+  let take_token = match take_token { Some(x) => x, None => fn() { 0 } }
+  let call_for_token = match call_for_token { Some(x) => x, None => fn(_) { call } }
 
   let id = settings::text(signals::untracked(v), "id")
   let button = fn(label : () -> String) {
@@ -2787,4 +2787,4 @@ fn diag_ways_node(k : view::View, heading : () -> String, ways : () -> Array[cod
 /// station is answered, what the part shown reads as it is first drawn, as a press on that part asks it
 /// (station_part_asks), so the page opens with every block of it whole. Read once, as it is (nothing followed: what
 /// it read of the workspace's is held by the app).
-// moved to 00_init_order.pion: __mbt_init_station_node_mbt_1
+// moved to 00_init_order.pion: init_station_node

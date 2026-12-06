@@ -28,7 +28,7 @@ pub struct ChatImages {
 
 ///|
 pub fn ChatImages::new(budget? : Int) -> ChatImages {
-  let budget = match budget { Some(__mbt_v) => __mbt_v, None => chat_images_budget }
+  let budget = match budget { Some(v) => v, None => chat_images_budget }
 
   ChatImages::{
     keys: collections::ordered_map_new(),
@@ -89,7 +89,7 @@ fn ChatImages::trim(self : ChatImages, kept : String) -> Unit {
   while self.total.v > self.budget {
     let mut oldest = ""
     let mut when = 0
-    { let __mbt_mit_87 = collections::ordered_map_iter_lazy(self.used); while true { match (__mbt_mit_87.next)() { Some((id, t)) => {
+    { let it = collections::ordered_map_iter_lazy(self.used); while true { match (it.next)() { Some((id, t)) => {
       guard id != kept && collections::ordered_map_get_mapkey(self.keys, id) is Some(k) && k != "" && k != "!" else { continue }
       if collections::ordered_map_get_mapkey(self.told, id) is Some(s) && s.watched() {
         continue
@@ -139,7 +139,7 @@ pub fn ChatImages::clear(self : ChatImages) -> Unit {
   self.held.clear()
   self.coming.clear()
   self.since.clear()
-  { let __mbt_mit_137 = collections::ordered_map_iter_lazy(self.keys); while true { match (__mbt_mit_137.next)() { Some((_, k)) => {
+  { let it = collections::ordered_map_iter_lazy(self.keys); while true { match (it.next)() { Some((_, k)) => {
     if is_preview_image_key(k) {
       let n = collections::ordered_map_get_mapkey(whole_given, k).unwrap_or(0) - 1
       if n > 0 {
@@ -251,7 +251,7 @@ pub fn ChatImages::get(self : ChatImages, station : String, id : String, name : 
 /// coming, or failed) shows that from now on, its own let go of when it comes; one here already is kept as it is.
 /// `size`: its bytes (what it counts towards chat_images_budget).
 pub fn ChatImages::whole(self : ChatImages, id : String, key : String, size? : Int) -> Unit {
-  let size = match size { Some(__mbt_v) => __mbt_v, None => 0 }
+  let size = match size { Some(v) => v, None => 0 }
 
   match self.keys.get(id) {
     Some(k) if k != "" && k != "!" && !(k.starts_with("mem:preview-p/") && key.starts_with("mem:preview/")) => ()

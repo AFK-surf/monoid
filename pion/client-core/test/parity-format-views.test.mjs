@@ -1352,32 +1352,12 @@ test("TS agy-file-input.ts, history.ts cleanReceivedMessageText and workspace-se
 });
 
 test("TS markdown.ts parse() vs compiled Pion parse_md_ast (16 structural vectors, 0 diffs)", () => {
-  function expandTsMd(node, source) {
-    if (typeof node === "string") return node;
-    if (Array.isArray(node) && typeof node[0] === "number" && typeof node[1] === "number") {
-      return source.slice(node[0], node[1]);
-    }
-    if (!Array.isArray(node) || node.length === 0) return node;
-    const [kind, first, second] = node;
-    const cleanAttrs = (a) => {
-      const out = {};
-      for (const [k, v] of Object.entries(a)) {
-        if (k === "drawing") continue;
-        if (Array.isArray(v) && v.length === 2 && typeof v[0] === "number" && typeof v[1] === "number") {
-          out[k] = source.slice(v[0], v[1]);
-        } else {
-          out[k] = v;
-        }
-      }
-      return out;
-    };
-    if (first === undefined) return [kind];
-    if (Array.isArray(first)) {
-      const kids = first.map((c) => expandTsMd(c, source));
-      return second !== undefined ? [kind, kids, cleanAttrs(second)] : [kind, kids];
-    }
-    return [kind, cleanAttrs(first)];
-  }
+  // (both trees as they are, each run of words `[start, end]` where it is the text's own; formulas' drawings aside)
+  const strip = (node) => {
+    if (Array.isArray(node)) return node.map(strip);
+    if (node === null || typeof node !== "object") return node;
+    return Object.fromEntries(Object.entries(node).filter(([k]) => k !== "drawing").map(([k, v]) => [k, strip(v)]));
+  };
 
   const mdVectors = [
     "Hello **bold** and *italic* and ~~strike~~ text.",
@@ -1403,8 +1383,8 @@ test("TS markdown.ts parse() vs compiled Pion parse_md_ast (16 structural vector
   const replies = callDriver(reqs);
   for (let i = 0; i < mdVectors.length; i++) {
     const src = mdVectors[i];
-    const tsExpected = parseMdTs(src).map((n) => expandTsMd(n, src));
-    const pionActual = replies[i].ok;
+    const tsExpected = strip(JSON.parse(JSON.stringify(parseMdTs(src))));
+    const pionActual = strip(replies[i].ok);
     assert.deepEqual(pionActual, tsExpected, `parse_md_ast mismatch on vector #${i}: ${JSON.stringify(src)}`);
   }
 });

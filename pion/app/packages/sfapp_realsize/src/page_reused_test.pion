@@ -30,14 +30,14 @@ fn page_reused_scrolled(mode : String, turns : Int) -> (Int, Array[String]) {
 test "小屏: 已归档 on a workspace of real size scrolled down, its days' and chats' blocks taken by those that come" {
   let (made, seen) = page_reused_scrolled("archived", 40)
   halt::println(("archived: 40 turns of the wheel: \{made} nodes made; shows \{seen.length()} words").to_string())
-  { let __mbt_aa_1 = seen.length() > 5; let __mbt_aa_2 : String = seen.join("|"); if !(__mbt_aa_1) { panic("assertion failed at page_reused_test.mbt:27: " + __mbt_aa_2) } }
-  { let __mbt_aa_3 = made < 400; let __mbt_aa_4 : String = "made \{made} scrolling 已归档"; if !(__mbt_aa_3) { panic("assertion failed at page_reused_test.mbt:28: " + __mbt_aa_4) } }
+  if !(seen.length() > 5) { panic("assertion failed at page_reused_test.mbt:27: " + seen.join("|")) }
+  if !(made < 400) { panic("assertion failed at page_reused_test.mbt:28: made \{made} scrolling 已归档") }
 }
 
 ///|
 test "小屏: 账号 on a workspace of real size scrolled down, its accounts' blocks taken by those that come" {
   let (made, seen) = page_reused_scrolled("place-profiles", 20)
   halt::println(("place-profiles: 20 turns of the wheel: \{made} nodes made; shows \{seen.length()} words").to_string())
-  { let __mbt_aa_5 = seen.length() > 5; let __mbt_aa_6 : String = seen.join("|"); if !(__mbt_aa_5) { panic("assertion failed at page_reused_test.mbt:35: " + __mbt_aa_6) } }
-  { let __mbt_aa_7 = made < 700; let __mbt_aa_8 : String = "made \{made} scrolling 账号"; if !(__mbt_aa_7) { panic("assertion failed at page_reused_test.mbt:36: " + __mbt_aa_8) } }
+  if !(seen.length() > 5) { panic("assertion failed at page_reused_test.mbt:35: " + seen.join("|")) }
+  if !(made < 700) { panic("assertion failed at page_reused_test.mbt:36: made \{made} scrolling 账号") }
 }

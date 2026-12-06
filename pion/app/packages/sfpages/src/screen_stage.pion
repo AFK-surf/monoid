@@ -43,7 +43,7 @@ import "view"
 ///|
 /// A floating capsule over the remote screen/terminal stage: single-layer 75% liquid glass via `@sf.glass_capsule_node(panel=true)`.
 fn floats_capsule_node(v : view::View, active? : () -> Bool, trigger? : Bool) -> Unit {
-  let trigger = match trigger { Some(__mbt_v) => __mbt_v, None => false }
+  let trigger = match trigger { Some(x) => x, None => false }
 
   sf::glass_capsule_node(v, sharing=false, panel=true, active?=active, trigger=trigger) |> ignore
 }
@@ -218,7 +218,7 @@ fn pointer_shape(s : ScreenSess) -> String {
 /// much of it as the stage's room. `pair`: the mouse's buttons floating at the end of its foot (mouse_float_node), what
 /// else is there in a column of its own ending before them, never under them.
 fn screen_stage_node(p : view::View, pg : ScreenPage, pair? : () -> Bool) -> Unit {
-  let pair = match pair { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let pair = match pair { Some(v) => v, None => fn() { false } }
 
   let s = pg.s
   let u = pg.u
@@ -292,7 +292,7 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
   }, fn(now) {
     // Once handed off to a standalone window, a departing stage must not overwrite the standalone window's zoom/box.
     guard !pg.handed_to_window() else { return }
-    let (bw, bh, sz, over, around, __mbt_tup_1, kb) = now; let (room_w, room_h) = __mbt_tup_1
+    let (bw, bh, sz, over, around, a, kb) = now; let (room_w, room_h) = a
     // A tab can have no room for one layout as it is switched. Keep its last view until it has room again.
     guard bw > 0.0 && bh > 0.0 && bw > room_w && bh > room_h else { return }
     let at = stage.cause_at()
