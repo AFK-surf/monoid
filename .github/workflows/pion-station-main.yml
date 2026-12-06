@@ -506,7 +506,7 @@ jobs:
           if [ "${MODE:-}" = "contracts" ]; then
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           else
-            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh rescue > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           fi
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
@@ -1013,7 +1013,7 @@ jobs:
           set -euo pipefail
           want=()
           if [ "$GITHUB_REF" = refs/heads/main ]; then
-            want=(shell-station:linux-x64 shell-station:linux-arm64 mesh:linux-x64)
+            want=(shell-station:linux-x64 shell-station:linux-arm64 mesh:linux-x64 launcher:linux-x64 runner:linux-x64 rescue:linux-x64)
           else
             [ "$NEED_X64" = true ] && want+=(shell-station:linux-x64)
             [ "$NEED_ARM64" = true ] && want+=(shell-station:linux-arm64)
@@ -1240,7 +1240,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$GITHUB_REF" = refs/heads/main ]; then
-            bash scripts/with-timeout.sh @$((JOB_END - 5)) bash scripts/wait-shell.sh shell-station:linux-x64 shell-station:linux-arm64 mesh:linux-x64
+            bash scripts/with-timeout.sh @$((JOB_END - 5)) bash scripts/wait-shell.sh shell-station:linux-x64 shell-station:linux-arm64 mesh:linux-x64 launcher:linux-x64 runner:linux-x64 rescue:linux-x64
           else
             targets=()
             [ "$NEED_X64" = true ] && targets+=(shell-station:linux-x64)

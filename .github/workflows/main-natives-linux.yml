@@ -1,15 +1,17 @@
 # Publishes content-addressed Linux native archives (`shell-station:linux-x64`,
-# `shell-station:linux-arm64`, `mesh:linux-x64`) on `main` whenever `pipeline.yml`
+# `shell-station:linux-arm64`, `mesh:linux-x64`, `launcher:linux-x64`,
+# `runner:linux-x64`, `rescue:linux-x64`) on `main` whenever `pipeline.yml`
 # is queued behind an earlier beta deploy (or superseded by a newer `main` push).
 #
 # `pipeline.yml` must serialize `main` runs (`pipeline-refs/heads/main`) so beta
 # deploys and `deployed/beta` never race, which regularly queues `natives-build`
 # for 6-15 minutes. `pion-station.yml` and `pion-station-main.yml` start
 # immediately on `main` with a 3-minute per-job cap, so without an unblocked
-# publisher every `client/shell` or `mesh` merge fails red on `main`. When
-# `pipeline.yml` is already unblocked (`plan` in_progress/succeeded), this
-# workflow skips without duplicating builds; when it does publish, `pipeline.yml`
-# sees the published keys in `plan` and skips rebuilding them.
+# publisher every Linux native merge (`client/shell`, `mesh`, `launcher`,
+# `runner`, `rescue`) fails red on `main`. When `pipeline.yml` is already
+# unblocked (`plan` in_progress/succeeded), this workflow skips without
+# duplicating builds; when it does publish, `pipeline.yml` sees the published
+# keys in `plan` and skips rebuilding them.
 name: main-natives-linux
 
 on:
@@ -21,6 +23,9 @@ on:
       - "client/Cargo.lock"
       - "libs/mesh-transport/**"
       - "station/native/mesh/**"
+      - "station/native/launcher/**"
+      - "station/native/runner/**"
+      - "station/native/rescue/**"
       - "vendor/libadb/**"
       - "vendor/iroh/**"
       - "vendor/iroh-mdns-address-lookup/**"
@@ -57,7 +62,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          missing="$(node scripts/native.ts missing shell-station:linux-x64 shell-station:linux-arm64 mesh:linux-x64)"
+          missing="$(node scripts/native.ts missing shell-station:linux-x64 shell-station:linux-arm64 mesh:linux-x64 launcher:linux-x64 runner:linux-x64 rescue:linux-x64)"
           if [ -z "$missing" ]; then
             echo "all watched Linux native parts are already published"
             echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
@@ -92,16 +97,24 @@ jobs:
             done
           fi
           entries=()
+          other_parts=()
           for spec in $missing; do
             case "$spec" in
               shell-station:linux-x64)
-                entries+=('{"part":"shell-station:linux-x64","target":"linux-x64","slot":"shell","family":"client","lockfile":"client/Cargo.lock","label":"linux-x64 · shell"}') ;;
+                entries+=('{"parts":"shell-station:linux-x64","target":"linux-x64","slot":"shell","family":"client","lockfile":"client/Cargo.lock","label":"linux-x64 · shell"}') ;;
               shell-station:linux-arm64)
-                entries+=('{"part":"shell-station:linux-arm64","target":"linux-arm64","slot":"shell","family":"client","lockfile":"client/Cargo.lock","label":"linux-arm64 · shell"}') ;;
+                entries+=('{"parts":"shell-station:linux-arm64","target":"linux-arm64","slot":"shell","family":"client","lockfile":"client/Cargo.lock","label":"linux-arm64 · shell"}') ;;
               mesh:linux-x64)
-                entries+=('{"part":"mesh:linux-x64","target":"linux-x64","slot":"mesh","family":"mesh","lockfile":"station/native/mesh/Cargo.lock","label":"linux-x64 · mesh"}') ;;
+                entries+=('{"parts":"mesh:linux-x64","target":"linux-x64","slot":"mesh","family":"mesh","lockfile":"station/native/mesh/Cargo.lock","label":"linux-x64 · mesh"}') ;;
+              rescue:linux-x64)
+                entries+=('{"parts":"rescue:linux-x64","target":"linux-x64","slot":"rescue","family":"rescue","lockfile":"station/native/rescue/Cargo.lock","label":"linux-x64 · rescue"}') ;;
+              launcher:linux-x64|runner:linux-x64)
+                other_parts+=("$spec") ;;
             esac
           done
+          if [ "${#other_parts[@]}" -gt 0 ]; then
+            entries+=("$(jq -cn --arg parts "${other_parts[*]}" '{parts: $parts, target: "linux-x64", slot: "other", family: "other", lockfile: "station/native/*/Cargo.lock", label: "linux-x64 · other"}')")
+          fi
           matrix="$(printf '%s\n' "${entries[@]+"${entries[@]}"}" | jq -cs '{include: .}')"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "planned matrix: $matrix"
@@ -124,7 +137,7 @@ jobs:
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with:
-          parts: ${{ matrix.part }}
+          parts: ${{ matrix.parts }}
       - name: Restore Cargo registry cache
         uses: actions/cache/restore@v4
         with:
@@ -144,8 +157,8 @@ jobs:
           restore-keys: |
             native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
-      - name: Restore Zig cache (mesh)
-        if: matrix.slot == 'mesh'
+      - name: Restore Zig cache (non-shell)
+        if: matrix.slot != 'shell'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/zig
@@ -171,7 +184,17 @@ jobs:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
           key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
           restore-keys: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+      - name: Restore rescue Cargo target cache
+        if: matrix.slot == 'rescue'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
+          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock') }}
+          restore-keys: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - name: Build and publish native archive
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/with-timeout.sh @$((JOB_END - 20)) node scripts/native.ts ensure --publish "${{ matrix.part }}"
+          PARTS: ${{ matrix.parts }}
+        run: |
+          read -ra parts <<< "$PARTS"
+          bash scripts/with-timeout.sh @$((JOB_END - 20)) node scripts/native.ts ensure --publish "${parts[@]}"

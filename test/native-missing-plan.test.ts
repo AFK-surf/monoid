@@ -883,7 +883,7 @@ exec "${realNode}" "$@"
   assert.equal(readFileSync(tickFile, "utf8").trim(), "3");
 });
 
-test("main-natives-linux.yml push paths cover every shell-station and mesh input file", () => {
+test("main-natives-linux.yml push paths cover every watched Linux native input file", () => {
   const yml = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
   const pathsBlock = /paths:\n((?:      - .+\n)+)/.exec(yml);
   assert.ok(pathsBlock, "main-natives-linux.yml has on.push.paths");
@@ -892,8 +892,101 @@ test("main-natives-linux.yml push paths cover every shell-station and mesh input
     if (p.endsWith("/**")) return file.startsWith(p.slice(0, -2));
     return file === p;
   });
-  const inputs = [...new Set(["shell-station", "mesh"].flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)))];
+  const inputs = [...new Set(["shell-station", "mesh", "launcher", "runner", "rescue"].flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)))];
   assert.ok(inputs.length > 50, `${inputs.length} input files`);
   const uncovered = inputs.filter((f) => !matches(f));
   assert.deepEqual(uncovered, [], `main-natives-linux.yml paths missing: ${uncovered.join(", ")}`);
+  // Also ensure pion-station-main.yml's main wait-shell + shell-check lists stay aligned with main-natives-linux.yml.
+  const mainPion = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
+  for (const spec of ["shell-station:linux-x64", "shell-station:linux-arm64", "mesh:linux-x64", "launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"]) {
+    assert.ok(yml.includes(spec), `main-natives-linux.yml watches ${spec}`);
+    assert.ok(mainPion.includes(spec), `pion-station-main.yml watches ${spec}`);
+  }
+  assert.match(mainPion, /acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" runner mesh rescue/);
+});
+
+test("wait-shell.sh recognizes main-natives-linux publish jobs for launcher, runner, and rescue", { skip: process.platform === "win32" }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "wait-shell-main-pub-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin"), tickFile = join(dir, "tick");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(tickFile, "0");
+  const realNode = process.execPath;
+  writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
+  n=$(cat "${tickFile}")
+  echo $((n + 1)) > "${tickFile}"
+  if [ "$n" -lt 2 ]; then
+    printf '%s\n' "launcher:linux-x64" "runner:linux-x64" "rescue:linux-x64"
+  fi
+  exit 0
+fi
+exec "${realNode}" "$@"
+`);
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+path=""
+jq_expr=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    api) shift ;;
+    --jq) jq_expr="$2"; shift 2 ;;
+    *) path="$1"; shift ;;
+  esac
+done
+case "$path" in
+  *"/workflows/pipeline.yml/runs"*)
+    json='{"workflow_runs":[{"id":101,"status":"completed","conclusion":"cancelled"}]}' ;;
+  *"/runs/101/jobs"*)
+    json='{"jobs":[{"name":"plan","status":"completed","conclusion":"cancelled"}]}' ;;
+  *"/workflows/main-natives-linux.yml/runs"*)
+    json='{"workflow_runs":[{"id":202,"status":"in_progress","conclusion":null}]}' ;;
+  *"/runs/202/jobs"*)
+    json='{"jobs":[{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · rescue)","status":"in_progress","conclusion":null}]}' ;;
+  *) json='{}' ;;
+esac
+if [ -n "$jq_expr" ]; then
+  printf '%s' "$json" | jq -r "$jq_expr"
+else
+  printf '%s' "$json"
+fi
+`);
+  chmodSync(join(bin, "node"), 0o755);
+  chmodSync(join(bin, "gh"), 0o755);
+  const run = spawnSync("bash", [join(root, "scripts/wait-shell.sh"), "launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      JOB_END: String(Math.floor(Date.now() / 1000) + 120),
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_SHA: "deadbeef",
+      GITHUB_REPOSITORY: "AFK-surf/monoid",
+      WAIT_SHELL_POLL_SLEEP: "0",
+      WAIT_SHELL_NO_RUN_GRACE: "5",
+    },
+  });
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.match(run.stdout, /all watched native targets published after/);
+
+  // Budget expiry while main-natives-linux publish jobs are still in_progress hands off cleanly (exit 0),
+  // proving all_remaining_building=1 for launcher/runner (other slot) and rescue (rescue slot).
+  writeFileSync(tickFile, "-999");
+  const handoff = spawnSync("bash", [join(root, "scripts/wait-shell.sh"), "launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      JOB_END: String(Math.floor(Date.now() / 1000) + 18),
+      WAIT_SHELL_RESERVE: "16",
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_SHA: "deadbeef",
+      GITHUB_REPOSITORY: "AFK-surf/monoid",
+      WAIT_SHELL_POLL_SLEEP: "1",
+      WAIT_SHELL_NO_RUN_GRACE: "5",
+    },
+  });
+  assert.equal(handoff.status, 0, handoff.stderr + handoff.stdout);
+  assert.match(handoff.stdout, /handing off cleanly to downstream jobs/);
 });
