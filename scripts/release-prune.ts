@@ -24,8 +24,10 @@
 // Needs CLOUDFLARE_API_TOKEN (and CLOUDFLARE_ACCOUNT_ID, else the token's first account).
 
 import { baseFile } from "./release-deltas.ts";
+import { tuiReleaseWords, type TuiRelease } from "../shared/release-signed.ts";
 
 const BUCKET = "stillfail-releases";
+const TUI_FEEDS = ["tui/latest.json", "tui/beta/latest.json"] as const;
 export const FEEDS = [
   "desktop/stillfail-beta-mac.yml", "desktop/stillfail-beta.yml", "android/beta/latest.json",
   "desktop/stillfail-mac.yml", "desktop/stillfail.yml", "android/latest.json", "android/mbui/latest.json", "mac/mbui/latest.json",
@@ -33,6 +35,7 @@ export const FEEDS = [
   "linux/mbui/latest.json", "linux-arm64/mbui/latest.json", "station.json", "station-beta.json",
   // (Windows on ARM64's: its installers beside x64's, desktop/…-arm64-win.exe and win/stillfail-mbui-…-arm64-win.exe)
   "win-arm64/latest.json", "win-arm64/beta/latest.json", "win-arm64/mbui/latest.json",
+  ...TUI_FEEDS,
 ];
 /** An installer: its name before and after the version, and the version; then what goes with it (.blockmap, .sig, its
  * raw form, a delta to it) when it is one. */
@@ -68,6 +71,10 @@ const READER_NATIVE_SECONDS = 14 * 24 * 3600;
 const STATION_ARCHIVE = /^station\/archive\/(stable|beta)\/(\d+)-([0-9a-f]{64})-([a-z0-9-]+?)(\.tar\.gz|\.zip|\.from-\d+-[0-9a-f]{16}\.delta)$/;
 /** The station's signed included-changes manifests (scripts/release-included.ts). */
 const STATION_INCLUDED = /^station\/included\/(\d+)-([0-9a-f]{16})\.json$/;
+const TUI_ARCHIVE = /^tui\/monoid-tui-(0\.\d+\.\d+)-[0-9a-f]{16}-(darwin-arm64|linux-x64|linux-arm64)\.tar\.gz$/;
+const TUI_VERSIONS = 5;
+// An older stable release can be republished while beta pruning is running. Leave its new files time to reach the feed.
+const TUI_UPLOAD_SECONDS = 15 * 60;
 
 const older = (a: string, b: string) => {
   const [x, y] = [a.split(".").map(Number), b.split(".").map(Number)];
@@ -90,7 +97,7 @@ const appFeeds = (feeds: Record<string, string>) => {
   const bases = new Map<string, Set<string>>();
   for (const feed of FEEDS) {
     const text = feeds[feed];
-    if (text === undefined || feed.startsWith("station")) continue;
+    if (text === undefined || feed.startsWith("station") || feed.startsWith("tui/")) continue;
     // (a name ending there: not a delta's nor a raw form's, which name the installer at their start)
     for (const m of text.matchAll(/[\w.\/-]+?\.(?:zip|exe|apk|tar\.gz)(?=[^\w.\/-]|$)/g)) {
       const named = installer(m[0].includes("/") ? m[0] : `${feed.split("/")[0]}/${m[0]}`);
@@ -117,6 +124,25 @@ export function aheadOf(keys: string[], feeds: Record<string, string>): string[]
     const named = file?.extra === "" && current.get(file.group);
     return !!named && older(named, file!.version);
   });
+}
+
+function tuiRetention(keys: string[], feeds: Record<string, string>) {
+  let channels: TuiRelease[];
+  try {
+    channels = TUI_FEEDS.map((feed) => {
+      const outer = JSON.parse(feeds[feed]!);
+      const bytes = Buffer.from(outer.release, "base64");
+      if (bytes.toString("base64") !== outer.release) throw new Error("invalid TUI feed encoding");
+      return tuiReleaseWords(JSON.parse(bytes.toString("utf8")));
+    });
+  } catch {
+    return null;
+  }
+  const named = new Set(channels.flatMap(({ builds }) => Object.values(builds).map(({ file }) => file)));
+  const oldest = `0.1.${Math.min(...channels.map(({ build }) => build))}`;
+  const versions = new Set(keys.flatMap((key) => TUI_ARCHIVE.exec(key)?.[1] ?? []));
+  const newest = new Set([...versions].sort((a, b) => older(a, b) ? 1 : older(b, a) ? -1 : 0).slice(0, TUI_VERSIONS));
+  return { named, oldest, newest };
 }
 
 /**
@@ -164,6 +190,7 @@ export function doomedOf(keys: string[], feeds: Record<string, string>, webNamed
   }
   for (const list of versions.values()) list.sort((a, b) => (older(a, b) ? 1 : older(b, a) ? -1 : 0));
   const webBuilds = keys.map((key) => Number(key.match(WEB_ARCHIVE)?.[1])).filter((n) => Number.isSafeInteger(n)).sort((a, b) => b - a);
+  const tui = tuiRetention(keys, feeds);
 
   return keys.filter((key) => {
     const native = expiredCiNative(key, now);
@@ -180,6 +207,13 @@ export function doomedOf(keys: string[], feeds: Record<string, string>, webNamed
     }
     const web = Number(key.match(WEB_ARCHIVE)?.[1]);
     if (Number.isSafeInteger(web)) return webNamed !== null && web < webNamed && webBuilds.indexOf(web) >= WEB_ARCHIVES;
+    const tuiVersion = TUI_ARCHIVE.exec(key)?.[1];
+    if (tuiVersion) {
+      const uploaded = putAt.get(key);
+      // Only prune versions strictly older than both published channels so same-version re-releases never race pruning.
+      return !!tui && !tui.named.has(key) && !tui.newest.has(tuiVersion) && older(tuiVersion, tui.oldest) &&
+        (uploaded === undefined || uploaded < now - TUI_UPLOAD_SECONDS);
+    }
     const archive = key.match(STATION_ARCHIVE);
     if (archive) {
       const feed = station.get(archive[1]!);
@@ -314,10 +348,15 @@ if (import.meta.main) {
   } else {
     const feeds: Record<string, string> = {};
     for (const feed of FEEDS) {
-      const response = await api(`${objects}/${encodeObjectKey(feed)}`);
-      if (response.status === 404) continue;
-      if (!response.ok) throw new Error(`${feed}: ${response.status}`);
-      feeds[feed] = await response.text();
+      try {
+        const response = await api(`${objects}/${encodeObjectKey(feed)}`);
+        if (response.status === 404) continue;
+        if (!response.ok) throw new Error(`${feed}: ${response.status}`);
+        feeds[feed] = await response.text();
+      } catch (error) {
+        if (!feed.startsWith("tui/")) throw error;
+        console.warn(`release-prune: could not read ${feed}, keeping TUI archives: ${error}`);
+      }
     }
     // The web archives: the build the feed names (none: the feed is not out yet, and nothing goes).
     const webFeed = await api(`${objects}/${encodeObjectKey(WEB_FEED)}`);

@@ -22,6 +22,8 @@
 
 import { tr, type Lang } from "./i18n.ts";
 import { PRODUCTS } from "../../client/i18n/brand.ts";
+import { TUI_ARCHIVE, TUI_FEED } from "./install-tui.ts";
+export { tuiInstallScript } from "./install-tui.ts";
 
 /**
  * The installer for a still.fail cloud at `origin`, getting the release of `channel` by default: the stable one, or the
@@ -167,16 +169,19 @@ const APP_FILES: [RegExp, string][] = [
 
 /**
  * The files every cloud made of this code serves alike, its stations' and not its apps': the station's releases and
- * feeds, their Node, the faces, the prebuilt native parts and the relay. A cloud whose bucket holds its
+ * feeds, the Monoid TUI, the stations' Node, the faces, the prebuilt native parts and the relay. A cloud whose bucket holds its
  * own apps' builds alone (monoid's: RELEASES_UPSTREAM) reads these from still.fail's when it has none (releases.ts
  * upstreamRelease); never an app's feed or build, which would update its apps to another product's.
  */
 export function sharedRelease(file: string): boolean {
+  if (TUI_FEED.test(file) || TUI_ARCHIVE.test(file)) return true;
   return RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file) || STATION_ARCHIVE.test(file) || STATION_INCLUDED.test(file) || NODE_FILE.test(file) || /^(station(-beta)?|rescue)\.json$|^(fonts|natives|relay|rescue)\//.test(file);
 }
 
 /** The content type a file of the releases bucket is served with; null for a name that is not one of its files. */
 export function releaseType(file: string): string | null {
+  if (TUI_FEED.test(file)) return "application/json";
+  if (TUI_ARCHIVE.test(file)) return "application/gzip";
   const archive = file.endsWith(".zip") ? "application/zip" : "application/gzip";
   if (RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file)) return archive;
   if (STATION_ARCHIVE.test(file)) return file.endsWith(".delta") ? "application/octet-stream" : archive;
