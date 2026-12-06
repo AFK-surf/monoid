@@ -2,7 +2,7 @@
 // `usesOf`, `lastUses`, `vaultNoKey`, `notHere`, `deviceLabelOf`, `memberInfoOf` and `dependentVaultWorkspaces` (an
 // agent's requests, `cc_vault_asks.pion`): made of what is held and the
 // lock as held here, its rows shaped by `vault_core`'s `shown.pion`, each topic through its shape (`present::as_shaped`)
-// on its way out; `canRecoverReplaced` is `cc_vault_reanchor_chains.pion`'s. Not shown here yet: `recoveryLost`, the person's own
+// on its way out; `canRecoverReplaced` is `cc_vault_reanchor_chains.pion`'s. Not shown here yet: the person's own
 // lock kept elsewhere (`elsewhere*`), vaults to join (`availableWorkspaceVaults`, `joinRequests`) and versions waiting
 // to be keyed anew (`waits`).
 
@@ -622,6 +622,7 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
   }
   let personal_word = i18n::tr(lang, "core-misc.vault.personal", [])
   let reqs : Array[(Int64, base_codec::Json)] = []
+  let mut browse_cache : Option[VaultBrowse] = None
   for f in h.map("requests") {
     let r = f.1
     let vid = vj_text(r, "vault")
@@ -640,7 +641,14 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
     }
     let station = vj_str(h.get_in("asked", vj_text(r, "id")))
     let row = if browse {
-      let c = self.vault_browse(ws)
+      let c = match browse_cache {
+        Some(b) => b
+        None => {
+          let b = self.vault_browse(ws)
+          browse_cache = Some(b)
+          b
+        }
+      }
       let n = c.items_count()
       let extra : Array[(String, base_codec::Json)] = [("browseWorkspaces", base_codec::json_int(c.workspaces.length())), ("browseItems", base_codec::json_int(n))]
       if n == 0 && c.unkeyed > 0 && c.unread == 0 {
@@ -747,6 +755,12 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
   }
   // (a vault a lock of the person's replaced since left to the words, or one whose re-anchoring is not done)
   let me_sub = match here.me { Some((_, s)) => Some(s); None => None }
+  match me_sub {
+    Some(s) => if self.vault_has_lost_recovery(ws, s, h, lock) {
+      base_codec::json_obj_set(base, "recoveryLost", base_codec::json_bool(true))
+    }
+    None => ()
+  }
   if self.vault_can_recover_replaced(ws, lock, me_sub, h) {
     base_codec::json_obj_set(base, "canRecoverReplaced", base_codec::json_bool(true))
   }
