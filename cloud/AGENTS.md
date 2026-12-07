@@ -65,8 +65,12 @@
   `person_lock.get`; when an Account DO stays unreachable past inline retries, Cloud replies with
   `{ type: "person_lock_retry", sub, root }` instead of closing the socket so stations back off per root). Workspace locks latch into strict linear CAS (`workspaces.lock_strict = 1`) on their first
   `cas: true` write (rejecting `keep: true` forks with 409 `{ head, entries }`), and a new root only restarts an
-  already-persisted `disable` chain (never in the same unverified batch). Conditional `DELETE /v1/workspaces/:id/lock?genesis=...&head=...`
-  on a moved lock (`kind === "moved"`) acts as defense-in-depth against stale/buggy clients (distinct from
+  already-persisted `disable` chain (never in the same unverified batch). A workspace lock write that leaves the chain
+  holding a station key it did not hold past `stationCap(workspace)` is refused with 429 `too_many_stations` before
+  anything is written (a restart counts from nothing); past a lowered cap, writes that add no station key still go on,
+  so a plan going down never strands a lock. Conditional `DELETE /v1/workspaces/:id/lock?genesis=...&head=...`
+  on a moved lock (`kind === "moved"`), and on a linear one whenever the body carries `resets` (without it, clients
+  from before receipts still clear by genesis and head), acts as defense-in-depth against stale/buggy clients (distinct from
   unconditional owner `DELETE`, with zero new Cloud state and zero hot-path coupling to personal-lock writes): it
   requires 1..64 Ed25519-verified station reset receipts (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`)
   from allowed workspace stations (`fullStationsIn` or pre-move lock stations — non-member or rig receipts fail 409)

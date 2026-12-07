@@ -1,6 +1,6 @@
 import { nowSeconds } from "../auth";
 import { verifyKeySignature } from "../grants";
-import { apply, asEntry, entryHash, fold, genesis, keepLockAt, LockAppendRefused, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockEntry, type LockResetReceipt, type LockState } from "../lock";
+import { apply, asEntry, entryHash, fold, genesis, keepLockAt, LockAppendRefused, lockResetMessage, lockStations, parseLockResetReceipt, shortCode, type Entry, type LockEntry, type LockResetReceipt, type LockState } from "../lock";
 import { relays } from "../relays";
 import type { DeviceView, LockHead, LockRequestView, Role } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
@@ -179,6 +179,7 @@ export class DirectoryLocks {
       throw e;
     }
     const { restart, changed, moved, kept: now } = plan!;
+    if (changed) this.#withinStationCap(workspace, restart ? [] : kept.entries, now.entries);
     if (changed || (cas && !wasStrict)) {
       this.#db.ctx.storage.transactionSync(() => {
         if (cas && !wasStrict) this.#db.run("UPDATE workspaces SET lock_strict = 1 WHERE id = ?", workspace);
@@ -203,6 +204,23 @@ export class DirectoryLocks {
       if (moved) this.#host.changed(workspace, false, [], "lock");
     }
     return this.lockHead(workspace);
+  }
+
+  /**
+   * Refuses (429 `too_many_stations`, before anything is written) a chain that brings the workspace's lock past its
+   * station cap with a station it did not hold: the cloud orders no entry that adds a station past the plan's. What a
+   * lock held before its cap fell stays: past the cap, entries that add no station key (members, devices, a station
+   * removed or renamed, `disable`) are still taken. The cloud makes and changes no entry; it only declines to order one.
+   * Counted on every change, not only on batches carrying `genesis` or `station`: a fork choice (`keep`) can move the
+   * chain onto a branch kept aside that added stations.
+   */
+  #withinStationCap(workspace: string, before: readonly LockEntry[], after: readonly LockEntry[]): void {
+    const next = lockStations(after);
+    const cap = this.#host.stationCap(workspace);
+    if (next.size <= cap) return;
+    const prev = lockStations(before);
+    // (a chain holding only stations it held is no larger; one that holds a new one past the cap is refused)
+    for (const k of next) if (!prev.has(k)) fail(429, "too_many_stations");
   }
 
   /**
@@ -269,10 +287,12 @@ export class DirectoryLocks {
    * given, deletes only if the current lock's genesis matches (or none exists), returning 409 `{ head, entries }`
    * otherwise so a concurrent owner's new genesis is never clobbered. When `head` is also given, additionally requires
    * the current head hash to equal `head` (atomically refusing cleanup if another device already advanced the chain).
-   * Conditional deletes on a moved workspace lock (`kind === "moved"`) require at least one cryptographically verified
-   * station reset receipt (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`) from a workspace station
-   * (currently enrolled full station or pre-move lock station), with every supplied receipt valid for `(workspace, genesis)`
-   * and re-checked atomically inside the SQLite transaction after WebCrypto verification; unconditional owner `DELETE /lock`
+   * Conditional deletes on a moved workspace lock (`kind === "moved"`), and on a linear one when `resets` is given at all,
+   * require at least one cryptographically verified station reset receipt
+   * (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`) from a workspace station (currently enrolled full station
+   * or a station of the kept chain), with every supplied receipt valid for `(workspace, genesis)` and re-checked
+   * atomically inside the SQLite transaction after WebCrypto verification. A conditional delete of a linear lock without
+   * `resets` (clients from before receipts) still clears by genesis and head alone; unconditional owner `DELETE /lock`
    * still clears as before.
    */
   async clearLock(
@@ -308,13 +328,17 @@ export class DirectoryLocks {
       return allowed;
     };
 
-    // Pre-verify Ed25519 reset receipts outside `transactionSync` when deleting a moved lock conditionally.
+    // Whether a conditional delete of this head needs verified reset receipts: always for a moved lock, and for a linear
+    // one whenever the caller sent `resets` (a client that has them is held to them).
+    const needsReceipts = (entryJson: unknown): boolean => isMovedEntry(entryJson) || resets !== undefined;
+
+    // Pre-verify Ed25519 reset receipts outside `transactionSync`.
     let verifiedForGenesis: string | null = null;
     const verifiedStations = new Set<string>();
     if (conditional) {
       const preHead = this.#db.one("SELECT hash, entry FROM lock_entries WHERE workspace = ? ORDER BY seq DESC LIMIT 1", workspace);
       const preGen = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace);
-      if (preHead !== undefined && preHead !== null && isMovedEntry(preHead.entry)) {
+      if (preHead !== undefined && preHead !== null && needsReceipts(preHead.entry)) {
         const curGenesis = typeof preGen?.hash === "string" ? preGen.hash : "";
         if ((genesis !== undefined && curGenesis !== genesis) || (head !== undefined && preHead.hash !== head)) return conflict();
         if (!Array.isArray(resets) || resets.length === 0 || resets.length > 64) return conflict();
@@ -348,7 +372,7 @@ export class DirectoryLocks {
         mismatch = true;
         return;
       }
-      if (conditional && hasLock && isMovedEntry(curHead.entry)) {
+      if (conditional && hasLock && needsReceipts(curHead.entry)) {
         const curGenesis = typeof curGen?.hash === "string" ? curGen.hash : "";
         const allowedNow = allowedResetStations();
         if (

@@ -28,6 +28,37 @@ export function asEntry(v: unknown): LockEntry | null {
 }
 
 
+/**
+ * The stations a chain's roster holds (its genesis' `stations`, then `station` and `station.remove`), as the rules
+ * fold them (rules/src/lock/lock.mbt), read off entries already checked without checking their signatures again: what
+ * the cloud counts against a workspace's station cap (directory/locks.ts `appendLockInternal`). A chain moved to its
+ * people's logs says nothing of its stations after `moved`; one turned off keeps its last roster.
+ */
+export function lockStations(entries: readonly LockEntry[]): Set<string> {
+  const keys = new Set<string>();
+  const keyOf = (v: unknown): string | null => {
+    const k = (v as { key?: unknown } | null)?.key;
+    return typeof k === "string" ? k : null;
+  };
+  for (const e of entries) {
+    if (e.kind === "genesis") {
+      keys.clear();
+      const stations = (e.body as { stations?: unknown } | null)?.stations;
+      for (const st of Array.isArray(stations) ? stations : []) {
+        const k = keyOf(st);
+        if (k !== null) keys.add(k);
+      }
+    } else if (e.kind === "station") {
+      const k = keyOf(e.body);
+      if (k !== null) keys.add(k);
+    } else if (e.kind === "station.remove") {
+      const k = keyOf(e.body);
+      if (k !== null) keys.delete(k);
+    }
+  }
+  return keys;
+}
+
 /** Why entries brought to the kept chain are refused: the status and code the cloud answers with. */
 export class LockAppendRefused extends Error {
   readonly status: number;
