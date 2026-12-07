@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_http"
 import "host_mesh"
+import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
 
@@ -174,7 +175,7 @@ fn MoveHandle::merge_claims(self : MoveHandle, w : World, data : String, plane :
   let full = full_stations_in(plane,ws)
   let settled = match self.get("dirLocal") { Arr(xs) => { let out : Array[String] = []; for x in xs { match x { Str(id) => out.push(id); _ => () } }; Some(out) }; _ => None }
   let (won,yields) = host_upkeep::directory_merge_from(w,data,here,home,ws,raw,pusher,fn(s : String) -> Bool { full.contains(s) },settled=settled)?
-  if won.length() > 0 { self.dir_changed() }
+  if won.length() > 0 { self.dir_changed(); host_plugins::connects_changed() }
   let yielded = yield_connects(w,data,box,here,home,yields)
   if yields.length() > 0 {
     // (let go: no longer config.json's, so not taken for one a person deleted)

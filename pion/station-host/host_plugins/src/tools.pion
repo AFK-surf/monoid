@@ -207,7 +207,7 @@ pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeMode
     Err(e) => return said("bad_args: " + e, true)
   }
   let id = n.entry.id
-  let run = Run::{ tools: self, ws, id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, signalled: 0 }
+  let run = Run::{ tools: self, ws, id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, signalled: 0, fx: None }
   match self.kept(ws, id, n.entry.wasm_sha256, run.go(wasm, proto::obj([("tool", proto::js(n.tool.name)), ("args", a)]))) {
     Ran::Trapped(why) => said("the plugin " + id + " failed: " + why, true)
     Ran::Answered(r) =>
@@ -313,6 +313,35 @@ struct Run {
   deadline : Int64
   // (the schedule signals this run asked for, every continuation's together)
   mut signalled : Int
+  // (a connect's own effects and sockets: connect_driver.pion; None for any other run)
+  fx : Option[ConnectFx]
+}
+
+/// What a connect's run does with its sockets, timers and messages, and the sockets it holds now (`wsConns`).
+pub struct ConnectFx {
+  perform : (proto::Effect) -> proto::AsyncResult
+  conns : () -> Array[Int64]
+}
+
+fn Run::with_conns(self : Run, req : proto::Json) -> proto::Json {
+  match (self.fx, req) {
+    (Some(fx), proto::Json::Obj(fs)) => {
+      let ids : Array[proto::Json] = []
+      for c in (fx.conns)() {
+        ids.push(proto::ji(c))
+      }
+      fs.push(("wsConns", proto::Json::Arr(ids)))
+      proto::Json::Obj(fs)
+    }
+    _ => req
+  }
+}
+
+fn is_connect_effect(e : proto::Effect) -> Bool {
+  match e {
+    proto::Effect::WsConnect(_, _, _) | proto::Effect::WsSend(_, _, _) | proto::Effect::WsClose(_, _) | proto::Effect::SetTimer(_, _) | proto::Effect::EmitConnectMessage(_, _, _, _) => true
+    _ => false
+  }
 }
 
 fn Run::fuel(self : Run) -> Int64 {
@@ -370,7 +399,7 @@ fn Run::drive(self : Run, inst : wasm_vm::WasmInstance, op_req : proto::Json) ->
       let all = fs.copy()
       all.push(("nowMs", proto::ji(self.env.now_ms)))
       all.push(("config", proto::obj([])))
-      proto::Json::Obj(all)
+      self.with_conns(proto::Json::Obj(all))
     }
     j => j
   }
@@ -494,6 +523,11 @@ fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::
     }
     let r = match (refused, e) {
       (Some(pe), _) => proto::AsyncResult::Failed(id, pe.code, pe.message)
+      (None, _) if is_connect_effect(e) =>
+      match self.fx {
+        Some(fx) => (fx.perform)(e)
+        None => proto::AsyncResult::Failed(id, "effect_forbidden", "a " + proto::op_class_name(self.cls) + " may not ask for `" + proto::effect_kind(e) + "`")
+      }
       (None, proto::Effect::HttpRequest(_, method, url, hs, body, secret_ref)) =>
       match fetch(m, method, url, hs, body, secret_ref, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock) {
         Ok((status, rh, rb)) => proto::AsyncResult::HttpResponse(id, status, rh, rb)

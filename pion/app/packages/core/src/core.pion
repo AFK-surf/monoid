@@ -755,6 +755,15 @@ pub fn has_browser_session() -> Bool {
 }
 
 ///|
+/// Whether `browser_session` can open a service's own sign-in page (the vault's, `vault.oauthBegin`'s url) and bring it
+/// back on the app's scheme. Not where `has_browser_session` is the account's sign-in page alone (the web's `signIn`
+/// goes to its own /login whatever it is given): there a service's page is opened as it is and finishes on the web's
+/// own page (`back="web"`).
+pub fn has_service_session() -> Bool {
+  ffi_has_service_auth() != 0
+}
+
+///|
 fn error_json(code : String, message : String) -> codec::Json {
   codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("code", codec::Json::String(code)), ("message", codec::Json::String(message))]; collections::ordered_map_from_array(pairs) }))
 }

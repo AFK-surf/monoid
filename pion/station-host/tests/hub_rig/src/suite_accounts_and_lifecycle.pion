@@ -181,9 +181,13 @@ fn suite_context_compact(w : World) -> Unit {
       cutoff: 0.0,
       anchor: "",
     }
+    rig_usage_schema(db_u)
     let ures = builders_usage::record_all(db_u, builders_usage::Schema::new(), [uwrite])
     db_u.close()
-    rig_assert(ures.is_ok(), "record usage via current compact schema for cold-context clear")
+    match ures {
+      Ok(_) => ()
+      Err(e) => panic("record usage via current compact schema for cold-context clear: " + e)
+    }
     rig.advance_ms(6L * 60000L)
     rig_assert(rig.send_message(tid_cold, "after cold expiry").status == 200, "send after cold expiry")
     let t_cold = rig.wait_turn()

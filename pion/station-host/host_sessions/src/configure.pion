@@ -190,6 +190,7 @@ fn parse_peer_change(raw : base_codec::Json) -> Result[Option[base_codec::Json],
     else if k == "model" || k == "effort" { out.push((k,trimmed_or_null(v))) }
     else if k == "speed" { out.push((k,speed_of(v)?)) }
     else if k == "fast" { match v { Null | Bool(_) => out.push((k,v)); _ => return Err(reject("fast must be true, false or null")) } }
+    else if k == "afresh" { match v { Null | Bool(_) => out.push((k,v)); _ => return Err(reject("afresh must be true, false or null")) } }
     else if k == "context" { out.push((k,context_of(v)?)) }
     else if k == "profile" { match v { Null | Str(_) => out.push((k,v)); _ => return Err(reject("profile must be a string or null")) } }
     else if k == "profiles" {
@@ -292,6 +293,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
       Some(Str(s)) => { let _ = t.run("UPDATE sessions SET speed=?1,fast=CASE WHEN ?1='standard' THEN 0 ELSE 1 END WHERE key=?2",[base_codec::json_str(s),k])? }
       _ => ()
     }
+    match base_codec::json_get(change,"afresh") { Some(v) => { let _ = t.run("UPDATE sessions SET afresh=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
     return Ok(())
   }
   if repick || named != "" || profiles.is_some() || (model_text.is_some() && base_codec::json_get(change,"model").is_some()) {
@@ -307,6 +309,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     let _ = t.run("UPDATE sessions SET model=?1,effort=?2 WHERE key=?3",[model,effort,k])?
   }
   match base_codec::json_get(change,"fast") { Some(v) => { let _ = t.run("UPDATE sessions SET fast=?1,speed=NULL WHERE key=?2",[settings_flag(v),k])? }; None => () }
+  match base_codec::json_get(change,"afresh") { Some(v) => { let _ = t.run("UPDATE sessions SET afresh=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
   match base_codec::json_get(change,"context") {
     Some(v) if base_codec::json_stringify(v) != base_codec::json_stringify(sql_db::row_val(row,"context")) => {
       let context_before : base_codec::Json = match v {
@@ -417,6 +420,7 @@ fn configure_here(db : sql_db::Db, cloud : base_codec::Json, workspace : Option[
 }
 
 fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, workspace : Option[String], caller : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  if is_external_plugin_session(db,caller) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
   let cloud = remoting.cloud_state()
   if has_classification(args) && has_chat_settings(args) {
     return Err(reject("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately"))

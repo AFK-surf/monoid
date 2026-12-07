@@ -20,6 +20,11 @@ fn is_connects_tool(name : String) -> Bool {
   name == "browser" || name == "sign_in" || name == "slack_api" || name == "feishu_api" || name == "screen"
 }
 
+// A device's or a connect's tool an external user's chat asks for, refused where it is served (plugin_external.pion).
+fn devices_refused_external(db : sql_db::Db, session : String, name : String) -> Bool {
+  (is_devices_tool(name) || is_hidden_devices_tool(name) || is_connects_tool(name)) && is_external_plugin_session(db, session)
+}
+
 // Always force-overwrite `session` from the verified MCP bearer token;
 // never trust a caller-supplied `session` parameter across chats/workspaces.
 fn force_session_field(args : base_codec::Json, session : String) -> String {
@@ -123,6 +128,9 @@ fn call_devices_or_connects_tool(
   connects : Option[host_connects::ConnectsHandle],
   done : host_http::Pending,
 ) -> Option[Option[base_codec::Json]] {
+  if devices_refused_external(db, session, name) {
+    return Some(Some(text_result(PLUGIN_EXTERNAL_REFUSAL, true)))
+  }
   if is_devices_tool(name) || is_hidden_devices_tool(name) {
     let svc = match devices {
       Some(s) => s

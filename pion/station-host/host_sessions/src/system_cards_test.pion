@@ -45,6 +45,7 @@ fn sc_deps(db : sql_db::Db, seen : ScSeen, expire : (WaitingCard, Int64) -> Bool
     station: "",
     kinds: ["login", "password", "signin"],
     login_runs: fn(id : String) -> Bool { id == "running" },
+    vault_save_lost: fn(_ws : String, _id : String, _b : base_codec::Json) -> Bool { false },
     expire: expire,
     closed: fn(card : WaitingCard) -> Unit { seen.closed.push(card.request.kind + ":" + card.request.id) },
     notify: fn(session : String, text : String) -> Unit { seen.told.push(session + ": " + text) },

@@ -227,12 +227,14 @@ fn SchedTaskJob::run_with(self : SchedTaskJob, plugins : Option[host_plugins::Sc
   let args = j(self.args)
   let explain = prop(args,"explain") is Bool(true)
   let input = j(self.input)
-  let world = sched_projected(input)
+  let projected = sched_projected(input)
   let request = j(self.request)
-  let placed = sched_task_placed(j(self.policy),self.source,world,request,self.now_ms,explain,plugins~)
+  // (each policy's world with the asker's fair share where it holds people to one: scheduling_fair_share.pion)
+  let world = fn(policy : base_codec::Json) -> base_codec::Json { sched_fair_world(projected,policy,input,self.ws,request) }
+  let placed = sched_task_placed(j(self.policy),self.source,world(j(self.policy)),request,self.now_ms,explain,plugins~)
   if self.shadow_policy != "" && !explain {
     let station = fn(r : Result[String,String]) -> base_codec::Json { match r { Ok(t) => j(t); Err(t) => j(t) } }
-    let shadowed = station(sched_task_placed(j(self.shadow_policy),"workspace",world,request,self.now_ms,false,plugins~))
+    let shadowed = station(sched_task_placed(j(self.shadow_policy),"workspace",world(j(self.shadow_policy)),request,self.now_ms,false,plugins~))
     self.shadow.record(self.ws,self.shadow_mark,"task",self.now_ms,field(station(placed),"station"),field(shadowed,"station"),sched_shadow_reason(prop(shadowed,"placement")))
   }
   let (base_busy,local) = match placed { Ok(t) => sched_task_said(input,field(j(t),"station")); Err(_) => (0.0,false) }

@@ -8,7 +8,8 @@ import "base_codec"
 // - The tasks this station just placed that their station's own word does not count yet (`TaskHold`): each run held
 //   on its station `TASK_HOLD_MS` at most (the time a describe takes to come round), told to pion/sched as the row's
 //   `reservedCpuSlots` and `reservedMemGiB` less what the station's `busyCpuSlots` has grown by since (its word then
-//   counts them: never taken twice), so calls placed one after another do not all pick the one free slot. One task
+//   counts them: never taken twice, never one let through: `sched_uncounted`, as for chats), so calls placed one after
+//   another do not all pick the one free slot. One task
 //   (session and key) is held once; a hold is let go of as its call fails or starts nothing yet (`syncing`), as it
 //   lands on this station (whose own queue says it at once), and as it is read past its time, by the decision's
 //   clock: no timer.
@@ -110,19 +111,18 @@ fn SchedSync::held_rows(self : SchedSync, rows : Array[base_codec::Json], now_ms
     let id = field(row,"id")
     let mut cpus = 0.0
     let mut mem = 0.0
-    let mut base = -1.0
+    let held : Array[(Double,Double)] = []
     for h in live {
       if h.station == id {
         cpus = cpus + h.cpus
         mem = mem + h.mem_gib
-        if base < 0.0 || h.base_busy < base { base = h.base_busy }
+        if h.cpus > 0.0 { held.push((h.base_busy,h.cpus)) }
       }
     }
     // (what the station's word has counted since: taken off what is held, never below none; memory held no more
     // once every slot it was held with is counted)
     let said = match prop(prop(row,"scheduling"),"busyCpuSlots") { Num(n,_) => n; _ => 0.0 }
-    let counted = if base >= 0.0 && said > base { said - base } else { 0.0 }
-    let held_cpus = if cpus - counted > 0.0 { cpus - counted } else { 0.0 }
+    let held_cpus = sched_uncounted(held,said)
     if cpus > 0.0 && held_cpus <= 0.0 { mem = 0.0 }
     if small {
       match prop(row,"scheduling") {
@@ -217,15 +217,17 @@ fn chat_bucket(station : String, b : base_codec::Json) -> String {
   "sum:" + station + ":" + base_codec::json_stringify(base_codec::json_obj(kept))
 }
 
-// Of chats held while their account or station said `bases`, those the word now (`said`) cannot count yet: for each
-// hold, it and those held over a word as large, less what was said since its own, at the most.
-fn chat_uncounted(bases : Array[Int], said : Int) -> Int {
-  let sorted = bases.copy()
-  sorted.sort()
-  let mut most = 0
-  for i in 0..<sorted.length() {
-    let grown = if said > sorted[i] { said - sorted[i] } else { 0 }
-    if sorted.length() - i - grown > most { most = sorted.length() - i - grown }
+// Of what was held while its station or account said `held[i].0` (`held[i].1` of it each: a chat one session, a task
+// its slots), what the word now (`said`) cannot count yet: for each hold, it and those held over a word as large, less
+// what was said since its own, at the most (none below none). What grew on its own word before a hold (another's
+// work) is never taken for a hold made after it.
+fn sched_uncounted(held : Array[(Double,Double)], said : Double) -> Double {
+  let mut most = 0.0
+  for h in held {
+    let mut over = 0.0
+    for o in held { if o.0 >= h.0 { over = over + o.1 } }
+    let grown = if said > h.0 { said - h.0 } else { 0.0 }
+    if over - grown > most { most = over - grown }
   }
   most
 }
@@ -236,10 +238,10 @@ fn ChatHold::asked(self : ChatHold, key : String) -> Bool { self.keyed && key !=
 // `h` (an account's health or a bucket) with the chats held on account `name` it does not count yet said on it, up to
 // its cap; None: nothing to say.
 fn ChatHolds::on_account(self : ChatHolds, h : base_codec::Json, name : String, key : String, active : String, cap : String) -> Option[base_codec::Json] {
-  let bases : Array[Int] = []
-  for c in self.holds { if c.account == name && !c.asked(key) { bases.push(c.base_account) } }
+  let bases : Array[(Double,Double)] = []
+  for c in self.holds { if c.account == name && !c.asked(key) { bases.push((c.base_account.to_double(),1.0)) } }
   let (now,most) = match chat_capped(h,active,cap) { Some(s) if bases.length() > 0 => s; _ => return None }
-  let more = chat_uncounted(bases,now)
+  let more = sched_uncounted(bases,now.to_double()).to_int()
   let add = if most - now < more { most - now } else { more }
   let told : Array[(String,base_codec::Json)] = match h { Obj(f) if add > 0 => f.copy(); _ => return None }
   base_codec::json_obj_set(told,active,base_codec::json_int(now + add))
@@ -256,11 +258,11 @@ fn ChatHolds::held_input(self : ChatHolds, key : String, input : base_codec::Jso
   let rows : Array[base_codec::Json] = []
   for row in values(prop(input,"stations")) {
     let id = field(row,"id")
-    let bases : Array[Int] = []
-    for h in live { if h.station == id && !h.asked(key) { bases.push(h.base_active) } }
+    let bases : Array[(Double,Double)] = []
+    for h in live { if h.station == id && !h.asked(key) { bases.push((h.base_active.to_double(),1.0)) } }
     let said : Array[(String,base_codec::Json)] = match row { Obj(f) if bases.length() > 0 => f.copy(); _ => { rows.push(row); continue } }
     // (as sessions in flight on a station with a cap of sessions alone: the only one that says them)
-    let more = if chat_count(prop(prop(row,"scheduling"),"maxSessions")) > 0 { chat_uncounted(bases,chat_said_active(row)) } else { 0 }
+    let more = if chat_count(prop(prop(row,"scheduling"),"maxSessions")) > 0 { sched_uncounted(bases,chat_said_active(row).to_double()).to_int() } else { 0 }
     if more > 0 { base_codec::json_obj_set(said,"inflightNewSessions",base_codec::json_int(chat_count(prop(row,"inflightNewSessions")) + more)) }
     match prop(row,"scheduling") {
       Obj(f) if prop(prop(row,"scheduling"),"accountSummary") is Arr(_) => {

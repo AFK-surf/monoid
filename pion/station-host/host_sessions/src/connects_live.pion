@@ -993,8 +993,11 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
       Some(Err(e)) => text_result(e, true)
       None => {
         let mut posted_attachments : Option[String] = None
-        let remote = remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to)
-        let post_res : Result[String, String] = if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_group {
+        // (a connect plugin's thread goes through the driver holding it here: plugin_connects.pion)
+        let remote = if job.is_plugin { None } else { remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to) }
+        let post_res : Result[String, String] = if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_plugin {
+          if job.files.length() > 0 || job.edit_ts_opt.is_some() { Err("a plugin's connect takes text and cards alone") } else { plugin_connect_post(job.want_ws, job.connect_id, job.channel, job.text, job.card_raw) }
+        } else if job.is_group {
           group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt)
         } else if job.is_comma {
           let card_opt = match job.card_raw {
@@ -1256,6 +1259,7 @@ fn try_post_connect_async(
   let rid = base_codec::json_stringify(id)
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   let want_ws = workspace.unwrap_or(home_ws)
+  let is_plugin = match existing { Some(row) => text_column(row, "surface").starts_with("plugin:"); None => false }
   let (is_slack, is_comma, is_group, is_weixin, connect_id, channel, reply_ts_opt, existing_tid) = match existing {
     Some(row) => {
       let surf = text_column(row, "surface")
@@ -1298,6 +1302,7 @@ fn try_post_connect_async(
     is_comma: is_comma,
     is_group: is_group,
     is_weixin: is_weixin,
+    is_plugin: is_plugin,
     session_workspace: session_workspace,
     channel: channel,
     reply_ts_opt: reply_ts_opt,

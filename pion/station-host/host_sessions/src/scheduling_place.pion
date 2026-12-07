@@ -147,10 +147,12 @@ fn SchedPlaceJob::run_with(self : SchedPlaceJob, request : base_codec::Json, plu
   let mode = field(self.kept.policy(),"mode")
   let input = j(self.input)
   let key = field(request,"key")
+  // (with the asker's fair share of the workspace's work where the policy holds people to one: scheduling_fair_share.pion)
+  let world = fn(given : base_codec::Json) -> base_codec::Json { sched_fair_world(sched_projected(given,runtime=field(request,"runtime")),self.kept.policy(),input,self.ws,request) }
   let r = if mode == "enforce" {
     let book = self.shadow.chats_of(self.ws)
     let chats = book.lock()
-    let r = sched_place_answer(self.kept,sched_projected(chats.held_input(key,input,self.now_ms),runtime=field(request,"runtime")),request,self.now_ms,plugins~)
+    let r = sched_place_answer(self.kept,world(chats.held_input(key,input,self.now_ms)),request,self.now_ms,plugins~)
     let decision = prop(j(r.body),"decision")
     if r.status == 200 && field(decision,"action") == "admit_now" {
       chats.hold(key,field(prop(decision,"selected"),"targetId"),field(prop(decision,"selected"),"accountId"),input,self.now_ms)
@@ -158,7 +160,7 @@ fn SchedPlaceJob::run_with(self : SchedPlaceJob, request : base_codec::Json, plu
     book.unlock()
     r
   } else {
-    sched_place_answer(self.kept,sched_projected(input,runtime=field(request,"runtime")),request,self.now_ms,plugins~)
+    sched_place_answer(self.kept,world(input),request,self.now_ms,plugins~)
   }
   if r.status == 200 && mode == "shadow" {
     let decision = prop(j(r.body),"decision")
