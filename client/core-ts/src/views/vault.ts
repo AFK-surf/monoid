@@ -3638,7 +3638,8 @@ const certHere = (lock: Checked, h: Held, device: string, sub?: string): BoxCert
 
 /// Whether an encrypted-vault request lacks a key on this device (cannot be approved, saved, renamed or deleted here):
 /// - plain requests never need an encrypted vault key;
-/// - save requests mirror `#keepSaved` (even before this device publishes a box certificate or receives a seal):
+/// - save requests mirror `#keepSaved` (taking precedence over `setUp` and `notHere` so an unkeyed device is guided to
+///   authorize on the existing personal vault first, then falls back to `notHere` if the station has not re-sealed yet):
 ///   when the viewer already owns an active trusted personal vault, neither `r.vault` nor any active personal vault is
 ///   keyed on this device;
 /// - use / describe / remove requests: the target vault exists, is not deleted, and is not keyed on this device

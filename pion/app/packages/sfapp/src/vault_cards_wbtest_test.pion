@@ -1064,7 +1064,7 @@ test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross
   if !(t_setup.find("开启密钥库") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:1135: expected true") }
   if !(t_setup.find("未获") is Option::None) { panic("assertion failed at vault_cards_wbtest.mbt:1136: expected true") }
 
-  // 6. canSign=true, setUp=false, existing unkeyed personal vault -> NoKey (never SetUp / self-push loop)
+  // 6. canSign=true, setUp=false, core-reported noKey=true on save -> NoKey (never SetUp / self-push loop)
   new_run()
   let calls_unkeyed : Array[String] = []
   let base_u = sffixture::fixture("settings")
@@ -1073,6 +1073,7 @@ test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross
       let req_u = collections::ordered_map_from_array([
         ("id", codec::Json::String("r1")),
         ("vault", codec::Json::String("")),
+        ("noKey", codec::Json::True),
         ("save", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("login")), ("username", codec::Json::String("root"))]))),
       ])
       let personal_v = collections::ordered_map_from_array([

@@ -412,22 +412,9 @@ fn topic_answer(core : Core, ws : String, request : String, mine : Bool, who : O
   // (one to rename the item is answered as one to keep: written into the vault, by a device set up)
   let save = field(row, "save") is Some(_) || field(row, "describe") is Some(_) || flag(row, "remove")
   let typed = typed_of(field(row, "save"))
-  let is_save = field(row, "save") is Some(_)
-  let mut has_own_vault = false
-  let mut has_keyed_own = false
-  for v in items(view, "vaults") {
-    let rv = Some(v)
-    if text(rv, "scope") != "workspace" && flag(rv, "mine") {
-      has_own_vault = true
-      if flag(rv, "keyed") {
-        has_keyed_own = true
-      }
-    }
-  }
-  let own_unkeyed = has_own_vault && !has_keyed_own
   if !flag(view, "plain") && text(row, "vault") != "plain" && cant_sign {
     Some((.NoKey, save, typed))
-  } else if flag(row, "noKey") || (is_save && !flag(view, "plain") && text(row, "vault") != "plain" && own_unkeyed) {
+  } else if flag(row, "noKey") {
     Some((.NoKey, save, typed))
   } else if save && !flag(view, "plain") && !flag(view, "setUp") {
     Some((.SetUp, save, typed))
