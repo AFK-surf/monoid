@@ -175,7 +175,7 @@ test "parity(vault-renewal-bounded): plain browser renewal routes to original wo
       stop,
       held: Mutex::new(Map::new()),
       unsaved: Mutex::new(Map::new()),
-      browser_changes: Mutex::new(Map::new()),
+      browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new(),
     }
     let door = VaultDoor::{ data: "", actor, stop, station: "st1" }
     let caller = Caller::{ token: "tok_session", workspace: "z-origin" }
@@ -292,7 +292,7 @@ test "parity(vault-renewal-bounded): older kept browser context with empty works
     stop,
     held: Mutex::new(Map::new()),
     unsaved: Mutex::new(Map::new()),
-    browser_changes: Mutex::new(Map::new()),
+    browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new(),
   }
   let door = VaultDoor::{ data: "", actor, stop, station: "st1" }
   // Empty workspace string restores within the session's workspace via `browser_use_on`.
