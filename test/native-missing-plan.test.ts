@@ -1477,7 +1477,8 @@ test("pion-station gate jobs skip when build-linux was skipped due to wait-shell
   const needsBuildLinux = (body: string): boolean => {
     const m = /^([ \t]+)needs:[ \t]*(.*)$/m.exec(body);
     if (!m) return false;
-    const [, indent, rest] = m;
+    const indent = m[1] ?? "";
+    const rest = m[2] ?? "";
     const inline = rest.replace(/#.*$/, "").trim();
     if (inline) {
       if (inline.startsWith("[")) return /(^|[\s,\['"])build-linux($|[\s,\]'"])/.test(inline);
@@ -1487,7 +1488,7 @@ test("pion-station gate jobs skip when build-linux was skipped due to wait-shell
     for (const line of tail.split("\n").slice(1)) {
       if (/^\s*(?:#.*)?$/.test(line)) continue;
       const stripped = line.replace(/#.*$/, "");
-      const lineIndent = /^[ \t]*/.exec(stripped)![0];
+      const lineIndent = /^[ \t]*/.exec(stripped)?.[0] ?? "";
       if (lineIndent.length < indent.length) break;
       const trimmed = stripped.slice(lineIndent.length).trim();
       if (lineIndent.length === indent.length && !trimmed.startsWith("-")) break;
@@ -1497,9 +1498,11 @@ test("pion-station gate jobs skip when build-linux was skipped due to wait-shell
   };
   // Discover every job in pion-station.yml that lists build-linux in needs: (inline, scalar, or block list)
   const jobBlocks = [...wf.matchAll(/\n  ([a-z0-9_-]+):\n([\s\S]*?)(?=\n  [a-z0-9_-]+:\n|$)/g)];
-  const buildLinuxConsumers = jobBlocks
-    .filter(([, , body]) => needsBuildLinux(body))
-    .map(([, name, body]) => ({ name, body }));
+  const buildLinuxConsumers = jobBlocks.flatMap((m) => {
+    const name = m[1];
+    const body = m[2];
+    return name && body && needsBuildLinux(body) ? [{ name, body }] : [];
+  });
   assert.deepEqual(
     buildLinuxConsumers.map((j) => j.name).sort(),
     [...expectedJobs].sort(),
