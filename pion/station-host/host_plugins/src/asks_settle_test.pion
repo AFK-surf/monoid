@@ -100,3 +100,41 @@ test "asks: a settle that cannot queue its outcome is rolled back whole: still p
   db.close()
   remove_tree(d)
 }
+
+test "asks: a chat archived or gone from the card's thread is not told; a card whose entry is not here closes nothing on the devices" {
+  let (d, db) = asks_data("sd", 3)
+  let w = plugin_module("vn", 64)
+  let m = vn_manifest(crypto::sha256_hex(w), "0.1.0")
+  let heard : Array[SettledAsk] = []
+  let told = Some(fn(s : SettledAsk) -> Unit { heard.push(s) })
+  let a = asked(must(ask_install(db, d, WS, "s1", m, w, "r", T0), "a"))
+  let b = asked(must(ask_install(db, d, WS, "s2", m, w, "r", T0), "b"))
+  let c = asked(must(ask_install(db, d, WS, "s3", m, w, "r", T0), "c"))
+  // archived (its asks not yet withdrawn), and left its thread
+  must(sql_err(db.exec("UPDATE sessions SET archived_at = 5 WHERE key = 's1'; UPDATE thread_sessions SET left_at = 5 WHERE session = 's2'")), "out of the chat")
+  ck(said_of(reject_here(db, d, WS, a, "lin@example.com", T0 + 1000L, told=told)) == "200" && said_of(reject_here(db, d, WS, b, "lin@example.com", T0 + 1000L, told=told)) == "200", "rejected")
+  ck(heard.length() == 2 && !heard[0].told && !heard[1].told && heard[0].n == 1L && heard[1].n == 1L, "closed and queued, nobody told")
+  ck(told_texts(db, "s1") == "" && told_texts(db, "s2") == "" && outcomes(db, a) == "plugin {\"status\":\"rejected\",\"by\":\"lin@example.com\"}", "no message kept for them, the outcome all the same")
+  // the card's entry not here (the thread let go): its row settles, nothing to close or queue
+  must(sql_err(db.exec("DELETE FROM entries WHERE thread = 3")), "entry gone")
+  ck(said_of(reject_here(db, d, WS, c, "lin@example.com", T0 + 2000L, told=told)) == "200" && heard.length() == 3 && heard[2].n == 0L && !heard[2].told && status(db, c) == "rejected", "settled, n 0")
+  ck(one(db, "SELECT COUNT(*) AS v FROM card_outbox WHERE thread = 3") == "0", "nothing queued")
+  db.close()
+  remove_tree(d)
+}
+
+test "mailbox: asks settled past the bound are counted, never lost unsaid; the box closed answers none" {
+  let box = SyncBox::new()
+  let a = PluginAsk::{ id: "pa_x", workspace: WS, session: "s1", kind: "install", plugin_id: VN, version: "1", manifest_sha256: "", wasm_sha256: "", wasm_size: 0L, reason: "", status: "approved", created_at: 0L, expires_at: 0L }
+  for i in 0..<(MAX_SETTLED + 3) {
+    box.settled(SettledAsk::{ ask: a, status: "approved", by: "lin@example.com", thread: 1L, n: i.to_int64(), told: true })
+  }
+  match box.next_settled() {
+    Some((got, lost)) => ck(got.length() == MAX_SETTLED && lost == 3 && got[0].n == 0L, "kept " + got.length().to_string() + ", lost " + lost.to_string())
+    None => panic("none")
+  }
+  box.settled(SettledAsk::{ ask: a, status: "approved", by: "", thread: 1L, n: 9L, told: false })
+  ck(match box.next_settled() { Some((got, lost)) => got.length() == 1 && lost == 0; None => false }, "the count taken with them")
+  box.close()
+  ck(box.next_settled() is None, "closed")
+}

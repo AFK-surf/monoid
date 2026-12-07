@@ -51,6 +51,20 @@ export type PartCards = Pick<SystemCards, "holds" | "onStart" | "started" | "qui
 /// How many waiting cards are looked at a step (one read of the store's index each).
 export const PAGE = 64;
 
+/// Whether plugin install ask `id` still waits in this store (`plugin_asks`, made and answered by the Pion station's
+/// host_plugins): pending and not past its time. The Node station answers no ask, but holds what one left in the same
+/// store as the engines hand it to each other; a chat handed in from another station has no row here and its card is
+/// closed, its agent told. A store with no such table holds none.
+export function pluginAskWaits(store: Store, id: string): boolean {
+  if (id === "") return false;
+  try {
+    const row = store.db.prepare("SELECT status, expires_at FROM plugin_asks WHERE id = ?").get(id) as { status: string; expires_at: number } | undefined;
+    return row !== undefined && row.status === "pending" && store.now() < Number(row.expires_at) * 1000;
+  } catch {
+    return false;
+  }
+}
+
 /// What the agent whose card was closed is told (in its words: notices to agents are not translated).
 export function strandedNotice(card: WaitingCard): string {
   const what = card.request.kind === "login" ? `login ${card.request.id}` : `${card.request.kind} request${card.request.id ? ` ${card.request.id}` : ""}`;

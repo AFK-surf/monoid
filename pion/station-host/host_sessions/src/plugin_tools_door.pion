@@ -20,8 +20,8 @@ import "station_tools"
 // `plugin_install` is the station's own tool beside them, listed and called the same way: an agent asks to install
 // a plugin it built (or to have an installed one approved again) and the workspace's owner answers the card
 // (host_plugins `asks.pion`). The package is read and checked on the pool, never the sessions actor. It is off
-// unless the station is started with `STILLFAIL_PLUGIN_INSTALL_TOOL=1`: until the apps draw its card and a decision
-// wakes the asking chat, an agent offered it would wait on a card nobody can answer. Off, it is neither listed nor
+// unless the station is started with `STILLFAIL_PLUGIN_INSTALL_TOOL=1`: until the apps draw its card, an agent
+// offered it would wait on a card nobody can answer. Off, it is neither listed nor
 // called (an unknown tool); on, it is listed only where this is a full station of the chat's workspace.
 
 let PLUGIN_INSTALL : String = "plugin_install"
@@ -240,8 +240,13 @@ fn plugin_card_told(box : host_runtime::Mailbox[Request], session : String, open
 /// Asks to install a plugin settled (on a syncing thread, a tool call's, or this actor), told: each card closed on the
 /// devices following its chat, its outcome written into the card by the card outbox worker now rather than at its next
 /// round, and the asking agent woken for the station message kept with it (`told`). Nothing here waits.
-pub fn plugin_asks_settled(box : host_runtime::Mailbox[Request], settled : Array[host_plugins::SettledAsk]) -> Unit {
-  let mut closed = false
+/// `lost`: asks settled whose word was let go before it came here (`SyncBox::settled`'s bound): every chat's pending
+/// deliveries and the outbox looked at again, so none waits on it.
+pub fn plugin_asks_settled(box : host_runtime::Mailbox[Request], settled : Array[host_plugins::SettledAsk], lost~ : Int = 0) -> Unit {
+  let mut closed = lost > 0
+  if lost > 0 && box.try_send(Request::Notified("")) {
+    wake()
+  }
   for s in settled {
     if s.n > 0L {
       thread_told(Some(box), s.thread, [], closed=Some(s.n))

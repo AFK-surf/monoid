@@ -1,14 +1,15 @@
 // An agent's plugin install card (the Pion station's host_plugins posts it) is a system card (store/card-kinds.ts): a
 // person's message never closes it, several wait in one chat beside a conversational card, a store made before the kind
 // takes its waiting ones apart as it opens (no user_version), and its outcome goes through the card outbox, whose
-// CHECK widens for it. The Node station holds no plugin asks, so SystemCards leaves their cards to the station that does.
+// CHECK widens for it. The Node station answers no plugin ask: it keeps a card while the ask the Pion station left in
+// the same store waits, and closes one whose ask is not here (a chat handed in from another station).
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { cardRequest, SYSTEM_CARD_KINDS, SystemCards } from "../src/sessions/system-cards.ts";
+import { cardRequest, pluginAskWaits, SYSTEM_CARD_KINDS, SystemCards } from "../src/sessions/system-cards.ts";
 import { cardOutcomeHeads, saveWithCardOutcome } from "../src/store/card-outbox.ts";
 import { isSystemCard } from "../src/store/card-kinds.ts";
 import { SCHEMA_VERSION } from "../src/store/schema.ts";
@@ -47,11 +48,31 @@ test("plugin cards wait through what people say, two at once in one chat beside 
     assert.ok(["1.2", "1.3"].includes(store.pendingCard(thread.id)?.[0].ts ?? ""), "a plugin card, not the conversational one, is what the chat waits on");
     assert.equal(store.withdrawCard("a", thread.id, "1.2"), true);
     assert.deepEqual(waiting(store), [two], "the second still waits");
-    // (no part here holds plugin asks: the station's pass leaves them to the Pion station that does)
-    const cards = new SystemCards(store, () => assert.fail("no agent told"));
+  } finally { store.close(); }
+});
+
+test("the Node station keeps a plugin card while the ask the Pion station left in its store waits, and closes one handed in from another station", () => {
+  const { store, thread } = rig();
+  try {
+    const [kept] = store.insertMessage({ ...newMessage(thread.id, "1.2", "agent", "a", "Plugin install request"), card: plugin("pa_kept") });
+    const [handed] = store.insertMessage({ ...newMessage(thread.id, "1.3", "agent", "a", "Plugin install request"), card: plugin("pa_handed") });
+    const told: string[] = [];
+    const cards = new SystemCards(store, (session, text) => void told.push(`${session}: ${text}`));
+    cards.holds("plugin", (card) => pluginAskWaits(store, card.request.id));
+    // a store the Pion station never ran in holds no ask: both would close, so the table is made as host_plugins makes it
+    assert.equal(pluginAskWaits(store, "pa_kept"), false);
+    store.db.exec("CREATE TABLE plugin_asks (id TEXT PRIMARY KEY, status TEXT NOT NULL, expires_at INTEGER NOT NULL)");
+    const day = Math.floor(store.now() / 1000) + 86400;
+    store.db.prepare("INSERT INTO plugin_asks VALUES ('pa_kept', 'pending', ?)").run(day);
     cards.start();
-    assert.equal(cards.settle(["plugin"]), 0);
-    assert.deepEqual(waiting(store), [two]);
+    assert.equal(cards.settle(["plugin"], thread.id), 0, "the start's pass closed it already");
+    assert.deepEqual(waiting(store), [kept], "the waiting ask's card kept, the handed-in one closed");
+    assert.equal(store.db.prepare("SELECT viewer FROM closed_cards WHERE thread = ? AND n = ?").get(thread.id, handed)?.viewer, "a", "closed as its author");
+    // answered on the Pion station (or past its time): closed as the chat is next looked at
+    store.db.prepare("UPDATE plugin_asks SET status = 'approved' WHERE id = 'pa_kept'").run();
+    assert.equal(cards.settle(["plugin"], thread.id), 1);
+    assert.deepEqual(waiting(store), []);
+    assert.ok(told.at(-1)?.startsWith("a: Your card for plugin request pa_kept was closed"), JSON.stringify(told));
   } finally { store.close(); }
 });
 

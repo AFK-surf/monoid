@@ -268,7 +268,7 @@ pub fn open_ask(db : sql_db::Db, a : PluginAsk, name : String, now_ms : Int64) -
 }
 
 /// An ask taken out of `pending` and what its chat's devices and agent are told of it: the card closed (`thread`, `n`;
-/// 0 for an ask that posted none) and whether a station message to the asking session was kept with it (`told`).
+/// 0 where no card's entry is here) and whether a station message to the asking session was kept with it (`told`).
 pub struct SettledAsk {
   pub ask : PluginAsk
   pub status : String
@@ -293,7 +293,8 @@ fn settled_notice(a : PluginAsk, status : String, by : String) -> Option[String]
 /// Takes ask `id` out of `pending` into `status` and closes its card, inside the caller's transaction; None (nothing
 /// changed) where it was no longer pending. The card is closed by `by`, the person who decided; with none (expired,
 /// withdrawn) by the asking session, the card's own author, so it never counts as answered by a person. Its outcome is
-/// queued for the card, and with `tell` (not for one withdrawn) the asking session is told by a station message.
+/// queued for the card, and with `tell` (not for one withdrawn) the asking session, while live in the card's thread, is
+/// told by a station message.
 fn settle_in_tx(t : sql_db::Db, id : String, status : String, by : String, now_ms : Int64, tell : Bool) -> Result[Option[SettledAsk], sql_db::SqlError] {
   let n = t.run(
     "UPDATE plugin_asks SET status = ?2, decided_at = ?3, decided_by = ?4 WHERE id = ?1 AND status = 'pending'",
@@ -309,6 +310,7 @@ fn settle_in_tx(t : sql_db::Db, id : String, status : String, by : String, now_m
   let a = ask_of_row(row)
   let thread = int_of(row, "card_thread")
   let card_n = int_of(row, "card_n")
+  let mut closed_n = 0L
   let mut told = false
   // (the card's entry by its key: one row, never a scan of the chat)
   match t.first("SELECT ts FROM entries WHERE thread = ?1 AND n = ?2", [sql_db::int64_to_json(thread), sql_db::int64_to_json(card_n)])? {
@@ -323,8 +325,15 @@ fn settle_in_tx(t : sql_db::Db, id : String, status : String, by : String, now_m
       }
       station_store::install_card_outbox(t)?
       let _ = station_store::enqueue_card_outcome(t, thread, text_of(e, "ts"), a.session, "plugin", true, base_codec::json_stringify(base_codec::json_obj(fields)))?
+      closed_n = card_n
+      // (told only while the asking chat is live in the card's thread: none for one archived or gone from it,
+      // managed_mcp_door.pion `notify_session`)
+      let live = tell && t.first(
+        "SELECT 1 AS x FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 AND m.session = ?2 AND m.left_at IS NULL AND s.archived_at IS NULL LIMIT 1",
+        [sql_db::int64_to_json(thread), base_codec::json_str(a.session)],
+      )?.is_some()
       match settled_notice(a, status, by) {
-        Some(text) if tell => {
+        Some(text) if live => {
           let msg = station_store::NewMessage::{
             thread,
             ts: None,
@@ -349,7 +358,7 @@ fn settle_in_tx(t : sql_db::Db, id : String, status : String, by : String, now_m
     }
     None => ()
   }
-  Ok(Some(SettledAsk::{ ask: a, status, by, thread, n: card_n, told }))
+  Ok(Some(SettledAsk::{ ask: a, status, by, thread, n: closed_n, told }))
 }
 
 /// A person's word on ask `id`: `approved` or `rejected` by `by` (their email, else their id), the asking chat told.

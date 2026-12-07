@@ -539,7 +539,13 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     // (an agent's plugin asks settled off the sessions actor: their cards closed on devices, their agents woken)
     spawn(owners, fn() -> Unit {
       while true {
-        match plugins.settled_told() { Some(settled) => host_sessions::plugin_asks_settled(sessions,settled); None => break }
+        match plugins.settled_told() {
+          Some((settled,lost)) => {
+            if lost > 0 { io_eprintln(w, "plugins: " + lost.to_string() + " settled asks not told one by one (too many at once): every chat's deliveries looked at again") }
+            host_sessions::plugin_asks_settled(sessions,settled,lost=lost)
+          }
+          None => break
+        }
       }
     })
     // (a workspace's PROJECTS.jsonl changed: its members' devices told `projects`, events.ts `projectsChanged`)

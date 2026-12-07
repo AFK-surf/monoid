@@ -106,8 +106,8 @@ pub fn PluginsHandle::start(w : World, s : Scope, data : String, plane : host_me
 }
 
 /// The asks settled on this station since last asked (approved, rejected, let go at their time), for the sessions
-/// actor to tell their chats' devices and agents; None once stopped.
-pub fn PluginsHandle::settled_told(self : PluginsHandle) -> Option[Array[SettledAsk]] {
+/// actor to tell their chats' devices and agents, and how many were let go past the box's bound; None once stopped.
+pub fn PluginsHandle::settled_told(self : PluginsHandle) -> Option[(Array[SettledAsk], Int)] {
   self.box.next_settled()
 }
 

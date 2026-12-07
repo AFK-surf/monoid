@@ -85,12 +85,12 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   read makes schema.
 - An ask leaves `pending` once, in one transaction with its card's close (the row changed counted as exactly one),
   its outcome queued for the card (`card_outbox` field `plugin`: an edit entry, never the card's entry rewritten) and,
-  for one approved, rejected or expired, a station message delivered to the asking session, so no restart or
-  hand-over loses the word. `closed_cards.viewer` is the person who decided (their email, else their id), or the
+  for one approved, rejected or expired, a station message delivered to the asking session while it is live in the
+  card's thread, so no restart or hand-over loses the word. `closed_cards.viewer` is the person who decided (their email, else their id), or the
   asking session itself for one expired or withdrawn. What was settled is told the sessions actor after the commit
   (`SyncBox::settled`, `host_sessions` `plugin_asks_settled`), never waited on. Past `ASK_TTL_SECS` an ask is read as
   gone; a member's read writes nothing; the next write, or the system cards' clock as its day ends (quiet in the
-  start's pass), makes it `expired`. An archived chat's are withdrawn, its agent not told.
+  start's pass), makes it `expired`. An archived or deleted chat's are withdrawn, its agent not told.
 - A member is told an ask's row and its bytes alone (hashed against the row each time they are served or installed),
   never a permission, tier or grant worked out here: a device in safe mode works those out from the bytes it read.
 - `GET /plugins/module` serves a pending ask's module to its workspace's members, and an installed one by its hash
