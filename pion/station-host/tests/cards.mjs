@@ -18,10 +18,10 @@ async function fixture(t) {
   await writeFile(join(root, "config.json"), JSON.stringify({
     profiles: [{ id: "local", runtime: "claude", home: join(root, "account") }],
   }));
-  const changes = watch(join(root, "run"), { signal: AbortSignal.timeout(15000) });
+  const changes = watch(join(root, "run"), { signal: AbortSignal.timeout(5000) });
   let next = changes.next();
   const child = spawn(process.argv[2], ["run", "--data", root, "--app", root], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1" }, stdio: "inherit",
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_JOB_CGROUP: "0" }, stdio: "inherit",
   });
   const ended = once(child, "exit");
   let db;
@@ -38,13 +38,13 @@ async function fixture(t) {
       try {
         port = JSON.parse(await readFile(join(root, "run/mcp.json"))).port;
         break;
-      } catch (e) { if (e.code !== "ENOENT" && !(e instanceof SyntaxError)) throw e; }
+      } catch (e) { if (e.code !== "ENOENT") throw e; }
       next = changes.next();
     }
   } finally { await changes.return(); }
   async function request(path, method, body, token) {
     const response = await fetch(`http://127.0.0.1:${port}${path}`, {
-      method, signal: AbortSignal.timeout(15000), body: JSON.stringify(body),
+      method, signal: AbortSignal.timeout(5000), body: JSON.stringify(body),
       headers: { "content-type": "application/json", ...(token && { authorization: "Bearer " + token }) },
     });
     const result = await response.json();

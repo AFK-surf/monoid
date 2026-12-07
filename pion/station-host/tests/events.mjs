@@ -13,9 +13,9 @@ let child;
 let ended;
 async function start() {
   // Watch before spawn so a fast startup cannot race registration.
-  const changed = watch(root, { recursive: true, signal: AbortSignal.timeout(15000) });
+  const changed = watch(root, { recursive: true, signal: AbortSignal.timeout(5000) });
   const pending = changed.next();
-  child = spawn(binary, ["run", "--data-dir", root], { stdio: "inherit", env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1" } });
+  child = spawn(binary, ["run", "--data-dir", root], { stdio: "inherit", env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_JOB_CGROUP: "0" } });
   ended = once(child, "exit");
   try {
     let event = await pending;
@@ -24,7 +24,7 @@ async function start() {
         await readFile(join(root, "run/mcp.json"));
         return JSON.parse(await readFile(join(root, "run/ports.json"))).admin;
       } catch (e) {
-        if (e.code !== "ENOENT" && !(e instanceof SyntaxError)) throw e;
+        if (e.code !== "ENOENT") throw e;
       }
       event = await changed.next();
     }
@@ -39,7 +39,7 @@ async function stop() {
 }
 async function event(port, last) {
   const res = await fetch(`http://127.0.0.1:${port}/admin-api/events`, {
-    signal: AbortSignal.timeout(15000), headers: last === null ? {} : { "Last-Event-ID": last },
+    signal: AbortSignal.timeout(5000), headers: last === null ? {} : { "Last-Event-ID": last },
   });
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("content-type"), "text/event-stream");
@@ -61,7 +61,7 @@ try {
   await writeFile(join(root, "config.json"), JSON.stringify({ disabledRuntimes: ["pi", "dsh", "invalid", "pi"] }));
   const first = await start();
   const mcpPort = JSON.parse(await readFile(join(root, "run/mcp.json"))).port;
-  const ovRes = await fetch(`http://127.0.0.1:${mcpPort}/admin-api/overview`, { signal: AbortSignal.timeout(15000) });
+  const ovRes = await fetch(`http://127.0.0.1:${mcpPort}/admin-api/overview`, { signal: AbortSignal.timeout(5000) });
   assert.equal(ovRes.status, 200);
   const ov = await ovRes.json();
   assert.deepEqual(ov.features, ["terminal", "projects", "stationMove"]);
