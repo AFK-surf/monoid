@@ -73,6 +73,13 @@ the same.
     anew, reads back; each lookup of an endpoint asked, first answered, done), lines per DHT kept for the app's
     performance record while it is on (client/shell's `dht.said`), bounded and rate-limited. Ours alone.
 
+- **netwatch 0.19.3** (Cargo.toml, src/interfaces/windows.rs, src/interfaces/netdev_impl.rs): on Windows, look up the
+  default-route interface via `netdev::interface::get_default_interface()` (Win32 IP Helper API `GetAdaptersAddresses`
+  and UDP route lookup, reusing `iface.default` from `get_state()`) instead of out-of-process WMI/COM
+  (`Win32_IP4RouteTable`). Under Windows WMI/memory pressure, `WMIConnection::new()` / `Win32_IP4RouteTable` hung for
+  10–33+ minutes across every `iroh::Endpoint::bind()` (`bindStation`, `Scopes::configure`, `keep::probe`, `keep::hold`),
+  and returned `"0.0.0.0"` rather than the adapter GUID key stored in `State.interfaces`.
+
 - **noq-udp 1.3.0** (src/linux.rs): no UDP segmentation offload (GSO) on Android, each datagram sent on its own. An
   Android emulator's network accepts a segmented burst and drops all of it; QUIC on a direct path then got nothing
   through once it sent more than a packet or two at once, until iroh dropped the path 15 s later (docs/mesh-lan.md).
