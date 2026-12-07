@@ -83,6 +83,7 @@ pub enum Request {
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
   Answer(String,String,String)
   Notice(String,String,String)
+  // Runtime compacted its context mid-turn or between turns (`long-chat.test.ts`): (key, turn).
   Compacted(String,String)
   // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
   StationNotice(String,String)
@@ -111,13 +112,14 @@ pub enum Request {
   FeishuQuotedDone(String, host_connects::ConnectInboundEvent, String, String, String)
   WarmClosed(String,String,Bool)
   // A turn taken up from the process before followed to its end (adopt_turn.pion): its key, turn, whether its runner was
-  // let go for whoever takes it up next (else ended: whether it was seen to exit), and the turn's error.
-  FollowedEnded(String,String,Bool,Bool,Option[String])
+  // let go for whoever takes it up next (else ended: whether it was seen to exit), and the turn's error and fail kind.
+  FollowedEnded(String,String,Bool,Bool,Option[String],TurnFailKind)
   AccountClosed(String)
   Written(String,String)
   Background(String,String)
   Read(String,String)
-  Ended(String,String,Option[String])
+  // Unified turn-end settlement: (key, turn, error, fail_kind).
+  Ended(String,String,Option[String],TurnFailKind)
   // A Codex login of this station's renewed by the Codex running on it ("": done; else why not).
   Renewed(String,String)
   // A chat held for a hand-over: its warm runner ended, no turn starts (false: it is in one).

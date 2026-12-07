@@ -226,11 +226,11 @@ test "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck
     Err(e) => panic(e)
   }
   codex_turn_completed(cx_state, cx_params)
-  let driver_why = match owner.box.receive() {
-    Some(Request::Ended(k, t, why)) if k == "s-cx" && t == "tcx-1" => why
+  let (driver_why, driver_kind) = match owner.box.receive() {
+    Some(Request::Ended(k, t, why, kind)) if k == "s-cx" && t == "tcx-1" => (why, kind)
     _ => panic("codex_turn_completed must emit Request::Ended")
   }
-  let cx_handled = actor_handle_ended_with(None, None, engine, db, owner, "s-cx", "tcx-1", driver_why, dir, now, mono, on_start=on_start)
+  let cx_handled = actor_handle_ended_with(None, None, engine, db, owner, "s-cx", "tcx-1", driver_why, dir, now, mono, on_start=on_start, fail_kind=driver_kind)
   debug_assert(!cx_handled, "cx1_sib shares auth.json account_id so no fallback remains")
   debug_assert(door.tokens.tickets > before_cx_tickets, "production on_refresh_models hook submitted CheckAny")
   let cx_notice_row = ma_row(db, "SELECT text, notice FROM entries WHERE thread=(SELECT id FROM threads WHERE home='s-cx' LIMIT 1) ORDER BY n DESC LIMIT 1")
