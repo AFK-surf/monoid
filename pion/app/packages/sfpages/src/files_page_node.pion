@@ -314,7 +314,7 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
       }, loc="src/sfpages/files_page_node.pion@stillfail")
       bar.moves_window(.By(fn() { ui::window_inset() })) |> ignore
       bar.pick(fn() { tabs().tabs.length() > 1 }, at_once=true, fn(t, several) {
-        sf::style_node(t, fn() { tabs_none }, in_row=true, loc="src/sfpages/files_page_node.pion@stillfail")
+        sf::style_node(t, fn() { tabs_none() }, in_row=true, loc="src/sfpages/files_page_node.pion@stillfail")
         if several {
           tab_row_node(t, stations, tabs, pane_at, fn(act, id) { show(act, Option::None, Some(id), Option::None) })
         }
@@ -342,7 +342,7 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
         }, loc="src/sfpages/files_page_node.pion@stillfail")
       }, loc="src/sfpages/files_page_node.pion@stillfail")
       |> ignore
-      bar.box(fn(apart) { sf::style_node(apart, fn() { bar_apart }, in_row=true, loc="src/sfpages/files_page_node.pion@stillfail") }, loc="src/sfpages/files_page_node.pion@stillfail") |> ignore
+      bar.box(fn(apart) { sf::style_node(apart, fn() { bar_apart() }, in_row=true, loc="src/sfpages/files_page_node.pion@stillfail") }, loc="src/sfpages/files_page_node.pion@stillfail") |> ignore
       // (as a bar's buttons are: round on the tape, the last in the panel's corner concentric with it)
       sf::icon_button_node(bar, "view-columns", fn() { sf::t(if split_on() { "web-pages.files.unsplit" } else { "web-pages.files.split" }) }, fn() { show("split", Option::None, Option::None, Option::None) }, tips?=tips, linked=fn() { sf::bar_keys_link() }, ink=fn() { if split_on() { sf::theme().p.accent } else { sf::theme().p.muted } }, loc="src/sfpages/files_page_node.pion@stillfail")
       |> ignore
@@ -354,7 +354,7 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
     |> ignore
     // the tab shown: a side each, split the one in front lined at its top
     page.box(fn(row) {
-      sf::style_node(row, fn() { panes_row }, loc="src/sfpages/files_page_node.pion@stillfail")
+      sf::style_node(row, fn() { panes_row() }, loc="src/sfpages/files_page_node.pion@stillfail")
       // (its sides once the core has said its tabs, which say what they show: none read before, as page_reads waits)
       let sides = fn() { tab().panes.length() }
       row.each(fn() { collections::arr_makei(sides(), fn(i) { i }) }, fn(i) { i }, at_once=true, fn(side, i) {
@@ -397,14 +397,14 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
 fn side_node(parent : view::View, src : sfbase::Source, i : Int, tab : () -> sfbase::FilesTab, pane_at : (sfbase::FilesTab, Int) -> sfbase::DriveAt, folder_of : (Int, sfbase::DriveAt) -> FolderOf, split_on : () -> Bool, front_it : () -> Unit) -> Unit {
   let front = fn() { tab().front == i }
   parent.box(fn(s) {
-    sf::style_node(s, fn() { if split_on() { side_half } else { side_one } }, in_row=true, loc="src/sfpages/files_page_node.pion@stillfail")
+    sf::style_node(s, fn() { if split_on() { side_half() } else { side_one() } }, in_row=true, loc="src/sfpages/files_page_node.pion@stillfail")
     s.box(fn(line) {
-      sf::style_node(line, fn() { if front() { front_line } else { back_line } }, loc="src/sfpages/files_page_node.pion@stillfail")
+      sf::style_node(line, fn() { if front() { front_line() } else { back_line() } }, loc="src/sfpages/files_page_node.pion@stillfail")
       line.laid_nowhere(.By(fn() { !split_on() }), loc="src/sfpages/files_page_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/files_page_node.pion@stillfail")
     |> ignore
     s.box(fn(body) {
-      sf::style_node(body, fn() { if split_on() { body_half } else { body_one } }, loc="src/sfpages/files_page_node.pion@stillfail")
+      sf::style_node(body, fn() { if split_on() { body_half() } else { body_one() } }, loc="src/sfpages/files_page_node.pion@stillfail")
       // (a press going down in it, before what it presses takes it: it is put in front)
       body.reacts(fn() { body.window_downs() }, fn(_) {
         let (x, y) = body.window_down_point()
@@ -419,7 +419,7 @@ fn side_node(parent : view::View, src : sfbase::Source, i : Int, tab : () -> sfb
         let present = signals::untracked(fn() { collections::arr_iter(sfbase::dv_stations(src, settings::workspace_of(at.station)).0.unwrap_or([])).any(fn(s) { s.station == at.station }) })
         if !present && signals::untracked(fn() { sfbase::dv_stations(src, settings::workspace_of(at.station)).0 }) is Some(_) {
           fv.box(fn(m) {
-            sf::style_node(m, fn() { missing_box }, loc="src/sfpages/files_page_node.pion@stillfail")
+            sf::style_node(m, fn() { missing_box() }, loc="src/sfpages/files_page_node.pion@stillfail")
             sf::words_node(m, fn() { sf::t("web-pages.workspace.noSuchStation") }, fn() { missing_words }, loc="src/sfpages/files_page_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/files_page_node.pion@stillfail")
           |> ignore

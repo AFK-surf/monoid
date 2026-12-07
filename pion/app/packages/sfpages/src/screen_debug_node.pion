@@ -18,10 +18,10 @@ import "view"
 fn debug_logs_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let d = u.logs
   v.box(fn(b) {
-    sf::style_node(b, fn() { debug_body }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+    sf::style_node(b, fn() { debug_body() }, loc="src/sfpages/screen_debug_node.pion@stillfail")
     b.box(fn(k) { sf::segmented_node(k, debug_tab_labels, fn() { d.tab.get() }, fn(i) { d.tab.set(i) }, loc="src/sfpages/screen_debug_node.pion@stillfail") }, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
     b.pick(fn() { d.tab.get() }, fn(t, tab) {
-      sf::style_node(t, fn() { debug_tab_box }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+      sf::style_node(t, fn() { debug_tab_box() }, loc="src/sfpages/screen_debug_node.pion@stillfail")
       if tab == debug_tab_logs {
         debug_lines_node(t, s, d)
       } else {
@@ -171,7 +171,7 @@ fn debug_device_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Boo
     })
     // (a face or a finger matched, or not, once one is enrolled)
     g.show(fn() { debug_enrolled(d) }, fn(m) {
-      sf::style_node(m, fn() { debug_rows_box }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+      sf::style_node(m, fn() { debug_rows_box() }, loc="src/sfpages/screen_debug_node.pion@stillfail")
       sf::panel_row_node(m, fn() { sf::t("web-pages.screen.debug.bioMatch") }, fn() {
         debug_act(s, d, "screen.biometrics", ({ let pairs : Array[(String, codec::Json)] = [("what", codec::Json::String("match"))]; collections::ordered_map_from_array(pairs) }), done())
       }, icon=fn() { "check" }, loc="src/sfpages/screen_debug_node.pion@stillfail")
@@ -214,7 +214,7 @@ fn debug_app_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Bool) 
   })
   sf::panel_group_node(t, fn() { "" }, fn(g) {
     g.pick(fn() { d.last_app.get() }, fn(k, last) {
-      sf::style_node(k, fn() { debug_rows_box }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+      sf::style_node(k, fn() { debug_rows_box() }, loc="src/sfpages/screen_debug_node.pion@stillfail")
       match last {
         Some((id, name)) => {
           sf::panel_row_node(k, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn() { debug_relaunch(s, d, id, name) }, icon=fn() {

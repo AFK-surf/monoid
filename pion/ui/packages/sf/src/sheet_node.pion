@@ -1241,9 +1241,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             // (the grabber: 58 × 4 at y = 6..10pt matching real iOS 27 `_UIGrabber`, 25%/35% fg alpha light/dark,
             // stepping up to 40%/50% when Increase Contrast is active)
             col.box(fn(g) {
-              style_node(g, fn() { sheet_grab_outer }, loc="src/controls/sheet_node.pion@ui")
+              style_node(g, fn() { sheet_grab_outer() }, loc="src/controls/sheet_node.pion@ui")
               g.box(fn(i) {
-                style_node(i, fn() { sheet_grab_inner }, loc="src/controls/sheet_node.pion@ui")
+                style_node(i, fn() { sheet_grab_inner() }, loc="src/controls/sheet_node.pion@ui")
                 if !bare {
                   i.box(fn(b) { style_node(b, fn() { sheet_grabber_style(theme().dark, ui::more_contrast()) }, loc="src/controls/sheet_node.pion@ui") }, loc="src/controls/sheet_node.pion@ui")
                   |> ignore
@@ -1427,7 +1427,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 let title_words = fn(at : view::View, centered : Bool) {
                   let base_style = if centered { sheet_head_words } else { sheet_title_words }
                   let style = fn() { if now().1 != "" { base_style.then(one_line) } else { base_style } }
-                  let line_style = if centered { sheet_title_line_center } else { dialog_title_line }
+                  let line_style = if centered { sheet_title_line_center() } else { dialog_title_line() }
                   at.box(fn(l) {
                     style_node(l, fn() { line_style }, loc="src/controls/sheet_node.pion@ui")
                     l.shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
@@ -1456,9 +1456,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                   |> ignore
                 }
                 let title_row = fn(r : view::View) {
-                  style_node(r, fn() { sheet_title_row }, loc="src/controls/sheet_node.pion@ui")
+                  style_node(r, fn() { sheet_title_row() }, loc="src/controls/sheet_node.pion@ui")
                   r.box(fn(at) {
-                    style_node(at, fn() { sheet_title_room }, in_row=true, loc="src/controls/sheet_node.pion@ui")
+                    style_node(at, fn() { sheet_title_room() }, in_row=true, loc="src/controls/sheet_node.pion@ui")
                     at.shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
                     title_words(at, false)
                   }, loc="src/controls/sheet_node.pion@ui")
@@ -1491,7 +1491,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     |> ignore
                   }
                   r.box(fn(at) {
-                    style_node(at, fn() { sheet_title_room_center }, in_row=true, loc="src/controls/sheet_node.pion@ui")
+                    style_node(at, fn() { sheet_title_room_center() }, in_row=true, loc="src/controls/sheet_node.pion@ui")
                     at.grow(.Is(1.0), loc="src/controls/sheet_node.pion@ui").shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
                     title_words(at, true)
                   }, loc="src/controls/sheet_node.pion@ui")
@@ -1549,7 +1549,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 // (what it says, under its title, as it is now)
                 let said = fn(s : view::View) {
                   s.show(fn() { now().2 != "" }, fn(w) {
-                    style_node(w, fn() { sheet_lead_at }, loc="src/controls/sheet_node.pion@ui")
+                    style_node(w, fn() { sheet_lead_at() }, loc="src/controls/sheet_node.pion@ui")
                     words_node(w, fn() { now().2 }, fn() { sheet_lead }, loc="src/controls/sheet_node.pion@ui") |> ignore
                   }, loc="src/controls/sheet_node.pion@ui")
                 }
@@ -1560,7 +1560,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     b.grow(.Is(1.0), loc="src/controls/sheet_node.pion@ui").shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
                     said(b)
                     b.box(fn(col) {
-                      style_node(col, fn() { sheet_capped_room }, loc="src/controls/sheet_node.pion@ui")
+                      style_node(col, fn() { sheet_capped_room() }, loc="src/controls/sheet_node.pion@ui")
                       col.min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
                       // (laid out as the host's sheet lays out a capped panel's body: narrow, its words a sheet's own in,
                       // sheet_step's; sheet_capped_room: none in from its sides)
@@ -1591,13 +1591,13 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       let room = if x.tall > 0.0 || (flush && footed) {
                         full_width
                       } else if flush {
-                        if pressed { sheet_flush_held } else { sheet_flush_panel }
+                        if pressed { sheet_flush_held() } else { sheet_flush_panel() }
                       } else if float_held {
-                        sheet_held.then(ui::style(px=room(sheet_panel_sides)))
+                        sheet_held().then(ui::style(px=room(sheet_panel_sides)))
                       } else if pressed {
-                        if footed { sheet_held_sides } else { sheet_held }
+                        if footed { sheet_held_sides() } else { sheet_held() }
                       } else {
-                        sheet_panel
+                        sheet_panel()
                       }
                       s.box(fn(col) {
                         style_node(col, fn() { room }, loc="src/controls/sheet_node.pion@ui")
@@ -1638,14 +1638,14 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       |> ignore
                       if x.ruled {
                         fw.box(fn(r) {
-                          style_node(r, fn() { sheet_foot_rule }, loc="src/controls/sheet_node.pion@ui")
+                          style_node(r, fn() { sheet_foot_rule() }, loc="src/controls/sheet_node.pion@ui")
                           foot_stays(r, shows, own_height)
                         }, loc="src/controls/sheet_node.pion@ui")
                         |> ignore
                       }
                       fw.box(fn(row) {
                         style_node(row, fn() {
-                          let base = if x.ruled { sheet_ruled_foot_at } else { sheet_foot_at }
+                          let base = if x.ruled { sheet_ruled_foot_at() } else { sheet_foot_at() }
                           let ft = if shows() {
                             sheet_float_t(row)
                           } else {

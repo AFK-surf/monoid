@@ -62,22 +62,22 @@ fn outside_body(v : view::View, s : sfbase::OutsideAsk, close : () -> Unit) -> U
     }
   })
   v.box(fn(list) {
-    sf::style_node(list, fn() { outside_list }, loc="src/sfpages/outside.pion@stillfail")
+    sf::style_node(list, fn() { outside_list() }, loc="src/sfpages/outside.pion@stillfail")
     // (the chats an asking is about are said before it opens, and are its own: one asked again is another asking, in
     // another panel)
     { let it = s.chats.iter(); while true { match (it.next)() { Some(x) => {
       list.box(fn(item) {
-        sf::style_node(item, fn() { outside_item }, loc="src/sfpages/outside.pion@stillfail")
+        sf::style_node(item, fn() { outside_item() }, loc="src/sfpages/outside.pion@stillfail")
         // (wrapping, its lines as far apart as what is on one: an old view's flow)
         item.wraps(.Is(Some(outside_item_gap.px())), loc="src/sfpages/outside.pion@stillfail") |> ignore
         item.box(fn(chip) {
-          sf::style_node(chip, fn() { outside_chip }, in_row=true, loc="src/sfpages/outside.pion@stillfail")
+          sf::style_node(chip, fn() { outside_chip() }, in_row=true, loc="src/sfpages/outside.pion@stillfail")
           sf::words_node(chip, fn() { "@" }, fn() { outside_hash }, loc="src/sfpages/outside.pion@stillfail") |> ignore
           sf::words_node(chip, fn() { x.title }, fn() { outside_title }, loc="src/sfpages/outside.pion@stillfail") |> ignore
         }, loc="src/sfpages/outside.pion@stillfail")
         |> ignore
         item.box(fn(whose) {
-          sf::style_node(whose, fn() { outside_whose }, in_row=true, loc="src/sfpages/outside.pion@stillfail")
+          sf::style_node(whose, fn() { outside_whose() }, in_row=true, loc="src/sfpages/outside.pion@stillfail")
           let around = fn() { sf::t_around("web-main.outside.from", "name") }
           whose.show(fn() { around().0 != "" }, at_once=true, fn(w) {
             sf::words_node(w, fn() { around().0 }, fn() { outside_whose_words }, loc="src/sfpages/outside.pion@stillfail") |> ignore

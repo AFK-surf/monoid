@@ -15,7 +15,7 @@ import "view"
 pub fn dialog_rows_node(v : view::View, row_h : Double) -> (ui::Style, ui::Style) {
   let at = panel_in_of(v)
   let k = if at.centred { 1.0 } else { (at.round_foot)() }
-  guard k > 0.001 else { return (no_style, no_style) }
+  guard k > 0.001 else { return (no_style(), no_style()) }
   // (from its column: its padding, and the room its column stands in from that: panel_words less dialog_pad)
   let out = (paint::capsule_in(dialog_r, row_h) - dialog_pad) * k
   let side = out - (panel_words - dialog_pad) * k

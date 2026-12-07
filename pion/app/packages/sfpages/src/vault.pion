@@ -280,7 +280,7 @@ fn vault_library_block(b : view::View, core : settings::Core, here : () -> setti
       // (how many beside its title: sec_section's, 待批准 · 1 narrow, the accent's count beside it wide)
       sf::count_section_node(b, fn() { sf::t("web-pages.vault.requests") }, fn() { requests().length() }, fn(s) {
         s.box(fn(l) {
-          sf::style_node(l, fn() { vt_requests }, loc="src/sfpages/vault.pion@stillfail")
+          sf::style_node(l, fn() { vt_requests() }, loc="src/sfpages/vault.pion@stillfail")
           // (by id once: each card reads its own request, told only as that one changes)
           let by_id = l.keyed_by(requests, fn(r) { settings::text(Some(r), "id") })
           l.each(fn() { by_id.keys() }, fn(id) { id }, fn(card, id) {
@@ -743,7 +743,7 @@ fn vault_no_key_node(b : view::View, core : settings::Core, ws : () -> String, r
     sf::page_card_node(s, footed=true, fn(k) {
       sf::card_lines_node(k, fn() { sf::t("android-settings.vault.noKey") }, note=note, loc="src/sfpages/vault.pion@stillfail")
       k.show(fn() { this_code() != "" }, fn(c) {
-        sf::style_node(c, fn() { vt_code_box }, loc="src/sfpages/vault.pion@stillfail")
+        sf::style_node(c, fn() { vt_code_box() }, loc="src/sfpages/vault.pion@stillfail")
         c
         .words_runs(.By(fn() {
           [text::span(sf::t("web-pages.vault.thisDeviceCodeLabel"), color=sf::theme().p.muted), text::span(this_code(), mono=true, bold=true, color=sf::theme().p.text), text::span(sf::t("web-pages.vault.thisDeviceCodeHint"), color=sf::theme().p.muted)]
@@ -952,7 +952,7 @@ pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Opt
   }
   let facts = vault_confirm_facts(here, v)
   sf::confirm(sf::t("web-pages.vault.setupConfirm.title"), "", sf::t("web-pages.vault.setupConfirm.action"), warning=sf::t("web-pages.vault.setupConfirm.warning"), facts=facts, disabled=fn() { loading.get() || pending_reason.get() == "other_workspace" }, body=fn(b) {
-    sf::style_node(b, fn() { vt_tofu_body }, loc="src/sfpages/vault.pion@stillfail")
+    sf::style_node(b, fn() { vt_tofu_body() }, loc="src/sfpages/vault.pion@stillfail")
     sf::dialog_facts_card_node(b, facts, inset_out=false, loc="src/sfpages/vault.pion@stillfail")
     b.pick(fn() {
       if loading.get() {
@@ -970,7 +970,7 @@ pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Opt
       match state {
         "loading" =>
         p.box(fn(box) {
-          sf::style_node(box, fn() { vt_tofu_prose }, loc="src/sfpages/vault.pion@stillfail")
+          sf::style_node(box, fn() { vt_tofu_prose() }, loc="src/sfpages/vault.pion@stillfail")
           sf::words_node(box, fn() { sf::t("web-pages.vault.setupConfirm.tofuLoading") }, fn() {
             sf::meta.then(sf::full_words)
           }, loc="src/sfpages/vault.pion@stillfail")
@@ -979,7 +979,7 @@ pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Opt
         |> ignore
         "other_workspace" =>
         p.box(fn(box) {
-          sf::style_node(box, fn() { vt_tofu_prose }, loc="src/sfpages/vault.pion@stillfail")
+          sf::style_node(box, fn() { vt_tofu_prose() }, loc="src/sfpages/vault.pion@stillfail")
           sf::words_node(box, fn() { sf::t("web-pages.vault.setupConfirm.tofuOtherWorkspace") }, fn() {
             vt_warn_words
           }, loc="src/sfpages/vault.pion@stillfail")
@@ -987,9 +987,9 @@ pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Opt
         }, loc="src/sfpages/vault.pion@stillfail")
         |> ignore
         "error" => {
-          sf::style_node(p, fn() { vt_tofu_sec }, loc="src/sfpages/vault.pion@stillfail")
+          sf::style_node(p, fn() { vt_tofu_sec() }, loc="src/sfpages/vault.pion@stillfail")
           p.box(fn(box) {
-            sf::style_node(box, fn() { vt_tofu_prose }, loc="src/sfpages/vault.pion@stillfail")
+            sf::style_node(box, fn() { vt_tofu_prose() }, loc="src/sfpages/vault.pion@stillfail")
             sf::words_node(box, fn() { sf::t("web-pages.vault.setupConfirm.tofuPreviewError") }, fn() {
               vt_warn_words
             }, loc="src/sfpages/vault.pion@stillfail")
@@ -1000,9 +1000,9 @@ pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Opt
           |> ignore
         }
         "devices" => {
-          sf::style_node(p, fn() { vt_tofu_sec }, loc="src/sfpages/vault.pion@stillfail")
+          sf::style_node(p, fn() { vt_tofu_sec() }, loc="src/sfpages/vault.pion@stillfail")
           p.box(fn(box) {
-            sf::style_node(box, fn() { vt_tofu_prose }, loc="src/sfpages/vault.pion@stillfail")
+            sf::style_node(box, fn() { vt_tofu_prose() }, loc="src/sfpages/vault.pion@stillfail")
             sf::words_node(box, fn() { sf::t("web-pages.vault.setupConfirm.tofuHeading") }, fn() {
               sf::meta.then(sf::strong).then(sf::full_words)
             }, loc="src/sfpages/vault.pion@stillfail")
@@ -1010,7 +1010,7 @@ pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Opt
           }, loc="src/sfpages/vault.pion@stillfail")
           |> ignore
           p.show(fn() { !all_answered.get() }, fn(w) {
-            sf::style_node(w, fn() { vt_tofu_prose }, loc="src/sfpages/vault.pion@stillfail")
+            sf::style_node(w, fn() { vt_tofu_prose() }, loc="src/sfpages/vault.pion@stillfail")
             sf::words_node(w, fn() { sf::t("web-pages.vault.setupConfirm.tofuPartialOffline") }, fn() {
               vt_warn_words
             }, loc="src/sfpages/vault.pion@stillfail")
@@ -1054,7 +1054,7 @@ pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Opt
       }
     }, loc="src/sfpages/vault.pion@stillfail")
     b.box(fn(box) {
-      sf::style_node(box, fn() { vt_tofu_prose }, loc="src/sfpages/vault.pion@stillfail")
+      sf::style_node(box, fn() { vt_tofu_prose() }, loc="src/sfpages/vault.pion@stillfail")
       sf::words_node(box, fn() {
         let n = selected_count()
         if n > 0 {
@@ -1466,7 +1466,7 @@ fn vault_elsewhere_node(b : view::View, core : settings::Core, here : () -> sett
   // (asked: the code one of those devices shows, typed in here, as far as it got; under the card at the page's width,
   // as the page that waits for approval has it, so its six boxes stand as there)
   b.show(fn() { state() != "" && state() != "done" }, fn(j) {
-    sf::style_node(j, fn() { vault_elsewhere_join }, loc="src/sfpages/vault.pion@stillfail")
+    sf::style_node(j, fn() { vault_elsewhere_join() }, loc="src/sfpages/vault.pion@stillfail")
     settings::personal_join_node(j, core, mine)
   }, loc="src/sfpages/vault.pion@stillfail")
 }
@@ -1526,7 +1526,7 @@ fn vault_tofu_confirm_node(b : view::View, core : settings::Core, here : () -> s
       }
     }, note=fn() { sf::t("web-pages.vault.tofuConfirm.note") }, loc="src/sfpages/vault.pion@stillfail")
     k.show(fn() { lock_code() != "" }, fn(c) {
-      sf::style_node(c, fn() { vt_code_box }, loc="src/sfpages/vault.pion@stillfail")
+      sf::style_node(c, fn() { vt_code_box() }, loc="src/sfpages/vault.pion@stillfail")
       c
       .words_runs(.By(fn() {
         [text::span(sf::t("web-pages.vault.tofuConfirm.codeLabel"), color=sf::theme().p.muted), text::span(lock_code(), mono=true, bold=true, color=sf::theme().p.text)]
@@ -1614,7 +1614,7 @@ fn vault_words_node(b : view::View, core : settings::Core, ws : () -> String) ->
         w.box(fn(n) {
           // Keep index numbers out of drag selection so dragging the grid copies only the 24 words.
           n.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
-          sf::style_node(n, fn() { vt_word_number }, loc="src/sfpages/vault.pion@stillfail")
+          sf::style_node(n, fn() { vt_word_number() }, loc="src/sfpages/vault.pion@stillfail")
           sf::mono_line_node(n, fn() { (i.get() + 1).to_string() }, .Meta, fn() { sf::theme().p.subtle }, loc="src/sfpages/vault.pion@stillfail")
         }, loc="src/sfpages/vault.pion@stillfail")
         |> ignore
@@ -1834,7 +1834,7 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[co
 /// What 全部密钥's search is typed in (vault_find).
 fn vault_find_node(b : view::View) -> Unit {
   b.box(fn(f) {
-    sf::style_node(f, fn() { vt_find }, loc="src/sfpages/vault.pion@stillfail")
+    sf::style_node(f, fn() { vt_find() }, loc="src/sfpages/vault.pion@stillfail")
     sf::input_node(f, vault_find, placeholder=sf::t("web-pages.vault.find")) |> ignore
   }, loc="src/sfpages/vault.pion@stillfail")
   |> ignore

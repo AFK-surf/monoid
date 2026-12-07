@@ -66,7 +66,7 @@ test "quote_pin: 1.0x keeps exact 16pt; 2.0x stays clean with zero fixed_outgrow
       |> ignore
       page.box(fn(mark) {
         pin_v = Some(mark)
-        style_node(mark, fn() { quote_pin }, loc="src/controls/quote_card_node_wbtest.mbt:86:11-86:47@ui")
+        style_node(mark, fn() { quote_pin() }, loc="src/controls/quote_card_node_wbtest.mbt:86:11-86:47@ui")
         mark_words_node(mark, fn() { "1" }, fn() { quote_pin_words }, loc="src/controls/quote_card_node_wbtest.mbt:87:11-87:72@ui") |> ignore
       }, loc="src/controls/quote_card_node_wbtest.mbt:84:9-88:11@ui")
       |> ignore

@@ -27,7 +27,7 @@ pub struct FactsList {
 
 pub fn facts_list_node(parent : view::View, labels : Array[String], rows : (FactsList) -> Unit, least? : Double, style? : () -> ui::Style, loc~ : String = "") -> view::View {
   let least = match least { Some(v) => v, None => 80.0 }
-  let style = match style { Some(v) => v, None => fn() { facts_list_box } }
+  let style = match style { Some(v) => v, None => fn() { facts_list_box() } }
 
   parent.box(made_for=loc, fn(list) {
     style_node(list, style, loc="src/controls/facts_list_node.pion@ui")
@@ -57,7 +57,7 @@ pub fn fact_row_node(facts : FactsList, label : String, value : (view::View) -> 
   let show = match show { Some(x) => x, None => fn() { true } }
 
   facts.list.show(loc=loc, show, fn(row) {
-    style_node(row, fn() { fact_row }, loc="src/controls/facts_list_node.pion@ui")
+    style_node(row, fn() { fact_row() }, loc="src/controls/facts_list_node.pion@ui")
     // (its label and its value each as far in from the row's top as a line of words is from a row's least's: one line
     // across a row's middle, and of several the first where the label is)
     let in_ = fn(v : view::View) {
@@ -71,13 +71,13 @@ pub fn fact_row_node(facts : FactsList, label : String, value : (view::View) -> 
       }
     }
     row.box(fn(l) {
-      style_node(l, fn() { fact_cell }, in_row=true, loc="src/controls/facts_list_node.pion@ui")
+      style_node(l, fn() { fact_cell() }, in_row=true, loc="src/controls/facts_list_node.pion@ui")
       l.width(.By(fn() { Some((facts.label_w)()) }), loc="src/controls/facts_list_node.pion@ui").shrink(.Is(0.0), loc="src/controls/facts_list_node.pion@ui").padding(.By(fn() { (0.0, in_(l), 0.0, in_(l)) }), loc="src/controls/facts_list_node.pion@ui") |> ignore
       words_node(l, fn() { label }, fn() { fact_label_words }, loc="src/controls/facts_list_node.pion@ui") |> ignore
     }, loc="src/controls/facts_list_node.pion@ui")
     |> ignore
     row.box(fn(v) {
-      style_node(v, fn() { fact_value }, in_row=true, loc="src/controls/facts_list_node.pion@ui")
+      style_node(v, fn() { fact_value() }, in_row=true, loc="src/controls/facts_list_node.pion@ui")
       v.shrink(.Is(1.0), loc="src/controls/facts_list_node.pion@ui").padding(.By(fn() { (0.0, in_(v), 0.0, in_(v)) }), loc="src/controls/facts_list_node.pion@ui") |> ignore
       value(v)
     }, loc="src/controls/facts_list_node.pion@ui")

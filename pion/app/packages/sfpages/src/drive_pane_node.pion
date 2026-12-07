@@ -130,7 +130,7 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
   let below = match below { Some(v) => v, None => false }
 
   parent.box(fn(pane) {
-    sf::style_node(pane, fn() { if below { fpane_below } else { fpane_box } }, in_row=!below, loc="src/sfpages/drive_pane_node.pion@stillfail")
+    sf::style_node(pane, fn() { if below { fpane_below() } else { fpane_box() } }, in_row=!below, loc="src/sfpages/drive_pane_node.pion@stillfail")
     // (what it shows read as it is chosen: the file's start or its picture asked of the station)
     pane.reacts(shown, fn(p) {
       match p {
@@ -150,7 +150,7 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
       match k {
         "" =>
         b.box(fn(n) {
-          sf::style_node(n, fn() { fpane_none_at }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+          sf::style_node(n, fn() { fpane_none_at() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
           sf::words_node(n, fn() {
             match shown() {
               .Many(n) => sf::t("web-pages.files.previewMany", args=[("n", n.to_string())])
@@ -163,14 +163,14 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
         |> ignore
         _ => {
           guard signals::untracked(shown) is .One(at, e) else { return }
-          sf::style_node(b, fn() { fpane_item }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+          sf::style_node(b, fn() { fpane_item() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
           let root = at.root.unwrap_or("")
           let rel = sfbase::dv_join(at.path, e.name)
           let abs = sfbase::dv_absolute(root, rel)
           let way = fpane_way(e)
           fpane_body_node(b, e, way, on_open, fn() { fpane_read(src, at.station, root, rel, e, way, retry=true) }, below)
           b.box(fn(about) {
-            sf::style_node(about, fn() { fpane_about }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+            sf::style_node(about, fn() { fpane_about() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
             sf::words_node(about, fn() { e.name }, fn() { fpane_name }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
             // what it is, as a grid of two columns: what is said, then its value
             let facts : Array[(String, () -> String)] = []
@@ -180,9 +180,9 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
             facts.push((sf::t("web-pages.files.modified"), fn() { e.time_text }))
             facts.push(("Station", station_name))
             about.box(fn(grid) {
-              sf::style_node(grid, fn() { fpane_facts }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+              sf::style_node(grid, fn() { fpane_facts() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
               grid.box(fn(said) {
-                sf::style_node(said, fn() { fpane_facts_column }, in_row=true, loc="src/sfpages/drive_pane_node.pion@stillfail")
+                sf::style_node(said, fn() { fpane_facts_column() }, in_row=true, loc="src/sfpages/drive_pane_node.pion@stillfail")
                 said.each(fn() { collections::arr_map(facts, fn(f) { f.0 }) }, fn(k) { k }, at_once=true, fn(r, k) {
                   sf::words_node(r, fn() { k.get() }, fn() { fpane_fact_said }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
                 }, loc="src/sfpages/drive_pane_node.pion@stillfail")
@@ -190,7 +190,7 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
               }, loc="src/sfpages/drive_pane_node.pion@stillfail")
               |> ignore
               grid.box(fn(values) {
-                sf::style_node(values, fn() { fpane_values_column }, in_row=true, loc="src/sfpages/drive_pane_node.pion@stillfail")
+                sf::style_node(values, fn() { fpane_values_column() }, in_row=true, loc="src/sfpages/drive_pane_node.pion@stillfail")
                 values.each(fn() { collections::arr_makei(facts.length(), fn(i) { i }) }, fn(i) { i }, at_once=true, fn(r, i) {
                   sf::words_node(r, facts[i.untracked()].1, fn() { fpane_fact_value }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
                 }, loc="src/sfpages/drive_pane_node.pion@stillfail")
@@ -207,7 +207,7 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
             }, loc="src/sfpages/drive_pane_node.pion@stillfail")
             |> ignore
             about.box(fn(acts) {
-              sf::style_node(acts, fn() { fpane_actions }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+              sf::style_node(acts, fn() { fpane_actions() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
               acts.wraps(.Is(Some(ui::Space::px(.S1_5))), loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
               sf::button_node(acts, fn() { sf::t("web-pages.drive.open") }, on_open, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
               if !e.dir {
@@ -242,7 +242,7 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
       }
       "picture" =>
       b.box(fn(p) {
-        sf::style_node(p, fn() { fpane_picture_box }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+        sf::style_node(p, fn() { fpane_picture_box() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
         p.box(fn(i) {
           // whole, as large as the pane is wide and no taller than its room
           let size = fn() {
@@ -270,7 +270,7 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
       |> ignore
       "text" =>
       b.box(fn(t) {
-        sf::style_node(t, fn() { fpane_text_box }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+        sf::style_node(t, fn() { fpane_text_box() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
         if fixed {
           t.height(.By(fn() { Some(room()) }), loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
         } else {
@@ -278,7 +278,7 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
         }
         t.pick(fn() { fpane.text.get() is Some(_) }, at_once=true, fn(x, read) {
           if !read {
-            x.box(fn(w) { sf::style_node(w, fn() { fpane_waiting }, loc="src/sfpages/drive_pane_node.pion@stillfail") }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
+            x.box(fn(w) { sf::style_node(w, fn() { fpane_waiting() }, loc="src/sfpages/drive_pane_node.pion@stillfail") }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
             return
           }
           let words = fpane.text.untracked().unwrap_or("")
@@ -286,7 +286,7 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
           if e.kind == "markdown" {
             sf::capped_node(x, room, fn(m) {
               m.box(fn(prose) {
-                sf::style_node(prose, fn() { fpane_prose }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+                sf::style_node(prose, fn() { fpane_prose() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
                 sf::markdown_node(prose, fn() { words }, size=fn() { 12.0 }, ink=fn() { sf::theme().p.text }, document=true, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
                 if cut {
                   sf::words_node(prose, fn() { sf::t("web-pages.files.previewMore") }, fn() { fpane_more }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
@@ -307,7 +307,7 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
                 i < blocks.length()
               }, fn(r, i) {
                 r.box(fn(c) {
-                  sf::style_node(c, fn() { fpane_code }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+                  sf::style_node(c, fn() { fpane_code() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
                   // (a block or what says the rest is cut: which never changes for a node, `reuses`')
                   if signals::untracked(i) < blocks.length() {
                     c.box(fn(w) {
@@ -339,7 +339,7 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
           sf::t("web-pages.files.previewOpen")
         }
         b.box(fn(m) {
-          sf::style_node(m, fn() { fpane_mark }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+          sf::style_node(m, fn() { fpane_mark() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
           sf::rippled_node(m, open, fpane_mark_corner, fn() { words }, loc="src/sfpages/drive_pane_node.pion@stillfail")
           sf::icon_node(m, sfbase::dv_kind_icon(if e.dir { "folder" } else { e.kind }), fpane_mark_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/drive_pane_node.pion@stillfail")
           |> ignore

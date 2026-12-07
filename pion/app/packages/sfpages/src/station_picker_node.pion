@@ -427,7 +427,7 @@ fn sp_auto_row_node(parent : view::View, src : sfbase::Source, w : sfbase::Works
     close()
   }
   sf::action_box_node(parent, fn() { sf::t("web-main.newChat.autoStation") }, fn(_) { press() }, check=fn() { if is_auto { view::Check::On } else { .Off } }, fn(row) {
-    sf::style_node(row, fn() { sp_compact_row.then(sf::panel_row_in_node(row)) }, loc="src/sfpages/station_picker_node.pion@stillfail")
+    sf::style_node(row, fn() { sp_compact_row().then(sf::panel_row_in_node(row)) }, loc="src/sfpages/station_picker_node.pion@stillfail")
     sf::hover_ground_node(row, lit=Some(fn() { sf::hovered_in_node(row) || row.focus_shown() }))
     sf::rippled_node(row, press, sf::row_corner, fn() { sf::t("web-main.newChat.autoStation") }, loc="src/sfpages/station_picker_node.pion@stillfail")
     row.box(fn(m) {
@@ -443,10 +443,10 @@ fn sp_auto_row_node(parent : view::View, src : sfbase::Source, w : sfbase::Works
     }, loc="src/sfpages/station_picker_node.pion@stillfail")
     |> ignore
     row.box(fn(col) {
-      sf::style_node(col, fn() { sp_compact_col }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
+      sf::style_node(col, fn() { sp_compact_col() }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
       col.grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
       col.box(fn(head) {
-        sf::style_node(head, fn() { sp_compact_head }, loc="src/sfpages/station_picker_node.pion@stillfail")
+        sf::style_node(head, fn() { sp_compact_head() }, loc="src/sfpages/station_picker_node.pion@stillfail")
         sf::words_node(head, fn() { sf::t("web-main.newChat.autoStation") }, fn() { sp_row_name }, loc="src/sfpages/station_picker_node.pion@stillfail")
         .grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
         .basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -467,7 +467,7 @@ fn sp_auto_row_node(parent : view::View, src : sfbase::Source, w : sfbase::Works
   }, loc="src/sfpages/station_picker_node.pion@stillfail")
   |> ignore
   parent.show(at_once=true, has_below, fn(d) {
-    sf::style_node(d, fn() { sp_divider_wrap }, loc="src/sfpages/station_picker_node.pion@stillfail")
+    sf::style_node(d, fn() { sp_divider_wrap() }, loc="src/sfpages/station_picker_node.pion@stillfail")
     d.box(fn(line) { sf::style_node(line, fn() { sf::rule_line }, loc="src/sfpages/station_picker_node.pion@stillfail") }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/station_picker_node.pion@stillfail")
 }
@@ -479,15 +479,15 @@ fn sp_compact_station_row_node(parent : view::View, st : Option[codec::Json], na
   let online = settings::flag(st, "online")
   let meters = signals::computed(fn(_) { settings::meters_said(settings::items(settings::field(st, "host"), "meters"), busy.get()) }, loc="src/sfpages/station_picker_node.pion@stillfail")
   sf::action_box_node(parent, fn() { name }, fn(_) { press() }, check=fn() { if chosen() { view::Check::On } else { .Off } }, fn(row) {
-    sf::style_node(row, fn() { sp_compact_row.then(sf::panel_row_in_node(row)) }, loc="src/sfpages/station_picker_node.pion@stillfail")
+    sf::style_node(row, fn() { sp_compact_row().then(sf::panel_row_in_node(row)) }, loc="src/sfpages/station_picker_node.pion@stillfail")
     sf::hover_ground_node(row, lit=Some(fn() { sf::hovered_in_node(row) || row.focus_shown() }), extra=highlighted)
     sf::rippled_node(row, press, sf::row_corner, fn() { name }, loc="src/sfpages/station_picker_node.pion@stillfail")
     sp_station_mark_box(row, st)
     row.box(fn(col) {
-      sf::style_node(col, fn() { sp_compact_col }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
+      sf::style_node(col, fn() { sp_compact_col() }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
       col.grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
       col.box(fn(head) {
-        sf::style_node(head, fn() { sp_compact_head }, loc="src/sfpages/station_picker_node.pion@stillfail")
+        sf::style_node(head, fn() { sp_compact_head() }, loc="src/sfpages/station_picker_node.pion@stillfail")
         let name_v = sf::words_node(head, fn() { name }, fn() { sp_row_name }, loc="src/sfpages/station_picker_node.pion@stillfail")
         .grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
         .basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -506,7 +506,7 @@ fn sp_compact_station_row_node(parent : view::View, st : Option[codec::Json], na
       |> ignore
       if online {
         col.box(fn(sub) {
-          sf::style_node(sub, fn() { sp_compact_sub }, loc="src/sfpages/station_picker_node.pion@stillfail")
+          sf::style_node(sub, fn() { sp_compact_sub() }, loc="src/sfpages/station_picker_node.pion@stillfail")
           sub.fits(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           for kind in [0, 1, 2] {
             let m = fn() { sp_meter_of(meters.get(), kind) }
@@ -715,7 +715,7 @@ fn sp_auto_pill_node(top : view::View, src : sfbase::Source, w : sfbase::Workspa
 fn sp_pill_node(top : view::View, label : () -> String, icon : String, on : () -> Bool, press : () -> Unit) -> Unit {
   sf::action_box_node(top, label, fn(_) { press() }, check=fn() { if on() { view::Check::On } else { .Off } }, fn(btn) {
     sf::style_node(btn, fn() {
-      (if on() { sp_auto_pill_on } else { sp_auto_pill }).then(ui::style(h=.Fixed(sf::menu_row_min)))
+      (if on() { sp_auto_pill_on() } else { sp_auto_pill() }).then(ui::style(h=.Fixed(sf::menu_row_min)))
     }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
     btn.shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     sf::hover_ground_node(btn, lit=Some(fn() { !on() && (sf::hovered_in_node(btn) || btn.focus_shown()) }))
@@ -752,7 +752,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
   let toggle_sort = fn(col : String) { list.toggle_sort(col) }
   // Top bar: full-width search + optional pill
   body.box(fn(top) {
-    sf::style_node(top, fn() { sp_wide_top }, loc="src/sfpages/station_picker_node.pion@stillfail")
+    sf::style_node(top, fn() { sp_wide_top() }, loc="src/sfpages/station_picker_node.pion@stillfail")
     top.box(fn(sw) {
       sw.grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
       sp_search_node(sw, list, role, fn() { sf::t("web-main.newChat.stationSearchWide") })
@@ -772,7 +772,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
       h.col(fn() { sf::t("web-main.newChat.stationColNetwork") }, width=fn() { Some(sp_col_net_w) }, align=.End, sort_key="network", sort=fn() { sort.get() }, on_sort=toggle_sort, loc="src/sfpages/station_picker_node.pion@stillfail")
     })
     dt.empty(fn(empty) {
-      sf::style_node(empty, fn() { sp_empty_box }, loc="src/sfpages/station_picker_node.pion@stillfail")
+      sf::style_node(empty, fn() { sp_empty_box() }, loc="src/sfpages/station_picker_node.pion@stillfail")
       sf::words_node(empty, fn() { sf::t("common.noMatch") }, fn() { sp_empty_words }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     })
     dt.rows(fn() { visible_keys.get() }, fn(tr, row_key) {
@@ -788,7 +788,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
       }
       let meters = signals::computed(fn(_) { settings::meters_said(settings::items(settings::field(st, "host"), "meters"), busy.get()) }, loc="src/sfpages/station_picker_node.pion@stillfail")
       sf::action_box_node(tr.view(), fn() { entry.name }, fn(_) { press() }, check=fn() { if chosen() { view::Check::On } else { .Off } }, fn(row) {
-        sf::style_node(row, fn() { sp_table_row.then(ui::style(radius=sf::panel_in)) }, loc="src/sfpages/station_picker_node.pion@stillfail")
+        sf::style_node(row, fn() { sp_table_row().then(ui::style(radius=sf::panel_in)) }, loc="src/sfpages/station_picker_node.pion@stillfail")
         row.min_height(.By(fn() { Some(sf::dmax(sp_table_row_min_h, sf::theme().t.ui_line + sp_table_row_pad_y)) }), loc="src/sfpages/station_picker_node.pion@stillfail")
         |> ignore
         sf::hover_ground_node(row, lit=Some(fn() { (sf::hovered_in_node(row) && !list.keys_elsewhere(idx)) || row.focus_shown() }), extra=fn() { list.highlighted(idx) })
@@ -802,7 +802,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
         // Column 1: (check box +) Station mark + name (with repeats=true tooltip on name node) (+ check)
         row.box(fn(c1) {
           tr.mark_cell(c1, loc="src/sfpages/station_picker_node.pion@stillfail")
-          sf::style_node(c1, fn() { sp_cell_station }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
+          sf::style_node(c1, fn() { sp_cell_station() }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
           c1.grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           if role.many {
             sp_check_box(c1, chosen)
@@ -830,7 +830,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
         // Column 2: Running
         row.box(fn(c2) {
           tr.mark_cell(c2, loc="src/sfpages/station_picker_node.pion@stillfail")
-          sf::style_node(c2, fn() { sp_cell_num }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
+          sf::style_node(c2, fn() { sp_cell_num() }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
           c2.width(.Is(Some(sp_col_running_w)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           if online && running > 0.0 {
             sf::state_dot_node(c2, fn() { "up" }, size=station_dot_side, loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -851,7 +851,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
         // Column 3: CPU
         row.box(fn(c3) {
           tr.mark_cell(c3, loc="src/sfpages/station_picker_node.pion@stillfail")
-          sf::style_node(c3, fn() { sp_cell_num }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
+          sf::style_node(c3, fn() { sp_cell_num() }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
           c3.width(.Is(Some(sp_col_cpu_w)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           if online {
             let m = fn() { sp_meter_of(meters.get(), 0) }
@@ -865,7 +865,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
         // Column 4: Memory
         row.box(fn(c4) {
           tr.mark_cell(c4, loc="src/sfpages/station_picker_node.pion@stillfail")
-          sf::style_node(c4, fn() { sp_cell_num }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
+          sf::style_node(c4, fn() { sp_cell_num() }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
           c4.width(.Is(Some(sp_col_mem_w)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           if online {
             let m = fn() { sp_meter_of(meters.get(), 1) }
@@ -879,7 +879,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
         // Column 5: Disk
         row.box(fn(c5) {
           tr.mark_cell(c5, loc="src/sfpages/station_picker_node.pion@stillfail")
-          sf::style_node(c5, fn() { sp_cell_num }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
+          sf::style_node(c5, fn() { sp_cell_num() }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
           c5.width(.Is(Some(sp_col_disk_w)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           if online {
             let m = fn() { sp_meter_of(meters.get(), 2) }
@@ -893,7 +893,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
         // Column 6: Network
         row.box(fn(c6) {
           tr.mark_cell(c6, loc="src/sfpages/station_picker_node.pion@stillfail")
-          sf::style_node(c6, fn() { sp_cell_num }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
+          sf::style_node(c6, fn() { sp_cell_num() }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
           c6.width(.Is(Some(sp_col_net_w)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           if online {
             sf::words_node(c6, fn() { sp_net_wide(entry.net.get().value) }, fn() { sp_cell_muted }, loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -920,7 +920,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
 fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : StationPickRole, head~ : Option[(view::View) -> Unit]) -> Unit {
   let d = list; let entries = d.entries; let busy = d.busy; let visible_indices = d.visible_indices
   body.box(fn(sb) {
-    sf::style_node(sb, fn() { sp_narrow_search_wrap.then(sf::panel_field_in_node(sb)) }, loc="src/sfpages/station_picker_node.pion@stillfail")
+    sf::style_node(sb, fn() { sp_narrow_search_wrap().then(sf::panel_field_in_node(sb)) }, loc="src/sfpages/station_picker_node.pion@stillfail")
     sp_search_node(sb, list, role, fn() { sf::t("web-main.newChat.stationSearch") })
   }, loc="src/sfpages/station_picker_node.pion@stillfail")
   |> ignore
@@ -929,7 +929,7 @@ fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : Stati
       rows.show(at_once=true, fn() { !list.searching() }, head, loc="src/sfpages/station_picker_node.pion@stillfail")
     }
     rows.show(at_once=true, fn() { visible_indices.get().is_empty() }, fn(empty) {
-      sf::style_node(empty, fn() { sp_empty_box }, loc="src/sfpages/station_picker_node.pion@stillfail")
+      sf::style_node(empty, fn() { sp_empty_box() }, loc="src/sfpages/station_picker_node.pion@stillfail")
       sf::words_node(empty, fn() { sf::t("common.noMatch") }, fn() { sp_empty_words }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_picker_node.pion@stillfail")
     rows.each(fn() { visible_indices.get() }, fn(i) { i }, fn(row_host, i_sig) {

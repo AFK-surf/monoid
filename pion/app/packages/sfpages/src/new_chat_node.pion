@@ -272,7 +272,7 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
       let width = fn() { composer_width(room.width()) }
       // (narrow alone: there at once as the page is laid out another way, no way in or out, #5767)
       band.show(fn() { !wide() }, at_once=true, fn(o) {
-        sf::style_node(o, fn() { new_over }, loc="src/sfpages/new_chat_node.pion@stillfail")
+        sf::style_node(o, fn() { new_over() }, loc="src/sfpages/new_chat_node.pion@stillfail")
         o
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail")
         .alpha(.By(fn() { 1.0 - sfbase::fresh_progress(o, "choices_out") }), loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -322,7 +322,7 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
                   sf::words_node(p, fn() { settings::text((on.view)(), "problem") }, fn() { new_status }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail")
                   |> ignore
                 }, loc="src/sfpages/new_chat_node.pion@stillfail")
-                new_offer_node(w, on, new_offer_under)
+                new_offer_node(w, on, new_offer_under())
               }
             }
           }, loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -364,10 +364,10 @@ fn new_scene_node(s : view::View, on : NewOn, wide : () -> Bool) -> Unit {
     c.show(fn() { !wide() }, at_once=true, fn(nw) {
       nw.lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       nw.show(fn() { problem() != "" }, fn(b) {
-        sf::style_node(b, fn() { new_problem_box }, loc="src/sfpages/new_chat_node.pion@stillfail")
+        sf::style_node(b, fn() { new_problem_box() }, loc="src/sfpages/new_chat_node.pion@stillfail")
         sf::words_node(b, problem, fn() { if (on.held)() { new_error } else { new_status } }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
-      new_offer_node(nw, on, new_offer_box)
+      new_offer_node(nw, on, new_offer_box())
     }, loc="src/sfpages/new_chat_node.pion@stillfail")
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
   |> ignore
@@ -420,7 +420,7 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
   row.pick(key, at_once=true, fn(r, k) {
     let (held, address, waiting, none, named) = k
     if floating {
-      sf::style_node(r, fn() { new_choosers_row }, loc="src/sfpages/new_chat_node.pion@stillfail")
+      sf::style_node(r, fn() { new_choosers_row() }, loc="src/sfpages/new_chat_node.pion@stillfail")
     } else {
       r.row(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail").gap(.Is(ui::Space::px(.S1)), loc="src/sfpages/new_chat_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     }
@@ -477,10 +477,10 @@ fn new_capsule_node(parent : view::View, label : () -> String, floating : Bool, 
   sf::ripple_button_node(parent, label, fn() { if made.v is Some(b) { press(b) } }, fn(b, state) {
     made.v = Some(b)
     if floating {
-      sf::style_node(b, fn() { if marked() { glass_chooser_marked_box } else { glass_chooser_box } }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
+      sf::style_node(b, fn() { if marked() { glass_chooser_marked_box() } else { glass_chooser_box() } }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
       sf::glass_capsule_node(b, interactive=true, trigger=true) |> ignore
     } else {
-      sf::style_node(b, fn() { if marked() { new_capsule_in_row_marked } else { new_capsule_in_row } }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
+      sf::style_node(b, fn() { if marked() { new_capsule_in_row_marked() } else { new_capsule_in_row() } }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
       sf::hover_ground_node(b, lit=Some(fn() { state.hovered() || state.pressed() || state.focus_shown() }))
     }
     // (as wide as what it holds needs, never cut by its row: what is beside it gives way, the model's control leaving
@@ -538,7 +538,7 @@ fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Opt
     // (its name left out after what the model's control leaves out, its mark kept: the page says where it starts)
     b.box(fn(n) {
       // (cut short past 128: new_station_name)
-      sf::style_node(n, fn() { new_station_name }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
+      sf::style_node(n, fn() { new_station_name() }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
       n.row(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail").drops(.Is(new_drop_station_name), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       sf::words_node(n, label, fn() { new_capsule_words }, loc="src/sfpages/new_chat_node.pion@stillfail").cuts(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail")
       |> ignore
@@ -582,7 +582,7 @@ fn new_preset_control_node(parent : view::View, on : NewOn, address : String, fl
     b.pick(fn() { if name() == "" { 0 } else if marks().length() > 0 { 2 } else { 1 } }, fn(m, k) {
       match k {
         2 => {
-          sf::style_node(m, fn() { preset_marks_row }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
+          sf::style_node(m, fn() { preset_marks_row() }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
           m.each(marks, fn(x) { settings::text(Some(x), "name") + "\u{1}" + settings::text(Some(x), "repo") }, fn(t, x) {
             let x = fn() { Some(x.get()) }
             sf::tile_avatar_node(t, fn() { if settings::text(x(), "repo") != "" { settings::text(x(), "repo") } else { settings::text(x(), "name") } }, fn() {
@@ -597,7 +597,7 @@ fn new_preset_control_node(parent : view::View, on : NewOn, address : String, fl
     // (its name cut short past 128: new_station_name; short of room, left out with the model's first parts, then its
     // chevron after the station's name: preset_drop_words, preset_drop_chevron)
     b.box(fn(n) {
-      sf::style_node(n, fn() { new_station_name }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
+      sf::style_node(n, fn() { new_station_name() }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
       n.row(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail").drops(.Is(preset_drop_words), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       sf::words_node(n, label, fn() { if name() == "" { preset_capsule_quiet } else { new_capsule_words } }, loc="src/sfpages/new_chat_node.pion@stillfail")
       .cuts(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -745,7 +745,7 @@ fn new_notices_node(n : view::View, on : NewOn, width : () -> Double) -> Unit {
     box.lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     let line = fn(shown : () -> Bool, words : () -> String) {
       box.show(shown, fn(b) {
-        sf::style_node(b, fn() { new_notice_box }, loc="src/sfpages/new_chat_node.pion@stillfail")
+        sf::style_node(b, fn() { new_notice_box() }, loc="src/sfpages/new_chat_node.pion@stillfail")
         b.width(.By(fn() { Some(width()) }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
         sf::words_node(b, words, fn() { new_notice_words }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -798,12 +798,12 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
     |> ignore
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
   c.box(fn(h) {
-    sf::style_node(h, fn() { new_heading_box }, loc="src/sfpages/new_chat_node.pion@stillfail")
+    sf::style_node(h, fn() { new_heading_box() }, loc="src/sfpages/new_chat_node.pion@stillfail")
     sf::words_node(h, fn() { sf::t("android-chat.new.heading") }, fn() { new_title }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
   |> ignore
   c.box(fn(s) {
-    sf::style_node(s, fn() { new_sub_box }, loc="src/sfpages/new_chat_node.pion@stillfail")
+    sf::style_node(s, fn() { new_sub_box() }, loc="src/sfpages/new_chat_node.pion@stillfail")
     s.pick(on.held, at_once=true, fn(b, held) {
       b.min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       if held {
@@ -830,7 +830,7 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
 fn new_alone_node(v : view::View, art : String, title : () -> String, note : () -> String) -> Unit {
   v.lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
   v.box(fn(b) {
-    sf::style_node(b, fn() { new_alone_box }, loc="src/sfpages/new_chat_node.pion@stillfail")
+    sf::style_node(b, fn() { new_alone_box() }, loc="src/sfpages/new_chat_node.pion@stillfail")
     b.pick(fn() { sf::theme().dark }, fn(a, dark) { sf::drawable_node(a, if dark { art + "_dark" } else { art }, new_scene_narrow_w, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore }, loc="src/sfpages/new_chat_node.pion@stillfail")
     sf::words_node(b, title, fn() { new_alone_title }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     sf::words_node(b, note, fn() { new_sub }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore

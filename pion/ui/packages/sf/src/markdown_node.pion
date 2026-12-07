@@ -1631,7 +1631,7 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
         t.row(.Is(true), loc="src/controls/markdown_node.pion@ui").gap(.Is(code_keys_gap), loc="src/controls/markdown_node.pion@ui") |> ignore
         let key = fn(icon : String, said : () -> String, press : () -> Unit, icon_now : () -> String, on : () -> Bool) {
           t.box(fn(k) {
-            style_node(k, fn() { code_tray_key_look }, loc="src/controls/markdown_node.pion@ui")
+            style_node(k, fn() { code_tray_key_look() }, loc="src/controls/markdown_node.pion@ui")
             k.radius(.Is(small_corner), loc="src/controls/markdown_node.pion@ui") |> ignore
             icon_button_node(k, icon, said, press, size=side, icon_size=code_tray_icon, icon_now=icon_now, grounded=false, on=on, loc="src/controls/markdown_node.pion@ui") |> ignore
           }, loc="src/controls/markdown_node.pion@ui")

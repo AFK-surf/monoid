@@ -354,7 +354,7 @@ fn service_foot_bar_node(parent : view::View, src : sfbase::Source, p : sfbase::
       let under = (ui::room_least() - key) / 2.0
       let (left, right, foot) = sf::foot_capsule(key, foot_keys_in, under)
       let lifted = sf::dmax(0.0, foot - under)
-      foot_row_look.then(ui::style(h=.Fixed(ui::room_least() + lifted), pl=sf::room_of(left), pr=sf::room_of(right), pb=sf::room_of(lifted), gap=sf::keys_gap(size=key)))
+      foot_row_look().then(ui::style(h=.Fixed(ui::room_least() + lifted), pl=sf::room_of(left), pr=sf::room_of(right), pb=sf::room_of(lifted), gap=sf::keys_gap(size=key)))
     }, loc="src/sfpages/service_node.pion@stillfail")
     back_forward_node(row, site, tips)
     // (nothing of this row leaves: the address gives way, its words cut short, down to what the row leaves it, a
@@ -492,7 +492,7 @@ fn address_or_marking_node(parent : view::View, src : sfbase::Source, p : sfbase
       k.grow(.Is(1.0), loc="src/sfpages/service_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/service_node.pion@stillfail").row(.Is(true), loc="src/sfpages/service_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/service_node.pion@stillfail") |> ignore
       if marking {
         k.box(fn(m) {
-          sf::style_node(m, fn() { mark_mode_place }, in_row=true, loc="src/sfpages/service_node.pion@stillfail")
+          sf::style_node(m, fn() { mark_mode_place() }, in_row=true, loc="src/sfpages/service_node.pion@stillfail")
           page_mark_mode_node(m, src, p, site)
         }, loc="src/sfpages/service_node.pion@stillfail")
         |> ignore
@@ -514,7 +514,7 @@ fn address_node(parent : view::View, p : sfbase::ServicePage, site : ui::NativeV
     sf::bar_field_node(parent, fn() { false }, fn(b) {
       sf::icon_node(b, "web", sf::theme().bars.icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/service_node.pion@stillfail") |> ignore
       b.box(fn(n) {
-        sf::style_node(n, fn() { file_name_box }, in_row=true, loc="src/sfpages/service_node.pion@stillfail")
+        sf::style_node(n, fn() { file_name_box() }, in_row=true, loc="src/sfpages/service_node.pion@stillfail")
         sf::words_node(n, fn() {
           p.said()
           p.name
@@ -559,11 +559,11 @@ fn size_key_node(parent : view::View, p : sfbase::ServicePage, tips : sf::TipLay
   }, fn(v) {
     sf::style_node(v, fn() {
       if moving() {
-        size_key_moving
+        size_key_moving()
       } else if p.viewport.get() is Some(_) {
-        size_key_sized
+        size_key_sized()
       } else {
-        size_key
+        size_key()
       }
     }, loc="src/sfpages/service_node.pion@stillfail")
     v.fits(.Is(true), loc="src/sfpages/service_node.pion@stillfail") |> ignore
@@ -667,16 +667,16 @@ fn service_stage_node(parent : view::View, p : sfbase::ServicePage, site : ui::N
         p.restarting
       }, fn(r) {
         r.over(.Is(true), loc="src/sfpages/service_node.pion@stillfail").presses(.Is(false)) |> ignore
-        sf::style_node(r, fn() { service_restart_room }, loc="src/sfpages/service_node.pion@stillfail")
+        sf::style_node(r, fn() { service_restart_room() }, loc="src/sfpages/service_node.pion@stillfail")
         r.box(fn(pill) {
-          sf::style_node(pill, fn() { service_restart_pill }, loc="src/sfpages/service_node.pion@stillfail")
+          sf::style_node(pill, fn() { service_restart_pill() }, loc="src/sfpages/service_node.pion@stillfail")
           sf::glass_capsule_node(pill) |> ignore
           sf::first_line_node(pill, .Ui, fn(l) {
-            l.box(fn(d) { sf::style_node(d, fn() { service_restart_dot }, in_row=true, loc="src/sfpages/service_node.pion@stillfail") }, loc="src/sfpages/service_node.pion@stillfail") |> ignore
+            l.box(fn(d) { sf::style_node(d, fn() { service_restart_dot() }, in_row=true, loc="src/sfpages/service_node.pion@stillfail") }, loc="src/sfpages/service_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/service_node.pion@stillfail")
           |> ignore
           pill.box(fn(w) {
-            sf::style_node(w, fn() { service_restart_words }, in_row=true, loc="src/sfpages/service_node.pion@stillfail")
+            sf::style_node(w, fn() { service_restart_words() }, in_row=true, loc="src/sfpages/service_node.pion@stillfail")
             sf::words_node(w, fn() {
               p.said()
               sf::t("web-main.preview.restarting", args=[("name", p.name)])

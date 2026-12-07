@@ -102,9 +102,9 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
     card.box(fn(hit) {
       let lone = note_made is Option::None
       style_node(hit, fn() {
-        let h = if lone && note() == "" { choice_hit } else { choice_hit_top }
+        let h = if lone && note() == "" { choice_hit() } else { choice_hit_top() }
         if in_panel {
-          h.then(choice_hit_in_panel)
+          h.then(choice_hit_in_panel())
         } else {
           h
         }
@@ -114,10 +114,10 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
         Option::None => ()
       }
       hit.box(fn(w) {
-        style_node(w, fn() { choice_words }, in_row=true, loc="src/controls/choices_node.pion@ui")
+        style_node(w, fn() { choice_words() }, in_row=true, loc="src/controls/choices_node.pion@ui")
         // (title and radio share the first line so a description below spans the full width without narrowing for the radio)
         w.box(fn(head) {
-          style_node(head, fn() { choice_head }, loc="src/controls/choices_node.pion@ui")
+          style_node(head, fn() { choice_head() }, loc="src/controls/choices_node.pion@ui")
           words_node(head, title, fn() { choice_title }, loc="src/controls/choices_node.pion@ui")
           .grow(.Is(1.0), loc="src/controls/choices_node.pion@ui")
           .shrink(.Is(1.0), loc="src/controls/choices_node.pion@ui")
@@ -128,7 +128,7 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
           // stands concentric with it or clear of it, and this one's corner is too square for a circle 14 in to follow it)
           on_first_line(head, fn(m) {
             m.box(fn(r) {
-              style_node(r, fn() { radio_mark }, loc="src/controls/choices_node.pion@ui")
+              style_node(r, fn() { radio_mark() }, loc="src/controls/choices_node.pion@ui")
               r
               .edge(.By(fn() {
                 let o = dclamp(on_w.shown(r), 0.0, 1.0)
@@ -157,7 +157,7 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
                 }
               })
               r.show(fn() { on() || dot_w.shown(r) > 0.005 }, at_once=true, fn(dot) {
-                style_node(dot, fn() { radio_dot }, loc="src/controls/choices_node.pion@ui")
+                style_node(dot, fn() { radio_dot() }, loc="src/controls/choices_node.pion@ui")
                 dot.scale(.By(fn() { dmax(0.0, dot_w.shown(dot)) }), moves_besides=false, loc="src/controls/choices_node.pion@ui") |> ignore
               }, loc="src/controls/choices_node.pion@ui")
             }, loc="src/controls/choices_node.pion@ui")
@@ -181,28 +181,28 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
         style_node(o, fn() {
           if extra_capsule {
             if narrow {
-              if in_panel { choice_extra_panel_narrow() } else { choice_extra_rows }
+              if in_panel { choice_extra_panel_narrow() } else { choice_extra_rows() }
             } else {
-              choice_extra
+              choice_extra()
             }
           } else if in_panel {
-            choice_extra_panel_words
+            choice_extra_panel_words()
           } else {
-            choice_extra
+            choice_extra()
           }
         }, loc="src/controls/choices_node.pion@ui")
         o.box(fn(i) {
           style_node(i, fn() {
             if extra_capsule {
               if narrow {
-                if in_panel { choice_extra_panel_narrow_in() } else { choice_extra_rows_in }
+                if in_panel { choice_extra_panel_narrow_in() } else { choice_extra_rows_in() }
               } else {
-                choice_extra_in
+                choice_extra_in()
               }
             } else if in_panel {
-              choice_extra_panel_words_in
+              choice_extra_panel_words_in()
             } else {
-              choice_extra_in
+              choice_extra_in()
             }
           }, loc="src/controls/choices_node.pion@ui")
           f(i)
@@ -213,9 +213,9 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
     }
   }
   parent.box(made_for=loc, fn(b) {
-    style_node(b, fn() { choices_list }, loc="src/controls/choices_node.pion@ui")
+    style_node(b, fn() { choices_list() }, loc="src/controls/choices_node.pion@ui")
     headless::radio_group(b, label, value, fn(v) { if v != signals::untracked(value) { view::transition(within=b.transitions_root(), fn() { choose(v) }) } }, axis=.Vertical, fn(g, rg) {
-      style_node(g, fn() { choices_list.then(ui::style(gap=room(choice_gap))) }, loc="src/controls/choices_node.pion@ui")
+      style_node(g, fn() { choices_list().then(ui::style(gap=room(choice_gap))) }, loc="src/controls/choices_node.pion@ui")
       // (by value once: each choice reads its own option, told only as that one changes)
       let by_value = g.keyed_by(options, fn(o) { o.0 })
       g.each(fn() { by_value.keys() }, fn(v) { v }, fn(slot, v) {

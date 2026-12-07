@@ -66,7 +66,7 @@ fn ref_panel_body(v : view::View, close : () -> Unit, src : sfbase::Source, key 
   |> ignore
   // how it goes: a folder only zipped on the chat's own station
   v.show(fn() { !dir() || settings::text(r(), "station") == station }, fn(block) {
-    sf::style_node(block, fn() { ref_block }, loc="src/sfpages/composer_ref.pion@stillfail")
+    sf::style_node(block, fn() { ref_block() }, loc="src/sfpages/composer_ref.pion@stillfail")
     block.box(fn(b) {
       sf::style_node(b, fn() { sf::panel_words_in_node(b) }, loc="src/sfpages/composer_ref.pion@stillfail")
       sf::words_node(b, fn() { sf::t("web-main.file.sendAs") }, fn() { ref_label }, loc="src/sfpages/composer_ref.pion@stillfail") |> ignore
@@ -91,7 +91,7 @@ fn ref_panel_body(v : view::View, close : () -> Unit, src : sfbase::Source, key 
   // (this chat's say, a row as the page's rows are: on its card where narrow; the last of it, as far over the
   // dialog's foot as from its sides)
   v.box(fn(block) {
-    sf::style_node(block, fn() { ref_block.then(sf::panel_card_last_node(block)) }, loc="src/sfpages/composer_ref.pion@stillfail")
+    sf::style_node(block, fn() { ref_block().then(sf::panel_card_last_node(block)) }, loc="src/sfpages/composer_ref.pion@stillfail")
     sf::group_node(block, fn(g) {
       sf::switch_row_node(g, fn() { sf::t("web-main.file.chatAsFiles") }, fn() { drops_as_files(src, key) }, fn(on) {
         set_drops_as_files(src, key, on)

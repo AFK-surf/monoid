@@ -505,7 +505,7 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
   let open = fn() { (core.push)(.Connect(station, signals::untracked(id))) }
   r.box(fn(row) {
     row.transitions_only() |> ignore
-    sf::style_node(row, fn() { cn_row_multi }, loc="src/sfpages/connects.pion@stillfail")
+    sf::style_node(row, fn() { cn_row_multi() }, loc="src/sfpages/connects.pion@stillfail")
     row.radius(.Is(sf::row_corner), loc="src/sfpages/connects.pion@stillfail") |> ignore
     if !sample {
       match lit {
@@ -527,14 +527,14 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
     }
     // Line 1: 20x20 icon box, name + droppable team, right-aligned compact status
     row.box(fn(head) {
-      sf::style_node(head, fn() { cn_head }, loc="src/sfpages/connects.pion@stillfail")
+      sf::style_node(head, fn() { cn_head() }, loc="src/sfpages/connects.pion@stillfail")
       head.box(fn(m) {
-        sf::style_node(m, fn() { cn_mark_box }, in_row=true, loc="src/sfpages/connects.pion@stillfail")
+        sf::style_node(m, fn() { cn_mark_box() }, in_row=true, loc="src/sfpages/connects.pion@stillfail")
         cn_avatar_node(m, core, id, name, fn() { image.get() }, kind, stint)
       }, loc="src/sfpages/connects.pion@stillfail")
       |> ignore
       head.box(fn(n) {
-        sf::style_node(n, fn() { cn_name_row }, loc="src/sfpages/connects.pion@stillfail")
+        sf::style_node(n, fn() { cn_name_row() }, loc="src/sfpages/connects.pion@stillfail")
         n.grow(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail").fits(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
         sf::words_node(n, name, fn() { if presence() == "offline" { cn_name_off } else { cn_name } }, loc="src/sfpages/connects.pion@stillfail")
         .shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail")
@@ -543,7 +543,7 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
         n.show(at_once=true, fn() { teamed.get() }, fn(a) {
           // (team takes leftover space after name and truncates first, so a long org/swarm never squeezes the primary title)
           a.drops(.Is(cn_drop_team), loc="src/sfpages/connects.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
-          sf::style_node(a, fn() { cn_team }, loc="src/sfpages/connects.pion@stillfail")
+          sf::style_node(a, fn() { cn_team() }, loc="src/sfpages/connects.pion@stillfail")
           a.show(at_once=true, fn() { image.get() is Option::Some(_) }, fn(ik) {
             cn_kind_node(ik, kind, cn_team_icon)
           }, loc="src/sfpages/connects.pion@stillfail")
@@ -563,18 +563,18 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
           }
         }
         head.box(fn(end_box) {
-          sf::style_node(end_box, fn() { cn_end_state }, loc="src/sfpages/connects.pion@stillfail")
+          sf::style_node(end_box, fn() { cn_end_state() }, loc="src/sfpages/connects.pion@stillfail")
           end_box.shrink(.Is(0.0), loc="src/sfpages/connects.pion@stillfail") |> ignore
           doing_mark_node(end_box, fn() { settings::is_doing(core, ["connect.delete"], on()) }, fn() { settings::failed_of(core, ["connect.delete"], on()) }, tips=tips, size=doing_mark_end)
           let st = end_box.box(fn(st) {
-            sf::style_node(st, fn() { cn_narrow_state }, loc="src/sfpages/connects.pion@stillfail")
+            sf::style_node(st, fn() { cn_narrow_state() }, loc="src/sfpages/connects.pion@stillfail")
             st.says(.By(fn() {
               let s = status_said()
               if s != "" { Some(view::said(.Image, label=s)) } else { Option::None }
             }), loc="src/sfpages/connects.pion@stillfail")
             |> ignore
             st.pick(at_once=true, presence, fn(x, pr) {
-              sf::style_node(x, fn() { cn_narrow_state }, loc="src/sfpages/connects.pion@stillfail")
+              sf::style_node(x, fn() { cn_narrow_state() }, loc="src/sfpages/connects.pion@stillfail")
               match pr {
                 "error" => {
                   sf::words_node(x, status, fn() { cn_state_error }, loc="src/sfpages/connects.pion@stillfail") |> ignore
@@ -593,7 +593,7 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
                     sf::words_node(x, status, fn() { cn_meta }) |> ignore
                   }
                   x.show(at_once=true, fn() { station != "hub" && sessions.get() > 0 }, fn(sc) {
-                    sf::style_node(sc, fn() { cn_sessions_box }, loc="src/sfpages/connects.pion@stillfail")
+                    sf::style_node(sc, fn() { cn_sessions_box() }, loc="src/sfpages/connects.pion@stillfail")
                     sf::icon_node(sc, "chat", cn_sessions_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/connects.pion@stillfail") |> ignore
                     sf::words_node(sc, fn() { sessions.get().to_string() }, fn() { cn_meta_tabular }, loc="src/sfpages/connects.pion@stillfail") |> ignore
                   }, loc="src/sfpages/connects.pion@stillfail")
@@ -610,11 +610,11 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
     |> ignore
     // Line 2: Slot 1 station (when only == ""), Slot 2 runtime + model (no `·`), Slot 3 wide owner + modeShort
     row.box(fn(sub) {
-      sf::style_node(sub, fn() { cn_sub_row }, loc="src/sfpages/connects.pion@stillfail")
+      sf::style_node(sub, fn() { cn_sub_row() }, loc="src/sfpages/connects.pion@stillfail")
       sub.fits(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
       if only == "" {
         sub.show(at_once=true, fn() { station_name() != "" }, fn(st) {
-          sf::style_node(st, fn() { cn_station_slot }, loc="src/sfpages/connects.pion@stillfail")
+          sf::style_node(st, fn() { cn_station_slot() }, loc="src/sfpages/connects.pion@stillfail")
           st.max_width(.Is(Some(cn_station_max_w)), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
           st.alpha(.By(fn() {
             let sv = s()
@@ -626,7 +626,7 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
         }, loc="src/sfpages/connects.pion@stillfail")
       }
       sub.box(fn(rt) {
-        sf::style_node(rt, fn() { cn_runtime_slot }, loc="src/sfpages/connects.pion@stillfail")
+        sf::style_node(rt, fn() { cn_runtime_slot() }, loc="src/sfpages/connects.pion@stillfail")
         rt.grow(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail").fits(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
         rt.show(at_once=true, fn() { runtime_text() != "" }, fn(w) {
           w.shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
@@ -639,7 +639,7 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
       }, loc="src/sfpages/connects.pion@stillfail")
       |> ignore
       sub.box(fn(tail) {
-        sf::style_node(tail, fn() { cn_sub_tail }, loc="src/sfpages/connects.pion@stillfail")
+        sf::style_node(tail, fn() { cn_sub_tail() }, loc="src/sfpages/connects.pion@stillfail")
         tail.drops(.Is(cn_drop_tail), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/connects.pion@stillfail") |> ignore
         // (who made it: not the Hub's to say, nor the directory's of a down station's)
         if station != "hub" {
@@ -701,7 +701,7 @@ fn cn_kind_node(parent : view::View, kind : () -> String, size : Double) -> Unit
 /// its mark 11 before its name), as `s` says it now.
 fn cn_station_tag_node(parent : view::View, name : () -> String, s : () -> Option[codec::Json], stint : () -> Int) -> Unit {
   parent.box(fn(t) {
-    sf::style_node(t, fn() { cn_tag }, loc="src/sfpages/connects.pion@stillfail")
+    sf::style_node(t, fn() { cn_tag() }, loc="src/sfpages/connects.pion@stillfail")
     sfbase::station_mark_at_node(t, fn() { settings::text(s(), "station") }, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, sfbase::StationMarkAt::Inline, stint=stint, loc="src/sfpages/connects.pion@stillfail")
     sf::words_node(t, name, fn() { cn_tag_words }, loc="src/sfpages/connects.pion@stillfail") |> ignore
   }, loc="src/sfpages/connects.pion@stillfail")
@@ -720,7 +720,7 @@ fn cn_owner_node(parent : view::View, core : settings::Core, by : () -> Option[c
       return
     }
     let o = p.box(fn(o) {
-      sf::style_node(o, fn() { cn_owner_box }, loc="src/sfpages/connects.pion@stillfail")
+      sf::style_node(o, fn() { cn_owner_box() }, loc="src/sfpages/connects.pion@stillfail")
       // (short of room, its name goes on in lines, as an old view's words in a row do)
       o.shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
       sf::avatar_node(o, fn() { settings::text(by(), "id") }, fn() { settings::text(shown(), "name") }, fn() {
@@ -772,7 +772,7 @@ fn cn_waiting_app_node(r : view::View, src : sfbase::Source, core : settings::Co
     row.lead(fn(l) {
       l.margin(.Is((-4.0, 0.0, 0.0, 0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
       l.box(fn(k) {
-        sf::style_node(k, fn() { cn_kind_box }, loc="src/sfpages/connects.pion@stillfail")
+        sf::style_node(k, fn() { cn_kind_box() }, loc="src/sfpages/connects.pion@stillfail")
         sf::drawable_node(k, "slack", cn_waiting_mark, loc="src/sfpages/connects.pion@stillfail") |> ignore
       }, loc="src/sfpages/connects.pion@stillfail")
       |> ignore
@@ -786,7 +786,7 @@ fn cn_waiting_app_node(r : view::View, src : sfbase::Source, core : settings::Co
     row.control(fn(e) {
       sf::row_end_facts_node(e, fn(e) {
         e.box(fn(f) {
-          sf::style_node(f, fn() { cn_facts }, loc="src/sfpages/connects.pion@stillfail")
+          sf::style_node(f, fn() { cn_facts() }, loc="src/sfpages/connects.pion@stillfail")
           f.drops(.Is(cn_drop_facts), loc="src/sfpages/connects.pion@stillfail") |> ignore
           cn_station_tag_node(f, fn() { settings::text(sv(), "name") }, sv, stint)
         }, loc="src/sfpages/connects.pion@stillfail")
@@ -797,7 +797,7 @@ fn cn_waiting_app_node(r : view::View, src : sfbase::Source, core : settings::Co
       }, loc="src/sfpages/connects.pion@stillfail")
       doing_mark_node(e, dropping, fn() { settings::failed_of(core, ["slack.dropApp"], on()) }, tips=tips, size=doing_mark_end)
       e.show(online, fn(c) {
-        sf::style_node(c, fn() { cn_actions }, loc="src/sfpages/connects.pion@stillfail")
+        sf::style_node(c, fn() { cn_actions() }, loc="src/sfpages/connects.pion@stillfail")
         let go = fn() {
           let (st, id) = signals::untracked(fn() { (station(), app_id()) })
           new_connect_dialog(src, core, signals::untracked(here), st, made_app=id)
@@ -818,7 +818,7 @@ fn cn_more_node(parent : view::View, drop : () -> Unit) -> Unit {
   sf::action_box_node(parent, fn() { sf::t("web-pages.connects.removeHere") }, fn(m) {
     sf::menu([Some(sf::menu_item_of(sf::t("web-pages.connects.removeHere"), drop, danger=true))], from=.Node(m), along=.End)
   }, fn(m) {
-    sf::style_node(m, fn() { cn_more }, loc="src/sfpages/connects.pion@stillfail")
+    sf::style_node(m, fn() { cn_more() }, loc="src/sfpages/connects.pion@stillfail")
     sf::row_corner_key_look(m, cn_more_w) |> ignore
     sf::hover_ground_node(m)
     sf::icon_node(m, "more", cn_more_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/connects.pion@stillfail") |> ignore
@@ -858,7 +858,7 @@ fn mine_filter_node(parent : view::View, key : String, of : String, mine : () ->
     sf::menu([Some(sf::menu_item_of(sf::t("web-main.filter." + of + ".all"), fn() { pick(false) }, chosen=!now)), Some(sf::menu_item_of(sf::t("web-main.filter." + of + ".mine"), fn() { pick(true) }, chosen=now))], from=.Node(b), along=.End, gone=closed)
   }, fn(b) {
     let lit = fn() { sf::lit_node(b) || open.get() }
-    sf::style_node(b, fn() { mine_filter_box }, loc="src/sfpages/connects.pion@stillfail")
+    sf::style_node(b, fn() { mine_filter_box() }, loc="src/sfpages/connects.pion@stillfail")
     b
     .edge(.By(fn() { (1.0, ui::tree_theme().color(.Line)) }), loc="src/sfpages/connects.pion@stillfail")
     .ground(.By(fn() { if lit() { ui::tree_theme().color(.Hover) } else { 0L } }), loc="src/sfpages/connects.pion@stillfail")

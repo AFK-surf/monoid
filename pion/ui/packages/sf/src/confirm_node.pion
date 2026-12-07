@@ -222,12 +222,12 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
     // matching `panel_centred_node` and `ask_node` across tiers; `dialog_close_key_node` has `tab_stop=false` so the
     // alert's initial focus trap and backdrop `outside=false` stay intact)
     d.box(fn(h) {
-      style_node(h, fn() { dialog_head }, loc="src/controls/confirm_node.pion@ui")
+      style_node(h, fn() { dialog_head() }, loc="src/controls/confirm_node.pion@ui")
       h.alpha(.By(words_in), loc="src/controls/confirm_node.pion@ui") |> ignore
       h.box(fn(t) {
         style_node(t, fn() {
           let inset = paint::capsule_in(dialog_r, dialog_corner_key_side)
-          dialog_title_line.then(ui::style(mt=room(inset - confirm_top + head_line_drop(t, .Xl2, leading=.L7, row=dialog_corner_key_side))))
+          dialog_title_line().then(ui::style(mt=room(inset - confirm_top + head_line_drop(t, .Xl2, leading=.L7, row=dialog_corner_key_side))))
         }, in_row=true, loc="src/controls/confirm_node.pion@ui")
         t.shrink(.Is(1.0), loc="src/controls/confirm_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
         t.box(fn(w) {
@@ -351,7 +351,7 @@ fn dialog_facts_rows_node(card : view::View, shown : Array[(String, String)], lo
       words_node(loc=loc, card, fn() { v }, fn() { dialog_facts_hero }) |> ignore
     } else {
       card.box(made_for=loc, fn(line) {
-        style_node(line, fn() { dialog_facts_kv }, loc="src/controls/confirm_node.pion@ui")
+        style_node(line, fn() { dialog_facts_kv() }, loc="src/controls/confirm_node.pion@ui")
         line.wraps(.Is(Some(2.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
         words_node(loc=loc, line, fn() { k }, fn() { dialog_facts_key }).shrink(.Is(0.0), loc="src/controls/confirm_node.pion@ui") |> ignore
         words_node(loc=loc, line, fn() { v }, fn() { dialog_facts_val }).shrink(.Is(1.0), loc="src/controls/confirm_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
@@ -375,8 +375,8 @@ fn confirm_facts_card_node(parent : view::View, facts : Array[(String, String)],
   }
   parent.box(made_for=loc, fn(card) {
     style_node(card, fn() {
-      let base = if compact { dialog_facts_popover_card } else { dialog_facts_card }
-      let with_top = if top_gap { base.then(dialog_facts_top_gap) } else { base }
+      let base = if compact { dialog_facts_popover_card() } else { dialog_facts_card() }
+      let with_top = if top_gap { base.then(dialog_facts_top_gap()) } else { base }
       if mx != 0.0 {
         with_top.then(ui::style(mx=room(mx)))
       } else {
@@ -408,11 +408,11 @@ pub fn dialog_facts_card_node(parent : view::View, facts : Array[(String, String
     let small = in_small_panel_node(card)
     style_node(card, fn() {
       if small {
-        dialog_facts_popover_card
+        dialog_facts_popover_card()
       } else if inset_out {
-        dialog_facts_card.then(panel_card_out_node(card))
+        dialog_facts_card().then(panel_card_out_node(card))
       } else {
-        dialog_facts_card
+        dialog_facts_card()
       }
     }, loc="src/controls/confirm_node.pion@ui")
     card.radius(.Is(if small { row_corner } else { dialog_card_corner }), loc="src/controls/confirm_node.pion@ui") |> ignore
@@ -437,9 +437,9 @@ pub fn dialog_group_node(parent : view::View, rows : (view::View) -> Unit, inset
   parent.box(made_for=loc, fn(k) {
     style_node(k, fn() {
       if inset_out {
-        panel_card_group.then(panel_card_rows).then(panel_card_out_node(k))
+        panel_card_group().then(panel_card_rows()).then(panel_card_out_node(k))
       } else {
-        panel_card_group.then(panel_card_rows)
+        panel_card_group().then(panel_card_rows())
       }
     }, loc="src/controls/confirm_node.pion@ui")
     k

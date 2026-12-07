@@ -60,7 +60,7 @@ fn rig_up(r : Option[codec::Json]) -> Bool {
 /// and the ring while not.
 pub fn rig_state_node(parent : view::View, r : () -> Option[codec::Json]) -> Unit {
   parent.box(fn(b) {
-    sf::style_node(b, fn() { station_state_box }, loc="src/sfpages/station_facts.pion@stillfail")
+    sf::style_node(b, fn() { station_state_box() }, loc="src/sfpages/station_facts.pion@stillfail")
     b.show(fn() { !rig_up(r()) }, fn(w) { sf::words_node(w, fn() { settings::rig_state(r()) }, station_words, loc="src/sfpages/station_facts.pion@stillfail") |> ignore }, loc="src/sfpages/station_facts.pion@stillfail")
     sf::state_dot_node(b, fn() { if rig_up(r()) { "up" } else { "offline" } }, size=station_dot_side, loc="src/sfpages/station_facts.pion@stillfail")
   }, loc="src/sfpages/station_facts.pion@stillfail")
@@ -74,11 +74,11 @@ pub fn station_state_node(parent : view::View, s : () -> Option[codec::Json]) ->
   let online = fn() { settings::flag(s(), "online") }
   let running = fn() { settings::number(settings::field(settings::field(s(), "overview"), "counts"), "running") }
   parent.box(fn(b) {
-    sf::style_node(b, fn() { station_state_box }, loc="src/sfpages/station_facts.pion@stillfail")
+    sf::style_node(b, fn() { station_state_box() }, loc="src/sfpages/station_facts.pion@stillfail")
     b.show(fn() { !online() }, fn(w) { sf::words_node(w, fn() { settings::text(s(), "summary") }, station_words, loc="src/sfpages/station_facts.pion@stillfail") |> ignore }, loc="src/sfpages/station_facts.pion@stillfail")
     // (its chats at work: a chat and how many, quiet: work going on is no alarm, the warnings beside it are)
     b.show(fn() { online() && running() > 0.0 }, fn(w) {
-      sf::style_node(w, fn() { station_running_box }, loc="src/sfpages/station_facts.pion@stillfail")
+      sf::style_node(w, fn() { station_running_box() }, loc="src/sfpages/station_facts.pion@stillfail")
       // (read out whole: 2 个运行中)
       w.says(.By(fn() {
         Some(view::said(.Image, label=sf::t("web-pages.stations.page.runningShort", args=[("n", running().to_int().to_string())])))
@@ -114,7 +114,7 @@ pub fn station_side_state_node(parent : view::View, s : () -> Option[codec::Json
     match kind {
       0 => sf::state_dot_node(x, fn() { "offline" }, size=station_dot_side, loc="src/sfpages/station_facts.pion@stillfail")
       1 => {
-        sf::style_node(x, fn() { sl_reconnecting }, loc="src/sfpages/station_facts.pion@stillfail")
+        sf::style_node(x, fn() { sl_reconnecting() }, loc="src/sfpages/station_facts.pion@stillfail")
         sf::spinner_node(x, size=12.0, loc="src/sfpages/station_facts.pion@stillfail") |> ignore
         sf::words_node(x, fn() { sf::t("common.reconnecting") }, fn() { sl_reconnecting_words }, loc="src/sfpages/station_facts.pion@stillfail") |> ignore
       }

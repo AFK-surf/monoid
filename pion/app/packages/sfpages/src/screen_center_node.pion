@@ -82,7 +82,7 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
   v.show(fn() { tiles().length() > 0 }, fn(q) {
     sf::panel_group_node(q, fn() { sf::t("web-pages.screen.quick") }, fn(g) {
       g.pick(tiles, fn(b, ids) {
-        tiles_node(b, ids.length(), 3, tile_gap, fn(row, i) {
+        tiles_node(b, ids.length(), 3, tile_gap(), fn(row, i) {
           match ids[i] {
             "full" =>
             quick_tile_node(row, fn() { sf::t(if full_now(u) { "android-misc.screen.unfull" } else { "android-misc.screen.full" }) }, fn() { if full_now(u) { "shrink" } else { "expand" } }, fn() { full_now(u) }, fn() {
@@ -458,8 +458,8 @@ fn center_choice_node(parent : view::View, name : String, value : () -> String, 
 fn quick_tile_node(row : view::View, label : () -> String, icon : () -> String, lit : () -> Bool, press : () -> Unit) -> Unit {
   sf::action_box_node(row, label, on=lit, fn(_) { press() }, fn(t) {
     sf::style_node(t, fn() {
-      let look = if lit() { tile_box.then(tile_lit) } else { tile_box }
-      if t.press_shown() { look.then(tile_pressed) } else { look }
+      let look = if lit() { tile_box.then(tile_lit()) } else { tile_box }
+      if t.press_shown() { look.then(tile_pressed()) } else { look }
     }, in_row=true, loc="src/sfpages/screen_center_node.pion@stillfail")
     let ink = fn() { ui::tree_theme().color(if lit() { .Bg } else { .Fg }) }
     sf::icon_node(t, "", round_icon, .By(ink), name_now=icon, loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
@@ -480,14 +480,14 @@ fn keys_node(v : view::View, s : ScreenSess, u : ScreenUi, combos_only : Bool) -
   if !combos_only {
     sf::panel_group_node(v, fn() { sf::t("web-pages.screen.commonKeys") }, fn(g) { key_tiles_node(g, s, u) }, loc="src/sfpages/screen_center_node.pion@stillfail")
   }
-  v.box(fn(f) { sf::style_node(f, fn() { keys_foot }, loc="src/sfpages/screen_center_node.pion@stillfail") }, loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
+  v.box(fn(f) { sf::style_node(f, fn() { keys_foot() }, loc="src/sfpages/screen_center_node.pion@stillfail") }, loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
 }
 
 ///|
 /// The combos as tiles in `parent`, three to a row: an icon over its name (what it does, not its keys: a phone has no
 /// keys to press for it), a tap sending its keys down and up with the modifiers the keys row holds too.
 fn combo_tiles_node(parent : view::View, s : ScreenSess, u : ScreenUi, combos : Array[Combo]) -> Unit {
-  tiles_node(parent, combos.length(), 3, tile_gap, fn(row, i) {
+  tiles_node(parent, combos.length(), 3, tile_gap(), fn(row, i) {
     let k = combos[i]
     center_tile_node(row, tile_box, k.name, fn() {
       stroke(fn(j) { s.input(s.src, j) }, k.key, k.code, k.mods | u.held.take())
@@ -503,9 +503,9 @@ fn combo_tiles_node(parent : view::View, s : ScreenSess, u : ScreenUi, combos : 
 /// modifiers the keys row holds.
 fn key_tiles_node(parent : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let keys = screen_panel_keys
-  tiles_node(parent, keys.length(), 6, key_tile_gap, fn(row, i) {
+  tiles_node(parent, keys.length(), 6, key_tile_gap(), fn(row, i) {
     let (label, key) = keys[i]
-    center_tile_node(row, key_tile_box, label, fn() {
+    center_tile_node(row, key_tile_box(), label, fn() {
       let mods = u.held.take()
       stroke(fn(j) { s.input(s.src, j) }, key, key, mods)
     }, fn(t) {
@@ -520,10 +520,10 @@ fn key_tiles_node(parent : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 fn tiles_node(parent : view::View, count : Int, per : Int, gap : ui::Style, tile : (view::View, Int) -> Unit) -> Unit {
   parent.box(fn(b) {
     // (on the panel's words' line, as its rows' and switches' words are; a row's padding in outside a panel)
-    sf::style_node(b, fn() { tiles_box.then(sf::panel_words_in_or_node(b, sf::text_in)) }, loc="src/sfpages/screen_center_node.pion@stillfail")
+    sf::style_node(b, fn() { tiles_box().then(sf::panel_words_in_or_node(b, sf::text_in)) }, loc="src/sfpages/screen_center_node.pion@stillfail")
     for r in 0..<((count + per - 1) / per) {
       b.box(fn(row) {
-        sf::style_node(row, fn() { tiles_row }, loc="src/sfpages/screen_center_node.pion@stillfail")
+        sf::style_node(row, fn() { tiles_row() }, loc="src/sfpages/screen_center_node.pion@stillfail")
         for i in (r * per)..<(r * per + per) {
           if i >= count {
             row.box(fn(g) { sf::style_node(g, fn() { gap }, in_row=true, loc="src/sfpages/screen_center_node.pion@stillfail") }, loc="src/sfpages/screen_center_node.pion@stillfail") |> ignore
@@ -543,7 +543,7 @@ fn tiles_node(parent : view::View, count : Int, per : Int, gap : ui::Style, tile
 /// `label`, `press` as it is pressed; what is on it made by `face`.
 fn center_tile_node(row : view::View, look : ui::Style, label : String, press : () -> Unit, face : (view::View) -> Unit) -> Unit {
   sf::action_box_node(row, fn() { label }, fn(_) { press() }, fn(t) {
-    sf::style_node(t, fn() { if t.press_shown() { look.then(tile_pressed) } else { look } }, in_row=true, loc="src/sfpages/screen_center_node.pion@stillfail")
+    sf::style_node(t, fn() { if t.press_shown() { look.then(tile_pressed()) } else { look } }, in_row=true, loc="src/sfpages/screen_center_node.pion@stillfail")
     face(t)
   }, loc="src/sfpages/screen_center_node.pion@stillfail")
   |> ignore

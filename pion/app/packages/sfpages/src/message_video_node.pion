@@ -47,7 +47,7 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
     }
   }
   sf::action_box_node(parent, fn() { sf::t("web-main.file.play", args=[("name", a().name)]) }, fn(_) { pressed() }, fn(f) {
-    sf::style_node(f, fn() { video_frame.then(ui::style(w=.Fixed(w()), h=.Fixed(h()))).then(frame_corner_node(corner)) }, loc="src/sfpages/message_video_node.pion@stillfail")
+    sf::style_node(f, fn() { video_frame().then(ui::style(w=.Fixed(w()), h=.Fixed(h()))).then(frame_corner_node(corner)) }, loc="src/sfpages/message_video_node.pion@stillfail")
     // (sent from here a moment ago: from where its tile stood in the composer, its still in its frame all the way, as a
     // picture's flies: message_files_node's `from`, View::flies_in, with the rest of what was sent (`fly`, its part `part`); its capsule coming
     // in from the moment it lands, as its flight says (View::flying_now: as long as it goes))

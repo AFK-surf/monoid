@@ -302,7 +302,7 @@ pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, 
           // (a press on it its own, not outside it: on what of it takes none, nothing)
           |> ground_node
           |> ignore
-          style_node(p, fn() { offers_box }, loc="src/controls/offers_node.pion@ui")
+          style_node(p, fn() { offers_box() }, loc="src/controls/offers_node.pion@ui")
           p.box(fn(body) {
             // (all it holds as far in as its look says, past the panel's own glass and shadow: Look's `words`)
             body
@@ -314,7 +314,7 @@ pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, 
             body.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), for_in=around.id(), fn(b) {
               b.padding(.Is((panel_pad, 0.0, panel_pad, 0.0)), loc="src/controls/offers_node.pion@ui") |> ignore
               b.show(fn() { head().0 != "" }, at_once=true, fn(h) {
-                style_node(h, fn() { offers_head }, loc="src/controls/offers_node.pion@ui")
+                style_node(h, fn() { offers_head() }, loc="src/controls/offers_node.pion@ui")
                 words_node(h, fn() { head().0 }, fn() { offers_head_words }, loc="src/controls/offers_node.pion@ui") |> ignore
                 h.show(fn() { head().1 != "" }, at_once=true, fn(q) {
                   words_node(q, fn() { head().1 }, fn() { offers_typed }, loc="src/controls/offers_node.pion@ui") |> ignore
@@ -353,7 +353,7 @@ pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, 
                     let key = k.untracked()
                     let on = fn() { on_is(key) }
                     cb.option(cell, fn() { key }, fn() { name(key) }, fn(r, _) {
-                      style_node(r, fn() { (if on() { offers_row_on } else { offers_row }).then(pick_high()) }, in_row=false, loc="src/controls/offers_node.pion@ui")
+                      style_node(r, fn() { (if on() { offers_row_on() } else { offers_row() }).then(pick_high()) }, in_row=false, loc="src/controls/offers_node.pion@ui")
                       // (the pointer moving onto it: the one chosen)
                       r
                       .on_pointer_moved(fn() {

@@ -495,7 +495,7 @@ fn runtime_tags_node(t : view::View, p : () -> Option[codec::Json]) -> Unit {
     out
   }
   t.show(fn() { !pairs().is_empty() }, fn(row) {
-    sf::style_node(row, fn() { pf_tags }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::style_node(row, fn() { pf_tags() }, loc="src/sfpages/accounts.pion@stillfail")
     row.wraps(.Is(Some(pf_tags_line_gap)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
     sf::words_node(row, fn() { utf16::trim(sf::t("common.provider.uses", args=[("uses", "")]), chars=" ") }, fn() { pf_tags_lead }, loc="src/sfpages/accounts.pion@stillfail")
     |> ignore
@@ -556,10 +556,10 @@ fn profile_state_node(st : view::View, core : settings::Core, address : String, 
     (settings::text(p(), "checkTone"), settings::text(p(), "checkText"), disabled_here(), check_words())
   }
   st.box(fn(b) {
-    sf::style_node(b, fn() { pf_state }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::style_node(b, fn() { pf_state() }, loc="src/sfpages/accounts.pion@stillfail")
     b.shrink(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
     b.box(fn(summary) {
-      sf::style_node(summary, fn() { pf_state }, loc="src/sfpages/accounts.pion:summary-style")
+      sf::style_node(summary, fn() { pf_state() }, loc="src/sfpages/accounts.pion:summary-style")
       summary.shrink(.Is(1.0), loc="src/sfpages/accounts.pion:summary-shrink").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.pion:summary-minw") |> ignore
       summary.reacts(summary_key, at_start=false, fn(_) {
         if view::answering_now() || !signals::untracked(ui::app_visible) {
@@ -1201,7 +1201,7 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
             sf::panel_nodes(sf::t("web-pages.profiles.manual"), fn(v, close) {
               v.box(fn(col) {
                 col.row(.Is(false), loc="src/sfpages/accounts.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail") |> ignore
-                sf::style_node(col, fn() { ap_form.then(sf::panel_words_in_node(col)) }, loc="src/sfpages/accounts.pion@stillfail")
+                sf::style_node(col, fn() { ap_form().then(sf::panel_words_in_node(col)) }, loc="src/sfpages/accounts.pion@stillfail")
                 if command != "" {
                   col.box(fn(b) { sf::code_block_node(b, fn() { command }, fn() { "" }, fn() { Option::None }, command=true, loc="src/sfpages/accounts.pion@stillfail") }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
                 }
@@ -1381,7 +1381,7 @@ fn typed_step_node(q : view::View, words : () -> String, placeholder : String, s
   let secret = match secret { Some(v) => v, None => false }
 
   q.box(fn(st) {
-    sf::style_node(st, fn() { pf_step }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::style_node(st, fn() { pf_step() }, loc="src/sfpages/accounts.pion@stillfail")
     sf::words_node(st, words, fn() { pf_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     let f = ui::Field::new()
     let typed = fn() { utf16::trim(f.text(), chars=" \t\n") }
@@ -1398,11 +1398,11 @@ fn typed_step_node(q : view::View, words : () -> String, placeholder : String, s
       }
     }
     st.box(fn(r) {
-      sf::style_node(r, fn() { pf_input_row }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(r, fn() { pf_input_row() }, loc="src/sfpages/accounts.pion@stillfail")
       // (as wide as the step, its steps standing at their start: the field what the button leaves)
       r.width_share(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail") |> ignore
       r.box(fn(g) {
-        sf::style_node(g, fn() { pf_input_grow }, in_row=true, loc="src/sfpages/accounts.pion@stillfail")
+        sf::style_node(g, fn() { pf_input_grow() }, in_row=true, loc="src/sfpages/accounts.pion@stillfail")
         g.min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
         sf::input_node(g, f, placeholder=placeholder, secret=secret, edited=fn(_) { if bad.untracked() != "" { bad.set("") } }, submitted=fn(_) { go() }) |> ignore
       }, loc="src/sfpages/accounts.pion@stillfail")
@@ -1443,7 +1443,7 @@ fn claude_token_node(v : view::View, sending : () -> Bool, send : (String, () ->
   // (in a column of its own, as wide as the room: what a `show` or a panel gives lays what it holds along)
   v.box(fn(col) {
     col.row(.Is(false), loc="src/sfpages/accounts.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail") |> ignore
-    sf::style_node(col, fn() { ap_form }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::style_node(col, fn() { ap_form() }, loc="src/sfpages/accounts.pion@stillfail")
     sf::words_node(col, fn() { sf::t("web-pages.profiles.tokenIntro") }, fn() { pf_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     if show_command {
       // (in a box of its own: it lays its box out as it likes, the command and its copy key along)
@@ -1550,7 +1550,7 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
   }
   let waiting = fn(q : view::View, words : () -> String) {
     q.box(fn(l) {
-      sf::style_node(l, fn() { pf_wait_line }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(l, fn() { pf_wait_line() }, loc="src/sfpages/accounts.pion@stillfail")
       sf::spinner_node(l, size=pf_spin, loc="src/sfpages/accounts.pion@stillfail") |> ignore
       sf::words_node(l, words, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
@@ -1565,7 +1565,7 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
     match k {
       1 => {
         q.box(fn(st) {
-          sf::style_node(st, fn() { pf_step }, loc="src/sfpages/accounts.pion@stillfail")
+          sf::style_node(st, fn() { pf_step() }, loc="src/sfpages/accounts.pion@stillfail")
           sf::words_node(st, fn() {
             let key = match sign_in() {
               "claude" => "web-pages.profiles.step1"
@@ -1578,7 +1578,7 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
           }, fn() { pf_words }, loc="src/sfpages/accounts.pion@stillfail")
           |> ignore
           st.box(fn(r) {
-            sf::style_node(r, fn() { pf_step_buttons }, loc="src/sfpages/accounts.pion@stillfail")
+            sf::style_node(r, fn() { pf_step_buttons() }, loc="src/sfpages/accounts.pion@stillfail")
             r.width_share(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail").wraps(.Is(Some(pf_step_buttons_gap)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
             sf::button_node(r, fn() { sf::t("web-pages.profiles.openAuth") }, fn() {
               let link = signals::untracked(url)
@@ -1605,12 +1605,12 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
         let code = fn() { settings::text(job(), "userCode") }
         let filled = fn() { sign_in() == "opencode" || sign_in() == "kimi" || code() == "" }
         q.box(fn(d) {
-          sf::style_node(d, fn() { pf_device }, loc="src/sfpages/accounts.pion@stillfail")
+          sf::style_node(d, fn() { pf_device() }, loc="src/sfpages/accounts.pion@stillfail")
           d.show(at_once=true, fn() { lead() != "" }, fn(l) {
             sf::words_node(l, lead, fn() { pf_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
           }, loc="src/sfpages/accounts.pion@stillfail")
           d.show(at_once=true, fn() { code() != "" }, fn(c) {
-            sf::style_node(c, fn() { pf_device_code }, loc="src/sfpages/accounts.pion@stillfail")
+            sf::style_node(c, fn() { pf_device_code() }, loc="src/sfpages/accounts.pion@stillfail")
             c.box(fn(w) {
               w
               .words_runs(.By(fn() { [text::span(code(), mono=true)] }), look=ui::style_words(pf_device_code_words), loc="src/sfpages/accounts.pion@stillfail")
@@ -1620,7 +1620,7 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
             |> ignore
           }, loc="src/sfpages/accounts.pion@stillfail")
           d.box(fn(r) {
-            sf::style_node(r, fn() { pf_step_buttons }, loc="src/sfpages/accounts.pion@stillfail")
+            sf::style_node(r, fn() { pf_step_buttons() }, loc="src/sfpages/accounts.pion@stillfail")
             r.width_share(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail").wraps(.Is(Some(pf_step_buttons_gap)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
             sf::button_node(r, fn() {
               if filled() {
@@ -1882,7 +1882,7 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
               let read = fn() { settings::stamp(quota(), "checkedAt", "ago") }
               let seen = fn() { settings::stamp(quota(), "seenAt", "ago") }
               bl.show(fn() { seen() != "" || (read_under && (refreshing() || read() != "")) }, fn(r) {
-                sf::style_node(r, fn() { pq_read_room }, loc="src/sfpages/accounts.pion@stillfail")
+                sf::style_node(r, fn() { pq_read_room() }, loc="src/sfpages/accounts.pion@stillfail")
                 sf::words_node(r, fn() {
                   if seen() != "" {
                     sf::t("android-settings.quota.seenAt", args=[("ago", seen())])
@@ -2197,10 +2197,10 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
       sf::section_node(x, fn() { sf::t("web-pages.profiles.decisionModels") }, fn(sec) {
         sf::loose_node(sec, fn(l) {
           l.show(at_once=true, fn() { settings::strings(p(), "decisionModels").length() > 0 }, fn(chips) {
-            sf::style_node(chips, fn() { pf_chips }, loc="src/sfpages/accounts.pion@stillfail")
+            sf::style_node(chips, fn() { pf_chips() }, loc="src/sfpages/accounts.pion@stillfail")
             chips.wraps(.Is(Some(0.0)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
             chips.each(fn() { settings::strings(p(), "decisionModels") }, fn(m) { m }, fn(chip, m) {
-              sf::style_node(chip, fn() { pf_chip }, loc="src/sfpages/accounts.pion@stillfail")
+              sf::style_node(chip, fn() { pf_chip() }, loc="src/sfpages/accounts.pion@stillfail")
               sf::words_node(chip, fn() { m.get() }, fn() { pf_chip_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
             }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2491,16 +2491,16 @@ fn env_editor_node(k : view::View, core : settings::Core, address : String, id :
     row_of(settings::text(ev, "key"), if secret { "" } else { settings::text(ev, "value") }, if secret { settings::text(ev, "value") } else { "" })
   }), same=fn(x, y) { physical_equal(x, y) })
   k.box(fn(t) {
-    sf::style_node(t, fn() { pf_env_table }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::style_node(t, fn() { pf_env_table() }, loc="src/sfpages/accounts.pion@stillfail")
     t.each_of(fn() { rows.get() }, fn(r, row) {
-      sf::style_node(r, fn() { pf_env_row }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(r, fn() { pf_env_row() }, loc="src/sfpages/accounts.pion@stillfail")
       r.box(fn(c) {
-        sf::style_node(c, fn() { pf_env_name }, in_row=true, loc="src/sfpages/accounts.pion@stillfail")
+        sf::style_node(c, fn() { pf_env_name() }, in_row=true, loc="src/sfpages/accounts.pion@stillfail")
         sf::input_node(c, row.key, placeholder="NAME") |> ignore
       }, loc="src/sfpages/accounts.pion@stillfail")
       |> ignore
       r.box(fn(c) {
-        sf::style_node(c, fn() { pf_input_grow }, in_row=true, loc="src/sfpages/accounts.pion@stillfail")
+        sf::style_node(c, fn() { pf_input_grow() }, in_row=true, loc="src/sfpages/accounts.pion@stillfail")
         c.basis(.Is(Some(0.0)), loc="src/sfpages/accounts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
         sf::input_node(c, row.value, placeholder=if row.masked != "" { sf::t("web-pages.profiles.envSaved", args=[("masked", row.masked)]) } else { sf::t("web-pages.profiles.envValue") }, secret=true)
         |> ignore
@@ -2646,21 +2646,21 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
   // (what is named by hand and the models as far apart as the panel's body's parts are, on its words' line; giving
   // way, as tall as the panel leaves them, the models scrolling in that)
   v.box(fn(body) {
-    sf::style_node(body, fn() { pf_models_body.then(sf::panel_words_in_node(body)) }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::style_node(body, fn() { pf_models_body().then(sf::panel_words_in_node(body)) }, loc="src/sfpages/accounts.pion@stillfail")
     body.gap(.Is(sf::panel_parts_gap_node(body)), loc="src/sfpages/accounts.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
     body.show(at_once=true, fn() { settings::flag(p(), "canAddModel") && !copy() }, fn(b) {
-      sf::style_node(b, fn() { pf_models_add }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(b, fn() { pf_models_add() }, loc="src/sfpages/accounts.pion@stillfail")
       add_model_node(b, core, address, id)
     }, loc="src/sfpages/accounts.pion@stillfail")
     body.show(at_once=true, fn() { !copy() && !can_filter() }, fn(b) {
-      sf::style_node(b, fn() { pf_models_add }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(b, fn() { pf_models_add() }, loc="src/sfpages/accounts.pion@stillfail")
       sf::words_node(b, fn() { sf::t("web-pages.profiles.modelsUpdateStation") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
     body.show(at_once=true, fn() { !copy() && can_filter() && total_count() > 0 }, fn(bar) {
-      sf::style_node(bar, fn() { pf_models_bar }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(bar, fn() { pf_models_bar() }, loc="src/sfpages/accounts.pion@stillfail")
       sf::words_node(bar, fn() { "\{enabled_count()} / \{total_count()}" }, fn() { pf_models_count }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
       bar.box(fn(actions) {
-        sf::style_node(actions, fn() { pf_models_bar_actions }, loc="src/sfpages/accounts.pion@stillfail")
+        sf::style_node(actions, fn() { pf_models_bar_actions() }, loc="src/sfpages/accounts.pion@stillfail")
         sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectAllModels") }, fn() { set_all_enabled(true) }, tone=.Ghost, disabled=all_enabled, loc="src/sfpages/accounts.pion@stillfail")
         |> ignore
         sf::button_node(actions, fn() { sf::t("web-pages.profiles.deselectAllModels") }, fn() { set_all_enabled(false) }, tone=.Ghost, disabled=none_enabled, loc="src/sfpages/accounts.pion@stillfail")
@@ -2669,12 +2669,12 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
       |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
     sf::capped_node(body, fn() { pf_models_most }, fn(col) {
-      sf::style_node(col, fn() { pf_model_rows.then(pf_models_foot()) }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(col, fn() { pf_model_rows().then(pf_models_foot()) }, loc="src/sfpages/accounts.pion@stillfail")
       col.each(shown_series, fn(s) { s.0 }, fn(sb, s) {
         // (each row as wide as what it holds, cut short where the panel has not the room: its id's tip just past it)
-        sf::style_node(sb, fn() { pf_model_series }, loc="src/sfpages/accounts.pion@stillfail")
+        sf::style_node(sb, fn() { pf_model_series() }, loc="src/sfpages/accounts.pion@stillfail")
         sb.show(at_once=true, fn() { shown_series().length() > 1 }, fn(r) {
-          sf::style_node(r, fn() { pf_series_room }, loc="src/sfpages/accounts.pion@stillfail")
+          sf::style_node(r, fn() { pf_series_room() }, loc="src/sfpages/accounts.pion@stillfail")
           sf::words_node(r, fn() { s.get().0 }, fn() { pf_series_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
         }, loc="src/sfpages/accounts.pion@stillfail")
         sb.each(fn() { s.get().1 }, fn(m) { m }, fn(row, m) {
@@ -2699,7 +2699,7 @@ fn profile_model_row_node(row : view::View, core : settings::Core, address : Str
   let tips = sf::panel_tips_of(row)
   let locked = fn() { copy() || !can_filter() }
   let item = row.box(fn(r) {
-    sf::style_node(r, fn() { pf_model_row.then(sf::row_least_h()) }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::style_node(r, fn() { pf_model_row().then(sf::row_least_h()) }, loc="src/sfpages/accounts.pion@stillfail")
     sf::check_node(r, fn() { !disabled_models().contains(m) }, fn(on) {
       let label = signals::untracked(fn() { sf::t("web-pages.profiles.enableModel", args=[("model", name(m))]) })
       let pv = signals::untracked(p)
@@ -2818,15 +2818,15 @@ fn profile_fusion_node(v : view::View, core : settings::Core, address : String, 
   }
   let heading = fn(parent : view::View, words : String) {
     parent.box(fn(h) {
-      sf::style_node(h, fn() { pf_series_room }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(h, fn() { pf_series_room() }, loc="src/sfpages/accounts.pion@stillfail")
       sf::words_node(h, fn() { sf::t(words) }, fn() { pf_series_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
     |> ignore
   }
   v.show(at_once=true, fn() { !sides().is_empty() && !leads().is_empty() }, fn(sec) {
-    sf::style_node(sec, fn() { pf_model_series }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::style_node(sec, fn() { pf_model_series() }, loc="src/sfpages/accounts.pion@stillfail")
     sec.box(fn(h) {
-      sf::style_node(h, fn() { pf_fusion_head }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(h, fn() { pf_fusion_head() }, loc="src/sfpages/accounts.pion@stillfail")
       sf::words_node(h, fn() { sf::t("web-pages.profiles.fusionModels") }, fn() { pf_series_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
       sf::words_node(h, fn() { sf::t("web-pages.profiles.fusionHint") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2834,7 +2834,7 @@ fn profile_fusion_node(v : view::View, core : settings::Core, address : String, 
     sec.each(ticked, fn(t) { t.0 }, fn(row, t) {
       let (uid, display, maker_id) = t.untracked()
       let item = row.box(fn(r) {
-        sf::style_node(r, fn() { pf_model_row.then(sf::row_least_h()) }, loc="src/sfpages/accounts.pion@stillfail")
+        sf::style_node(r, fn() { pf_model_row().then(sf::row_least_h()) }, loc="src/sfpages/accounts.pion@stillfail")
         sf::check_node(r, fn() { true }, fn(on) { if !on && !signals::untracked(busy) { toggle_pair(uid, false) } }, fn() {
           display
         }, disabled=busy, loc="src/sfpages/accounts.pion@stillfail")
@@ -2845,7 +2845,7 @@ fn profile_fusion_node(v : view::View, core : settings::Core, address : String, 
     }, loc="src/sfpages/accounts.pion@stillfail")
     heading(sec, "web-pages.profiles.fusionLead")
     sf::radio_chip_group(sec, fn() { sf::t("web-pages.profiles.fusionLead") }, fn() { settings::text(picked_lead(), "id") }, fn(id) { fusion_lead.set(id) }, fn(chips, rg) {
-      sf::style_node(chips, fn() { pf_fusion_leads }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(chips, fn() { pf_fusion_leads() }, loc="src/sfpages/accounts.pion@stillfail")
       chips.wraps(.Is(Some(pf_fusion_line_gap)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
       chips.each(leads, fn(l) { settings::text(Some(l), "id") }, fn(chip, l) {
         let lv = signals::untracked(fn() { Some(l.get()) })
@@ -2863,7 +2863,7 @@ fn profile_fusion_node(v : view::View, core : settings::Core, address : String, 
     |> ignore
     heading(sec, "web-pages.profiles.fusionSidekick")
     sec.box(fn(chips) {
-      sf::style_node(chips, fn() { pf_fusion_leads }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(chips, fn() { pf_fusion_leads() }, loc="src/sfpages/accounts.pion@stillfail")
       chips.wraps(.Is(Some(pf_fusion_line_gap)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
       chips.each(sidekicks, fn(k) { k.0 }, fn(chip, k) {
         let (uid, side_name, maker_id) = k.untracked()
@@ -2918,9 +2918,9 @@ fn add_model_node(b : view::View, core : settings::Core, address : String, id : 
     }
   }
   b.box(fn(r) {
-    sf::style_node(r, fn() { pf_input_row }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::style_node(r, fn() { pf_input_row() }, loc="src/sfpages/accounts.pion@stillfail")
     r.box(fn(g) {
-      sf::style_node(g, fn() { pf_input_grow }, in_row=true, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(g, fn() { pf_input_grow() }, in_row=true, loc="src/sfpages/accounts.pion@stillfail")
       g.min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
       sf::input_node(g, f, placeholder=sf::t("web-pages.profiles.addModelPlaceholder"), shorter=[sf::t("web-mobile.profiles.addModelPlaceholder")], submitted=fn(_) { add() })
       |> ignore

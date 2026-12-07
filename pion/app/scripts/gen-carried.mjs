@@ -271,14 +271,14 @@ if (tableKeys.size === PACKAGES.length) {
 if (fatal.length) {
   for (const p of fatal) console.error(`gen-carried: ${p}`);
   console.error("gen-carried: nothing written");
-  process.exit(1);
-}
-if (problems.length) {
+  process.exitCode = 1;
+} else if (problems.length) {
   for (const p of problems) console.error(`gen-carried: ${p}`);
   if (check) {
     console.error("gen-carried: change the catalog or the web's file, then node pion/app/scripts/gen-carried.mjs");
-    process.exit(1);
+    process.exitCode = 1;
+  } else {
+    for (const [rel, ls] of files) fs.writeFileSync(path.join(A, rel), ls.join("\n"));
+    console.log("gen-carried: written");
   }
-  for (const [rel, ls] of files) fs.writeFileSync(path.join(A, rel), ls.join("\n"));
-  console.log("gen-carried: written");
 } else console.log("gen-carried: current");

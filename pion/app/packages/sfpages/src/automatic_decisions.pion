@@ -440,7 +440,7 @@ fn policy_body_node(v : view::View, core : settings::Core, station : String, pol
   // its words, on a card: pressed, edited
   sf::page_card_node(v, fn(k) {
     sf::action_box_node(k, fn() { settings::text(policy(), "text") }, fn(_) { if !busy() { open("", Option::None) } }, fn(w) {
-      sf::style_node(w, fn() { pol_words_box }, loc="src/sfpages/automatic_decisions.pion@stillfail")
+      sf::style_node(w, fn() { pol_words_box() }, loc="src/sfpages/automatic_decisions.pion@stillfail")
       sf::words_node(w, fn() { settings::text(policy(), "text") }, fn() { pol_words }, loc="src/sfpages/automatic_decisions.pion@stillfail") |> ignore
     }, loc="src/sfpages/automatic_decisions.pion@stillfail")
     |> ignore
@@ -586,14 +586,14 @@ fn policy_dialog(core : settings::Core, station : String, form : String, policy 
     // the chats the checks put there, each to its chat
     if sfbase::count(ov, "count") > 0 {
       v.show(has, fn(p) {
-        sf::style_node(p, fn() { pol_chats }, loc="src/sfpages/automatic_decisions.pion@stillfail")
+        sf::style_node(p, fn() { pol_chats() }, loc="src/sfpages/automatic_decisions.pion@stillfail")
         sf::words_node(p, fn() { sf::t("web-pages.archivePolicy.chats", args=[("days", sfbase::count(policy, "days").to_string())]) }, fn() {
           pol_group_name
         }, loc="src/sfpages/automatic_decisions.pion@stillfail")
         |> ignore
         p.each(at_once=true, fn() { settings::items(ov, "chats") }, fn(ch) { settings::text(Some(ch), "session") }, fn(b, ch) {
           let chv = fn() { Some(ch.get()) }
-          sf::style_node(b, fn() { pol_chat_box }, loc="src/sfpages/automatic_decisions.pion@stillfail")
+          sf::style_node(b, fn() { pol_chat_box() }, loc="src/sfpages/automatic_decisions.pion@stillfail")
           sf::presses_node(b, fn() {
             let c = Some(ch.untracked())
             shut()

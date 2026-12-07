@@ -210,7 +210,7 @@ pub fn workspace_badge_node(parent : view::View, name : () -> String, emoji : ()
     // (one in the other's place, in a line of words: at once)
     b.show(marked, at_once=true, fn(m) { station_mark_node(m, emoji, icon, size, fn() { theme().p.text }, stint, loc="src/controls/mark_node.pion@ui") }, loc="src/controls/mark_node.pion@ui")
     b.show(fn() { !marked() }, at_once=true, fn(tile) {
-      style_node(tile, fn() { workspace_badge_tile }, loc="src/controls/mark_node.pion@ui")
+      style_node(tile, fn() { workspace_badge_tile() }, loc="src/controls/mark_node.pion@ui")
       tile.width(.Is(Some(size)), loc="src/controls/mark_node.pion@ui").height(.Is(Some(size)), loc="src/controls/mark_node.pion@ui") |> ignore
       mark_words_node(tile, fn() { initial(name()) }, fn() { workspace_badge_letter }, loc="src/controls/mark_node.pion@ui") |> ignore
     }, loc="src/controls/mark_node.pion@ui")

@@ -175,7 +175,7 @@ pub fn stats_card_node(parent : view::View, says : () -> Bool, parts : Array[(()
       }
     }, loc="src/controls/agent_stats_node.pion@ui")
     |> ignore
-    c.box(fn(g) { style_node(g, fn() { stats_card_under }, loc="src/controls/agent_stats_node.pion@ui") }, loc="src/controls/agent_stats_node.pion@ui") |> ignore
+    c.box(fn(g) { style_node(g, fn() { stats_card_under() }, loc="src/controls/agent_stats_node.pion@ui") }, loc="src/controls/agent_stats_node.pion@ui") |> ignore
   })
 }
 

@@ -542,7 +542,7 @@ fn publish_node(n : view::View, src : sfbase::Source, look : () -> ui::Look) -> 
         1 => publish_list_node(o, src, r, width, tips)
         _ => {
           o.over(.Is(true), loc="src/sfpages/publish.pion@stillfail") |> ignore
-          sf::style_node(o, fn() { publish_note }, loc="src/sfpages/publish.pion@stillfail")
+          sf::style_node(o, fn() { publish_note() }, loc="src/sfpages/publish.pion@stillfail")
           match state {
             0 => sf::wait_line_node(o, fn() { sf::t("web-pages.chat.publish.reading") }, loc="src/sfpages/publish.pion@stillfail") |> ignore
             2 => sf::words_node(o, fn() { publishing.error.get() }, fn() { publish_problem }, loc="src/sfpages/publish.pion@stillfail") |> ignore
@@ -899,7 +899,7 @@ fn publish_message_block(parent : view::View, src : sfbase::Source, here : Messa
       match collections::ordered_map_get_mapkey(hidden, m.seq) {
         Some(h) =>
         content.box(fn(note) {
-          sf::style_node(note, fn() { if m.mine { publish_note_mine } else { publish_note_said } }, loc="src/sfpages/publish.pion@stillfail")
+          sf::style_node(note, fn() { if m.mine { publish_note_mine() } else { publish_note_said() } }, loc="src/sfpages/publish.pion@stillfail")
           sf::icon_node(note, "shield-check", publish_note_icon_small, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/publish.pion@stillfail") |> ignore
           sf::words_node(note, fn() { h }, fn() { publish_meta }, loc="src/sfpages/publish.pion@stillfail") |> ignore
         }, loc="src/sfpages/publish.pion@stillfail")

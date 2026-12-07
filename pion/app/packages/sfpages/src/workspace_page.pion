@@ -277,7 +277,7 @@ fn switch_monoid_node(parent : view::View, core : settings::Core, ws : () -> Str
     sf::words_node(k, fn() { sf::t("web-pages.security.switchMonoidLead", args=[("origin", host_of_origin(settings::text(lock(), "legacyOrigin")))]) }, fn() { sec_said }, loc="src/sfpages/workspace_page.pion@stillfail")
     |> ignore
     k.box(fn(a) {
-      sf::style_node(a, fn() { sec_actions.then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/workspace_page.pion@stillfail")
+      sf::style_node(a, fn() { sec_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/workspace_page.pion@stillfail")
       sf::button_node(a, label, fn() {
         let origin = signals::untracked(fn() { host_of_origin(settings::text(lock(), "legacyOrigin")) })
         let ws_id = signals::untracked(ws)
@@ -430,7 +430,7 @@ fn ws_avatar_node(parent : view::View, core : settings::Core, id : () -> String,
 /// A word in the accent's wash after a person's name (you's: 你), whole on its line, as `words` says it now.
 fn ws_you_node(parent : view::View, words : () -> String) -> Unit {
   parent.box(fn(g) {
-    sf::style_node(g, fn() { ws_you_ground }, loc="src/sfpages/workspace_page.pion@stillfail")
+    sf::style_node(g, fn() { ws_you_ground() }, loc="src/sfpages/workspace_page.pion@stillfail")
     sf::words_node(g, words, fn() { ws_you_words }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
   }, loc="src/sfpages/workspace_page.pion@stillfail")
   |> ignore
@@ -601,12 +601,12 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
       settings::act(core, sf::t("android-settings.relays.add"), "workspace.setRelays", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("relays", codec::Json::Array(collections::arr_map(next, settings::str))), ("account", settings::str(here.sub))]), done=sf::t("android-settings.relays.added"))
     }
     v.box(fn(body) {
-      sf::style_node(body, fn() { ws_way_body }, loc="src/sfpages/workspace_page.pion@stillfail")
+      sf::style_node(body, fn() { ws_way_body() }, loc="src/sfpages/workspace_page.pion@stillfail")
       // add a custom relay at the top of the panel
       body.show(fn() { manager() && relays().length() < 4 }, fn(row) {
-        sf::style_node(row, fn() { sf::panel_words_in_node(row).then(ws_way_add_row) }, loc="src/sfpages/workspace_page.pion@stillfail")
+        sf::style_node(row, fn() { sf::panel_words_in_node(row).then(ws_way_add_row()) }, loc="src/sfpages/workspace_page.pion@stillfail")
         row.box(fn(f) {
-          sf::style_node(f, fn() { ws_way_add_input }, in_row=true, loc="src/sfpages/workspace_page.pion@stillfail")
+          sf::style_node(f, fn() { ws_way_add_input() }, in_row=true, loc="src/sfpages/workspace_page.pion@stillfail")
           sf::input_node(f, new_relay, placeholder="https://relay.example.com", label=sf::t("android-settings.relays.add"), disabled=setting, submitted=fn(_) { add_relay() })
           |> ignore
         }, loc="src/sfpages/workspace_page.pion@stillfail")
@@ -664,7 +664,7 @@ fn ws_auto_chats_panel(core : settings::Core, here : settings::Here, from : sf::
       collections::arr_mapi(list, fn(i, s) { (i, i + 1 == n, s) })
     }
     v.box(fn(body) {
-      sf::style_node(body, fn() { ws_way_body }, loc="src/sfpages/workspace_page.pion@stillfail")
+      sf::style_node(body, fn() { ws_way_body() }, loc="src/sfpages/workspace_page.pion@stillfail")
       body.each(stations, fn(x) { settings::text(Some(x.2), "station") }, fn(row, item) {
         let st = fn() { Some(item.get().2) }
         let addr = fn() { settings::text(st(), "station") }
@@ -705,16 +705,16 @@ fn ws_way_row_node(parent : view::View, title : () -> String, note : () -> Strin
   let last = match last { Some(v) => v, None => false }
 
   parent.box(fn(r) {
-    let line = if last { ws_way_last_line } else { ws_way_line }
+    let line = if last { ws_way_last_line() } else { ws_way_line() }
     sf::style_node(r, fn() { sf::panel_words_in_node(r).then(line) }, loc="src/sfpages/workspace_page.pion@stillfail")
     r.box(fn(w) {
-      sf::style_node(w, fn() { ws_way_words }, in_row=true, loc="src/sfpages/workspace_page.pion@stillfail")
+      sf::style_node(w, fn() { ws_way_words() }, in_row=true, loc="src/sfpages/workspace_page.pion@stillfail")
       sf::words_node(w, title, fn() { ws_way_title }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
       w.show(fn() { note() != "" }, fn(n) { sf::words_node(n, note, fn() { sf::meta.then(sf::in_lines) }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore }, loc="src/sfpages/workspace_page.pion@stillfail")
     }, loc="src/sfpages/workspace_page.pion@stillfail")
     |> ignore
     r.box(fn(e) {
-      sf::style_node(e, fn() { ws_way_end_line }, in_row=true, loc="src/sfpages/workspace_page.pion@stillfail")
+      sf::style_node(e, fn() { ws_way_end_line() }, in_row=true, loc="src/sfpages/workspace_page.pion@stillfail")
       end(e)
     }, loc="src/sfpages/workspace_page.pion@stillfail")
     |> ignore
@@ -727,7 +727,7 @@ fn ws_way_row_node(parent : view::View, title : () -> String, note : () -> Strin
 /// now.
 fn ws_way_label_node(parent : view::View, words : () -> String) -> Unit {
   parent.box(fn(l) {
-    sf::style_node(l, fn() { sf::panel_words_in_node(l).then(ws_way_label_at) }, loc="src/sfpages/workspace_page.pion@stillfail")
+    sf::style_node(l, fn() { sf::panel_words_in_node(l).then(ws_way_label_at()) }, loc="src/sfpages/workspace_page.pion@stillfail")
     sf::words_node(l, words, fn() { ws_way_label_words }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
   }, loc="src/sfpages/workspace_page.pion@stillfail")
   |> ignore

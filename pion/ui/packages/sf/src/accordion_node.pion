@@ -43,11 +43,11 @@ pub fn accordion_node[K](parent : view::View, sections : Array[AccordionSection[
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   headless::accordion(made_for=loc, parent, is_open, toggle, kind=kind, disabled=disabled, fn(card, a) {
-    style_node(card, fn() { accordion_card }, loc="src/controls/accordion_node.pion@ui")
+    style_node(card, fn() { accordion_card() }, loc="src/controls/accordion_node.pion@ui")
     for i, s in sections {
       // (a hairline between this one and the one before: never before the first, never after the last)
       if i > 0 {
-        card.box(fn(rule) { style_node(rule, fn() { accordion_rule }, loc="src/controls/accordion_node.pion@ui") }, loc="src/controls/accordion_node.pion@ui") |> ignore
+        card.box(fn(rule) { style_node(rule, fn() { accordion_rule() }, loc="src/controls/accordion_node.pion@ui") }, loc="src/controls/accordion_node.pion@ui") |> ignore
       }
       let key = s.key
       let open = fn() { a.is_open(key) }
@@ -57,7 +57,7 @@ pub fn accordion_node[K](parent : view::View, sections : Array[AccordionSection[
       |> ignore
       card.show(open, fn(p) {
         a.panel(p, key, s.title, made_for=loc, fn(body) {
-          style_node(body, fn() { accordion_panel }, loc="src/controls/accordion_node.pion@ui")
+          style_node(body, fn() { accordion_panel() }, loc="src/controls/accordion_node.pion@ui")
           (s.content)(body)
         }, loc="src/controls/accordion_node.pion@ui")
         |> ignore
@@ -69,7 +69,7 @@ pub fn accordion_node[K](parent : view::View, sections : Array[AccordionSection[
 ///|
 /// A header's look on its disclosure's node `h`: its title and its chevron on the title's first line.
 fn accordion_head(h : view::View, d : headless::Disclosure, title : () -> String, open : () -> Bool) -> Unit {
-  style_node(h, fn() { accordion_head_row }, loc="src/controls/accordion_node.pion@ui")
+  style_node(h, fn() { accordion_head_row() }, loc="src/controls/accordion_node.pion@ui")
   h.focus_ring_theme(loc="src/controls/accordion_node.pion@ui").alpha(.By(fn() { if d.disabled() { accordion_off_alpha } else { 1.0 } }), loc="src/controls/accordion_node.pion@ui") |> ignore
   let lit = fn() { !d.disabled() && (d.hovered() || d.pressed()) }
   words_node(h, title, fn() { accordion_title }, loc="src/controls/accordion_node.pion@ui").grow(.Is(1.0), loc="src/controls/accordion_node.pion@ui").shrink(.Is(1.0), loc="src/controls/accordion_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/accordion_node.pion@ui") |> ignore

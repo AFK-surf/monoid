@@ -273,7 +273,7 @@ fn pin_of(author : String, role : String) -> String {
 
 ///|
 fn quote_box_composer() -> ui::Style {
-  quote_box.then(ui::style(radius=composer_inner_radius()))
+  quote_box().then(ui::style(radius=composer_inner_radius()))
 }
 
 ///|

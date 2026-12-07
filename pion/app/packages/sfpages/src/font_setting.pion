@@ -683,7 +683,7 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
   v.owns(fn() { ctx.fonts_trying.set("") }) |> ignore
   // Top search bar (searches both curated + local fonts in one place)
   v.box(fn(sbar) {
-    sf::style_node(sbar, fn() { local_search }, loc="src/sfpages/font_setting.pion@stillfail")
+    sf::style_node(sbar, fn() { local_search() }, loc="src/sfpages/font_setting.pion@stillfail")
     sf::input_node(sbar, find_field, placeholder=sf::t("common.search"), small=true) |> ignore
   }, loc="src/sfpages/font_setting.pion@stillfail")
   |> ignore
@@ -758,7 +758,7 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
       // 2. Curated section (strictly filtered for this slot)
       body.show(at_once=true, fn() { curated_shown().length() > 0 }, fn(csec) {
         csec.box(fn(chdr) {
-          sf::style_node(chdr, fn() { picker_sec_hdr }, loc="src/sfpages/font_setting.pion@stillfail")
+          sf::style_node(chdr, fn() { picker_sec_hdr() }, loc="src/sfpages/font_setting.pion@stillfail")
           sf::words_node(chdr, fn() { sf::t("web-pages.appearance.fonts.curated") }, fn() { picker_sec_label }, loc="src/sfpages/font_setting.pion@stillfail") |> ignore
         }, loc="src/sfpages/font_setting.pion@stillfail") |> ignore
         let by_id = csec.keyed_by(curated_shown, fn(f) { settings::text(Some(f), "id") })
@@ -799,7 +799,7 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
       // 3. Local machine fonts section (unified in the same list, auto-filtered by script!)
       if can_local {
         body.box(fn(lhdr) {
-          sf::style_node(lhdr, fn() { picker_sec_hdr }, loc="src/sfpages/font_setting.pion@stillfail")
+          sf::style_node(lhdr, fn() { picker_sec_hdr() }, loc="src/sfpages/font_setting.pion@stillfail")
           sf::words_node(lhdr, fn() { sf::t("web-pages.appearance.fonts.local") }, fn() { picker_sec_label }, loc="src/sfpages/font_setting.pion@stillfail") |> ignore
           lhdr.show(at_once=true, fn() { entries.get().1 && find_q() == "" }, fn(tw) {
             sf::action_box_node(tw, fn() {
@@ -811,7 +811,7 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
                 sf::t("web-pages.appearance.fonts.localFilter.all")
               }
             }, fn(_) { show_all_local.set(!show_all_local.untracked()) }, fn(btn) {
-              sf::style_node(btn, fn() { if sf::lit_node(btn) { picker_filter_hot } else { picker_filter_btn } }, loc="src/sfpages/font_setting.pion@stillfail")
+              sf::style_node(btn, fn() { if sf::lit_node(btn) { picker_filter_hot() } else { picker_filter_btn() } }, loc="src/sfpages/font_setting.pion@stillfail")
               sf::words_node(btn, fn() {
                 if show_all_local.get() {
                   if is_cjk { sf::t("web-pages.appearance.fonts.localFilter.cjk") }
@@ -828,7 +828,7 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
           if state != 2 {
             let key = if state == 0 { "web-pages.appearance.fonts.loadingLocal" } else { "web-pages.appearance.fonts.noMatch" }
             p.box(fn(n) {
-              sf::style_node(n, fn() { local_note_box }, loc="src/sfpages/font_setting.pion@stillfail")
+              sf::style_node(n, fn() { local_note_box() }, loc="src/sfpages/font_setting.pion@stillfail")
               sf::words_node(n, fn() { sf::t(key) }, fn() { local_note }, loc="src/sfpages/font_setting.pion@stillfail") |> ignore
             }, loc="src/sfpages/font_setting.pion@stillfail") |> ignore
           } else {
@@ -850,7 +850,7 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
                   close()
                 }, fn(b) {
                   let hot = fn() { f == picked_local() || sf::lit_node(b) }
-                  sf::style_node(b, fn() { if hot() { local_row_hot } else { local_row } }, loc="src/sfpages/font_setting.pion@stillfail")
+                  sf::style_node(b, fn() { if hot() { local_row_hot() } else { local_row() } }, loc="src/sfpages/font_setting.pion@stillfail")
                   b.min_height(.Is(Some(44.0)), loc="src/sfpages/font_setting.pion@stillfail") |> ignore
                   b.box(fn(names) {
                     names.grow(.Is(1.0), loc="src/sfpages/font_setting.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/font_setting.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/font_setting.pion@stillfail") |> ignore
@@ -869,7 +869,7 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
         }, loc="src/sfpages/font_setting.pion@stillfail")
       } else {
         body.show(at_once=true, fn() { find_q() != "" && curated_shown().length() == 0 }, fn(empty) {
-          sf::style_node(empty, fn() { local_note_box }, loc="src/sfpages/font_setting.pion@stillfail")
+          sf::style_node(empty, fn() { local_note_box() }, loc="src/sfpages/font_setting.pion@stillfail")
           sf::words_node(empty, fn() { sf::t("web-pages.appearance.fonts.noMatch") }, fn() { local_note }, loc="src/sfpages/font_setting.pion@stillfail") |> ignore
         }, loc="src/sfpages/font_setting.pion@stillfail")
       }
@@ -920,7 +920,7 @@ fn face_choice_node(parent : view::View, name : () -> String, face : () -> Int, 
   }
   sf::choice_row_node(parent, name, on, press=press, note=sample, compact=true, label_made=fn(line) { face_in_node(line, name, face, fn() { face_name_words }) }, note_made=fn(n) { face_in_node(n, sample, face, fn() { face_sample_words }) }, trail=fn(e) {
     e.show(fn() { status().0 != "" }, fn(room) {
-      sf::style_node(room, fn() { face_status_room }, loc="src/sfpages/font_setting.pion@stillfail")
+      sf::style_node(room, fn() { face_status_room() }, loc="src/sfpages/font_setting.pion@stillfail")
       room.shrink(.Is(0.0), loc="src/sfpages/font_setting.pion@stillfail") |> ignore
       sf::words_node(room, fn() { status().0 }, fn() {
         if status().1 { face_status_words.then(sf::bad) } else { face_status_words }

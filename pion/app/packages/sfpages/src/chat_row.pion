@@ -456,7 +456,7 @@ fn rename_box(at : sf::ListAt) -> ui::Style {
   }
   let side = words_in - d
   let over = sf::row_top_in_y - d
-  rename_look.then(ui::style(px=sf::room_of(rename_words_in), mx=sf::room_of(-side), mt=sf::room_of(-over), mb=sf::room_of(over - rename_taller)))
+  rename_look().then(ui::style(px=sf::room_of(rename_words_in), mx=sf::room_of(-side), mt=sf::room_of(-over), mb=sf::room_of(over - rename_taller)))
 }
 
 ///|

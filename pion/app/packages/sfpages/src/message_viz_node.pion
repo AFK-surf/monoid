@@ -93,7 +93,7 @@ fn viz_shown_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer
     }
     // under the page, out of its way: the ways to open it on its own
     b.box(fn(ways) {
-      sf::style_node(ways, fn() { viz_node_ways }, loc="src/sfpages/message_viz_node.pion@stillfail")
+      sf::style_node(ways, fn() { viz_node_ways() }, loc="src/sfpages/message_viz_node.pion@stillfail")
       sf::icon_button_node(ways, "expand", fn() { sfbase::viz_tr("android-misc.viz.fullscreen") }, fn() { sfbase::viz_open_full(a.name, station, key, a.path, session) }, tips=tips, size=viz_way_px, icon_size=14.0, loc="src/sfpages/message_viz_node.pion@stillfail")
       |> ignore
       sf::icon_button_node(ways, "panel-open", fn() { sfbase::viz_tr("android-misc.viz.openAside") }, fn() {
@@ -144,7 +144,7 @@ fn viz_page_node(parent : view::View, place : String, html : String, state : Opt
         sf::style_node(fr, fn() { sfbase::viz_page_frame }, loc="src/sfpages/message_viz_node.pion@stillfail")
         fr.aspect(.Is(1.0 / sfbase::viz_page_ratio), loc="src/sfpages/message_viz_node.pion@stillfail") |> ignore
       } else {
-        sf::style_node(fr, fn() { viz_node_frame }, loc="src/sfpages/message_viz_node.pion@stillfail")
+        sf::style_node(fr, fn() { viz_node_frame() }, loc="src/sfpages/message_viz_node.pion@stillfail")
         fr.height(.By(fn() {
           f.said.get() |> ignore
           Some((if f.height > 0 { f.height } else { sfbase::viz_first_height }).to_double())
