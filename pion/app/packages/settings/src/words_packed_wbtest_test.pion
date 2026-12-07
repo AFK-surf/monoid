@@ -74,8 +74,7 @@ fn same_pairs(a : Array[(String, String)], b : Array[(String, String)]) -> Bool 
 ///|
 fn fresh_table(keys : String, packed : String) -> WordsTable {
   let cache : signals::Ref[Option[WordsTable]] = signals::ref_new(Option::None)
-  let keys_at : signals::Ref[Option[(FixedArray[Int], Int)]] = signals::ref_new(Option::None)
-  lazy_words_table(cache, keys_at, keys, packed)
+  lazy_words_table(cache, keys, packed)
 }
 
 ///|
@@ -153,19 +152,13 @@ test "every table reads as what splitting it says, entry for entry and in order,
 }
 
 ///|
-test "a table is made on its first read alone, and kept; its keys' offsets made once for all five" {
+test "a table is made on its first read alone, and kept" {
   let cache : signals::Ref[Option[WordsTable]] = signals::ref_new(Option::None)
-  let keys_at : signals::Ref[Option[(FixedArray[Int], Int)]] = signals::ref_new(Option::None)
   if !(cache.v is Option::None) { panic("built before read") }
-  let first = lazy_words_table(cache, keys_at, "k", "v")
-  let again = lazy_words_table(cache, keys_at, "other", "words")
+  let first = lazy_words_table(cache, "k", "v")
+  let again = lazy_words_table(cache, "other", "words")
   if !(words_get(again, "k") == Some("v")) { panic("not kept") }
   if !(words_get(first, "other") == Option::None) { panic("built twice") }
-  if !(keys_at.v is Some(_)) { panic("keys' offsets not kept") }
-  let other : signals::Ref[Option[WordsTable]] = signals::ref_new(Option::None)
-  let second = lazy_words_table(other, keys_at, "k", "w")
-  if !(physical_equal(second.keys_at, first.keys_at)) { panic("keys' offsets made again") }
-  if !(words_get(second, "k") == Some("w")) { panic("second table") }
 }
 
 ///|

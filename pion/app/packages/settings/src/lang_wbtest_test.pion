@@ -4,10 +4,10 @@ import "collections"
 test "every word of the settings' table has all 5 languages (scripts/strings)" {
   let zh_map = table_map(zh_words())
   let tables = [
-    ("zh-TW", table_map(lazy_words_table(zh_tw_cache, words_keys_at, words_keys, zh_tw_packed))),
+    ("zh-TW", table_map(lazy_words_table(zh_tw_cache, words_keys, zh_tw_packed))),
     ("en", table_map(en_words())),
-    ("ja", table_map(lazy_words_table(ja_cache, words_keys_at, words_keys, ja_packed))),
-    ("ko", table_map(lazy_words_table(ko_cache, words_keys_at, words_keys, ko_packed))),
+    ("ja", table_map(lazy_words_table(ja_cache, words_keys, ja_packed))),
+    ("ko", table_map(lazy_words_table(ko_cache, words_keys, ko_packed))),
   ]
   let lacking = []
   for entry in tables {

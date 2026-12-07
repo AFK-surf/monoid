@@ -206,18 +206,19 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
 ///|
 /// The fixture's drive pages opened as MBUI_FIXTURE says (see the top of this file).
 pub fn open_drive_fixture(mode : String) -> Unit {
-  let docs : sfbase::DriveAt = sfbase::DriveAt::{ station: "ws1/st1", root: Some(sfbase::made().docs), path: "" }
+  // (Willow's 文档, the made-up core's: asked only by the modes that open them)
+  let docs = fn() -> sfbase::DriveAt { sfbase::DriveAt::{ station: "ws1/st1", root: Some(sfbase::made().docs), path: "" } }
   match mode {
     "files" => sfbase::app.nav.push(.Files)
     // a station's folders pinned, as a member sees them (its drive's page with no folder asked; chat_fixture.mbt)
     // a station's folders pinned, as a member sees them (its drive's page with no folder asked; chat_fixture.mbt)
     "drive-roots" => {
       sfbase::app.nav.push(.Files)
-      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs, root: Option::None }))
+      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs(), root: Option::None }))
     }
     "drive" | "drive-loading" | "drive-failed" | "drive-upload" | "drive-download" | "drive-motion" => {
       sfbase::app.nav.push(.Files)
-      sfbase::app.nav.push(sfbase::Page::Drive(docs))
+      sfbase::app.nav.push(sfbase::Page::Drive(docs()))
       // a file being downloaded, a folder being zipped for it (the core's downloads, downloads_fixture.mbt): their rows'
       // progress (keep.mbt)
       if mode == "drive-download" {
@@ -248,18 +249,18 @@ pub fn open_drive_fixture(mode : String) -> Unit {
     }
     "drive-sub" => {
       sfbase::app.nav.push(.Files)
-      sfbase::app.nav.push(sfbase::Page::Drive(docs))
-      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs, path: "设计稿" }))
+      sfbase::app.nav.push(sfbase::Page::Drive(docs()))
+      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs(), path: "设计稿" }))
     }
     "drive-empty" => {
       sfbase::app.nav.push(.Files)
-      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs, path: "空文件夹" }))
+      sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ ..docs(), path: "空文件夹" }))
     }
     "reader" | "reader-bars" | "reader-contents" | "reader-layout" | "reader-md" => {
       let path = if mode == "reader-md" { "发布清单.md" } else { "长篇小说.txt" }
-      let at = sfbase::DriveAt::{ ..docs, path }
+      let at = sfbase::DriveAt::{ ..docs(), path }
       sfbase::app.nav.push(.Files)
-      sfbase::app.nav.push(sfbase::Page::Drive(docs))
+      sfbase::app.nav.push(sfbase::Page::Drive(docs()))
       sfbase::app.nav.push(sfbase::Page::DriveRead(at))
       let r = sf::reading_for(sfbase::reader_key(at))
       if mode != "reader" && mode != "reader-md" {
@@ -671,7 +672,9 @@ pub fn fixture_json_app(json : String) -> sfbase::Source {
 pub fn open_mode(mode : String) -> Unit {
   // (what it sets of a new chat in the made-up core, before its sheets are asked: a connect's model borrowed, a preset
   // picked, the models its panel lists and stars, the stations, the presets: the made-up core's new_fix)
-  (sfbase::made().new_fix)(mode)
+  if mode == "settings-connect-borrow" || mode.starts_with("newchat") {
+    (sfbase::made().new_fix)(mode)
+  }
   if mode.starts_with("newchat") {
     match mode {
       "newchat-station" => sfpages::new_chat_ask("station")
@@ -872,7 +875,7 @@ pub fn open_mode(mode : String) -> Unit {
 /// MBUI_FIXTURE=player-…: the made-up drive's film (the made-up core's: play_fixture) played over its folder's pages,
 /// where its player stands.
 fn open_play_fixture(mode : String) -> Unit {
-  guard (sfbase::made().play)(mode) is Some((at, pin)) else { return }
+  guard mode.starts_with("player-") && (sfbase::made().play)(mode) is Some((at, pin)) else { return }
   let docs : sfbase::DriveAt = sfbase::DriveAt::{ ..at, path: "" }
   sfbase::app.nav.push(.Files)
   sfbase::app.nav.push(sfbase::Page::Drive(docs))

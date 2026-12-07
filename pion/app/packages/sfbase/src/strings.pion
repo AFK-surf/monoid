@@ -78,19 +78,14 @@ fn words_offsets(s : String, at_end : Bool) -> (FixedArray[Int], Int) {
 
 ///|
 /// The table `packed` says beside `keys` (scripts/gen-carried.mjs), made on its first read and kept in `cache`, so only
-/// the languages said are ever read; `keys_at` where `keys`' offsets are kept, shared by a package's five tables.
-fn lazy_words_table(cache : signals::Ref[Option[WordsTable]], keys_at : signals::Ref[Option[(FixedArray[Int], Int)]], keys : String, packed : String) -> WordsTable {
+/// the languages said are ever read. Like the map each language kept before, a table is its own: made and kept on the
+/// app's thread, where every word is looked up (no package here spawns one), and shares nothing with another
+/// language's.
+fn lazy_words_table(cache : signals::Ref[Option[WordsTable]], keys : String, packed : String) -> WordsTable {
   match cache.v {
     Some(t) => t
     Option::None => {
-      let (ka, kn) = match keys_at.v {
-        Some(k) => k
-        Option::None => {
-          let k = words_offsets(keys, false)
-          keys_at.v = Some(k)
-          k
-        }
-      }
+      let (ka, kn) = words_offsets(keys, false)
       let (wa, wn) = words_offsets(packed, true)
       let t = WordsTable::{ keys: keys, keys_at: ka, packed: packed, words_at: wa, n: if kn < wn { kn } else { wn } }
       cache.v = Some(t)
@@ -173,13 +168,13 @@ fn words_get(t : WordsTable, key : String) -> Option[String] {
 ///|
 /// This package's words in Chinese (built on first read).
 fn zh_words() -> WordsTable {
-  lazy_words_table(zh_cache, words_keys_at, words_keys, zh_packed)
+  lazy_words_table(zh_cache, words_keys, zh_packed)
 }
 
 ///|
 /// This package's words in English (built on first read).
 fn en_words() -> WordsTable {
-  lazy_words_table(en_cache, words_keys_at, words_keys, en_packed)
+  lazy_words_table(en_cache, words_keys, en_packed)
 }
 
 ///|
@@ -205,14 +200,14 @@ fn lookup_in(table : WordsTable, key : String, args : Array[(String, String)]) -
 fn localized_in(lang : String, key : String, args : Array[(String, String)]) -> Option[String] {
   match lang {
     "en" => lookup_in(en_words(), key, args)
-    "zh-TW" => lookup_in(lazy_words_table(zh_tw_cache, words_keys_at, words_keys, zh_tw_packed), key, args)
+    "zh-TW" => lookup_in(lazy_words_table(zh_tw_cache, words_keys, zh_tw_packed), key, args)
     "ja" =>
-    match lookup_in(lazy_words_table(ja_cache, words_keys_at, words_keys, ja_packed), key, args) {
+    match lookup_in(lazy_words_table(ja_cache, words_keys, ja_packed), key, args) {
       Some(s) => Some(s)
       Option::None => lookup_in(en_words(), key, args)
     }
     "ko" =>
-    match lookup_in(lazy_words_table(ko_cache, words_keys_at, words_keys, ko_packed), key, args) {
+    match lookup_in(lazy_words_table(ko_cache, words_keys, ko_packed), key, args) {
       Some(s) => Some(s)
       Option::None => lookup_in(en_words(), key, args)
     }
