@@ -23,8 +23,10 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - A plugin's schedule signals (`EmitSchedSignal`, granted `sched.signal`) live in this process alone (`SignalStore`:
   never on disk, another station or `cloud/`), bounded per run, plugin, target, workspace and in all, each a
   `PreferNoSchedule` taint living `HOST_MAX_SIGNAL_TTL_MS` at most, so no plugin can take a candidate away. The
-  syncing thread lets a plugin's go after every change it makes that could stop it running (`settle_signals`), and a
-  decision off the sessions actor reads only those of plugins its own reckoning finds usable and granted.
+  syncing thread settles a workspace's gate after every change it makes or hears of that could stop a plugin running
+  (`settle_signals`, the rosters too): a plugin the gate leaves out has its signals dropped, any it asks for later
+  (a call still under way) refused, and none read, on the sessions actor too. A decision off the actor also reads
+  only those of plugins its own reckoning finds usable and granted.
 - A member's ask waits in the box without its body or headers, every `Local` counted in its bytes, and reads have a
   bound of their own so they never crowd a write out.
 - A copy is committed only once its modules were read back and checked, the safe-mode policy (a pending lock

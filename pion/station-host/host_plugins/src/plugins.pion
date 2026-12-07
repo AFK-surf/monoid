@@ -200,6 +200,8 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
       for m in store.full_memberships(now_secs()) {
         wss.push(m.workspace)
       }
+      // (a workspace this station left lets its plugins' schedule signals go at once: no job of it is due again)
+      forget_left(signals, wss)
       box.mark_dirty(wss)
     }
     while !host_runtime::cancelled(stop) {

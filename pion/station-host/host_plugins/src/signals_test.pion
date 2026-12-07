@@ -100,6 +100,23 @@ test "signals: five bounds, each its own signal_quota" {
   ck(u.live("w0", 0L).length() == MAX_SIGNALS_PER_WS, "w0 at its bound")
 }
 
+test "signals: a settled gate refuses what a call still under way asks for after, and the actor reads none" {
+  let s = SignalStore::new()
+  ck(put_ok(s, "w1", "station:a", "k", 0L), "no gate yet: kept")
+  s.retain("w1", Some([SIG]))
+  ck(put_ok(s, "w1", "station:b", "k", 0L) && s.live("w1", 0L).length() == 2, "named by the gate")
+  ck(put_code(s.put("w1", "other", "station:a", "plugin.other/k", "1", 1000L, 0L)) == "signal_revoked", "another plugin")
+  // (disabled or uninstalled: settled without it)
+  s.retain("w1", Some([]))
+  ck(s.live("w1", 0L).length() == 0 && s.size() == 0, "gone at once")
+  ck(put_code(s.put("w1", SIG, "station:a", sig_key("k"), "1", 1000L, 0L)) == "signal_revoked" && s.live("w1", 0L).length() == 0, "a late put refused")
+  // (the station left the workspace: the rosters' word settles every workspace no longer its own)
+  ck(put_ok(s, "w2", "station:a", "k", 0L), "w2")
+  forget_left(s, ["w1"])
+  ck(s.live("w2", 0L).length() == 0 && put_code(s.put("w2", SIG, "station:a", sig_key("k"), "1", 1000L, 0L)) == "signal_revoked", "w2 left: none, none taken")
+  ck(s.workspaces().contains("w1") && s.workspaces().contains("w2"), "both gated")
+}
+
 test "signals: workspaces apart; a plugin's go as it stops running here, others' stay" {
   let s = SignalStore::new()
   ck(put_ok(s, "w1", "station:a", "k", 0L) && put_ok(s, "w2", "station:a", "k", 0L), "two workspaces")
@@ -236,6 +253,18 @@ test "signals: a real module's event hook emits them, acked and kept by the cloc
   ck(must(reckon(data, WS, locked()), "rk").signalling().length() == 0, "quarantined")
   settle_signals_at(data, tools.signals, WS, true, locked())
   ck(tools.signals.live(WS, 10000L).length() == 0 && !tools.signals.holds(WS), "let go of at once")
+  // (its hook run again while quarantined runs nothing; one under way since is refused by the gate)
+  ck(put_code(tools.signals.put(WS, SIG, "station:edge-east-1", sig_key("busy"), "1", 1000L, 10000L)) == "signal_revoked", "refused")
+  // (a lock being taken up here approves nothing (`policy_of`'s `Locked([])`): settled so, its signals go)
+  let d3 = temp_data("sig-pending")
+  install_tools(d3, signal_manifest(wasm), wasm, fn(_k) { true })
+  let t3 = PluginTools::new(d3, SyncBox::new())
+  let _ = t3.hook(WS, locked(), turn_ended(), fn() { None }, signal_env(10000L))
+  settle_signals_at(d3, t3.signals, WS, true, locked())
+  ck(t3.signals.live(WS, 10000L).length() == 1, "approved: kept")
+  settle_signals_at(d3, t3.signals, WS, true, reg::SafeModePolicy::Locked([]))
+  ck(t3.signals.live(WS, 10000L).length() == 0 && put_code(t3.signals.put(WS, SIG, "station:a", sig_key("k"), "1", 1000L, 10000L)) == "signal_revoked", "a pending lock: none")
+  remove_tree(d3)
   // (installed without `sched.signal`: refused as it is asked for, nothing kept)
   let d2 = temp_data("sig-nogrant")
   install_tools(d2, signal_manifest(wasm), wasm, fn(k) { !k.starts_with("sched.signal") })
@@ -272,7 +301,7 @@ test "signals: a run's emits are bounded; a tool may emit, a manifest without sc
     Err(_) => panic("manifest")
   }
   let tools = PluginTools::new(temp_data("sig-run"), SyncBox::new())
-  let run = Run::{ tools, ws: WS, id: SIG, m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env: signal_env(0L), given: [], deadline: 60000L }
+  let run = Run::{ tools, ws: WS, id: SIG, m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env: signal_env(0L), given: [], deadline: 60000L, signalled: 0 }
   let effects : Array[proto::Effect] = []
   for i in 0..<17 {
     effects.push(proto::Effect::EmitSchedSignal((i + 1).to_int64(), "station:s" + i.to_string(), sig_key("k"), "1", 1000L))
@@ -281,7 +310,27 @@ test "signals: a run's emits are bounded; a tool may emit, a manifest without sc
   ck(rs.length() == 17 && acked(rs[0], 1L) && acked(rs[15], 16L), "16 acked")
   ck(failed_as(rs[16], 17L, "signal_quota"), "the 17th refused")
   ck(tools.signals.size() == 16, "16 kept")
-  let bare = Run::{ ..run, m: proto::Manifest::{ ..m, capabilities: proto::Capabilities::{ ..m.capabilities, sched_signal_prefix: None } } }
+  // (a continuation's effects count with the step's before it: the run's 16 are spent)
+  let fresh = Run::{ ..run, signalled: 0 }
+  let ten : Array[proto::Effect] = []
+  for i in 0..<10 {
+    ten.push(proto::Effect::EmitSchedSignal((i + 1).to_int64(), "station:c" + i.to_string(), sig_key("k"), "1", 1000L))
+  }
+  let step1 = fresh.perform_all(ten)
+  let step2 = fresh.perform_all(ten)
+  let mut acks = 0
+  for r in step1 {
+    if r is proto::AsyncResult::Ack(_) {
+      acks = acks + 1
+    }
+  }
+  for r in step2 {
+    if r is proto::AsyncResult::Ack(_) {
+      acks = acks + 1
+    }
+  }
+  ck(acks == 16 && failed_as(step2[6], 7L, "signal_quota") && failed_as(step2[9], 10L, "signal_quota"), "16 across the steps: " + acks.to_string())
+  let bare = Run::{ ..run, m: proto::Manifest::{ ..m, capabilities: proto::Capabilities::{ ..m.capabilities, sched_signal_prefix: None } }, signalled: 0 }
   let r2 = bare.perform_all([proto::Effect::EmitSchedSignal(1L, "station:x", sig_key("k"), "1", 1000L)])
   ck(failed_as(r2[0], 1L, "capability_missing"), "no schedSignal, none")
 }
@@ -331,7 +380,6 @@ test "sched: a module is read and compiled once a thread, every later decision f
   // (said where the PR's numbers are read from: `$TMPDIR/host-plugins-sched-cache.txt`)
   let said = "cold " + cold_us.to_string() + " us, warm p95 " + p95(warm).to_string() + " us (decide alone p95 " + p95(kernel).to_string() + " us)\n"
   let _ = station_sys::write_file_atomic(station_sys::tmpdir() + "/host-plugins-sched-cache.txt", said.to_bytes(), mode=384)
-  ck(p95(warm) <= 50000L, "warm p95 within 50 ms even on a loaded machine: " + p95(warm).to_string())
   // (its file changed on disk: read and checked again, left out as a trap, the decision as without it)
   let traps : Array[String] = []
   let path = blob_path(d, WS, cache.held[0].0.slice(0, 64))

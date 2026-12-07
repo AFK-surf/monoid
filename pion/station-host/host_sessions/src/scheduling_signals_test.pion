@@ -121,9 +121,16 @@ test "soft: on the sessions actor a signalled account is passed over past the pi
   sched_must(soft_pick(db, dir, cfg, [first], soft_on(["account:" + first])) == Ok(first), "alone and signalled: still picked")
   // (the actor's store read: a workspace's own, living now, none without plugins)
   let store = host_plugins::SignalStore::new()
+  // (the workspace's gate settled as the syncing thread settles it: `busy` may signal)
+  store.retain("w1", Some(["busy"]))
   sched_must(store.put("w1", "busy", "account:" + first, "plugin.busy/k", "1", 1000L, SOFT_NOW) is Ok(_), "kept")
+  sched_must(store.put("w1", "other", "account:" + first, "plugin.other/k", "1", 1000L, SOFT_NOW) is Err(_), "a plugin the gate does not name: refused")
   sched_must(sched_actor_soft(Some(store), "w1", SOFT_NOW).length() == 1 && sched_actor_soft(Some(store), "w2", SOFT_NOW).length() == 0, "the workspace's own")
   sched_must(sched_actor_soft(Some(store), "w1", SOFT_NOW + 1000L).length() == 0 && sched_actor_soft(None, "w1", SOFT_NOW).length() == 0, "expired, or no plugins: none")
+  // (settled without it, as a disable or uninstall settles: the actor reads none, and a call still under way keeps none)
+  store.retain("w1", Some([]))
+  sched_must(sched_actor_soft(Some(store), "w1", SOFT_NOW).length() == 0, "gone at once")
+  sched_must(store.put("w1", "busy", "account:" + first, "plugin.busy/k", "1", 1000L, SOFT_NOW) is Err(_) && sched_actor_soft(Some(store), "w1", SOFT_NOW).length() == 0, "a late put refused")
   // (a new chat's admission under a rule: every account signalled, none refused for it)
   let admit_policy = sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"any\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"any\"}]}]}")
   let admit = SessionAdmit::{ policy: station_rules_bridge::base_to_form(admit_policy.policy()), request: sched_j("{\"kind\":\"chat_placement\",\"explicitStation\":\"station-a\",\"runtime\":\"claude\",\"topK\":50}"), station: sched_route_station(cfg, "station-a"), soft: soft_on(["account:acct-1", "account:acct-2", "station:station-a"]) }
@@ -134,7 +141,7 @@ test "soft: on the sessions actor a signalled account is passed over past the pi
   db.close()
 }
 
-// Every `sched_core::decide_json` of this package's own sources (not its tests), each file's count: the one in
+// Every `sched_core::decide_json` (or `decide_json_with_plugins`, `decide_json_with_hooks`) of this package's own sources (not its tests), each file's count: the one in
 // `sched_decide_core`, the two ways' common end, and no other.
 fn soft_decide_calls() -> Array[(String, Int)] {
   let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
@@ -144,7 +151,7 @@ fn soft_decide_calls() -> Array[(String, Int)] {
   for name in names {
     if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
     let text = match station_sys::read_file_strict(src + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
-    let n = text.split("sched_core::decide_json(").length() - 1 + text.split("decide_json_with_plugins(").length() - 1
+    let n = text.split("sched_core::decide_json(").length() - 1 + text.split("decide_json_with_plugins(").length() - 1 + text.split("decide_json_with_hooks(").length() - 1
     if n > 0 { out.push((name, n)) }
   }
   out
