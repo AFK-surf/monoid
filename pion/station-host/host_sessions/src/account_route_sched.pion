@@ -152,7 +152,7 @@ fn sched_route_account(entry : base_codec::Json, prof : station_drivers::Profile
 // egress group), read as a row of the station directory is.
 fn sched_route_station(cfg : base_codec::Json, here : String) -> base_codec::Json {
   let row : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(here)),("here",base_codec::json_bool(true))]
-  match station_scheduling_of(cfg) { Obj(s) => row.push(("scheduling",base_codec::json_obj(s))); _ => () }
+  match host_upkeep::station_scheduling_of(cfg) { Obj(s) => row.push(("scheduling",base_codec::json_obj(s))); _ => () }
   sched_target(base_codec::json_obj(row))
 }
 

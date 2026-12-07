@@ -254,7 +254,7 @@ fn suite_fb44_accounts_revoked(w : World) -> Unit {
     rig_assert(rig.turn_count() == 1, "1st refusal with no backup must wait for Checked before retry")
     // Check returns ok -> resumes same turn on cc-429 for 2nd attempt!
     rig_assert(
-      rig.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "cc-429", fo_check_json("ok", checked_at=2L), false, 1L, "gen:1"))),
+      rig.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "cc-429", fo_check_json("ok", checked_at=2L), false, 1L, "gen:1", ""))),
       "deliver Checked(ok) for cc-429",
     )
     host_sessions::wake()

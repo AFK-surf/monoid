@@ -99,7 +99,7 @@ fn suite_fb39_warm_auth(w : World) -> Unit {
     let _ = rig1.http(host_sessions::Command::ListChats)
     rig_assert(rig1.turn_count() == 1, "fb39-a no sync retry before Checked returns")
     rig_assert(
-      rig1.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "cc", fo_check_json("login", checked_at=2000L), false, 1L, "gen:1"))),
+      rig1.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "cc", fo_check_json("login", checked_at=2000L), false, 1L, "gen:1", ""))),
       "fb39-a deliver Checked(login)",
     )
     host_sessions::wake()
@@ -298,7 +298,7 @@ fn suite_fb44_auth_failover(w : World) -> Unit {
       "simulate oauth renew on disk",
     )
     rig_assert(
-      rig_c.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo", fo_check_json("ok", checked_at=2000L), false, 1L, "gen:1"))),
+      rig_c.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo", fo_check_json("ok", checked_at=2000L), false, 1L, "gen:1", ""))),
       "deliver Checked(ok) after token renew",
     )
     host_sessions::wake()
@@ -336,7 +336,7 @@ fn suite_fb44_auth_failover(w : World) -> Unit {
     let (stop_st, _) = rig_d.member_post("/sessions/" + kd + "/stop", "{}")
     rig_assert(stop_st == 200, "fb44-d stop while waiting 200, got " + stop_st.to_string())
     // Late Checked(ok) arrives after stop -> must NOT spawn 2nd turn!
-    rig_assert(rig_d.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo-stop", fo_check_json("ok", checked_at=2000L), false, 1L, "gen:1"))), "fb44-d late Checked")
+    rig_assert(rig_d.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo-stop", fo_check_json("ok", checked_at=2000L), false, 1L, "gen:1", ""))), "fb44-d late Checked")
     host_sessions::wake()
     let _ = rig_d.http(host_sessions::Command::ListChats)
     rig_assert(rig_d.turn_count() == 1, "fb44-d launch count stays 1 after stop + late Checked(ok), got " + rig_d.turn_count().to_string())
@@ -359,7 +359,7 @@ fn suite_fb44_auth_failover(w : World) -> Unit {
     let _ = rig_e.http(host_sessions::Command::ListChats)
     rig_assert(rig_e.turn_count() == 1, "fb44-e queued message must not spawn concurrent turn, got " + rig_e.turn_count().to_string())
     // Checked(ok) resumes turn 1 -> complete turn 1 -> queued message automatically runs as turn 2!
-    rig_assert(rig_e.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo-msg", fo_check_json("ok", checked_at=2000L), false, 1L, "gen:1"))), "fb44-e Checked(ok)")
+    rig_assert(rig_e.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo-msg", fo_check_json("ok", checked_at=2000L), false, 1L, "gen:1", ""))), "fb44-e Checked(ok)")
     host_sessions::wake()
     let te1_retry = rig_e.wait_turn()
     rig_assert(te1_retry.turn == te1.turn, "fb44-e resumed turn 1 first")
@@ -437,7 +437,7 @@ fn suite_fb44_auth_failover(w : World) -> Unit {
     rig_g.fail_next_start("simulated start failure for A")
     // Latest check ticket for `solo-batch` is 2L (1L from A, 2L from B).
     rig_assert(
-      rig_g.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo-batch", fo_check_json("ok", checked_at=3000L), false, 2L, "gen:1"))),
+      rig_g.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "solo-batch", fo_check_json("ok", checked_at=3000L), false, 2L, "gen:1", ""))),
       "fb44-g Checked(ok)",
     )
     host_sessions::wake()
@@ -545,7 +545,7 @@ fn suite_fb68_restricted(w : World) -> Unit {
     rig_assert(chk_st == 200, "POST /profiles/sh-restricted/check 200")
     rig2.set_profile_status("sh-restricted", fo_check_json("ok"), fo_quota_json("unsupported", 0, checked_at=1700000040000L))
     rig_assert(
-      rig2.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "sh-restricted", fo_check_json("ok", checked_at=1700000053000L), true, 2L, setup_tok_gen))),
+      rig2.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::Checked(0L, "sh-restricted", fo_check_json("ok", checked_at=1700000053000L), true, 2L, setup_tok_gen, ""))),
       "trigger background token_quota begin_probe",
     )
     host_sessions::wake()
