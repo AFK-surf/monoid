@@ -538,3 +538,76 @@ test "parity(vault-rebox-index): previous connection prepared writes and post-ha
   new_db.close()
   p3_wal_cleanup(wdir, wpath)
 }
+
+test "parity(vault-reboxed-bounded): 40 vs 400 carried-save lookup visits 1 pending row and longer-fault retry recovers" {
+  let carried_save_plan_and_count = fn(others : Int) -> (Int, Int) {
+    let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+    rb_make_requests_table(db)
+    let pending_body = "{\"ws\":\"w\",\"id\":\"waiting\",\"session\":\"s\",\"vault\":\"plain\",\"owner\":\"alice@example.test\",\"at\":0,\"item\":\"i\",\"mode\":\"env\",\"status\":\"pending\",\"box\":\"\",\"save\":{\"typed\":false}}"
+    rb_put(db, "w", "waiting", "pending", body=pending_body)
+    for i in 0..<others {
+      let b = "{\"ws\":\"w\",\"id\":\"done-" + i.to_string() + "\",\"session\":\"s\",\"vault\":\"plain\",\"owner\":\"alice@example.test\",\"at\":0,\"item\":\"i\",\"mode\":\"env\",\"status\":\"denied\",\"box\":\"\",\"save\":{\"typed\":false}}"
+      rb_put(db, "w", "done-" + i.to_string(), "denied", body=b)
+    }
+    rb_ok_exec(ensure_vault_use_index_schema(db), "ensure schema")
+    while !rb_step_backfill(db, 64) {}
+    debug_assert(rb_is_complete(db), "rebox index ready")
+    let eqp = match db.all("EXPLAIN QUERY PLAN " + REBOX_READY_SQL, []) { Ok(r) => r; Err(e) => panic(e.message) }
+    for r in eqp {
+      let detail = row_text(r, "detail")
+      debug_assert(!detail.contains("SCAN vault_requests"), "must not scan vault_requests: " + detail)
+    }
+    let actor = rb_new_actor(":memory:")
+    actor.mark_previous_gone()
+    let payload = match base_codec::json_parse("{\"keeper\":{\"boxes\":[],\"held\":[]},\"unsaved\":[[\"waiting\",{\"value\":\"sample\"}]]}") {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    let no_lock = fn(_ws : String) -> Option[lock::LockState] { None }
+    actor.carry_json(payload, no_lock, 1000L)
+    let mut observed_queries = 0
+    let mut observed_vm_steps = 0
+    db.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
+      observed_queries += 1
+      observed_vm_steps += vm_steps
+    }))
+    let _ = actor.reconcile_carried_saves_in_db(db, no_lock)
+    db.set_query_observer(None)
+    let rec = match pending_for_recovery(db) { Ok(r) => r; Err(e) => panic(e.message) }
+    debug_assert(rec.used_ready_index && rec.rows.length() == 1, "ready index visits exactly 1 pending row")
+    let carried_out = actor.carried_json().unwrap_or(base_codec::json_null())
+    let carried_s = base_codec::json_stringify(carried_out)
+    debug_assert(carried_s.contains("alice@example.test"), "unscoped carried save resolved owner: " + carried_s)
+    rb_close_actor(actor)
+    db.close()
+    (observed_queries, observed_vm_steps)
+  }
+  let (q40, s40) = carried_save_plan_and_count(40)
+  let (q400, s400) = carried_save_plan_and_count(400)
+  debug_assert(q40 > 0 && q40 == q400 && s40 > 0 && s400 <= s40 + 40, "40 vs 400 carried-save reconcile is O(1) vm_steps (" + s40.to_string() + " vs " + s400.to_string() + ")")
+
+  // Longer-fault recovery: simulate 3 consecutive transient misses before the late-written request lands on attempt 4.
+  let db2 = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  rb_make_requests_table(db2)
+  let actor2 = rb_new_actor(":memory:")
+  actor2.mark_previous_gone()
+  let payload2 = match base_codec::json_parse("{\"keeper\":{\"boxes\":[],\"held\":[]},\"unsaved\":[[\"late-4\",{\"value\":\"recovered-secret\"}]]}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let no_lock2 = fn(_ws : String) -> Option[lock::LockState] { None }
+  actor2.carry_json(payload2, no_lock2, 1000L)
+  let mut retries = 0
+  let _ = actor2.reconcile_carried_saves_with_retry(db2, no_lock2, fn(attempt : Int) -> Unit {
+    retries += 1
+    if attempt == 3 {
+      let body = "{\"ws\":\"w\",\"id\":\"late-4\",\"session\":\"s\",\"vault\":\"plain\",\"owner\":\"bob@example.test\",\"at\":0,\"item\":\"i\",\"mode\":\"env\",\"status\":\"pending\",\"box\":\"\",\"save\":{\"typed\":false}}"
+      rb_put(db2, "w", "late-4", "pending", body=body)
+    }
+  }, max_attempts=5)
+  debug_assert(retries == 3, "longer-fault recovery retried 3 times and stopped on attempt 4")
+  let out2 = base_codec::json_stringify(actor2.carried_json().unwrap_or(base_codec::json_null()))
+  debug_assert(out2.contains("bob@example.test"), "late-written save recovered owner: " + out2)
+  rb_close_actor(actor2)
+  db2.close()
+}

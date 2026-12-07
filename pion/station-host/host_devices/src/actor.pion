@@ -69,6 +69,7 @@ enum DeviceCommand {
   TouchPhoneGrant(String)
   ThreadChanged(Int64)
   SessionArchived(String, Option[String])
+  ExpirePending(String, String, Bool)
   ReleasePhoneGrants(String, Option[String], Int64, Channel[Result[Int, String]])
   ReaskPhoneGrant(String, String, String, Int64, Channel[Result[String, String]])
   ReleaseDoorTunnel(String, host_runtime::CancelToken)
@@ -128,12 +129,6 @@ enum DeviceCommand {
   RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
   RigOutboxAsyncDone(String, String, ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool)
   RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
-}
-
-fn own_str(s : String) -> String {
-  let sb = StringBuilder()
-  sb.write_string(s)
-  sb.to_string()
 }
 
 pub fn DevicesService::share_phone(
@@ -603,6 +598,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::TouchPhoneGrant(_) => ()
     DeviceCommand::ThreadChanged(_) => ()
     DeviceCommand::SessionArchived(_, _) => ()
+    DeviceCommand::ExpirePending(_, _, _) => ()
     DeviceCommand::ReleasePhoneGrants(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ReaskPhoneGrant(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ReleaseDoorTunnel(_, _) => ()

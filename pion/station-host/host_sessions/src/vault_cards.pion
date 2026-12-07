@@ -158,8 +158,9 @@ fn thread_told(box : Option[host_runtime::Mailbox[Request]], thread : Int64, ent
 
 // secret_list { other_workspaces }: the request kept, its card posted (`#postBrowse`).
 fn VaultRuns::browse(self : VaultRuns, w : World, caller : host_vault::Caller, home : String, args : base_codec::Json) -> Result[String, String] {
-  let asked = self.door.browse(w, caller, home, args)?
-  let words = host_upkeep::config_lang(w, self.door.data)
+  let door = match self.door { Some(d) => d; None => return Err("vault unavailable") }
+  let asked = door.browse(w, caller, home, args)?
+  let words = host_upkeep::config_lang(w, door.data)
   let lines = [words.tr("station.vault.card.browseTitle", [("reason", asked.reason)])]
   if asked.workspace != "" { lines.push(words.tr("station.vault.card.browseWorkspace", [("workspace", asked.workspace)])) }
   let browse = if asked.workspace == "" { base_codec::json_obj([]) } else { base_codec::json_obj([("workspace", base_codec::json_str(asked.workspace))]) }
@@ -181,7 +182,7 @@ fn VaultRuns::browse(self : VaultRuns, w : World, caller : host_vault::Caller, h
       ("browse", browse),
     ])),
   ])
-  let db = match sql_db::Db::attach(self.door.data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
+  let db = match sql_db::Db::attach(door.data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
   let posted = post_request_card(w, db, asked.session, caller.workspace, asked.request, lines.join("\n\n"), base_codec::json_stringify(card), box=Some(self.box))
   db.close()
   let _ = posted?
@@ -191,8 +192,9 @@ fn VaultRuns::browse(self : VaultRuns, w : World, caller : host_vault::Caller, h
 // secret_reask: the very same pending request's card posted again where it stopped waiting (`reask`), never the
 // secret read again, never a different card waiting there displaced.
 fn VaultRuns::reask(self : VaultRuns, _w : World, caller : host_vault::Caller, home : String, id : String) -> Result[String, String] {
-  let db = match sql_db::Db::attach(self.door.data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
-  let out = reask_in(db, caller, home, id.trim(), self.box, cancel=Some(self.door.stop))
+  let door = match self.door { Some(d) => d; None => return Err("vault unavailable") }
+  let db = match sql_db::Db::attach(door.data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
+  let out = reask_in(db, caller, home, id.trim(), self.box, cancel=Some(door.stop))
   db.close()
   out
 }
@@ -365,14 +367,16 @@ fn post_vault_use_card(w : World, door : host_vault::VaultDoor, box : host_runti
 }
 
 fn VaultRuns::use_card(self : VaultRuns, w : World, caller : host_vault::Caller, asked : host_vault::UseAsked) -> Result[String, String] {
-  post_vault_use_card(w, self.door, self.box, caller, asked)
+  let door = match self.door { Some(d) => d; None => return Err("vault unavailable") }
+  post_vault_use_card(w, door, self.box, caller, asked)
 }
 
 // A request decided by a member's app (a route of `/vault/...` that decides one): its card no longer waits, and its
 // chat's agent is told what came of it (`#settle`: `withdrawCard`, `hub.notify`).
 fn VaultRuns::told_decided(self : VaultRuns, w : World, ws : String, id : String, browser_use : Bool = false, browser : Option[host_connects::BrowserVault] = None) -> Unit {
-  let decided = match self.door.decided(ws, id) { Some(d) => d; None => return }
-  let db = match sql_db::Db::attach(self.door.data + "/stillfail.db") { Ok(d) => d; Err(_) => return }
+  let door = match self.door { Some(d) => d; None => return }
+  let decided = match door.decided(ws, id) { Some(d) => d; None => return }
+  let db = match sql_db::Db::attach(door.data + "/stillfail.db") { Ok(d) => d; Err(_) => return }
   match decided.card {
     Some((thread, ts)) => {
       let closed = db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
@@ -385,7 +389,7 @@ fn VaultRuns::told_decided(self : VaultRuns, w : World, ws : String, id : String
   }
   signin_save_decided(w,db,self.box,ws,decided.session,id)
   let notice = if browser_use {
-    match self.install_browser_use(w,ws,id,decided.session,browser) {
+    match self.install_browser_use(w,ws,id,decided.session,browser,stop=Some(host_runtime::CancelToken::new())) {
       Ok(_) => decided.text
       Err(_) => Some("The sign-in request "+id+" was approved, but its state could not be put into this chat's browser. Ask again when the browser is available.")
     }
