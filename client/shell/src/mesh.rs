@@ -15,7 +15,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -29,13 +29,14 @@ const SCOPE_BIND_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct Scopes {
     pub hub: Arc<Hub>,
     scopes: Arc<Mutex<BTreeMap<Scope, Kept>>>,
-    /// Bumped under `self.scopes` on every `clear()`, so an in-flight `configure()` that dropped
-    /// `self.scopes` during `bind()` never re-inserts a scope into cleared state.
-    clear_epoch: AtomicU64,
-    /// Per-scope monotonic revision updated under `self.scopes` on every `configure`, `remove`,
-    /// or `clear`, so an in-flight `configure`/`configure_root` fails closed if that scope was
-    /// removed or superseded while `self.scopes` was released.
-    scope_revs: std::sync::Mutex<BTreeMap<Scope, u64>>,
+    /// Sealed to `true` under `self.scopes` by `clear()`, rejecting both in-flight and queued
+    /// `configure` / `configure_root` calls once the owning endpoint starts closing.
+    closed: AtomicBool,
+    /// Active in-flight `configure` / `configure_root` operations keyed by scope, released on drop
+    /// by `InFlightGuard`. `remove(scope)` drops any entry for `scope` without inserting one for
+    /// unknown scopes, keeping this map bounded by concurrent in-flight operations.
+    in_flight: Arc<std::sync::Mutex<BTreeMap<Scope, u64>>>,
+    next_op_id: AtomicU64,
     changed: tokio::sync::watch::Sender<u64>,
     subscriptions: std::sync::Mutex<BTreeMap<u64, Task>>,
     configure_lock:Mutex<()>,
@@ -48,17 +49,33 @@ pub struct Scopes {
     #[cfg(test)]
     scopes_lock_wait: Arc<tokio::sync::Notify>,
     #[cfg(test)]
+    configure_lock_wait: Arc<tokio::sync::Notify>,
+    #[cfg(test)]
     test_bind_hook: std::sync::Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
     #[cfg(test)]
     test_token_sync_hook: std::sync::Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
 }
 struct Task(tokio::task::JoinHandle<()>);
 impl Drop for Task { fn drop(&mut self) { self.0.abort(); } }
+struct InFlightGuard {
+    map: Arc<std::sync::Mutex<BTreeMap<Scope, u64>>>,
+    scope: Scope,
+    id: u64,
+}
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let mut map = self.map.lock().unwrap();
+        if map.get(&self.scope) == Some(&self.id) {
+            map.remove(&self.scope);
+        }
+    }
+}
 impl Default for Scopes {
     fn default() -> Self {
         Self { hub: Arc::new(Hub::default()), scopes: Arc::new(Mutex::new(BTreeMap::new())),
-            clear_epoch: AtomicU64::new(0),
-            scope_revs: std::sync::Mutex::new(BTreeMap::new()),
+            closed: AtomicBool::new(false),
+            in_flight: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            next_op_id: AtomicU64::new(0),
             changed: tokio::sync::watch::channel(0).0, subscriptions: std::sync::Mutex::new(BTreeMap::new()),
             configure_lock:Mutex::new(()),
             relay_token_lock: Mutex::new(()),
@@ -67,6 +84,8 @@ impl Default for Scopes {
             relay_token: std::sync::Mutex::new(None),
             #[cfg(test)]
             scopes_lock_wait: Arc::new(tokio::sync::Notify::new()),
+            #[cfg(test)]
+            configure_lock_wait: Arc::new(tokio::sync::Notify::new()),
             #[cfg(test)]
             test_bind_hook: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -89,28 +108,30 @@ struct Kept {
 }
 struct Bootstrap { generation:u64, address:EndpointAddr, version:u64, _task:Task }
 
+/// Runs `work` in a detached task and waits up to `limit` for completion. Returning on deadline
+/// leaves the spawned task running to completion instead of dropping `work` mid-flight.
+async fn finish_detached_bounded<F>(work: F, limit: Duration) -> bool
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        work.await;
+        let _ = tx.send(());
+    });
+    tokio::time::timeout(limit, rx).await.is_ok()
+}
+
 /// Closes `endpoint` in a detached task so a deadline stops waiting without dropping
 /// `iroh::Endpoint::close()` mid-drain (which would leave its socket actor unclosed).
 async fn close_endpoint_bounded(endpoint: Endpoint, limit: Duration) {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
-        endpoint.close().await;
-        let _ = tx.send(());
-    });
-    let _ = tokio::time::timeout(limit, rx).await;
+    let _ = finish_detached_bounded(async move { endpoint.close().await; }, limit).await;
 }
 
 async fn close_bound_lane(endpoint: Endpoint, runtime: Runtime) {
     let _ = tokio::join!(
         close_endpoint_bounded(endpoint, SCOPE_CLOSE_TIMEOUT),
-        async move {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            tokio::spawn(async move {
-                runtime.close().await;
-                let _ = tx.send(());
-            });
-            let _ = tokio::time::timeout(SCOPE_CLOSE_TIMEOUT, rx).await;
-        },
+        finish_detached_bounded(async move { runtime.close().await; }, SCOPE_CLOSE_TIMEOUT),
     );
 }
 
@@ -244,14 +265,13 @@ impl Scopes {
     pub(crate) fn scopes_lock_wait(&self) -> Arc<tokio::sync::Notify> {
         self.scopes_lock_wait.clone()
     }
-    fn bump_scope_rev(&self, scope: Scope) -> u64 {
-        let mut revs = self.scope_revs.lock().unwrap();
-        let next = revs.get(&scope).copied().unwrap_or(0).wrapping_add(1);
-        revs.insert(scope, next);
-        next
+    fn register_in_flight(&self, scope: Scope) -> InFlightGuard {
+        let id = self.next_op_id.fetch_add(1, Ordering::Relaxed) + 1;
+        self.in_flight.lock().unwrap().insert(scope, id);
+        InFlightGuard { map: self.in_flight.clone(), scope, id }
     }
-    fn scope_rev(&self, scope: Scope) -> u64 {
-        self.scope_revs.lock().unwrap().get(&scope).copied().unwrap_or(0)
+    fn is_in_flight(&self, guard: &InFlightGuard) -> bool {
+        self.in_flight.lock().unwrap().get(&guard.scope) == Some(&guard.id)
     }
     #[cfg(test)]
     async fn hit_hook(hook: &std::sync::Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>) {
@@ -342,8 +362,11 @@ impl Scopes {
         if peers.iter().map(|p| p.node).collect::<BTreeSet<_>>().len() != peers.len() {
             return Err("duplicate mesh endpoint".into());
         }
-        let (generation, old, epoch, rev) = {
+        let (generation, old, guard) = {
             let mut scopes = self.scopes.lock().await;
+            if self.closed.load(Ordering::SeqCst) {
+                return Err("mesh scopes closed".into());
+            }
             let generation = match scopes.get(&scope) {
                 Some(kept) if kept.binding.transit != transit => kept.binding.generation.checked_add(1).ok_or("mesh generation exhausted")?,
                 Some(kept) => kept.binding.generation,
@@ -380,9 +403,8 @@ impl Scopes {
             if scopes.len() >= 32 {
                 return Err("too many mesh scopes".into());
             }
-            let epoch = self.clear_epoch.load(Ordering::SeqCst);
-            let rev = self.bump_scope_rev(scope);
-            (generation, old, epoch, rev)
+            let guard = self.register_in_flight(scope);
+            (generation, old, guard)
         };
         if let Some(old) = old {
             close_kept(old).await;
@@ -422,7 +444,7 @@ impl Scopes {
                 continue;
             }
             let mut scopes = self.scopes.lock().await;
-            if self.clear_epoch.load(Ordering::SeqCst) != epoch || self.scope_rev(scope) != rev {
+            if self.closed.load(Ordering::SeqCst) || !self.is_in_flight(&guard) {
                 drop(scopes);
                 close_bound_lane(endpoint, runtime).await;
                 return Err("mesh scope removed or cleared".into());
@@ -474,7 +496,11 @@ impl Scopes {
     /// forwarding directories belong to the native scope, across Node handovers.
     pub async fn configure_root(&self, root:&Endpoint, value:&Value)->Result<Value,String> {
         use mesh_transport::global_registration::Registration;
+        if self.closed.load(Ordering::SeqCst) { return Err("mesh scopes closed".into()); }
+        #[cfg(test)]
+        self.configure_lock_wait.notify_waiters();
         let _configure=self.configure_lock.lock().await;
+        if self.closed.load(Ordering::SeqCst) { return Err("mesh scopes closed".into()); }
         let scope=scope(value)?;
         let globals:Vec<Registration>=serde_json::from_value(value.get("globalRelays").cloned().unwrap_or(json!([]))).map_err(|e|e.to_string())?;
         if globals.len()>32 {return Err("too many global mesh relays".into());}
@@ -490,6 +516,7 @@ impl Scopes {
         let answer=self.configure(root.secret_key(),value).await?;
         let need_bootstrap = {
             let mut scopes = self.scopes.lock().await;
+            if self.closed.load(Ordering::SeqCst) { return Err("mesh scopes closed".into()); }
             let kept = scopes.get_mut(&scope).ok_or("mesh scope removed")?;
             kept.runtime.trusted_transit(globals.iter().map(|g| (*g.node.as_bytes(), g.generation)).collect()).await?;
             let obsolete: Vec<_> = kept.bootstraps.iter().filter(|(id, b)| !globals.iter().any(|g| g.node == **id && g.generation == b.generation)).map(|(id, _)| *id).collect();
@@ -499,12 +526,12 @@ impl Scopes {
             }
             kept.runtime.directory_proven(kept.private_peers.iter().cloned().chain(kept.public_peers.values().cloned()).collect(), kept.binding.clone()).await?;
             if !globals.is_empty() && kept.bootstrap_endpoint.is_none() {
-                Some((kept.relays.clone(), self.clear_epoch.load(Ordering::SeqCst), self.scope_rev(scope)))
+                Some((kept.relays.clone(), self.register_in_flight(scope)))
             } else {
                 None
             }
         };
-        let mut scopes = if let Some((relays, epoch, rev)) = need_bootstrap {
+        let mut scopes = if let Some((relays, guard)) = need_bootstrap {
             let (relay_mode, mut token_used) = self.relay_mode_with_token(root.secret_key(), root.secret_key(), &relays);
             let ep = tokio::time::timeout(
                 SCOPE_BIND_TIMEOUT,
@@ -525,7 +552,7 @@ impl Scopes {
                     continue;
                 }
                 let mut scopes = self.scopes.lock().await;
-                if self.clear_epoch.load(Ordering::SeqCst) != epoch || self.scope_rev(scope) != rev || !scopes.contains_key(&scope) {
+                if self.closed.load(Ordering::SeqCst) || !self.is_in_flight(&guard) || !scopes.contains_key(&scope) {
                     drop(scopes);
                     close_endpoint_bounded(ep, SCOPE_CLOSE_TIMEOUT).await;
                     return Err("mesh scope removed".into());
@@ -546,6 +573,7 @@ impl Scopes {
         } else {
             self.scopes.lock().await
         };
+        if self.closed.load(Ordering::SeqCst) { return Err("mesh scopes closed".into()); }
         let kept = scopes.get_mut(&scope).ok_or("mesh scope removed")?;
         let opening=self.bootstrap_opening.clone();
         for global in globals {
@@ -622,7 +650,7 @@ impl Scopes {
         let scope = scope(value)?;
         let removed = {
             let mut scopes = self.scopes.lock().await;
-            self.bump_scope_rev(scope);
+            self.in_flight.lock().unwrap().remove(&scope);
             self.hub.remove(scope);
             let removed = scopes.remove(&scope);
             if removed.is_some() {
@@ -639,8 +667,8 @@ impl Scopes {
         self.subscriptions.lock().unwrap().clear();
         let drained = {
             let mut scopes = self.scopes.lock().await;
-            self.clear_epoch.fetch_add(1, Ordering::SeqCst);
-            self.scope_revs.lock().unwrap().clear();
+            self.closed.store(true, Ordering::SeqCst);
+            self.in_flight.lock().unwrap().clear();
             let drained = std::mem::take(&mut *scopes);
             for &scope in drained.keys() {
                 self.hub.remove(scope);
@@ -924,6 +952,81 @@ mod tests {
         scopes.clear().await;
         assert!(scopes.scopes.lock().await.is_empty());
         assert!(!scopes.hub.contains_scope(scope));
+    }
+
+    #[tokio::test]
+    async fn queued_configure_root_fails_after_clear_and_publishes_nothing() {
+        let scopes = Arc::new(Scopes::default());
+        let root_ep = Endpoint::builder(Minimal)
+            .secret_key(SecretKey::from([48; 32]))
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await
+            .unwrap();
+        let scope_a = [24; 32];
+        let scope_b = [25; 32];
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *scopes.test_bind_hook.lock().unwrap() = Some((entered_tx, release_rx));
+        let cfg_a = json!({"scope": hex::encode(scope_a), "peers": []});
+        let cfg_b = json!({"scope": hex::encode(scope_b), "peers": []});
+        let scopes_a = scopes.clone();
+        let ep_a = root_ep.clone();
+        let task_a = tokio::spawn(async move { scopes_a.configure_root(&ep_a, &cfg_a).await });
+        entered_rx.await.unwrap();
+        // Queue B behind A on `configure_lock` before `clear()` runs.
+        let waiting_b = scopes.configure_lock_wait.notified();
+        tokio::pin!(waiting_b);
+        waiting_b.as_mut().enable();
+        let scopes_b = scopes.clone();
+        let ep_b = root_ep.clone();
+        let task_b = tokio::spawn(async move { scopes_b.configure_root(&ep_b, &cfg_b).await });
+        waiting_b.await;
+        // Let B reach `self.configure_lock.lock().await` before closing.
+        tokio::task::yield_now().await;
+        scopes.clear().await;
+        let _ = release_tx.send(());
+        assert!(task_a.await.unwrap().is_err(), "in-flight configure_root A must fail after clear");
+        assert!(task_b.await.unwrap().is_err(), "queued configure_root B must fail after clear");
+        assert!(scopes.scopes.lock().await.is_empty());
+        assert!(!scopes.hub.contains_scope(scope_a));
+        assert!(!scopes.hub.contains_scope(scope_b));
+        assert!(scopes.in_flight.lock().unwrap().is_empty());
+        root_ep.close().await;
+    }
+
+    #[tokio::test]
+    async fn removing_unknown_scopes_never_grows_in_flight_tracking() {
+        let scopes = Scopes::default();
+        for i in 0..64u8 {
+            let scope = [i; 32];
+            scopes.remove(&json!({"scope": hex::encode(scope)})).await.unwrap();
+        }
+        assert!(scopes.in_flight.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn detached_close_returns_on_deadline_while_background_work_finishes() {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let (finished_tx, mut finished_rx) = tokio::sync::oneshot::channel();
+        let completed = finish_detached_bounded(
+            async move {
+                let _ = started_tx.send(());
+                let _ = release_rx.await;
+                let _ = finished_tx.send(());
+            },
+            Duration::from_millis(20),
+        )
+        .await;
+        assert!(!completed, "caller must return on deadline before slow close finishes");
+        started_rx.await.unwrap();
+        assert!(finished_rx.try_recv().is_err(), "close work must still be blocked on barrier");
+        let _ = release_tx.send(());
+        tokio::time::timeout(Duration::from_secs(2), finished_rx)
+            .await
+            .expect("detached close task must finish after barrier release")
+            .unwrap();
     }
 
     #[tokio::test]
