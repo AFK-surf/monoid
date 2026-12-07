@@ -749,3 +749,54 @@ test "web page: on Windows, a page's script leaving by another scheme asks nothi
     wpt_check(wpt_view_id() == id && !t.views().contains("close \{id}"), at + ": the same view")
   }
 }
+
+///|
+test "web page: on Windows, an inline browser hides the window close button (keeping minimize/maximize and Snap Layouts aligned), restores it on back, and a lone browser window still shows close (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    sfapp::new_run()
+    wpt_last.v = Option::None
+    let src = sffixture::fixture("chat-info")
+    wpt_src.v = Some(src)
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=3, window_corner=8.0, window_inset=true)
+    t.set_frame_period(1000.0 / fps)
+    t.set_window_opens(true)
+    t.set_windows_in_process(true)
+    t.set_window_beside_size(1, 1160.0, 800.0)
+    t.run_for(ui::move_most_ms)
+    wpt_owned(t)
+    let at = "\{fps}fps"
+    // On chat: close button is shown
+    wpt_check(t.query(.Button, label=sf::t("desktop.menu.close")) is Some(_), at + ": close shown on chat")
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    // Inline browser: close button hidden; minimize and maximize stay visible, snap rect matches maximize, no clearance faults
+    wpt_check(t.query(.Button, label=sf::t("desktop.menu.close")) is Option::None, at + ": close hidden on inline browser")
+    wpt_check(t.query(.Button, label=sf::t("desktop.menu.minimize")) is Some(_), at + ": minimize stays shown")
+    match t.query(.Button, label=sf::t("desktop.window.maximize")) {
+      Some(z) => wpt_check(t.window_snap_rect() == z.rect, at + ": snap rect follows maximize button")
+      Option::None => wpt_check(false, at + ": maximize stays shown")
+    }
+    wpt_check(t.window_keys_faults() == [], at + ": inline browser window keys faults " + t.window_keys_faults().join("; "))
+    // Popped out to a lone window: main window shows window_held_node (close restored), lone browser window also shows close
+    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_settle(t)
+    let wid = t.windows_beside()[0].0
+    t.set_window_inset_of(wid, true)
+    t.run_for(ui::move_most_ms)
+    wpt_check(t.query(.Button, label=sf::t("desktop.menu.close")) is Some(_), at + ": main window close restored when popped out")
+    let lone_close = signals::ref_new(false)
+    t.in_window(wid, fn() {
+      lone_close.v = t.query(.Button, label=sf::t("desktop.menu.close")) is Some(_)
+    })
+    wpt_check(lone_close.v, at + ": lone browser window still shows close")
+    // Bring back to main window: close hidden again, then back to chat restores close
+    wpt_check(wpt_tap_in(t, wid, sf::t("web-pages.window.backToMain")), at + ": dock back pressed")
+    wpt_settle(t)
+    wpt_check(t.query(.Button, label=sf::t("desktop.menu.close")) is Option::None, at + ": close hidden again after dock back")
+    sfbase::close_page(.WebPage(wpt_at())) |> ignore
+    wpt_settle(t)
+    wpt_check(t.query(.Button, label=sf::t("desktop.menu.close")) is Some(_), at + ": close restored after leaving inline browser")
+  }
+}

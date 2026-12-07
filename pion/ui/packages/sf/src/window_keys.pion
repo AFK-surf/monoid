@@ -75,32 +75,32 @@ fn window_keys_glass_tint() -> Int64 {
 }
 
 ///|
-/// Reactive context capture for `window_keys_docked`: records the owning window's docked signal when a reactive
+/// Reactive context capture for `window_keys_count`: records the owning window's button-count signal when a reactive
 /// computation is created and restores it around cross-window re-evaluations (and any subtree rebuilt during them).
 /// Single-window hot path hits the 1-entry cache with zero allocation and returns `reactive_context_noop_leave`.
-fn window_keys_docked_capture() -> () -> (() -> Unit) {
-  let sig = window_keys_docked.v
-  match window_keys_docked_enter_cache.v {
+fn window_keys_count_capture() -> () -> (() -> Unit) {
+  let sig = window_keys_count.v
+  match window_keys_count_enter_cache.v {
     Some((cached_sig, cached_enter)) if physical_equal(cached_sig, sig) => return cached_enter
     _ => ()
   }
   let enter = fn() {
-    let prev = window_keys_docked.v
+    let prev = window_keys_count.v
     if physical_equal(prev, sig) {
       return signals::reactive_context_noop_leave
     }
-    window_keys_docked.v = sig
-    fn() { window_keys_docked.v = prev }
+    window_keys_count.v = sig
+    fn() { window_keys_count.v = prev }
   }
-  window_keys_docked_enter_cache.v = Some((sig, enter))
+  window_keys_count_enter_cache.v = Some((sig, enter))
   enter
 }
 
 ///|
-/// Across, the pill holding the buttons: its pad at each end, the buttons 2 apart; in a window whose pill holds 移回主窗口
-/// too (window_keys_node's `dock`, followed), four of them.
+/// Across, the pill holding the buttons: its pad at each end, the buttons 2 apart; follows `window_keys_count` (3
+/// normally, 4 with `dock`, 2 when `show_close` hides `×`).
 pub fn window_keys_w() -> Double {
-  let n = if window_keys_docked.v.get() { 4.0 } else { 3.0 }
+  let n = window_keys_count.v.get().to_double()
   2.0 * window_keys_pill_pad + n * bar_key_side + (n - 1.0) * window_keys_gap
 }
 

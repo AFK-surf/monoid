@@ -8541,14 +8541,14 @@ let window_keys_pill_h : Double = bar_key_side + 2.0 * window_keys_pill_pad
 // origin: window_keys.mbt:57:1:32:32
 let window_keys_gap : Double = 2.0
 
-// Whether the window in place has 移回主窗口 in the pill of its own buttons (window_keys_node's `dock`), kept apart for
-// each window and captured by a reactive context hook so cross-window ticks (e.g. a secondary window's bar re-evaluating
-// while window 0 is active) always read the owning window's docked signal (`window_keys_w`).
-let window_keys_docked : signals::Ref[signals::Signal[Bool]] = signals::ref_new(signals::signal(false, same=fn(a, b) { a == b }))
+// Number of buttons in the window's own pill (window_keys_node: 2 without close, 3 normal, 4 with 移回主窗口), kept
+// apart for each window and captured by a reactive context hook so cross-window ticks (e.g. a secondary window's bar
+// re-evaluating while window 0 is active) always read the owning window's count (`window_keys_w`).
+let window_keys_count : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(3, same=fn(a, b) { a == b }))
 
-let window_keys_docked_enter_cache : signals::Ref[Option[(signals::Signal[Bool], () -> (() -> Unit))]] = signals::ref_new(Option::None)
+let window_keys_count_enter_cache : signals::Ref[Option[(signals::Signal[Int], () -> (() -> Unit))]] = signals::ref_new(Option::None)
 
-let init_window_keys_docked : Unit = {
-  ui::window_kept_ref(window_keys_docked, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
-  signals::register_reactive_context(window_keys_docked_capture)
+let init_window_keys_count : Unit = {
+  ui::window_kept_ref(window_keys_count, fn() { signals::signal(3, same=fn(a, b) { a == b }) })
+  signals::register_reactive_context(window_keys_count_capture)
 }

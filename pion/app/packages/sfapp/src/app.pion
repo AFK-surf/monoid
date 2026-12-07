@@ -1128,7 +1128,21 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       Some(.Chat(r)) => Some(fn() { sfbase::chat_window_take_back(src, r) |> ignore })
       _ => Option::None
     }
-  }, close?=if first { Some(first_window_close) } else { Option::None }, loc="src/sfapp/app.pion@stillfail")
+  }, close?=if first { Some(first_window_close) } else { Option::None }, show_close=fn() { !inline_web_page_shown() }, loc="src/sfapp/app.pion@stillfail")
+}
+
+///|
+/// Whether an inline browser page (`Page::WebPage`) is currently drawn in this shell window (not popped out to a lone
+/// window and not covered by a full-window preview, tab, or sheet), so the window's close button is hidden to avoid
+/// closing still.fail when aiming at the browser bar.
+fn inline_web_page_shown() -> Bool {
+  if sfbase::preview_open() || sfpages::publish_open() || sfbase::tab_full.get() is Some(_) {
+    return false
+  }
+  match sfbase::app.nav.top() {
+    sfbase::Page::WebPage(at) => !sfbase::window_shows(.WebPage(at))
+    _ => false
+  }
 }
 
 ///|
