@@ -1523,7 +1523,9 @@ test("live contract: auth.password signs in as /v1/auth/password takes it, the p
     const secondRefresh = cloud.lastRefresh;
     await untilFile(path.join(dataDir, "accounts"), (text) => text.includes(subOf(SECOND.email)) && text.includes(subOf(REVIEW.email)), core);
     const kept = JSON.parse(accountsKept());
-    assert.equal(kept[0].sub, subOf(SECOND.email), "the one signed in last mounted, first");
+    // (kept after the first, in sign-in order, the first running on beside it: `accounts.ts` `#put`)
+    assert.equal(kept[0].sub, subOf(REVIEW.email), "the one signed in first stays first");
+    assert.equal(kept[1].sub, subOf(SECOND.email), "the one signed in last after it");
     assert.deepEqual(kept.map((a) => a.sub).sort(), [subOf(REVIEW.email), subOf(SECOND.email)].sort(), "both kept");
 
     state.step = "the second account signed out";
