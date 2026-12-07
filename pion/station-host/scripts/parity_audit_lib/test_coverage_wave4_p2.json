@@ -63,6 +63,10 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/pool_model_week_parity_test.pion",
           "test": "parity(pool-repick): unreachable account fallback, healthy over quota-unavailable, and load balancing"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(pool-repick): auth failover from quota-unavailable to healthy, pinned stays on failed"
         }
       ],
       "bugs_fixed": [],

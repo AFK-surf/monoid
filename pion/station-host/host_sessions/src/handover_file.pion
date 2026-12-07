@@ -424,6 +424,7 @@ fn settle_for_handover(w : World, e : SessionEngine, db : sql_db::Db, owner : Tu
       Err(why) => io_eprintln(w, "handover: a turn under way not ended: " + why)
     }
   }
+  settle_auth_recheck_for_handover(w, e, db, owner)
   (handed, told)
 }
 
