@@ -1393,13 +1393,13 @@ fn pm_wide_table_row(tr : sf::DataTableRow, core : settings::Core, show_station_
   }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_manage.pion@stillfail")
   let quota_grp = fn() { quota_grp_sig.get() }
   let name = fn() { profiles_batch_name(row_val()) }
-  let plan = fn() { settings::text(p(), "planText") }
-  let has_plan = fn() { plan() != "" }
+  let plan_tag_c = signals::computed(fn(_) { pl_plan_tag(p()) }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_manage.pion@stillfail")
+  let plan_tag = fn() { plan_tag_c.get() }
   let station_text = fn() { pm_station_name(stations(), settings::text(row_val(), "station")) }
   let why_text_c = signals::computed(fn(_) { if shareable() { "" } else { profiles_batch_why(row_val()) } }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_manage.pion@stillfail")
   let why_text = fn() { why_text_c.get() }
   let has_why = fn() { why_text() != "" }
-  let multi_line_c = signals::computed(fn(_) { has_plan() || has_why() || (show_chips() && sfbase::quota_is_pooled(quota())) }, same=fn(a, b) {
+  let multi_line_c = signals::computed(fn(_) { has_why() || (show_chips() && sfbase::quota_is_pooled(quota())) }, same=fn(a, b) {
     a == b
   }, loc="src/sfpages/profiles_manage.pion@stillfail")
   let multi_line = fn() { multi_line_c.get() }
@@ -1422,7 +1422,7 @@ fn pm_wide_table_row(tr : sf::DataTableRow, core : settings::Core, show_station_
     cb.margin(.By(fn() { if multi_line() { (0.0, pm_first_line_top(cb, 10.0), 0.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfpages/profiles_manage.pion@stillfail")
     |> ignore
   })
-  // Col 1: Account (icon + name, its plan and unshareable note on the lines below)
+  // Col 1: Account (icon + name + inline plan tag / unshareable note)
   tr.cell(fn(mid) {
     mid
     .lines_up(.By(fn() { Some(if multi_line() { .Start } else { .Middle }) }), loc="src/sfpages/profiles_manage.pion@stillfail")
@@ -1441,12 +1441,28 @@ fn pm_wide_table_row(tr : sf::DataTableRow, core : settings::Core, show_station_
     |> ignore
     mid.box(fn(txt) {
       txt.grow(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_manage.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-      let acct_cell = sf::words_node(txt, name, fn() { pm_account_cell_words }, loc="src/sfpages/profiles_manage.pion@stillfail")
-      acct_cell.shrink(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-      sf::tip_node(tips, acct_cell, name, repeats=true) |> ignore
-      txt.show(has_plan, fn(pt) {
-        sf::words_node(pt, plan, fn() { sf::theme().rows.note }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+      txt.box(fn(n) {
+        sf::style_node(n, fn() { pl_name_row() }, loc="src/sfpages/profiles_manage.pion@stillfail")
+        n
+        .width_share(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_manage.pion@stillfail")
+        .fits(.Is(true), loc="src/sfpages/profiles_manage.pion@stillfail")
+        |> ignore
+        let acct_cell = sf::words_node(n, name, fn() { pm_account_cell_words }, loc="src/sfpages/profiles_manage.pion@stillfail")
+        acct_cell.shrink(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+        let acct_tip = fn() {
+          let nm = name()
+          let pl = plan_tag()
+          if pl == "" { nm } else { nm + " · " + pl }
+        }
+        sf::tip_node(tips, acct_cell, acct_tip, repeats=true) |> ignore
+        n.show(at_once=true, fn() { plan_tag() != "" }, fn(a) {
+          a.drops(.Is(pl_drop_plan), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+          sf::row_tag_node(a, plan_tag, loc="src/sfpages/profiles_manage.pion@stillfail")
+        }, loc="src/sfpages/profiles_manage.pion@stillfail")
       }, loc="src/sfpages/profiles_manage.pion@stillfail")
+      |> ignore
       txt.show(has_why, fn(nt) {
         sf::words_node(nt, why_text, fn() { sf::theme().rows.note }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
       }, loc="src/sfpages/profiles_manage.pion@stillfail")
@@ -1644,10 +1660,9 @@ fn pm_narrow_row_block(b : view::View, core : settings::Core, show_station : Boo
   let has_inline_status = fn() { has_inline_status_c.get() }
   let has_why_c = signals::computed(fn(_) { why_text() != "" }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_manage.pion@stillfail")
   let has_why = fn() { has_why_c.get() }
-  let plan_c = signals::computed(fn(_) { settings::text(p(), "planText") }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_manage.pion@stillfail")
-  let plan = fn() { plan_c.get() }
-  let has_plan = fn() { plan() != "" }
-  let has_below_c = signals::computed(fn(_) { show_station || has_plan() || has_inline_status() || has_why() || show_chips() }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_manage.pion@stillfail")
+  let plan_tag_c = signals::computed(fn(_) { pl_plan_tag(p()) }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_manage.pion@stillfail")
+  let plan_tag = fn() { plan_tag_c.get() }
+  let has_below_c = signals::computed(fn(_) { show_station || has_inline_status() || has_why() || show_chips() }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_manage.pion@stillfail")
   let status_words_style = fn() {
     match status_now.get().1 {
       "red" => pm_sub_bad_words
@@ -1709,30 +1724,30 @@ fn pm_narrow_row_block(b : view::View, core : settings::Core, show_station : Boo
             .on_press(toggle_pick)
             |> ignore
             sfbase::provider_mark_node(acct, fn() { mark_c.get() }, pl_logo, loc="src/sfpages/profiles_manage.pion@stillfail")
-            sf::words_node(acct, name, fn() { pm_narrow_name_words }, loc="src/sfpages/profiles_manage.pion@stillfail")
-            .grow(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail")
-            .shrink(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail")
-            .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_manage.pion@stillfail")
+            acct.box(fn(n) {
+              sf::style_node(n, fn() { pl_name_row() }, loc="src/sfpages/profiles_manage.pion@stillfail")
+              n
+              .grow(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_manage.pion@stillfail")
+              .fits(.Is(true), loc="src/sfpages/profiles_manage.pion@stillfail")
+              |> ignore
+              sf::words_node(n, name, fn() { pm_narrow_name_words }, loc="src/sfpages/profiles_manage.pion@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_manage.pion@stillfail")
+              |> ignore
+              n.show(at_once=true, fn() { plan_tag() != "" }, fn(a) {
+                a.drops(.Is(pl_drop_plan), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+                sf::row_tag_node(a, plan_tag, loc="src/sfpages/profiles_manage.pion@stillfail")
+              }, loc="src/sfpages/profiles_manage.pion@stillfail")
+            }, loc="src/sfpages/profiles_manage.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/profiles_manage.pion@stillfail")
           |> ignore
           pm_build_share_action(head_row, core, row_val, row_key, name, shareable, batch, on_edit_one, loading_key, compact=true)
         }, loc="src/sfpages/profiles_manage.pion@stillfail")
         |> ignore
-        // Line 2: the account's plan (its subscription tier), where known.
-        col.show(at_once=true, has_plan, fn(pbox) {
-          pbox
-          .padding(.Is((0.0, 0.0, 6.0, 0.0)), loc="src/sfpages/profiles_manage.pion@stillfail")
-          .width_share(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail")
-          .alpha(.By(fn() { if selectable() { 1.0 } else { pl_away } }), loc="src/sfpages/profiles_manage.pion@stillfail")
-          .on_press(toggle_pick)
-          |> ignore
-          sf::words_node(pbox, plan, fn() { pm_narrow_meta_words }, loc="src/sfpages/profiles_manage.pion@stillfail")
-          .shrink(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail")
-          .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_manage.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/profiles_manage.pion@stillfail")
-        // Line 3: station name and/or non-chip status, flush-left under the provider mark (separate nodes, no `·`).
+        // Line 2: station name and/or non-chip status, flush-left under the provider mark (separate nodes, no `·`).
         if show_station {
           col.box(fn(meta) {
             meta
@@ -1782,7 +1797,7 @@ fn pm_narrow_row_block(b : view::View, core : settings::Core, show_station : Boo
           |> ignore
           sf::words_node(wbox, why_text, fn() { pm_narrow_why_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
         }, loc="src/sfpages/profiles_manage.pion@stillfail")
-        // Line 4: group-aligned compact quota micro-capsules flush-left under the provider mark.
+        // Line 3: group-aligned compact quota micro-capsules flush-left under the provider mark.
         // A station can go offline between quota updates. Keep one chip row per reusable account
         // block so its next online update reuses the chips with the block's current account.
         col.pick_kept(show_chips, at_once=true, keeps=true, keeps_max=1, keep_if=fn(on) { on }, fn(qbox, has_quota) {

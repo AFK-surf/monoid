@@ -4497,18 +4497,31 @@ fn accounts_patch_cc_2(v : codec::Json, en : Bool, wh : Array[String]) -> codec:
 }
 
 ///|
-test "profiles_manage rows say each account's plan on its own line under the name, wide and narrow" {
-  let below = fn(t : ui::Tester, at : String) {
+test "profiles_manage rows show each account's plan inline beside its name, wide and narrow" {
+  let inline_beside = fn(t : ui::Tester, at : String) {
     match (t.find("Claude 主账号"), t.find("Max 20x")) {
-      (Some((_, ny)), Some((_, py))) => if !(py > ny + 8.0) { panic("\{at}: the plan is on the line under the name: name at \{ny}, plan at \{py}") }
+      (Some((nx, ny)), Some((px, py))) => {
+        let dy = if py >= ny { py - ny } else { ny - py }
+        if !(dy < 6.0 && px > nx) {
+          panic("\{at}: the plan sits inline to the right of the name: name=(\{nx},\{ny}), plan=(\{px},\{py})")
+        }
+      }
       _ => panic("\{at}: the row shows the account's name and its plan")
     }
-    if !(t.find("Claude 主账号 · Max 20x") is Option::None) { panic("\{at}: the plan is not joined to the name") }
+    if !(t.find("Claude 主账号 · Max 20x") is Option::None) { panic("\{at}: the plan uses its own tag, not joined to the name") }
+    let faults = t.audit()
+    if faults.length() != 0 { panic("\{at}: audit faults: " + settings::join(faults, "; ")) }
   }
   let t = setting_tester(.ProfilesManage(""), 900.0, platform=0, h=800.0, mode="settings-profiles-manage")
   t.run_for(ui::move_most_ms)
-  below(t, "wide")
-  let tn = setting_tester(.ProfilesManage(""), 360.0, platform=2, h=800.0, mode="settings-profiles-manage")
+  inline_beside(t, "wide")
+  let tn = setting_tester(.ProfilesManage(""), 390.0, platform=2, h=844.0, mode="settings-profiles-manage")
   tn.run_for(ui::move_most_ms)
-  below(tn, "narrow")
+  inline_beside(tn, "narrow")
+  // On a very tight mobile viewport, the plan tag drops via pl_drop_plan so the account name stays readable.
+  let tight = setting_tester(.ProfilesManage(""), 260.0, platform=2, h=844.0, mode="settings-profiles-manage")
+  tight.run_for(ui::move_most_ms)
+  if !(tight.find("Claude 主账号") is Some(_)) { panic("tight: account name stays visible when plan drops") }
+  let tight_faults = tight.audit()
+  if tight_faults.length() != 0 { panic("tight: audit faults: " + settings::join(tight_faults, "; ")) }
 }
