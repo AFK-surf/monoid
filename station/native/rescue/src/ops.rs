@@ -962,6 +962,243 @@ fn resolve_windows_station_task(data_dir: &Path) -> String {
     }
 }
 
+/// The launcher's own pipe by its pid (run/station.json's): station/native/launcher/src/run_windows.rs `control_pipe`,
+/// which only this user may open and takes one `{"op":…}` a line (as `install-windows.ts` `Ask` and the station's
+/// `askLauncher` write it).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn launcher_pipe(pid: u32) -> String {
+    format!(r"\\.\pipe\stillfail-launcher-{pid}")
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn launcher_ask_line(op: &str) -> String {
+    format!("{}\n", json!({ "op": op }))
+}
+
+/// Whether a process image is the station's launcher (`stillfail-station.exe`, or `stillfail-station-w.exe` that
+/// runs it with no window: launcher/src/hidden.rs), as `station/src/platform/windows.ts` `isLauncher` takes it.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn is_launcher_image(path: &str) -> bool {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
+    matches!(name.as_str(), "stillfail-station.exe" | "stillfail-station-w.exe")
+}
+
+/// The launcher's pid run/station.json names (`launcher/src/data.rs` `station_json`): a positive one not this process.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn launcher_pid_in(station: Option<&Value>) -> Option<u32> {
+    let pid = station?.get("pid")?.as_u64()?;
+    u32::try_from(pid).ok().filter(|p| *p > 0 && *p != std::process::id())
+}
+
+/// Where the release has its windowless launcher (launcher/src/run_windows.rs `LAUNCHER_IN_APP`'s `-w` beside it),
+/// started as the logon task starts it (`install-windows.ts`: `run --app <data>\app --data <data>`).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_launcher_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("app").join("mesh").join("target").join("release").join("stillfail-station-w.exe")
+}
+
+/// Whether the station's launcher runs, as run/station.json and the process of its pid say.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+enum LauncherSeen {
+    /// It runs, its image checked: it may be asked on its pipe, never ended from here.
+    Running(u32),
+    /// None runs (no station.json, its pid gone or another program's now): one may be started.
+    NotRunning(String),
+    /// Cannot be told (its image unreadable): neither asked nor started.
+    Unknown(String),
+}
+
+/// What a Windows restart does to the machine (`windows_restart`), apart from deciding it: the real one, or a test's.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+trait WindowsStation {
+    fn launcher(&self) -> LauncherSeen;
+    /// `line` written on the launcher's pipe (`launcher_pipe`), within a short deadline.
+    async fn ask_launcher(&self, pid: u32, line: &str) -> Result<(), String>;
+    /// `schtasks <sub> /TN <task>`: its exit code, stdout and stderr.
+    async fn schtasks(&self, sub: &str) -> Result<(Option<i32>, String, String), String>;
+    /// The release's windowless launcher started (`windows_launcher_in`): its pid and program.
+    fn start_launcher(&self) -> Result<(u32, String), String>;
+}
+
+/// `control.service restart` on Windows, whichever way the station runs (the logon task, started by the app, by hand):
+/// 1. the launcher run/station.json names, checked to run and to be the launcher, asked to hand over on its own pipe
+///    (a new station started beside the one serving, which goes once it is up: as an update hands over);
+/// 2. else the logon task ended and run again (the way from before);
+/// 3. else, only where no launcher runs at all, the release's own started as the task would start it.
+///
+/// A launcher that runs but neither hears its pipe nor is the task's is never ended here (what started it, to start
+/// it again, is not known): every way tried and why it failed is said instead.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+async fn windows_restart<S: WindowsStation>(station: &S, task: &str) -> Result<Value, String> {
+    let mut tried: Vec<String> = vec![];
+    let seen = station.launcher();
+    match &seen {
+        LauncherSeen::Running(pid) => match station.ask_launcher(*pid, &launcher_ask_line("handover")).await {
+            Ok(()) => {
+                return Ok(json!({
+                    "backend": "windows-launcher-pipe",
+                    "action": "restart",
+                    "op": "handover",
+                    "pid": pid,
+                    "pipe": launcher_pipe(*pid),
+                }));
+            }
+            Err(e) => tried.push(format!("launcher pipe {}: {e}", launcher_pipe(*pid))),
+        },
+        LauncherSeen::NotRunning(why) | LauncherSeen::Unknown(why) => tried.push(format!("launcher: {why}")),
+    }
+    let _ = station.schtasks("/End").await;
+    match station.schtasks("/Run").await {
+        Ok((Some(0), stdout, stderr)) => {
+            return Ok(json!({
+                "backend": "windows-schtasks",
+                "task": task,
+                "action": "restart",
+                "exitCode": 0,
+                "stdout": stdout,
+                "stderr": stderr,
+                "tried": tried,
+            }));
+        }
+        Ok((code, stdout, stderr)) => {
+            let said = if stderr.trim().is_empty() { stdout.trim().to_string() } else { stderr.trim().to_string() };
+            tried.push(format!("schtasks /Run /TN \"{task}\": exit {}: {said}", code.map_or("none".to_string(), |c| c.to_string())));
+        }
+        Err(e) => tried.push(e),
+    }
+    match &seen {
+        LauncherSeen::NotRunning(_) => match station.start_launcher() {
+            Ok((pid, program)) => {
+                return Ok(json!({
+                    "backend": "windows-launcher-start",
+                    "action": "restart",
+                    "pid": pid,
+                    "program": program,
+                    "tried": tried,
+                }));
+            }
+            Err(e) => tried.push(format!("launcher start: {e}")),
+        },
+        LauncherSeen::Running(pid) => tried.push(format!("launcher pid {pid} still runs: not ended here, as what started it is not known")),
+        LauncherSeen::Unknown(_) => tried.push("whether a launcher runs is not known: none started here".to_string()),
+    }
+    Err(format!("station not restarted: {}", tried.join("; ")))
+}
+
+#[cfg(target_os = "windows")]
+struct RealWindowsStation {
+    data_dir: PathBuf,
+    task: String,
+}
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// How long the launcher's pipe may take to be opened and written (it reads on a thread of its own: run_windows.rs
+/// `take_asks`); one that does not is taken for gone.
+#[cfg(target_os = "windows")]
+const LAUNCHER_ASK_WITHIN: Duration = Duration::from_secs(2);
+
+/// The image of process `pid` (`QueryFullProcessImageNameW`).
+#[cfg(target_os = "windows")]
+fn process_image(pid: u32) -> Result<String, String> {
+    type Handle = *mut std::ffi::c_void;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn QueryFullProcessImageNameW(process: Handle, flags: u32, name: *mut u16, size: *mut u32) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+        fn GetLastError() -> u32;
+    }
+    // SAFETY: a handle opened here, read into a buffer of the size given, closed before return.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return Err(format!("cannot open pid {pid} (error {})", GetLastError()));
+        }
+        let mut buf = vec![0u16; 32768];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut size);
+        let err = GetLastError();
+        CloseHandle(h);
+        if ok == 0 {
+            return Err(format!("cannot read the image of pid {pid} (error {err})"));
+        }
+        Ok(String::from_utf16_lossy(&buf[..size as usize]))
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl WindowsStation for RealWindowsStation {
+    fn launcher(&self) -> LauncherSeen {
+        let station = read_json_bounded(&self.data_dir.join("run").join("station.json"), 64 * 1024);
+        let Some(pid) = launcher_pid_in(station.as_ref()) else {
+            return LauncherSeen::NotRunning("no launcher pid in run/station.json".to_string());
+        };
+        if !pid_alive(pid as i32) {
+            return LauncherSeen::NotRunning(format!("pid {pid} of run/station.json is not running"));
+        }
+        match process_image(pid) {
+            Ok(image) if is_launcher_image(&image) => LauncherSeen::Running(pid),
+            Ok(image) => LauncherSeen::NotRunning(format!("pid {pid} of run/station.json is {image} now, not the launcher")),
+            Err(e) => LauncherSeen::Unknown(e),
+        }
+    }
+
+    async fn ask_launcher(&self, pid: u32, line: &str) -> Result<(), String> {
+        let pipe = launcher_pipe(pid);
+        let line = line.to_string();
+        let asked = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let mut f = OpenOptions::new().write(true).open(&pipe)?;
+            f.write_all(line.as_bytes())?;
+            f.flush()
+        });
+        match tokio::time::timeout(LAUNCHER_ASK_WITHIN, asked).await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(e))) => Err(e.to_string()),
+            Ok(Err(e)) => Err(format!("ask failed: {e}")),
+            Err(_) => Err(format!("not answered within {} s", LAUNCHER_ASK_WITHIN.as_secs())),
+        }
+    }
+
+    async fn schtasks(&self, sub: &str) -> Result<(Option<i32>, String, String), String> {
+        let out = Command::new("schtasks")
+            .args([sub, "/TN", &self.task])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .await
+            .map_err(|e| format!("schtasks {sub} failed: {e}"))?;
+        Ok((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
+    }
+
+    fn start_launcher(&self) -> Result<(u32, String), String> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        let program = windows_launcher_in(&self.data_dir);
+        // (a file of the release's, never a link or a reparse point another put there)
+        match fs::symlink_metadata(&program) {
+            Ok(m) if m.is_file() => {}
+            Ok(_) => return Err(format!("{} is not a plain file", program.display())),
+            Err(e) => return Err(format!("{}: {e}", program.display())),
+        }
+        let child = std::process::Command::new(&program)
+            .arg("run")
+            .arg("--app")
+            .arg(self.data_dir.join("app"))
+            .arg("--data")
+            .arg(&self.data_dir)
+            .current_dir(&self.data_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+            .spawn()
+            .map_err(|e| format!("{}: {e}", program.display()))?;
+        Ok((child.id(), program.display().to_string()))
+    }
+}
+
 fn find_rollback_target(data: &Path) -> Option<PathBuf> {
     let canonical = data.join("app.old");
     if canonical.is_dir() && !canonical.join("OVERRIDE").exists() {
@@ -998,7 +1235,6 @@ async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, Str
     }
     #[cfg(target_os = "windows")]
     {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let task = resolve_windows_station_task(&ctx.data_dir);
         let run_schtasks = |sub: &str| {
             let task_name = task.clone();
@@ -1013,16 +1249,8 @@ async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, Str
             }
         };
         if action == "restart" {
-            let _ = run_schtasks("/End").await;
-            let out = run_schtasks("/Run").await?;
-            return Ok(json!({
-                "backend": "windows-schtasks",
-                "task": task,
-                "action": action,
-                "exitCode": out.status.code(),
-                "stdout": String::from_utf8_lossy(&out.stdout),
-                "stderr": String::from_utf8_lossy(&out.stderr),
-            }));
+            let station = RealWindowsStation { data_dir: ctx.data_dir.clone(), task: task.clone() };
+            return windows_restart(&station, &task).await;
         }
         let sub = match action {
             "status" => "/Query",
@@ -1643,4 +1871,127 @@ mod tests {
         let _ = fs::remove_dir_all(&dir2);
         let _ = fs::remove_dir_all(&dir3);
     }
+
+    /// A Windows machine as a restart finds it (`windows_restart`), and what was done to it.
+    struct FakeWindows {
+        seen: LauncherSeen,
+        pipe: Result<(), String>,
+        run: Result<(Option<i32>, String, String), String>,
+        start: Result<(u32, String), String>,
+        did: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl FakeWindows {
+        fn new(seen: LauncherSeen) -> FakeWindows {
+            FakeWindows {
+                seen,
+                pipe: Ok(()),
+                run: Ok((Some(0), "SUCCESS".into(), String::new())),
+                start: Ok((4242, r"C:\Users\a\.stillfail\app\mesh\target\release\stillfail-station-w.exe".into())),
+                did: std::sync::Mutex::new(vec![]),
+            }
+        }
+        fn did(&self) -> Vec<String> {
+            self.did.lock().unwrap().clone()
+        }
+    }
+
+    impl WindowsStation for FakeWindows {
+        fn launcher(&self) -> LauncherSeen {
+            self.seen.clone()
+        }
+        async fn ask_launcher(&self, pid: u32, line: &str) -> Result<(), String> {
+            self.did.lock().unwrap().push(format!("pipe {} {}", launcher_pipe(pid), line.trim_end()));
+            assert!(line.ends_with('\n'), "one line");
+            self.pipe.clone()
+        }
+        async fn schtasks(&self, sub: &str) -> Result<(Option<i32>, String, String), String> {
+            self.did.lock().unwrap().push(format!("schtasks {sub}"));
+            if sub == "/Run" { self.run.clone() } else { Ok((Some(0), String::new(), String::new())) }
+        }
+        fn start_launcher(&self) -> Result<(u32, String), String> {
+            self.did.lock().unwrap().push("start".into());
+            self.start.clone()
+        }
+    }
+
+    #[test]
+    fn the_launcher_is_asked_as_its_pipe_reads_and_by_the_pid_station_json_names() {
+        assert_eq!(launcher_pipe(46180), r"\\.\pipe\stillfail-launcher-46180");
+        assert_eq!(launcher_ask_line("handover"), "{\"op\":\"handover\"}\n");
+        assert!(is_launcher_image(r"C:\Users\a\.stillfail\app\mesh\target\release\stillfail-station.exe"));
+        assert!(is_launcher_image(r"C:\X\STILLFAIL-STATION-W.EXE"));
+        assert!(!is_launcher_image(r"C:\Program Files\nodejs\node.exe"));
+        assert!(!is_launcher_image(r"C:\X\stillfail-station-pion.exe"));
+        assert!(!is_launcher_image(r"C:\stillfail-station.exe\evil.exe"));
+        assert_eq!(launcher_pid_in(Some(&json!({ "pid": 46180, "startedAt": 1 }))), Some(46180));
+        assert_eq!(launcher_pid_in(Some(&json!({ "pid": 0 }))), None);
+        assert_eq!(launcher_pid_in(Some(&json!({ "pid": -3 }))), None);
+        assert_eq!(launcher_pid_in(Some(&json!({ "pid": "46180" }))), None);
+        assert_eq!(launcher_pid_in(Some(&json!({ "pid": u64::from(u32::MAX) + 1 }))), None);
+        assert_eq!(launcher_pid_in(Some(&json!({ "pid": std::process::id() }))), None, "never this process");
+        assert_eq!(launcher_pid_in(None), None);
+        let data = Path::new("/d");
+        assert_eq!(windows_launcher_in(data), Path::new("/d/app/mesh/target/release/stillfail-station-w.exe"));
+    }
+
+    #[tokio::test]
+    async fn a_windows_restart_asks_the_running_launcher_to_hand_over_first() {
+        let w = FakeWindows::new(LauncherSeen::Running(46180));
+        let out = windows_restart(&w, "still.fail station").await.unwrap();
+        assert_eq!(out["backend"], "windows-launcher-pipe");
+        assert_eq!((out["pid"].as_u64(), out["op"].as_str()), (Some(46180), Some("handover")));
+        assert_eq!(w.did(), [r#"pipe \\.\pipe\stillfail-launcher-46180 {"op":"handover"}"#]);
+    }
+
+    #[tokio::test]
+    async fn a_launcher_that_does_not_hear_falls_back_to_the_logon_task() {
+        let mut w = FakeWindows::new(LauncherSeen::Running(46180));
+        w.pipe = Err("All pipe instances are busy. (os error 231)".into());
+        let out = windows_restart(&w, "still.fail station").await.unwrap();
+        assert_eq!((out["backend"].as_str(), out["exitCode"].as_i64()), (Some("windows-schtasks"), Some(0)));
+        assert!(out["tried"][0].as_str().unwrap().contains("os error 231"));
+        assert_eq!(&w.did()[1..], ["schtasks /End", "schtasks /Run"]);
+    }
+
+    #[tokio::test]
+    async fn a_running_launcher_outside_the_task_is_never_ended_and_every_way_is_said() {
+        let mut w = FakeWindows::new(LauncherSeen::Running(46180));
+        w.pipe = Err("The system cannot find the file specified. (os error 2)".into());
+        w.run = Ok((Some(1), String::new(), "ERROR: The system cannot find the file specified.\r\n".into()));
+        let err = windows_restart(&w, "still.fail station").await.unwrap_err();
+        assert!(err.contains(r"launcher pipe \\.\pipe\stillfail-launcher-46180: The system cannot find the file specified. (os error 2)"), "{err}");
+        assert!(err.contains("schtasks /Run /TN \"still.fail station\": exit 1: ERROR: The system cannot find the file specified."), "{err}");
+        assert!(err.contains("launcher pid 46180 still runs"), "{err}");
+        assert!(!w.did().contains(&"start".to_string()), "no second launcher beside one that runs");
+    }
+
+    #[tokio::test]
+    async fn with_no_launcher_and_no_task_the_releases_own_is_started() {
+        let mut w = FakeWindows::new(LauncherSeen::NotRunning("pid 46180 of run/station.json is not running".into()));
+        w.run = Err("schtasks /Run failed: program not found".into());
+        let out = windows_restart(&w, "still.fail station").await.unwrap();
+        assert_eq!((out["backend"].as_str(), out["pid"].as_u64()), (Some("windows-launcher-start"), Some(4242)));
+        assert_eq!(out["tried"].as_array().unwrap().len(), 2);
+        assert_eq!(w.did(), ["schtasks /End", "schtasks /Run", "start"], "no pipe asked of a launcher that is not there");
+        // The task there: it starts the station, nothing started here.
+        let w = FakeWindows::new(LauncherSeen::NotRunning("no launcher pid in run/station.json".into()));
+        assert_eq!(windows_restart(&w, "t").await.unwrap()["backend"], "windows-schtasks");
+        assert!(!w.did().contains(&"start".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_launcher_that_cannot_be_told_is_neither_asked_nor_started_beside() {
+        let mut w = FakeWindows::new(LauncherSeen::Unknown("cannot open pid 46180 (error 5)".into()));
+        w.run = Ok((Some(1), "".into(), "ERROR: Access is denied.".into()));
+        let err = windows_restart(&w, "t").await.unwrap_err();
+        assert!(err.contains("launcher: cannot open pid 46180 (error 5)") && err.contains("Access is denied") && err.contains("none started here"), "{err}");
+        assert_eq!(w.did(), ["schtasks /End", "schtasks /Run"]);
+        let mut w = FakeWindows::new(LauncherSeen::NotRunning("gone".into()));
+        w.run = Ok((None, "".into(), "".into()));
+        w.start = Err(r"C:\d\app\mesh\target\release\stillfail-station-w.exe: not found".into());
+        let err = windows_restart(&w, "t").await.unwrap_err();
+        assert!(err.contains("exit none") && err.contains("launcher start: ") && err.contains("not found"), "{err}");
+    }
+
 }

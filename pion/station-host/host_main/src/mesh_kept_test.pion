@@ -1,0 +1,51 @@
+// Tests of mesh_kept.pion: the mesh actor started again after a failure, with its backoff, and never after a stop.
+
+test "mesh actor backoff doubles from 1 s to 30 s at most" {
+  debug_assert(mesh_again_ms(1) == 1000L, "first")
+  debug_assert(mesh_again_ms(2) == 2000L, "second")
+  debug_assert(mesh_again_ms(3) == 4000L, "third")
+  debug_assert(mesh_again_ms(5) == 16000L, "fifth")
+  debug_assert(mesh_again_ms(6) == 30000L, "capped")
+  debug_assert(mesh_again_ms(100) == 30000L, "stays capped")
+}
+
+test "a mesh actor that fails while the station runs is started again and runs on" {
+  let runs : Array[Int] = []
+  let waits : Array[Int64] = []
+  let said : Array[String] = []
+  let res = keep_mesh_running(
+    fn(n : Int) -> Result[Unit, String] {
+      runs.push(n)
+      if n < 3 { Err("poll failed") } else { Ok(()) }
+    },
+    fn() -> Bool { false },
+    fn(ms : Int64) -> Bool { waits.push(ms); true },
+    fn(why : String, ms : Int64) -> Unit { said.push(why + " " + ms.to_string()) },
+  )
+  debug_assert(res is Ok(_), "ends as told once it ran")
+  debug_assert(runs.length() == 4 && runs[0] == 0 && runs[3] == 3, "run again until it ends as told")
+  debug_assert(waits.length() == 3 && waits[0] == 1000L && waits[1] == 2000L && waits[2] == 4000L, "a doubling backoff")
+  debug_assert(said.length() == 3 && said[0] == "poll failed 1000", "each failure said")
+}
+
+test "a stop ends a mesh actor's backoff at once, and none is started after it" {
+  let runs : Array[Int] = []
+  let stopped : Array[Bool] = []
+  let res = keep_mesh_running(
+    fn(n : Int) -> Result[Unit, String] { runs.push(n); Err("poll failed") },
+    fn() -> Bool { stopped.length() > 0 },
+    fn(_ms : Int64) -> Bool { stopped.push(true); false },
+    fn(_why : String, _ms : Int64) -> Unit { () },
+  )
+  debug_assert(res is Err(_), "the failure it stopped on is its result")
+  debug_assert(runs.length() == 1, "not started again once stopped")
+  let runs2 : Array[Int] = []
+  let waits2 : Array[Int64] = []
+  let res2 = keep_mesh_running(
+    fn(n : Int) -> Result[Unit, String] { runs2.push(n); Err("poll failed") },
+    fn() -> Bool { true },
+    fn(ms : Int64) -> Bool { waits2.push(ms); true },
+    fn(_why : String, _ms : Int64) -> Unit { () },
+  )
+  debug_assert(res2 is Err(_) && runs2.length() == 1 && waits2.length() == 0, "stopping already: no wait, no run again")
+}

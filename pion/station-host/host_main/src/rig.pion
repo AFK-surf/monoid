@@ -305,7 +305,7 @@ fn serve_rig(
   scope(w, fn(owners : Scope) -> Unit {
     let mut read_indexes_bg : Option[host_sessions::ReadIndexBuilder] = None
     spawn(owners, fn() -> Unit {
-      match host_mesh::run_mesh_actor(w, cfg, mesh, mesh_ready) { Err(e) => host_upkeep::station_log_error(w, "mesh", "mesh actor failed", [("error", base_codec::json_str(e))]); Ok(_) => () }
+      match run_mesh_actor_kept(w, cfg, mesh, mesh_ready) { Err(e) => host_upkeep::station_log_error(w, "mesh", "mesh actor failed", [("error", base_codec::json_str(e))]); Ok(_) => () }
     })
     if mesh_ready.recv() == Some(true) {
       let dev_cfg = host_devices::DevicesConfig::{ db_path: data + "/stillfail.db", home_workspace: home_ws, self_pid: getpid() }
@@ -406,7 +406,7 @@ fn serve_rig(
     match read_indexes_bg { Some(b) => b.stop(); None => () }
     host_runtime::cancel(shell_stop)
     host_sessions::wake()
-    mesh.stop()
+    mesh_stop(mesh)
   })
   match dev_handle { Some(d) => d.release(w); None => () }
   mesh.release(w)
