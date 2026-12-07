@@ -353,14 +353,25 @@ fn ClientCore::station_stream_opened(
       return
     }
     self.vault.opening_read.remove(st)
-    let had_person = self.vault.opening_person.get(st) == Some(open_seq)
-    if had_person {
-      self.vault.opening_person.remove(st)
+    // (a `person` event told while the vault was read: judged now, `personToldRead`, its key noted only as it is read)
+    let told = match self.vault.opening_person.get(st) {
+      Some((seq, data, again)) => {
+        self.vault.opening_person.remove(st)
+        if seq == open_seq { Some((data, again)) } else { None }
+      }
+      None => None
     }
     // The vault read uses workspace authorization. Start personal sync with its current fence
     // when the vault read ends, even if the workspace entered safe mode in the meantime.
     if self.account_epoch == open_epoch && self.station_transport_of(st).is_some() && self.adb_owner_at(st).is_some() {
-      self.personal_read_soon(Some(st), join=!had_person)
+      let key = match told {
+        Some((data, again)) => self.personal_told_read(st, data, again)
+        None => None
+      }
+      match key {
+        Some(k) => self.personal_told_key(st, k)
+        None => self.personal_read_soon(Some(st), join=true)
+      }
     }
   }
   if resumed && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {
@@ -480,9 +491,7 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     // (and then only where what it says is not the head pinned here, read once this run for what it says: `personToldRead`)
     if !(again && self.personal_read_since(st)) {
       match self.vault.opening_read.get(st) {
-        Some(seq) => if self.personal_told_read(st, data, again).is_some() {
-          self.vault.opening_person.set(st, seq)
-        }
+        Some(seq) => self.vault.opening_person.set(st, (seq, data, again))
         None => self.personal_told(st, data, again)
       }
     }

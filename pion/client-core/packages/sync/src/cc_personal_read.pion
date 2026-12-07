@@ -1104,7 +1104,9 @@ pub fn ClientCore::personal_read_soon(self : ClientCore, at : Option[String], jo
               }
             }, join=true, cloud=false)
           }
-          if !self.personal_local_work() {
+          // (the cloud asked once a run only once a station of theirs is known: `known`, none as the account is known
+          // before its workspaces' rosters)
+          if !self.personal_local_work() && self.personal_stations().length() > 0 {
             self.personal_cloud_hint(fence)
           }
         }

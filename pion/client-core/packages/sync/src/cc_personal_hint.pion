@@ -98,7 +98,12 @@ fn ClientCore::personal_cloud_hint(self : ClientCore, fence : PersonalFence) -> 
   }
   st.cloud_hinted = true
   if self.person_lock_entries.length() > 0 {
-    self.personal_pull_cloud(fence.sub)
+    // (one the cloud did not answer: asked again by the next read, as `#checkCloudHint`'s `again`)
+    self.personal_pull_cloud(fence.sub, fn() -> Unit {
+      if self.personal_fence_broken(fence).is_none() {
+        st.cloud_hinted = false
+      }
+    })
     return
   }
   let may = fn() -> Bool { self.personal_fence_broken(fence).is_none() }
@@ -130,14 +135,14 @@ fn ClientCore::personal_cloud_hint(self : ClientCore, fence : PersonalFence) -> 
 
 /// The cloud's copy of the lock pinned read (`personal_lock_notified`'s pull, one at a time, once more for what came
 /// meanwhile).
-fn ClientCore::personal_pull_cloud(self : ClientCore, sub : String) -> Unit {
+fn ClientCore::personal_pull_cloud(self : ClientCore, sub : String, refused : () -> Unit) -> Unit {
   if self.lock_writes.person_pulling {
     self.lock_writes.person_again = true
     return
   }
   self.lock_writes.person_pulling = true
   self.lock_writes.person_again = false
-  self.pull_person_lock(sub)
+  self.pull_person_lock(sub, refused=refused)
 }
 
 /// The cloud said the person keeps no lock, their Hub's stations not read (`noneSaid`): pre-registered at those of them
@@ -192,9 +197,20 @@ pub fn ClientCore::personal_told(self : ClientCore, addr : String, data : base_c
   if self.lock_writes.personal_host.is_none() || self.membership.effective_sub().length() == 0 || self.membership.is_unauthenticated() {
     return
   }
-  let key = match self.personal_told_read(addr, data, again) {
-    Some(k) => k
-    None => return
+  match self.personal_told_read(addr, data, again) {
+    Some(k) => self.personal_told_key(addr, k)
+    None => ()
+  }
+}
+
+/// The read of station `addr` a `person` event asked (`personal_told_read`'s `key`), the key let go of again where the
+/// read failed.
+fn ClientCore::personal_told_key(self : ClientCore, addr : String, key : String) -> Unit {
+  if self.lock_writes.personal_host.is_none() || self.membership.effective_sub().length() == 0 || self.membership.is_unauthenticated() {
+    if key.length() > 0 {
+      self.lock_writes.personal.person_told.remove(key)
+    }
+    return
   }
   let fence = self.personal_fence()
   let told = self.lock_writes.personal.person_told

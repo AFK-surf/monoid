@@ -218,17 +218,15 @@ test "personal lock: cold start with zero known stations does not record heard_n
   core.device_kind = "web"
   let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"hub_url\":\"wss://hub.example.com/v1/hub/ws\",\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"}]}"
   let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
-  // 1. Before any stations are listed, empty Cloud GET reply must NOT record heard_none / kept_none,
-  //    and leaves cloud_hinted = true.
+  // 1. Before any stations are listed, the cloud is not asked its word (nothing it could stand for), nothing is
+  //    recorded as heard_none / kept_none, and its one ask a run is kept for when stations come.
   let empty_ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(empty_ws), base_codec::json_int64(1000L)])
   pr_must(core.personal_stations().length() == 0, "stations empty before roster")
   core.personal_read_soon(None)
   let _ = w.rt.run_ready()
-  pr_must(w.cloud.asked.length() == 1, "cloud hint asked once")
-  w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))]))
-  let _ = w.rt.run_ready()
-  pr_must(core.lock_writes.personal.read.last_read.is_none() && core.lock_writes.personal.cloud_hinted, "empty station roster + empty cloud must never record heard_none")
+  pr_must(w.cloud.asked.length() == 0, "the cloud not asked with no station known")
+  pr_must(core.lock_writes.personal.read.last_read.is_none() && !core.lock_writes.personal.cloud_hinted, "empty station roster must never record heard_none, nor use up the cloud's ask")
   // 2. While roster is STILL empty, a single positive Cloud personal_lock push arrives: noted as the cloud's word
   //    alone (`unverified`), no station dialed for it.
   let head = base_codec::json_obj([("seq", base_codec::json_int(0)), ("hash", base_codec::json_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")), ("genesis", base_codec::json_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))])
@@ -241,6 +239,9 @@ test "personal lock: cold start with zero known stations does not record heard_n
   w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
   w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
   core.personal_read_soon(None)
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 1, "the cloud asked once stations are known")
+  w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))]))
   let _ = w.rt.run_ready()
   pr_must(w.s1.count("GET /lock/person") == 0 && w.s2.count("GET /lock/person") == 0, "roster arrival dials no station")
   core.personal_verify_hint_k(fn() -> Unit { () })
@@ -269,19 +270,21 @@ test "personal lock: Cloud workspace commit with lock:null skips GET /lock on un
   pr_must(w.s1.count("GET /lock?after=") == 0 && w.s2.count("GET /lock?after=") == 0, "unlocked Hub workspace lock:null must not dial stations for GET /lock: " + w.s1.seen.join("|"))
 
   // 2. Positive Cloud personal-lock hint arriving BEFORE stations are known: noted, verified as a decision asks once
-  //    stations arrive.
+  //    stations arrive. (Asked only once a station is known: with none, the cloud is not asked.)
   let empty_ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"lock\":null,\"stations\":[]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(empty_ws), base_codec::json_int64(1000L)])
   pr_must(core.personal_stations().length() == 0, "stations empty: " + core.personal_stations().length().to_string())
   core.personal_read_soon(None)
   let _ = w.rt.run_ready()
-  pr_must(w.cloud.asked.length() == 1, "first cloud hint asked")
-  // Cloud returns positive non-empty entries while station list is still empty!
+  pr_must(w.cloud.asked.length() == 0, "the cloud not asked with no station known")
+  // Now Hub stations arrive: the cloud asked once, its positive word noted, no station dialed for it.
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws_null_lock), base_codec::json_int64(1000L)])
+  core.personal_read_soon(None)
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 1, "the cloud asked once stations are known")
   w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(0))])]))]))
   let _ = w.rt.run_ready()
   pr_must(core.personal_lock_known() == "unverified" && w.s1.count("GET /lock/person") == 0, "noted, nothing dialed")
-  // Now Hub stations arrive: a background read dials none; a decision verifies both stations.
-  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws_null_lock), base_codec::json_int64(1000L)])
   core.personal_read_soon(None)
   let _ = w.rt.run_ready()
   pr_must(w.cloud.asked.length() == 1 && w.s1.count("GET /lock/person") == 0, "the cloud not asked again, no station dialed")
@@ -300,9 +303,7 @@ test "personal lock: first sign-in before /v1/me and station roster arrive does 
   pr_must(core.personal_stations().length() == 0, "stations empty before /v1/me and roster")
   core.personal_read_soon(None)
   let _ = w.rt.run_ready()
-  pr_must(w.cloud.asked.length() == 1, "cloud hint asked once before /v1/me")
-  w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))]))
-  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 0, "the cloud not asked before /v1/me and a station known")
   pr_must(core.lock_writes.personal.read.last_read.is_none(), "missing /v1/me + empty roster + empty Cloud must leave last_read empty (no heard_none)")
   core.stop()
 }
