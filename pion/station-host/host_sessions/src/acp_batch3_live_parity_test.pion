@@ -330,6 +330,7 @@ test "parity(agy): actor deliver_pending_with -> promptTakeover BEFORE+AFTER liv
     fn(_ : Map[String, base_codec::Json], _ : String, _ : String, _ : String, _ : Bool) -> Bool { true },
     fn(_ : Array[Int64]) -> Unit {},
     fn(_ : InputBatch, _ : Map[String, base_codec::Json], _ : String, _ : base_codec::Json, _ : Option[String], _ : String, _ : PendingInput, _ : String) -> Result[Bool, String] { Ok(true) },
+    1700000000000L,
   )
   debug_assert(deliv_res.is_ok(), "deliver_pending_with ok")
   debug_assert(match owner.active.get("k-agy") { Some(r) => r.pending.is_some(); None => false }, "deliver_pending_with steered active agy Running turn")

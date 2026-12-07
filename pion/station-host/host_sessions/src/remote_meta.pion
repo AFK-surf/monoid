@@ -277,23 +277,6 @@ fn remote_connect_meta_lookup(
   }, expected_gen=expected_gen)
 }
 
-/// Safe author-name resolution for message delivery and card choices (`formatDelivery`/`handedWithChoices`):
-/// falls back to the raw `author` ID when the lookup returns None or rejects (e.g. PeerGone).
-fn resolve_delivery_author(
-  author : String,
-  lookup : Option[(String) -> Result[Option[String], String]],
-) -> String {
-  if author == "" { return "" }
-  match lookup {
-    Some(f) =>
-    match f(author) {
-      Ok(Some(name)) if name != "" => name
-      _ => author
-    }
-    None => author
-  }
-}
-
 struct RemoteMetaRuntime {
   pool : WaitPool
   plane : Option[host_mesh::PlaneInbox]
