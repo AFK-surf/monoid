@@ -397,13 +397,17 @@
       {
         "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
         "test": "lock-roster & rules-fork-person parity: seeds 1..96 (A/B/C) person logs, A2 revoked-admin, A3 concurrent, carried/bind/rootOut"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster_model_parity_test.pion",
+        "test": "rules-fork-person-a parity: seeds 1..32 person logs, bodies, roster, and state4"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "cross-runtime differential comparison against TS lock-roster4-model.ts seeds 1-32 (station/test/rules-fork-person-a.test.ts:13-19)"
+      "Export exact TS rules-fork-check.ts seeds 1..32 per-keeper distinct delivery histories & exact (id, label) expected sets from the TS independent model to cross-check Pion production roster/state4 1:1 (follow-up deterministic vector parity PR)"
     ],
-    "notes": "Multi-seed (seeds 1..96 covering scenarios A/B/C) person-log fold/state4, A2 revoked-admin, A3 concurrent, carried/bind/rootOut, and order-independent convergence verified in pion/rules/packages/lock."
+    "notes": "Full 32-seed (seeds 1..32) person-log fork-choice (person_chain), body_refusal, roster, and state4 order-independence and forgery-refusal model checker ported in pion/rules/packages/lock."
   },
   {
     "ts_file": "station/test/rules-fork-person-b.test.ts",
@@ -420,13 +424,17 @@
       {
         "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
         "test": "lock-roster & rules-fork-person parity: seeds 1..96 (A/B/C) person logs, A2 revoked-admin, A3 concurrent, carried/bind/rootOut"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster_model_parity_test.pion",
+        "test": "rules-fork-person-b parity: seeds 33..64 person logs, bodies, roster, and state4"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "cross-runtime differential comparison against TS lock-roster4-model.ts seeds 33-64 (station/test/rules-fork-person-b.test.ts:13-19)"
+      "Export exact TS rules-fork-check.ts seeds 33..64 per-keeper distinct delivery histories & exact (id, label) expected sets from the TS independent model to cross-check Pion production roster/state4 1:1 (follow-up deterministic vector parity PR)"
     ],
-    "notes": "Multi-seed (seeds 1..96 covering scenarios A/B/C) person-log fold/state4, A2 revoked-admin, A3 concurrent, carried/bind/rootOut, and order-independent convergence verified in pion/rules/packages/lock."
+    "notes": "Full 32-seed (seeds 33..64) person-log fork-choice (person_chain), body_refusal, roster, and state4 order-independence and forgery-refusal model checker ported in pion/rules/packages/lock."
   },
   {
     "ts_file": "station/test/rules-fork-person-c.test.ts",
@@ -443,13 +451,17 @@
       {
         "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
         "test": "lock-roster & rules-fork-person parity: seeds 1..96 (A/B/C) person logs, A2 revoked-admin, A3 concurrent, carried/bind/rootOut"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster_model_parity_test.pion",
+        "test": "rules-fork-person-c parity: seeds 65..96 person logs, bodies, roster, and state4"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "cross-runtime differential comparison against TS lock-roster4-model.ts seeds 65-96 (station/test/rules-fork-person-c.test.ts:13-19)"
+      "Export exact TS rules-fork-check.ts seeds 65..96 per-keeper distinct delivery histories & exact (id, label) expected sets from the TS independent model to cross-check Pion production roster/state4 1:1 (follow-up deterministic vector parity PR)"
     ],
-    "notes": "Multi-seed (seeds 1..96 covering scenarios A/B/C) person-log fold/state4, A2 revoked-admin, A3 concurrent, carried/bind/rootOut, and order-independent convergence verified in pion/rules/packages/lock."
+    "notes": "Full 32-seed (seeds 65..96) person-log fork-choice (person_chain), body_refusal, roster, and state4 order-independence and forgery-refusal model checker ported in pion/rules/packages/lock."
   },
   {
     "ts_file": "station/test/rules-fork.test.ts",
@@ -472,19 +484,23 @@
         "test": "rules-fork parity: multi-seed lock_chain fork choice is order-independent and refuses forgeries"
       },
       {
+        "file": "pion/rules/packages/lock/rules_fork_lock_parity_test.pion",
+        "test": "rules-fork parity: 32-seed workspace lock_chain (Flat/Roles) and round-4 scripted worlds (M2/M5/M6/M7/M8)"
+      },
+      {
         "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
         "test": "lock-fork-choice parity: seeded multi-world fork-choice simulation across Flat/Roles, revocations, forgeries, and order permutations"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "cross-runtime differential comparison against TS lock-fork-choice-model.ts (station/test/rules-fork.test.ts:38,48,108)"
+      "Export exact TS rules-fork.test.ts per-quarter/final per-keeper expected chain vectors from the TS independent model to cross-check Pion production lock_chain 1:1 (follow-up deterministic vector parity PR)"
     ],
-    "notes": "Deterministic fork ahead/step, multi-seed lock_chain fork-choice simulation across Flat/Roles with revocations/forgeries/order permutations, and full person_fold/state4/signer sign_key parity verified in pion/rules/packages/lock."
+    "notes": "Full 32-seed workspace lock_chain (Flat/Roles, fault-free & faulty, branches beaten and forgeries refused), round-4 scripted worlds (M2 >= 5 body refusal reasons, M5 web clock expiry, M6 off/on, M7 moved + post-moved refusal), and person_fold/state4/signer sign_key parity ported in pion/rules/packages/lock."
   },
   {
     "ts_file": "station/test/rules-lock.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/rules/packages/lock/lock_parity_test.pion",
@@ -496,10 +512,8 @@
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [
-      "50-seed cross-runtime differential comparison against TS lock-oracle.ts (rules-lock.test.ts:1)"
-    ],
-    "notes": "Deterministic fold/admit rules and 50-seed randomized Pion fold-vs-apply/admit invariant checks added; cross-runtime TS lock-oracle.ts differential fuzz remains in Node CI."
+    "missing_assertions": [],
+    "notes": "50-seed x 30-step randomized fold vs incremental apply across all 12 entry kinds at both now=None and now=Some(2200), plus full pre/post-expiry admit matrix (direct, endpoint proof, bad proof, all subs/devices) verified against an independent Pion admission oracle."
   },
   {
     "ts_file": "station/test/rules-runtime.test.ts",

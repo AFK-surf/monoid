@@ -231,7 +231,7 @@ fn ConnectsHandle::simulator_record(self : ConnectsHandle, w : World, stop : hos
   let result = match start {
     Some(panel) => {
       let turn = if panel == "inner" { simulator_panel_turn(device.command(w,stop,"io",["enumerate"]).unwrap_or("")) } else { 0 }
-      debug.start_recording(w,device,panel,turn)
+      debug.start_recording(env_get(w,"HOME").unwrap_or(""),device,panel,turn)
     }
     None => debug.stop_recording(device.udid)
   }
