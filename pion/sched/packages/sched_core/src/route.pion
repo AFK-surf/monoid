@@ -4,7 +4,7 @@
 ///| tiers are tried in order, each one only where the station is in one of its pools (`STATION_NOT_IN_POOL`) and,
 ///| when it sleeps, only where the tier wakes it (`TARGET_SLEEPING`). On an ordinary turn (`reason` "normal") a tier
 ///| first asks whether the current account may keep the session there, by every check a fresh pick makes in that
-///| tier (its metered rule, its constraints, account and pair checks, a plugin's filter), its global session cap
+///| tier (its metered rule, its constraints, account and pair checks, a plugin's filter asked of it alone), its global session cap
 ///| exceeded only past it (the session is one of the account's), and a quota that could not be read
 ///| (`quotaUnavailable`) or a crowded short window (>= 80% used) moving it only when `accountResilience` says so:
 ///| moving a running session costs its cache and has kicked sessions on a passing blip. If it may, it stays
@@ -114,13 +114,15 @@ fn Ctx::route(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
         match (current, keeping) {
           (Some(a), true) => {
             let (code, detail) = self.keep_blocker(station, a, tier, tols, cs)
-            if code == "" {
-              let c = self.score(station, Some(a), tier, scorers, tols, 0.0)
+            if code == "" && self.hook_kept(tier, [(station, Some(a))]).length() == 1 {
+              let c = self.hook_scores(tier, [self.score(station, Some(a), tier, scorers, tols, 0.0)])[0]
               self.trace_tier(tier, pool, "matched", "")
               self.skip_rest(rule, ti)
               return self.result(rule.id, admit_action(c), Some(c), true, [c], [c], form::Json::Null, fair.trace)
             }
-            self.refuse(station.id, a.id, tier.name, code, detail)
+            if code != "" {
+              self.refuse(station.id, a.id, tier.name, code, detail)
+            }
           }
           _ => ()
         }
@@ -154,7 +156,7 @@ fn Ctx::route(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
 ///| One tier's picks for the station: every account but the current one that passes its checks, metered ones only
 ///| when none paid for already can run, ranked with metered priority strict.
 fn Ctx::route_tier(self : Ctx, station : Target, tier : Tier, tols : Array[Toleration], scorers : Array[Scorer], cs : Array[(String, Program)]) -> Array[Candidate] {
-  let ok : Array[Candidate] = []
+  let pairs : Array[(Target, Option[Account])] = []
   let mut i = 0
   while i < self.accounts.length() {
     let a = self.accounts[i]
@@ -163,11 +165,20 @@ fn Ctx::route_tier(self : Ctx, station : Target, tier : Tier, tols : Array[Toler
     if (!host_only(a) || a.host == station.id) && a.id != self.req.current_account {
       let counts = self.scope_blocker(station, a).0 == ""
       if self.account_ok(a, tier, tols, counts) && self.pair_ok(station, a, tier, cs) {
-        ok.push(self.score(station, Some(a), tier, scorers, tols, 0.0))
+        pairs.push((station, Some(a)))
       }
     }
     i = i + 1
   }
+  let kept = self.hook_kept(tier, pairs)
+  let scored : Array[Candidate] = []
+  i = 0
+  while i < kept.length() {
+    let (t, a) = kept[i]
+    scored.push(self.score(t, a, tier, scorers, tols, 0.0))
+    i = i + 1
+  }
+  let ok = self.hook_scores(tier, scored)
   let mut paid = false
   i = 0
   while i < ok.length() {

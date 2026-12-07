@@ -1,7 +1,7 @@
 ///| Composable weighted scoring. Each scorer gives a value in [0, 1] for a (target, account?) candidate; the candidate's
 ///| score is the sum of weight × value over the rule's scorers, plus fixed penalties (untolerated
-///| `PreferNoSchedule` taints, fair share) and any plugin scores, every part rounded to 4 decimals so it prints the
-///| same everywhere. Candidates rank by score (descending), then target id, then account profile id (bytewise).
+///| `PreferNoSchedule` taints, fair share) and, added batch by batch after (`hook_scores`), any plugin scores, every part
+///| rounded to 4 decimals so it prints the same everywhere. Candidates rank by score (descending), then target id, then account profile id (bytewise).
 
 import "form"
 
@@ -179,21 +179,6 @@ pub fn Ctx::score(self : Ctx, t : Target, a : Option[Account], tier : Tier, scor
     let v = round4(0.0 - fair_penalty)
     parts.push(("fair_share", v))
     total = total + v
-  }
-  match self.hooks.custom_scorer {
-    None => ()
-    Some(f) => {
-      let extra = f(self.hook_context(t, a, tier))
-      let mut k = 0
-      while k < extra.length() {
-        if is_finite(extra[k].1) {
-          let v = round4(extra[k].1)
-          add_part(parts, "plugin:" + extra[k].0, v)
-          total = total + v
-        }
-        k = k + 1
-      }
-    }
   }
   Candidate::{ target: t, account: a, tier: tier.name, score: round4(total), breakdown: parts }
 }
