@@ -43,7 +43,6 @@ ALL_TRIGGER_EXACT = frozenset({
 
 SCHED_INPUTS = (
     "pion/sched/",
-    "pion/wasm_vm/packages/wasm_vm/",
     "pion/plugin_sdk/packages/plugin_proto/",
 )
 
@@ -95,6 +94,9 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["host"] = True
             out["host_win"] = True
             out["ui_win"] = True
+            if p.startswith("pion/wasm_vm/"):
+                # (pion/sched's sched_plugin links it too)
+                out["client_core_test"] = True
         elif p.startswith(("pion/client-core/", "pion/base/", "pion/rules/")):
             out["ui_check"] = True
             out["host"] = True
@@ -102,8 +104,8 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["client_core_test"] = True
             out["client_core_contract"] = True
         elif p.startswith(SCHED_INPUTS) or p == "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json":
-            # (the scheduler's own workspace, and what its sched_plugin links and loads: no UI, host or contract
-            # depends on them)
+            # (the scheduler's own workspace, and what its sched_plugin links and loads beside pion/wasm_vm, above:
+            # no UI, host or contract depends on them)
             out["client_core_test"] = True
         elif p.startswith("client/hermes-host/"):
             out["ui_check"] = True

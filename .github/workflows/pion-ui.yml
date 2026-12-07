@@ -27,8 +27,7 @@ on:
       - "pion/base/**"
       - "pion/rules/**"
       - "pion/sched/**"
-      # what pion/sched's sched_plugin links and loads: the Wasm VM, the plugin protocol and the example it runs
-      - "pion/wasm_vm/packages/wasm_vm/**"
+      # what pion/sched's sched_plugin links and loads beside the Wasm VM above: the plugin protocol and the example it runs
       - "pion/plugin_sdk/packages/plugin_proto/**"
       - "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"
       - "client/hermes-host/**"

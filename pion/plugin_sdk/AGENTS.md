@@ -29,6 +29,9 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
 
 - Validation fails closed: unknown manifest keys, ambiguous URLs, unreadable addresses and malformed modules are
   refusals, never normalised into something else. Report every manifest problem, not only the first.
+- `parse_manifest` reads every schedule protocol (none said is 1), so a registry listing an old plugin still syncs the
+  plugins beside it; whatever runs or verifies a schedule hook refuses another than `SCHED_PROTOCOL` through
+  `sched_protocol_refusal`, never a check of its own.
 - A change to what a host enforces lands in `plugin_proto` (`net_policy`, `effect_policy`, `wasm_audit`) with
   adversarial tests, and the harness enforces it through the same functions; never a second copy of a rule.
 - A host hands a plugin nothing that `echoes_secret` (results through `withhold_secret_echoes`, every request text

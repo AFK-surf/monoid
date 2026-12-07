@@ -78,10 +78,16 @@ pub fn Candidate::account_field(self : Candidate, key : String) -> String {
   proto::jstr_or(self.account, key, "")
 }
 
+/// The request being placed and its candidates. Like a candidate's, the request is read through methods: the value
+/// behind it may be shared with the next call's request (`proto::JsonMemo`).
 pub struct SchedRequest {
-  /// The request being placed (`connect`, `kind`, `labels`, ...).
-  pub request : proto::Json
+  request : proto::Json
   pub candidates : Array[Candidate]
+}
+
+/// The whole request (`connect`, `kind`, `labels`, ...), the caller's own copy.
+pub fn SchedRequest::request(self : SchedRequest) -> proto::Json {
+  proto::json_copy(self.request)
 }
 
 pub fn SchedRequest::want(self : SchedRequest, key : String) -> String {

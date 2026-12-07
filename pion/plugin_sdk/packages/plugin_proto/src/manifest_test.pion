@@ -91,17 +91,48 @@ test "manifest: defaults apply when limits and capabilities are absent" {
   }
 }
 
-test "manifest: schedule hooks name their protocol, and only the batch one is taken" {
-  let plain = sched_manifest("")
-  refused(plain.replace(",\"protocol\":2", ""), "contributes.sched.protocol#missing")
-  refused(plain.replace("\"protocol\":2", "\"protocol\":1"), "contributes.sched.protocol#unsupported")
-  refused(plain.replace("\"protocol\":2", "\"protocol\":\"2\""), "contributes.sched.protocol#type")
-  match parse_manifest(plain) {
-    Ok(m) => match m.contributes.sched {
-      Some(sc) => ck(sc.protocol == SCHED_PROTOCOL && !sc.filter && sc.score, "protocol 2")
-      None => ck(false, "no sched")
+fn sched_protocol_of(text : String) -> Int64 {
+  match parse_manifest(text) {
+    Ok(m) =>
+    match m.contributes.sched {
+      Some(sc) => sc.protocol
+      None => panic("no sched")
     }
-    Err(xs) => ck(false, xs[0].message)
+    Err(xs) => panic(xs[0].path + " " + xs[0].message)
+  }
+}
+
+fn sched_refusal(text : String) -> String {
+  match parse_manifest(text) {
+    Ok(m) =>
+    match sched_protocol_refusal(m) {
+      Some(i) => i.path + "#" + i.code
+      None => ""
+    }
+    Err(xs) => panic(xs[0].path + " " + xs[0].message)
+  }
+}
+
+test "manifest: a registry reads any schedule protocol, and only the batch one runs" {
+  let plain = sched_manifest("")
+  // Read: none said is 1 (a manifest from before the key), any protocol number is taken.
+  ck(sched_protocol_of(plain) == SCHED_PROTOCOL && sched_refusal(plain) == "", "protocol 2 read and run")
+  ck(sched_protocol_of(plain.replace(",\"protocol\":2", "")) == 1L, "none said is 1")
+  ck(sched_protocol_of(plain.replace("\"protocol\":2", "\"protocol\":1")) == 1L, "1 read")
+  ck(sched_protocol_of(plain.replace("\"protocol\":2", "\"protocol\":7")) == 7L, "a later one read")
+  // Not a protocol number: refused, as every malformed value is.
+  refused(plain.replace("\"protocol\":2", "\"protocol\":\"2\""), "contributes.sched.protocol#type")
+  refused(plain.replace("\"protocol\":2", "\"protocol\":0"), "contributes.sched.protocol#invalid")
+  refused(plain.replace("\"protocol\":2", "\"protocol\":-2"), "contributes.sched.protocol#invalid")
+  refused(plain.replace("\"protocol\":2", "\"protocol\":2.0"), "contributes.sched.protocol#type")
+  // Run: what runs or verifies a hook refuses every other.
+  for other in [plain.replace(",\"protocol\":2", ""), plain.replace("\"protocol\":2", "\"protocol\":1"), plain.replace("\"protocol\":2", "\"protocol\":3")] {
+    ck(sched_refusal(other) == "contributes.sched.protocol#unsupported", "refused to run: " + other)
+  }
+  let tool = sched_manifest("").replace("{\"sched\":{\"hooks\":[\"score\"],\"protocol\":2}}", "{\"tools\":[{\"name\":\"calc\",\"description\":\"d\"}]}")
+  match parse_manifest(tool) {
+    Ok(m) => ck(sched_protocol_refusal(m) is None, "no schedule hooks: nothing to refuse")
+    Err(xs) => panic(xs[0].message)
   }
 }
 

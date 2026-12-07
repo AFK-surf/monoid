@@ -85,6 +85,10 @@ pub fn compile_sched_plugin(manifest_text : String, wasm : Bytes) -> Result[Comp
     Ok(m) => m
     Err(issues) => return Err("manifest refused: " + issues_text(issues))
   }
+  match proto::sched_protocol_refusal(m) {
+    Some(i) => return Err("manifest refused: " + issues_text([i]))
+    None => ()
+  }
   let (filter, score) = match m.contributes.sched {
     Some(s) => (s.filter, s.score)
     None => return Err("manifest refused: " + m.id + " contributes no schedule hooks (contributes.sched.hooks)")

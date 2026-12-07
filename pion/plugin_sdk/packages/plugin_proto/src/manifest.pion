@@ -23,11 +23,17 @@ pub let MAX_FUEL_PER_CALL : Int64 = 100000000L
 /// spends only its own, and a plugin decides the same alone or beside others.
 /// A manifest with schedule hooks that says no `fuelPerCall` gets the most a call may have: a hook reads a whole
 /// batch of candidates at once.
+/// The scale these fit is measured, not assumed: `pion/sched/vectors/plugin_conformance.json` holds a decision of 20
+/// stations by 10 accounts (`sched_vn_affinity` spends 12M of its 16M there) and of 20 by 4 with large targets.
+/// Larger, a plugin may spend its fuel before it has answered: that is a fault and no opinion, so the decision falls
+/// back to the policy's own ranking (a plugin is a soft constraint), never to a refusal.
 pub let SCHED_MAX_FUEL_PER_CALL : Int64 = 10000000L
 pub let SCHED_MAX_FUEL_PER_DECISION : Int64 = 16000000L
-/// The schedule hooks' wire, which a manifest's `contributes.sched.protocol` must name: 2 hands a hook a whole batch
-/// (`targets`, `accounts`, `candidates` as index pairs). Protocol 1 (one object per candidate) is retired: a module
-/// built for it would read a batch as nothing and refuse every candidate, so its manifest is refused instead.
+/// The schedule hooks' wire a host speaks: 2 hands a hook a whole batch (`targets`, `accounts`, `candidates` as
+/// index pairs). A manifest says the one its module was built for in `contributes.sched.protocol` (none said: 1, one
+/// object per candidate, from before the key). `parse_manifest` takes any, so a registry that still lists an old
+/// plugin keeps reading it and the plugins beside it; what runs a hook refuses a module of another protocol
+/// (`sched_protocol_refusal`): built for 1, it would read a batch as nothing and refuse every candidate.
 pub let SCHED_PROTOCOL : Int64 = 2L
 pub let DEFAULT_FUEL_PER_CALL : Int64 = 2000000L
 pub let MAX_ASYNC_STEPS : Int64 = 16L
@@ -60,6 +66,27 @@ pub struct SchedContrib {
   pub filter : Bool
   pub score : Bool
   pub protocol : Int64
+}
+
+/// Why a host that runs schedule hooks must not load `m` (`None`: it may): a module built for another schedule
+/// protocol than `SCHED_PROTOCOL`. Every host that runs or verifies a hook asks this; `parse_manifest` does not, so a
+/// registry still reads an old entry.
+pub fn sched_protocol_refusal(m : Manifest) -> Option[Issue] {
+  match m.contributes.sched {
+    Some(s) =>
+    if s.protocol == SCHED_PROTOCOL {
+      None
+    } else {
+      Some(Issue::{
+        path: "contributes.sched.protocol",
+        code: "unsupported",
+        message: "schedule protocol " + s.protocol.to_string() + " is not this host's (" + SCHED_PROTOCOL.to_string() +
+        ": a batch a call; a manifest that names none is 1); rebuild the plugin with the current plugin_sdk and say `\"protocol\": " +
+        SCHED_PROTOCOL.to_string() + "`",
+      })
+    }
+    None => None
+  }
 }
 
 pub struct ViewContrib {
@@ -577,8 +604,8 @@ fn parse_contributes(v : V, j : Json) -> Contributes {
       }
       let protocol = match jget(s, "protocol") {
         Some(Json::Int(n)) => {
-          if n != SCHED_PROTOCOL {
-            v.add("contributes.sched.protocol", "unsupported", "schedule protocol " + n.to_string() + " is not this host's (" + SCHED_PROTOCOL.to_string() + ": a batch a call); rebuild the plugin with the current plugin_sdk")
+          if n < 1L {
+            v.add("contributes.sched.protocol", "invalid", "must be a protocol number, 1 or more")
           }
           n
         }
@@ -586,10 +613,7 @@ fn parse_contributes(v : V, j : Json) -> Contributes {
           v.add("contributes.sched.protocol", "type", "must be an integer")
           0L
         }
-        None => {
-          v.add("contributes.sched.protocol", "missing", "say the schedule protocol the module was built for (" + SCHED_PROTOCOL.to_string() + "); a module built before batches reads them as nothing, so rebuild it with the current plugin_sdk")
-          0L
-        }
+        None => 1L
       }
       sched = Some(SchedContrib::{ filter, score, protocol })
     }
