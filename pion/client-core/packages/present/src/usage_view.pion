@@ -355,7 +355,7 @@ pub fn usage_view(
   offset_min : Int,
   me : base_codec::Json,
   members : Array[base_codec::Json],
-  pick : UsagePick = UsagePick::{ split: None, only: None, day: None, all: false, prices: false },
+  pick : UsagePick = UsagePick::{ split: None, only: None, day: None, all: false, prices: false, auto_to_owner: false },
   accounts : Array[base_codec::Json] = [],
   lang : String = "zh",
 ) -> base_codec::Json {
@@ -399,6 +399,7 @@ pub fn usage_view(
   let several = counted_n > 1
   let mut reading = false
   let mut details_preparing = false
+  let mut has_auto_owner = false
   let waiting : Array[String] = []
   let failing : Array[(String, String, String)] = []
   let notes : Array[String] = []
@@ -605,6 +606,7 @@ pub fn usage_view(
     let threads = cj_at(v_doc, "threads")
     let station_people = cj_at(v_doc, "people")
     let station_profiles = cj_at(v_doc, "profiles")
+    let station_owners = cj_at(v_doc, "owners")
     let first_detail_day : Option[String] = match cj_num(v_doc, "detailSince") {
       Some(dsn) => if (dsn - dsn) == 0.0 { Some(usage_local_day(dsn.floor().to_int64(), offset_min)) } else { None }
       None => None
@@ -669,6 +671,18 @@ pub fn usage_view(
         uv_sum_add_values(earlier, cost, calls, input, cache_read, cache_write, output)
         continue
       }
+      let raw_ref = match cj_get(row, "person") { Some(base_codec::Json::Str(ps)) => Some(ps); _ => None }
+      let session = match cj_get(row, "session") { Some(base_codec::Json::Str(ss)) => ss; _ => "" }
+      let managed = session.starts_with(USAGE_CMFT_SESSION)
+      let resolved_owner : Option[String] = if raw_ref == Some(USAGE_AUTOMATED) && !managed && session != "" {
+        match cj_get(station_owners, session) {
+          Some(base_codec::Json::Str(o)) if o != "" && o != USAGE_AUTOMATED => Some(o)
+          _ => None
+        }
+      } else {
+        None
+      }
+      if at_opt.is_some() && resolved_owner.is_some() { has_auto_owner = true }
       let model_raw = match cj_get(row, "model") { Some(base_codec::Json::Str(ms)) => ms; _ => "" }
       let (m_key, m_name) = match model_cache.get(model_raw) {
         Some(hit) => hit
@@ -683,9 +697,7 @@ pub fn usage_view(
         Some(("models", key)) if m_key != key => continue
         _ => ()
       }
-      let reference = match cj_get(row, "person") { Some(base_codec::Json::Str(ps)) => Some(ps); _ => None }
-      let session = match cj_get(row, "session") { Some(base_codec::Json::Str(ss)) => ss; _ => "" }
-      let managed = session.starts_with(USAGE_CMFT_SESSION)
+      let reference = if pick.auto_to_owner && resolved_owner.is_some() { resolved_owner } else { raw_ref }
       let automated = reference == Some(USAGE_AUTOMATED)
       let (known_person, person, key, name) = if automated {
         (false, base_codec::Json::Null, "", "")
@@ -1454,6 +1466,9 @@ pub fn usage_view(
   out.push(("empty", base_codec::json_bool(empty)))
   if details_preparing {
     out.push(("detailsPreparing", base_codec::json_bool(true)))
+  }
+  if has_auto_owner {
+    out.push(("hasAutoOwner", base_codec::json_bool(true)))
   }
   out.push(("tiles", base_codec::json_arr(tiles)))
   out.push(("versus", base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.versus", [("n", days.to_string())]))))

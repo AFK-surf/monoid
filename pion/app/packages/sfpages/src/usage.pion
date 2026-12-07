@@ -37,6 +37,7 @@ struct UsagePick {
   day : signals::Signal[String]
   all : signals::Signal[Bool]
   only : signals::Signal[(String, String)]
+  auto_to_owner : signals::Signal[Bool]
   station : signals::Signal[String]
   scrub : signals::Signal[Double]
 }
@@ -55,6 +56,7 @@ fn usage_reset() -> Unit {
   usage_pick.day.set("")
   usage_pick.all.set(false)
   usage_pick.only.set(("", ""))
+  usage_pick.auto_to_owner.set(false)
   usage_pick.station.set("")
   usage_pick.scrub.set(-1.0)
 }
@@ -68,10 +70,11 @@ fn usage_reset() -> Unit {
 /// What the page asks of the core (a topic and its params): its `usage` view of its workspace's `days`, `split` ("" the
 /// core's choice), of the one picked alone (`only`: its list and key), of the day picked (`day`). The chart's is asked
 /// with neither: it keeps the whole period and all its parts, so picks do not replace its legend or scale.
-fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String, String), day? : String, all? : Bool) -> (String, collections::OrderedMap[String, codec::Json]) {
+fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String, String), day? : String, all? : Bool, auto_to_owner? : Bool) -> (String, collections::OrderedMap[String, codec::Json]) {
   let only = match only { Some(v) => v, None => ("", "") }
   let day = match day { Some(v) => v, None => "" }
   let all = match all { Some(v) => v, None => false }
+  let auto_to_owner = match auto_to_owner { Some(v) => v, None => false }
 
   let args : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", settings::str(here.workspace)), ("days", codec::Json::Number(days.to_double(), Option::None))])
   if only.0 != "" {
@@ -85,6 +88,9 @@ fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String,
   }
   if all {
     args.set("all", codec::Json::True)
+  }
+  if auto_to_owner {
+    args.set("autoToOwner", codec::Json::True)
   }
   ("usage", args)
 }
@@ -107,8 +113,8 @@ fn usage_workload_ask(here : settings::Here, days : Int, day? : String, station?
 
 ///|
 /// What the page reads as it is drawn with these picks (usage_ask's): what was spent, then the chart's, and the workload's.
-fn usage_reads(here : settings::Here, days : Int, split : String, only : (String, String), day : String, station : String, all? : Bool) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
-  let out = [usage_ask(here, days, split, only=only, day=day, all?=all), usage_ask(here, days, split)]
+fn usage_reads(here : settings::Here, days : Int, split : String, only : (String, String), day : String, station : String, all? : Bool, auto_to_owner? : Bool) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
+  let out = [usage_ask(here, days, split, only=only, day=day, all?=all, auto_to_owner?=auto_to_owner), usage_ask(here, days, split, auto_to_owner?=auto_to_owner)]
   if (sfbase::usage_workload_enabled.v)() {
     out.push(usage_workload_ask(here, days, day=day, station=station))
   }

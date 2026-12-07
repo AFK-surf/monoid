@@ -791,4 +791,9 @@ test("run_archive_upkeep_if_due sweeps superseded runtime_sessions segments via 
   const root = await sandbox(t);
   await run(root, "archive-upkeep-left-segments", root);
 });
+
+test("handover-wave7: usage-synced.json checkpoint/paged sync/forwarding and 30 vs 300 bounded A->B->A", async (t) => {
+  await run(await sandbox(t), "w7-handover-usage", await sandbox(t));
+  await run(await sandbox(t), "w7-handover-bounded", await sandbox(t));
+});
 });

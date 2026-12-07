@@ -623,3 +623,47 @@ test "parity(hub-configuration): Hub welcome/disconnect bidirectionally switches
 
   st_dir.dir.db.close()
 }
+
+test "parity(hub-transport): oversized hub reply emits explicit size error instead of silent drop and triggers iroh fallback" {
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let id_a = hss_hex_id(31)
+  let id_b = hss_hex_id(32)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let fs_a = MemFs::{ files: Map::new() }
+  let fs_b = MemFs::{ files: Map::new() }
+  let a = hp_make_plane(id_a, ws, peers_json, fs_a, "/hub-ov-a", "resident", true, true)
+  let b = hp_make_plane(id_b, ws, peers_json, fs_b, "/hub-ov-b", "resident", true, true)
+  a.net.endpoint = 1L
+  let b_srv = hp_add_sink(b, "sync.manifest")
+  let rq = ReplyQueue::new(4)
+  let req = base_codec::json_obj([("method", base_codec::json_str("sync.manifest")), ("workspace", base_codec::json_str(ws)), ("key", base_codec::json_str("k1"))])
+  a.ask(Some(ws), id_b, req, None, None, Reply::{ queue: rq, token: 77L, wake: 0L }, 100L, 100L)
+  let a_frames = hp_drain_outbox(a)
+  hp_must(a_frames.length() == 1 && hub_text(a_frames[0], "type") == "ask", "A sent Hub ask")
+  let aid = hub_text(a_frames[0], "id")
+  b.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.in")), ("id", base_codec::json_str(aid)),
+    ("workspace", base_codec::json_str(ws)), ("from", base_codec::json_str(id_a)),
+    ("request", req),
+  ]), 105L, 100L)
+  let got = match b_srv.try_take() { Some(r) => r; None => panic("B missed ask.in") }
+  let sb = StringBuilder::new()
+  for _ in 0..<300000 { sb.write_string("x") }
+  hp_must(b.hub_peer_answer(got.token, Ok(PeerAnswer::of(base_codec::json_obj([("blob", base_codec::json_str(sb.to_string()))]), None)), 100L), "B handled oversized answer")
+  let b_frames = hp_drain_outbox(b)
+  hp_must(b_frames.length() == 1 && hub_text(b_frames[0], "type") == "reply", "B emitted explicit error reply instead of dropping silently")
+  let err_msg = hub_text(b_frames[0], "error")
+  hp_must(station_mesh::hub_is_reply_too_large(err_msg), "B error message reports hub size cap: " + err_msg)
+  hp_must(station_common::json_bool_field(b_frames[0], "refused") != Some(true), "oversized reply is not marked refused")
+  // Hub forwards reply.error as ask.err { code: "error", error: err_msg } -> A with fallback=true retries over iroh!
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.err")), ("id", base_codec::json_str(aid)),
+    ("code", base_codec::json_str("error")), ("error", base_codec::json_str(err_msg)),
+  ]), 110L, 100L)
+  let mut iroh_retry = false
+  for k in a.net.active.keys() {
+    let ex = a.net.active[k]
+    if ex.peer == id_b && ex.method == "sync.manifest" { iroh_retry = true }
+  }
+  hp_must(iroh_retry && hp_reply_pop(rq).is_none(), "A retried sync.manifest over direct iroh on oversized hub reply")
+}

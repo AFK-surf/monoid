@@ -161,6 +161,7 @@ test "b6e3 usage-part [3]: touched days read again replace those held while keep
     ("threads", base_codec::json_obj([("7", base_codec::json_obj([("title", base_codec::json_str("修登录"))]))])),
     ("people", base_codec::json_obj([("a@example.com", base_codec::json_obj([("id", base_codec::json_str("a@example.com"))]))])),
     ("profiles", base_codec::json_obj([("cc", base_codec::json_obj([("name", base_codec::json_str("公司账号"))]))])),
+    ("owners", base_codec::json_obj([("s1", base_codec::json_str("a@example.com"))])),
     ("remoteRuns", base_codec::json_arr([
       base_codec::json_obj([("at", base_codec::json_int64(1793502000000L)), ("session", base_codec::json_str("remote:w:a"))]),
       base_codec::json_obj([("at", base_codec::json_int64(1793588400000L)), ("session", base_codec::json_str("remote:w:b"))]),
@@ -203,6 +204,7 @@ test "b6e3 usage-part [3]: touched days read again replace those held while keep
     ("threads", base_codec::json_obj([("8", base_codec::json_obj([("title", base_codec::json_str("#ops"))]))])),
     ("people", base_codec::json_obj([("a@example.com", base_codec::json_obj([("id", base_codec::json_str("a@example.com"))]))])),
     ("profiles", base_codec::json_obj([("cc", base_codec::json_obj([("name", base_codec::json_str("公司账号"))]))])),
+    ("owners", base_codec::json_obj([("s3", base_codec::json_str("b@example.com"))])),
     ("remoteRuns", base_codec::json_arr([
       base_codec::json_obj([("at", base_codec::json_int64(1793588400000L)), ("session", base_codec::json_str("remote:w:b"))]),
       base_codec::json_obj([("at", base_codec::json_int64(1793610000000L)), ("session", base_codec::json_str("remote:w:c"))]),
@@ -235,6 +237,8 @@ test "b6e3 usage-part [3]: touched days read again replace those held while keep
   )
   let got_threads = base_codec::json_stringify(base_codec::json_get(now, "threads").unwrap_or(base_codec::json_null()))
   b6e3_up_must(got_threads.contains("\"7\"") && got_threads.contains("\"8\""), "threads merged")
+  let got_owners = base_codec::json_stringify(base_codec::json_get(now, "owners").unwrap_or(base_codec::json_null()))
+  b6e3_up_must(got_owners.contains("\"s1\":\"a@example.com\"") && got_owners.contains("\"s3\":\"b@example.com\""), "owners merged: " + got_owners)
   let got_rr = base_codec::json_stringify(base_codec::json_get(now, "remoteRuns").unwrap_or(base_codec::json_null()))
   b6e3_up_must(got_rr.contains("remote:w:a") && got_rr.contains("remote:w:b") && got_rr.contains("remote:w:c"), "remoteRuns merged")
 }

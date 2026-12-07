@@ -7,13 +7,93 @@ let WAITING_CHANGE_CAP : Int = 64
 pub struct StatusProcesses {
   inner : Mutex[Array[(String, String)]]
   waiting : Mutex[Array[(Int, String)]]
+  taken_up : AtomicInt
+  handing_over : AtomicInt
+  owned_runners : Mutex[Map[String, Bool]]
 }
 
 pub fn StatusProcesses::new() -> StatusProcesses {
   StatusProcesses::{
     inner: Mutex::new([]),
     waiting: Mutex::new([]),
+    taken_up: AtomicInt::new(0),
+    handing_over: AtomicInt::new(0),
+    owned_runners: Mutex::new(Map::new()),
   }
+}
+
+fn StatusProcesses::mark_taken_up(self : StatusProcesses) -> Unit {
+  self.taken_up.store(1)
+}
+
+// Fail-safe latch: once handover begins, periodic sweep never ends live runners that belong to the next station.
+fn StatusProcesses::mark_handing_over(self : StatusProcesses) -> Unit {
+  self.handing_over.store(1)
+}
+
+fn StatusProcesses::sync_runners(
+  self : StatusProcesses,
+  active : Map[String, Running],
+  warm : Map[String, WarmRunner],
+  left : Map[String, LeftRunner],
+) -> Unit {
+  let next : Map[String, Bool] = Map::new()
+  for k in warm.keys() {
+    next.set(warm[k].id, true)
+  }
+  for id in left.keys() {
+    next.set(id, true)
+  }
+  for k in active.keys() {
+    for rt in ["claude", "agy", "dsh"] {
+      match warm_runner_id(rt, k) {
+        Some(id) => next.set(id, true)
+        None => ()
+      }
+    }
+  }
+  let cur = self.owned_runners.lock()
+  cur.clear()
+  for id in next.keys() {
+    cur.set(id, true)
+  }
+  self.owned_runners.unlock()
+}
+
+fn StatusProcesses::should_end_live_orphan(
+  self : StatusProcesses,
+  id : String,
+  started_at : Int64,
+  now_ms : Int64,
+) -> Bool {
+  if self.taken_up.load() == 0 || self.handing_over.load() != 0 {
+    return false
+  }
+  if station_drivers::is_terminal_runner(id) {
+    return false
+  }
+  if started_at <= 0L || now_ms - started_at < station_drivers::RUNNER_LEFT_MS {
+    return false
+  }
+  let cur = self.owned_runners.lock()
+  let held = cur.contains(id)
+  self.owned_runners.unlock()
+  !held
+}
+
+// Terminates a timed-out unowned live orphan runner via `end_left_runner_hard`
+// (runner socket process-group KILL + strict liveness verification + metadata cleanup).
+pub fn StatusProcesses::end_live_orphan(
+  self : StatusProcesses,
+  runners_dir : String,
+  id : String,
+  started_at : Int64,
+  now_ms : Int64,
+) -> Bool {
+  if !self.should_end_live_orphan(id, started_at, now_ms) {
+    return false
+  }
+  end_left_runner_hard(runners_dir, id).is_ok()
 }
 
 pub fn StatusProcesses::note_session(self : StatusProcesses, key : String) -> Unit {

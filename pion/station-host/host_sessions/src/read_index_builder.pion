@@ -195,7 +195,7 @@ fn ReadIndexBuilder::enqueue_keys(self : ReadIndexBuilder, keys : Array[String])
   for k in keys {
     if !p.contains(k) {
       p.set(k, false)
-      if k.starts_with(KEY_SESSION_PREFIX) || k.starts_with(KEY_CHAT_PREFIX) || k.starts_with(KEY_LATEST_THREAD_PREFIX) || k.starts_with(KEY_CARD_POSTS_PREFIX) || k.starts_with(KEY_ARCHIVE_LAST_PREFIX) {
+      if is_rr_prefix_key(k) {
         if !q.contains(k) { q.push(k) }
       } else if k.starts_with(KEY_SAID_PREFIX) {
         if !sq.contains(k) { sq.push(k) }

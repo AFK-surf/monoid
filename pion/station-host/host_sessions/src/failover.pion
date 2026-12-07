@@ -143,6 +143,7 @@ fn select_profile_with_config(
   tried : Array[String],
   strict : Bool,
   allow_unhealthy_fallback~ : Bool = false,
+  skip_known_missing~ : Bool = false,
   // (every account's sessions taken as none: asked by a pick that failed, to learn whether it failed for sessions
   // alone: connect_account_sched.pion)
   uncapped~ : Bool = false,
@@ -198,7 +199,7 @@ fn select_profile_with_config(
       circuits.set(id, if unopened { CIRCUIT_CLOSED } else { circuit })
       match health.check {
         Some(check) if check.state == "login" || check.state == "failed" => continue
-        Some(check) if strict && check.models.length() > 0 && model.is_some() && !has_name(check.models, model.unwrap_or("")) => continue
+        Some(check) if (strict || skip_known_missing) && check.state == "ok" && check.models.length() > 0 && model.is_some() && !station_drivers::profile_serves_model(station_drivers::Profile::{ ..prof, models: check.models }, model) => continue
         _ => ()
       }
       let eff_quota = station_drivers::quota_for_model(health.quota, eff_model)
@@ -208,7 +209,7 @@ fn select_profile_with_config(
     } else {
       match health.check {
         Some(check) if check.state == "login" || check.state == "failed" => continue
-        Some(check) if strict && check.models.length() > 0 && model.is_some() && !has_name(check.models, model.unwrap_or("")) => continue
+        Some(check) if (strict || skip_known_missing) && check.state == "ok" && check.models.length() > 0 && model.is_some() && !station_drivers::profile_serves_model(station_drivers::Profile::{ ..prof, models: check.models }, model) => continue
         _ => ()
       }
       if quota_is_blocked_for(health, eff_model) { continue }
@@ -294,10 +295,10 @@ fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : Strin
   sched_pick_account(routed.policy, request, cfg, here, raw, known, runtime, model, strict, judged, down, signals.now_ms, soft~, circuits~)
 }
 
-fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, allow_unhealthy_fallback~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None) -> Result[station_drivers::Profile, String] {
+fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None) -> Result[station_drivers::Profile, String] {
   let cfg = failover_disk_json(w, owner.data + "/config.json")?
   let home = failover_home_ws(w, owner.data)
-  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, allow_unhealthy_fallback=allow_unhealthy_fallback, uncapped=uncapped, admit=admit)
+  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, allow_unhealthy_fallback=allow_unhealthy_fallback, skip_known_missing=skip_known_missing, uncapped=uncapped, admit=admit)
 }
 
 fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, allow_unhealthy_fallback~ : Bool = false, admit~ : Option[SessionAdmit] = None) -> Result[station_drivers::Profile, String] {
@@ -563,7 +564,7 @@ fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwn
   let listed = parse_session_profiles(row)
   let ws = optional(text_column(row, "ws"))
   let (eff_listed, strict) = resolve_pool_scope(w, cfg, owner.data, runtime, optional(model), listed, ws, failover_home_ws(w, owner.data))
-  let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms) {
+  let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms, skip_known_missing=(runtime == "agy")) {
     Ok(p) => p.id
     Err(_) => return None
   }

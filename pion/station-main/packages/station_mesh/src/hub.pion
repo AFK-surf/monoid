@@ -145,7 +145,12 @@ pub enum HubFailure {
   Other
 }
 
-pub fn hub_failure_route(code : String, method : String, fallback : Bool) -> HubFailure {
+/// Whether an `ask.err` error string reports a peer reply that exceeded the hub's frame cap.
+pub fn hub_is_reply_too_large(why : String) -> Bool {
+  station_common::str_has_prefix(why, "a reply of ") && station_common::str_contains(why, " bytes is past the hub's ")
+}
+
+pub fn hub_failure_route(code : String, method : String, fallback : Bool, why~ : String = "") -> HubFailure {
   if code == "refused" {
     return HubFailure::Refused
   }
@@ -155,7 +160,7 @@ pub fn hub_failure_route(code : String, method : String, fallback : Bool) -> Hub
   if code == "no_link" || code == "sleeping" {
     return if hub_is_tell(method) { HubFailure::Tell } else { HubFailure::NoLink }
   }
-  if code == "too_large" || code == "hub_down" {
+  if code == "too_large" || code == "hub_down" || (code == "error" && hub_is_reply_too_large(why)) {
     return if fallback { HubFailure::Iroh } else { HubFailure::NoLink }
   }
   HubFailure::Other

@@ -298,7 +298,7 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
     offset,
     me,
     members,
-    pick=present::UsagePick::{ split: None, only: None, day: None, all: true, prices: false },
+    pick=present::UsagePick::{ split: None, only: None, day: None, all: true, prices: false, auto_to_owner: false },
     accounts=[],
     lang=self.lang,
   )
@@ -430,6 +430,10 @@ fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, wan
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
+  let auto_to_owner = match topic.param("autoToOwner") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let ws_doc_ok = ws_scope.length() > 0 && self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope)
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
@@ -467,7 +471,7 @@ fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, wan
     offset,
     self.viewer_me_json(),
     members,
-    pick=present::UsagePick::{ split, only, day, all: show_all, prices: false },
+    pick=present::UsagePick::{ split, only, day, all: show_all, prices: false, auto_to_owner },
     accounts=accounts,
     lang=self.lang,
   )

@@ -459,3 +459,240 @@ test "b6c2a syncing [1], [2], [3]: reports syncing through tally and remaining c
   b6c2a_bls_must(core.history_syncing([st]).is_none(), "[1]&[2]&[3] syncing clears to None once remaining reachable chats finish")
   core.stop()
 }
+
+test "sse authGen rotation while admitted reopens immediately without brief_streak backoff or reconnecting flicker" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "sse-authgen-reopen") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open db: " + e.to_string())
+  }
+  let st = "ws/s1"
+  let dial_count : Array[Int] = [0]
+  let on_chunk_box : Array[Option[(Bytes) -> Unit]] = [None]
+  let on_headers_box : Array[Option[(Array[(String, String)]) -> Unit]] = [None]
+  let tr = StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ()
+    },
+  }
+  let core = ClientCore::new("ws", st, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let ws_json = "{\"id\":\"ws\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"s1\",\"name\":\"studio\",\"online\":true}]}"
+  let _ = store::upsert_workspace(db, "ws", ws_json, confirmed=Some(1000L))
+  core.attach_station_transport(st, tr, workspace="ws")
+  // Async stream that does NOT synchronously emit `: ok` on dial: proves link.state stays `"online"`
+  // and connection state stays `Connected` even across the in-flight RTT before the new stream answers!
+  core.events.set_event_stream(Some(StationEventStream::{
+    open_k: fn(_p : String, _h : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit, on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      dial_count[0] += 1
+      on_headers_box[0] = Some(on_headers)
+      on_chunk_box[0] = Some(on_chunk)
+    },
+    open_live_k: None,
+  }))
+  let answer_open = fn(resumed : Bool) -> Unit {
+    match on_headers_box[0] {
+      Some(oh) => oh(if resumed { [("stillfail-resumed", "1")] } else { [] })
+      None => panic("missing on_headers")
+    }
+    match on_chunk_box[0] {
+      Some(oc) => oc(": ok\n\n".to_bytes())
+      None => panic("missing on_chunk")
+    }
+  }
+
+  let lock_events : Array[Int] = [0]
+  core.events.set_lock_apply_hook(fn(_j : base_codec::Json) -> Result[Unit, String] {
+    lock_events[0] += 1
+    Ok(())
+  })
+
+  core.start()
+  let _ = rt.run_ready()
+  b6c2a_bls_must(dial_count[0] == 1, "initial stream dialed")
+  answer_open(false)
+  let _ = rt.run_ready()
+  b6c2a_bls_must(core.events.link.state == "online", "initial stream connected")
+  // Advance cursor once so subsequent streams send `since` and resume cleanly.
+  match on_chunk_box[0] {
+    Some(oc) => oc("id: abcdef.0\nevent: overview\ndata: {\"workspace\":\"ws\"}\n\n".to_bytes())
+    None => panic("missing initial on_chunk")
+  }
+  let _ = rt.run_ready()
+
+  // Simulate 4 rapid teammate lock changes (each bumping authGen while this device stays admitted & < STREAM_HELD_MS).
+  // Previously, each stale-cap abort incremented `brief_streak` and entered 2s -> 4s -> 8s reconnect backoff!
+  for round in 1..<5 {
+    let _ = core.auth.bump_workspace("ws")
+    let send_chunk = match on_chunk_box[0] {
+      Some(f) => f
+      None => panic("missing live stream chunk handler at round " + round.to_string())
+    }
+    let chunk = "id: abcdef." + round.to_string() + "\nevent: overview\ndata: {\"workspace\":\"ws\"}\n\n"
+    send_chunk(chunk.to_bytes())
+    // Pump only ready tasks (0 ms clock advance) BEFORE the reopened stream delivers headers or `: ok`!
+    let _ = rt.run_ready()
+    b6c2a_bls_must(
+      dial_count[0] == round + 1,
+      "round " + round.to_string() + " must reopen immediately without reconnect backoff (dials=" + dial_count[0].to_string() + ")",
+    )
+    b6c2a_bls_must(
+      core.events.woke.brief_streak == 0,
+      "authGen capability rotation must not accumulate brief_streak (got " + core.events.woke.brief_streak.to_string() + ")",
+    )
+    b6c2a_bls_must(
+      core.events.link.state == "online",
+      "authGen rotation must NOT flicker link state to reconnecting even before new stream answers (got " + core.events.link.state + ")",
+    )
+    let is_conn = match core.events.state { ConnectionState::Connected => true; _ => false }
+    b6c2a_bls_must(is_conn, "authGen rotation must keep connection state Connected while reopening")
+    // Now answer the reopened stream (resumed=true) for the next round.
+    answer_open(true)
+    let _ = rt.run_ready()
+  }
+
+  // Verify the immediately-reopened stream receives a follow-up `event: lock` with 0 delay!
+  let latest_chunk = match on_chunk_box[0] {
+    Some(f) => f
+    None => panic("missing reopened stream")
+  }
+  latest_chunk("id: abcdef.5\nevent: lock\ndata: {\"workspace\":\"ws\",\"head\":{\"seq\":10,\"hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  b6c2a_bls_must(lock_events[0] == 1, "reopened stream immediately receives follow-up event: lock")
+
+  // Verify downgrade (`!is_admitted_for_current_auth`) STILL pauses cleanly with 0 extra reconnects.
+  let req_ep = core.membership.bump_cred_epoch("ws")
+  let next_ag = (core.auth.workspace_auth_gen("ws") + 1).to_int64()
+  let _ = core.membership.install_pending_auth_confirm("ws", next_ag, req_ep)
+  let _ = core.auth.bump_workspace("ws")
+  latest_chunk("id: abcdef.6\nevent: overview\ndata: {\"workspace\":\"ws\"}\n\n".to_bytes())
+  b6c2a_bls_pump(rt, 100)
+  b6c2a_bls_must(core.events.paused_for_admission && dial_count[0] == 5, "unadmitted downgrade still pauses cleanly with 0 reconnects")
+  core.stop()
+  let _ = rt.run_ready()
+}
+
+test "sse authGen rotation fast reopen is bounded against feedback loops (resumed AUTH_ROTATE_FAST_MAX and afresh AUTH_ROTATE_COSTLY_MAX)" {
+  // Part A: Resumed feedback loop (`stillfail-resumed: 1`) throttles after AUTH_ROTATE_FAST_MAX (8) rapid rotations.
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "sse-authgen-bound-resumed") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open db: " + e.to_string())
+  }
+  let st = "ws/s1"
+  let dial_count : Array[Int] = [0]
+  let on_chunk_box : Array[Option[(Bytes) -> Unit]] = [None]
+  let core = ClientCore::new("ws", st, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let ws_json = "{\"id\":\"ws\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"s1\",\"name\":\"studio\",\"online\":true}]}"
+  let _ = store::upsert_workspace(db, "ws", ws_json, confirmed=Some(1000L))
+  core.attach_station_transport(st, StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit { () },
+  }, workspace="ws")
+  core.events.set_event_stream(Some(StationEventStream::{
+    open_k: fn(_p : String, _h : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit, on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      dial_count[0] += 1
+      on_chunk_box[0] = Some(on_chunk)
+      on_headers([("stillfail-resumed", "1")])
+      on_chunk(": ok\n\n".to_bytes())
+    },
+    open_live_k: None,
+  }))
+  core.start()
+  let _ = rt.run_ready()
+  match on_chunk_box[0] {
+    Some(oc) => oc("id: abcdef.0\nevent: overview\ndata: {\"workspace\":\"ws\"}\n\n".to_bytes())
+    None => panic("missing initial on_chunk")
+  }
+  let _ = rt.run_ready()
+  for round in 1..<(AUTH_ROTATE_FAST_MAX + 1) {
+    let _ = core.auth.bump_workspace("ws")
+    match on_chunk_box[0] {
+      Some(oc) => oc(("id: abcdef." + round.to_string() + "\nevent: overview\ndata: {\"workspace\":\"ws\"}\n\n").to_bytes())
+      None => panic("missing on_chunk")
+    }
+    let _ = rt.run_ready()
+    b6c2a_bls_must(dial_count[0] == round + 1, "resumed rotation " + round.to_string() + " <= AUTH_ROTATE_FAST_MAX reopens at 0ms")
+  }
+  // Rotation #9 (> AUTH_ROTATE_FAST_MAX) MUST throttle into reconnect backoff instead of spinning at 0ms!
+  let _ = core.auth.bump_workspace("ws")
+  match on_chunk_box[0] {
+    Some(oc) => oc("id: abcdef.9\nevent: overview\ndata: {\"workspace\":\"ws\"}\n\n".to_bytes())
+    None => panic("missing on_chunk")
+  }
+  let _ = rt.run_ready()
+  b6c2a_bls_must(dial_count[0] == AUTH_ROTATE_FAST_MAX + 1, "rotation past AUTH_ROTATE_FAST_MAX must NOT reopen at 0ms (dials=" + dial_count[0].to_string() + ")")
+  b6c2a_bls_must(core.events.link.state == "reconnecting", "throttled rotation surfaces reconnecting state")
+  b6c2a_bls_must(core.events.woke.brief_streak == 1, "throttled rotation increments brief_streak")
+  b6c2a_bls_pump(rt, 2100)
+  b6c2a_bls_must(dial_count[0] == AUTH_ROTATE_FAST_MAX + 2, "throttled rotation reopens after backoff")
+  core.stop()
+  let _ = rt.run_ready()
+
+  // Part B: Non-resumed (`afresh`, no cursor progress) feedback loop throttles after AUTH_ROTATE_COSTLY_MAX (2) rotations
+  // and increments `costly_streak` so it backs off exponentially (8000ms at costly_streak=3) instead of hammering snapshots!
+  let rt2 = effect::Runtime::new()
+  let sim_db2 = SimAccountDb::new(rt2)
+  let db2 = match sql::Sql::open(sim_db2.sh, "sse-authgen-bound-costly") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open db2: " + e.to_string())
+  }
+  let dials2 : Array[Int] = [0]
+  let chunk2 : Array[Option[(Bytes) -> Unit]] = [None]
+  let core2 = ClientCore::new("ws", st, rt2, db2, core_offline_transport(), fn() -> Unit {})
+  let _ = core2.set_db_account_sub("u-lin")
+  let _ = core2.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core2.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db2, "ws", ws_json, confirmed=Some(1000L))
+  core2.attach_station_transport(st, StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      dials2[0] += 1
+      chunk2[0] = Some(on_chunk)
+      on_chunk(": ok\n\n".to_bytes())
+    },
+  }, workspace="ws")
+  core2.start()
+  let _ = rt2.run_ready()
+  b6c2a_bls_must(dials2[0] == 1, "part B initial dial")
+  for round in 1..<(AUTH_ROTATE_COSTLY_MAX + 1) {
+    let _ = core2.auth.bump_workspace("ws")
+    match chunk2[0] {
+      Some(oc) => oc("event: overview\ndata: {\"workspace\":\"ws\"}\n\n".to_bytes())
+      None => panic("missing chunk2")
+    }
+    let _ = rt2.run_ready()
+    b6c2a_bls_must(dials2[0] == round + 1, "afresh rotation " + round.to_string() + " <= AUTH_ROTATE_COSTLY_MAX reopens at 0ms")
+    b6c2a_bls_must(core2.events.woke.costly_streak == round, "afresh rotation tracks costly_streak=" + round.to_string())
+  }
+  // 3rd afresh rotation (> AUTH_ROTATE_COSTLY_MAX) MUST enter costly backoff (8000ms at costly_streak=3)!
+  let _ = core2.auth.bump_workspace("ws")
+  match chunk2[0] {
+    Some(oc) => oc("event: overview\ndata: {\"workspace\":\"ws\"}\n\n".to_bytes())
+    None => panic("missing chunk2")
+  }
+  let _ = rt2.run_ready()
+  b6c2a_bls_must(dials2[0] == AUTH_ROTATE_COSTLY_MAX + 1, "3rd afresh rotation throttles (not 0ms)")
+  b6c2a_bls_must(core2.events.woke.costly_streak == AUTH_ROTATE_COSTLY_MAX + 1, "costly_streak reaches 3")
+  b6c2a_bls_must(core2.events.link.state == "reconnecting", "throttled afresh rotation surfaces reconnecting")
+  b6c2a_bls_pump(rt2, 7900)
+  b6c2a_bls_must(dials2[0] == AUTH_ROTATE_COSTLY_MAX + 1, "costly_streak=3 waits full 8000ms before reopening")
+  b6c2a_bls_pump(rt2, 200)
+  b6c2a_bls_must(dials2[0] == AUTH_ROTATE_COSTLY_MAX + 2, "reopens after 8000ms costly backoff")
+  core2.stop()
+  let _ = rt2.run_ready()
+}

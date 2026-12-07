@@ -131,3 +131,7 @@ test("hub-rig(wave6-agent-start-errors-steer): launch failure persists failed tu
 test("hub-rig(wave7-stats-reads-live): live run_comma_indexes serves CommaIndexAsk::Read for outflowChats & outflowUsage with workspace isolation", () => runSuite("wave7-stats-reads-live"));
 test("hub-rig(wave7-waiting-progress-midturn): live actor.pion::run mid-turn waiting steer, re-declare, and all_done cancel", () => runSuite("wave7-waiting-progress-midturn"));
 test("hub-rig(wave7-wal-upkeep-patrol): live UpkeepHandle::start + start_forewarn_patrol truncates stillfail.db-wal via wal_checkpoint_hard", () => runSuite("wave7-wal-upkeep-patrol"));
+test("hub-rig(wave7-archive-marks-async): live ReadIndexBuilder worker auto-retries SQLITE_BUSY and completes KEY_ARCHIVE_MARKS", () => runSuite("wave7-archive-marks-async"));
+test("hub-rig(wave7-recent-chat-worker): live ReadIndexBuilder worker defers RecentChat under handover & write lock then completes", () => runSuite("wave7-recent-chat-worker"));
+test("hub-rig(wave7-turn-counts-worker): live ReadIndexBuilder worker defers TurnCounts under handover & write lock then counts", () => runSuite("wave7-turn-counts-worker"));
+test("hub-rig(wave7-default-visibility-live): live actor + mock Jev HTTP server unholds auto+tiers and async-hides/surfaces auto-without-tiers", () => runSuite("wave7-default-visibility-live"));

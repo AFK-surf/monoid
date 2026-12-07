@@ -2985,7 +2985,7 @@ export class Views implements Owner {
         const listed = this.#profilesView(scope);
         const accounts = listed !== undefined && "ok" in listed ? arr(get(listed.ok, "items")) : [];
         const summary = usageSummary(sources, now, offset, String(get(this.ok({ topic: "workspace", workspace: scope }), "name") ?? ""));
-        return { ok: { ...usageView(sources, days, now, offset, this.me(scope), members_, { split: view.split, only: view.only, day: view.day, all: view.all }, accounts), ...(summary !== null ? { summary } : {}) } };
+        return { ok: { ...usageView(sources, days, now, offset, this.me(scope), members_, { split: view.split, only: view.only, day: view.day, all: view.all, autoToOwner: view.autoToOwner }, accounts), ...(summary !== null ? { summary } : {}) } };
       }
       case "usageWorkload": {
         const scope = view.scope as string;

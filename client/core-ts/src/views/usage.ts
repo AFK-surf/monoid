@@ -287,7 +287,7 @@ export const USAGE_LIST_LIMIT = 16;
 /// What the page picked: the list the days' bars are split by (else the people's where there are several, the models'
 /// where one), the one person, account or model to see alone, whether full lists are requested (`all`), and whether
 /// the station price tables are requested (`prices`).
-export type UsagePick = { split?: unknown; only?: unknown; day?: unknown; all?: unknown; prices?: unknown };
+export type UsagePick = { split?: unknown; only?: unknown; day?: unknown; all?: unknown; prices?: unknown; autoToOwner?: unknown };
 
 /// `now` against `before`, the days before as many: ↑18% and up, 持平 and none; nothing where nothing was spent before.
 function change(now: number, before: number): { change: string | null; trend: string } {
@@ -319,9 +319,11 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const only: { list: string; key: string } | null = typeof onlyList === "string" && ONLY.includes(onlyList) && typeof onlyKey === "string" ? { list: onlyList, key: onlyKey } : null;
   // the one day everything but the days' bars is of, where one is picked (one of the days)
   const dayOnly = typeof pick.day === "string" && dayList.includes(pick.day) ? pick.day : null;
+  const autoToOwner = pick.autoToOwner === true;
   const several = sources.filter(counted).length > 1;
   let reading = false;
   let detailsPreparing = false;
+  let hasAutoOwner = false;
   const waiting: string[] = [];
   const failing: { station: string; name: string; message: string }[] = [];
   const notes: string[] = [];
@@ -436,6 +438,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
     const threads = get(value, "threads") ?? null;
     const stationPeople = get(value, "people") ?? null;
     const stationProfiles = get(value, "profiles") ?? null;
+    const stationOwners = get(value, "owners") ?? null;
     // Per-station memo for `personOf` + `present.person` so repeated rows for the same person do O(1) lookup instead of scanning `members`.
     const resolvedPeople = new Map<string | null, { knownPerson: J; person: J; personKey: string; name: string }>();
     const resolvePerson = (reference: string | null) => {
@@ -462,10 +465,15 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       if (firstDetailDay !== null && day < firstDetailDay) continue;
       const at = byDay.get(day);
       if (!at && !before.has(day)) continue;
-      const reference = text(row, "person");
+      const rawReference = text(row, "person");
       const session = text(row, "session") ?? "";
       // (Comma for Teams' managed chats: of no person here, and their chats none the station names)
       const managed = session.startsWith(CMFT_SESSION);
+      const rawAutomated = rawReference === AUTOMATED;
+      const ownerRef = rawAutomated && !managed && session !== "" ? text(stationOwners, session) : null;
+      const resolvedOwner = ownerRef !== null && ownerRef !== "" && ownerRef !== AUTOMATED ? ownerRef : null;
+      if (at && resolvedOwner !== null) hasAutoOwner = true;
+      const reference = autoToOwner && resolvedOwner !== null ? resolvedOwner : rawReference;
       const automated = reference === AUTOMATED;
       let own: [string, string, string] | null = null;
       let knownPerson: J = undefined;
@@ -742,7 +750,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const onlyShown = only !== null ? { list: only.list, key: only.key, title: onlyItem !== undefined ? itemLabel(onlyItem) : only.key } : null;
   const dayShown = dayOnly !== null ? (dayOnly === today ? t("core-views.usage.today") : dayLabel(dayOnly)) : null;
   const empty = detailsPreparing || total.calls === 0;
-  return { days, day: dayOnly, accounts: allowances, split, only: onlyShown, ...(wantPrices ? { prices: priceTables(sources, first, today) } : {}), wait: waitNote(waiting, failing, empty), empty, ...(detailsPreparing ? { detailsPreparing: true } : {}), tiles, versus: t("core-views.usage.tile.versus", { n: days }), period: dayShown ?? t("core-views.usage.period", { n: days }), series, daily, many, max, top: scaleTop, ticks, lists, notes, basis: t("core-views.usage.basis") };
+  return { days, day: dayOnly, accounts: allowances, split, only: onlyShown, ...(wantPrices ? { prices: priceTables(sources, first, today) } : {}), wait: waitNote(waiting, failing, empty), empty, ...(detailsPreparing ? { detailsPreparing: true } : {}), ...(hasAutoOwner ? { hasAutoOwner: true } : {}), tiles, versus: t("core-views.usage.tile.versus", { n: days }), period: dayShown ?? t("core-views.usage.period", { n: days }), series, daily, many, max, top: scaleTop, ticks, lists, notes, basis: t("core-views.usage.basis") };
 }
 
 /// Price tables alone for `{ topic: "usage", prices: true }` (`UsagePricesView`), skipping usage aggregation and summary.

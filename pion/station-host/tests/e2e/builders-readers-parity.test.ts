@@ -738,7 +738,7 @@ test("subprocess(mb-reader-timeline): live --data timeline and transcript-marks 
     db.prepare("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,runtime_session_id,created_at,last_active_at) VALUES('tl1','w','ember','thread','claude','cc',?,'tl1','tsid-1',1,10)").run(ws);
     const trDir = join(data, "transcripts", "claude", ws.replace(/[^a-zA-Z0-9]/g, "-"));
     mkdirSync(trDir, { recursive: true });
-    const lines = Array.from({ length: 260 }, (_, i) =>
+    const lines = Array.from({ length: 600 }, (_, i) =>
       JSON.stringify({ type: "assistant", timestamp: "2026-12-01T00:00:00Z", message: { role: "assistant", content: [{ type: "text", text: `tl-entry-${i}` }] } }),
     ).join("\n") + "\n";
     writeFileSync(join(trDir, "tsid-1.jsonl"), lines);
@@ -747,7 +747,7 @@ test("subprocess(mb-reader-timeline): live --data timeline and transcript-marks 
       const p = new LineProc(bin, ["--data", data, "--sep", sep]);
       try {
         await p.nextLine();
-        p.write(JSON.stringify({ id: 1, op: "timeline", args: { key: "tl1", lang: "en", before: "250", limit: "20" }, lang: "en", names: [], processes: [], clientKeys: [] }) + "\n");
+        p.write(JSON.stringify({ id: 1, op: "timeline", args: { key: "tl1", lang: "en", before: "550", limit: "20" }, lang: "en", names: [], processes: [], clientKeys: [] }) + "\n");
         const ans = await p.readDataAnswer();
         p.endStdin();
         assert.equal((await p.exit()).code, 0);
@@ -759,7 +759,7 @@ test("subprocess(mb-reader-timeline): live --data timeline and transcript-marks 
 
     const first = await readTimeline();
     assert.ok(Array.isArray(first.entries) && first.entries.length === 20, JSON.stringify(first));
-    assert.equal(first.end, 260);
+    assert.equal(first.end, 600);
     // Unconditionally require transcript-marks/<sha1>.json persistence & valid mark schema (deleting marks must fail RED).
     const marksDir = join(data, "transcript-marks");
     assert.ok(existsSync(marksDir), "transcript-marks directory must be created on disk");
@@ -770,6 +770,14 @@ test("subprocess(mb-reader-timeline): live --data timeline and transcript-marks 
     assert.ok(Array.isArray(markContent.marks) && markContent.marks.length >= 1, `expected non-empty marks array: ${JSON.stringify(markContent)}`);
     const second = await readTimeline();
     assert.deepEqual(second, first, "reloaded timeline from disk marks matches cold read");
+    // mb-reader-timeline.test.ts:213-230: overwriting line 1 keeping exact byte length proves fresh reader
+    // resumes from transcript-marks/<sha1>.json on disk instead of re-reading from byte 0.
+    const trPath = join(trDir, "tsid-1.jsonl");
+    const trText = readFileSync(trPath, "utf8");
+    const firstNl = trText.indexOf("\n");
+    writeFileSync(trPath, "x".repeat(Buffer.byteLength(trText.slice(0, firstNl))) + trText.slice(firstNl));
+    const third = await readTimeline();
+    assert.deepEqual(third, first, "fresh reader reuses persisted disk marks without re-reading overwritten prefix");
   } finally {
     db.close();
     rmSync(data, { recursive: true, force: true });
