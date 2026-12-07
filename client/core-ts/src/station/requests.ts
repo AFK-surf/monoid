@@ -190,7 +190,7 @@ function plainBy(z: Unzstd, reply: WireReply, partial: boolean): Pull<Uint8Array
 }
 
 /// A reply head's header `name` (lower case), if it has it.
-function headerOf(headers: [string, string][], name: string): string | undefined {
+export function headerOf(headers: [string, string][], name: string): string | undefined {
   return headers.find(([k]) => k.toLowerCase() === name)?.[1];
 }
 

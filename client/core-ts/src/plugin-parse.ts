@@ -2,15 +2,21 @@
 import { CoreError } from "./error.ts";
 import { t } from "./i18n.ts";
 import { get } from "./util.ts";
+import { isAskId } from "./plugin-asks.ts";
 
 /// A `plugin.<name>` call, its params read (`parsePlugin`).
 export type PluginCall =
   | { kind: "setEnabled"; workspace: string; station: string; id: string; enabled: boolean; expectedEpoch: number }
   | { kind: "uninstall"; workspace: string; station: string; id: string; expectedEpoch: number }
   | { kind: "resignHead"; workspace: string; station: string; expectedEpoch: number }
-  | { kind: "clearQuarantine"; workspace: string; station: string; id: string };
+  | { kind: "clearQuarantine"; workspace: string; station: string; id: string }
+  /// An agent's pending ask (its id, `pa_…`): read and checked here (`inspectAsk`), approved with the grants the person
+  /// saw (and an install's tier; `expectedEpoch` the registry's epoch it was read at, else the ask's) or rejected.
+  | { kind: "inspectAsk"; workspace: string; station: string; ask: string }
+  | { kind: "approveInstall"; workspace: string; station: string; ask: string; grantedCaps: string; tier: string | null; expectedEpoch: number | null }
+  | { kind: "rejectInstall"; workspace: string; station: string; ask: string };
 
-export const PLUGIN_CALLS = ["setEnabled", "uninstall", "resignHead", "clearQuarantine"];
+export const PLUGIN_CALLS = ["setEnabled", "uninstall", "resignHead", "clearQuarantine", "inspectAsk", "approveInstall", "rejectInstall"];
 
 export const missing = (field: string) => CoreError.invalid(t("core-misc.params.missing", { field }));
 
@@ -26,6 +32,11 @@ export function parsePlugin(name: string, params: unknown): PluginCall | null {
     const v = get(params, "expectedEpoch");
     if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) throw missing("expectedEpoch");
     return v;
+  };
+  const askId = () => {
+    const id = text("ask");
+    if (!isAskId(id)) throw missing("ask");
+    return id;
   };
   const workspace = text("workspace");
   const station = text("station");
@@ -43,6 +54,17 @@ export function parsePlugin(name: string, params: unknown): PluginCall | null {
     }
     case "resignHead":
       return { kind: "resignHead", workspace, station, expectedEpoch: epoch() };
+    case "inspectAsk":
+      return { kind: "inspectAsk", workspace, station, ask: askId() };
+    case "rejectInstall":
+      return { kind: "rejectInstall", workspace, station, ask: askId() };
+    case "approveInstall": {
+      const ask = askId();
+      const grantedCaps = text("grantedCaps");
+      const tier = get(params, "tier");
+      if (tier !== undefined && tier !== null && typeof tier !== "string") throw missing("tier");
+      return { kind: "approveInstall", workspace, station, ask, grantedCaps, tier: typeof tier === "string" ? tier : null, expectedEpoch: get(params, "expectedEpoch") === undefined || get(params, "expectedEpoch") === null ? null : epoch() };
+    }
     default:
       return { kind: "clearQuarantine", workspace, station, id: text("id") };
   }

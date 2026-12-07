@@ -2556,6 +2556,24 @@ export interface PhoneAsk {
 	lasts?: string;
 }
 
+/** An agent's ask to install a plugin, as its card in the chat says it. */
+export interface PluginAsk {
+	/** The ask's id (`pa_…`): what `plugin.inspectAsk`, `plugin.approveInstall` and `plugin.rejectInstall` name as `ask`. */
+	request: string;
+	/** The workspace it asks to install in. */
+	ws: string;
+	/** install (a new plugin or another version) | reapprove (one installed, approved again). */
+	kind: string;
+	pluginId: string;
+	version: string;
+	/** Its name as the card says it; empty where it does not fit 64 bytes. What it may do is never here: `plugin.inspectAsk` reads its manifest. */
+	name: string;
+	/** Its module's bytes (4 MiB at most). */
+	wasmSize: number;
+	/** Ended: approved | rejected | expired | withdrawn. Absent while it waits. */
+	status?: string;
+}
+
 /** An agent's request for a rig, or for one of its devices, as its card in the chat says it. */
 export interface RigAsk {
 	/** Its id (`rig.decide`, `rig.revoke`). */
@@ -2829,6 +2847,8 @@ export interface MessageCard {
 	vault?: string;
 	/** An agent's request for its person's phone (station/src/adb/grants.ts): drawn in place of the post's words, answered with `adb.decide` (the chat's station). */
 	phoneAsk?: PhoneAsk;
+	/** An agent's ask to install a plugin in the workspace, or to have one approved again (pion/station-host host_plugins `asks.pion`): drawn in place of the post's words, read with `plugin.inspectAsk` and answered with `plugin.approveInstall` / `plugin.rejectInstall` (any station of the workspace keeping it: the chat's). */
+	pluginAsk?: PluginAsk;
 	/** An agent's request for a rig of the workspace (station/src/rigs/requests.ts): drawn in place of the post's words, answered by the rig's person with `rig.decide` (the chat's station). */
 	rigAsk?: RigAsk;
 	/**

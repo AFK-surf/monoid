@@ -1455,8 +1455,8 @@ function callAuthTarget(
       };
     }
     case "plugin":
-      // (every `plugin.*` call writes, held to the workspace it names: views/plugins.ts)
-      return { protectedWrite: true, workspace: call.call.workspace };
+      // (every `plugin.*` call but an ask read writes, held to the workspace it names: views/plugins.ts)
+      return { protectedWrite: call.call.kind !== "inspectAsk", workspace: call.call.workspace };
     case "lock": {
       const action = call.name;
       const readOnly = action === "state" || action === "prompts";

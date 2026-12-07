@@ -15,10 +15,13 @@ const check = process.argv.includes("--check");
 const core = (f) => path.join(root, "client/core-ts", f);
 const reg = await import(core("src/plugin-registry.ts"));
 const view = await import(core("src/plugins-view.ts"));
+const asks = await import(core("src/plugin-asks.ts"));
 const fx = await import(core("test/plugins-fixture.ts"));
 const { ed25519 } = await import(core("node_modules/@noble/curves/ed25519.js"));
 
 const hex = (b) => Buffer.from(b).toString("hex");
+const { createHash } = await import("node:crypto");
+const sha = (b) => createHash("sha256").update(b).digest();
 
 // ── Pion literals ──
 const lit = (s) => {
@@ -170,6 +173,94 @@ const registries = [
     if (fs.existsSync(f)) rows.push([ex, fs.readFileSync(f, "utf8")]);
   }
   table("plp_manifests", rows);
+}
+
+// ── an agent's asks (src/plugin-asks.ts) ──
+{
+  const ASK = `pa_${"0123456789abcdef".repeat(2)}`;
+  const wasm = Uint8Array.from({ length: 2 * asks.MAX_CHUNK + 1000 }, (_, i) => (i * 31 + 7) & 255);
+  const wasmSha = hex(sha(wasm));
+  const manifest = JSON.stringify({ schema: 1, id: "dev.example.ask", version: "1.2.0", name: "Ask demo", wasm: { sha256: wasmSha } });
+  const mSha = hex(sha(Buffer.from(manifest)));
+  const row = (o = {}) => ({ id: ASK, ws: fx.WS, kind: "install", pluginId: "dev.example.ask", version: "1.2.0", manifestSha256: mSha, wasmSha256: wasmSha, wasmSize: wasm.length, reason: "why", expiresAt: 90000, expectedEpoch: 3, status: "pending", ...o });
+  const listed = (rows, ws = fx.WS) => ({ ok: true, workspace: ws, epoch: 3, asks: rows });
+  const said = (r) => (r === null ? "none" : r === "bad" ? "bad" : JSON.stringify([r.id, r.kind, r.pluginId, r.version, r.manifestSha256, r.wasmSha256, r.wasmSize, r.reason, r.expiresAt, r.expectedEpoch]));
+  // (rows: each answer and what this core reads of ask ASK in it)
+  const answers = [
+    listed([row()]),
+    listed([row({ kind: "reapprove", reason: 7 })]),
+    listed([row()], "other"),
+    listed([row({ status: "approved" })]),
+    listed([row({ ws: "other" })]),
+    listed([{ ...row(), id: `pa_${"1".repeat(32)}` }]),
+    listed([row({ kind: "other" })]),
+    listed([row({ pluginId: "Dev.x" })]),
+    listed([row({ version: "1.2" })]),
+    listed([row({ wasmSha256: "AB".repeat(32) })]),
+    listed([row({ wasmSize: 0 })]),
+    listed([row({ wasmSize: 4194305 })]),
+    listed([row({ wasmSize: 1.5 })]),
+    listed([row({ expectedEpoch: -1 })]),
+    listed([row({ expiresAt: "1" })]),
+    listed(Array.from({ length: 64 }, () => 3).concat([row()])),
+    { ok: true, workspace: fx.WS },
+  ];
+  table("plp_ask_rows", answers.map((a) => [JSON.stringify(a), said(asks.askRowOf(a, fx.WS, ASK))]));
+  // (pieces: whether each is one)
+  const rows = [];
+  const C = asks.MAX_CHUNK;
+  for (const [size, offset, total, got] of [[C + 5, 0, C + 5, C], [C + 5, C, C + 5, 5], [C + 5, C, C + 6, 5], [C + 5, C, -1, 5], [C + 5, C, C + 5, 4], [C + 5, 3, C + 5, 5], [0, 0, 0, 0], [16 * C, 15 * C, 16 * C, C], [16 * C + 1, 16 * C, 16 * C + 1, 1], [5, 5, 5, 0]]) {
+    rows.push([String(size), String(offset), String(total), String(got), asks.pieceOk(size, offset, total < 0 ? null : total, got) ? "ok" : "no"]);
+  }
+  table("plp_pieces", rows);
+  // (manifests: what this core takes of each as ask row() names it)
+  const r0 = asks.askRowOf(listed([row()]), fx.WS, ASK);
+  const ms = [
+    manifest,
+    manifest.replace("Ask", "Asx"),
+    JSON.stringify({ id: "dev.example.ask", version: "1.2.0", wasm: { sha256: "0".repeat(64) } }),
+    "[]",
+    "not json",
+    JSON.stringify({ id: "dev.example.ask", version: "1.2.0", wasm: "x" }),
+  ];
+  const mrows = [];
+  for (const m of ms) {
+    const r = { ...r0, manifestSha256: m === ms[1] ? mSha : hex(sha(Buffer.from(m))) };
+    const ans = listed([{ ...row(), manifestSha256: r.manifestSha256 }]);
+    mrows.push([JSON.stringify(ans), hex(Buffer.from(m)), asks.manifestIsAsked(r, Buffer.from(m)) ?? "none"]);
+  }
+  // (bytes no decoder gives back as they are, beside ones it does: a name of each in an otherwise good manifest)
+  for (const bad of ["c080", "eda080", "f4908080", "ff", "e282", "e5908d", "f0a0aeb7", "c2a9"]) {
+    const b = Buffer.concat([Buffer.from('{"id":"dev.example.ask","version":"1.2.0","name":"'), Buffer.from(bad, "hex"), Buffer.from(`","wasm":{"sha256":"${wasmSha}"}}`)]);
+    const ans = listed([{ ...row(), manifestSha256: hex(sha(b)) }]);
+    mrows.push([JSON.stringify(ans), hex(b), asks.manifestIsAsked({ ...r0, manifestSha256: hex(sha(b)) }, b) ?? "none"]);
+  }
+  table("plp_ask_manifests", mrows);
+  table("plp_grants", ["[]", '[{"key":"kv","params":["station","65536"]}]', "", "{}", "[\u0000]", "[\u0000".replace("\\u0000", "\u0000"), "[" + "1,".repeat(30000) + "1]", "not json"].map((g) => [g, asks.grantsOk(g) ? "ok" : "no"]));
+  // (the registry each approval makes, and the install payload of its entry)
+  const GRANTS = '[{"key":"sched.hooks","params":["filter","score"]}]';
+  const again = { ...fx.entryOf(9, { id: "dev.example.ask", manifest, grants: [["sched.hooks", ["filter", "score"]]], tier: "Tier1PureWorkspace", enabled: false, signed: true }), version: "1.2.0", manifest_sha256: mSha, wasm_sha256: wasmSha, wasm_size: wasm.length };
+  const regs = [fx.registryOf([fx.entryOf(1)], 3), fx.registryOf([fx.entryOf(1), again], 3), fx.registryOf([], 3), fx.registryOf([fx.entryOf(1)], reg.MAX_EPOCH), fx.registryOf(Array.from({ length: 128 }, (_, i) => fx.entryOf(i)), 3)];
+  const arows = [];
+  for (const [ri, r] of regs.entries()) {
+    for (const kind of ["install", "reapprove"]) {
+      for (const [granted, tier] of [[GRANTS, "Tier1PureWorkspace"], [again.granted_caps, null], ["[]", "Tier9"], ["{}", "Tier0Ephemeral"]]) {
+        const ans = listed([row({ kind })]);
+        const rr = asks.askRowOf(ans, fx.WS, ASK);
+        const out = asks.approvedRegistry(r, rr, manifest, { grantedCaps: granted, tier }, fx.SUB);
+        const text = typeof out === "string" ? `err ${out}` : reg.canonicalJson(out);
+        const payload = typeof out === "string" ? "" : hex(asks.entryPayload(out, "dev.example.ask"));
+        arows.push([reg.canonicalJson(r), JSON.stringify(ans), manifest, granted, tier ?? "", text, payload]);
+        if (ri > 2) break;
+      }
+    }
+  }
+  table("plp_approved", arows);
+  // (an approval this core signed as an owner's own device: its install's and its head's, each taken for its owner)
+  const made = asks.approvedRegistry(regs[0], r0, manifest, { grantedCaps: GRANTS, tier: "Tier1PureWorkspace" }, fx.SUB);
+  const approved = asks.withApproval(made, "dev.example.ask", KEY, fx.SUB, hex(ed25519.sign(asks.entryPayload(made, "dev.example.ask"), SEED)));
+  const signed = reg.signedHead(approved, KEY, fx.SUB, hex(ed25519.sign(reg.registryHeadPayload(approved), SEED)));
+  table("plp_approved_signed", [[reg.canonicalJson(signed), KEY, fx.SUB, "dev.example.ask"]]);
 }
 
 const out = `// Generated by \`node pion/client-core/scripts/gen-plugins-parity.mjs\` from \`client/core-ts/src/plugin-registry.ts\` and

@@ -20,6 +20,14 @@
 // `registryHeadPayload` alone, checked against that key before it goes: nothing else can be signed through here. A
 // quarantine is this station's alone: lifting it changes no epoch and signs nothing (`POST /plugins/clear-quarantine`,
 // an owner or admin). Every station request goes only while what the call was asked under stands (`guard`).
+//
+// An agent's ask to install a plugin (`plugin.inspectAsk`, `plugin.approveInstall`, `plugin.rejectInstall`; pion/station-host
+// host_plugins `asks.pion`) is read whole here before anything is shown or signed: its row, its manifest and its
+// module a piece at a time (`moduleOf`), each byte hashed against the row (plugin-asks.ts). The app works out what the
+// plugin may do from the manifest's text this device read; an approval names the grants the person saw. The registry
+// it makes is a change as any other (the epoch, safe mode's owner, the person asked, everything looked at again), the
+// entry's install approval signed before its head, and sent as `{registry, ask, expectedEpoch}`: the module is never
+// sent back.
 import { Effect } from "effect";
 import type { Inner } from "../core.ts";
 import { handlers } from "../core/execute.ts";
@@ -31,9 +39,13 @@ import { type OwnerKey, type PluginRegistry, canonicalJson, headSignedBy, regist
 import { type PluginsRead, type PluginsViewer, pluginValue, pluginsValue, readOf } from "../plugins-view.ts";
 import type { Topic } from "../protocol.ts";
 import { StationAddr } from "../station/addr.ts";
-import { get, isObject } from "../util.ts";
+import { get, hex, isObject, parseJson, sha256 } from "../util.ts";
+
+type AskCall = Extract<PluginCall, { kind: "inspectAsk" | "approveInstall" | "rejectInstall" }>;
 import { askPerson, held, ownerKeysHere, ownerSignerHere, signsAs } from "./lock.ts";
 import { type PluginCall, missing } from "../plugin-parse.ts";
+import { type AskRow, MAX_CHUNK, MAX_MODULE_BYTES, approvedRegistry, askRowOf, entryPayload, manifestIsAsked, pieceOk, signedOk, withApproval } from "../plugin-asks.ts";
+import { headerOf, httpError } from "../station/requests.ts";
 
 /// What a station said last (`read` null: an answer that was no registry, or a refusal of the read), in the `authGen`
 /// it was read in.
@@ -166,6 +178,9 @@ export type PluginsEnv = {
   owners(ws: string): OwnerKey[];
   /// A request to the station, sent only while `guard` says what it was asked under stands.
   call(at: StationAddr, method: string, path: string, body: unknown, guard: () => boolean): Effect.Effect<unknown, CoreError>;
+  /// A station's bytes asked (`GET`, sent only while `guard` stands): a 200's body and its `stillfail-total`; any other
+  /// answer its refusal (`httpError`).
+  bytes(at: StationAddr, path: string, guard: () => boolean): Effect.Effect<{ total: number | null; body: Uint8Array }, CoreError>;
   /// The person asked (`askPerson`).
   ask(reason: string): Effect.Effect<void, CoreError>;
   /// The lock's signing key of this device: its id and how it signs bytes.
@@ -182,21 +197,23 @@ const unreadable = () => new CoreError("plugins_unreadable", t("core-misc.plugin
 const refusedAs = (e: CoreError): CoreError => (e.status === 409 ? stale() : e);
 
 /// The change `c` makes of `reg`; why not where it makes none.
-function changed(c: Exclude<PluginCall, { kind: "clearQuarantine" }>, reg: PluginRegistry): PluginRegistry | CoreError {
+function changed(c: Exclude<PluginCall, { kind: "clearQuarantine" } | AskCall>, reg: PluginRegistry): PluginRegistry | CoreError {
   if (c.kind === "resignHead") return unsigned(reg);
   const out = c.kind === "setEnabled" ? withEnabled(reg, c.id, c.enabled) : without(reg, c.id);
   if (out !== null) return out;
   return reg.entries.some((e) => e.id === c.id) ? stale() : new CoreError("plugin_not_found", t("core-misc.plugin.notFound"), 404);
 }
 
-/// A `plugin.*` call run: `{ epoch }` of the registry the station took, `{ id }` of a quarantine lifted.
+/// A `plugin.*` call run: `{ epoch }` of the registry the station took, `{ id }` of a quarantine lifted; an ask's as
+/// `runAsk` says.
 export function runPlugin(env: PluginsEnv, c: PluginCall): Effect.Effect<unknown, CoreError> {
   const address = `${c.workspace}/${c.station}`;
+  const ran = c.kind === "inspectAsk" || c.kind === "approveInstall" || c.kind === "rejectInstall" ? runAsk(env, c) : run(env, c);
   // (one refused as stale: what the station has now is read, so the page shows it)
-  return Effect.tapError(run(env, c), (e) => Effect.sync(() => e.code === "plugin_stale" && env.changed(address)));
+  return Effect.tapError(ran, (e) => Effect.sync(() => e.code === "plugin_stale" && env.changed(address)));
 }
 
-function run(env: PluginsEnv, c: PluginCall): Effect.Effect<unknown, CoreError> {
+function run(env: PluginsEnv, c: Exclude<PluginCall, AskCall>): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     const ws = c.workspace;
     const address = `${ws}/${c.station}`;
@@ -261,6 +278,140 @@ function run(env: PluginsEnv, c: PluginCall): Effect.Effect<unknown, CoreError> 
   });
 }
 
+// ---- an agent's asks ----
+
+const askGone = () => new CoreError("plugin_ask_gone", t("core-misc.plugin.askGone"), 410);
+const askChanged = () => new CoreError("plugin_ask_hash", t("core-misc.plugin.askHash"), 409);
+const tampered = () => new CoreError("plugin_tampered", t("core-misc.plugin.tampered"), 409);
+const notGrants = () => new CoreError("plugin_grants", t("core-misc.plugin.grants"), 400);
+/// A station's refusal of what an ask asks of it: gone (410), its bytes changed there, a stale epoch (any other 409).
+const askRefusedAs = (e: CoreError): CoreError =>
+  e.code === "plugin_ask_gone" || e.status === 410 ? askGone() : e.code === "plugin_ask_hash" ? askChanged() : refusedAs(e);
+
+/// A module read a piece at a time (`GET /plugins/module?<key>&offset=`, `key` `ask=<id>` or `sha256=<hex>`) and taken
+/// only as `size` bytes hashing to `sha`: each piece exactly as long as it is there, its station saying the size
+/// asked, 16 at most; anything else refused (`plugin_tampered`) before it is used.
+export function moduleOf(env: PluginsEnv, at: StationAddr, key: string, size: number, sha: string, guard: () => boolean): Effect.Effect<Uint8Array, CoreError> {
+  return Effect.gen(function* () {
+    if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_MODULE_BYTES) return yield* Effect.fail(tampered());
+    const out = new Uint8Array(size);
+    for (let offset = 0; offset < size; offset += MAX_CHUNK) {
+      const piece = yield* Effect.mapError(env.bytes(at, `/plugins/module?${key}&offset=${offset}`, guard), askRefusedAs);
+      if (!pieceOk(size, offset, piece.total, piece.body.length)) return yield* Effect.fail(tampered());
+      out.set(piece.body, offset);
+    }
+    if (hex(sha256(out)) !== sha) return yield* Effect.fail(tampered());
+    return out;
+  });
+}
+
+/// Pending ask `id` read whole and checked here: its row, its manifest's text and its module, each byte hashed against
+/// the row and the manifest naming the plugin, version and module the row does.
+function askRead(env: PluginsEnv, at: StationAddr, id: string, guard: () => boolean): Effect.Effect<{ row: AskRow; manifest: string }, CoreError> {
+  return Effect.gen(function* () {
+    const listed = yield* Effect.mapError(env.call(at, "GET", "/plugins/asks", null, guard), askRefusedAs);
+    const row = askRowOf(listed, at.workspace, id);
+    if (row === null) return yield* Effect.fail(askGone());
+    if (row === "bad") return yield* Effect.fail(tampered());
+    const m = yield* Effect.mapError(env.bytes(at, `/plugins/asks/${id}/manifest`, guard), askRefusedAs);
+    const manifest = manifestIsAsked(row, m.body);
+    if (manifest === null) return yield* Effect.fail(tampered());
+    yield* moduleOf(env, at, `ask=${id}`, row.wasmSize, row.wasmSha256, guard);
+    return { row, manifest };
+  });
+}
+
+/// `plugin.inspectAsk`, `plugin.approveInstall`, `plugin.rejectInstall`: what an ask is, read and checked here (its
+/// row, the manifest's text for the app to work out what it may do, and for one approved again the grants it has); the
+/// registry it makes installed (`{ epoch, ask, askClosed }`); or it rejected (`{ ask }`).
+function runAsk(env: PluginsEnv, c: AskCall): Effect.Effect<unknown, CoreError> {
+  return Effect.gen(function* () {
+    const ws = c.workspace;
+    const address = `${ws}/${c.station}`;
+    let at: StationAddr;
+    try {
+      at = StationAddr.parse(address);
+    } catch {
+      return yield* Effect.fail(missing("station"));
+    }
+    const sub = env.sub(ws);
+    const gen = env.gen(ws);
+    const head = env.head(ws);
+    const stands = () => sub !== null && env.sub(ws) === sub && env.gen(ws) === gen && env.head(ws) === head;
+    const standing = Effect.suspend(() => (stands() ? Effect.void : Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")))));
+    const fresh = Effect.flatMap(env.call(at, "GET", "/plugins", null, stands), (answer) => {
+      const r = readOf(answer, ws);
+      return r === null ? Effect.fail(unreadable()) : Effect.succeed(r);
+    });
+    yield* standing;
+    const viewer = env.viewer(ws);
+    if (c.kind === "rejectInstall") {
+      if (!viewer.manages) return yield* Effect.fail(notManager());
+      yield* Effect.mapError(env.call(at, "POST", `/plugins/asks/${c.ask}/reject`, null, stands), askRefusedAs);
+      return { ask: c.ask };
+    }
+    if (c.kind === "approveInstall" && !viewer.canWrite) return yield* Effect.fail(viewer.locked ? notSigner() : notManager());
+    const { row, manifest } = yield* askRead(env, at, c.ask, stands);
+    yield* standing;
+    if (c.kind === "inspectAsk") {
+      let granted: { grantedCaps: string; tier: string } | null = null;
+      if (row.kind === "reapprove") {
+        const e = (yield* fresh).registry.entries.find((x) => x.id === row.pluginId);
+        if (e === undefined || e.manifest_sha256 !== row.manifestSha256 || e.wasm_sha256 !== row.wasmSha256) return yield* Effect.fail(stale());
+        granted = { grantedCaps: e.granted_caps, tier: e.tier };
+      }
+      return {
+        ask: row.id, kind: row.kind, pluginId: row.pluginId, version: row.version, reason: row.reason, wasmSize: row.wasmSize,
+        manifestSha256: row.manifestSha256, wasmSha256: row.wasmSha256, expectedEpoch: row.expectedEpoch, expiresAt: row.expiresAt, manifest,
+        grantedCaps: granted?.grantedCaps ?? null, tier: granted?.tier ?? null,
+      };
+    }
+    const expected = c.expectedEpoch ?? row.expectedEpoch;
+    const first = yield* fresh;
+    yield* standing;
+    if (first.registry.epoch !== expected) return yield* Effect.fail(stale());
+    if (viewer.locked && !headSignedBy(first.registry, env.owners(ws))) return yield* Effect.fail(untrusted());
+    const by = viewer.locked ? env.owner(ws) : null;
+    const installer = by?.sub ?? sub;
+    if (installer === null || (viewer.locked && by === null)) return yield* Effect.fail(notSigner());
+    const made = approvedRegistry(first.registry, row, manifest, { grantedCaps: c.grantedCaps, tier: c.tier }, installer);
+    if (made === "plugin_stale") return yield* Effect.fail(stale());
+    if (made === "plugin_grants") return yield* Effect.fail(notGrants());
+    let registry = made;
+    if (viewer.locked) {
+      yield* env.ask(t("core-misc.plugin.reason.install", { name: row.pluginId, version: row.version }));
+      // (everything looked at again once they answered: anything moved signs nothing)
+      yield* standing;
+      const now = env.owner(ws);
+      if (!env.viewer(ws).locked || now === null || now.sub !== installer || now.key !== by!.key) return yield* Effect.fail(notSigner());
+      const again = yield* fresh;
+      yield* standing;
+      if (canonicalJson(again.registry) !== canonicalJson(first.registry)) return yield* Effect.fail(stale());
+      if (!headSignedBy(again.registry, env.owners(ws))) return yield* Effect.fail(untrusted());
+      const signer = yield* env.signer();
+      yield* standing;
+      if (signer === null || signer.id !== now.key || env.owner(ws)?.key !== signer.id) return yield* Effect.fail(notSigner());
+      // (the install, then the head over it: each checked against the key before it goes)
+      const payload = entryPayload(made, row.pluginId)!;
+      const approval = signer.signBytes(payload);
+      if (!signedOk(payload, signer.id, approval)) return yield* Effect.fail(notSigner());
+      const approved = withApproval(made, row.pluginId, signer.id, now.sub, approval);
+      registry = signedHead(approved, signer.id, now.sub, signer.signBytes(registryHeadPayload(approved)));
+      if (!headSignedBy(registry, [{ key_id: signer.id, sub: now.sub }])) return yield* Effect.fail(notSigner());
+    }
+    yield* standing;
+    const body = { registry: canonicalJson(registry), ask: row.id, expectedEpoch: expected };
+    const said = yield* Effect.mapError(env.call(at, "POST", "/plugins/install", body, stands), askRefusedAs);
+    env.changed(address);
+    // (installed, the ask not closed there: the same request again finds the registry there and only closes it)
+    let askClosed = get(said, "askClosed") !== false;
+    if (!askClosed) {
+      askClosed = yield* Effect.orElseSucceed(Effect.map(env.call(at, "POST", "/plugins/install", body, stands), (again) => get(again, "askClosed") !== false), () => false);
+    }
+    return { epoch: registry.epoch, ask: row.id, askClosed };
+  });
+}
+
 function envOf(inner: Inner): PluginsEnv {
   return {
     sub: (ws) => inner.workspaces.owner(ws),
@@ -270,6 +421,15 @@ function envOf(inner: Inner): PluginsEnv {
     owner: (ws) => ownerSignerHere(inner, ws),
     owners: (ws) => ownerKeysHere(inner, ws),
     call: (at, method, path, body, guard) => inner.stations.requests.call(at, method, path, body, { guard }),
+    bytes: (at, path, guard) =>
+      Effect.flatMap(inner.stations.requests.exchange(at, "GET", path, [], new Uint8Array(0), false, null, undefined, undefined, undefined, undefined, false, false, guard), (r) => {
+        if (r.status !== 200) {
+          const data = parseJson(r.body);
+          return Effect.fail(httpError(r.status, data === undefined ? {} : data));
+        }
+        const total = Number(headerOf(r.headers, "stillfail-total"));
+        return Effect.succeed({ total: Number.isSafeInteger(total) ? total : null, body: r.body });
+      }),
     // (`askPerson`, as every write the person signs here asks: a host with no lock screen to ask by (`no_device_lock`)
     // asks nobody, as passwords and rigs do; one that asks and is refused, cancelled or answers nothing signs nothing)
     ask: (reason) => askPerson(inner, reason, "plugin_refused"),
