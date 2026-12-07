@@ -31,6 +31,7 @@
 
 #include "station_sys.h"
 #include "../../../../station/packages/host_shim/native/station_host.h"
+#include "../../../../station/packages/host_shim/native/job_memory_fence.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -1635,6 +1636,9 @@ int64_t sts_proc_spawn(
                    ((flags & STS_PROC_NEW_PGID) ? (CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED) : 0);
     BOOL ok = pipes_ok && CreateProcessW(NULL, wline, NULL, NULL, TRUE, cflags, wenv, wcwd, &siex.StartupInfo, &pi);
     DWORD err = ok ? 0 : GetLastError();
+    /* The memory fence's variable as the child has it (its environment is `wenv` whole, or this process's). */
+    char fence_buf[SF_JOB_MEMORY_ENV_CAP];
+    const char *fence_env = ok && (flags & STS_PROC_NEW_PGID) != 0 ? sf_job_memory_env_of(wenv, fence_buf) : NULL;
 
     if (attr_list != NULL) {
         DeleteProcThreadAttributeList(attr_list);
@@ -1664,6 +1668,9 @@ int64_t sts_proc_spawn(
         /* Fail-closed Job Object assignment BEFORE ResumeThread (without KILL_ON_JOB_CLOSE
          * so closing the handle or station handover never kills detached lasting jobs). */
         h_job = CreateJobObjectW(NULL, NULL);
+        /* Its memory fenced (job_memory_fence.h: the Node station's `stillfail-runner --job` the same), the fence
+         * left off where the system refuses it. */
+        if (h_job != NULL) sf_job_memory_fence(h_job, 0, fence_env);
         if (h_job == NULL || !AssignProcessToJobObject(h_job, pi.hProcess)) {
             DWORD jerr = GetLastError();
             TerminateProcess(pi.hProcess, 1);
