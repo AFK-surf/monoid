@@ -84,6 +84,63 @@ fn JobSchedule::stop_pending_replies(self : JobSchedule) -> Unit {
   }
 }
 
+fn validate_mcp_job_start(
+  db : sql_db::Db,
+  rooms : RoomUses,
+  session : String,
+  port : Option[Int],
+  cwd : String,
+  check_session~ : Bool = true,
+) -> Option[base_codec::Json] {
+  if check_session {
+    match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL", [base_codec::json_str(session)]) {
+      Ok(Some(_)) => ()
+      _ => return Some(text_result("unknown session", true))
+    }
+  }
+  match port {
+    Some(n) if n < 1024 || n > 65535 => return Some(text_result("a service's port is 1024 or above", true))
+    Some(n) => match station_store::job_at_port(db, n) {
+      Ok(Some((cid, cname, cport))) => return Some(text_result("port " + n.to_string() + " is Service \"" + cname + "\" (" + cid + ", port " + cport.to_string() + ")'s already", true))
+      Ok(None) => ()
+      Err(e) => return Some(text_result(e.message, true))
+    }
+    None => ()
+  }
+  match station_store::running_jobs_at_least(db, session, 20) {
+    Ok(true) => return Some(text_result("this chat has 20 jobs already", true))
+    Ok(false) => ()
+    Err(e) => return Some(text_result(e.message, true))
+  }
+  if !station_sys::stat_raw(cwd).unwrap_or("").starts_with("dir|") {
+    return Some(text_result("no such directory: " + cwd, true))
+  }
+  if rooms.held_path(cwd) {
+    return Some(text_result("workspace maintenance in progress", true))
+  }
+  None
+}
+
+fn spawn_mcp_job_start(
+  now : Int64,
+  probe_ready : (Int) -> Bool,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  session : String,
+  name : String,
+  command : String,
+  cwd : String,
+  port : Option[Int],
+  watch : Bool,
+) -> base_codec::Json {
+  let req = station_jobs::JobStartRequest::{session:session,name:name,command:command,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
+  let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return text_result(e,true) }
+  match station_store::insert_job(db,saved_job(job)) {
+    Err(e) => { let _ = jobs.stop(job.id,now,true); text_result(e.message,true) }
+    Ok(_) => text_result(base_codec::json_stringify(job_view_with(now,probe_ready,db,jobs.data_dir,job)),false)
+  }
+}
+
 fn finish_mcp_job_start(
   now : Int64,
   probe_ready : (Int) -> Bool,
@@ -97,34 +154,9 @@ fn finish_mcp_job_start(
   port : Option[Int],
   watch : Bool,
 ) -> base_codec::Json {
-  match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL", [base_codec::json_str(session)]) {
-    Ok(Some(_)) => ()
-    _ => return text_result("unknown session", true)
-  }
-  match port {
-    Some(n) => match station_store::job_at_port(db, n) {
-      Ok(Some((cid, cname, cport))) => return text_result("port " + n.to_string() + " is Service \"" + cname + "\" (" + cid + ", port " + cport.to_string() + ")'s already", true)
-      Ok(None) => ()
-      Err(e) => return text_result(e.message, true)
-    }
-    None => ()
-  }
-  match station_store::running_jobs_at_least(db, session, 20) {
-    Ok(true) => return text_result("this chat has 20 jobs already", true)
-    Ok(false) => ()
-    Err(e) => return text_result(e.message, true)
-  }
-  if !station_sys::stat_raw(cwd).unwrap_or("").starts_with("dir|") {
-    return text_result("no such directory: " + cwd, true)
-  }
-  if rooms.held_path(cwd) {
-    return text_result("workspace maintenance in progress", true)
-  }
-  let req = station_jobs::JobStartRequest::{session:session,name:name,command:command,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
-  let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return text_result(e,true) }
-  match station_store::insert_job(db,saved_job(job)) {
-    Err(e) => { let _ = jobs.stop(job.id,now,true); text_result(e.message,true) }
-    Ok(_) => text_result(base_codec::json_stringify(job_view_with(now,probe_ready,db,jobs.data_dir,job)),false)
+  match validate_mcp_job_start(db, rooms, session, port, cwd) {
+    Some(err) => err
+    None => spawn_mcp_job_start(now, probe_ready, db, jobs, session, name, command, cwd, port, watch)
   }
 }
 
@@ -389,22 +421,6 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
     let port = start.port
     let watch = start.watch.unwrap_or(false)
     if watch && port.is_some() { return Some(text_result("a watch is a job, not a web service: give it no port", true)) }
-    match port {
-      Some(n) if n < 1024 || n > 65535 => return Some(text_result("a service's port is 1024 or above", true))
-      Some(n) => {
-        match station_store::job_at_port(db, n) {
-          Ok(Some((cid, cname, cport))) => return Some(text_result("port " + n.to_string() + " is Service \"" + cname + "\" (" + cid + ", port " + cport.to_string() + ")'s already", true))
-          Ok(None) => ()
-          Err(e) => return Some(text_result(e.message, true))
-        }
-      }
-      None => ()
-    }
-    match station_store::running_jobs_at_least(db, session, 20) {
-      Ok(true) => return Some(text_result("this chat has 20 jobs already", true))
-      Ok(false) => ()
-      Err(e) => return Some(text_result(e.message, true))
-    }
     let ws = text_column(row, "workspace")
     let raw_cwd = field(args, "cwd").trim()
     let cwd = if raw_cwd == "" {
@@ -414,17 +430,15 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
     } else {
       ws + "/" + raw_cwd
     }
-    if !station_sys::stat_raw(cwd).unwrap_or("").starts_with("dir|") {
-      return Some(text_result("no such directory: " + cwd, true))
-    }
-    if rooms.held_path(cwd) {
-      return Some(text_result("workspace maintenance in progress", true))
+    match validate_mcp_job_start(db, rooms, session, port, cwd, check_session=false) {
+      Some(err) => return Some(err)
+      None => ()
     }
     if jobs.fence_pending && !jobs.fence_resolved {
       schedule.pending_starts.push(PendingJobStart::Mcp(session, start.name.unwrap_or(""), command, cwd, port, watch, rpc_id, probe_ready, done))
       return None
     }
-    return Some(finish_mcp_job_start(now, probe_ready, db, jobs, rooms, session, start.name.unwrap_or(""), command, cwd, port, watch))
+    return Some(spawn_mcp_job_start(now, probe_ready, db, jobs, session, start.name.unwrap_or(""), command, cwd, port, watch))
   }
   let query = match JobLookup::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
   let id = query.id

@@ -125,7 +125,6 @@ struct Remoting {
   sched : SchedSync
   // The plugins' event hooks a job's end is told to (the sessions engine's, plugin_hooks_door.pion).
   hooks : HookFeed
-  // True while the async background cgroup fence probe is in flight (`job_fence_probe.pion`).
   // Local job spawns queued while `jobs.fence_pending` is true so the sessions actor never blocks on `systemd-run`.
   mut pending_job_spawns : Array[PendingJobSpawn]
   // Where the scheduler placed this process's tasks, by session and key (scheduling_task.pion).

@@ -357,6 +357,35 @@ test "job_fence_probe: jobEnded failed preserves Stopped and close preserves que
     _ => panic("jobEnded dispatch failed")
   }
   jl_must(stopped.state is Stopped, "jobEnded failed must not downgrade Stopped to Failed")
+  // Shutdown cleanup must cancel immediate non-queued spawns while preserving queued/restarted ones and keeping fence_pending intact.
+  let queued_job = station_jobs::JobRecord::{
+    id: "j_queued", session: "remote:w1:p1:c1", name: "q", command: "true", cwd: dir, port: None, token: "tok_q",
+    state: station_jobs::JobState::Running, pgid: None, start_time_ms: None, exit_code: None,
+    started_at: 1000L, ended_at: None, restarts: 0, log_path: dir + "/jobs/logs/j_queued.log",
+    watch: false, queued: true, screen: false, small: false, ran_at: None, notices: [],
+    next_restart_at: None, stop_deadline_at: None,
+  }
+  let imm_job = station_jobs::JobRecord::{
+    id: "j_imm", session: "s1", name: "imm", command: "true", cwd: dir, port: None, token: "tok_i",
+    state: station_jobs::JobState::Running, pgid: None, start_time_ms: None, exit_code: None,
+    started_at: 1000L, ended_at: None, restarts: 0, log_path: dir + "/jobs/logs/j_imm.log",
+    watch: false, queued: false, screen: false, small: false, ran_at: None, notices: [],
+    next_restart_at: None, stop_deadline_at: None,
+  }
+  jm.jobs.set(queued_job.id, queued_job)
+  jm.jobs.set(imm_job.id, imm_job)
+  jm.fence_pending = true
+  let mut queued_replied = false
+  let mut restarted_replied = false
+  let mut imm_err = ""
+  let kept = cancel_immediate_pending_spawns(jm, [
+    PendingJobSpawn::{ id: "j_queued", restarted: false, extra: base_codec::json_null(), reply: fn(_r) -> Unit { queued_replied = true } },
+    PendingJobSpawn::{ id: "j_imm", restarted: true, extra: base_codec::json_null(), reply: fn(_r) -> Unit { restarted_replied = true } },
+    PendingJobSpawn::{ id: "j_imm", restarted: false, extra: base_codec::json_null(), reply: fn(r) -> Unit { match r { Err(e) => imm_err = e.message; Ok(_) => () } } },
+  ])
+  jl_must(kept.length() == 2 && !queued_replied && !restarted_replied, "queued and restarted spawns must be preserved without replying Err")
+  jl_must(imm_err == "station stopping", "immediate non-queued spawn must receive station stopping, got: " + imm_err)
+  jl_must(jm.fence_pending, "cancel_immediate_pending_spawns must keep fence_pending true while unresolved")
   st.close()
   jf_clean(dir)
 }

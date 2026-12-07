@@ -621,13 +621,10 @@ fn Remoting::set_job_fence(self : Remoting, fence : Option[station_jobs::JobFenc
 // Before `#jobs` closes on shutdown/handover: fail only non-queued immediate `startId` spawns so `#jobs` marks them
 // `failed` instead of leaving a `running` row with `pgid=NULL`. Queued remote tasks (`j.queued`) and service restarts
 // (`q.restarted`) stay untouched in SQLite so the next station's `resume_jobs_queue` / `relaunch` picks them up.
-fn Remoting::cancel_immediate_pending_job_spawns(self : Remoting) -> Unit {
-  self.jobs.fence_pending = false
-  let queued = self.pending_job_spawns
+fn cancel_immediate_pending_spawns(jobs : station_jobs::JobManager, pending : Array[PendingJobSpawn]) -> Array[PendingJobSpawn] {
   let kept : Array[PendingJobSpawn] = []
-  self.pending_job_spawns = []
-  for q in queued {
-    let preserve = match self.jobs.get(q.id) {
+  for q in pending {
+    let preserve = match jobs.get(q.id) {
       Some(j) => q.restarted || j.queued
       None => false
     }
@@ -637,7 +634,13 @@ fn Remoting::cancel_immediate_pending_job_spawns(self : Remoting) -> Unit {
       (q.reply)(Err(rpc_err("station stopping")))
     }
   }
-  self.pending_job_spawns = kept
+  kept
+}
+
+fn Remoting::cancel_immediate_pending_job_spawns(self : Remoting) -> Unit {
+  let queued = self.pending_job_spawns
+  self.pending_job_spawns = []
+  self.pending_job_spawns = cancel_immediate_pending_spawns(self.jobs, queued)
 }
 
 // `node.spawn(id, restarted, extra)`: the job's command under its shell, which appends to its log and writes
