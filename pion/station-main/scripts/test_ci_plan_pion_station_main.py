@@ -99,7 +99,20 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(r_tok["host_engines"])
         self.assertFalse(r_tok["host_e2e"])
 
-        r_e2e = planner.plan_paths(["pion/station-host/tests/peers.mjs"])
+        for path in (
+            "pion/station-host/tests/peers.mjs",
+            "pion/station-host/tests/rig_tunnel.mjs",
+            "pion/station-host/tests/r2-regressions.test.ts",
+            "pion/station-host/tests/e2e/live-accounts-handover.test.ts",
+            "pion/station-host/tests/e2e/live-p5-3.test.ts",
+        ):
+            r_live = planner.plan_paths([path])
+            self.assertTrue(r_live["host_unit"], path)
+            self.assertFalse(r_live["host_e2e"], path)
+            self.assertFalse(r_live["host_token"], path)
+            self.assertFalse(r_live["host_engines"], path)
+
+        r_e2e = planner.plan_paths(["station/test/mb-fault-lock-and-mesh.test.ts"])
         self.assertTrue(r_e2e["host_e2e"])
         self.assertFalse(r_e2e["host_token"])
         self.assertFalse(r_e2e["host_engines"])
@@ -123,7 +136,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(r_pion["host_unit"])
         self.assertFalse(r_pion["host_e2e"])
 
-    def test_host_contract_suites_map_to_e2e_contracts_shard(self) -> None:
+    def test_host_contract_suites_map_to_host_upkeep(self) -> None:
         for path in (
             "pion/station-host/host_connects/tests/src/main.pion",
             "pion/station-host/host_devices/tests/integration/src/main.pion",
@@ -131,12 +144,16 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/station-host/host_vault/tests/src/main.pion",
         ):
             res = planner.plan_paths([path])
-            self.assertTrue(res["host_e2e"], path)
+            self.assertTrue(res["host_upkeep"], path)
             self.assertTrue(res["host_unit"], path)
-            self.assertFalse(res["host_upkeep"], path)
+            self.assertFalse(res["host_e2e"], path)
             self.assertFalse(res["host_token"], path)
             self.assertFalse(res["host_engines"], path)
             self.assertFalse(res["host_portable_x64"], path)
+
+        r_nat = planner.plan_paths(["scripts/acquire-pipeline-natives.sh"])
+        self.assertTrue(r_nat["host_upkeep"])
+        self.assertTrue(r_nat["host_unit"])
 
     def test_launcher_only_runs_x64_real_e2e_token_engines(self) -> None:
         res = planner.plan_paths(["station/native/launcher/src/run.rs"])
