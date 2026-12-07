@@ -12,9 +12,12 @@ import "view"
 
 ///|
 /// A chat's mark (chat_mark's) in `parent` as `tone` says it now (busy, done, alert, wait; anything else none): a dot 8
-/// across, blue or red, or at work yellow spokes stepping round in 10. One that comes while it shows fades in over
-/// @sf.dur_ms (140 ms Out, no scale); one there as it is made does not.
-pub fn chat_mark_node(parent : view::View, tone : () -> String) -> Unit {
+/// across, blue filled while it waits on the viewer (wait), a blue ring (chat_mark_ring wide) while only unread (done),
+/// red gone wrong; or at work yellow spokes stepping round in 10. `filled_done`: done filled as wait is (what is not one
+/// chat's mark: the bell's, lit by anything in 待处理). One that comes while it shows fades in over @sf.dur_ms (140 ms
+/// Out, no scale); one there as it is made does not.
+pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : Bool) -> Unit {
+  let filled_done = match filled_done { Some(v) => v, None => false }
   let pop = motion::NodeWay::new(1.0)
   parent.box(fn(m) {
     // (one there as it is made does not fade in: only one that comes while it shows)
@@ -38,7 +41,8 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String) -> Unit {
     |> ignore
     m.pick(fn() {
       match tone() {
-        "done" | "wait" => 1
+        "wait" => 1
+        "done" => if filled_done { 1 } else { 4 }
         "alert" => 2
         "busy" => 3
         _ => 0
@@ -46,13 +50,20 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String) -> Unit {
     }, fn(k, which) {
       match which {
         // (the pick's own box the dot)
-        // (the pick's own box the dot)
         1 | 2 =>
         k
         .width(.Is(Some(chat_mark_dot)), loc="src/sfpages/chat_mark_node.pion@stillfail")
         .height(.Is(Some(chat_mark_dot)), loc="src/sfpages/chat_mark_node.pion@stillfail")
         .radius(.Is(1.0e6), loc="src/sfpages/chat_mark_node.pion@stillfail")
         .ground(.By(fn() { ui::tree_theme().color(if which == 1 { sf::mark_blue } else { sf::mark_red }) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
+        |> ignore
+        // (only unread: the same dot's ring, its ground none, drawn inside it)
+        4 =>
+        k
+        .width(.Is(Some(chat_mark_dot)), loc="src/sfpages/chat_mark_node.pion@stillfail")
+        .height(.Is(Some(chat_mark_dot)), loc="src/sfpages/chat_mark_node.pion@stillfail")
+        .radius(.Is(1.0e6), loc="src/sfpages/chat_mark_node.pion@stillfail")
+        .edge(.By(fn() { (chat_mark_ring, ui::tree_theme().color(sf::mark_blue)) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
         |> ignore
         3 => sf::spokes_node(k, mark_busy_side, sf::mark_yellow, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
         _ => ()

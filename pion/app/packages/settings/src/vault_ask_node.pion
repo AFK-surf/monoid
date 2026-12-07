@@ -1059,8 +1059,10 @@ pub fn ask_tray_node(parent : view::View, body : (view::View) -> Unit) -> Unit {
 /// `ended()` says how it went (status, scope).
 pub fn vault_card_node(v : view::View, core : Core, ws : () -> String, request : () -> String, ask : () -> Asked, answer : () -> Answer, ended : () -> Option[(String, String)], bitwarden_enabled? : () -> Bool) -> Unit {
   let bitwarden_enabled = match bitwarden_enabled { Some(x) => x, None => fn() { false } }
+  // (one sealed before this device's vault was on (NotHere) is refused as one with no key here is: `vault.deny` signs
+  // with the device alone, never opening it, and says what to do where that is not this device's to sign)
   let can_deny = fn() {
-    ended() is Option::None && ((match answer() { .Approve(_) | .SetUp | .Empty | .NoKey => true, _ => false }))
+    ended() is Option::None && ((match answer() { .Approve(_) | .SetUp | .Empty | .NoKey | .NotHere => true, _ => false }))
   }
   let bw_save_meta = fn() -> Option[(String, String, String, String)] {
     if !bitwarden_enabled() {
@@ -1119,7 +1121,14 @@ pub fn vault_request_node(v : view::View, core : Core, ws : () -> String, reques
   let said = fn() { said_now.get() }
   // (in its card's foot corners where it is answered here: vault_card's `foot`)
   let foot = (match signals::untracked(said) { Some((Approve(_), _, _)) | Some((SetUp, _, _)) | Some((Empty, _, _)) => true, _ => false })
-  let can_deny = fn() { foot && (match said() { Option::Some((Approve(_), _, _)) | Option::Some((SetUp, _, _)) | Option::Some((Empty, _, _)) => true, _ => false }) }
+  // (NotHere refused too, wherever its foot is: as vault_card_node's)
+  let can_deny = fn() {
+    match said() {
+      Option::Some((NotHere, _, _)) => true
+      Option::Some((Approve(_), _, _)) | Option::Some((SetUp, _, _)) | Option::Some((Empty, _, _)) => foot
+      _ => false
+    }
+  }
   let bw_save_meta = fn() -> Option[(String, String, String, String)] {
     if !bitwarden_enabled() {
       return Option::None
