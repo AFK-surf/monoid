@@ -169,6 +169,18 @@ function linkValue(v: Value | undefined): J {
 }
 
 const stationOnline = (v: Value | undefined): boolean => !down(linkValue(v));
+/// Stable `store.select` pickers for `Views.archiveLink` so `store.select`'s WeakMap reuses one `computed` per station.
+const pickArchiveLink = (v: Value | undefined): string => {
+  const state = v !== undefined && "ok" in v ? v.ok : null;
+  const failed = get(state, "archiveFailed");
+  return typeof failed === "string" ? `0\u0001${failed}` : "0";
+};
+const pickArchiveLinkReading = (v: Value | undefined): string => {
+  const state = v !== undefined && "ok" in v ? v.ok : null;
+  const reading = get(state, "archiveReading") === true ? "1" : "0";
+  const failed = get(state, "archiveFailed");
+  return typeof failed === "string" ? `${reading}\u0001${failed}` : reading;
+};
 /// The viewer's `archiveHint` of the prefs (an error: none): what the chat list reads of them, made again only as it
 /// changes, not as the app writes another pref (`workspace`, at every switch of workspace).
 const archiveHintIn = (v: Value | undefined): ArchiveHint => archiveHintOf(v !== undefined && "ok" in v ? (v.ok ?? null) : null);
@@ -3162,6 +3174,14 @@ export class Views implements Owner {
   listKnown(station: string, kind: "chats" | "archived"): Value | undefined {
     if (this.#core.data.listed(station, kind)) return { ok: null };
     return this.value({ topic: kind === "chats" ? "chatRows" : "archivedRows", station });
+  }
+
+  /// Only the two fields `archive` reads from a station's `link` (`archiveReading` when searching, and `archiveFailed`),
+  /// narrowed via `store.select` with module-level stable pickers so unrelated `link` transitions never recompute `archive`.
+  archiveLink(station: string, wantReading: boolean): { reading: boolean; failed: string | null } {
+    const raw = this.#core.store.select({ topic: "link", station }, wantReading ? pickArchiveLinkReading : pickArchiveLink);
+    const sep = raw.indexOf("\u0001");
+    return sep < 0 ? { reading: raw === "1", failed: null } : { reading: raw[0] === "1", failed: raw.slice(sep + 1) };
   }
 
   /// Has what is being computed made again in `ms` (clock.ts `reached`).

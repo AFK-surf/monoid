@@ -227,12 +227,14 @@ struct ClaimedHandover {
   notices : Map[String, Array[String]]
   // True when a valid handover snapshot was parsed (false on cold start / crash / corrupt / oversized).
   has_snapshot : Bool
+  // True when any handover file was discovered on disk (valid, corrupt, oversized, or unreadable), matching hub.ts `discovered !== null`.
+  found : Bool
   // Claims dead processes left that the one taken supersedes (hub.ts `discoverHandoverCandidates`).
   superseded : Array[String]
 }
 
 fn ClaimedHandover::none(run : String) -> ClaimedHandover {
-  ClaimedHandover::{ run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), notices: Map::new(), has_snapshot: false, superseded: [] }
+  ClaimedHandover::{ run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [] }
 }
 
 // What was handed over taken up: the claimed file and the dead claims it superseded let go.
@@ -344,21 +346,21 @@ fn claim_handover_file(run : String) -> (ClaimedHandover, Option[String]) {
     match station_sys::publish_replace_under_nofollow(run, found.winner, claimed) {
       Ok(_) => ()
       Err(_) if station_sys::lstat_raw(run + "/" + found.winner).is_none() => return (none, None)
-      Err(rc) => return (none, Some("handover: " + found.winner + " not claimed (" + rc.to_string() + ")"))
+      Err(rc) => return (ClaimedHandover::{ ..none, found: true, superseded: superseded }, Some("handover: " + found.winner + " not claimed (" + rc.to_string() + ")"))
     }
   }
   match station_sys::read_file_under_nofollow_capped(run, claimed, station_sessions_host::HANDOVER_MAX_BYTES) {
     Err(-6) => {
       let _ = station_sys::publish_replace_under_nofollow(run, claimed, "handover.json.oversized")
-      (ClaimedHandover::{ ..none, superseded: superseded }, Some("handover: " + found.winner + " is over what this station reads; set aside, its sessions taken up as found"))
+      (ClaimedHandover::{ ..none, found: true, superseded: superseded }, Some("handover: " + found.winner + " is over what this station reads; set aside, its sessions taken up as found"))
     }
-    Err(rc) => (none, Some("handover: " + claimed + " does not read (" + rc.to_string() + "); kept"))
+    Err(rc) => (ClaimedHandover::{ ..none, found: true, superseded: superseded }, Some("handover: " + claimed + " does not read (" + rc.to_string() + "); kept"))
     Ok(raw) => match station_sessions_host::decode_handover_json(raw.to_string()) {
       Err(e) => {
         let _ = station_sys::publish_replace_under_nofollow(run, claimed, "handover.json.corrupt")
-        (ClaimedHandover::{ ..none, superseded: superseded }, Some("handover: " + e + "; set aside, its sessions taken up as found"))
+        (ClaimedHandover::{ ..none, found: true, superseded: superseded }, Some("handover: " + e + "; set aside, its sessions taken up as found"))
       }
-      Ok(file) => (ClaimedHandover::{ run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, superseded: superseded }, None)
+      Ok(file) => (ClaimedHandover::{ run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded }, None)
     }
   }
 }

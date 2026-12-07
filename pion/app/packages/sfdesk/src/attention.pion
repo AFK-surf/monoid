@@ -325,7 +325,7 @@ fn attention_note(v : Option[codec::Json]) -> String {
 
 ///|
 /// A row of 待处理 (`i`, the core's item, of workspace `ws`) pressed: its chat beside the board in view, or over Home
-/// in its workspace (switched to where it is not `w`).
+/// in its workspace (switched to where it is not `w`); one waiting on them opened at what waits (its `seq`: go_to).
 fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : codec::Json, close : () -> Unit) -> Unit {
   let v = Some(i)
   let session = settings::text(v, "session")
@@ -335,6 +335,11 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
     session: if session != "" { session } else { "thread:" + settings::number(v, "thread").to_int64().to_string() },
     title: settings::text(v, "title"),
     station_name: settings::text(v, "stationName"),
+  }
+  // (what waits on them, gone to as the chat opens, wherever it opens: the card's post or what its agent needs, not
+  // where the chat was left; go_tos is the process's, read by whichever window's chat page shows it)
+  if settings::text(v, "kind") == "wait" && settings::field(v, "seq") is Some(codec::Json::Number(seq, _)) {
+    sfbase::go_to(chat, seq)
   }
   if ws == w.id && sfbase::notice_on_board(chat) {
     return
@@ -560,7 +565,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
 
 ///|
 /// A row of 待处理's panel in node `row`, of the core's item `i` as it is now: its dot (amber
-/// waiting on the viewer, red gone wrong, blue unread, said as an image of its kind), its title (500) and its line; 忽略
+/// waiting on the viewer, red gone wrong, blue ring unread (chat_mark_node's), said as an image of its kind), its title (500) and its line; 忽略
 /// at its end where it can be let go, while the hand is on the row (always to a finger, which hovers over nothing),
 /// its note its tip. Pressed, `go`.
 fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], go : () -> Unit) -> Unit {
@@ -598,9 +603,14 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
               _ => (.Warn, "web-main.attention.waitOne")
             }
           }
+          // (unread alone a ring, as a chat's mark is: chat_mark_node's)
           sf::style_node(dot, fn() {
             let (ground, _) = look()
-            att_dot().then(ui::style(bg=ground))
+            if settings::text(v(), "kind") == "done" {
+              att_dot().then(ui::style(border=.B1_5, border_color=ground))
+            } else {
+              att_dot().then(ui::style(bg=ground))
+            }
           }, loc="src/sfdesk/attention.pion@stillfail")
           dot.says(.By(fn() { Some(view::said(.Image, label=sf::t(look().1))) }), loc="src/sfdesk/attention.pion@stillfail") |> ignore
         }, loc="src/sfdesk/attention.pion@stillfail")

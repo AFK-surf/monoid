@@ -3404,11 +3404,11 @@ function readItems(inner: Inner, address: string, vault: string): Effect.Effect<
 function owner(inner: Inner): Owner {
   return {
     owns: (t: Topic) => t.topic === "vaults" || t.topic === "vaultItems" || t.topic === "vaultUses",
-    // Shown: the workspace's stations read again, what is held showing meanwhile.
+    // Shown: the workspace's stations read again, what is held showing meanwhile (by the way each is reached, the Hub's
+    // too). The person's own lock is read of them as the vault's page shows it (`lockLive`), never by `vaults` alone,
+    // which the settings' list shows in every frame of the app.
     start: (t: Topic) => {
       const ws = t.workspace as string;
-      const sub = inner.workspaces.owner(ws);
-      if (sub !== null && inner.stations.wire.hubConfigured?.(ws)) inner.runner.fork(Effect.ignore(inner.adb.personal().refresh(sub)));
       for (const s of stationsOf(inner, ws)) {
         const address = `${ws}/${s.id}`;
         inner.scheduler.enqueue(address, `${address} vault`, Priority.shown, readStation(inner, address));

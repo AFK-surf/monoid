@@ -313,6 +313,11 @@ test("handover: placings flush before returning, flush failure rolls back cleanl
   await run(data, "handover", data, "w7b-handover-flush");
 });
 
+test("handover: A->B->A file diffing, NULL-ts edits, live-key collision refusal, usage replay, and O(1) jobs.log append", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w5-handover-parity");
+});
+
 test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {
   const data = await sandbox(t);
   const ws = join(data,"workspace");

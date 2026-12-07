@@ -275,11 +275,14 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
     Route::Projects => [area_topic("projects", ws)]
     Route::Project(name) => [topic("project", [("scope", str(ws)), ("name", str(name))])]
     Route::Workspace => [workspace_topic("workspace", ws), workspace_topic("workspaceWays", ws)]
-    Route::Security => [workspace_topic("lock", ws), topic("lockPrompts", [])]
-    Route::SecurityOpen => [workspace_topic("lockDraft", ws), workspace_topic("lock", ws)]
-    Route::Vault => [workspace_topic("vaults", ws)]
-    Route::VaultItems => [workspace_topic("vaults", ws)]
+    // (each page deciding of the lock says so, `lockLive`: what its stations keep is read while it shows; `lock` and
+    // `vaults` alone read none of it behind a Hub)
+    Route::Security => [workspace_topic("lock", ws), topic("lockPrompts", []), workspace_topic("lockLive", ws)]
+    Route::SecurityOpen => [workspace_topic("lockDraft", ws), workspace_topic("lock", ws), workspace_topic("lockLive", ws)]
+    Route::Vault => [workspace_topic("vaults", ws), workspace_topic("lockLive", ws)]
+    Route::VaultItems => [workspace_topic("vaults", ws), workspace_topic("lockLive", ws)]
     Route::VaultItem(vault, item) => [
+      workspace_topic("lockLive", ws),
       topic("vaultItems", [("workspace", str(ws)), ("vault", str(vault))]),
       topic("vaultUses", [("workspace", str(ws)), ("vault", str(vault)), ("item", str(item))]),
     ]

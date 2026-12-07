@@ -312,6 +312,9 @@ pub struct JobManager {
   /// How this machine's jobs are fenced in memory-capped cgroup scopes (job_fence.pion, what the host's probe found);
   /// none: they run unfenced.
   pub mut fence : Option[JobFence]
+  /// What each queued task asked of the machine (`job_asks`), kept from its `node.newJob` until it ends: a task's
+  /// asks are not in the store, so one queued over a restart of the station runs as it would have asked nothing.
+  pub asks : Map[String, JobResourceLimits]
   pub jobs : Map[String, JobRecord]
   pub job_ids : Array[String]
   pub token_to_job : Map[String, String]
@@ -355,6 +358,7 @@ pub fn JobManager::new(
     on_job_changed: fn(_j : JobRecord) -> Unit {},
     env_for: fn(_s : String, env : Array[String]) -> Array[String] { env },
     fence: None,
+    asks: Map::new(),
     jobs: Map::new(),
     job_ids: [],
     token_to_job: Map::new(),

@@ -95,6 +95,7 @@ fn ArchiveSlot::cancel(self : ArchiveSlot) -> Unit {
 }
 
 fn ClientCore::archive_forget(self : ClientCore, st : String) -> Unit {
+  self.rows_memo.archive_search.remove(st)
   match self.archives.get(st) {
     Some(slot) => {
       self.archives.remove(st)
@@ -114,6 +115,7 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
   let want = self.archive_demand(st, opening=opening)
   match want {
     ArchiveDemand::Hidden => {
+      self.rows_memo.archive_search.remove(st)
       match self.archives.get(st) {
         Some(slot) if slot.reading => {
           slot.cancel()
@@ -335,6 +337,9 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
           Some(n) => self.rows_memo.archive_counts.set(r.station, n + by)
           None => ()
         }
+      }
+      if changed || page.clear {
+        self.rows_memo.archive_search.remove(r.station)
       }
       changed
     }

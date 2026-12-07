@@ -510,6 +510,7 @@ pub fn RemoteManager::drain_queue(
                 screen: t.screen,
                 queued_at: qat,
                 small: t.small,
+                cpus: 1,
               })
             }
             RemoteTaskState::Running | RemoteTaskState::Stopping => {
@@ -566,6 +567,8 @@ pub fn RemoteManager::drain_queue(
                   id: t.task_id,
                   screen: t.screen,
                   small: holds_small_slot(t, now_ms),
+                  cpus: 1,
+                  ran_at: t.started_at.unwrap_or(t.created_at).to_double(),
                 })
               }
             }
@@ -647,6 +650,7 @@ pub fn RemoteManager::queue_info(
     screen: target.screen,
     queued_at: target_qat,
     small: target.small,
+    cpus: 1,
   }
   for i in 0..<self.task_keys.length() {
     match self.tasks.get(self.task_keys[i]) {
@@ -663,6 +667,7 @@ pub fn RemoteManager::queue_info(
               screen: t.screen,
               queued_at: qat,
               small: t.small,
+              cpus: 1,
             })
           }
         }
@@ -682,6 +687,8 @@ pub fn RemoteManager::queue_info(
               id: t.task_id,
               screen: t.screen,
               small: holds_small_slot(t, self.seen_now_ms),
+              cpus: 1,
+              ran_at: t.started_at.unwrap_or(t.created_at).to_double(),
             })
           }
         }

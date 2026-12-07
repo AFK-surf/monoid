@@ -289,6 +289,11 @@ class SharedHubLink {
     return this.#negotiated && this.#ready === null && this.#socket !== null;
   }
 
+  /// Under suspicion: a probe went unanswered a whole keepalive wake (`#keepalive`), the next one's grace running.
+  suspect(): boolean {
+    return this.#suspect;
+  }
+
   connectorsAvailable(workspace: string): boolean {
     return this.connected() && this.#connectors && this.#workspaces.includes(workspace);
   }
@@ -858,6 +863,11 @@ export class HubStationWire implements StationWire {
 
   hubRouted(station: StationAddr): boolean {
     return this.#onlineLink(station) !== undefined;
+  }
+
+  hubAlive(station: StationAddr): boolean {
+    const link = this.#onlineLink(station);
+    return link !== undefined && !link.suspect();
   }
 
   /// The workspace's Hub as its own row shows it; null where it has none (or safe mode keeps it off the Hub).
