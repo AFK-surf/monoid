@@ -110,10 +110,15 @@ test "pending: a chat the TypeScript core could not ask for (`making: false, uns
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(_) => panic("loaded")
   }
+  b10a_must(match core.local_outbox.pending_of(key) { Some(op) => op.unsent && !op.making; None => false }, "read as not asked for, not making")
   core.set_online(true)
   core.local_outbox.flush_offline(rt)
   let _ = rt.run_ready()
   b10a_must(st.seen.contains("POST /sessions"), "asked for as the station is reached: " + st.seen.length().to_string())
+  // (kept as asked again before its answer: making, nothing failed, its words on their way)
+  let asking = cw_pending(sim_db, station, key)
+  b10a_must(cw_field(asking, "making") == "true" && cw_field(asking, "failed") == "null" && cw_field(asking, "unsent") == "absent", "kept as asked again: " + base_codec::json_stringify(asking))
+  b10a_must(base_codec::json_stringify(base_codec::json_get(asking, "queue").unwrap_or(base_codec::json_null())).contains("\"state\":\"sending\""), "its words sending")
   st.answer(200, "{\"key\":\"s-new\",\"thread\":{\"id\":7}}")
   let _ = rt.run_ready()
   b10a_must(st.seen.contains("POST /threads/7/messages"), "its first message after it")
@@ -216,4 +221,26 @@ test "composer: a draft whose write or delete failed stays to be saved again, sa
   mgr.flush_draft_saves()
   b10a_must(sim_db.drafts.get("st1:c-1").is_none(), "deleted once it could be")
   b10a_must(match base_codec::json_get(mgr.value(key), "ready") { Some(base_codec::Json::Bool(false)) => true; _ => false }, "full-width spaces alone: nothing to send")
+}
+
+test "pending: a chat not asked for (its station down) is given up from its row as one that failed is" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let station = OPS_WS + "/st1"
+  let key = "new:chat-hermes00000000002"
+  sim_db.pending_rows.set(
+    station + ":" + key,
+    "{\"station\":\"" + station + "\",\"ask\":{\"runtime\":\"claude\"},\"createdAt\":1,\"queue\":[{\"id\":\"m1\",\"idem\":\"m1\",\"text\":\"hi\",\"after\":0,\"createdAt\":2,\"state\":\"failed\",\"error\":\"down\",\"unreached\":true}],\"failed\":\"down\",\"made\":null,\"listed\":false,\"making\":false,\"unsent\":true}",
+  )
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  match core.local_outbox.load_from_db() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => panic("loaded")
+  }
+  let gone = cw_now(core, 1, "chat.archive", "{\"station\":\"" + station + "\",\"session\":\"" + key + "\",\"archived\":true}")
+  b10a_must(!gone.contains(i18n::tr("zh", "core-misc.call.pending_making")), "not refused as being made: " + gone)
+  let _ = rt.run_ready()
+  b10a_must(core.local_outbox.pending_of(key).is_none() && sim_db.pending_rows.get(station + ":" + key).is_none(), "given up: " + gone)
+  b10a_must(st.seen.length() == 0, "its station never asked")
 }

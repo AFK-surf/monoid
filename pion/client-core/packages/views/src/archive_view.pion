@@ -148,16 +148,6 @@ fn archive_day_label_ssv(at : Int64, now : Int64, offset : Int, lang : String) -
   }
 }
 
-/// What the archive is searched for (`archive.ts`: `q.trim().toLowerCase().split(/\s+/)`): its words between
-/// JavaScript's white space, the full-width space among it, each folded as the rows are.
-fn archive_words(q : String) -> Array[String] {
-  let out : Array[String] = []
-  for w in js_space_words(q) {
-    out.push(search_fold(w))
-  }
-  out
-}
-
 /// Project `archive` topic (`archive.ts` `archive`): the archived chats of the scope's stations online in one list,
 /// newest first by the day they were archived; only those whose title or last line has `query` in it or that their
 /// station's search found (`hits_of`: by `c:<id>` and `t:<thread>`, what a message said or "" for a chat found by its
@@ -179,13 +169,16 @@ pub fn project_archive(
   errors : Array[base_codec::Json] = [],
   may_read : (String) -> Bool = fn(_st) { true },
   hits_of : (String) -> Option[Map[String, String]] = fn(_st) { Some(Map::new()) },
+  search_failed : (String) -> Option[String] = fn(_st) { None },
   excerpt_of : (String, Array[String]) -> String = fn(t, _w) { t },
   restoring_of : (String) -> (Array[Int], Array[String]) = fn(_st) { ([], []) },
 ) -> sql::SqlResult[base_codec::Json] {
   // (`needle.split(/\s+/)`: JavaScript's white space, the full-width space among it)
-  let words = archive_words(query)
+  let words = split_words_ssv(query)
   // (the stations whose archive is not read yet, or whose pages still come where words are looked for)
   let waiting : Array[String] = []
+  // (a station whose search of its archive failed, but for one from before search: `failing`)
+  let failing : Array[(String, String, String)] = []
   let mut loading = false
   let online : Array[StationBrief] = []
   for b in briefs {
@@ -211,10 +204,18 @@ pub fn project_archive(
     }
     if !may_read(b.address) {
       loading = true
-      waiting.push(b.name)
+      if !waiting.contains(b.name) {
+        waiting.push(b.name)
+      }
       continue
     }
     read.push(b)
+    if words.length() > 0 {
+      match search_failed(b.address) {
+        Some(message) => failing.push((b.address, b.name, message))
+        None => ()
+      }
+    }
     if words.length() == 0 {
       let count = match counts.get(b.address) {
         Some(n) => n
@@ -227,7 +228,11 @@ pub fn project_archive(
           }
         }
       }
-      available += count - archive_restoring_count(db, b.address, restoring_of(b.address))
+      let going = match archive_restoring_count(db, b.address, restoring_of(b.address)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(n) => n
+      }
+      available += if count > going { count - going } else { 0 }
     }
   }
   let items : Array[base_codec::Json] = []
@@ -407,11 +412,19 @@ pub fn project_archive(
   } else {
     base_codec::json_str(i18n::tr(lang, "core-logic.looks.wait.from_many", [("n", waiting.length().to_string())]))
   }
+  let failing_json : Array[base_codec::Json] = []
+  for f in failing {
+    failing_json.push(base_codec::json_obj([
+      ("station", base_codec::json_str(f.0)),
+      ("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.wait.failing", [("name", f.1)]))),
+      ("message", base_codec::json_str(f.2)),
+    ]))
+  }
   let wait_obj = base_codec::json_obj([
     ("reading", base_codec::json_bool(waiting.length() > 0)),
     ("text", wait_text),
-    ("failing", base_codec::json_arr([])),
-    ("empty", base_codec::json_bool(waiting.length() == 0 && total == 0)),
+    ("failing", base_codec::json_arr(failing_json)),
+    ("empty", base_codec::json_bool(waiting.length() == 0 && failing.length() == 0 && total == 0)),
   ])
   let out : Array[(String, base_codec::Json)] = [
     ("days", base_codec::json_arr(days_out)),
@@ -454,28 +467,29 @@ fn archive_restoring(keys : (Array[Int], Array[String]), id : String, thread : O
 
 /// How many of a station's archived rows here are on their way out of it from here: read by their keys (the primary
 /// key, `chat_thread`, `chat_session`), each counted once.
-fn archive_restoring_count(db : sql::Sql, station : String, keys : (Array[Int], Array[String])) -> Int {
+fn archive_restoring_count(db : sql::Sql, station : String, keys : (Array[Int], Array[String])) -> sql::SqlResult[Int] {
   let (threads, sessions) = keys
+  let reads : Array[(String, base_codec::Json)] = []
+  for t in threads {
+    reads.push(("SELECT id FROM chat INDEXED BY chat_thread WHERE station = ? AND thread = ? AND archived = 1 AND archived_mark = 1", base_codec::json_int(t)))
+  }
+  for k in sessions {
+    reads.push(("SELECT id FROM chat WHERE station = ? AND archived = 1 AND id = ? AND archived_mark = 1", base_codec::json_str(k)))
+    reads.push(("SELECT id FROM chat WHERE station = ? AND session = ? AND archived = 1 AND archived_mark = 1", base_codec::json_str(k)))
+  }
   let seen : Array[String] = []
-  let take = fn(sql_text : String, key : base_codec::Json) -> Unit {
-    match db.all(sql_text, params=[base_codec::json_str(station), key]) {
+  for read in reads {
+    match db.all(read.0, params=[base_codec::json_str(station), read.1]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rs) => {
         for r in rs {
           let id = sql::col_text(r, 0)
           if !seen.contains(id) { seen.push(id) }
         }
       }
-      sql::SqlResult::Err(_) => ()
     }
   }
-  for t in threads {
-    take("SELECT id FROM chat INDEXED BY chat_thread WHERE station = ? AND thread = ? AND archived = 1 AND archived_mark = 1", base_codec::json_int(t))
-  }
-  for k in sessions {
-    take("SELECT id FROM chat WHERE station = ? AND archived = 1 AND id = ? AND archived_mark = 1", base_codec::json_str(k))
-    take("SELECT id FROM chat WHERE station = ? AND session = ? AND archived = 1 AND archived_mark = 1", base_codec::json_str(k))
-  }
-  seen.length()
+  sql::SqlResult::Ok(seen.length())
 }
 
 /// The archived rows of a station its search found that its window does not have (`stationArchivedByIds`,

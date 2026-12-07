@@ -140,7 +140,8 @@ fn said_changes_marks(payload : base_codec::Json) -> Bool {
           base_codec::Json::Obj(_) => ()
           _ => continue
         }
-        if base_codec::json_get(e, "card").is_some() || j_opt_str(e, "authorKind") == Some("person") || j_opt_str(e, "kind") == Some("edit") {
+        let card = match base_codec::json_get(e, "card") { Some(base_codec::Json::Null) | None => false; Some(_) => true }
+        if card || j_opt_str(e, "authorKind") == Some("person") || j_opt_str(e, "kind") == Some("edit") {
           return true
         }
       }
@@ -536,7 +537,8 @@ fn StationEvents::apply_one_sse_event(
     // (what was said, as the TypeScript core derives `said` of a `thread`: a card, a person's words or an edit may
     // change the viewer's marks of the thread, a card clearing its `default_hidden`; read again for it alone)
     match (applied, j_opt_u64(payload, "id")) {
-      (sql::SqlResult::Ok(_), Some(id)) => if said_changes_marks(payload) {
+      // (`link.own`: only where the viewer's marks are held here)
+      (sql::SqlResult::Ok(_), Some(id)) => if self.shared_viewer.is_some() && said_changes_marks(payload) {
         self.woke.marks_dirty_gen += 1
         marks_dirty.push(("said", base_codec::json_obj([("thread", base_codec::json_int(id.to_int()))])))
       }
@@ -554,11 +556,10 @@ fn StationEvents::apply_one_sse_event(
           Some((rn, un)) => {
             let unread_ev = if un < 0 { 0 } else { un }
             pending_events.push(CoreEvent::ThreadReadChanged(self.station, th, rn, unread_ev))
-            // (read to the middle of it: how much is left unread is read again of its summary, `putRead`'s
-            // `#markDirty`; read to its end, none is left)
-            if un < 0 {
-              self.dirty_threads.set(th, true)
-              newly_dirty.push(th)
+            // (read to the middle of it: how much is left unread is read again of its summary once this is written,
+            // `putRead`'s `#markDirty` / `#threadSummary`; read to its end, none is left)
+            if un < 0 && !self.partial_reads.contains(th) {
+              self.partial_reads.push(th)
             }
           }
           None => ()

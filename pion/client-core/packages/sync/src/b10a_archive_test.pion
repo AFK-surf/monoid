@@ -27,7 +27,10 @@ fn b10a_ar_wire(seen : Array[String], found : String) -> StationTransport {
         let rows = "{\"rows\":[" + b10a_ar_row("a", 7, "版本发布", "完成", B10A_AT) + "," + b10a_ar_row("b", 8, "其它", "无", B10A_AT - 1000L) + "," + b10a_ar_row("c", 9, "版本发布后回滚", "好", B10A_AT - 2000L) + "],\"next\":null}"
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: rows.to_bytes() }))
       } else if p.starts_with("/search?") {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: found.to_bytes() }))
+        // (`!<status>`: refused so)
+        let status = if found.starts_with("!") { base_codec::parse_int64_str(found.slice(1, found.length())).unwrap_or(500L).to_int() } else { 200 }
+        let body = if status == 200 { found } else { "{\"error\":\"search broke\"}" }
+        k(effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: body.to_bytes() }))
       }
     },
     stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -88,4 +91,21 @@ test "archive: a chat brought back from here leaves the archive, its count and i
   let _ = rt.run_ready()
   let now = b10a_ar_value(core, 6, "")
   b10a_ar_must(!now.contains("\"id\":\"b\"") && now.contains("\"total\":2") && now.contains("\"id\":\"a\""), "left out at once while its station has not answered: " + now)
+}
+
+test "archive: a station whose search of its archive failed is said so; one from before search (404) is not" {
+  let cases : Array[(String, Bool)] = [("!500", true), ("!404", false)]
+  for case in cases {
+    let (answer, said) = case
+    let rt = effect::Runtime::new()
+    let seen : Array[String] = []
+    let core = b10a_ar_core(rt, seen, answer)
+    let _ = b10a_ar_value(core, 2, "回滚")
+    let _ = rt.run_ready()
+    rt.advance(200)
+    let _ = rt.run_ready()
+    let after = b10a_ar_value(core, 3, "回滚")
+    b10a_ar_must(after.contains("search broke") == said, answer + ": " + after)
+    b10a_ar_must(after.contains("\"id\":\"c\""), "its title still found here: " + after)
+  }
 }

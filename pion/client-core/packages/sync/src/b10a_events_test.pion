@@ -32,7 +32,7 @@ test "events: read to a thread's middle reads its summary again, to its end not;
   let ev = StationEvents::new("ws", "ws/st-r", db, ob, tr)
   let dirty : Array[Int] = []
   let marks : Array[String] = []
-  ev.set_thread_dirty_hook(fn(th : Int) -> Unit { dirty.push(th) })
+  ev.set_read_partial_hook(fn(th : Int) -> Unit { dirty.push(th) })
   ev.set_marks_dirty_hook(fn(name : String, payload : base_codec::Json) -> Unit { marks.push(name + " " + base_codec::json_stringify(payload)) })
   sim.threads.set("ws/st-r:7", "{\"id\":7,\"last\":20}")
   sim.thread_reads.set("ws/st-r:7", (2, 5))
@@ -40,10 +40,16 @@ test "events: read to a thread's middle reads its summary again, to its end not;
   b10a_ev_must(dirty == [7], "read to its middle: its summary read again: " + dirty.length().to_string())
   b10a_ev_tell(ev, "read", "{\"viewer\":\"lin@example.com\",\"thread\":7,\"n\":20}")
   b10a_ev_must(dirty == [7], "read to its end: nothing read again")
-  // an agent's words alone: no marks read
+  // the viewer's marks not held here (`link.own` none): a card reads nothing
+  b10a_ev_tell(ev, "thread", "{\"id\":9,\"entries\":[{\"n\":2,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"pick\",\"card\":{\"type\":\"options\"}}]}")
+  b10a_ev_must(marks.length() == 0, "no marks held: nothing read: " + marks.length().to_string())
+  ev.shared_viewer = Some(SharedViewer::{ me: "lin@example.com", selves: [], hidden_known: false, muted_known: false })
+  // an agent's words alone, or a card of none: no marks read
   let before = marks.length()
-  b10a_ev_tell(ev, "thread", "{\"id\":9,\"entries\":[{\"n\":3,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"hi\"}]}")
+  b10a_ev_tell(ev, "thread", "{\"id\":9,\"entries\":[{\"n\":3,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"x\",\"card\":null}]}")
+  b10a_ev_must(marks.length() == before, "a card of none: no marks read")
+  b10a_ev_tell(ev, "thread", "{\"id\":9,\"entries\":[{\"n\":4,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"hi\"}]}")
   b10a_ev_must(marks.length() == before, "an agent's words: no marks read: " + marks.length().to_string())
-  b10a_ev_tell(ev, "thread", "{\"id\":9,\"entries\":[{\"n\":4,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"pick\",\"card\":{\"type\":\"options\"}}]}")
+  b10a_ev_tell(ev, "thread", "{\"id\":9,\"entries\":[{\"n\":5,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"pick\",\"card\":{\"type\":\"options\"}}]}")
   b10a_ev_must(marks.length() == before + 1 && marks[before] == "said {\"thread\":9}", "a card: its thread's marks read again: " + marks.length().to_string())
 }

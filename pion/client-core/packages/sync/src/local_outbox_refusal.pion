@@ -73,3 +73,19 @@ fn LocalOutbox::keep_delivering(self : LocalOutbox, msg : OutboxMessage) -> Bool
     }
   }
 }
+
+/// A thread's outbox as its view settled and wrote it (`outboxSettle`): each entry still held takes what was written of
+/// it as its own record, so the next write of the thread (`keep_delivering`, a failure, an ack) writes that, not the
+/// record held before it.
+fn LocalOutbox::adopt_kept(self : LocalOutbox, station : String, thread : Int, kept : Array[base_codec::Json]) -> Unit {
+  for item in kept {
+    let id = j_opt_str(item, "id")
+    let key = match j_opt_str(item, "idem") { Some(k) => Some(k); None => j_opt_str(item, "clientKey") }
+    for m in self.queued_messages {
+      if m.station == station && m.thread == thread && (Some(m.id) == id || Some(m.client_key) == key) {
+        m.raw_json = item
+        break
+      }
+    }
+  }
+}

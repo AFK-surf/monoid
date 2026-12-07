@@ -25,8 +25,9 @@ fn archive_search_topic(station : String, q : String) -> protocol::Topic {
 
 /// Each station's search for an `archive` topic's words, held for it while it is shown (none without words), and what
 /// each found of its archive: by `c:<chat>` and `t:<thread>`, what a message said ("" for a chat found by its name); none
-/// for a station not answered yet. A station not linked or that refused finds nothing of its own.
-fn ClientCore::archive_hits(self : ClientCore, topic : protocol::Topic, q : String, stations : Array[String]) -> Map[String, Option[Map[String, String]]] {
+/// for a station not answered yet. A station not linked or that refused finds nothing of its own; why one refused is
+/// put in `failed` (none for a 404: a station from before search).
+fn ClientCore::archive_hits(self : ClientCore, topic : protocol::Topic, q : String, stations : Array[String], failed : Map[String, String]) -> Map[String, Option[Map[String, String]]] {
   let out : Map[String, Option[Map[String, String]]] = Map::new()
   let trimmed = present::js_trim(q)
   let searches : Array[protocol::Topic] = []
@@ -46,6 +47,11 @@ fn ClientCore::archive_hits(self : ClientCore, topic : protocol::Topic, q : Stri
         self.search_shown(t, false)
         None
       } else if h.refused.is_some() {
+        // (refused: nothing found there; said, but for a station from before search, `archive.ts` `failing`)
+        match h.refused {
+          Some((status, e)) => if status != 404 { failed.set(st, e.message) }
+          None => ()
+        }
         Some(base_codec::json_obj([]))
       } else {
         h.found
