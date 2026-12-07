@@ -49,3 +49,120 @@ test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and
   }
   debug_assert(vm_by_scale[0] == vm_by_scale[1], "RPC getJob + endLeftBehind vm_steps must be invariant across 40 vs 400 rows: " + vm_by_scale[0].to_string() + " vs " + vm_by_scale[1].to_string())
 }
+
+test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedAt}} from SQLite + in-memory overlay and surfaces DB errors" {
+  let sdb = sbp_open_store()
+  let _ = sdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-db-run','t1','s1','running','r','','',100,NULL,'')", [])?
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-db-done','t2','s1','exited','d','','',100,900,'')", [])?
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-override','t3','s1','running','o','','',100,NULL,'')", [])?
+    Ok(())
+  })
+  let jobs = abp_jobs("/tmp/sf-rje-rpc")
+  let j_ov = station_jobs::JobRecord::{
+    id: "j-override",
+    session: "s1",
+    name: "o",
+    command: "",
+    cwd: "",
+    port: None,
+    token: "t3",
+    state: station_jobs::JobState::Exited,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: Some(0),
+    started_at: 100L,
+    ended_at: Some(1234L),
+    restarts: 0,
+    log_path: "",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: None,
+    next_restart_at: None,
+    stop_deadline_at: None,
+    notices: [],
+  }
+  let j_mem = station_jobs::JobRecord::{
+    id: "j-mem-only",
+    session: "s1",
+    name: "m",
+    command: "",
+    cwd: "",
+    port: None,
+    token: "t4",
+    state: station_jobs::JobState::Running,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: None,
+    started_at: 200L,
+    ended_at: None,
+    restarts: 0,
+    log_path: "",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: None,
+    next_restart_at: None,
+    stop_deadline_at: None,
+    notices: [],
+  }
+  jobs.jobs.set("j-override", j_ov)
+  jobs.jobs.set("j-mem-only", j_mem)
+
+  // Empty ids -> empty JSON object.
+  let empty = match remote_store_jobs_ends(sdb, jobs, base_codec::json_arr([])) {
+    Ok(v) => v
+    Err(e) => panic("empty jobsEnds failed: " + e)
+  }
+  match empty {
+    base_codec::Json::Obj(ps) => debug_assert(ps.length() == 0, "empty ids must return {}")
+    _ => panic("jobsEnds must return JSON object")
+  }
+
+  // Mixed DB + live overlay + missing id.
+  let asked = base_codec::json_arr([
+    base_codec::json_str("j-db-run"),
+    base_codec::json_str("j-db-done"),
+    base_codec::json_str("j-override"),
+    base_codec::json_str("j-mem-only"),
+    base_codec::json_str("j-missing"),
+  ])
+  let res = match remote_store_jobs_ends(sdb, jobs, asked) {
+    Ok(v) => v
+    Err(e) => panic("jobsEnds failed: " + e)
+  }
+  match res {
+    base_codec::Json::Obj(ps) => debug_assert(ps.length() == 4, "expected 4 distinct entries without duplicates, got " + ps.length().to_string())
+    _ => panic("jobsEnds must return JSON object")
+  }
+  let e_run = base_codec::json_get(res, "j-db-run").unwrap_or(base_codec::json_null())
+  debug_assert(
+    field(e_run, "state") == "running" && (base_codec::json_get(e_run, "endedAt").unwrap_or(base_codec::json_bool(false)) is base_codec::Json::Null),
+    "db running job",
+  )
+  let e_done = base_codec::json_get(res, "j-db-done").unwrap_or(base_codec::json_null())
+  debug_assert(field(e_done, "state") == "exited", "db exited job")
+  match base_codec::json_get(e_done, "endedAt") {
+    Some(base_codec::Json::Num(n, _)) => debug_assert(n == 900.0, "db endedAt == 900")
+    _ => panic("expected numeric endedAt for j-db-done")
+  }
+  let e_ov = base_codec::json_get(res, "j-override").unwrap_or(base_codec::json_null())
+  debug_assert(field(e_ov, "state") == "exited", "in-memory overlay state wins over stale DB row")
+  match base_codec::json_get(e_ov, "endedAt") {
+    Some(base_codec::Json::Num(n, _)) => debug_assert(n == 1234.0, "in-memory overlay endedAt == 1234")
+    _ => panic("expected numeric endedAt for j-override")
+  }
+  let e_mem = base_codec::json_get(res, "j-mem-only").unwrap_or(base_codec::json_null())
+  debug_assert(
+    field(e_mem, "state") == "running" && (base_codec::json_get(e_mem, "endedAt").unwrap_or(base_codec::json_bool(false)) is base_codec::Json::Null),
+    "in-memory-only job",
+  )
+  debug_assert(base_codec::json_get(res, "j-missing").is_none(), "missing id omitted")
+
+  // Closed DB surfaces Err instead of fabricating an empty map.
+  let _ = sdb.close()
+  debug_assert(remote_store_jobs_ends(sdb, jobs, asked).is_err(), "closed DB must return Err")
+}
