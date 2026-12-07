@@ -801,3 +801,90 @@ test "reader_copied: a Markdown book picked whole copies what a drag over all of
   }
   if !(reader_copied(book, false) == dragged) { panic("assert_eq failed at markdown_node_wbtest.mbt:926") }
 }
+
+///|
+test "markdown_node(apart=true): blockquote bar aligns flush with first block inside quotes and list-nested quotes while keeping inner paragraph gaps" {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let el = fn(name : String, kids : Array[codec::Json]) { codec::Json::Array([s(name), codec::Json::Array(kids)]) }
+  let p_node = fn(t : String) { el("p", [s(t)]) }
+  let h2_node = fn(t : String) {
+    codec::Json::Array([s("h"), codec::Json::Array([s(t)]), codec::Json::Object(collections::ordered_map_from_array([("depth", codec::Json::Number(2.0, Option::None))]))])
+  }
+  let li_node = fn(blocks : Array[codec::Json]) {
+    codec::Json::Array([s("li"), codec::Json::Array(blocks), codec::Json::Object(collections::ordered_map_new())])
+  }
+
+  let run_case = fn(nodes : Array[codec::Json]) -> ui::Tester {
+    let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=390.0, h=600.0, loc="src/controls/markdown_node_wbtest.pion:quote_apart")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(ui_theme_now)
+      root.lines_up(.Is(Option::None), loc="src/controls/markdown_node_wbtest.pion:quote_apart_root") |> ignore
+      root.box(fn(b) {
+        markdown_node(b, fn() { "" }, nodes=fn() { nodes }, size=fn() { 17.0 }, line=fn() { 1.75 }, apart=true, document=true, loc="src/controls/markdown_node_wbtest.pion:quote_apart_md") |> ignore
+      }, loc="src/controls/markdown_node_wbtest.pion:quote_apart_box") |> ignore
+    })
+    t.draw()
+    t
+  }
+
+  let find_quote_bar = fn(t : ui::Tester) -> (Double, Double, Double, Double, Int64) {
+    let want_ink = theme().p.line_strong
+    let bars = collections::arr_filter(t.drawn_rects(), fn(r) { (r.2 - md_quote_bar).abs() < 0.05 && r.4 == want_ink })
+    if bars.length() != 1 {
+      panic("expected 1 quote bar rect, got \{bars.length()}")
+    }
+    bars[0]
+  }
+
+  // Case 1: top-level blockquote in apart=true piece (e.g. reader block k > 0)
+  let t1 = run_case([el("quote", [p_node("有一项不确定，就先不发。")])])
+  let bar1 = find_quote_bar(t1)
+  let (_, y1, _, h1) = collections::opt_unwrap(t1.rect_of("有一项不确定，就先不发。"))
+  if (bar1.1 - y1).abs() > 0.5 || (bar1.3 - h1).abs() > 0.5 {
+    panic("quote bar misaligned in apart=true: bar_y=\{dmath::format_double_shortest(bar1.1)} text_y=\{dmath::format_double_shortest(y1)} bar_h=\{dmath::format_double_shortest(bar1.3)} text_h=\{dmath::format_double_shortest(h1)}")
+  }
+  // Outer piece top margin (paragraph_after=8.0) must still apply above the quote itself.
+  if (bar1.1 - paragraph_after).abs() > 0.5 {
+    panic("outer apart spacing lost above quote: bar_y=\{dmath::format_double_shortest(bar1.1)}")
+  }
+
+  // Case 2: blockquote starting with a heading + second paragraph in apart=true piece
+  let t2 = run_case([el("quote", [h2_node("引用标题"), p_node("引用正文")])])
+  let bar2 = find_quote_bar(t2)
+  let (_, yh2, _, hh2) = collections::opt_unwrap(t2.rect_of("引用标题"))
+  let (_, yp2, _, hp2) = collections::opt_unwrap(t2.rect_of("引用正文"))
+  if (bar2.1 - yh2).abs() > 0.5 {
+    panic("heading quote bar misaligned: bar_y=\{dmath::format_double_shortest(bar2.1)} head_y=\{dmath::format_double_shortest(yh2)}")
+  }
+  let inner_gap2 = yp2 - (yh2 + hh2)
+  if inner_gap2 < 6.0 {
+    panic("inner gap after quote heading collapsed: gap=\{dmath::format_double_shortest(inner_gap2)}")
+  }
+  if ((bar2.1 + bar2.3) - (yp2 + hp2)).abs() > 0.5 {
+    panic("heading quote bar bottom misaligned")
+  }
+
+  // Case 3: blockquote nested inside a list item in apart=true piece
+  let t3 = run_case([codec::Json::Array([s("list"), codec::Json::Array([li_node([el("quote", [p_node("列表里的引用")])])]), codec::Json::Object(collections::ordered_map_new())])])
+  let bar3 = find_quote_bar(t3)
+  let (_, y3, _, h3) = collections::opt_unwrap(t3.rect_of("列表里的引用"))
+  if (bar3.1 - y3).abs() > 0.5 || (bar3.3 - h3).abs() > 0.5 {
+    panic("list-nested quote bar misaligned in apart=true: bar_y=\{dmath::format_double_shortest(bar3.1)} text_y=\{dmath::format_double_shortest(y3)} bar_h=\{dmath::format_double_shortest(bar3.3)} text_h=\{dmath::format_double_shortest(h3)}")
+  }
+
+  // Case 4: multi-paragraph blockquote keeps paragraph_after gap between paragraphs while flush at top
+  let t4 = run_case([el("quote", [p_node("引用第一段"), p_node("引用第二段")])])
+  let bar4 = find_quote_bar(t4)
+  let (_, ya4, _, ha4) = collections::opt_unwrap(t4.rect_of("引用第一段"))
+  let (_, yb4, _, hb4) = collections::opt_unwrap(t4.rect_of("引用第二段"))
+  if (bar4.1 - ya4).abs() > 0.5 {
+    panic("multi-p quote bar top misaligned: bar_y=\{dmath::format_double_shortest(bar4.1)} p1_y=\{dmath::format_double_shortest(ya4)}")
+  }
+  let inner_gap4 = yb4 - (ya4 + ha4)
+  if (inner_gap4 - paragraph_after).abs() > 0.5 {
+    panic("multi-p quote inner gap wrong: gap=\{dmath::format_double_shortest(inner_gap4)}")
+  }
+  if ((bar4.1 + bar4.3) - (yb4 + hb4)).abs() > 0.5 {
+    panic("multi-p quote bar bottom misaligned")
+  }
+}
