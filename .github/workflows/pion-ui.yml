@@ -17,6 +17,9 @@ on:
       - "cloud/src/push.ts"
       - "cloud/src/directory/types.ts"
       - "station/src/api/oldest.ts"
+      - "station/src/api/runtime-compat.ts"
+      - "station/src/api/routes/events.ts"
+      - "station/src/agents/runtime.ts"
       - "pion/base/**"
       - "pion/rules/**"
       - "pion/sched/**"
@@ -3520,6 +3523,7 @@ jobs:
             client/hermes-host
             cloud/src
             station/src/api
+            station/src/agents/runtime.ts
             station/src/mesh/serve.ts
             client/core-ts/src/station
             scripts

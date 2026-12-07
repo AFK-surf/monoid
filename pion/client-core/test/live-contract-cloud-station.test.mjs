@@ -54,9 +54,15 @@ function numberOf(source, file, name) {
   assert.ok(m, `${file}: no ${name}`);
   return Number(m[1]);
 }
-/// A `const NAME = [ "…", … ]` string list of a source.
+/// A `const NAME = [ "…", … ]` (or Pion `let NAME : Array[String] = […]`) string list of a source.
 function listOf(source, file, name) {
-  const m = new RegExp(`const ${name} = (\\[[^\\]]*\\])`).exec(source);
+  const m = new RegExp(`(?:const|let) ${name}(?:\\s*:\\s*[^=]+)?\\s*=\\s*(\\[[^\\]]*\\])`).exec(source);
+  assert.ok(m, `${file}: no ${name}`);
+  return JSON.parse(m[1]);
+}
+/// A `const NAME = "…"` string constant of a source.
+function stringOf(source, file, name) {
+  const m = new RegExp(`(?:const|let) ${name}(?:\\s*:\\s*[^=]+)?\\s*=\\s*("[^"]*")`).exec(source);
   assert.ok(m, `${file}: no ${name}`);
   return JSON.parse(m[1]);
 }
@@ -76,10 +82,20 @@ const CLOUD = {
   socketToken: regexAfter(apiTs, "cloud/src/api.ts", "/^stillfail-token"),
   eventsProtocols: listOf(read("cloud/src/directory/types.ts"), "cloud/src/directory/types.ts", "EVENTS_PROTOCOLS"),
 };
+const runtimeCompatTs = read("station/src/api/runtime-compat.ts");
+const agentRuntimeTs = read("station/src/agents/runtime.ts");
+const eventRoutesTs = read("station/src/api/routes/events.ts");
+const stationRequestsTs = read("client/core-ts/src/station/requests.ts");
+const stationLinkTs = read("client/core-ts/src/station/link.ts");
 const STATION = {
   oldestCore: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "OLDEST_CORE"),
   countedFrom: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "COUNTED_FROM"),
   buildOf: regexAfter(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "const m = /^"),
+  runtimesHeader: stringOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "RUNTIMES_HEADER"),
+  profileServicesHeader: stringOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "PROFILE_SERVICES_HEADER"),
+  legacyRuntimes: listOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "LEGACY"),
+  runtimeKinds: listOf(agentRuntimeTs, "station/src/agents/runtime.ts", "RUNTIME_KINDS"),
+  langHeader: stringOf(stationRequestsTs, "client/core-ts/src/station/requests.ts", "LANG_HEADER"),
 };
 const hubRoutes = read("station/src/api/routes/hub.ts");
 const sessionRoutes = read("station/src/api/routes/sessions.ts");
@@ -107,6 +123,28 @@ const SAID = [
     "export const CARRIED_MOST = 100;",
     "const BODY_MOST = 1_000_000;",
     "records: carried.records, refused: carried.refused",
+  ]],
+  ["station/src/api/runtime-compat.ts", runtimeCompatTs, [
+    'export const RUNTIMES_HEADER = "stillfail-runtimes";',
+    'export const PROFILE_SERVICES_HEADER = "stillfail-profile-services";',
+    'return new Set(value === undefined ? LEGACY : value.split(",").map(s => s.trim()).filter(s => /^[a-z][a-z0-9-]{0,39}$/.test(s)));',
+    'return value?.trim() === "1";',
+    'if (view === OMIT && event === "session") {',
+    'if (omitSession && evIdx >= 0) out[evIdx] = "event: session-removed";',
+    'if (RUNTIME_KINDS.every(k => supported.has(k)) && supportsServices) return answer;',
+  ]],
+  ["station/src/api/routes/events.ts", eventRoutesTs, [
+    'const running = param(r, "running") === "1";',
+    'const overviewPatch = param(r, "overviewPatch") === "1";',
+    'langOf(param(r, "lang") ?? r.lang)',
+  ]],
+  ["client/core-ts/src/station/requests.ts", stationRequestsTs, [
+    'export const LANG_HEADER = "stillfail-lang";',
+    'h.push(["stillfail-runtimes", RUNTIMES.join(",")]);',
+    'h.push(["stillfail-profile-services", "1"]);',
+  ]],
+  ["client/core-ts/src/station/link.ts", stationLinkTs, [
+    'const query: string[] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1"];',
   ]],
   ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
 
@@ -196,7 +234,7 @@ before(() => {
   let secureLibs = [];
   if (process.platform === "darwin") {
     cc("pion/client-core/packages/core_runtime/native/core_secure_apple.m", [...strict, "-fobjc-arc", ...host]);
-    secureLibs = ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication"];
+    secureLibs = ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-Wl,-U,_mb_perf_on", "-Wl,-U,_mb_perf_note"];
   } else {
     cc("pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict);
   }
@@ -305,8 +343,9 @@ class Loopback {
       need: { seq: 3 },
     }];
     this.stationMarks = { reads: {}, pins: {}, kept: [], dismissed: [], hidden: [], muted: [], selves: [] };
+    this.stationProfiles = [];
     this.chatResponses = new Map();
-    this.sse = new Set();
+    this.sse = new Set(); // { res, supported, supportsServices }
     this.posted = [];
     this.sockets = new Set();
     this.server = http.createServer((req, res) => this.#take(req, res));
@@ -641,12 +680,20 @@ class Loopback {
     if (build !== null && build >= STATION.countedFrom && build < STATION.oldestCore) {
       return this.#refuse(res, `${method} ${p}: core build ${said} is under OLDEST_CORE ${STATION.oldestCore}`, 426, "core_too_old");
     }
+    const rawRuntimes = req.headers[STATION.runtimesHeader];
+    const supported = new Set(
+      rawRuntimes === undefined
+        ? STATION.legacyRuntimes
+        : String(rawRuntimes).split(",").map((s) => s.trim()).filter((s) => /^[a-z][a-z0-9-]{0,39}$/.test(s)),
+    );
+    const supportsServices = String(req.headers[STATION.profileServicesHeader] ?? "").trim() === "1";
     const headers = { "stillfail-build": this.stationBuild };
     if (method === "GET" && p === "/events") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", ...headers });
       res.write(": connected\n\n");
-      this.sse.add(res);
-      res.on("close", () => this.sse.delete(res));
+      const entry = { res, supported, supportsServices };
+      this.sse.add(entry);
+      res.on("close", () => this.sse.delete(entry));
       return;
     }
     if (method === "GET" && movedRoute.test(p)) {
@@ -684,7 +731,17 @@ class Loopback {
       else res.end(reply.body);
       return;
     }
-    if (method === "GET" && p === "/overview") return this.#json(res, 200, { id: STATION_ID, name: "Contract Station", online: true }, headers);
+    if (method === "GET" && p === "/overview") {
+      const overview = { id: STATION_ID, name: "Contract Station", online: true };
+      if (this.stationProfiles.length > 0) {
+        overview.profiles = this.stationProfiles.filter((prof) => {
+          if (prof.access?.kind === "service" && !supportsServices) return false;
+          if (typeof prof.runtime === "string" && !supported.has(prof.runtime)) return false;
+          return true;
+        });
+      }
+      return this.#json(res, 200, overview, headers);
+    }
     if (method === "GET" && p === "/chats") {
       if (url.searchParams.get("archived") === "1" && this.archive) {
         this.archive(url.searchParams.get("page") ?? "").then(
@@ -698,7 +755,10 @@ class Loopback {
       if (kind) {
         const answer = () => new Promise((resolve) => {
           res.once("finish", resolve);
-          this.#json(res, 200, kind === "shared" ? this.stationChats : this.stationMarks, headers);
+          const payload = kind === "shared"
+            ? this.stationChats.filter((chat) => typeof chat.runtime !== "string" || supported.has(chat.runtime))
+            : this.stationMarks;
+          this.#json(res, 200, payload, headers);
         });
         if (this.chatResponses.has(kind)) this.chatResponses.set(kind, answer);
         else answer();
@@ -725,8 +785,27 @@ class Loopback {
     return this.#json(res, 404, { error: "no route" }, headers);
   }
   pushSse(event, data, id) {
-    const payload = `${id ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of this.sse) res.write(payload);
+    // Enforce `station/src/api/runtime-compat.ts`: a `session` frame whose runtime is absent from the stream's
+    // advertised `stillfail-runtimes` (or `LEGACY` when omitted) is rewritten to `event: session-removed`, and
+    // `overview` filters out `service` profiles / unsupported runtimes.
+    for (const { res, supported, supportsServices } of this.sse) {
+      let ev = event;
+      let out = data;
+      if (event === "session" && typeof data?.runtime === "string" && !supported.has(data.runtime)) {
+        ev = "session-removed";
+        out = { key: data.key };
+      } else if (event === "overview" && Array.isArray(data?.profiles)) {
+        out = {
+          ...data,
+          profiles: data.profiles.filter((prof) => {
+            if (prof.access?.kind === "service" && !supportsServices) return false;
+            if (typeof prof.runtime === "string" && !supported.has(prof.runtime)) return false;
+            return true;
+          }),
+        };
+      }
+      res.write(`${id ? `id: ${id}\n` : ""}event: ${ev}\ndata: ${JSON.stringify(out)}\n\n`);
+    }
   }
 }
 
@@ -774,6 +853,13 @@ test("live contract: the contract read from the cloud's and station's sources", 
   // The core keeps the same floor for stations as the TypeScript core (`station_build.pion` `OLDEST_STATION`).
   const pionOldest = numberOf(read("pion/client-core/packages/sync/src/station_build.pion"), "station_build.pion", "OLDEST_STATION");
   assert.equal(pionOldest, OLDEST_STATION, "pion/client-core OLDEST_STATION follows client/core-ts/src/station/oldest.ts");
+  // The core advertises every runtime the real station runs (`station/src/agents/runtime.ts` `RUNTIME_KINDS`),
+  // never falling back to `runtime-compat.ts` `LEGACY`.
+  const pionRuntimes = listOf(read("pion/client-core/packages/present/src/choose_words.pion"), "choose_words.pion", "CHOOSE_RUNTIMES");
+  assert.deepEqual(pionRuntimes, STATION.runtimeKinds, "pion/client-core CHOOSE_RUNTIMES matches station/src/agents/runtime.ts RUNTIME_KINDS");
+  for (const modern of ["hermes", "agy", "pi", "copilot", "kiro"]) {
+    assert.ok(STATION.runtimeKinds.includes(modern) && !STATION.legacyRuntimes.includes(modern), `${modern} requires stillfail-runtimes`);
+  }
 });
 
 /// What a test that ran out of time was at: its step, what the servers heard and the core said last; every wait of
@@ -1095,9 +1181,99 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     for (const ask of fileAsks) assert.equal(ask.headers["accept-encoding"], "zstd", "regular reads opt into station compression");
     const stationAsks = station.seen.filter((e) => !e.path.startsWith("/v1/"));
     assert.ok(stationAsks.length >= 4);
-    for (const e of stationAsks) assert.equal(e.headers["stillfail-build"], BUILD, `${e.method} ${e.path} said the app's build`);
-    assert.ok(stationAsks.some((e) => e.path === "/events") && stationAsks.some((e) => e.method === "POST"), "the stream, reads and a write each said it");
+    for (const e of stationAsks) {
+      assert.equal(e.headers["stillfail-build"], BUILD, `${e.method} ${e.path} said the app's build`);
+      assert.equal(e.headers[STATION.runtimesHeader], STATION.runtimeKinds.join(","), `${e.method} ${e.path} advertised every station runtime`);
+      assert.equal(e.headers[STATION.profileServicesHeader], "1", `${e.method} ${e.path} advertised service profiles`);
+      assert.ok(e.headers[STATION.langHeader], `${e.method} ${e.path} carried stillfail-lang`);
+    }
+    const eventsAsk = stationAsks.find((e) => e.path === "/events");
+    assert.ok(eventsAsk, "the stream opened");
+    for (const flag of ["running", "views", "rows", "shared", "overviewPatch"]) {
+      assert.equal(eventsAsk.url.searchParams.get(flag), "1", `/events carried ${flag}=1`);
+    }
+    assert.ok(stationAsks.some((e) => e.method === "POST"), "the stream, reads and a write each said it");
     assert.deepEqual(station.broken, [], "every request is one still.fail cloud and the station take");
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: station runtime-compat headers keep agy/hermes chats and service profiles alive", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  station.stationProfiles = [
+    { id: "p-svc", name: "Colab GPU", runtime: "claude", access: { kind: "service", service: "colab" } },
+    { id: "p-agy", name: "Antigravity", runtime: "agy", access: { kind: "subscription" } },
+  ];
+  station.stationChats.push(
+    {
+      id: "chat-agy", session: "s-agy", thread: 2, runtime: "agy", title: "", lastActiveAt: 1700000000020,
+      named: { thread: { title: "AGY 排障" }, firstText: null, channelName: null },
+      mineOf: [{ email: "lin@example.com" }],
+      said: { n: 2, other: 1, authorKind: "person", author: "lin@example.com" }, ws: null,
+    },
+    {
+      id: "chat-hermes", session: "s-hermes", thread: 3, runtime: "hermes", title: "", lastActiveAt: 1700000000030,
+      named: { thread: { title: "Hermes 调研" }, firstText: null, channelName: null },
+      mineOf: [{ email: "lin@example.com" }],
+      said: { n: 2, other: 1, authorKind: "person", author: "lin@example.com" }, ws: null,
+    },
+  );
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-runtime-compat-"));
+  signedIn(dataDir, station);
+  const core = new Core(dataDir, station.origin);
+  const state = { step: "runtime-compat" };
+  onAbort(t, core, station, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "zh" })).error);
+    assert.equal((await core.call(2, "station.connect", { station: STATION_ID })).ok?.connecting, true);
+    await Promise.all([
+      station.heard((e) => e.method === "GET" && e.path === "/events"),
+      station.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1"),
+    ]);
+    core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
+    const titlesOf = (v) => (v?.days ?? []).flatMap((d) => (d.items ?? []).map((item) => item.title));
+    await core.waitFor(
+      (m) => m.id === 10 && titlesOf(m.value).includes("AGY 排障") && titlesOf(m.value).includes("Hermes 调研"),
+      "initial agy and hermes chats loaded",
+    );
+    // Live `event: overview` + `event: session` updates for modern runtimes & `service` profiles must NOT be
+    // filtered or rewritten to `event: session-removed` (which deletes the chats from SQLite). A trailing
+    // `chat-shared` sentinel proves every preceding SSE frame was committed.
+    station.pushSse("overview", { id: STATION_ID, name: "Contract Station", online: true, profiles: station.stationProfiles }, "rc.0");
+    station.pushSse("session", { key: "s-agy", runtime: "agy", process: "running", thread: 2 }, "rc.1");
+    station.pushSse("session", { key: "s-hermes", runtime: "hermes", process: "running", thread: 3 }, "rc.2");
+    station.pushSse("chat-shared", {
+      id: "chat-after-sessions", session: "s-after", thread: 4, title: "After sessions", lastActiveAt: 1700000000040,
+    }, "rc.3");
+    const afterFrame = await core.waitFor(
+      (m) => m.id === 10 && titlesOf(m.value).includes("After sessions"),
+      "sentinel chat arrived after live agy/hermes session events",
+    );
+    const liveTitles = titlesOf(afterFrame.value);
+    assert.ok(liveTitles.includes("AGY 排障"), `agy chat deleted after live session event: ${JSON.stringify(liveTitles)}`);
+    assert.ok(liveTitles.includes("Hermes 调研"), `hermes chat deleted after live session event: ${JSON.stringify(liveTitles)}`);
+    // Changing UI language updates `stillfail-lang` on subsequent station requests.
+    assert.ok(!(await core.call(3, "prefs.set", { language: "en" })).error);
+    station.fileFixture = { path: "notes.md" };
+    const peek = await core.call(4, "file.peek", { station: STATION_ID, key: "s-1", path: "notes.md" });
+    assert.equal(peek.ok?.kind, "text", JSON.stringify(peek));
+    const peekAsk = station.seen.find((e) => e.path === "/sessions/s-1/peek");
+    assert.equal(peekAsk?.headers[STATION.langHeader], "en", "prefs.set updates outgoing stillfail-lang");
+    await core.stop();
+    readAccountDb(dataDir, (db) => {
+      const kept = db.prepare("SELECT id FROM chat WHERE archived = 0 ORDER BY id").all().map((r) => r.id);
+      assert.ok(kept.includes("chat-agy") && kept.includes("chat-hermes"), `SQLite kept agy/hermes chats: ${JSON.stringify(kept)}`);
+      const ov = db.prepare("SELECT json FROM station WHERE address = ? AND kind = 'overview'").get(STATION_ID);
+      assert.ok(ov?.json && JSON.parse(ov.json).profiles?.some((p) => p.id === "p-svc"), `service profile survived overview: ${ov?.json}`);
+      assert.ok(ov?.json && JSON.parse(ov.json).profiles?.some((p) => p.id === "p-agy"), `agy profile survived overview: ${ov?.json}`);
+    });
+    assert.deepEqual(station.broken, []);
   } finally {
     state.ended = true;
     await core.stop();
