@@ -28,6 +28,12 @@ pub struct Ctx {
 }
 
 pub fn Ctx::refuse(self : Ctx, target_id : String, account_id : String, tier : String, code : String, detail : String) -> Unit {
+  self.count_refusal(code)
+  self.note(target_id, account_id, tier, code, detail)
+}
+
+///| Feeds a refusal's code into the spillover reason of the branch being tried.
+fn Ctx::count_refusal(self : Ctx, code : String) -> Unit {
   self.spill_any = true
   if code != "TARGET_OFFLINE" && code != "TARGET_SLEEPING" {
     self.spill_all_offline = false
@@ -40,6 +46,10 @@ pub fn Ctx::refuse(self : Ctx, target_id : String, account_id : String, tier : S
   if code == "CIRCUIT_OPEN" {
     self.spill_circuit = true
   }
+}
+
+///| Says a refusal in the trace alone (`filteredOut`), leaving the spillover reason as it is.
+pub fn Ctx::note(self : Ctx, target_id : String, account_id : String, tier : String, code : String, detail : String) -> Unit {
   // An account refused for itself ("*") is said once a tier, however many of its pools are tried.
   if target_id == "*" {
     let mut i = 0
@@ -227,14 +237,20 @@ pub fn Ctx::account_blocker(self : Ctx, a : Account, tier : Tier, tols : Array[T
   pass()
 }
 
-///| Account filters for a fresh pick; an account of another runtime is passed over unsaid.
-pub fn Ctx::account_ok(self : Ctx, a : Account, tier : Tier, tols : Array[Toleration]) -> Bool {
+///| Account filters for a fresh pick; an account of another runtime is passed over unsaid. Its refusal is always
+///| said, but feeds the spillover reason only where it `counts`: where a target of the branch may run it at all
+///| (`scope_blocker`), so another station's full cap or open circuit never spills a branch it could not serve.
+pub fn Ctx::account_ok(self : Ctx, a : Account, tier : Tier, tols : Array[Toleration], counts : Bool) -> Bool {
   if self.req.runtime != "" && a.runtime != self.req.runtime {
     return false
   }
   let (code, detail) = self.account_blocker(a, tier, tols, true)
   if code != "" {
-    self.refuse("*", a.id, tier.name, code, detail)
+    if counts {
+      self.refuse("*", a.id, tier.name, code, detail)
+    } else {
+      self.note("*", a.id, tier.name, code, detail)
+    }
     return false
   }
   true
@@ -246,18 +262,15 @@ pub fn Ctx::host_gone(self : Ctx, a : Account) -> Bool {
   !a.host_reachable && !grace
 }
 
-///| Whether an account runs on no station but its host: it has one, and lends itself nowhere (no `all`, `auto`,
-///| stations or share selector), or a live `NoBorrow` taint or its host gone (`host_gone`) keeps it from lending.
-///| Such an account is judged only where its host is (`place_in`, `route_tier`), so another station's full or broken
-///| account never sets a branch's spillover reason; a borrowed copy of one runs nowhere.
-pub fn Ctx::lends_nowhere(self : Ctx, a : Account) -> Bool {
-  a.host != "" && (host_only(a) || account_no_borrow(a, self.now) || self.host_gone(a))
-}
-
-///| What keeps an account from a target by where it may run at all: a borrowed copy (`borrowedCopy`) on its own
-///| host; when it is borrowed (hosted elsewhere) a live `NoBorrow` taint, its host gone (`host_gone`), or a share
-///| scope (all, its stations, the `auto` pool or its share selector) that does not reach the target.
+///| What keeps an account from a target by where it may run at all: its runtime not installed there; a borrowed copy
+///| (`borrowedCopy`) on its own host; when it is borrowed (hosted elsewhere) a live `NoBorrow` taint, its host gone
+///| (`host_gone`), or a share scope (all, its stations, the `auto` pool or its share selector) that does not reach the
+///| target; an egress group (when it has one) not the target's. An account's own refusals (its health, caps and
+///| circuit) feed a spillover reason only where this passes (`account_ok`'s `counts`).
 pub fn Ctx::scope_blocker(self : Ctx, t : Target, a : Account) -> (String, String) {
+  if runtime_missing(t, a.runtime) {
+    return ("RUNTIME_MISSING", a.runtime + " (of " + a.id + ") is not installed on " + t.id)
+  }
   if a.borrowed_copy && a.host != "" && a.host == t.id {
     return ("SHARE_SCOPE_DENIED", a.id + " is a borrowed copy observed on another station")
   }
@@ -273,24 +286,21 @@ pub fn Ctx::scope_blocker(self : Ctx, t : Target, a : Account) -> (String, Strin
       return ("SHARE_SCOPE_DENIED", a.id + " is not shared with " + t.id)
     }
   }
-  pass()
-}
-
-///| What keeps an account from a target: its runtime not installed there; where it may not run (`scope_blocker`); an
-///| egress group (when it has one) not the target's; then the tier's constraints and a plugin's filter.
-pub fn Ctx::pair_blocker(self : Ctx, t : Target, a : Account, tier : Tier, constraints : Array[(String, Program)]) -> (String, String) {
-  if runtime_missing(t, a.runtime) {
-    return ("RUNTIME_MISSING", a.runtime + " (of " + a.id + ") is not installed on " + t.id)
-  }
-  let (code, detail) = self.scope_blocker(t, a)
-  if code != "" {
-    return (code, detail)
-  }
   if a.egress != "" && a.egress != t.egress {
     return (
       "EGRESS_MISMATCH",
       a.id + " egresses via " + a.egress + ", " + t.id + " via " + (if t.egress == "" { "(none)" } else { t.egress }),
     )
+  }
+  pass()
+}
+
+///| What keeps an account from a target: where it may not run (`scope_blocker`), then the tier's constraints and a
+///| plugin's filter.
+pub fn Ctx::pair_blocker(self : Ctx, t : Target, a : Account, tier : Tier, constraints : Array[(String, Program)]) -> (String, String) {
+  let (code, detail) = self.scope_blocker(t, a)
+  if code != "" {
+    return (code, detail)
   }
   let (code, detail) = self.constraints_blocker(t, Some(a), constraints)
   if code != "" {

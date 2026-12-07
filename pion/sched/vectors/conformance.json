@@ -4235,8 +4235,8 @@
       },
       "assert": [
         {
-          "path": "trace.filteredOut.*.targetId",
-          "lacks": "node-b"
+          "path": "trace.filteredOut.*.code",
+          "has": "NO_BORROW"
         },
         {
           "path": "decision.selected.targetId",
@@ -4282,7 +4282,15 @@
               "outcome": "skipped"
             }
           ],
-          "filteredOut": [],
+          "filteredOut": [
+            {
+              "targetId": "node-b",
+              "accountId": "new-claude",
+              "tier": "main",
+              "code": "NO_BORROW",
+              "detail": "new-claude is protected from borrowing (NoBorrow)"
+            }
+          ],
           "filteredOutTruncated": false,
           "scored": [
             {
@@ -4482,7 +4490,7 @@
         },
         {
           "path": "trace.filteredOut.*.code",
-          "has": "NO_ACCOUNT"
+          "has": "NO_BORROW"
         }
       ],
       "expect": {
@@ -4510,18 +4518,18 @@
           ],
           "filteredOut": [
             {
-              "targetId": "*",
-              "accountId": null,
+              "targetId": "node-a",
+              "accountId": "pool-claude-b",
               "tier": "main",
-              "code": "NO_ACCOUNT",
-              "detail": "no usable account runs claude"
+              "code": "NO_BORROW",
+              "detail": "pool-claude-b is protected from borrowing (NoBorrow)"
             },
             {
-              "targetId": "*",
-              "accountId": null,
+              "targetId": "node-a",
+              "accountId": "pool-claude-b",
               "tier": "wake",
-              "code": "NO_ACCOUNT",
-              "detail": "no usable account runs claude"
+              "code": "NO_BORROW",
+              "detail": "pool-claude-b is protected from borrowing (NoBorrow)"
             }
           ],
           "filteredOutTruncated": false,
@@ -4937,7 +4945,7 @@
         },
         {
           "path": "trace.filteredOut.*.code",
-          "has": "NO_ACCOUNT"
+          "has": "HOST_UNREACHABLE"
         }
       ],
       "expect": {
@@ -4965,18 +4973,18 @@
           ],
           "filteredOut": [
             {
-              "targetId": "*",
-              "accountId": null,
+              "targetId": "node-a",
+              "accountId": "pool-claude-b",
               "tier": "main",
-              "code": "NO_ACCOUNT",
-              "detail": "no usable account runs claude"
+              "code": "HOST_UNREACHABLE",
+              "detail": "node-b (host of pool-claude-b) is unreachable"
             },
             {
-              "targetId": "*",
-              "accountId": null,
+              "targetId": "node-a",
+              "accountId": "pool-claude-b",
               "tier": "wake",
-              "code": "NO_ACCOUNT",
-              "detail": "no usable account runs claude"
+              "code": "HOST_UNREACHABLE",
+              "detail": "node-b (host of pool-claude-b) is unreachable"
             }
           ],
           "filteredOutTruncated": false,
@@ -23799,8 +23807,8 @@
           "eq": "no_candidate"
         },
         {
-          "path": "trace.filteredOut.*.accountId",
-          "lacks": "lone-acct"
+          "path": "trace.filteredOut.*.code",
+          "has": "GLOBAL_CAP_REACHED"
         }
       ],
       "expect": {
@@ -23842,10 +23850,24 @@
           "filteredOut": [
             {
               "targetId": "*",
+              "accountId": "lone-acct",
+              "tier": "main",
+              "code": "GLOBAL_CAP_REACHED",
+              "detail": "8/8 sessions across stations"
+            },
+            {
+              "targetId": "*",
               "accountId": null,
               "tier": "main",
               "code": "NO_ACCOUNT",
               "detail": "no usable account runs claude"
+            },
+            {
+              "targetId": "*",
+              "accountId": "lone-acct",
+              "tier": "backup",
+              "code": "GLOBAL_CAP_REACHED",
+              "detail": "8/8 sessions across stations"
             }
           ],
           "filteredOutTruncated": false,
@@ -24250,8 +24272,8 @@
           "eq": "no_candidate"
         },
         {
-          "path": "trace.filteredOut.*.accountId",
-          "lacks": "main-copy"
+          "path": "trace.filteredOut.*.code",
+          "has": "GLOBAL_CAP_REACHED"
         }
       ],
       "expect": {
@@ -24291,6 +24313,13 @@
             }
           ],
           "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "main-copy",
+              "tier": "main",
+              "code": "GLOBAL_CAP_REACHED",
+              "detail": "8/8 sessions across stations"
+            },
             {
               "targetId": "*",
               "accountId": null,
@@ -24513,6 +24542,928 @@
               "tier": "metered",
               "code": "SHARE_SCOPE_DENIED",
               "detail": "backup-acct is not shared with main-1"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "main-1",
+              "accountId": "main-api",
+              "tier": "metered",
+              "totalScore": 105,
+              "breakdown": {
+                "prefer_prepaid_over_metered": 10,
+                "account_locality": 50,
+                "quota_urgency_pace": 40,
+                "api_key_priority": 5
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "stations-scope-account-out-of-branch-never-spills",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "pools": [
+            {
+              "name": "main",
+              "members": [
+                "main-1"
+              ]
+            },
+            {
+              "name": "backup",
+              "members": [
+                "backup-1"
+              ]
+            }
+          ],
+          "rules": [
+            {
+              "id": "main-then-backup",
+              "match": {
+                "kind": "chat_placement"
+              },
+              "tiers": [
+                {
+                  "name": "main",
+                  "pool": "main"
+                },
+                {
+                  "name": "backup",
+                  "pool": "backup"
+                }
+              ],
+              "spilloverOn": [
+                "no_candidate"
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "main-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {
+                "pool": "main"
+              },
+              "taints": [],
+              "runtimes": [
+                "claude"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 1,
+                "turns": 1,
+                "cores": 8
+              }
+            },
+            {
+              "id": "backup-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {
+                "pool": "backup"
+              },
+              "taints": [],
+              "runtimes": [
+                "claude"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 1,
+                "turns": 1,
+                "cores": 8
+              }
+            },
+            {
+              "id": "lone-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {
+                "pool": "lone"
+              },
+              "taints": [],
+              "runtimes": [
+                "claude"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 1,
+                "turns": 1,
+                "cores": 8
+              }
+            }
+          ],
+          "accounts": [
+            {
+              "id": "backup-acct",
+              "profileId": "backup-acct",
+              "runtime": "claude",
+              "billing": "prepaid",
+              "hostStationId": "backup-1",
+              "shareScope": "host",
+              "health": {
+                "circuit": "closed",
+                "globalActiveSessions": 0,
+                "maxConcurrentSessions": 8,
+                "hostReachable": true,
+                "paceWeight": 1,
+                "shortWindowPercent": 0
+              }
+            },
+            {
+              "id": "lone-acct",
+              "profileId": "lone-acct",
+              "runtime": "claude",
+              "billing": "prepaid",
+              "hostStationId": "lone-1",
+              "shareScope": {
+                "stations": [
+                  "backup-1"
+                ]
+              },
+              "health": {
+                "circuit": "closed",
+                "globalActiveSessions": 8,
+                "maxConcurrentSessions": 8,
+                "hostReachable": true,
+                "paceWeight": 1,
+                "shortWindowPercent": 0
+              }
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "runtime": "claude",
+          "requester": "lin@example.com",
+          "key": "c-1"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.selected.targetId",
+          "eq": "backup-1"
+        },
+        {
+          "path": "trace.evaluatedTiers.0.spilloverReason",
+          "eq": "no_candidate"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "has": "GLOBAL_CAP_REACHED"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "backup-1",
+            "accountId": "backup-acct",
+            "tier": "backup",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "backup-1",
+              "accountId": "backup-acct",
+              "tier": "backup",
+              "score": 238.8889
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "main-then-backup",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "main",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            },
+            {
+              "name": "backup",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "lone-acct",
+              "tier": "main",
+              "code": "GLOBAL_CAP_REACHED",
+              "detail": "8/8 sessions across stations"
+            },
+            {
+              "targetId": "*",
+              "accountId": null,
+              "tier": "main",
+              "code": "NO_ACCOUNT",
+              "detail": "no usable account runs claude"
+            },
+            {
+              "targetId": "*",
+              "accountId": "lone-acct",
+              "tier": "backup",
+              "code": "GLOBAL_CAP_REACHED",
+              "detail": "8/8 sessions across stations"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "backup-1",
+              "accountId": "backup-acct",
+              "tier": "backup",
+              "totalScore": 238.8889,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 8.8889
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "stations-scope-account-in-branch-still-spills-capacity",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "pools": [
+            {
+              "name": "main",
+              "members": [
+                "main-1"
+              ]
+            },
+            {
+              "name": "backup",
+              "members": [
+                "backup-1"
+              ]
+            }
+          ],
+          "rules": [
+            {
+              "id": "main-then-backup",
+              "match": {
+                "kind": "chat_placement"
+              },
+              "tiers": [
+                {
+                  "name": "main",
+                  "pool": "main"
+                },
+                {
+                  "name": "backup",
+                  "pool": "backup"
+                }
+              ],
+              "spilloverOn": [
+                "no_candidate"
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "main-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {
+                "pool": "main"
+              },
+              "taints": [],
+              "runtimes": [
+                "claude"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 1,
+                "turns": 1,
+                "cores": 8
+              }
+            },
+            {
+              "id": "backup-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {
+                "pool": "backup"
+              },
+              "taints": [],
+              "runtimes": [
+                "claude"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 1,
+                "turns": 1,
+                "cores": 8
+              }
+            },
+            {
+              "id": "lone-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {
+                "pool": "lone"
+              },
+              "taints": [],
+              "runtimes": [
+                "claude"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 1,
+                "turns": 1,
+                "cores": 8
+              }
+            }
+          ],
+          "accounts": [
+            {
+              "id": "backup-acct",
+              "profileId": "backup-acct",
+              "runtime": "claude",
+              "billing": "prepaid",
+              "hostStationId": "backup-1",
+              "shareScope": "host",
+              "health": {
+                "circuit": "closed",
+                "globalActiveSessions": 0,
+                "maxConcurrentSessions": 8,
+                "hostReachable": true,
+                "paceWeight": 1,
+                "shortWindowPercent": 0
+              }
+            },
+            {
+              "id": "lone-acct",
+              "profileId": "lone-acct",
+              "runtime": "claude",
+              "billing": "prepaid",
+              "hostStationId": "lone-1",
+              "shareScope": {
+                "stations": [
+                  "main-1"
+                ]
+              },
+              "health": {
+                "circuit": "closed",
+                "globalActiveSessions": 8,
+                "maxConcurrentSessions": 8,
+                "hostReachable": true,
+                "paceWeight": 1,
+                "shortWindowPercent": 0
+              }
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "runtime": "claude",
+          "requester": "lin@example.com",
+          "key": "c-1"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.action",
+          "eq": "reject"
+        },
+        {
+          "path": "decision.why",
+          "eq": "capacity"
+        },
+        {
+          "path": "trace.evaluatedTiers.0.spilloverReason",
+          "eq": "capacity"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "reject",
+          "selected": null,
+          "candidates": [],
+          "why": "capacity"
+        },
+        "trace": {
+          "matchedRuleId": "main-then-backup",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "main",
+              "outcome": "spilled",
+              "spilloverReason": "capacity"
+            },
+            {
+              "name": "backup",
+              "outcome": "skipped"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "lone-acct",
+              "tier": "main",
+              "code": "GLOBAL_CAP_REACHED",
+              "detail": "8/8 sessions across stations"
+            },
+            {
+              "targetId": "*",
+              "accountId": null,
+              "tier": "main",
+              "code": "NO_ACCOUNT",
+              "detail": "no usable account runs claude"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "egress-mismatched-account-never-spills-a-branch",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "pools": [
+            {
+              "name": "main",
+              "members": [
+                "main-1"
+              ]
+            },
+            {
+              "name": "backup",
+              "members": [
+                "backup-1"
+              ]
+            }
+          ],
+          "rules": [
+            {
+              "id": "main-then-backup",
+              "match": {
+                "kind": "chat_placement"
+              },
+              "tiers": [
+                {
+                  "name": "main",
+                  "pool": "main"
+                },
+                {
+                  "name": "backup",
+                  "pool": "backup"
+                }
+              ],
+              "spilloverOn": [
+                "no_candidate"
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "main-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {
+                "pool": "main"
+              },
+              "taints": [],
+              "runtimes": [
+                "claude"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 1,
+                "turns": 1,
+                "cores": 8
+              }
+            },
+            {
+              "id": "backup-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {
+                "pool": "backup"
+              },
+              "taints": [],
+              "runtimes": [
+                "claude"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 1,
+                "turns": 1,
+                "cores": 8
+              }
+            },
+            {
+              "id": "lone-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {
+                "pool": "lone"
+              },
+              "taints": [],
+              "runtimes": [
+                "claude"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 1,
+                "turns": 1,
+                "cores": 8
+              }
+            }
+          ],
+          "accounts": [
+            {
+              "id": "backup-acct",
+              "profileId": "backup-acct",
+              "runtime": "claude",
+              "billing": "prepaid",
+              "hostStationId": "backup-1",
+              "shareScope": "host",
+              "health": {
+                "circuit": "closed",
+                "globalActiveSessions": 0,
+                "maxConcurrentSessions": 8,
+                "hostReachable": true,
+                "paceWeight": 1,
+                "shortWindowPercent": 0
+              }
+            },
+            {
+              "id": "lone-acct",
+              "profileId": "lone-acct",
+              "runtime": "claude",
+              "billing": "prepaid",
+              "hostStationId": "lone-1",
+              "shareScope": "all",
+              "health": {
+                "circuit": "closed",
+                "globalActiveSessions": 8,
+                "maxConcurrentSessions": 8,
+                "hostReachable": true,
+                "paceWeight": 1,
+                "shortWindowPercent": 0
+              },
+              "egressGroup": "edge"
+            }
+          ]
+        },
+        "request": {
+          "kind": "chat_placement",
+          "runtime": "claude",
+          "requester": "lin@example.com",
+          "key": "c-1"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.selected.targetId",
+          "eq": "backup-1"
+        },
+        {
+          "path": "trace.evaluatedTiers.0.spilloverReason",
+          "eq": "no_candidate"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "has": "GLOBAL_CAP_REACHED"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "backup-1",
+            "accountId": "backup-acct",
+            "tier": "backup",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "backup-1",
+              "accountId": "backup-acct",
+              "tier": "backup",
+              "score": 238.8889
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "main-then-backup",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "main",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            },
+            {
+              "name": "backup",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": "lone-acct",
+              "tier": "main",
+              "code": "GLOBAL_CAP_REACHED",
+              "detail": "8/8 sessions across stations"
+            },
+            {
+              "targetId": "*",
+              "accountId": null,
+              "tier": "main",
+              "code": "NO_ACCOUNT",
+              "detail": "no usable account runs claude"
+            },
+            {
+              "targetId": "*",
+              "accountId": "lone-acct",
+              "tier": "backup",
+              "code": "GLOBAL_CAP_REACHED",
+              "detail": "8/8 sessions across stations"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "backup-1",
+              "accountId": "backup-acct",
+              "tier": "backup",
+              "totalScore": 238.8889,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 8.8889
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "name": "turn-route-moves-off-an-egress-mismatched-account-not-for-its-health",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "rules": [
+            {
+              "id": "paid-then-metered",
+              "match": {
+                "kind": "turn_account_route"
+              },
+              "tiers": [
+                {
+                  "name": "paid",
+                  "allowMeteredAccounts": false
+                },
+                {
+                  "name": "metered"
+                }
+              ],
+              "spilloverOn": [
+                "no_candidate"
+              ]
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "main-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {
+                "pool": "main"
+              },
+              "taints": [],
+              "runtimes": [
+                "claude"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 1,
+                "turns": 1,
+                "cores": 8
+              }
+            },
+            {
+              "id": "backup-1",
+              "kind": "station",
+              "wakeState": "hot",
+              "labels": {
+                "pool": "backup"
+              },
+              "taints": [],
+              "runtimes": [
+                "claude"
+              ],
+              "egressGroup": "global",
+              "capacity": {
+                "maxSessions": 10
+              },
+              "usage": {
+                "activeSessions": 1,
+                "turns": 1,
+                "cores": 8
+              }
+            }
+          ],
+          "accounts": [
+            {
+              "id": "backup-acct",
+              "profileId": "backup-acct",
+              "runtime": "claude",
+              "billing": "prepaid",
+              "hostStationId": "backup-1",
+              "shareScope": "all",
+              "health": {
+                "circuit": "open",
+                "globalActiveSessions": 1,
+                "maxConcurrentSessions": 8,
+                "hostReachable": true
+              },
+              "egressGroup": "edge"
+            },
+            {
+              "id": "main-api",
+              "profileId": "main-api",
+              "runtime": "claude",
+              "billing": "metered",
+              "hostStationId": "main-1",
+              "shareScope": "host",
+              "health": {
+                "circuit": "closed",
+                "globalActiveSessions": 0,
+                "maxConcurrentSessions": 8,
+                "hostReachable": true,
+                "paceWeight": 1,
+                "shortWindowPercent": 0
+              },
+              "priority": 1
+            }
+          ]
+        },
+        "request": {
+          "kind": "turn_account_route",
+          "stationId": "main-1",
+          "runtime": "claude",
+          "currentAccountId": "backup-acct",
+          "reason": "normal"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "decision.selected.accountId",
+          "eq": "main-api"
+        },
+        {
+          "path": "decision.selected.tier",
+          "eq": "metered"
+        },
+        {
+          "path": "trace.evaluatedTiers.0.spilloverReason",
+          "eq": "no_candidate"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "has": "EGRESS_MISMATCH"
+        },
+        {
+          "path": "trace.filteredOut.*.code",
+          "lacks": "CIRCUIT_OPEN"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "main-1",
+            "accountId": "main-api",
+            "tier": "metered",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "main-1",
+              "accountId": "main-api",
+              "tier": "metered",
+              "score": 105
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "paid-then-metered",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "paid",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            },
+            {
+              "name": "metered",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "main-1",
+              "accountId": "backup-acct",
+              "tier": "paid",
+              "code": "EGRESS_MISMATCH",
+              "detail": "backup-acct egresses via edge, main-1 via global"
+            },
+            {
+              "targetId": "*",
+              "accountId": "main-api",
+              "tier": "paid",
+              "code": "METERED_DISALLOWED",
+              "detail": "tier paid takes no metered account"
+            },
+            {
+              "targetId": "main-1",
+              "accountId": "backup-acct",
+              "tier": "metered",
+              "code": "EGRESS_MISMATCH",
+              "detail": "backup-acct egresses via edge, main-1 via global"
             }
           ],
           "filteredOutTruncated": false,

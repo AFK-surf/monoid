@@ -484,17 +484,25 @@ fn Ctx::place(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
   self.result(rule.id, "reject", None, false, [], [], form::Json::Str(last_reason), fair.trace)
 }
 
-///| Whether a sorted list holds `key` (binary search).
-fn sorted_has(xs : Array[String], key : String) -> Bool {
+///| The place in `ts` of the target `id` names, by `order` (indices of `ts` sorted by id), or -1.
+fn find_target_sorted(ts : Array[Target], order : Array[Int], id : String) -> Int {
   let mut lo = 0
-  let mut hi = xs.length()
+  let mut hi = order.length()
   while lo < hi {
     let mid = lo + (hi - lo) / 2
-    let c = str_cmp(xs[mid], key)
-    if c == 0 {
+    if str_cmp(ts[order[mid]].id, id) < 0 { lo = mid + 1 } else { hi = mid }
+  }
+  if lo < order.length() && ts[order[lo]].id == id { order[lo] } else { -1 }
+}
+
+///| Whether any of `ts` may run an account at all (`scope_blocker`).
+fn Ctx::runs_on_any(self : Ctx, a : Account, ts : Array[Target]) -> Bool {
+  let mut i = 0
+  while i < ts.length() {
+    if self.scope_blocker(ts[i], a).0 == "" {
       return true
     }
-    if c < 0 { lo = mid + 1 } else { hi = mid }
+    i = i + 1
   }
   false
 }
@@ -530,23 +538,24 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
     }
     i = i + 1
   }
-  // An account that runs on its own station alone (`lends_nowhere`) is judged where that station is a live target of
-  // the branch alone, and paired with it alone: S stations of one such account each make S pairs, not S × S. A
-  // borrowed copy of one runs nowhere.
-  let live : Array[String] = []
+  // An account that lends itself nowhere (`host_only`) is judged where its host is a live target of the branch alone,
+  // and paired with it alone: S stations of one such account each make S pairs, not S × S. Every other account is
+  // judged and paired everywhere, its own refusals feeding the reason only where a live target may run it at all.
+  let order : Array[Int] = []
   i = 0
   while i < ok_targets.length() {
-    live.push(ok_targets[i].id)
+    order.push(i)
     i = i + 1
   }
-  stable_sort(live, str_cmp)
+  stable_sort(order, fn(x : Int, y : Int) -> Int { str_cmp(ok_targets[x].id, ok_targets[y].id) })
   let ok_accounts : Array[Account] = []
   if ok_targets.length() > 0 {
     i = 0
     while i < self.accounts.length() {
       let a = self.accounts[i]
-      let judged = if self.lends_nowhere(a) { !a.borrowed_copy && sorted_has(live, a.host) } else { true }
-      if judged && self.account_ok(a, tier, tols) {
+      let k = if host_only(a) { find_target_sorted(ok_targets, order, a.host) } else { -2 }
+      let counts = if k >= 0 { self.scope_blocker(ok_targets[k], a).0 == "" } else { self.runs_on_any(a, ok_targets) }
+      if k != -1 && self.account_ok(a, tier, tols, counts) {
         ok_accounts.push(a)
       }
       i = i + 1
@@ -556,12 +565,12 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
         (if self.req.runtime == "" { "the request" } else { self.req.runtime }))
     }
   }
-  // (the indices of ok_accounts lent beyond their host, and of those that lend nowhere ordered by host, then index)
+  // (the indices of ok_accounts lent beyond their host, and of host-only ones ordered by host, then index)
   let lent : Array[Int] = []
   let homed : Array[Int] = []
   i = 0
   while i < ok_accounts.length() {
-    if self.lends_nowhere(ok_accounts[i]) { homed.push(i) } else { lent.push(i) }
+    if host_only(ok_accounts[i]) { homed.push(i) } else { lent.push(i) }
     i = i + 1
   }
   stable_sort(homed, fn(x : Int, y : Int) -> Int { str_cmp(ok_accounts[x].host, ok_accounts[y].host) })
