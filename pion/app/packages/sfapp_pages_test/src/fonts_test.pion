@@ -244,27 +244,9 @@ fn tap_picker_row(t : ui::Tester, name : String) -> Unit {
 }
 
 ///|
-/// Tap a role zone in the live preview card (scrolls back to top on narrow viewports).
+/// Open `place`'s first slot (西文, 等宽 for 代码).
 fn tap_place(t : ui::Tester, place : String) -> Unit {
-  for _ in 0..<6 {
-    match t.query(.Button, label=place) {
-      Some(s) if s.rect.1 + s.rect.3 / 2.0 >= 40.0 => {
-        t.tap(s.rect.0 + s.rect.2 / 2.0, s.rect.1 + s.rect.3 / 2.0)
-        return
-      }
-      _ => {
-        t.wheel(200.0, 480.0, -360.0)
-        t.run_for(ui::move_most_ms)
-      }
-    }
-  }
-  match t.query(.Button, label=place) {
-    Some(s) => {
-
-      t.tap(s.rect.0 + s.rect.2 / 2.0, s.rect.1 + s.rect.3 / 2.0)
-    }
-    _ => { { panic("abort: fail at fonts_test.mbt:253: no role button: " + place) } }
-  }
+  tap_matrix_slot(t, match place { "界面" => 0, "正文" => 1, _ => 2 }, false)
 }
 
 ///|
@@ -278,7 +260,10 @@ fn tap_matrix_slot(t : ui::Tester, role_idx : Int, is_cjk : Bool) -> Unit {
       Some(s) => {
         let cx = s.rect.0 + s.rect.2 / 2.0
         let cy = s.rect.1 + s.rect.3 / 2.0
-        if cy >= 56.0 && cy <= 760.0 {
+        // (under the chat held at the page's top)
+        let held = t.run_rects("form.onsubmit")
+        let over = if held.length() > 0 { held[0].1 + 64.0 } else { 56.0 }
+        if cy >= over && cy <= 760.0 {
           t.tap(cx, cy)
           return
         }
@@ -622,6 +607,8 @@ test "collapsible advanced typography section: expand, toggle autospace & ligatu
   if !(t.find("正文行距") is Some(_)) { panic("assertion failed at fonts_test.mbt:612: expected true") }
   // Pick 舒展 line height right on the main page -> updates prose_line_scale and bumps typography_version
   let ver_before = sfbase::typography_version()
+  t.wheel(700.0, 620.0, 200.0)
+  t.run_for(ui::move_most_ms)
   t.tap_text("舒展")
   t.draw()
   if !(sfbase::prose_line_scale() > 1.13) { panic("assertion failed at fonts_test.mbt:617: expected true") }
@@ -629,10 +616,10 @@ test "collapsible advanced typography section: expand, toggle autospace & ligatu
   // Scroll down so the collapsed advanced toggle is in the viewport
   t.wheel(700.0, 520.0, 320.0)
   t.run_for(ui::move_most_ms)
-  if !(t.find("阅读与排版") is Some(_)) { panic("assertion failed at fonts_test.mbt:622: expected true") }
+  if !(t.find("更多排版") is Some(_)) { panic("assertion failed at fonts_test.mbt:622: expected true") }
   if !(t.find("代码相对字号") is Option::None) { panic("assertion failed at fonts_test.mbt:623: expected true") }
   // Expand advanced drawer
-  t.tap_text("阅读与排版")
+  t.tap_text("更多排版")
   t.run_for(ui::move_most_ms)
   t.wheel(700.0, 520.0, 360.0)
   t.run_for(ui::move_most_ms)
@@ -785,21 +772,20 @@ test "local hover triggers 0 words_forgotten; hovering Classic Default after loc
   // Open 界面 row and switch to inline local font tab, hover two consecutive families -> 0 global words_forgotten
   tap_place(t, "界面")
   t.draw()
-  t.wheel(700.0, 520.0, 320.0)
-  t.run_for(ui::move_most_ms)
-  t.tap_text("本机字体")
   t.run_for(ui::move_most_ms)
   let forgotten0 = ui::words_forgotten_count()
-  let (mx, my) = collections::opt_unwrap(t.find("Menlo"))
-  t.move_to(mx, my)
-  t.draw()
-  let (hx, hy) = collections::opt_unwrap(t.find("Helvetica Neue"))
-  t.move_to(hx, hy)
-  t.draw()
+  for family in ["Menlo", "Helvetica Neue"] {
+    let (x, y) = picker_row_center(t, family)
+    t.move_to(x, y)
+    t.draw()
+  }
   if !(ui::words_forgotten_count() == forgotten0) { panic("assert_eq failed at fonts_test.mbt:793") }
   // Apply local Menlo to ui
-  t.tap(mx, my)
+  tap_picker_row(t, "Menlo")
   t.run_for(ui::move_most_ms)
+  // (off whatever the closed popover left under the pointer)
+  t.move_to(4.0, 4.0)
+  t.draw()
   let w_menlo = preview_width(t, "Claude")
   // Scroll back up to style cards and hover Classic Default -> preview must NOT stay on Menlo width
   for _ in 0..<6 {
@@ -1005,7 +991,9 @@ test "Web platform (platform=4) shows 代码连字 switch; codeScale max=110% an
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=820.0, platform=4, loc="src/sfapp_pages_test/fonts_test.mbt:1000:11-1000:101@stillfail")
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Fonts))
   t.run_for(ui::move_most_ms)
-  t.tap_text("阅读与排版")
+  t.wheel(700.0, 520.0, 320.0)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("更多排版")
   t.run_for(ui::move_most_ms)
   t.wheel(700.0, 520.0, 480.0)
   t.run_for(ui::move_most_ms)
@@ -1114,7 +1102,7 @@ test "V8 responsive audit: 390x844, 320x560, 1.3x font scale, and EN locale have
     let a1 = t.audit()
     if a1.length() > 0 { errs.push("top \{tag}: " + a1.join(" | ")) }
     // Scroll down to reading bar & advanced section, expand advanced, and audit
-    let adv_lbl = if lang == "en" { "Reading & typography" } else { "阅读与排版" }
+    let adv_lbl = if lang == "en" { "More typography" } else { "更多排版" }
     for _ in 0..<8 {
       if t.find(adv_lbl) is Some((_, ay)) && ay >= 60.0 && ay <= h - 60.0 {
         break
@@ -1248,10 +1236,10 @@ test "local try slot (@hostapi.face_try) obeys codeLigatures toggle on hover and
   t.set_local_fonts("[\"Menlo\",\"Fira Code\"]")
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Fonts))
   t.run_for(ui::move_most_ms)
-  // Expand 阅读与排版 and turn OFF 代码连字 first
+  // Expand 更多排版 and turn OFF 代码连字 first
   t.wheel(700.0, 520.0, 320.0)
   t.run_for(ui::move_most_ms)
-  t.tap_text("阅读与排版")
+  t.tap_text("更多排版")
   t.run_for(ui::move_most_ms)
   t.wheel(700.0, 520.0, 360.0)
   t.run_for(ui::move_most_ms)
@@ -1512,4 +1500,193 @@ test "multi-file face recovers in one selection when both weights return not_fou
   if !(fetched.v == 2) { panic("assert_eq failed at fonts_test.mbt:1506") }
   if !(sfbase::face_here("lxgw-wenkai")) { panic("assertion failed at fonts_test.mbt:1507: expected true") }
   if !(ui::face_given(hostapi::face_ui)) { panic("assertion failed at fonts_test.mbt:1508: expected true") }
+}
+
+///|
+/// How far across the sample under `name` is drawn in the open picker.
+fn sample_across(t : ui::Tester, name : String) -> Double {
+  let (_, mid) = picker_row_center(t, name)
+  let row = match t.query(.Button, label=name) {
+    Some(s) => s.rect
+    None => panic("no picker row: " + name)
+  }
+  let mut from = row.0 + row.2
+  let mut to = row.0
+  for g in t.glyphs_shown() {
+    if g.1 >= mid - 1.0 && g.1 < row.1 + row.3 && g.0 >= row.0 && g.0 <= row.0 + row.2 {
+      from = dmath::min(from, g.0)
+      to = dmath::max(to, g.0)
+    }
+  }
+  to - from
+}
+
+///|
+test "默认 in a font picker is in the app's own face whatever is chosen; 跟随界面 alone in the interface's" {
+  for w in [1280.0, 390.0] {
+    // (the interface's face chosen, then drawn wider: what is set in it goes wider with it, and nothing else)
+    let across : Array[Array[Double]] = []
+    for em in [0.0, 0.1] {
+      sfapp::new_run()
+      let src = sffixture::fixture("settings")
+      let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=820.0, platform=0)
+      (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("ui", codec::Json::String("noto-serif-sc"))])))])), fn(_) { })
+      t.ui_face_wider(em)
+      sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Fonts))
+      t.run_for(ui::move_most_ms)
+      if !(ui::face_given(hostapi::face_ui)) { panic("w=\{w}: the interface's face not here") }
+      let now : Array[Double] = []
+      for slot in [(0, false, "默认"), (0, true, "默认"), (1, false, "跟随界面")] {
+        tap_matrix_slot(t, slot.0, slot.1)
+        t.run_for(ui::move_most_ms)
+        now.push(sample_across(t, slot.2))
+        t.back()
+        t.run_for(ui::move_most_ms)
+      }
+      across.push(now)
+    }
+    if !(across[0][0] > 20.0 && across[0][1] > 20.0) { panic("w=\{w}: no sample under 默认") }
+    if !((across[1][0] - across[0][0]).abs() < 5.0) { panic("w=\{w}: 西文's 默认 in the face chosen: \{across[0][0]} to \{across[1][0]}") }
+    if !((across[1][1] - across[0][1]).abs() < 5.0) { panic("w=\{w}: 中文's 默认 in the face chosen: \{across[0][1]} to \{across[1][1]}") }
+    if !(across[1][2] > across[0][2] + 10.0) { panic("w=\{w}: 跟随界面 not in the interface's face: \{across[0][2]} to \{across[1][2]}") }
+  }
+}
+
+///|
+test "the fonts page's chat stays at the page's top, over what scrolls under it, whole as 正文阅读字号 is dragged; in a low window it scrolls away" {
+  for size in [(1280.0, 700.0), (390.0, 844.0)] {
+    sfapp::new_run()
+    let src = sffixture::fixture("settings")
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=size.0, h=size.1, platform=0)
+    sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Fonts))
+    t.run_for(ui::move_most_ms)
+    let x = if size.0 > 1000.0 { 700.0 } else { 195.0 }
+    t.wheel(x, size.1 - 100.0, 1200.0)
+    t.run_for(ui::move_most_ms)
+    let code = t.run_rects("form.onsubmit")
+    if !(code.length() == 1 && code[0].1 > 0.0 && code[0].1 < size.1 / 2.0) { panic("w=\{size.0}: the chat not held") }
+    // what is under it is not pressed through it
+    t.tap(code[0].0 + 4.0, code[0].1 + 4.0)
+    t.run_for(ui::move_most_ms)
+    if !(sfpages::font_picker_open.untracked() == -1) { panic("w=\{size.0}: pressed through the chat") }
+    match t.query(.Slider, label="正文阅读字号") {
+      Some(s) => {
+        let y = s.rect.1 + s.rect.3 / 2.0
+        if !(y > code[0].1 + code[0].3) { panic("w=\{size.0}: the slider under the chat") }
+        t.press_at(s.rect.0 + s.rect.2 * 0.34, y)
+        t.run_for(ui::move_most_ms)
+        t.move_to(s.rect.0 + s.rect.2 - 2.0, y)
+        t.run_for(ui::move_most_ms)
+        let dragged = collections::opt_unwrap(t.query(.Slider, label="正文阅读字号")).rect.1
+        if !((dragged - s.rect.1).abs() < 0.5) { panic("w=\{size.0}: the slider moved under the hand: \{s.rect.1} to \{dragged}") }
+        t.release(s.rect.0 + s.rect.2 - 2.0, y)
+        t.run_for(ui::move_most_ms)
+        let after = collections::opt_unwrap(t.query(.Slider, label="正文阅读字号")).rect.1
+        if !((after - s.rect.1).abs() < 0.5) { panic("w=\{size.0}: the slider moved as it was let go: \{s.rect.1} to \{after}") }
+        if !(t.run_rects("form.onsubmit")[0].2 > code[0].2) { panic("w=\{size.0}: the chat's words not grown") }
+        // (and back at the top, what is under the chat stands clear of it, with no step on the way)
+        let mut last = 0.0
+        for _ in 0..<40 {
+          t.wheel(x, size.1 - 100.0, -60.0)
+          t.run_for(ui::move_most_ms)
+          match t.find("精选搭配") {
+            Some((_, y)) => {
+              if last > 0.0 && !(y - last < 62.0) { panic("w=\{size.0}: a step of \{y - last} on the way up") }
+              last = y
+            }
+            None => ()
+          }
+        }
+        let foot = t.run_rects("form.onsubmit")[0]
+        if !(last > foot.1 + foot.3 + 20.0) { panic("w=\{size.0}: 精选搭配 at \{last} under the chat's code at \{foot.1}") }
+      }
+      None => panic("w=\{size.0}: no 正文阅读字号")
+    }
+  }
+  sfapp::new_run()
+  let src = sffixture::fixture("settings")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=844.0, h=390.0, platform=0)
+  sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Fonts))
+  t.run_for(ui::move_most_ms)
+  t.wheel(600.0, 300.0, 1200.0)
+  t.run_for(ui::move_most_ms)
+  let code = t.run_rects("form.onsubmit")
+  if !(code.length() == 0 || code[0].1 < 0.0) { panic("held in a low window") }
+}
+
+///|
+test "正文行距 and 正文阅读字号 are as chosen at the press, before the core has them; refused, as it keeps them" {
+  sfapp::new_run()
+  let base = sffixture::fixture("settings")
+  // (a core that answers when told to)
+  let waiting : Array[(Bool) -> Unit] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "prefs.set" {
+      waiting.push(fn(ok) { if ok { (base.call)(name, params, done) } else { done(Err(codec::Json::String("no"))) } })
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=1100.0, platform=0)
+  sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Fonts))
+  t.run_for(ui::move_most_ms)
+  let line_before = t.run_rects("form.onsubmit")[0].1
+  t.tap_text("舒展")
+  t.draw()
+  if !(waiting.length() == 1) { panic("the core not told once: \{waiting.length()}") }
+  if !(t.run_rects("form.onsubmit")[0].1 > line_before + 1.0) { panic("the chat not set as chosen before the core has it") }
+  waiting[0](true)
+  t.run_for(ui::move_most_ms)
+  let relaxed = t.run_rects("form.onsubmit")[0].1
+  if !(relaxed > line_before + 1.0 && sfbase::prose_line_scale() > 1.13) { panic("not kept once the core has it") }
+  // (refused: back to what it keeps)
+  t.tap_text("紧凑")
+  t.draw()
+  if !(t.run_rects("form.onsubmit")[0].1 < line_before) { panic("the second choice not shown at once") }
+  waiting[1](false)
+  t.run_for(ui::move_most_ms)
+  if !((t.run_rects("form.onsubmit")[0].1 - relaxed).abs() < 0.5) { panic("a refused choice still shown") }
+  // a slider let go stays where it was let go
+  let s = collections::opt_unwrap(t.query(.Slider, label="正文阅读字号"))
+  let y = s.rect.1 + s.rect.3 / 2.0
+  let width = t.run_rects("form.onsubmit")[0].2
+  t.press_at(s.rect.0 + s.rect.2 * 0.34, y)
+  t.run_for(ui::move_most_ms)
+  t.move_to(s.rect.0 + s.rect.2 - 2.0, y)
+  t.run_for(ui::move_most_ms)
+  t.release(s.rect.0 + s.rect.2 - 2.0, y)
+  t.draw()
+  if !(waiting.length() == 3) { panic("the core not told of the size") }
+  if !(t.run_rects("form.onsubmit")[0].2 > width + 1.0) { panic("the size back to before as it was let go") }
+  // what the host is told of it too: the room between scripts, as its switch is pressed
+  t.tap_text("更多排版")
+  t.run_for(ui::move_most_ms)
+  let sw = collections::opt_unwrap(t.query(.Switch, label="中西文自动留白"))
+  if !(ui::cjk_autospace()) { panic("no room between scripts to begin with") }
+  t.tap(sw.rect.0 + sw.rect.2 / 2.0, sw.rect.1 + sw.rect.3 / 2.0)
+  t.draw()
+  if ui::cjk_autospace() { panic("the room between scripts waits for the core") }
+}
+
+///|
+test "text's CJK size follows the interface's as it is chosen, before the core has it; an older choice refused leaves a newer" {
+  sfapp::new_run()
+  let base = sffixture::fixture("settings")
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("fonts", codec::Json::Object(collections::ordered_map_from_array([("uiCjk", codec::Json::String("noto-sans-sc"))])))])), fn(_) { })
+  let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) { if name == "prefs.set" { answers.push(done) } else { (base.call)(name, params, done) } } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=820.0, platform=0)
+  t.draw()
+  let core = sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "", emoji: "", icon: "", email: "" })
+  let now = fn() { settings::typography(src.topic("prefs", collections::ordered_map_new()).get().value) }
+  settings::set_typography(core, codec::Json::Object(collections::ordered_map_from_array([("uiCjkScale", codec::to_json(110)), ("textCjkScale", codec::Json::Null)])))
+  if !(settings::number(now(), "textCjkScale") == 110.0) { panic("text's CJK size not the interface's: \{settings::number(now(), "textCjkScale")}") }
+  settings::set_typography(core, codec::Json::Object(collections::ordered_map_from_array([("uiCjkScale", codec::Json::Null), ("textCjkScale", codec::Json::Null)])))
+  if !(settings::number(now(), "textCjkScale") == 100.0) { panic("text's CJK size not put back") }
+  settings::set_typography(core, codec::Json::Object(collections::ordered_map_from_array([("lineHeight", codec::to_json("relaxed"))])))
+  let older = answers[answers.length() - 1]
+  settings::typography_let_go()
+  settings::set_typography(core, codec::Json::Object(collections::ordered_map_from_array([("lineHeight", codec::to_json("compact"))])))
+  older(Err(codec::Json::String("no")))
+  if !(settings::text(now(), "lineHeight") == "compact") { panic("an older choice refused took the newer away") }
 }
