@@ -228,8 +228,10 @@ fn ClientCore::evaluate_board_drafts_topic(self : ClientCore, id : Int64, topic 
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
-  return Some(protocol::CoreEvent::Value(id, self.board_drafts_value(ws), None))
-  None
+  match self.board_drafts_value(ws) {
+    Ok(v) => Some(protocol::CoreEvent::Value(id, v, None))
+    Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
+  }
 }
 
 fn ClientCore::profiles_scope(self : ClientCore, t : protocol::Topic) -> String {

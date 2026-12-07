@@ -88,7 +88,7 @@ test "over another app signed out: to sign in in the app first, 打开 still.fai
   share_in.raised.set(true)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/share_wbtest.mbt:82:11-82:100@stillfail")
   t.post(hostapi::system_channel, "{\"over\":true}")
-  t.frame()
+  t.draw()
   sheet_rested(t, "sf-present")
   if !(t.find("先在 still.fail 里登录，再来分享") is Some(_)) { panic("assertion failed at share_wbtest.mbt:86: expected true") }
   t.tap_text("打开 still.fail")
@@ -100,7 +100,7 @@ test "over another app signed out: to sign in in the app first, 打开 still.fai
 fn over_toast_foot(foot : Double) -> Double {
   let t = share_tester("share-in")
   t.post(hostapi::system_channel, "{\"over\":true,\"bars\":{\"top\":24,\"bottom\":\{dmath::format_double_shortest(foot)},\"left\":0,\"right\":0}}")
-  t.frame()
+  t.draw()
   sheet_rested(t, "sf-present")
   sfbase::toast_later("发到了")
   // (come in: where its words are drawn as it rests)
@@ -135,4 +135,16 @@ test "files given a new chat whose station is not known yet (newChat not answere
   if !(sfbase::app.nav.top() is .NewChat) { panic("assertion failed at share_wbtest.mbt:128: expected true") }
   // (its composer held with no station: nothing taken in, nothing refused as offline)
   if !(sfbase::draft_waiting("new:ws1").length() == 1) { panic("assert_eq failed at share_wbtest.mbt:130") }
+}
+
+///|
+test "an empty file shared alone: the sheet comes up with it, its name kept, nothing named missing" {
+  let t = share_tester("home")
+  t.share_in("", files=[("empty.txt", Bytes::new(0))])
+  t.draw()
+  sheet_rested(t, "sf-present")
+  if !(share_in.shared.get() is Some(_)) { panic("nothing taken of an empty file shared alone") }
+  let files = share_in.files.get()
+  if files.length() != 1 || files[0].name != "empty.txt" || files[0].bytes.length() != 0 { panic("the empty file not kept as it is") }
+  if share_in.error.get() != "" { panic("said missing: " + share_in.error.get()) }
 }

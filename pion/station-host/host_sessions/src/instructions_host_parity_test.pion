@@ -52,6 +52,8 @@ test "parity(instructions): fixed prompt constants, wait_over_prompt, silent_pro
 test "parity(instructions): session_person normalizes emails, resolves slack creators, and rejects non-emails" {
   let dir = ihp_temp_dir("instr-person")
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  // (what tells an external user's chat, plugin_external.pion: none here)
+  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, created_by TEXT); CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT); CREATE TABLE thread_sessions (thread INTEGER, session TEXT)")
   let _ = db.exec("CREATE TABLE session_creators (session_key TEXT PRIMARY KEY, email_lower TEXT NOT NULL)")
   let _ = db.run("INSERT INTO session_creators(session_key, email_lower) VALUES ('s1', ' Lead@X.io ')", [])
   let _ = db.run("INSERT INTO session_creators(session_key, email_lower) VALUES ('s2', 'not an email')", [])
@@ -94,6 +96,8 @@ test "parity(instructions): launch_instructions forwards site instructions, ownN
   debug_assert(station_sys::write_file_mode(agent + "/skills/people/lin@example.com.md", "- approves in batches".to_bytes(), 420, false), "write person memory")
 
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  // (what tells an external user's chat, plugin_external.pion: none here)
+  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, created_by TEXT); CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT); CREATE TABLE thread_sessions (thread INTEGER, session TEXT)")
   let _ = db.exec("CREATE TABLE session_creators (session_key TEXT PRIMARY KEY, email_lower TEXT NOT NULL)")
 
   let row : Map[String, base_codec::Json] = Map::new()

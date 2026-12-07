@@ -22,6 +22,10 @@ fn listing_owner(db : sql_db::Db,session : String,named : String) -> Result[Stri
       Err(_) => return Err(Storage)
     }
   }
+  // (an external user's chat through a plugin's connect is nobody's here)
+  if starter.starts_with("plugin:") || external_session(db, session) {
+    return Err(Refused(403, EXTERNAL_REFUSED))
+  }
   if starter.starts_with("slack:") {
     match db.first("SELECT email_lower FROM session_creators WHERE session_key=?1 LIMIT 1", args) {
       Ok(Some(r)) => {

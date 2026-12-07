@@ -253,20 +253,103 @@ static void test_watchdog(void) {
   new_process();
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_TS);
 
-  /* behind when its 8 s are up: counted again from then, a hang only once in front */
+  /* only the time in front counts: in front 1 s, behind past the 8 s (none of it counted), back in front just before
+   * them, no hang till 8 s in front all told, and a boot_ready then is healthy */
   new_process();
   d = fresh_dir();
   put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
   core_mode_rt_pion_started(1);
+  g_now = 1000;
+  assert(core_mode_rt_tick(g_now) == 2000);
   g_front = 0;
-  g_now = 8000;
-  assert(core_mode_rt_tick(g_now) == 16000);
-  assert(g_front_asks == 1 && kept(d).pending == 1);
+  g_now = 2000;
+  assert(core_mode_rt_tick(g_now) == 2000 + CORE_MODE_BEHIND_LOOK_MS);
+  for (g_now = 6000; g_now < 7900; g_now += CORE_MODE_BEHIND_LOOK_MS) assert(core_mode_rt_tick(g_now) == g_now + CORE_MODE_BEHIND_LOOK_MS);
   g_front = 1;
-  g_now = 16000;
-  assert(core_mode_rt_tick(g_now) == -1);
+  g_now = 7900;
+  assert(core_mode_rt_tick(g_now) == 8900);
+  g_now = 8100;
+  assert(core_mode_rt_tick(g_now) == 9100);
+  assert(kept(d).pending == 1 && kept(d).fallback_reason == CORE_REASON_NONE);
+  g_now = 9000;
+  core_mode_rt_boot_ready();
+  assert(core_mode_rt_tick(19000) == -1);
+  s = kept(d);
+  assert(s.pending == 0 && s.fallback_reason == CORE_REASON_NONE);
+
+  /* behind with 50 ms of the budget left: looked at again at the pace for behind, never every few ms */
+  new_process();
+  d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  core_mode_rt_pion_started(1);
+  for (g_now = 1000; g_now < 7950; g_now += 1000) assert(core_mode_rt_tick(g_now) == g_now + 1000);
+  assert(core_mode_rt_tick(7950) == 7950 + 50);
+  g_front = 0;
+  assert(core_mode_rt_tick(8000) == 8000 + CORE_MODE_BEHIND_LOOK_MS);
+  assert(core_mode_rt_tick(12000) == 12000 + CORE_MODE_BEHIND_LOOK_MS);
+  g_front = 1;
+  assert(core_mode_rt_tick(16000) == 16050);
+  assert(kept(d).pending == 1);
+  assert(core_mode_rt_tick(16050) == -1);
   assert(kept(d).fallback_reason == CORE_REASON_HANG);
+  g_front = 1;
+
+  /* ...and with nothing said, 8 s in front all told is a hang (1 s, then 7 more after the time behind) */
+  new_process();
+  d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  core_mode_rt_pion_started(1);
+  assert(core_mode_rt_tick(1000) == 2000);
+  g_front = 0;
+  assert(core_mode_rt_tick(2000) == 6000);
+  g_front = 1;
+  assert(core_mode_rt_tick(6000) == 7000);
+  for (g_now = 7000; g_now < 13000; g_now += 1000) assert(core_mode_rt_tick(g_now) == g_now + 1000);
+  assert(kept(d).pending == 1);
+  assert(core_mode_rt_tick(13000) == -1);
+  assert(kept(d).fallback_reason == CORE_REASON_HANG);
+
+  /* healthy, but the file cannot be written then: nothing taken for kept, tried again, kept once it can be; a fatal
+   * after health falls back no more */
+  if (geteuid() != 0) {
+    new_process();
+    d = fresh_dir();
+    put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+    assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+    core_mode_rt_pion_started(1);
+    g_now = 1000;
+    core_mode_rt_boot_ready();
+    assert(chmod(d, 0500) == 0);
+    assert(core_mode_rt_tick(11000) == 11000 + CORE_MODE_COMMIT_AGAIN_MS);
+    assert(kept(d).pending == 1);
+    core_mode_rt_fatal();
+    assert(kept(d).fallback_reason == CORE_REASON_NONE);
+    assert(chmod(d, 0700) == 0);
+    assert(core_mode_rt_tick(11000 + CORE_MODE_COMMIT_AGAIN_MS) == -1);
+    assert(kept(d).pending == 0);
+    new_process();
+    assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+
+    /* ...and a clean stop before it could be kept clears `pending` itself: the next start is no crash */
+    new_process();
+    d = fresh_dir();
+    put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+    assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+    core_mode_rt_pion_started(1);
+    g_now = 1000;
+    core_mode_rt_boot_ready();
+    assert(chmod(d, 0500) == 0);
+    assert(core_mode_rt_tick(11000) == 11000 + CORE_MODE_COMMIT_AGAIN_MS);
+    assert(chmod(d, 0700) == 0);
+    core_mode_rt_stopped();
+    assert(kept(d).pending == 0);
+    new_process();
+    assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+    assert(kept(d).fallback_reason == CORE_REASON_NONE);
+  }
 
   /* boot_ready, then 10 s alive: healthy, `pending` and an older build's fallback cleared */
   new_process();

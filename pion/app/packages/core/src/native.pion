@@ -74,6 +74,11 @@ fn ffi_has_web_auth() -> Int {
   c_mbc_has_web_auth().to_int()
 }
 
+/// (a native browser session opens any page and comes back on the app's scheme: the account's sign-in and a service's alike)
+fn ffi_has_service_auth() -> Int {
+  ffi_has_web_auth()
+}
+
 fn ffi_web_auth(token : Int, url : String, scheme : String) -> Int {
   c_mbc_web_auth(
     token.to_int64(),

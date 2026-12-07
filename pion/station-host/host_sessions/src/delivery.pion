@@ -114,6 +114,7 @@ fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, te
 }
 
 fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "") -> base_codec::Json {
+  if is_external_plugin_session(db,sender) { return text_result(PLUGIN_EXTERNAL_REFUSAL,true) }
   match letter_here(db,sender,request.to,request.text,clock_now_ms(w),base_codec::json_null(),caller_ws=caller_ws,target_ws=target_ws,home_ws=home_ws) {
     Ok(said) => text_result(said,false)
     Err(e) => text_result(e.message,true)
