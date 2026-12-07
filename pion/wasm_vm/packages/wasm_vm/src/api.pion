@@ -102,6 +102,12 @@ pub fn WasmConfig::sandbox_16mib() -> WasmConfig {
   WasmConfig::{ ..WasmConfig::default(), max_pages: 256L, max_table_elems: 16384L }
 }
 
+///| A plugin call's sandbox: `sandbox_16mib()` held to at most `max_pages` pages, starting with `fuel`.
+pub fn WasmConfig::plugin(max_pages : Int64, fuel : Int64) -> WasmConfig {
+  let base = WasmConfig::sandbox_16mib()
+  WasmConfig::{ ..base, max_pages: if max_pages < base.max_pages { max_pages } else { base.max_pages }, initial_fuel: fuel }
+}
+
 ///| Compiles (decodes, validates, lowers) a module; malformed or invalid input is `Err`.
 pub fn compile(bytes : Bytes, cfg : WasmConfig) -> Result[WasmModule, String] {
   decode_module(bytes, cfg.fuel)

@@ -15,6 +15,8 @@ on:
       - "pion/base/packages/base_codec/**"
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/packages/plugin_proto/**"
+      - "pion/plugin_sdk/examples/tool_linear_demo/manifest.json"
+      - "pion/wasm_vm/packages/wasm_vm/**"
       - "client/shell/**"
       - "client/Cargo.toml"
       - "client/Cargo.lock"
@@ -158,6 +160,7 @@ jobs:
           ) & p_rss=$!
           pionc run pion/station-host/tests/streams & p_st=$!
           pionc run pion/station-host/tests/hub_rig & p_hr=$!
+          pionc run pion/station-host/host_plugins/tests & p_pl=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           bin_ok=1
@@ -224,6 +227,7 @@ jobs:
           wait "$p_rss" || rc=1
           wait "$p_st" || rc=1
           wait "$p_hr" || rc=1
+          wait "$p_pl" || rc=1
           if [ "$bin_ok" -eq 1 ]; then
             wait "$p_ev" || rc=1
             wait "$p_cd" || rc=1

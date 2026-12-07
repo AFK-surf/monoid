@@ -1,0 +1,62 @@
+import "base_codec"
+import "host_http"
+import "host_plugins"
+import "host_vault"
+import "plugin_proto" as proto
+import "station_tools"
+
+// The workspace's plugins' tools in a chat (host_plugins `PluginTools`): listed with the managed servers' tools in
+// `McpListJob`, and a `tools/call` of one run on the grants pool, never the sessions actor. A name the station's own
+// tools or a server's tool has is never a plugin's. A plugin's secret is the vault item `plugin/<plugin id>/<key>`,
+// read for the calling session (`VaultDoor::plugin_secret`); with no vault, none.
+
+/// The plugins' tools for workspace `ws` not already among `seen`, as the chat is told them.
+fn plugin_decls(w : World, tools : host_plugins::PluginTools, ws : String, seen : Map[String, Bool]) -> Array[station_tools::ToolDecl] {
+  let out : Array[station_tools::ToolDecl] = []
+  for t in tools.list(ws, tools.policy(w, ws), fn(n) { seen.contains(n) || find_tool_decl(n).is_some() }) {
+    let schema = match base_codec::json_parse(t.input_schema) {
+      Ok(j) => j
+      Err(_) => base_codec::json_obj([])
+    }
+    out.push(station_tools::ToolDecl::{ name: t.name, description: t.description, input_schema: schema, outward: true })
+  }
+  out
+}
+
+struct PluginCallJob {
+  tools : host_plugins::PluginTools
+  vault : Option[host_vault::VaultDoor]
+  caller : host_vault::Caller
+  home : String
+  name : String
+  args : String
+  rid : String
+  done : host_http::Pending
+}
+
+fn PluginCallJob::run(self : PluginCallJob, w : World) -> Unit {
+  let ws = self.caller.workspace
+  let secret = fn(plugin : String, key : String, host : String) -> Result[String, proto::PolicyError] {
+    match self.vault {
+      Some(v) =>
+      match v.plugin_secret(w, self.caller, self.home, "plugin/" + plugin + "/" + key, host) {
+        Ok(s) => Ok(s)
+        Err(r) => Err(proto::policy_err(r.code, r.message))
+      }
+      None => Err(proto::policy_err("secret_unavailable", "this station keeps no vault"))
+    }
+  }
+  let a = self.tools.call(ws, self.tools.policy(w, ws), self.name, self.args, secret, host_plugins::system_net(), clock_now_ms(w))
+  let rpc = RpcResult::{ jsonrpc: "2.0", id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }, result: text_result(a.text, a.is_error) }
+  let _ = self.done.send(reply(200, rpc.to_json()))
+}
+
+/// A plugin's tool called on the grants pool (None: `done` is answered), or the station's word that it is busy.
+fn McpServers::plugin_call(self : McpServers, w : World, grants : WaitPool, vault : Option[host_vault::VaultDoor], token : String, workspace : Option[String], data : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending) -> Option[host_http::Reply] {
+  let home = home_workspace(w, data).unwrap_or("")
+  let caller = host_vault::Caller::{ token, workspace: workspace.unwrap_or(home) }
+  match self.plugins {
+    Some(t) if grants.submit(Job::PluginCall(PluginCallJob::{ tools: t, vault, caller, home, name, args: base_codec::json_stringify(args), rid: base_codec::json_stringify(id), done })) => None
+    _ => Some(reply(200, RpcResult::{ jsonrpc: "2.0", id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
+  }
+}

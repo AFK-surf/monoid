@@ -1,0 +1,90 @@
+// What an installed plugin may do here: its manifest cut down to the grants the workspace gave it. A host hands its
+// policy checks (`check_outbound`, `check_resolved`, `plan_secret`, `check_effect`) this manifest alone, never the one
+// the plugin asked with, so a grant left out at install is refused exactly as one the manifest never named.
+
+import "plugin_proto" as proto
+
+/// One grant's key as `effective_manifest` reads it: `tool:<name>`, `secret.inject:<key>`, `secret.raw:<key>`,
+/// `ui.view:<slot>`, else the permission's own key (`net.http`, `net.private_ip`, `kv`, …).
+pub fn grant_key(key : String, params : Array[String]) -> String {
+  if (key == "tool" || key == "secret.inject" || key == "secret.raw" || key == "ui.view") && params.length() > 0 {
+    key + ":" + params[0]
+  } else {
+    key
+  }
+}
+
+/// The keys of an entry's `granted_caps` (its canonical text, `grants_text`).
+pub fn granted_keys(granted_caps : String) -> Result[Array[String], String] {
+  let j = match proto::parse_json_limited(granted_caps, proto::JSON_MAX_NODES) {
+    Ok(j) => j
+    Err(e) => return Err("granted_caps is not JSON: " + e)
+  }
+  let out : Array[String] = []
+  match j {
+    proto::Json::Arr(items) => {
+      for it in items {
+        let params = match proto::jget(it, "params") {
+          Some(p) => proto::str_list(p).unwrap_or([])
+          None => []
+        }
+        out.push(grant_key(proto::jstr(it, "key").unwrap_or(""), params))
+      }
+    }
+    _ => return Err("granted_caps must be an array")
+  }
+  Ok(out)
+}
+
+/// `m` with everything not granted taken out, as `proto::permissions` cuts grants: outbound lists, private networks,
+/// KV, each secret and each tool by key, views by slot, and the rest by their key.
+pub fn effective_manifest(m : proto::Manifest, granted : Array[String]) -> proto::Manifest {
+  let has = fn(k : String) -> Bool { granted.contains(k) }
+  let c = m.contributes
+  let caps = m.capabilities
+  let tools : Array[proto::ToolContrib] = []
+  for t in c.tools {
+    if has("tool:" + t.name) {
+      tools.push(t)
+    }
+  }
+  let views : Array[proto::ViewContrib] = []
+  for v in c.views {
+    if has("ui.view:" + v.slot) {
+      views.push(v)
+    }
+  }
+  let secrets : Array[proto::SecretDecl] = []
+  for s in caps.secrets {
+    if has((if s.inject.is_some() { "secret.inject:" } else { "secret.raw:" }) + s.key) {
+      secrets.push(s)
+    }
+  }
+  let private_ip = has("net.private_ip")
+  let http = proto::NetCap::{ outbound: if has("net.http") { caps.http.outbound } else { [] }, allow_private_ip: private_ip && caps.http.allow_private_ip }
+  let ws = proto::NetCap::{ outbound: if has("net.ws") { caps.ws.outbound } else { [] }, allow_private_ip: private_ip && caps.ws.allow_private_ip }
+  let connect = match c.connect {
+    Some(cc) => if has(if cc.identity_mode == "claimed" { "connect.identity_claim" } else { "connect" }) { Some(cc) } else { None }
+    None => None
+  }
+  proto::Manifest::{
+    ..m,
+    contributes: proto::Contributes::{
+      sched: if has("sched.hooks") { c.sched } else { None },
+      views,
+      tools,
+      connect,
+      hook_events: if has("hooks.events") { c.hook_events } else { [] },
+      provider: if has("provider") { c.provider } else { None },
+    },
+    capabilities: proto::Capabilities::{
+      http,
+      ws,
+      kv: if has("kv") { caps.kv } else { None },
+      secrets,
+      workspace_read: if has("workspace.read") { caps.workspace_read } else { [] },
+      sched_signal_prefix: if has("sched.signal") { caps.sched_signal_prefix } else { None },
+      identity_claim: caps.identity_claim && has("connect.identity_claim"),
+    },
+  }
+}
