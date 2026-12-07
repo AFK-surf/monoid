@@ -197,7 +197,7 @@ fn chat_bytes(x : codec::Json) -> Double {
 
 ///|
 /// A size in bytes in words (fileSize).
-fn size_words(n : Double) -> String {
+pub fn size_words(n : Double) -> String {
   let one = fn(x : Double) { dmath::format_double_shortest((dmath::round_half_up((x * 10.0)) / 10.0)) }
   if n < 1024.0 {
     n.to_int().to_string() + " B"

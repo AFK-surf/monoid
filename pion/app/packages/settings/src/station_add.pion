@@ -19,7 +19,8 @@ import "view"
 struct Adding {
   existing : signals::Signal[Bool]
   tasks : signals::Signal[Bool]
-  made : signals::Signal[Option[(String, String, String)]]
+  made : signals::Signal[Option[(String, String, String, String)]]
+  run_tab : signals::Signal[String]
   error : signals::Signal[String]
   own_step : signals::Signal[Bool]
   here_error : signals::Signal[String]
@@ -41,6 +42,7 @@ fn adding_reset(known : Array[String], existing : Bool, tasks? : Bool) -> Unit {
   adding.existing.set(existing)
   adding.tasks.set(tasks)
   adding.made.set(Option::None)
+  adding.run_tab.set("")
   adding.error.set("")
   adding.own_step.set(false)
   adding.here_error.set("")
@@ -536,7 +538,7 @@ fn make_station_command(core : Core, here : Here, tasks : Bool, name : String) -
     if tasks { obj([("workspace", str(here.workspace)), ("name", str(name))]) } else { obj([("workspace", str(here.workspace)), ("name", str(name)), ("account", str(here.sub))]) },
     fn(r) {
       match r {
-        Ok(v) => adding.made.set(Some((text(Some(v), "install"), text(Some(v), "installWindows"), text(Some(v), "installDocker"))))
+        Ok(v) => adding.made.set(Some((text(Some(v), "install"), text(Some(v), "installWindows"), text(Some(v), "installDocker"), text(Some(v), "token"))))
         Err(e) => {
           adding.error.set(error_text(e))
           adding.own_step.set((match text(Some(e), "code") { "personal_outside" | "personal_replaced" => true, _ => false }))
@@ -548,10 +550,9 @@ fn make_station_command(core : Core, here : Here, tasks : Bool, name : String) -
 
 ///|
 /// The steps in node `v` (add_station_steps', its buttons the panel's foot): the name's line (`label`), its field
-/// (`placeholder` in it while it is empty) and why the
-/// command could not be made; joined, said in green; else the commands to run there (macOS's and Linux's, Windows'
-/// and still.fail's container's where the cloud gave them), each under its system's name and copied from here, and
-/// the wait.
+/// (`placeholder` in it while it is empty) and why the command could not be made; joined, said in green; else one
+/// copyable command behind a platform switcher (macOS/Linux, Windows, Docker, and Token where the cloud gave them,
+/// defaulting to Windows on Windows and macOS/Linux elsewhere), and the wait.
 fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : String, placeholder? : String, close? : () -> Unit) -> Unit {
   let label = match label { Some(x) => x, None => tr("android-settings.station.name") }
   let placeholder = match placeholder { Some(x) => x, None => tr("android-settings.station.namePlaceholder") }
@@ -572,36 +573,42 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
       1 => joined_line_node(b, fn() { text(station_joined(core, here), "name") })
       _ => {
         sf::words_node(b, fn() { tr("android-settings.station.run") }, fn() { step_run_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-        sf::words_node(b, fn() { tr("android-settings.station.runUnix") }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-        command_node(b, fn() {
+        let tabs = fn() -> Array[(String, String, String, String, String)] {
           match adding.made.get() {
-            Some((install, _, _)) => install
-            Option::None => ""
-          }
-        })
-        let windows = fn() {
-          match adding.made.get() {
-            Some((_, w, _)) => w
-            Option::None => ""
-          }
-        }
-        b.show(fn() { windows() != "" }, fn(w) {
-          sf::style_node(w, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-          sf::words_node(w, fn() { tr("android-settings.station.runWindows") }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-          command_node(w, windows)
-          sf::words_node(w, fn() { tr("android-settings.station.runWindowsNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-        }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        let docker = fn() {
-          match adding.made.get() {
-            Some((_, _, d)) => d
-            Option::None => ""
+            Some((install, win, docker, token)) => {
+              let out : Array[(String, String, String, String, String)] = [("unix", tr("android-settings.station.runUnix"), "$", install, "")]
+              if win != "" {
+                out.push(("windows", "Windows", "PS>", win, tr("android-settings.station.runWindowsNote")))
+              }
+              if docker != "" {
+                out.push(("docker", tr("android-settings.station.runDocker"), "$", docker, ""))
+              }
+              if token != "" {
+                out.push(("token", "Token", "", token, ""))
+              }
+              out
+            }
+            Option::None => [("unix", tr("android-settings.station.runUnix"), "$", "", "")]
           }
         }
-        b.show(fn() { docker() != "" }, fn(d) {
-          sf::style_node(d, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-          sf::words_node(d, fn() { tr("android-settings.station.runDocker") }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-          command_node(d, docker)
-        }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        let chosen = fn() -> Int {
+          let list = tabs()
+          let picked = adding.run_tab.get()
+          let want = if picked != "" {
+            picked
+          } else if ui::platform() == 3 {
+            "windows"
+          } else {
+            "unix"
+          }
+          for i, item in list {
+            if item.0 == want {
+              return i
+            }
+          }
+          0
+        }
+        sf::command_tabs_node(b, tabs, chosen, fn(id) { adding.run_tab.set(id) }, loc="src/sfapp/settings/station_add.pion@stillfail")
         sf::words_node(b, fn() { fill("android-settings.station.runNote", [("app", sf::product())]) }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
         |> ignore
         sf::wait_line_node(b, fn() { tr("android-settings.station.waiting") }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
@@ -628,13 +635,6 @@ fn own_step_node(b : view::View, core : Core, close : () -> Unit) -> Unit {
 /// 去安全设置 at the start of its line, under why it was refused.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: own_step_line
-
-///|
-/// A command to run on the machine in `parent`, `words` as they are now: the library's block of a command to copy
-/// (`@sf.code_block_node`'s `command`), as every command of the app is.
-fn command_node(parent : view::View, words : () -> String) -> Unit {
-  parent.box(fn(b) { sf::code_block_node(b, words, fn() { "" }, fn() { Option::None }, command=true, loc="src/sfapp/settings/station_add.pion@stillfail") }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-}
 
 ///|
 /// The steps one under another, 10 apart.

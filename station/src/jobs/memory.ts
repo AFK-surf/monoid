@@ -42,7 +42,7 @@ import { RUNTIME_KINDS } from "../agents/runtime.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type ProcessInfo, platform, treeOf } from "../platform/index.ts";
-import { runnerBinary } from "../platform/processes.ts";
+import { runnerBinarySoon } from "../platform/processes.ts";
 import type { Store } from "../store/store.ts";
 import type { DirectorySession } from "../store/session-directory.ts";
 import type { ProcessJob } from "../store/process-jobs.ts";
@@ -925,7 +925,7 @@ export function liveMemory(o: { data: string; store: Store; jobs: Jobs; notify: 
     },
     ...(platform.os === "windows" ? { pause: runnerPause(async (args) => {
       try {
-        await runFile(runnerBinary(), args, { windowsHide: true, timeout: PAUSE_WAIT_MS });
+        await runFile(await runnerBinarySoon(), args, { windowsHide: true, timeout: PAUSE_WAIT_MS });
         return 0;
       } catch (error) {
         const code = (error as { code?: unknown }).code;

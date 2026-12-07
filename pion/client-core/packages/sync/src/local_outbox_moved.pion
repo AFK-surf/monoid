@@ -133,6 +133,8 @@ fn moved_overlay(ov : ChangingOverlay, session : String, source : Option[Int], d
     restore_guard: ov.restore_guard,
     raw_json: ov.raw_json,
     done_rev: if restore_message_key(ov).is_some() { None } else { ov.done_rev },
+    held: ov.held,
+    releasing: false,
   })
 }
 

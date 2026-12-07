@@ -4,7 +4,7 @@ import "base_codec"
 
 fn summary_account(runtime : String, egress : String, billing : String, cap : Option[Int], active : Int, labels : String = "", taints : String = "", models : Array[String] = [], disabled : Array[String] = []) -> SummaryAccount {
   SummaryAccount::{
-    runtime:runtime,egress:egress,billing:billing,cap:cap,active:active,priority:base_codec::json_null(),models:models,disabled:disabled,
+    runtime:runtime,egress:egress,billing:billing,cap:cap,active:active,priority:base_codec::json_null(),models:models,disabled:disabled,circuit:CIRCUIT_CLOSED,
     labels:if labels == "" { base_codec::json_null() } else { sched_j(labels) },
     taints:if taints == "" { base_codec::json_null() } else { sched_j(taints) },
   }
@@ -518,7 +518,9 @@ test "usable_accounts resolves Codex auth.json account_key for spent check witho
   let codex_acc = "[\"acct-codex-1\",\"user-1\"]"
   owner.failover.mark_spent(codex_acc, false, now)
   let usable = usable_accounts(db, owner, cfg, Some("w1"), "w1", Map::new(), now)
-  sched_must(usable.length() == 1 && usable[0].prof.id == "cx2", "spent Codex account excluded via resolved auth.json account_key")
+  // (kept among them, its circuit open: a policy is told why it is not used)
+  sched_must(usable.length() == 2 && usable[0].prof.id == "cx" && usable[0].circuit.open() && usable[0].circuit.spent, "spent Codex account open via resolved auth.json account_key")
+  sched_must(usable[1].prof.id == "cx2" && usable[1].circuit.word == "closed", "the other account is not")
   sched_must(owner.failover.spent_at.get(codex_acc) == Some(now), "spent_at preserved at caller's wall clock")
   db.close()
 }

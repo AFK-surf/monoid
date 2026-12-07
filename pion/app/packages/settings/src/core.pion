@@ -582,6 +582,7 @@ pub fn reset() -> Unit {
   machine_sessions_asked.clear()
   adding.existing.set(false)
   adding.made.set(Option::None)
+  adding.run_tab.set("")
   adding.error.set("")
   adding.known.set([])
   adding.took.clear(loc="src/sfapp/settings/core.pion@stillfail")
@@ -719,7 +720,7 @@ pub fn route_of(name : String) -> Option[Route] {
 
 ///|
 /// The number `s` writes (digits only), else `or_else`.
-fn int_of(s : String, or_else : Int) -> Int {
+pub fn int_of(s : String, or_else : Int) -> Int {
   if s == "" {
     return or_else
   }

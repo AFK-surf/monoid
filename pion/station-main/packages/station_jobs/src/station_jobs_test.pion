@@ -515,7 +515,7 @@ fn make_test_backend_with_starts(
     close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
     kill_pid: fn(pid : Int, sig : Int, _group : Bool) -> Int {
       if sig == station_sys::SIG_PROBE {
-        if alive_pids.contains(pid) { 0 } else { -1 }
+        if alive_pids.contains(pid) { 0 } else { -3 }
       } else {
         killed_sigs.push((pid, sig))
         if sig == station_sys::SIG_KILL {
