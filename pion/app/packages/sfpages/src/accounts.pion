@@ -208,8 +208,13 @@ pub fn profile_node(v : view::View, core : settings::Core, here : () -> settings
   v.reacts(follow, fn(found_at) {
     match found_at {
       Some((seq, .Profile(to, next_id))) => ui::after_drawn_frame(fn() {
+        if !v.alive() {
+          return
+        }
         sfbase::profile_move_land(seq, next_id)
-        profile_moved_to(ws, .Profile(address, id), .Profile(to, next_id))
+        if !profile_moved_to(ws, .Profile(address, id), .Profile(to, next_id)) {
+          sfbase::profile_move_clear(seq)
+        }
       })
       _ => ()
     }
@@ -219,7 +224,11 @@ pub fn profile_node(v : view::View, core : settings::Core, here : () -> settings
     match what {
       1 => {
         // (drawn where a move went: what held it there let go)
-        ui::after_drawn_frame(fn() { sfbase::profile_move_finish_at(address, id) })
+        ui::after_drawn_frame(fn() {
+          if v.alive() {
+            sfbase::profile_move_finish_at(address, id)
+          }
+        })
         profile_found_node(p, core, here, s, address, id, on_back, frame, said, width, tips, stint)
       }
       2 =>
@@ -2206,7 +2215,7 @@ fn move_dialog(core : settings::Core, s : Option[codec::Json], p : Option[codec:
               Some(m) => settings::text(Some(m), "profileId")
               None => ""
             }
-            let seq = sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), share_id=settings::text(settings::field(p, "share"), "id"), target_id=known)
+            let seq = sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), target_id=known)
             settings::act(core, sf::t("web-pages.profiles.share.move"), "profile.move", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("to", settings::str(to))]), done=sf::t("web-pages.profiles.share.moved", args=[("station", settings::text(xv, "name"))]), then=fn(v) {
               profile_moved(ws, address, id, to_station, seq, settings::text(Some(v), "movedId"), known)
             }, failed=fn() { sfbase::profile_move_clear(seq) })
@@ -2226,21 +2235,29 @@ fn profile_moved(ws : String, address : String, id : String, to_station : String
   // (a station from before says none: the id it was known to have there; none known, its page waits where it is
   // until the workspace's list has it there, found by its share or key: profile_node's)
   let next_id = if moved_id != "" { moved_id } else { known }
+  let old_route = settings::Route::Profile(address, id)
   sfbase::profile_move_land(seq, next_id)
+  // (a page the person has left holds nothing: what is held of it let go now, nothing else would)
   if next_id != "" {
-    profile_moved_to(ws, settings::Route::Profile(address, id), settings::Route::Profile(to_station, next_id))
+    if !profile_moved_to(ws, old_route, settings::Route::Profile(to_station, next_id)) {
+      sfbase::profile_move_clear(seq)
+    }
+  } else if !(sfbase::place_pick.get(sfbase::place_key(ws, "profiles")) == Some(old_route) || sfbase::app.nav.top() == sfbase::Page::Setting(old_route)) {
+    sfbase::profile_move_clear(seq)
   }
 }
 
 ///|
 /// The page of an account moved, read where it was (`old_route`: the profiles' place's pick, the page on top of the
-/// stack), become its page where it went (`next_route`) in place.
-fn profile_moved_to(ws : String, old_route : settings::Route, next_route : settings::Route) -> Unit {
+/// stack), become its page where it went (`next_route`) in place. Whether it was read in either.
+fn profile_moved_to(ws : String, old_route : settings::Route, next_route : settings::Route) -> Bool {
   let key = sfbase::place_key(ws, "profiles")
-  if sfbase::place_pick.get(key) == Some(old_route) {
+  let picked = sfbase::place_pick.get(key) == Some(old_route)
+  if picked {
     sfbase::place_pick.put(key, next_route)
   }
-  sfbase::replace_page(.Setting(old_route), .Setting(next_route)) |> ignore
+  let topped = sfbase::replace_page(.Setting(old_route), .Setting(next_route))
+  picked || topped
 }
 
 // ── settings (models, how it runs, key, variables) ──────────────────────

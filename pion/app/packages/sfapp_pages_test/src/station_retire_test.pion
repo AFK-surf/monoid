@@ -353,32 +353,47 @@ test "a move whose stations say it out of order and whose answer comes last: the
   t.run_for(ui::move_most_ms)
   if !(retire_top_profile() == Some(("ws1/st1", "cx"))) { panic("top \{retire_top_said()}") }
   if !(!retire_not_found(t)) { panic("not found said while moving: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+  // (Maple's own account under cx never taken for it while the answer has not said where it went)
+  if !(!retire_said(t, "Maple 自己的 key")) { panic("Maple's own cx shown for it: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
   // (the one it went to lists it as cx-2, the answer after)
   settings::profile_move_fixture_target()
   t.draw()
   t.run_for(ui::move_most_ms)
   if !(retire_top_profile() == Some(("ws1/st1", "cx"))) { panic("top before the answer \{retire_top_said()}") }
+  if !(!retire_said(t, "Maple 自己的 key")) { panic("Maple's own cx shown for it before the answer") }
   settings::profile_move_fixture_answer()
   t.draw()
   t.run_for(ui::move_most_ms)
   if !(retire_top_profile() == Some(("ws1/st2", "cx-2"))) { panic("top \{retire_top_said()}") }
   if !(!retire_not_found(t)) { panic("not found said") }
+  if !(!retire_said(t, "Maple 自己的 key")) { panic("Maple's own cx shown for it") }
   if !(retire_said(t, "所在 station") && retire_said(t, "Maple")) { panic(collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
   if !(sfbase::profile_moves.get() == []) { panic("a move still held") }
 }
 
 ///|
-test "a move answered by a station from before (no movedId), its id taken there: found by its account where it went" {
+test "a move answered by a station from before (no movedId): a share found by its key where it went (its id taken there), one not shared by its id" {
+  // shared, its id taken on Maple by an account of Maple's own: cc-2, by its share's key
   let calls : Array[sfapptest::Made] = []
-  let t = retire_move_to_maple(calls, "settings-profile-move")
+  let t = retire_move_to_maple(calls, "settings-profile-move-shared")
   settings::profile_move_fixture_plan(old=true, collide=true)
   retire_press(t, "Maple")
   t.run_for(ui::move_most_ms)
   t.draw()
   t.run_for(ui::move_most_ms)
-  if !(retire_top_profile() == Some(("ws1/st2", "cx-2"))) { panic("top \{retire_top_said()}") }
-  if !(!retire_not_found(t)) { panic("not found said") }
-  if !(sfbase::profile_moves.get() == []) { panic("a move still held") }
+  if !(retire_top_profile() == Some(("ws1/st2", "cc-2"))) { panic("shared: top \{retire_top_said()}") }
+  if !(!retire_not_found(t)) { panic("shared: not found said") }
+  if !(sfbase::profile_moves.get() == []) { panic("shared: a move still held") }
+  // not shared, its id free there: by the id it had
+  let calls : Array[sfapptest::Made] = []
+  let t = retire_move_to_maple(calls, "settings-profile-move")
+  settings::profile_move_fixture_plan(old=true)
+  retire_press(t, "Maple")
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(retire_top_profile() == Some(("ws1/st2", "cx"))) { panic("not shared: top \{retire_top_said()}") }
+  if !(sfbase::profile_moves.get() == []) { panic("not shared: a move still held") }
 }
 
 ///|
@@ -407,6 +422,42 @@ test "a move answered after the person left its page: the page they went to stay
   t.draw()
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() == top) { panic("the page left moved: \{retire_top_said()}") }
+  if !(sfbase::profile_moves.get() == []) { panic("a move still held for a page left") }
+  // (a station from before, the page left: nothing held either)
+  let calls : Array[sfapptest::Made] = []
+  let t = retire_move_to_maple(calls, "settings-profile-move")
+  settings::profile_move_fixture_plan(held=true, old=true)
+  retire_press(t, "Maple")
+  t.back()
+  t.run_for(ui::move_most_ms)
+  settings::profile_move_fixture_answer()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::profile_moves.get() == []) { panic("a station from before: a move still held for a page left") }
+  // 大屏, the profiles' place: another account picked in its sidebar while it moves
+  let calls : Array[sfapptest::Made] = []
+  let t = retire_tester(calls, "settings-profile-move", w=1280.0, h=800.0, platform=0)
+  let k = sfbase::place_key("ws1", "profiles")
+  sfbase::place_pick.put(k, settings::Route::Profile("ws1/st1", "cx"))
+  sfbase::open_page(.Place("profiles"))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  settings::profile_move_fixture_plan(held=true)
+  let y = retire_y(t, "所在 station")
+  if y > 700.0 || y < 100.0 {
+    t.wheel(800.0, 400.0, y - 400.0)
+    t.run_for(ui::move_most_ms)
+  }
+  retire_press(t, "所在 station")
+  retire_press(t, "Maple")
+  sfbase::place_pick.put(k, settings::Route::Profile("ws1/st1", "k2"))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  settings::profile_move_fixture_answer()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::place_pick.get(k) == Some(settings::Route::Profile("ws1/st1", "k2"))) { panic("大屏: the account picked since taken from the person") }
+  if !(sfbase::profile_moves.get() == []) { panic("大屏: a move still held for a page left") }
 }
 
 ///|

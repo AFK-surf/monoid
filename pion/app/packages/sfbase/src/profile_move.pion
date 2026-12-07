@@ -13,8 +13,8 @@ import "signals"
 ///|
 /// One move under way or answered: where it was (`from_station`, `from_id`), the station it goes to (an address, as
 /// routes name stations), what finds its row there (the account's key in the workspace's list when that is no one
-/// station's, its share's id, the id it is known to have there), and whether the station answered it done (`landed`:
-/// `target_id` then the id it said, or the one found for it).
+/// station's: its account, or `share:<id>` for a share; the id it is known to have there), and whether the station
+/// answered it done (`landed`: `target_id` then the id it said, or the one found for it).
 #derive(Eq)
 pub struct ProfileMove {
   pub seq : Int
@@ -23,14 +23,13 @@ pub struct ProfileMove {
   pub from_id : String
   pub to_station : String
   pub account_key : String
-  pub share_id : String
   pub target_id : String
   pub landed : Bool
 }
 
 ///|
 /// A move begun: what was held of the same account's earlier one let go. Its number, which its answer names.
-pub fn profile_move_start(ws : String, from_station : String, from_id : String, to_station : String, account_key? : String, share_id? : String, target_id? : String) -> Int {
+pub fn profile_move_start(ws : String, from_station : String, from_id : String, to_station : String, account_key? : String, target_id? : String) -> Int {
   profile_move_seq.v = profile_move_seq.v + 1
   let seq = profile_move_seq.v
   let kept = collections::arr_filter(profile_moves.untracked(), fn(m) { !(m.from_station == from_station && m.from_id == from_id) })
@@ -41,7 +40,6 @@ pub fn profile_move_start(ws : String, from_station : String, from_id : String, 
     from_id: from_id,
     to_station: to_station,
     account_key: account_key.unwrap_or(""),
-    share_id: share_id.unwrap_or(""),
     target_id: target_id.unwrap_or(""),
     landed: false,
   })
@@ -104,10 +102,10 @@ pub fn profile_move_holding(ws : String, route : settings::Route) -> Option[Prof
 }
 
 ///|
-/// Move `m`'s account in the workspace's list of accounts (`items`, the `profiles` topic's): its row on the station it
-/// went to, by the id it is known to have there, else its share, else the account's key where that is no one
-/// station's, else, with nothing of these known, the id it had (a station keeps it where it is free; never once
-/// another id is known, which another account may have there).
+/// Move `m`'s account in the workspace's list of accounts (`items`, the `profiles` topic's rows: `station`, `key`,
+/// `profile.id`): its row on the station it went to, by the id it is known to have there; once answered, by the
+/// account's key where that is no one station's, else, its id there not known, by the id it had (a station keeps it
+/// where it is free). Before the answer nothing but a known id finds it: another account may have its id there.
 pub fn profile_move_find_in_list(items : Array[codec::Json], m : ProfileMove) -> Option[settings::Route] {
   let there = collections::arr_filter(items, fn(e) { settings::text(Some(e), "station") == m.to_station })
   let pid = fn(e : codec::Json) { settings::text(settings::field(Some(e), "profile"), "id") }
@@ -120,9 +118,8 @@ pub fn profile_move_find_in_list(items : Array[codec::Json], m : ProfileMove) ->
   let by_station_key = m.account_key == "" || m.account_key.starts_with(m.from_station + "/")
   let tries : Array[(codec::Json) -> Bool] = [
     fn(e) { m.target_id != "" && pid(e) == m.target_id },
-    fn(e) { m.share_id != "" && settings::text(settings::field(settings::field(Some(e), "profile"), "share"), "id") == m.share_id },
-    fn(e) { !by_station_key && settings::text(Some(e), "key") == m.account_key },
-    fn(e) { m.target_id == "" && m.share_id == "" && by_station_key && pid(e) == m.from_id },
+    fn(e) { m.landed && !by_station_key && settings::text(Some(e), "key") == m.account_key },
+    fn(e) { m.landed && m.target_id == "" && by_station_key && pid(e) == m.from_id },
   ]
   for ok in tries {
     match found(ok) {

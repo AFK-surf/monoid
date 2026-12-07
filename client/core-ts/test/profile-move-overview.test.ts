@@ -1,6 +1,8 @@
 // An account moved to another station of its workspace (`profile.move`, ops.ts): the station it goes to lists it as
 // the move ends, so its overview is read again beside the one it left (sync.ts afterWrite, `overview`'s `also`), never
-// left to its stream; one not reached fails nothing of the move.
+// left to its stream; one not reached fails nothing of the move. The workspace's list of accounts (`profiles`) says
+// where an account is by what the app follows a move with (pion/app sfbase's profile_move.pion
+// profile_move_find_in_list): each row's `station`, `key` and `profile.id`, never its share.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HttpRequest } from "../src/host.ts";
@@ -10,6 +12,7 @@ import type { FakeHost } from "../src/testing.ts";
 import { request } from "../src/ops.ts";
 import { call } from "./helpers.ts";
 import { overview, started, stationReplies, status } from "./station-fixture.ts";
+import { overview as overviewTopic, setup, ui, workspace } from "./views-rig.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -92,4 +95,43 @@ test("a move answered while the station it went to refuses its overview: the mov
   } finally {
     r.core.close();
   }
+});
+
+const account = (id: string, patch: J = {}): J => ({
+  id, name: id, runtime: "claude", runtimes: ["claude"], access: { kind: "subscription", key: "" }, home: "/h", homeExists: true, model: null, models: [],
+  env: [], usedBy: [], loginCommand: "", check: null, login: null, quota: null, ...patch,
+});
+const said = (profiles: J[]): J => ({
+  viewer: { via: "local" }, connects: [], profiles, processes: [], counts: { sessions: 0, running: 0, warm: 0 }, mesh: null, slackUsers: [], slackTeams: [], slackApps: [], disk: null, logins: [],
+});
+
+test("the list of accounts says a moved one by its station, key and id there, as the app follows a move: a subscription by its account, a share by its id, a key by the key", async () => {
+  const t = setup();
+  const u = ui();
+  t.set(workspace(), { id: "ws", stations: [{ id: "a", name: "alpha", last_seen: null, version: null }, { id: "b", name: "beta", last_seen: null, version: null }] });
+  const sub = account("cx", { email: "Ada@x.com" });
+  const shared = account("cc", { share: { id: "sh1", role: "host", host: "a", allow: null } });
+  const key = account("k2", { access: { kind: "anthropic-api", key: "sk-…a41f" } });
+  // (beta has an account of its own under cc and k2 already)
+  const theirs = [account("cc", { access: { kind: "anthropic-api", key: "sk-…b0b0" } }), account("k2", { access: { kind: "anthropic-api", key: "sk-…c1c1" } })];
+  t.set(overviewTopic("ws/a"), said([sub, shared, key]));
+  t.set(overviewTopic("ws/b"), said(theirs));
+  t.subscribe(1, { topic: "profiles", scope: "ws" });
+  await t.read(u, 1);
+  const rows = () => (u.value.items as J[]).map((r) => [r.station, r.key, r.profile.id, "share" in r.profile]);
+  assert.deepEqual(rows().filter((r) => r[0] === "ws/a"), [
+    ["ws/a", "sub:claude:ada@x.com", "cx", false],
+    ["ws/a", "share:sh1", "cc", false],
+    ["ws/a", "key:anthropic-api::sk-…a41f", "k2", false],
+  ]);
+  // moved to beta (cc and k2 as cc-2 and k2-2 there, their ids taken): alpha keeps a copy of the share borrowed of beta
+  t.set(overviewTopic("ws/a"), said([{ ...shared, share: { id: "sh1", role: "user", host: "b", allow: null } }]));
+  t.set(overviewTopic("ws/b"), said([...theirs, sub, { ...shared, id: "cc-2", share: { id: "sh1", role: "host", host: "b", allow: null } }, { ...key, id: "k2-2" }]));
+  await t.read(u, 1);
+  const moved = rows();
+  assert.ok(moved.some((r) => r[0] === "ws/b" && r[1] === "sub:claude:ada@x.com" && r[2] === "cx"), JSON.stringify(moved));
+  assert.ok(moved.some((r) => r[0] === "ws/b" && r[1] === "share:sh1" && r[2] === "cc-2"), JSON.stringify(moved));
+  assert.ok(moved.some((r) => r[0] === "ws/b" && r[1] === "key:anthropic-api::sk-…a41f" && r[2] === "k2-2"), JSON.stringify(moved));
+  assert.ok(!moved.some((r) => r[0] === "ws/a" && (r[1] === "share:sh1" || r[1] === "sub:claude:ada@x.com")), "one row for each account, the host's");
+  assert.ok(moved.every((r) => r[3] === false), "no row says its share");
 });
