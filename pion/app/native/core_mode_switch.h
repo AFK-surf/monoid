@@ -15,9 +15,10 @@
  *   notice_shown=0|1         whether the person was told of that fallback
  *
  * No signal or crash handler is involved: a process that dies before its core is healthy leaves `pending=1` behind,
- * read by the next. Healthy is the UI's `boot_ready` (its accounts read, no `fatal`) and 10 s alive after it; no
- * `boot_ready` within 8 s of the app's own start of the core (while the app is in front) is a hang. A clean stop
- * clears `pending`, so a push's short run or a quick exit never falls back.
+ * read by the next. Healthy is the UI's `boot_ready` (its accounts read, no `fatal`) and 10 s alive after it, kept
+ * once `pending` is cleared in the file (a write that fails is tried again; the process stays pending till then); no
+ * `boot_ready` within 8 s of the app in front since its own start of the core (the time behind not counted) is a
+ * hang. A clean stop clears `pending`, so a push's short run or a quick exit never falls back.
  *
  * `core_mode_switch.c` is pure C on the system's headers; `core_mode_switch_test.c` runs every transition on a test
  * clock. The process-wide part (`core_mode_rt_*`: the choice kept, the watchdog's thread) is POSIX; a Windows host
@@ -39,6 +40,11 @@ extern "C" {
 #define CORE_MODE_HANG_MS 8000
 /* alive this long after `boot_ready` with no `fatal`: healthy */
 #define CORE_MODE_HEALTHY_MS 10000
+/* how often whether the app is in front is looked at while a hang is counted (in front, behind) */
+#define CORE_MODE_FRONT_LOOK_MS 1000
+#define CORE_MODE_BEHIND_LOOK_MS 4000
+/* health not kept (the file not written): tried again after this */
+#define CORE_MODE_COMMIT_AGAIN_MS 1000
 
 typedef enum { CORE_ENGINE_TS = 0, CORE_ENGINE_PION = 1 } core_engine;
 typedef enum { CORE_WANT_DEFAULT = 0, CORE_WANT_PION = 1, CORE_WANT_TS = 2 } core_want;
