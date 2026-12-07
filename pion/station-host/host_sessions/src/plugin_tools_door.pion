@@ -18,13 +18,45 @@ import "station_tools"
 //
 // `plugin_install` is the station's own tool beside them, listed and called the same way: an agent asks to install
 // a plugin it built (or to have an installed one approved again) and the workspace's owner answers the card
-// (host_plugins `asks.pion`). The package is read and checked on the pool, never the sessions actor.
+// (host_plugins `asks.pion`). The package is read and checked on the pool, never the sessions actor. It is off
+// unless the station is started with `STILLFAIL_PLUGIN_INSTALL_TOOL=1`: until the apps draw its card and a decision
+// wakes the asking chat, an agent offered it would wait on a card nobody can answer. Off, it is neither listed nor
+// called (an unknown tool); on, it is listed only where this is a full station of the chat's workspace.
 
 let PLUGIN_INSTALL : String = "plugin_install"
 
-/// Whether `name` is a plugin's tool or the station's `plugin_install`.
-fn is_plugin_tool(name : String) -> Bool {
-  name == PLUGIN_INSTALL || host_plugins::is_tool_name(name)
+/// Whether the environment's word turns `plugin_install` on.
+fn plugin_install_on(said : Option[String]) -> Bool {
+  said == Some("1")
+}
+
+fn plugin_install_enabled(w : World) -> Bool {
+  plugin_install_on(env_get(w, "STILLFAIL_PLUGIN_INSTALL_TOOL"))
+}
+
+/// Whether `name` is a plugin's tool, or the station's `plugin_install` while it is `on`.
+fn plugin_tool_name(on : Bool, name : String) -> Bool {
+  (name == PLUGIN_INSTALL && on) || host_plugins::is_tool_name(name)
+}
+
+fn is_plugin_tool(w : World, name : String) -> Bool {
+  plugin_tool_name(plugin_install_enabled(w), name)
+}
+
+/// Whether a chat is told `plugin_install`: on, its name not taken, this a full station of its workspace.
+fn plugin_install_offered(on : Bool, taken : Bool, full : Bool) -> Bool {
+  on && !taken && full
+}
+
+/// `plugin_install` as a chat of workspace `ws` is told it: only while on, not among `seen`, and this a full station
+/// of the workspace.
+fn plugin_install_listed(w : World, tools : host_plugins::PluginTools, ws : String, seen : Map[String, Bool]) -> Option[station_tools::ToolDecl] {
+  let on = plugin_install_enabled(w)
+  if plugin_install_offered(on, seen.contains(PLUGIN_INSTALL), on && tools.policy(w, ws).is_some()) {
+    Some(plugin_install_decl())
+  } else {
+    None
+  }
 }
 
 fn plugin_install_decl() -> station_tools::ToolDecl {
@@ -37,7 +69,7 @@ fn plugin_install_decl() -> station_tools::ToolDecl {
       ("properties", base_codec::json_obj([
         ("manifest", str("The plugin's manifest.json as text.")),
         ("wasmPath", str("Absolute path on this station of the built module (at most 4 MiB).")),
-        ("wasmBase64", str("The module as base64, in place of wasmPath.")),
+        ("wasmBase64", str("The module as base64, in place of wasmPath. A tool call is at most 1 MiB: over about 700 KiB of module, use wasmPath.")),
         ("reapproveId", str("An installed plugin's id that needs an owner's approval again, in place of a package.")),
         ("reason", str("Why the workspace needs it, shown to the owner.")),
       ])),
@@ -54,6 +86,9 @@ fn plugin_install_asked(tools : host_plugins::PluginTools, ws : String, session 
     return Err("reason is required (at most 500 characters): say why the workspace needs this plugin")
   }
   let reapprove = field(args, "reapproveId")
+  if reapprove != "" && (field(args, "manifest") != "" || field(args, "wasmPath") != "" || field(args, "wasmBase64") != "") {
+    return Err("give either reapproveId (an installed plugin to approve again) or a package (manifest with wasmPath or wasmBase64), not both")
+  }
   if reapprove != "" {
     return tools.ask_install(ws, session, "", Bytes::new(0), reapprove, reason, policy, now_ms)
   }
@@ -62,6 +97,7 @@ fn plugin_install_asked(tools : host_plugins::PluginTools, ws : String, session 
     return Err("give manifest (the manifest.json's text) with wasmPath or wasmBase64, or reapproveId")
   }
   let wasm = match (field(args, "wasmPath"), field(args, "wasmBase64")) {
+    (path, b64) if path != "" && b64 != "" => return Err("give one of wasmPath or wasmBase64, not both")
     (path, "") if is_abs_path_for(path, station_sys::os_name() == "win32") =>
     match station_sys::read_file_strict_capped(path, reg::MAX_WASM_BYTES.to_int64()) {
       Ok(b) => b
@@ -121,6 +157,9 @@ fn PluginCallJob::run(self : PluginCallJob, w : World, stop : host_runtime::Canc
     None => return self.answer(text_result(station_tools::UNBOUND_REFUSAL, true))
   }
   if self.name == PLUGIN_INSTALL {
+    if !plugin_install_enabled(w) {
+      return self.answer(text_result("unknown tool: " + self.name, true))
+    }
     return match self.args {
       None => self.answer(text_result(base_codec::json_stringify(station_tools::declared_json(plugin_install_decl(), None)), false))
       Some(a) => {

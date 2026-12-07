@@ -8,7 +8,8 @@
 // Then an agent's asks (host_plugins `asks.pion`): a chat's `plugin_install` posts its card and stages the package, any
 // member reads the ask, its manifest and its module a piece at a time, an owner installs it by the ask alone (no
 // module sent again) and it reaches B; an ask is answered once (410 after), a member decides nothing (403), a reject
-// closes its card and removes what it staged, and B serves the installed module by its hash.
+// closes its card and removes what it staged, and B serves the installed module by its hash. The tool is off unless
+// the station is started with STILLFAIL_PLUGIN_INSTALL_TOOL=1 (A is, B is not: there it is neither listed nor called).
 // Under scripts/native.ts run (mesh runner), as plugins-hub-sync.test.ts.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -52,7 +53,7 @@ function explainBody() {
 test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs it; refusals, fail-open and quarantine", { skip, timeout: 120_000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const profile = { id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] };
-  const [a, b] = [stationDir({ language: "en", profiles: [profile], connects: [] }), stationDir({ language: "en" })];
+  const [a, b] = [stationDir({ language: "en", profiles: [profile], connects: [] }), stationDir({ language: "en", profiles: [profile], connects: [] })];
   const [pa, pb] = [{ id: a.id, name: "a", ips: [] as string[] }, { id: b.id, name: "b", ips: [] as string[] }];
   const hub = await hubPlane(WS, (id, hubUrl) => ({
     workspace: WS, workspace_name: "Team", name: id.slice(0, 4), relay_url: "", relay_urls: [], revocations: [],
@@ -63,7 +64,7 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     writeFileSync(join(s.data, "mesh", "cloud.json"), hub.cloud(s.id));
   }
   const env = (n: string) => ({ PATH: binOf(`${n}-reply`), FAKE_OUT: fresh("out"), FAKE_STATION: n, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  const [sa, sb] = [await launch(a.data, a.app, env("a")), await launch(b.data, b.app, env("b"))];
+  const [sa, sb] = [await launch(a.data, a.app, { ...env("a"), STILLFAIL_PLUGIN_INSTALL_TOOL: "1" }), await launch(b.data, b.app, env("b"))];
   const detail = () => `hub asks=${JSON.stringify(hub.viaHub)}\nA ${sa.err()}\nB ${sb.err()}`;
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const device = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
@@ -146,18 +147,29 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     assert.ok((await ownerB("POST", "/scheduling/explain", explainBody())).text.includes(`"plugin:${ID}/vn-connect-affinity":80`));
 
     // ---- an agent asks, a person answers ----
-    const made = await ownerA("POST", "/sessions", { runtime: "claude", profile: "p", title: "Build a plugin" });
-    assert.equal(made.status, 200, made.text);
-    const rows = <T>(sql: string, ...args: string[]) => {
-      const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
-      try { return db.prepare(sql).all(...args).map((r) => ({ ...r })) as T[]; } finally { db.close(); }
+    const agentOf = async (station: typeof a, owner: typeof ownerA) => {
+      const made = await owner("POST", "/sessions", { runtime: "claude", profile: "p", title: "Build a plugin" });
+      assert.equal(made.status, 200, made.text);
+      const rows = <T>(sql: string, ...args: string[]) => {
+        const db = new DatabaseSync(join(station.data, "stillfail.db"), { readOnly: true });
+        try { return db.prepare(sql).all(...args).map((r) => ({ ...r })) as T[]; } finally { db.close(); }
+      };
+      const token = rows<{ token: string }>("SELECT token FROM sessions WHERE key = ?", made.json.key)[0]!.token;
+      const port = await given("the agents' door", () => readJson(join(station.data, "run", "mcp.json"))?.port ?? readJson(join(station.data, "run", "ports.json"))?.mcp ?? null, detail);
+      const mcp = async (method: string, params: unknown) => {
+        const r = await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+        return (await r.json()) as any;
+      };
+      return { rows, mcp, session: made.json.key as string };
     };
-    const token = rows<{ token: string }>("SELECT token FROM sessions WHERE key = ?", made.json.key)[0]!.token;
-    const mcpPort = await given("A's agents' door", () => readJson(join(a.data, "run", "mcp.json"))?.port ?? readJson(join(a.data, "run", "ports.json"))?.mcp ?? null, detail);
-    const mcp = async (method: string, params: unknown) => {
-      const r = await fetch(`http://127.0.0.1:${mcpPort}/mcp`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
-      return (await r.json()) as any;
-    };
+    // B was started without the switch: the tool is not told to its chats and is no tool they can call
+    const onB2 = await agentOf(b, ownerB);
+    assert.ok(!(await onB2.mcp("tools/list", {})).result.tools.some((t: any) => t.name === "plugin_install"));
+    const off = await onB2.mcp("tools/call", { name: "plugin_install", arguments: { manifest, wasmBase64: wasm.toString("base64"), reason: "off" } });
+    assert.ok(off.error !== undefined || off.result?.isError === true, JSON.stringify(off));
+    assert.ok(JSON.stringify(off).includes("unknown tool"), JSON.stringify(off));
+    assert.ok(!existsSync(join(b.data, "workspaces", WS, "plugin-asks")));
+    const { rows, mcp, session } = await agentOf(a, ownerA);
     const listed = await mcp("tools/list", {});
     assert.ok(listed.result.tools.some((t: any) => t.name === "plugin_install"), JSON.stringify(listed).slice(0, 400));
     const built = join(fresh("built"), "plugin.wasm");
@@ -206,10 +218,12 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     const approved = await ownerA("POST", "/plugins/install", byAsk);
     assert.equal(approved.status, 200, approved.text);
     assert.equal(approved.json.epoch, 2);
+    assert.equal(approved.json.askClosed, true);
     assert.deepEqual(staged(), []);
     assert.deepEqual(rows("SELECT status, decided_by FROM plugin_asks WHERE id = ?", ask), [{ status: "approved", decided_by: "u-owner" }]);
-    assert.equal(rows<{ n: number }>("SELECT COUNT(*) AS n FROM closed_cards c JOIN plugin_asks p ON p.card_thread = c.thread AND p.card_n = c.n WHERE p.id = ?", ask)[0]!.n, 1);
-    assert.equal(JSON.parse(rows<{ card: string }>("SELECT card FROM entries WHERE card LIKE '%' || ? || '%'", ask)[0]!.card).plugin.status, "approved");
+    // its card is closed by who approved; the entry itself is never rewritten (entries are append-only)
+    assert.deepEqual(rows("SELECT c.viewer FROM closed_cards c JOIN plugin_asks p ON p.card_thread = c.thread AND p.card_n = c.n WHERE p.id = ?", ask), [{ viewer: "u-owner" }]);
+    assert.deepEqual(rows("SELECT card FROM entries WHERE card LIKE '%' || ? || '%'", ask), card);
     for (const again of [await ownerA("POST", "/plugins/install", byAsk), await ownerA("POST", `/plugins/asks/${ask}/reject`), await plainA("GET", `/plugins/asks/${ask}/manifest`)]) {
       assert.equal(again.status, 410, again.text);
       assert.equal(again.json.code, "plugin_ask_gone");
@@ -228,7 +242,15 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     const rejected = await ownerA("POST", `/plugins/asks/${second}/reject`);
     assert.equal(rejected.status, 200, rejected.text);
     assert.deepEqual(staged(), []);
-    assert.deepEqual(rows("SELECT status FROM plugin_asks WHERE id = ?", second), [{ status: "rejected" }]);
+    assert.deepEqual(rows("SELECT p.status, c.viewer FROM plugin_asks p JOIN closed_cards c ON p.card_thread = c.thread AND p.card_n = c.n WHERE p.id = ?", second), [{ status: "rejected", viewer: "u-owner" }]);
+    // the chat archived: an ask still waiting is withdrawn, its card closed by the session itself, nothing left staged
+    const third = JSON.parse((await install_tool({ manifest, wasmPath: built, reason: "third" })).text).request as string;
+    assert.deepEqual(staged(), [third]);
+    const archived = await ownerA("POST", `/sessions/${encodeURIComponent(session)}/archive`);
+    assert.equal(archived.status, 200, archived.text);
+    await given("the archived chat's ask withdrawn", () => rows<{ status: string }>("SELECT status FROM plugin_asks WHERE id = ?", third)[0]?.status === "withdrawn", detail);
+    assert.deepEqual(rows("SELECT c.viewer FROM closed_cards c JOIN plugin_asks p ON p.card_thread = c.thread AND p.card_n = c.n WHERE p.id = ?", third), [{ viewer: session }]);
+    assert.deepEqual(staged(), []);
     assert.equal((await ownerA("POST", `/plugins/asks/${second}/reject`)).status, 410);
     assert.equal((await ownerA("GET", "/plugins")).json.epoch, 2, "a reject spends no epoch");
   } finally {

@@ -220,7 +220,8 @@ fn take_ask(w : World, data : String, plane : host_mesh::PlaneInbox, store : sta
     // (an installed module is served with no database)
     Local::Module(false, _, _, _) => None
     _ =>
-    match asks_db(data) {
+    // (a read waits little on the store: it holds one of the workspace's few read places)
+    match asks_db(data, wait_ms=if is_read(l) { 200 } else { 2000 }) {
       Ok(db) => Some(db)
       Err(e) => return tell_error(a, 500, e)
     }
@@ -246,12 +247,15 @@ fn take_ask(w : World, data : String, plane : host_mesh::PlaneInbox, store : sta
         if is_full_here(store_of(w, data), ws) { Ok(()) } else { Err("this station is no longer a full station of " + ws) }
       }
       match install_ask_here(db, data, ws, text, id, expected, a.viewer.sub, policy_now(w, data, ws), full_now, cache, now) {
-        Ok(r) => {
+        Ok(done) => {
+          let r = done.registry
+          // (`askClosed` false: installed, but the request could not be closed; the same request again closes it)
           tell(a, 200, [
             ("ok", base_codec::json_bool(true)),
             ("epoch", base_codec::json_int64(r.epoch)),
             ("registrySha256", base_codec::json_str(reg::registry_sha256(r))),
             ("ask", base_codec::json_str(id)),
+            ("askClosed", base_codec::json_bool(done.closed)),
           ])
           offer_on(w, plane, store, box, ws, "a member's install", r)
         }

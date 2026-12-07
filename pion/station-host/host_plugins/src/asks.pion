@@ -6,8 +6,8 @@
 // Never under `plugins/`: a module no registry names is pruned from `plugins/blobs` at every commit and start, and
 // that directory has the syncing thread as its one writer. An ask to approve an installed plugin again stages
 // nothing: its bytes are the registry's and its module's. Both files are written whole (0600) before the ask's row,
-// and removed only after the row left `pending`; a directory no pending row names is removed as the station starts
-// (`sweep_asks`, before anything can stage). Nothing read back is trusted: the manifest and the module are hashed
+// and removed only after the row left `pending`; a directory no pending row names is removed as the sessions actor
+// starts (`sweep_asks`, on its own connection once the store is ready, before any agent can ask). Nothing read back is trusted: the manifest and the module are hashed
 // again against the row each time they are served or installed, and a member is told only the row and those bytes,
 // never a permission worked out here (a device in safe mode reads the bytes and works them out itself).
 //
@@ -16,7 +16,8 @@
 //   card. What is refused stages nothing and posts nothing.
 // - `GET /plugins/asks`, `GET /plugins/asks/<id>/manifest`, `GET /plugins/module?ask=|sha256=&offset=`,
 //   `POST /plugins/install {registry, ask, expectedEpoch}` and `POST /plugins/asks/<id>/reject` are `Local`s the
-//   syncing thread holding the workspace answers (`take_ask`).
+//   syncing thread holding the workspace answers (`take_ask`). The reads write nothing: an ask past its time is
+//   left out of them, and made `expired` by the next write (an ask, an install, a reject, a start).
 
 import "base_codec"
 import "crypto"
@@ -35,7 +36,16 @@ pub fn asks_dir(data : String, ws : String) -> String {
 
 /// `pa_` and 32 lowercase hex digits: nothing else names a directory.
 pub fn is_ask_id(id : String) -> Bool {
-  id.length() == 35 && id.starts_with("pa_") && plugin_proto::is_sha256_hex(id.slice(3, 35) + id.slice(3, 35))
+  if id.length() != 35 || !id.starts_with("pa_") {
+    return false
+  }
+  for i in 3..<35 {
+    let c = id.code_unit_at(i)
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+  }
+  true
 }
 
 fn ask_dir(data : String, ws : String, id : String) -> Option[String] {
@@ -84,14 +94,10 @@ pub fn withdraw_asks(db : sql_db::Db, data : String, session : String, now_ms : 
   Ok(())
 }
 
-/// As the station starts, before anything stages: every directory under a workspace's `plugin-asks` that no pending
-/// ask names is removed (an ask decided as the station stopped, a staging its row never followed). Nothing is removed
-/// where the database cannot be read.
-pub fn sweep_asks(data : String, now_ms : Int64) -> Unit {
-  let db = match asks_db(data) {
-    Ok(db) => db
-    Err(_) => return
-  }
+/// As the sessions actor starts, on its own connection once the store is ready and before any agent can ask: every
+/// directory under a workspace's `plugin-asks` that no pending ask names is removed (an ask decided as the station
+/// stopped, a staging its row never followed). Nothing is removed where the asks cannot be read.
+pub fn sweep_asks(db : sql_db::Db, data : String, now_ms : Int64) -> Unit {
   let _ = expire_asks(db, data, now_ms)
   for ws in station_sys::read_dir(data + "/workspaces").unwrap_or([]) {
     if !reg::is_workspace_id(ws) {
@@ -108,7 +114,6 @@ pub fn sweep_asks(data : String, now_ms : Int64) -> Unit {
       Err(_) => ()
     }
   }
-  db.close()
 }
 
 /// A refusal a member's device words by its code.
@@ -130,17 +135,20 @@ fn ask_failed(why : String) -> AskRefusal {
   refusal(500, "", why)
 }
 
-/// Ask `id` of `ws` while it is pending (what is past its time expired first); 410 otherwise.
-fn pending_ask(db : sql_db::Db, data : String, ws : String, id : String, now_ms : Int64) -> Result[PluginAsk, AskRefusal] {
+/// Ask `id` of `ws` while it is pending and not past its time; 410 otherwise. A read writes nothing; a `write`
+/// first makes what is past its time `expired`.
+fn pending_ask(db : sql_db::Db, data : String, ws : String, id : String, now_ms : Int64, write : Bool = false) -> Result[PluginAsk, AskRefusal] {
   if !is_ask_id(id) {
     return Err(gone(id))
   }
-  match expire_asks(db, data, now_ms) {
-    Ok(_) => ()
-    Err(e) => return Err(ask_failed(e))
+  if write {
+    match expire_asks(db, data, now_ms) {
+      Ok(_) => ()
+      Err(e) => return Err(ask_failed(e))
+    }
   }
   match load_ask(db, ws, id) {
-    Ok(Some(a)) if a.status == "pending" => Ok(a)
+    Ok(Some(a)) if a.status == "pending" && a.expires_at > now_ms / 1000L => Ok(a)
     Ok(_) => Err(gone(id))
     Err(e) => Err(ask_failed(e))
   }
@@ -214,6 +222,8 @@ pub fn ask_install(db : sql_db::Db, data : String, ws : String, session : String
   let card = reg::build_approval_request(ws, manifest, wasm)?
   expire_asks(db, data, now_ms)?
   let a = new_ask(ws, session, "install", card, reason, now_ms)?
+  // (the chat and the quotas read before a byte is written; `open_ask` holds them again as it keeps the ask)
+  let _ = ask_room(db, a)?
   stage(data, ws, a.id, manifest, wasm)?
   match open_ask(db, a, card.name, now_ms) {
     Ok(_) => Ok(asked_text(a))
@@ -271,10 +281,9 @@ fn ask_json(a : PluginAsk, epoch : Int64) -> base_codec::Json {
 /// `GET /plugins/asks`: the workspace's pending asks as their rows say them, and the registry's epoch here.
 pub fn asks_here(db : sql_db::Db, data : String, ws : String, now_ms : Int64) -> Result[Array[(String, base_codec::Json)], AskRefusal] {
   let read = fn() -> Result[Array[(String, base_codec::Json)], String] {
-    expire_asks(db, data, now_ms)?
     let epoch = load_registry(data, ws)?.epoch
     let asks : Array[base_codec::Json] = []
-    for a in pending_asks(db, ws)? {
+    for a in pending_asks(db, ws, now_ms=now_ms)? {
       asks.push(ask_json(a, epoch))
     }
     Ok([("ok", base_codec::json_bool(true)), ("workspace", base_codec::json_str(ws)), ("epoch", base_codec::json_int64(epoch)), ("asks", base_codec::json_arr(asks))])
@@ -310,9 +319,13 @@ pub fn module_piece(db : Option[sql_db::Db], data : String, ws : String, by_ask 
     for e in rk.registry.entries {
       usable = usable || (e.wasm_sha256 == key && rk.usable(e.id) is Ok(_))
     }
+    // (no module is read for a hash no usable plugin names)
+    if !usable {
+      return Err(none)
+    }
     match cache.verified(data, ws, key) {
-      Some(b) if usable => b
-      _ => return Err(none)
+      Some(b) => b
+      None => return Err(none)
     }
   }
   if offset >= reg::MAX_PIECES * reg::MAX_CHUNK {
@@ -329,10 +342,19 @@ pub fn module_piece(db : Option[sql_db::Db], data : String, ws : String, by_ask 
   Ok((out, wasm.length()))
 }
 
+/// What an install by its ask came to: the registry here, and whether the ask was closed with it.
+pub struct AskInstalled {
+  pub registry : reg::PluginRegistry
+  pub closed : Bool
+}
+
 /// `POST /plugins/install {registry, ask, expectedEpoch}`: the registry a device made is taken as any member's
-/// install (`install_modules`), its module the one pending ask `id` names, read and hashed here again; the registry
-/// must install exactly what was asked. Once committed the ask is `approved` and its card closed in one
-/// transaction, and what it staged removed.
+/// install (`install_modules`), its module the one pending ask `id` names, read and hashed here again. The registry
+/// must install exactly what was asked, and its entry must be one that runs under the policy now (`entry_state`
+/// `Ready`: a head signed again over an entry no current owner approved approves nothing). Once committed the ask is
+/// `approved` and its card closed in one transaction (`settle`, tried twice), and only then what it staged removed:
+/// where that cannot be written the install stands, the ask stays pending with its bytes, and the same request
+/// again finds the registry here already and only closes the ask.
 pub fn install_ask_here(
   db : sql_db::Db,
   data : String,
@@ -345,36 +367,59 @@ pub fn install_ask_here(
   admitted_now : () -> Result[Unit, String],
   cache : BlobCache,
   now_ms : Int64,
-) -> Result[reg::PluginRegistry, AskRefusal] {
-  let a = pending_ask(db, data, ws, id, now_ms)?
+  settle : Option[() -> Result[Bool, String]] = None,
+) -> Result[AskInstalled, AskRefusal] {
+  let a = pending_ask(db, data, ws, id, now_ms, write=true)?
   let (manifest, wasm) = ask_bytes(data, a)?
-  let named = match reg::parse_registry(text) {
-    Ok(r) =>
-    match reg::find_entry(r, a.plugin_id) {
-      Some(e) => e.wasm_sha256 == a.wasm_sha256 && e.manifest_sha256 == a.manifest_sha256 && e.manifest_json == manifest
-      None => false
-    }
+  let theirs = match reg::parse_registry(text) {
+    Ok(r) => r
     Err(e) => return Err(refusal(400, "", e))
   }
-  if !named {
-    return Err(refusal(400, "", "the registry does not install what plugin request " + id + " asks: " + a.plugin_id + " with its manifest and module"))
+  let entry = match reg::find_entry(theirs, a.plugin_id) {
+    Some(e) if e.wasm_sha256 == a.wasm_sha256 && e.manifest_sha256 == a.manifest_sha256 && e.manifest_json == manifest => e
+    _ => return Err(refusal(400, "", "the registry does not install what plugin request " + id + " asks: " + a.plugin_id + " with its manifest and module"))
   }
-  let modules : Map[String, Bytes] = Map::new()
-  modules.set(a.wasm_sha256, wasm)
-  let r = match install_modules(data, ws, text, modules, expected, policy_now, admitted_now, cache) {
+  match reg::entry_state(ws, entry, policy_now()) {
+    reg::EntryState::Ready => ()
+    reg::EntryState::NeedsReapproval(why) => return Err(refusal(400, "", "the registry leaves " + a.plugin_id + " waiting for an owner's approval: " + why))
+    reg::EntryState::Invalid(why) => return Err(refusal(400, "", why))
+  }
+  // (the same request again after its ask could not be closed: the registry is here already)
+  let here = match load_registry(data, ws) {
     Ok(r) => r
-    Err((status, why)) => return Err(refusal(status, "", why))
+    Err(e) => return Err(ask_failed(e))
   }
-  // (committed: the ask closes with it; one withdrawn or expired meanwhile stays as it was, the install stands)
-  let _ = settle_ask(db, id, "approved", by, now_ms)
-  unstage(data, ws, id)
-  Ok(r)
+  let registry = if reg::canonical_json(here) == text && reg::verify_registry(here, policy_now()) is Ok(_) {
+    here
+  } else {
+    let modules : Map[String, Bytes] = Map::new()
+    modules.set(a.wasm_sha256, wasm)
+    match install_modules(data, ws, text, modules, expected, policy_now, admitted_now, cache) {
+      Ok(r) => r
+      Err((status, why)) => return Err(refusal(status, "", why))
+    }
+  }
+  let close = fn() -> Result[Bool, String] {
+    match settle {
+      Some(f) => f()
+      None => settle_ask(db, id, "approved", by, now_ms)
+    }
+  }
+  let closed = match close() {
+    Ok(_) => true
+    Err(_) => close() is Ok(_)
+  }
+  // (a row that left `pending`, by this or by an archive meanwhile: only then do its bytes go)
+  if closed {
+    unstage(data, ws, id)
+  }
+  Ok(AskInstalled::{ registry, closed })
 }
 
 /// `POST /plugins/asks/<id>/reject`: pending ask `id` made `rejected` by `by`, its card closed, what it staged
 /// removed; 410 for one answered already.
 pub fn reject_here(db : sql_db::Db, data : String, ws : String, id : String, by : String, now_ms : Int64) -> Result[Unit, AskRefusal] {
-  let a = pending_ask(db, data, ws, id, now_ms)?
+  let a = pending_ask(db, data, ws, id, now_ms, write=true)?
   match settle_ask(db, a.id, "rejected", by, now_ms) {
     Ok(true) => {
       unstage(data, ws, a.id)
