@@ -14,7 +14,7 @@ const TABLES: string[] = ["pion/app/packages/sfbase/src/00_init_order.pion", "pi
 const SOURCE = "pion/app/packages/sfpages/src/connect.pion";
 const SETTINGS_SOURCE = "pion/app/packages/settings/src/adb_node.pion";
 const UI_SOURCE = "pion/ui/packages/sf/src/button_node.pion";
-const READ = ["client/i18n/catalog", "web/src/viz", "design/icons", "pion/app/assets/preview/page.js", SOURCE, SETTINGS_SOURCE, UI_SOURCE, ...TABLES];
+const READ = ["client/i18n/catalog", "web/src/viz", "design/icons", "pion/app/assets/preview/page.js", "pion/app/ios/share", SOURCE, SETTINGS_SOURCE, UI_SOURCE, ...TABLES];
 const KEY = "android-misc.invite.otherLink";
 
 function copy(): string {

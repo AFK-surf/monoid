@@ -8,13 +8,26 @@
 /// apart), `title` what the app gave as its subject.
 export interface Shared { source: string; title: string | null; popup: boolean; ext?: string | undefined }
 
+/// What may follow a link said whole: a sentence's stops or closing marks, then the words' end or a character no link
+/// has (a space, a CJK character); never more of a link (`https://example.org/a` then `bc`, `/b` or `?q=1`).
+const LINK_ENDS = /^[.,;:!?'")\]}>]*(?:[^A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]|$)/u;
+
+/// Whether `text` already says the link `url` whole, never as the start of a longer one (`https://example.org/a` is
+/// not said by `https://example.org/abc`).
+export function linkSaid(text: string, url: string): boolean {
+  for (let at = text.indexOf(url); at >= 0; at = text.indexOf(url, at + 1)) {
+    if (LINK_ENDS.test(text.slice(at + url.length))) return true;
+  }
+  return false;
+}
+
 /// What /share was given (`?url=&title=&text=&popup=1&ext=`): null when nothing.
 export function sharedOf(search: string): Shared | null {
   const q = new URLSearchParams(search);
   const field = (name: string) => q.get(name)?.trim() || null;
   const url = field("url"), text = field("text"), title = field("title");
   // A selection, or what an app says with its link (Android's text often has the link in it already): the link after it.
-  const source = url ? (text && !text.includes(url) ? `${text}\n${url}` : text ?? url) : text;
+  const source = url ? (text && !linkSaid(text, url) ? `${text}\n${url}` : text ?? url) : text;
   if (!source) return null;
   const ext = field("ext");
   return { source, title: title && title !== source ? title : null, popup: q.get("popup") === "1", ...(ext ? { ext } : {}) };

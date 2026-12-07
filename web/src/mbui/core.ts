@@ -10,7 +10,9 @@ import { takeShare } from "./share.ts";
 import { ErrorGate, isNoise, thrownText } from "./client-error.ts";
 import { planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
 import { installWebReports } from "./reports.ts";
-import { putBack, take } from "../login/signin.ts";
+import { HANDOVER, Handover } from "./handover.ts";
+import { PushSubscriber } from "./push.ts";
+import { pageLife } from "./page-life.ts";
 import { bootGoesWithFirstFrame, bootMarkOut, fetchedAhead } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 // the app's words' face in a browser: the web's own Inter (its Latin, as the web's pages have it), not the whole face
@@ -26,9 +28,8 @@ interface MbHost {
 
 const host = (): MbHost | undefined => (globalThis as { __mbhost?: MbHost }).__mbhost;
 
-/// The id of the call that hands the core the accounts signed in on the sign-in page (handOver): past any of the app's.
-const HANDOVER = 2 ** 31;
-let handed: (() => void) | null = null;
+/// The accounts signed in on the sign-in page since, handed to each worker as it starts (handover.ts).
+const handover = new Handover();
 
 /// The ids of this page's own `client.error` calls (reportClientError): past the app's and HANDOVER's, their answers
 /// not the app's.
@@ -68,10 +69,11 @@ function hearErrors(): void {
 function toApp(data: unknown): void {
   if (typeof data !== "object" || data === null) return;
   if ((data as { id?: unknown }).id === HANDOVER) {
-    if ((data as { error?: unknown }).error !== undefined) putBack(signedIn);
-    handed?.();
+    handover.answered((data as { error?: unknown }).error !== undefined);
     return;
   }
+  // (the worker ended: no answer to the handover will come, src/core/worker.ts `fatal`)
+  if ((data as { fatal?: unknown }).fatal !== undefined) handover.gone();
   const id = (data as { id?: unknown }).id;
   // (the reports' and the screens' devices' own calls, screen-peripherals.ts: past REPORT_FIRST too)
   if (typeof id === "number" && id >= REPORT_FIRST) return;
@@ -96,6 +98,8 @@ function toApp(data: unknown): void {
 }
 
 let worker: Worker | null = null;
+/// The handover to the worker last started, answered or not.
+let handOver: Promise<void> = Promise.resolve();
 
 /// What a screen's view takes of this browser's devices while the app drives it (its microphone, controllers, the
 /// pointer held, the keys in full screen), following what the app and the core say of the views.
@@ -112,8 +116,13 @@ function startWorker(): void {
   // Spelled out: Vite bundles a worker only from a literal `new Worker(new URL(…, import.meta.url))`.
   worker = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
   worker.onmessage = (event: MessageEvent) => toApp(event.data);
-  worker.onerror = (event) => host()?.post("core", JSON.stringify({ fatal: event.message || "the core's worker failed" }));
+  worker.onerror = (event) => {
+    handover.gone();
+    host()?.post("core", JSON.stringify({ fatal: event.message || "the core's worker failed" }));
+  };
   hearErrors();
+  const started = worker;
+  handOver = handover.start((message) => started.postMessage(message));
 }
 
 function start(): boolean {
@@ -169,6 +178,7 @@ function stop(): void {
   worker?.postMessage({ bye: true });
   worker?.terminate();
   worker = null;
+  handover.gone();
 }
 
 installWebReports(String(BUILT_AT));
@@ -184,9 +194,16 @@ installWebReports(String(BUILT_AT));
     return true;
   },
 };
-addEventListener("pagehide", () => {
-  peripherals.stop();
-  worker?.postMessage({ bye: true });
+// Hidden, the page lets go of what it asked of the core; shown again from the browser's back/forward cache, it asks
+// again (`rejoin`, as when another tab's worker takes the core over) what the core let go of then (page-life.ts).
+pageLife(globalThis, {
+  bye: () => {
+    peripherals.stop();
+    if (!worker) return false;
+    worker.postMessage({ bye: true });
+    return true;
+  },
+  rejoin: () => host()?.post("core", JSON.stringify({ rejoin: true })),
 });
 
 /// The host, then the app: each a classic script, in order (the app runs as it loads, and finds both).
@@ -202,13 +219,8 @@ function load(src: string): Promise<void> {
 
 startWorker();
 
-/// The accounts signed in on the sign-in page since, handed to the core (its `migrate`) before the app asks who is
-/// signed in; put back for the next page should the core not keep them.
-const signedIn = take();
-const handOver = signedIn.length === 0 ? Promise.resolve() : new Promise<void>((done) => {
-  handed = done;
-  worker!.postMessage({ id: HANDOVER, call: "migrate", params: { accounts: signedIn } });
-});
+/// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is
+/// signed in: the app waits for that (`handOver`, below).
 
 /// The files the app carries (fonts, the formulas' outlines: apps/mbui's tools/assets), fetched beside its script and
 /// given to it as `globalThis.__mbassets`: the face its words start in before it runs, the rest once it runs (read as
@@ -254,35 +266,54 @@ interface MbHostPush {
 /// Pushes while no page of the app is open, through the service worker (/sw.js) as the web's
 /// pages had them (src/notify.ts syncPush): once the browser lets the page notify, this browser's subscription to the
 /// cloud's key, given to the app as its push token (`web`), which registers it with the accounts as its `notify` says
-/// (apps/mbui sfbase/notices.mbt push_sync). A push's notification clicked opens its chat in the app.
-async function subscribePush(): Promise<void> {
-  const h = host() as (MbHost & MbHostPush) | undefined;
-  if (!h || !("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window) || Notification.permission !== "granted") return;
-  try {
-    const registration = await navigator.serviceWorker.register("/sw.js");
+/// (apps/mbui sfbase/notices.mbt push_sync); one that failed on the way is tried again online (push.ts). A push's
+/// notification clicked opens its chat in the app.
+const pushes = new PushSubscriber({
+  allowed: () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && Notification.permission === "granted" && host() !== undefined,
+  key: async () => {
+    // (the worker registered first, as it serves the drive too: whatever comes of the key)
+    await navigator.serviceWorker.register("/sw.js");
     const answer = await fetch("/v1/push/key");
-    if (!answer.ok) return;
-    const { vapid } = await answer.json() as { vapid: string };
-    const key = Uint8Array.from(atob(vapid.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    if (!answer.ok) return null;
+    return (await answer.json() as { vapid: string }).vapid;
+  },
+  subscribe: async (key) => {
+    const registration = await navigator.serviceWorker.register("/sw.js");
     const current = await registration.pushManager.getSubscription();
     const same = current && new Uint8Array(current.options.applicationServerKey ?? new ArrayBuffer(0)).join() === key.join();
     if (current && !same) await current.unsubscribe();
     const subscription = same ? current : await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    return subscription.toJSON();
+  },
+  give: (token) => {
+    const h = host() as (MbHost & MbHostPush) | undefined;
+    if (!h) return;
     h.pushService = "web";
-    h.pushToken = JSON.stringify(subscription.toJSON());
+    h.pushToken = token;
     h.requestFrame?.();
-  } catch {
-    // Not now: the page shows them alone while it is open.
-  }
-}
+  },
+  onOnline: (listener) => addEventListener("online", listener),
+});
+const subscribePush = () => pushes.subscribe();
 void subscribePush();
 // allowed later (asked from the app): subscribed then
 void navigator.permissions?.query({ name: "notifications" }).then((status) => {
   status.addEventListener("change", () => void subscribePush());
 }, () => undefined);
+// The service worker's asks of a notice (public/sw.js), answered once the app runs (a page that has not answered is
+// not taken for the app's): whether this page shows them itself, and a notice tapped opened here.
 navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
-  const opens = (event.data as { stillfailNavigate?: unknown } | null)?.stillfailNavigate;
-  if (typeof opens === "string") (host() as (MbHost & MbHostPush) | undefined)?.noticeTapped(opens);
+  const data = event.data as { stillfailNavigate?: unknown; stillfailShowing?: unknown } | null;
+  if (data?.stillfailShowing) {
+    event.ports[0]?.postMessage({ showing: document.visibilityState === "visible" });
+    return;
+  }
+  const opens = data?.stillfailNavigate;
+  if (typeof opens !== "string") return;
+  const h = host() as (MbHost & MbHostPush) | undefined;
+  if (!h) return;
+  h.noticeTapped(opens);
+  event.ports[0]?.postMessage({ opened: true });
 });
 
 /// The page's address as a link the app was opened with (mbui's system channel, `{"link": url}`: a chat's

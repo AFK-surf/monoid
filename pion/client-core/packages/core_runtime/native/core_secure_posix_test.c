@@ -337,6 +337,28 @@ int main(void) {
   pion_core_secure_get(31, KEY("lock-signer"), 0, KEY(""));
   t = take_one(31);
   CHECK(t.kind == 1 && t.blen == 3 && !memcmp(t.bytes, value, 3), "keyring get: %d %s", t.kind, t.text);
+  // the TypeScript core's host (linux_core.c) finds it where this kept it: under this directory's slot, its plain file
+  // gone (going back from the Pion build to the Hermes one keeps the device's signing key)
+  {
+    char secure[4200], *slot = NULL;
+    snprintf(secure, sizeof secure, "%s/secure", root);
+    CHECK(core_secure_hermes_slot(secure, path, &slot) == 0 && slot && !strcmp(slot, here) && secret_of(slot, "lock-signer", 0),
+          "linux_core.c's slot of a key kept here: %s", slot ? slot : "(shared)");
+    free(slot);
+    // (one with no marker, or linux_core.c's own empty one, stays in the shared items it has always read)
+    char none[4300];
+    snprintf(none, sizeof none, "%s/secure/6e6f6e65.kr", root);
+    CHECK(core_secure_hermes_slot(secure, none, &slot) == 0 && !slot, "no marker: the shared items");
+    int ef = open(none, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    CHECK(ef >= 0, "an empty marker");
+    if (ef >= 0) close(ef);
+    CHECK(core_secure_hermes_slot(secure, none, &slot) == 0 && !slot, "linux_core.c's marker: the shared items");
+    ef = open(none, O_WRONLY | O_TRUNC);
+    CHECK(ef >= 0 && write(ef, "di", 2) == 2, "a cut marker");
+    if (ef >= 0) close(ef);
+    CHECK(core_secure_hermes_slot(secure, none, &slot) == -1 && !slot, "a cut marker read as a slot");
+    remove(none);
+  }
   pion_core_secure_get(32, KEY("lock-signer"), 1, KEY(""));
   t = take_one(32);
   CHECK(t.kind == 0 && !strcmp(t.text, "{\"none\":true}"), "keyring get as the person's: %s", t.text);

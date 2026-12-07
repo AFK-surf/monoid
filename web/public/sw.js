@@ -6,13 +6,37 @@
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
+/**
+ * How long a page is given to say it takes a notice (src/mbui/core.ts answers as soon as its app runs): one that says
+ * nothing (the sign-in page, a page whose app has not started, one frozen) is not the app's.
+ */
+const NOTICE_ANSWER_MS = 1000;
+
+/** Asks a page of this origin `message` about a notice: its answer, or null when it gave none in NOTICE_ANSWER_MS. */
+function noticeAsk(page, message) {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => resolve(null), NOTICE_ANSWER_MS);
+    channel.port1.onmessage = (event) => { clearTimeout(timer); resolve(event.data ?? null); };
+    try {
+      page.postMessage(message, [channel.port2]);
+    } catch {
+      clearTimeout(timer);
+      resolve(null);
+    }
+  });
+}
+
 self.addEventListener("push", (event) => {
   let notice = null;
   try { notice = event.data?.json() ?? null; } catch { /* not ours */ }
   if (!notice || notice.type !== "notice") return;
   event.waitUntil((async () => {
     const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    if (pages.some((page) => page.visibilityState === "visible")) return;
+    // (shown by a page of the app looked at, which shows its notices itself: only one whose app says so)
+    const looked = pages.filter((page) => page.visibilityState === "visible");
+    const answers = await Promise.all(looked.map((page) => noticeAsk(page, { stillfailShowing: 1 })));
+    if (answers.some((answer) => answer?.showing === true)) return;
     await self.registration.showNotification(notice.title, { body: notice.body, tag: notice.tag, icon: "/icon-192.png", data: { url: notice.url } });
   })());
 });
@@ -22,10 +46,12 @@ self.addEventListener("notificationclick", (event) => {
   const path = event.notification.data?.url ?? "/";
   event.waitUntil((async () => {
     const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    const page = pages.find((p) => p.focused) ?? pages[0];
-    if (page) {
-      await page.focus();
-      page.postMessage({ stillfailNavigate: path });
+    // (the focused page first; one that does not say it opened the chat, the sign-in page among them, is passed by)
+    const ordered = [...pages.filter((p) => p.focused), ...pages.filter((p) => !p.focused)];
+    for (const page of ordered) {
+      const answer = await noticeAsk(page, { stillfailNavigate: path });
+      if (answer?.opened !== true) continue;
+      await page.focus().catch(() => undefined);
       return;
     }
     await self.clients.openWindow(path);
