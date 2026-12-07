@@ -488,8 +488,14 @@ fn focus_window_closed(wid : Int) -> Unit {
 /// {away}`, client/core-ts src/wake.ts), and a newer build is asked for again (onStart's checkUpdates); the default
 /// network changed, every link it had is taken for dead (NetworkWatch: `client.wake {away: 0, network: true}`).
 fn system_said(json : String) -> Unit {
-  if (match codec::parse_json(json) { Ok(x) => x, Err(_) => codec::Json::Null }) is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, "url_failed") is Some(codec::Json::True) {
-    toast_later(sf::t("android-misc.link.cantOpen"))
+  if (match codec::parse_json(json) { Ok(x) => x, Err(_) => codec::Json::Null }) is codec::Json::Object(m) {
+    if collections::ordered_map_get_mapkey(m, "url_failed") is Some(codec::Json::True) {
+      toast_later(sf::t("android-misc.link.cantOpen"))
+    }
+    // (iOS, short of memory: what is on screen goes on)
+    if collections::ordered_map_get_mapkey(m, "memory_warning") is Some(codec::Json::True) {
+      viz_mbui_release_idle(false)
+    }
   }
   let said = hostapi::system_said(json)
   for s in said {
