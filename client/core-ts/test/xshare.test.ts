@@ -49,9 +49,10 @@ class Wire implements StationWire {
 
 /// The viewer is in three workspaces: the chat's (`ws`, W, as `role`), 甲 (`wa`, one station, an emoji its mark) and 丙
 /// (`wc`, two, one of still.fail's icons its mark).
-async function setUp(role = "admin", thread: J = threadView(7, 3), chats?: J[], roleC = "member") {
+async function setUp(role = "admin", thread: J = threadView(7, 3), chats?: J[], roleC = "member", prepare?: (h: FakeHost) => void) {
   let wire: Wire | null = null;
   const s = await started({ ...base(), "GET /threads": [thread], ...(chats ? chatsOf(chats) : {}) }, 0, (host) => (wire = new Wire(host)), ({ host, cloud }) => {
+    prepare?.(host);
     cloud.role = role;
     const fetch = host.fetch.bind(host);
     host.fetch = (req: HttpRequest) => {
@@ -543,6 +544,62 @@ test("overlapping_shares_leave_owed_what_the_later_asked", async () => {
     await host.settle();
     assert.ok("ok" in answerOf(host, values, 503));
     assert.equal(wire.asked.filter((req) => req.station.startsWith("wc/")).length, 3, "2 failures then 1 successful registration");
+  } finally {
+    core.close();
+  }
+});
+
+test("a_later_sharing_stays_shown_after_an_earlier_answer_comes_last", async () => {
+  const { host, core } = await setUp();
+  try {
+    const accepted = shareAnswers(host);
+    const ui = core.connect();
+    const values = new Map<number, unknown>();
+    subscribe(core, ui, 1, { topic: "chat", station: "ws/st", thread: 7 });
+    await host.settle();
+    const params = { station: "ws/st", session: "k1", thread: 7, write: false };
+    const older = host.hold("/sessions/k1/xshare");
+    call(core, ui, 501, "chat.xshare", { ...params, to: ["wa"] });
+    await host.settle();
+    call(core, ui, 502, "chat.xshare", { ...params, to: ["wa", "wc"] });
+    await host.settle();
+    assert.ok("ok" in answerOf(host, values, 502));
+    const shown = () => v(values, 1).xshare.to.map((w: J) => w.workspace);
+    assert.deepEqual(shown(), ["wa", "wc"]);
+    older();
+    await host.settle();
+    assert.ok("ok" in answerOf(host, values, 501));
+    assert.deepEqual(accepted.at(-1)?.to.map((w: J) => w.workspace), ["wa", "wc"]);
+    assert.deepEqual(shown(), ["wa", "wc"], "the most recently accepted sharing stays visible");
+  } finally {
+    core.close();
+  }
+});
+
+test("a_share_of_an_account_kept_in_memory_alone_asks_its_station_nothing", async () => {
+  const { NodeSql } = await import("../src/hosts/node-sql.ts");
+  const { DatabaseSync } = await import("node:sqlite");
+  const { SqlError } = await import("../src/host.ts");
+  const { host, core, wire } = await setUp(undefined, undefined, undefined, undefined, (h) => {
+    h.memoryDb = () => new NodeSql(new DatabaseSync(":memory:"));
+    const open = h.openDb.bind(h);
+    const busy = () => {
+      throw new SqlError("database is locked", "busy");
+    };
+    h.openDb = (name) => (name.startsWith("account-") ? Effect.succeed({ exec: busy, all: busy, run: busy, close() {} }) : open(name));
+  });
+  try {
+    const owner = core.inner.workspaces.owner("ws")!;
+    assert.equal(core.inner.data.notes.get(owner)?.kind, "busy");
+    const db = core.inner.data.db(owner);
+    assert.ok(db);
+    assert.equal(core.inner.data.isPersistentDb(db), false);
+    const sources = shareAnswers(host);
+    const ui = core.connect();
+    call(core, ui, 701, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wa"], write: false });
+    await host.settle();
+    const r = answerOf(host, new Map(), 701);
+    assert.deepEqual([sources.length, wire.asked.length, r?.error?.code], [0, 0, "storage"]);
   } finally {
     core.close();
   }

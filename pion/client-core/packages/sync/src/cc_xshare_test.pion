@@ -892,3 +892,62 @@ test "chat.xshare: an earlier sharing's answer leaves owed what a sharing asked 
   let _ = rt.run_ready()
   xs_must(err_code(xs_answer_of(core, 2)) == "unreached" && owed().contains(xs_c), "Gamma owed: " + owed())
 }
+
+/// Answer the `n`-th request asked as `method path` (0 the first), answered or not.
+fn XsStation::answer_nth(self : XsStation, method : String, path : String, n : Int, status : Int, body : String) -> Unit {
+  let mut seen = 0
+  for i in 0..<self.asked.length() {
+    let (m, p, _, k) = self.asked[i]
+    if m == method && p == path {
+      if seen == n {
+        self.answered[i] = true
+        k(effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: body.to_bytes() }))
+        return
+      }
+      seen += 1
+    }
+  }
+  xs_must(false, "nothing asked as " + method + " " + path + " #" + n.to_string())
+}
+
+test "chat.xshare: an earlier sharing answered last leaves the later one shown" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let xs_c = "01ARZ3NDEKTSV4RRFFQ69G5FAX"
+  let core = xs_account(rt, st, OPS_WS + "/st1", "u-alice", "lin@example.com", [
+    (OPS_WS, "Core", "owner", "[{\"id\":\"st1\",\"name\":\"Maple\"}]"),
+    (XS_B, "Beta", "member", "[{\"id\":\"sb2\",\"name\":\"Elm\"}]"),
+    (xs_c, "Gamma", "member", "[{\"id\":\"sc1\",\"name\":\"Oak\"}]"),
+  ])
+  let sb2 = XsStation::new()
+  let sc1 = XsStation::new()
+  core.attach_station_transport(XS_B + "/sb2", sb2.transport(), workspace=XS_B)
+  core.attach_station_transport(xs_c + "/sc1", sc1.transport(), workspace=xs_c)
+  xs_put_thread(core, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\"}")
+  let b = "{\"workspace\":\"" + XS_B + "\",\"name\":\"Beta\"}"
+  let c = "{\"workspace\":\"" + xs_c + "\",\"name\":\"Gamma\"}"
+  let _ = xs_call(core, 1, "chat.xshare", "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + XS_B + "\"]}")
+  let _ = rt.run_ready()
+  let _ = xs_call(core, 2, "chat.xshare", "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + XS_B + "\",\"" + xs_c + "\"]}")
+  let _ = rt.run_ready()
+  // the later answered first, its workspaces told
+  st.answer_nth("PUT", "/sessions/s-1/xshare", 1, 200, "{\"xshare\":{\"to\":[" + b + "," + c + "],\"write\":false}}")
+  let _ = rt.run_ready()
+  while sb2.body_of("PUT", "/xshare/hosts").is_some() {
+    sb2.answer("PUT", "/xshare/hosts", 200, "{}")
+    let _ = rt.run_ready()
+  }
+  while sc1.body_of("PUT", "/xshare/hosts").is_some() {
+    sc1.answer("PUT", "/xshare/hosts", 200, "{}")
+    let _ = rt.run_ready()
+  }
+  // the earlier answered last, as the station had it then: the later one still shown
+  st.answer_nth("PUT", "/sessions/s-1/xshare", 0, 200, "{\"xshare\":{\"to\":[" + b + "],\"write\":false}}")
+  let _ = rt.run_ready()
+  while sb2.body_of("PUT", "/xshare/hosts").is_some() {
+    sb2.answer("PUT", "/xshare/hosts", 200, "{}")
+    let _ = rt.run_ready()
+  }
+  let held = match core.xshare_thread(OPS_WS + "/st1", 7) { Some(t) => base_codec::json_stringify(t); None => "none" }
+  xs_must(held.contains(xs_c), "the later sharing kept in its thread: " + held)
+}

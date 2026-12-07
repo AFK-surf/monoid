@@ -214,13 +214,15 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
           (e) => (e.status === 404 && noRoute(e) ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e.status === 409 ? new CoreError("http_409", t(e.message.includes("another chat of this agent") ? "core-misc.xshare.otherShared" : "core-misc.xshare.notItself"), 409) : e),
         );
         // What it says now, into its thread as held: the chat shows it without reading it again.
-        if (thread !== null) {
+        // (an answer to a sharing asked again since says what was, not what is asked now: the later one's says it)
+        const latest = seqs.last.get(key) === mySeq;
+        if (thread !== null && latest) {
           const now = inner.data.thread(station, thread);
           if (isObject(now)) inner.stations.putThread(station, { ...now, xshare: get(answer, "xshare") ?? null });
         }
         // (its station answered: what it no longer shares it with, as it says, is owed nothing; an answer that says
         // nothing of it, or one to a sharing asked again since, leaves what is owed as it was)
-        if (isObject(answer) && "xshare" in answer && seqs.last.get(key) === mySeq) {
+        if (isObject(answer) && "xshare" in answer && latest) {
           const shared = new Set(arr(get(get(answer, "xshare"), "to")).map((w) => str(get(w, "workspace"))));
           owe(inner, station, key, arr(owedHeld(inner, station)[key]).filter((w: string) => shared.has(w)));
         }
@@ -244,7 +246,8 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
         return answer;
       }),
     );
-    askedOf(inner, station).delete(key);
+    // (only its own asking let go: one asked after it, still on its way, stays shown)
+    if (seqs.last.get(key) === mySeq) askedOf(inner, station).delete(key);
     if (done._tag === "Failure") return yield* Effect.fail(done.failure);
     return done.success;
   });

@@ -1399,6 +1399,8 @@ export class Data {
     return Effect.suspend(() => {
       const db = this.#ofWorkspace(ws);
       if (db === undefined) return Effect.fail(new SqlError("workspace account database unavailable", "other"));
+      // (one kept in memory alone, its file not opened: nothing written to it outlives the app)
+      if (!this.isPersistentDb(db)) return Effect.fail(new SqlError("workspace account database is not on disk", "other"));
       return db.writtenDurable;
     });
   }

@@ -1581,3 +1581,44 @@ test "lock R5: a shorter branch the rules choose (a device.remove) is what is pi
   lw_must(head_of(core.person_lock_kept_entries()) == lw_hash(r2), "the removal stays pinned over the disk's longer branch")
   lw_must(head_of(written[written.length() - 1]) == lw_hash(r2), "and is what was written last")
 }
+
+test "station.join into a workspace in safe mode: the station taken into its lock, which moves its authGen, answered joined and kept" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "lw-join-locked", k, Some(k.a1_sign), st)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  // the station joining: of another workspace of alice's
+  let other = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
+  core.membership.set_role(other, "owner")
+  let sid = lw_pub_hex(lw_seed(82))
+  let view = "{\"id\":\"" + other + "\",\"name\":\"Other\",\"stations\":[{\"id\":\"" + sid + "\",\"name\":\"Spruce\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(other), base_codec::json_str(view), base_codec::json_int64(1L)])
+  let sx = LwStation::new(rt)
+  core.attach_station_transport(other + "/" + sid, sx.transport(), workspace=other)
+  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k2 : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    k2(Ok(base_codec::json_obj([("token", base_codec::json_str("t-1"))])))
+  })
+  let gen = core.auth.workspace_auth_gen(LW_WS)
+  lw_must(lw_call(core, 1, "station.join", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + other + "/" + sid + "\"}").is_none(), "later")
+  let _ = rt.run_ready()
+  // the station told to join with the lock's head; it answers joined
+  let line = rg_answer(sx, "POST /workspaces/join", 200, "{\"workspaces\":[{\"workspace\":\"" + LW_WS + "\"}],\"canJoin\":true,\"joined\":{\"workspace\":\"" + LW_WS + "\"}}")
+  lw_must(line.contains("\"lock\":"), "told with the lock's head: " + line)
+  // taken into the lock: the cloud's CAS first, then held and brought to the lock's station
+  lw_must(cloud.waiting() == 1, "the station's entry put to the cloud: " + cloud.waiting().to_string() + " " + base_codec::json_stringify(lw_frame(lw_frames(core), 1).unwrap_or(base_codec::json_null())) + " " + st.seen.join(" | "))
+  cloud.reply(200, base_codec::json_obj([]))
+  if st.posts() > 0 {
+    st.reply(200, "{}")
+  }
+  rt.advance(5000)
+  let _ = rt.run_ready()
+  lw_must(core.auth.workspace_auth_gen(LW_WS) != gen, "the taking in moved the workspace's authGen")
+  let fr = lw_frames(core)
+  lw_must(lw_ok(lw_frame(fr, 1)), "answered joined: " + base_codec::json_stringify(lw_frame(fr, 1).unwrap_or(base_codec::json_null())))
+  match store::get_workspace_pref(core.db, other, "memberships:" + other + "/" + sid) {
+    sql::SqlResult::Ok(Some(t)) => lw_must(t.contains(LW_WS), "kept: " + t)
+    _ => lw_must(false, "what it says of its workspaces kept")
+  }
+}

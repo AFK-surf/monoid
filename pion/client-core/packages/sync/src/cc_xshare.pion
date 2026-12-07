@@ -807,9 +807,12 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
         return
       }
     }
-    // What it says now, into its thread as held: the chat shows it without reading it again.
+    // What it says now, into its thread as held: the chat shows it without reading it again. (An answer to a sharing
+    // asked again since says what was, not what is asked now: the later one's says it.)
     match thread {
-      Some(th) => self.xshare_put_thread(station, th, base_codec::json_get(answer, "xshare").unwrap_or(base_codec::json_null()))
+      Some(th) => if self.xshare.last_seq.get(key) == Some(seq) {
+        self.xshare_put_thread(station, th, base_codec::json_get(answer, "xshare").unwrap_or(base_codec::json_null()))
+      }
       None => ()
     }
     // Each workspace newly given it trusts the chat's station, told through one of its own that answers.

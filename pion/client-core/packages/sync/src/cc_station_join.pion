@@ -143,6 +143,21 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
     }
     None
   }
+  // (after the station was taken into the joined workspace's lock: that taking moves the joined workspace's `authGen`
+  // itself, so it is the one thing not held to what it was asked under; every other still is)
+  let after_take_in = fn() -> Option[protocol::CoreError] {
+    match signed_in() {
+      Some(e) => return Some(e)
+      None => ()
+    }
+    if self.membership.has_pending_auth_confirm(ws) || src.membership.has_pending_auth_confirm(home) {
+      return Some(ClientCore::pending_confirm_err())
+    }
+    if src.auth.workspace_auth_gen(home) != src_gen {
+      return Some(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") })
+    }
+    None
+  }
   let enroll = fn(person : Option[String]) -> Unit {
     let path = "/v1/workspaces/" + present::encode_uri_component(ws) + (if tasks { "/rigs/enrollments" } else { "/enrollments" })
     exec(sub, "POST", path, Some(base_codec::json_obj([("name", base_codec::json_str(name))])), false, fn() -> Bool { stands().is_none() }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
@@ -203,9 +218,9 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
             // (taken into that lock where this device may sign it in; else that workspace's owner confirms it by its code)
             if lock_head.is_some() && !tasks {
               self.join_take_in(ws, sub, sid, fn() -> Unit {
-                match stands() {
+                match after_take_in() {
                   Some(e) => fail(e)
-                  None => self.joined(id, src, st, home, ws, said, epoch, src_epoch, stands)
+                  None => self.joined(id, src, st, home, ws, said, epoch, src_epoch, after_take_in)
                 }
               })
             } else {
