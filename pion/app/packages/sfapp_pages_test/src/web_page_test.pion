@@ -1324,3 +1324,62 @@ test "web page: on Windows with the page's focus its own, Ctrl+L, Ctrl+R and Ctr
   wpt_check(t.window_acts().is_empty(), "never the app's window")
   wpt_check(!wpt_tabs().0.contains(tab), "its tab let go of")
 }
+
+///|
+/// What is written in chat `r`'s draft now.
+fn wpt_draft(r : sfbase::ChatRef) -> String {
+  match wpt_src.v {
+    Some(src) => sfbase::writing(src, r.station + ":" + r.session).field.text()
+    Option::None => ""
+  }
+}
+
+///|
+test "web page: one chat's tab in a window of its own; another chat tapping the address opens its own page, each quoting into its own draft (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  let a_id = wpt_at().id
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  wpt_settle(t)
+  let wid = t.windows_beside()[0].0
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" }
+  sfbase::open_chat(other)
+  wpt_settle(t)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let b_tabs = match wpt_src.v { Some(src) => sfdesk::side_now(src, other); None => ([], "") }
+  let b_id = match sfbase::web_tab_parse(b_tabs.1) { Some((id, _, _)) => id; None => "" }
+  wpt_check(b_id != "" && b_id != a_id, "the other chat's own page: " + b_tabs.1)
+  wpt_check(wpt_opened(t) == 2 && t.windows_beside().length() == 1, "a view each, one window")
+  t.click(.Button, label=sf::t("web-pages.webPage.quote"))
+  wpt_settle(t)
+  wpt_check(wpt_tap_in(t, wid, sf::t("web-pages.webPage.quote")), "its window's 引用到对话")
+  wpt_settle(t)
+  wpt_check(wpt_draft(other) == wpt_url, "into the other chat's draft: " + wpt_draft(other))
+  // (its chat's composer not shown: waiting for it there, none for the other's)
+  let waiting = sfbase::draft_waiting("ws1/st1:s-c1")
+  wpt_check(waiting.length() == 1 && (match waiting[0] { sfbase::Given::Followed(w) => w == wpt_url; _ => false }), "into its own chat's draft")
+  wpt_check(sfbase::draft_waiting("ws1/st1:s-c2").is_empty(), "nothing more into the other's")
+}
+
+///|
+test "web page: its account signed out and in again, its tab is never opened again by itself; tapped anew, a page of its own (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let tab = wpt_tab_took()
+  let old = wpt_at().id
+  sfbase::accounts_subs_sync([])
+  sfbase::web_sessions_owner_left("acct-a")
+  wpt_settle(t)
+  wpt_owned(t)
+  wpt_settle(t)
+  wpt_check(wpt_tabs().1 == tab && !sfbase::web_session_held(old), "its tab not opened again")
+  wpt_check(wpt_opened(t) == 1, "nothing loaded: \{wpt_opened(t)}")
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  wpt_check(wpt_at().id != old && sfbase::web_session_held(wpt_at().id) && wpt_opened(t) == 2, "a page of its own")
+}

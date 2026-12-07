@@ -34,3 +34,33 @@ test "chat_tabs: a web tab is kept, opened last and closed like any other" {
   let now = base_codec::json_stringify(tabs_of(k, agents, false, None))
   ctw_must(now == "{\"open\":[\"a1\"," + base_codec::json_stringify(base_codec::Json::Str(web)) + "],\"shown\":" + base_codec::json_stringify(base_codec::Json::Str(web)) + "}", now)
 }
+
+test "chat_tabs: a web tab closed is never kept to reopen; another account's left as it is by closing others or all" {
+  let web = "web:[\"web-3\",\"https://a.b/x\",\"acct-a\"]"
+  let theirs = "web:[\"web-9\",\"https://a.b/secret\",\"acct-b\"]"
+  let agents = [
+    base_codec::Json::Obj([("session", base_codec::Json::Obj([("key", base_codec::Json::Str("a1"))])), ("jobs", base_codec::Json::Arr([]))]),
+  ]
+  let kept_of = fn(tabs : Array[String]) -> Option[base_codec::Json] {
+    let js : Array[base_codec::Json] = []
+    for t in tabs {
+      js.push(base_codec::Json::Str(t))
+    }
+    Some(base_codec::Json::Obj([("tabs", base_codec::Json::Arr(js)), ("active", base_codec::Json::Str("a1"))]))
+  }
+  let ch = fn(action : String, tab : Option[String], owner : Option[String]) -> TabsChange {
+    TabsChange::{ action, tab, auto: true, was: None, to: None, owner }
+  }
+  let say = fn(j : Option[base_codec::Json]) -> String {
+    match j {
+      Some(v) => base_codec::json_stringify(v)
+      None => "null"
+    }
+  }
+  let closed = say(tabs_changed(kept_of(["a1", web]), agents, false, None, ch("close", Some(web), None)))
+  ctw_must(closed == "{\"tabs\":[\"a1\"],\"active\":\"a1\"}", "closed: " + closed)
+  let cleared = say(tabs_changed(kept_of(["a1", theirs, web, "jobs"]), agents, false, None, ch("clear", None, Some("acct-a"))))
+  ctw_must(cleared == "{\"tabs\":[" + base_codec::json_stringify(base_codec::Json::Str(theirs)) + "],\"active\":\"a1\",\"closed\":[{\"tabs\":[\"a1\",\"jobs\"],\"at\":0,\"active\":\"a1\"}]}", "cleared: " + cleared)
+  let others = say(tabs_changed(kept_of(["a1", theirs, web, "jobs"]), agents, false, None, ch("closeOthers", Some("a1"), Some("acct-a"))))
+  ctw_must(others == "{\"tabs\":[\"a1\"," + base_codec::json_stringify(base_codec::Json::Str(theirs)) + "],\"active\":\"a1\",\"closed\":[{\"tabs\":[\"jobs\"],\"at\":1}]}", "others: " + others)
+}

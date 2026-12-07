@@ -638,13 +638,12 @@ fn web_window_of(at : WebPageAt) -> Option[Int] {
     Option::None => ()
   }
   match web_tab_windows.get(at.id) {
-    Some(wid) => return Some(wid)
+    Some((wid, _)) => return Some(wid)
     Option::None => ()
   }
-  if web_drawn_by(at.id) > 0 {
-    Some(0)
-  } else {
-    Option::None
+  match web_drawn_in.get(at.id) {
+    Some(ws) if ws.length() > 0 => Some(ws[ws.length() - 1])
+    _ => Option::None
   }
 }
 
@@ -731,7 +730,7 @@ pub fn web_sessions_owner_left(who : String) -> Unit {
     web_order_drop(s.at.id)
     // (a side tab's window of its own: closed, its tab let go of as it goes)
     match web_tab_windows.get(s.at.id) {
-      Some(wid) => ui::window_close_here(wid)
+      Some((wid, _)) => ui::window_close_here(wid)
       Option::None => ()
     }
     match signals::untracked(fn() { window_showing(.WebPage(s.at)) }) {
@@ -751,6 +750,7 @@ pub fn web_sessions_owner_left(who : String) -> Unit {
     }
   }
   for id in mine {
+    web_revoked_ids.set(id, true)
     web_forget(id)
   }
   ui::browser_drop_partition(web_partition(who))
@@ -842,11 +842,6 @@ pub fn open_web_page(url : String, owner : String, epoch? : Int) -> Bool {
   let epoch = match epoch {
     Some(e) => e
     None => web_owner_epoch(owner)
-  }
-  // (a side tab's page in a window of its own: that window to the front)
-  match web_tab_window_at(url, owner) {
-    Some(wid) => if ui::window_front_here(wid) { return true }
-    Option::None => ()
   }
   // (a page of the stack's in a window of its own: that window to the front)
   match web_page_held_at(url, owner=owner) {
@@ -946,9 +941,13 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
 /// Page `at` left the app's stack (sfapp's pages_left) or its window closed (window_page_released): its view let go
 /// of, unless a window of this run draws it or the stack has it still.
 pub fn web_page_left(at : WebPageAt) -> Unit {
-  guard web_sessions.get(at.id) is Some(s) else { return }
   let p : Page = .WebPage(at)
   if signals::untracked(fn() { window_showing(p) }) is Some(_) || web_page_depth(p) >= 0 || web_tabs_holding.contains(at.id) {
+    return
+  }
+  // (let go of while nothing drew it already: what is kept of it forgotten)
+  guard web_sessions.get(at.id) is Some(s) else {
+    web_forget(at.id)
     return
   }
   web_sessions.remove(at.id)
@@ -978,6 +977,8 @@ pub fn web_pages_reset() -> Unit {
   web_last_urls.clear()
   web_chats.clear()
   web_owners.clear()
+  web_revoked_ids.clear()
+  web_drawn_in.clear()
   web_tab_windows.clear()
   web_session_count.v = 0
   web_run_mark.v = ""
@@ -1005,6 +1006,15 @@ let web_tab_ats : collections::OrderedMap[String, WebPageAt] = collections::orde
 let web_drawn : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
 ///|
+/// The windows each page is drawn in now, by id, the last drawn last (web_session_drawn).
+let web_drawn_in : collections::OrderedMap[String, Array[Int]] = collections::ordered_map_new()
+
+///|
+/// The pages of sign-ins that ended, by id: a side tab of one never opened again, the same account signed in again
+/// too (a link tapped anew opens a page of its own).
+let web_revoked_ids : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
+///|
 /// The pages held, by id, the one drawn or opened last at the end.
 let web_order : Array[String] = []
 
@@ -1019,6 +1029,7 @@ let web_owners : collections::OrderedMap[String, String] = collections::ordered_
 ///|
 /// What is kept of page `id` beside its view forgotten: where it was, its chat, its tab's first opening.
 fn web_forget(id : String) -> Unit {
+  web_tabs_holding.remove(id)
   web_last_urls.remove(id)
   web_chats.remove(id)
   web_tab_ats.remove(id)
@@ -1093,6 +1104,9 @@ pub fn web_tab_adopt(at : WebPageAt) -> Unit {
 /// now, of that account's sign-in now; None for an address the app's browser does not open, an account not known, or an
 /// id another page has.
 pub fn web_tab_at(id : String, url : String, owner : String) -> Option[WebPageAt] {
+  if web_revoked_ids.contains(id) {
+    return Option::None
+  }
   match web_tab_ats.get(id) {
     Some(a) => if a.url == url && a.owner == owner { Some(a) } else { Option::None }
     Option::None => {
@@ -1139,8 +1153,27 @@ pub fn web_tab_left(id : String) -> Unit {
 /// Page `id` drawn by node `n` while it lives: never let go of meanwhile (web_sessions_trim), the last used.
 pub fn web_session_drawn(n : view::View, id : String) -> Unit {
   web_drawn.set(id, web_drawn.get(id).unwrap_or(0) + 1)
+  // (the window it is drawn in, as the node is made: where its asks to leave by are asked, web_window_of)
+  let wid = ui::current_window_id()
+  match web_drawn_in.get(id) {
+    Some(ws) => ws.push(wid)
+    Option::None => web_drawn_in.set(id, [wid])
+  }
   web_used(id)
   n.owns(fn() {
+    match web_drawn_in.get(id) {
+      Some(ws) =>
+      match collections::arr_search(ws, wid) {
+        Some(i) => {
+          collections::arr_remove(ws, i) |> ignore
+          if ws.is_empty() {
+            web_drawn_in.remove(id)
+          }
+        }
+        Option::None => ()
+      }
+      Option::None => ()
+    }
     match web_drawn.get(id) {
       Some(c) if c > 1 => web_drawn.set(id, c - 1)
       _ => {
@@ -1377,17 +1410,18 @@ pub fn web_held_title(id : String) -> String {
 }
 
 ///|
-/// The window of its own each side tab's page is in, by id (web_tab_window_is).
-let web_tab_windows : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+/// The window of its own each side tab's page is in and the chat (its key) the tab is of, by id (web_tab_window_is).
+let web_tab_windows : collections::OrderedMap[String, (Int, String)] = collections::ordered_map_new()
 
 ///|
-/// Side tab page `id` in window `wid` (a window of its own) while node `n` lives: closed as its account leaves
-/// (web_sessions_owner_left).
-pub fn web_tab_window_is(n : view::View, id : String, wid : Int) -> Unit {
-  web_tab_windows.set(id, wid)
+/// Side tab page `id` of chat `chat` (its key) in window `wid` (a window of its own) while node `n` lives: closed as its
+/// account leaves (web_sessions_owner_left).
+pub fn web_tab_window_is(n : view::View, id : String, wid : Int, chat : String) -> Unit {
+  web_tab_windows.set(id, (wid, chat))
   n.owns(fn() {
-    if web_tab_windows.get(id) == Some(wid) {
-      web_tab_windows.remove(id)
+    match web_tab_windows.get(id) {
+      Some((w, _)) if w == wid => web_tab_windows.remove(id)
+      _ => ()
     }
   })
   |> ignore
@@ -1414,12 +1448,13 @@ pub fn web_session_revive(at : WebPageAt) -> Unit {
 }
 
 ///|
-/// The window of its own a side tab's page held for account `owner` at `url` (web_url_key's same page) is in now.
-pub fn web_tab_window_at(url : String, owner : String) -> Option[Int] {
+/// The window of its own chat `chat`'s (its key) side tab's page held for account `owner` at `url` (web_url_key's same
+/// page) is in now: another chat's never.
+pub fn web_tab_window_at(url : String, owner : String, chat : String) -> Option[Int] {
   let key = web_url_key(url)
   for s in web_sessions.values() {
     match web_tab_windows.get(s.at.id) {
-      Some(wid) if s.at.owner == owner && web_url_key(signals::untracked(fn() { s.view.page_at().0 })) == key => return Some(wid)
+      Some((wid, c)) if c == chat && s.at.owner == owner && web_url_key(signals::untracked(fn() { s.view.page_at().0 })) == key => return Some(wid)
       _ => ()
     }
   }

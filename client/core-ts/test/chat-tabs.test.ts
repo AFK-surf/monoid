@@ -44,7 +44,19 @@ test("a_page_of_the_open_web_is_kept_beside_the_chat_by_its_id_its_http_address_
   const kept = { tabs: ["a1", WEB, 'web:["w","file:///etc/passwd","acct-a"]', 'web:["w2","https://example.com"]'], active: WEB };
   assert.deepEqual(tabsOf(kept, AGENTS, false, null), { open: ["a1", WEB], shown: WEB });
   assert.deepEqual(changed({ tabs: ["a1"] }, AGENTS, false, null, open(WEB)), { tabs: ["a1", WEB], active: WEB });
-  assert.deepEqual(changed(kept, AGENTS, false, null, close(WEB)), { tabs: ["a1"], active: "a1", closed: [{ tabs: [WEB], at: 1, active: WEB }] });
+  // Closed: gone, never kept to be reopened.
+  assert.deepEqual(changed(kept, AGENTS, false, null, close(WEB)), { tabs: ["a1"], active: "a1" });
+  assert.deepEqual(changed({ tabs: ["a1", WEB, "jobs"], active: WEB }, AGENTS, false, null, { action: "clear", tab: null, auto: true }), { tabs: [], active: WEB, closed: [{ tabs: ["a1", "jobs"], at: 0 }] });
+  // Another account's, hidden for `owner`: left as it is by closing others, to the right or all.
+  const THEIRS = `web:${JSON.stringify(["web-9", "https://example.com/secret", "acct-b"])}`;
+  const both = { tabs: ["a1", THEIRS, WEB, "jobs"], active: "a1" };
+  const mine = { auto: true, owner: "acct-a" };
+  assert.deepEqual(changed(both, AGENTS, false, null, { action: "clear", tab: null, ...mine }), { tabs: [THEIRS], active: "a1", closed: [{ tabs: ["a1", "jobs"], at: 0, active: "a1" }] });
+  assert.deepEqual(changed(both, AGENTS, false, null, { action: "closeOthers", tab: "a1", ...mine }), { tabs: ["a1", THEIRS], active: "a1", closed: [{ tabs: ["jobs"], at: 1 }] });
+  assert.deepEqual(changed(both, AGENTS, false, null, { action: "closeRight", tab: "a1", ...mine }), { tabs: ["a1", THEIRS], active: "a1", closed: [{ tabs: ["jobs"], at: 1 }] });
+  assert.deepEqual(changed({ tabs: ["a1", THEIRS], active: "a1" }, AGENTS, false, null, { action: "closeRight", tab: "a1", ...mine }), null);
+  // No owner said (an older client): as before, all of them.
+  assert.deepEqual(changed(both, AGENTS, false, null, { action: "closeOthers", tab: "a1", auto: true }), { tabs: ["a1"], active: "a1", closed: [{ tabs: ["jobs"], at: 1 }] });
 });
 
 test("an_agents_history_opens_after_the_histories_open_and_anything_else_last", () => {

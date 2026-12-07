@@ -3634,7 +3634,7 @@ test("Sub-suite 21: findGo, relayView, mentionView, commands.find, chat tabs and
     const noChat = rng.next() < 0.3;
     const session = rng.next() < 0.4 ? null : rng.pick(["s1", "s4"]);
     const action = rng.pick(ACTIONS_T);
-    const change = { action, tab: action === "clear" || action === "reopen" ? null : rng.pick(TABS), auto: rng.next() < 0.7, ...(action === "replace" ? { was: rng.pick(TABS) } : {}), ...(action === "move" ? { to: rng.int(0, 8) } : {}) };
+    const change = { action, tab: action === "clear" || action === "reopen" ? null : rng.pick(TABS), auto: rng.next() < 0.7, ...(action === "replace" ? { was: rng.pick(TABS) } : {}), ...(action === "move" ? { to: rng.int(0, 8) } : {}), ...(rng.next() < 0.5 ? { owner: rng.pick(["acct-a", "acct-b", ""]) } : {}) };
     const args = { kept: kept ?? null, agents, noChat, session };
     assertExact(tabs.tabsOf(kept, agents, noChat, session), await rpc.call("tabs.of", args), `tabsOf ${JSON.stringify(args)}`);
     assertExact(tabs.changed(kept, agents, noChat, session, change) ?? null, await rpc.call("tabs.changed", { ...args, change }), `changed ${JSON.stringify({ ...args, change })}`);

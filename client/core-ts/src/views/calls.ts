@@ -946,6 +946,7 @@ export class ViewCalls {
             auto: c.auto,
             ...(c.was !== undefined ? { was: c.was } : {}),
             ...(c.to !== undefined ? { to: c.to } : {}),
+            ...(c.owner !== undefined ? { owner: c.owner } : {}),
           });
           if (next !== null) prefs.set(inner.data, { chatTabs: { [c.chat]: next } }, false, inner.host.nowMs());
           return null;
