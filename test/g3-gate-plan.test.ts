@@ -98,7 +98,9 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   const base = job("check-base");
   assert.match(base, /STILLFAIL_CHECK_PART: station core/);
   assert.match(base, /uses: \.\/\.github\/actions\/natives\n/);
-  assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives\.result\) \}\}/);
+  assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-build-linux\.result\) && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-readers-linux\.result\) \}\}/);
+  const baseNeeds = /needs: \[([^\]]+)\]/.exec(base)![1]!.split(",").map((s) => s.trim());
+  assert.deepEqual(baseNeeds, ["plan", "natives-build-linux", "natives-readers-linux"]);
   // (a branch's natives: what station=true wants of Linux, and the runner and mesh always)
   const want = /if grep -qE '\^station=true\$' "\$RUNNER_TEMP\/plan"; then\n\s+want="\$want ([^"]+)"/.exec(pipeline);
   assert.ok(want, "plan's natives step wants the station's parts when station=true");
