@@ -16,6 +16,7 @@ import { FakeDriver } from "./hub-fakes.ts";
 import { REFERENCE } from "./reference.ts";
 
 function setup() {
+  const prevTestHost = process.env.STILLFAIL_TEST_HOST;
   const data = mkdtempSync(join(tmpdir(), "s1a-cond-"));
   const config = hubConfig({ profiles: [{ id: "cc", runtime: "claude", home: "homes/cc", models: ["opus"] }] }, data);
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
@@ -62,11 +63,17 @@ function setup() {
     return admin.handle(req);
   };
   const close = async () => {
-    await hub.shutdown();
-    readers.close();
-    store.close();
-    rmSync(data, { recursive: true, force: true });
+    try {
+      await hub.shutdown();
+      readers.close();
+      store.close();
+      rmSync(data, { recursive: true, force: true });
+    } finally {
+      if (prevTestHost === undefined) delete process.env.STILLFAIL_TEST_HOST;
+      else process.env.STILLFAIL_TEST_HOST = prevTestHost;
+    }
   };
+  process.env.STILLFAIL_TEST_HOST = "1";
   return { store, handle, close, alice };
 }
 
