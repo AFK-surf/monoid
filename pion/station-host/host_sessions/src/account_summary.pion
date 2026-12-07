@@ -243,7 +243,8 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
     for runtime in resolved_profile_runtimes(entry) {
       if has_name(off,runtime) { continue }
       let prof = match parse_profile_config(cfg,owner.data,id,runtime) { Ok(p) => p; Err(_) => continue }
-      let health = candidate_health_at(db,id,Some(owner),now_ms)
+      let account = resolve_account_key(db,prof)
+      let health = candidate_health_at(db,id,Some(owner),now_ms,account_key=account)
       if health.spent || station_drivers::quota_unavailable(health) { continue }
       match health.check { Some(check) if check.state == "login" || check.state == "failed" => continue; _ => () }
       let quota = station_drivers::quota_for_model(health.quota,prof.model)
@@ -257,7 +258,6 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
         (None,Some(b)) => Some(b)
         (None,None) => None
       }
-      let account = resolve_account_key(db,prof)
       out.push(UsableAccount::{
         entry:entry,prof:prof,runtime:runtime,account:account,cap:if station_drivers::billed_per_use(prof) { None } else { cap },
         active:loads.get(account_of(runtime,account)).unwrap_or(0),models:models,disabled:profile_models_off(prof),
@@ -351,5 +351,5 @@ fn Remoting::account_summary_tick(self : Remoting, w : World, owner : TurnOwner)
   if ACCOUNT_SUMMARY_DUE.load() == 0 { return }
   ACCOUNT_SUMMARY_DUE.store(0)
   let plane = match self.plane { Some(p) => p; None => return }
-  match account_summaries_text(Some(w),self.db,owner,clock_now_ms(w)) { Some(said) => { let _ = plane.set_host_account_summary(said) }; None => account_summary_due() }
+  match account_summaries_text(Some(w),self.db,owner,owner.wall_ms(w)) { Some(said) => { let _ = plane.set_host_account_summary(said) }; None => account_summary_due() }
 }
