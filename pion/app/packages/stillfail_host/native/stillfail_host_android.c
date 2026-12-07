@@ -961,8 +961,19 @@ static int host_android_is(const void *what, int64_t len, const char *word) {
 
 /* The app's `host_tell` (`stillfail_host_glue.c` sets it): the core's switch answered here (`core_mode_*`), the UI's
  * `boot_ready` heard here too, everything else (and `boot_ready`) to `dev.mbui.Reports` as before. */
+/* (STILLFAIL_CORE_RUNTIME chose with nothing read: where the switch is kept found now, from the UI's thread, so the
+ * settings' switch still keeps the next start's choice) */
+static void host_android_core_mode_place(void) {
+  if (!core_mode_rt_needs_place()) return;
+  const char *dir = stillfail_host_android_data_dir();
+  char *build = host_android_build();
+  core_mode_rt_place(dir, build);
+  free(build);
+}
+
 int64_t stillfail_host_android_dual_tell(const void *what, int64_t what_len, const void *a, int64_t a_len, const void *b,
                                          int64_t b_len, int64_t n, int64_t m) {
+  if (what_len > 10 && memcmp(what, "core_mode_", 10) == 0) host_android_core_mode_place();
   if (host_android_is(what, what_len, "boot_ready")) {
     core_mode_rt_boot_ready();
   } else if (host_android_is(what, what_len, "core_mode_supported")) {
@@ -981,6 +992,7 @@ int64_t stillfail_host_android_dual_tell(const void *what, int64_t what_len, con
 /* The app's `host_detail`: this build's fallback to Hermes (`core_mode_fallback`, JSON), malloc'd; NULL none. */
 char *stillfail_host_android_dual_detail(const void *what, int64_t what_len) {
   if (!host_android_is(what, what_len, "core_mode_fallback")) return NULL;
+  host_android_core_mode_place();
   char buf[192];
   return core_mode_rt_fallback(buf, sizeof buf) > 0 ? strdup(buf) : NULL;
 }

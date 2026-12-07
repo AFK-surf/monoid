@@ -88,6 +88,10 @@ int core_mode_parse(const char *buf, size_t len, core_mode_state *out) {
       if (vn != 1 || (v[0] != '0' && v[0] != '1')) return -1;
       if (line[0] == 'p') s.pending = v[0] == '1';
       else s.notice_shown = v[0] == '1';
+    } else if (core_mode_is(line, kn, "pending_ver")) {
+      if (!core_mode_ver_ok(v, vn)) return -1;
+      memcpy(s.pending_ver, v, vn);
+      s.pending_ver[vn] = '\0';
     } else if (core_mode_is(line, kn, "fallback_ver")) {
       if (!core_mode_ver_ok(v, vn)) return -1;
       memcpy(s.fallback_ver, v, vn);
@@ -107,9 +111,11 @@ int core_mode_parse(const char *buf, size_t len, core_mode_state *out) {
 
 int core_mode_format(const core_mode_state *s, char *buf, size_t cap) {
   size_t vn = strnlen(s->fallback_ver, CORE_MODE_VER_MAX);
-  if (!core_mode_ver_ok(s->fallback_ver, vn)) return -1;
-  int n = snprintf(buf, cap, "want=%s\npending=%d\nfallback_ver=%s\nfallback_reason=%s\nnotice_shown=%d\n",
-                   core_mode_want_name(s->want), s->pending ? 1 : 0, s->fallback_ver,
+  size_t pn = strnlen(s->pending_ver, CORE_MODE_VER_MAX);
+  if (!core_mode_ver_ok(s->fallback_ver, vn) || !core_mode_ver_ok(s->pending_ver, pn)) return -1;
+  int n = snprintf(buf, cap,
+                   "want=%s\npending=%d\npending_ver=%s\nfallback_ver=%s\nfallback_reason=%s\nnotice_shown=%d\n",
+                   core_mode_want_name(s->want), s->pending ? 1 : 0, s->pending_ver, s->fallback_ver,
                    core_mode_reason_name(s->fallback_reason), s->notice_shown ? 1 : 0);
   return n < 0 || (size_t)n >= cap ? -1 : n;
 }
@@ -236,11 +242,21 @@ static int core_mode_desired(const core_mode_state *s, int is_beta) {
   return s->want == CORE_WANT_PION || (s->want == CORE_WANT_DEFAULT && is_beta);
 }
 
+static void core_mode_pend(core_mode_state *s, const char *build) {
+  s->pending = 1;
+  snprintf(s->pending_ver, sizeof s->pending_ver, "%s", build);
+}
+
+static void core_mode_unpend(core_mode_state *s) {
+  s->pending = 0;
+  s->pending_ver[0] = '\0';
+}
+
 /* (this build fell back: kept so, `pending` cleared, the person to be told; a switch turned on shown off) */
 static void core_mode_fall(core_mode_state *s, const char *build, core_reason why) {
   snprintf(s->fallback_ver, sizeof s->fallback_ver, "%s", build);
   s->fallback_reason = why;
-  s->pending = 0;
+  core_mode_unpend(s);
   s->notice_shown = 0;
   if (s->want == CORE_WANT_PION) s->want = CORE_WANT_TS;
 }
@@ -264,14 +280,23 @@ core_engine core_mode_decide(const char *dir, const char *build, int is_beta, co
     (void)core_mode_store(dir, &s);
     return CORE_ENGINE_TS;
   }
-  if (!core_mode_desired(&s, is_beta) || strcmp(s.fallback_ver, build) == 0) return CORE_ENGINE_TS;
-  if (s.pending) {
+  if (!core_mode_desired(&s, is_beta) || strcmp(s.fallback_ver, build) == 0) {
+    /* (a `pending` left as the switch was turned off, the process gone before healthy: no crash of what runs now,
+     * never one later as the switch is turned on again) */
+    if (s.pending) {
+      core_mode_unpend(&s);
+      (void)core_mode_store(dir, &s);
+    }
+    return CORE_ENGINE_TS;
+  }
+  if (s.pending && (s.pending_ver[0] == '\0' || strcmp(s.pending_ver, build) == 0)) {
     /* (the last process's Pion core never became healthy and did not stop: it died) */
     core_mode_fall(&s, build, CORE_REASON_CRASH);
     (void)core_mode_store(dir, &s);
     return CORE_ENGINE_TS;
   }
-  s.pending = 1;
+  /* (none left, or another build's, which says nothing of this one: this build tries) */
+  core_mode_pend(&s, build);
   return core_mode_store(dir, &s) == 0 ? CORE_ENGINE_PION : CORE_ENGINE_TS;
 }
 
@@ -314,6 +339,7 @@ static int core_mode_rt_load(core_mode_state *s) { return core_mode_load(R.dir, 
 static void core_mode_rt_fall(core_reason why) {
   core_mode_state s;
   R.done = 1;
+  if (R.thread_up) pthread_cond_signal(&R.wake);
   R.armed = 0;
   R.pending_on = 0;
   if (core_mode_rt_load(&s) != 0) return;
@@ -325,10 +351,11 @@ static void core_mode_rt_fall(core_reason why) {
 static void core_mode_rt_commit(void) {
   core_mode_state s;
   R.done = 1;
+  if (R.thread_up) pthread_cond_signal(&R.wake);
   R.armed = 0;
   R.pending_on = 0;
   if (core_mode_rt_load(&s) != 0) return;
-  s.pending = 0;
+  core_mode_unpend(&s);
   s.fallback_ver[0] = '\0';
   s.fallback_reason = CORE_REASON_NONE;
   (void)core_mode_store(R.dir, &s);
@@ -368,6 +395,13 @@ static void *core_mode_rt_watch(void *unused) {
   pthread_mutex_lock(&R.lock);
   while (!R.quit) {
     int64_t next = core_mode_rt_tick_locked(core_mode_now());
+    if (next < 0 && R.done) {
+      /* (healthy or fallen back: nothing more is watched this process, the thread goes, detached as nobody joins it;
+       * one told to quit is joined instead) */
+      R.thread_up = 0;
+      pthread_detach(pthread_self());
+      break;
+    }
     if (next < 0) {
       pthread_cond_wait(&R.wake, &R.lock);
       continue;
@@ -430,6 +464,20 @@ core_engine core_mode_rt_choose(const char *dir, const char *build, int is_beta,
   return e;
 }
 
+void core_mode_rt_place(const char *dir, const char *build) {
+  pthread_mutex_lock(&R.lock);
+  if (!R.dir[0] && dir) snprintf(R.dir, sizeof R.dir, "%s", dir);
+  if (!R.build[0] && build && core_mode_ver_ok(build, strlen(build))) snprintf(R.build, sizeof R.build, "%s", build);
+  pthread_mutex_unlock(&R.lock);
+}
+
+int core_mode_rt_needs_place(void) {
+  pthread_mutex_lock(&R.lock);
+  int needs = R.forced && (!R.dir[0] || !R.build[0]);
+  pthread_mutex_unlock(&R.lock);
+  return needs;
+}
+
 int core_mode_rt_engine(void) {
   pthread_mutex_lock(&R.lock);
   int e = R.chosen;
@@ -444,7 +492,7 @@ void core_mode_rt_pion_started(int foreground) {
       /* (started again after a clean stop: died before healthy, the next process falls back) */
       core_mode_state s;
       if (core_mode_rt_load(&s) == 0) {
-        s.pending = 1;
+        core_mode_pend(&s, R.build);
         R.pending_on = core_mode_store(R.dir, &s) == 0;
       }
     }
@@ -481,7 +529,7 @@ void core_mode_rt_stopped(void) {
     if (R.pending_on) {
       core_mode_state s;
       if (core_mode_rt_load(&s) == 0) {
-        s.pending = 0;
+        core_mode_unpend(&s);
         if (core_mode_store(R.dir, &s) == 0) R.pending_on = 0;
       }
     }
@@ -498,7 +546,8 @@ int core_mode_rt_status(void) {
   if (R.dir[0] && core_mode_rt_load(&s) == 0) {
     int fell = R.build[0] && strcmp(s.fallback_ver, R.build) == 0;
     if (fell) bits |= CORE_MODE_FELL_BACK;
-    if (fell && !s.notice_shown) bits |= CORE_MODE_NOTICE;
+    /* (told only where Hermes runs for it: a process whose Pion core fell back as it ran runs on till restarted) */
+    if (fell && !s.notice_shown && R.chosen == CORE_ENGINE_TS) bits |= CORE_MODE_NOTICE;
     if (core_mode_desired(&s, R.is_beta) && !fell) bits |= CORE_MODE_ON;
   }
   pthread_mutex_unlock(&R.lock);
@@ -511,8 +560,10 @@ int core_mode_rt_set(int on) {
   core_mode_state s;
   if (R.dir[0] && core_mode_rt_load(&s) == 0) {
     if (on) {
-      /* (turned on again: this build tried again, its fallback said) */
+      /* (turned on again: this build tried again, its fallback said; a `pending` not this process's own running Pion
+       * core's is no crash of the next start's) */
       s.want = CORE_WANT_PION;
+      if (!R.pending_on) core_mode_unpend(&s);
       s.fallback_ver[0] = '\0';
       s.fallback_reason = CORE_REASON_NONE;
       s.notice_shown = 1;

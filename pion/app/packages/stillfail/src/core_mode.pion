@@ -27,7 +27,9 @@ fn core_mode_boot_ready() -> Unit {
   if signals::untracked(fn() { sfbase::core_mode_host.get() }) is Option::None {
     return
   }
-  if sfbase::core_mode_notice(host_tell("core_mode_status", "", "", 0, 0)) {
+  let bits = host_tell("core_mode_status", "", "", 0, 0)
+  // (said only where Hermes runs for it: a Pion core that fell back as it ran runs on till the app starts again)
+  if sfbase::core_mode_notice(bits) && !sfbase::core_mode_active_pion(bits) {
     // (said as the frame that is up ends: never from inside its build)
     ui::after_frame(fn() { sfbase::toast_later(sfbase::tr("web-pages.coreMode.notice")) })
     let fallback = host_detail("core_mode_fallback")

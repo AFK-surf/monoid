@@ -57,7 +57,8 @@ RELEASE_DIR=${RELEASE_DIR:-$C/release}
 # with Hermes to fall back to: pion/app/native/core_mode_switch.h); STILLFAIL_CORE=dual names that APK alone (build).
 CORE=${STILLFAIL_CORE:-ts}
 case $CORE in ts | pion | dual) ;; *) echo "beta: STILLFAIL_CORE is ts, pion or dual, not $CORE" >&2; exit 1 ;; esac
-[ "$CORE" != dual ] || [ "${1:-}" = build ] || { echo "beta: STILLFAIL_CORE=dual is Android's alone (build), not ${1:-nothing}" >&2; exit 1; }
+# (and what the APK is packed with: tools)
+case "$CORE:${1:-}" in dual:build | dual:tools | ts:* | pion:*) ;; *) echo "beta: STILLFAIL_CORE=dual is Android's alone (build, tools), not ${1:-nothing}" >&2; exit 1 ;; esac
 ANDROID_CORE=dual
 [ "$CORE" != pion ] || ANDROID_CORE=pion
 [ "$CORE" != pion ] || RELEASE_DIR=${RELEASE_DIR%/}-pion

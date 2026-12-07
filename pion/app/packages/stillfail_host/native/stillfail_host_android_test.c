@@ -1523,13 +1523,24 @@ int main(void) {
     assert(g_h_start_alone == 1 && g_core_starts == 0);
     fk_delete_local_ref(&g_fake_env, cloud_d7);
 
-    /* D8. STILLFAIL_CORE_RUNTIME=ts: Hermes on a beta, nothing read or written */
+    /* D8. STILLFAIL_CORE_RUNTIME=ts: Hermes on a beta, nothing read or written as it is chosen; the settings' switch
+     *     still kept (its place found as the settings first ask) */
     snprintf(dd, sizeof dd, "%s/dual-env", base);
     dual_process(dd, 1);
     assert(setenv("STILLFAIL_CORE_RUNTIME", "ts", 1) == 0);
     jstring cloud_d8 = fk_string("https://app.youdid.wtf");
     assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud_d8, JNI_TRUE) == JNI_TRUE);
     assert(g_h_start_alone == 1 && g_build_calls == 0);
+    {
+      struct stat st8;
+      char f8[700];
+      snprintf(f8, sizeof f8, "%s/core_mode", dd);
+      assert(stat(f8, &st8) != 0);
+    }
+    assert(dual_tell("core_mode_status", 0) == (CORE_MODE_SUPPORTED | CORE_MODE_FORCED | CORE_MODE_ON));
+    assert(g_build_calls == 1);
+    assert(dual_tell("core_mode_set", 0) == 1);
+    assert(dual_kept(dd).want == CORE_WANT_TS && g_build_calls == 1);
     assert(dual_tell("core_mode_status", 0) == (CORE_MODE_SUPPORTED | CORE_MODE_FORCED));
     fk_delete_local_ref(&g_fake_env, cloud_d8);
   }

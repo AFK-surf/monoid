@@ -7,6 +7,8 @@
  *
  *   want=default|pion|ts     the person's switch (设置 › 实验性功能): default follows the channel (a beta's is on)
  *   pending=0|1              a Pion core started and not yet healthy: found set as a process starts, the last one died
+ *   pending_ver=<build>      the build that started it ("" from before it was kept): another build's is stale, never
+ *                            this build's crash
  *   fallback_ver=<build>     the build that fell back to Hermes ("" none); that build runs Hermes until switched on
  *   fallback_reason=none|crash|hang|fatal
  *   notice_shown=0|1         whether the person was told of that fallback
@@ -44,6 +46,7 @@ typedef enum { CORE_REASON_NONE = 0, CORE_REASON_CRASH = 1, CORE_REASON_HANG = 2
 typedef struct {
   core_want want;
   int pending;
+  char pending_ver[CORE_MODE_VER_MAX];
   char fallback_ver[CORE_MODE_VER_MAX];
   core_reason fallback_reason;
   int notice_shown;
@@ -54,7 +57,7 @@ typedef struct {
 #define CORE_MODE_ACTIVE_PION 2   /* this process runs the Pion core */
 #define CORE_MODE_ON 4            /* the next start runs the Pion core (the switch as shown) */
 #define CORE_MODE_FELL_BACK 8     /* this build fell back to Hermes */
-#define CORE_MODE_NOTICE 16       /* ...and the person was not told yet */
+#define CORE_MODE_NOTICE 16       /* ...this process runs Hermes for it, and the person was not told yet */
 #define CORE_MODE_FORCED 32       /* STILLFAIL_CORE_RUNTIME chose for this process */
 
 void core_mode_state_default(core_mode_state *s);
@@ -70,7 +73,9 @@ int core_mode_store(const char *dir, const core_mode_state *s);
 
 /* Which core a process runs, from what is kept and `env_override` (`STILLFAIL_CORE_RUNTIME`: "ts" or "pion" decide
  * alone and write nothing). Choosing Pion writes `pending=1` first: where it cannot, Hermes. A `pending` found set falls
- * back (`crash`) for `build`. `*forced` (may be NULL) set where `env_override` chose. */
+ * back (`crash`) for `build` (one another build left is stale: cleared, this build tries); one left where Hermes is
+ * chosen is cleared too, so a switch turned on later never reads it as a crash. `*forced` (may be NULL) set where
+ * `env_override` chose. */
 core_engine core_mode_decide(const char *dir, const char *build, int is_beta, const char *env_override, int *forced);
 
 #ifndef _WIN32
@@ -84,6 +89,11 @@ typedef int (*core_mode_front_fn)(void);
 core_engine core_mode_rt_choose(const char *dir, const char *build, int is_beta, const char *env_override);
 /* -1 until chosen, else the engine. */
 int core_mode_rt_engine(void);
+/* Where the switch is kept and this build's name, for a process the environment chose for (chosen with neither, so
+ * nothing was read): the settings' switch keeps working there. Nothing where they are known already. */
+void core_mode_rt_place(const char *dir, const char *build);
+/* Whether STILLFAIL_CORE_RUNTIME chose and the place is not known yet. */
+int core_mode_rt_needs_place(void);
 /* The Pion core started (`foreground`: by the app itself, which then must say `boot_ready`). */
 void core_mode_rt_pion_started(int foreground);
 void core_mode_rt_boot_ready(void);

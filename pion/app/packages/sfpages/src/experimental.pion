@@ -162,7 +162,8 @@ fn core_mode_item(v : view::View) -> Unit {
 pub fn core_mode_note(bits : Int) -> String {
   let on = sfbase::core_mode_on(bits)
   let active = sfbase::core_mode_active_pion(bits)
-  if sfbase::core_mode_fell_back(bits) && !on {
+  // (fallen back while the Pion core still runs, a hang or `fatal` of this process's: Hermes from the next start)
+  if sfbase::core_mode_fell_back(bits) && !on && !active {
     sf::t("web-pages.coreMode.fellBack")
   } else if on != active {
     sf::t("web-pages.coreMode.saved")

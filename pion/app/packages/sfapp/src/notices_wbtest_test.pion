@@ -635,6 +635,13 @@ test "settings: 纯 Pion 核心 where the app carries both cores: its switch kep
   t.draw()
   if !(told == [false, true]) { panic("core mode: not told on") }
   if !(t.find("当前运行纯 Pion 核心，切换后重启应用生效") is Some(_)) { panic("core mode: not back to what runs now") }
+  // a hang of this process's: fallen back for the next start while the Pion core still runs here, shown as the next
+  // start's (restart), never as the classic core already running
+  bits.v = 1 + 2 + 8
+  sfbase::core_mode_host.set(Some(host()))
+  t.draw()
+  if !(t.find("已保存，重启应用后生效") is Some(_)) { panic("core mode: a running Pion core's fallback not said as the next start's") }
+  if !(t.find("本版本因启动异常已自动切回经典核心，可手动重试") is Option::None) { panic("core mode: fallback said while Pion runs") }
   // this build fell back to the classic core as it started: shown off, and why
   bits.v = 1 + 8
   // (as the next process's host says it)

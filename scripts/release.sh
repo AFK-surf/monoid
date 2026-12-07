@@ -45,10 +45,19 @@ set -eu
 case "${STILLFAIL_CORE:-ts}" in
   ts) ;;
   dual)
+    # (the arguments read below: --product <name>, --beta, then the platforms; android alone among them)
+    dual_android=
+    dual_value=
     for asked in "$@"; do
-      case $asked in --beta | android) ;; *) echo "release.sh: STILLFAIL_CORE=dual is Android's alone, not $asked's" >&2; exit 1 ;; esac
+      if [ -n "$dual_value" ]; then dual_value=; continue; fi
+      case $asked in
+        --product) dual_value=yes ;;
+        --beta) ;;
+        android) dual_android=yes ;;
+        *) echo "release.sh: STILLFAIL_CORE=dual is Android's alone, not $asked's" >&2; exit 1 ;;
+      esac
     done
-    case " $* " in *" android "*) ;; *) echo "release.sh: STILLFAIL_CORE=dual is Android's alone: name android" >&2; exit 1 ;; esac
+    [ -n "$dual_android" ] || { echo "release.sh: STILLFAIL_CORE=dual is Android's alone: name android" >&2; exit 1; }
     ;;
   *) echo "release.sh: the release feeds ship STILLFAIL_CORE=ts (or Android's dual) alone, not ${STILLFAIL_CORE}" >&2; exit 1 ;;
 esac

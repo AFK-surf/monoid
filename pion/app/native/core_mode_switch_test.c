@@ -9,6 +9,7 @@
 #include "core_mode_switch.c"
 
 #include <assert.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,10 +90,12 @@ static void test_format(void) {
   char buf[256];
   int n = core_mode_format(&s, buf, sizeof buf);
   assert(n > 0);
-  assert(strcmp(buf, "want=pion\npending=1\nfallback_ver=8123\nfallback_reason=hang\nnotice_shown=1\n") == 0);
+  snprintf(s.pending_ver, sizeof s.pending_ver, "8124");
+  n = core_mode_format(&s, buf, sizeof buf);
+  assert(strcmp(buf, "want=pion\npending=1\npending_ver=8124\nfallback_ver=8123\nfallback_reason=hang\nnotice_shown=1\n") == 0);
   assert(core_mode_parse(buf, (size_t)n, &r) == 0);
   assert(r.want == CORE_WANT_PION && r.pending == 1 && strcmp(r.fallback_ver, "8123") == 0 &&
-         r.fallback_reason == CORE_REASON_HANG && r.notice_shown == 1);
+         strcmp(r.pending_ver, "8124") == 0 && r.fallback_reason == CORE_REASON_HANG && r.notice_shown == 1);
   /* (too small a buffer: refused, never cut) */
   assert(core_mode_format(&s, buf, 10) == -1);
   /* keys of a newer build's are read as none; missing keys are the defaults; a last line without its newline */
@@ -101,7 +104,8 @@ static void test_format(void) {
   assert(r.want == CORE_WANT_TS && r.pending == 0 && r.fallback_ver[0] == '\0' && r.fallback_reason == CORE_REASON_NONE);
   /* what this never wrote is refused, the defaults given */
   static const char *bad[] = {"", "want", "want=maybe\n", "pending=2\n", "pending=\n", "notice_shown=yes\n",
-                              "fallback_ver=81 23\n", "fallback_ver=../x\n", "fallback_reason=boom\n"};
+                              "fallback_ver=81 23\n", "fallback_ver=../x\n", "fallback_reason=boom\n",
+                              "pending_ver=a/b\n"};
   for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
     r.want = CORE_WANT_PION;
     assert(core_mode_parse(bad[i], strlen(bad[i]), &r) == -1);
@@ -126,7 +130,7 @@ static void test_decide(void) {
   const char *d = fresh_dir();
   assert(core_mode_decide(d, "8123", 1, NULL, &forced) == CORE_ENGINE_PION && forced == 0);
   core_mode_state s = kept(d);
-  assert(s.pending == 1 && s.want == CORE_WANT_DEFAULT && s.fallback_ver[0] == '\0');
+  assert(s.pending == 1 && strcmp(s.pending_ver, "8123") == 0 && s.want == CORE_WANT_DEFAULT && s.fallback_ver[0] == '\0');
   /* the process died before healthy: the next falls back for this build (crash), the person to be told */
   assert(core_mode_decide(d, "8123", 1, NULL, &forced) == CORE_ENGINE_TS);
   s = kept(d);
@@ -138,7 +142,24 @@ static void test_decide(void) {
   /* a new build of a beta tries again */
   assert(core_mode_decide(d, "8124", 1, NULL, NULL) == CORE_ENGINE_PION);
   s = kept(d);
-  assert(s.pending == 1 && strcmp(s.fallback_ver, "8123") == 0);
+  assert(s.pending == 1 && strcmp(s.pending_ver, "8124") == 0 && strcmp(s.fallback_ver, "8123") == 0);
+
+  /* 8123's Pion core died, then the app was updated to 8124 before it started again: 8124 tries, never blamed */
+  d = fresh_dir();
+  put(d, CORE_WANT_DEFAULT, 1, "", CORE_REASON_NONE, 0);
+  {
+    core_mode_state p = kept(d);
+    snprintf(p.pending_ver, sizeof p.pending_ver, "8123");
+    assert(core_mode_store(d, &p) == 0);
+  }
+  assert(core_mode_decide(d, "8124", 1, NULL, NULL) == CORE_ENGINE_PION);
+  s = kept(d);
+  assert(s.pending == 1 && strcmp(s.pending_ver, "8124") == 0 && s.fallback_ver[0] == '\0' && s.fallback_reason == CORE_REASON_NONE);
+  /* (a `pending` kept before its build was: taken as this build's) */
+  d = fresh_dir();
+  put_raw(d, "want=default\npending=1\nfallback_ver=\nfallback_reason=none\nnotice_shown=0\n");
+  assert(core_mode_decide(d, "8124", 1, NULL, NULL) == CORE_ENGINE_TS);
+  assert(kept(d).fallback_reason == CORE_REASON_CRASH);
 
   /* stable's default: Hermes, nothing written */
   d = fresh_dir();
@@ -400,6 +421,57 @@ static void test_switch(void) {
   assert(core_mode_rt_set(1) == -1);
 }
 
+/* Switched off within the 10 s, the process swiped away before healthy, Hermes the next start, switched on again: the
+ * start after runs the Pion core, no crash read into the `pending` the first left. */
+static void test_off_killed_on(void) {
+  new_process();
+  const char *d = fresh_dir();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  core_mode_rt_pion_started(1);
+  g_now = 2000;
+  core_mode_rt_boot_ready();
+  g_now = 5000;
+  assert(core_mode_rt_set(0) == 0);
+  assert(kept(d).pending == 1); /* (its own Pion core still running, not yet healthy) */
+  /* (swiped away: no tick, no stop) */
+  new_process();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  core_mode_state s = kept(d);
+  assert(s.pending == 0 && s.fallback_ver[0] == '\0' && s.want == CORE_WANT_TS);
+  assert(core_mode_rt_status() == CORE_MODE_SUPPORTED);
+  assert(core_mode_rt_set(1) == 0);
+  new_process();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  s = kept(d);
+  assert(s.fallback_ver[0] == '\0' && s.fallback_reason == CORE_REASON_NONE && s.pending == 1);
+
+  /* ...and a `pending` that was left where the switch is turned on by hand in a Hermes process: cleared then too */
+  new_process();
+  d = fresh_dir();
+  put(d, CORE_WANT_TS, 1, "", CORE_REASON_NONE, 0);
+  assert(kept(d).pending == 1);
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  assert(kept(d).pending == 0);
+  /* (one left behind decide's back, by another process of the app as this one ran Hermes) */
+  put(d, CORE_WANT_TS, 1, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_set(1) == 0 && kept(d).pending == 0);
+  new_process();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+
+  /* a Pion core that fell back as it ran (a hang, then a late boot_ready): its process runs on with Pion, so it says
+   * no notice (no toast while Pion runs); the next process, on Hermes, does */
+  new_process();
+  d = fresh_dir();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  core_mode_rt_pion_started(1);
+  assert(core_mode_rt_tick(8000) == -1);
+  core_mode_rt_boot_ready();
+  assert(core_mode_rt_status() == (CORE_MODE_SUPPORTED | CORE_MODE_ACTIVE_PION | CORE_MODE_FELL_BACK));
+  new_process();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  assert(core_mode_rt_status() == (CORE_MODE_SUPPORTED | CORE_MODE_FELL_BACK | CORE_MODE_NOTICE));
+}
+
 /* The watchdog's own thread: started as the app's core starts, stopped and joined (no test clock). */
 static void test_thread(void) {
   core_mode_rt_reset();
@@ -412,6 +484,20 @@ static void test_thread(void) {
   /* (neither 8 s nor 10 s passed: nothing said) */
   core_mode_state s = kept(d);
   assert(s.fallback_ver[0] == '\0');
+  /* done (a fatal here): the thread goes of itself, detached, and the reset after joins nothing */
+  d = fresh_dir();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  core_mode_rt_pion_started(1);
+  core_mode_rt_fatal();
+  for (;;) {
+    pthread_mutex_lock(&R.lock);
+    int up = R.thread_up;
+    pthread_mutex_unlock(&R.lock);
+    if (!up) break;
+    sched_yield();
+  }
+  assert(kept(d).fallback_reason == CORE_REASON_FATAL);
+  core_mode_rt_reset();
 }
 
 int main(void) {
@@ -422,6 +508,7 @@ int main(void) {
   test_decide();
   test_watchdog();
   test_switch();
+  test_off_killed_on();
   test_thread();
   core_mode_rt_reset();
   char rm[400];
