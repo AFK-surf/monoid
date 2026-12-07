@@ -903,18 +903,20 @@ test("every topic of the core is measured or says why not", () => {
 test("a full client metrics week fits in the topic budget", () => {
   const max = Number.MAX_SAFE_INTEGER;
   const bins = (value: number) => Array<number>(168).fill(value);
-  const rows = (size: number, label: string, p50?: number) => Array.from({ length: size }, (_, i) => ({
+  const rows = (size: number, label: string, p50?: number, sync?: boolean) => Array.from({ length: size }, (_, i) => ({
     name: i === 0 ? "other" : `${i}${label}`, samples: max, p50,
+    ...(sync ? { sync_n: max, sync_fail: max, sync_p95: 120_001 } : {}),
   }));
   const week = {
     start: 1_790_000_000, step: 3600, empty: false,
     series: {
       first_page: bins(20_001), chat_open: bins(20_001), chat_send: bins(20_001), mesh_connect: bins(20_001),
-      mesh_speed: bins(100_000_001), hang_windows: bins(max), bar_slow: bins(max), connect_attempts: bins(max),
+      first_page_ready: bins(120_001), back_contact: bins(120_001), back_unreached_30s: bins(max),
+      mesh_speed: bins(100_000_001), hang_windows: bins(max),
     },
     dims: {
-      platform: rows(7, "unknown"), version: rows(11, "a".repeat(30)), error_source: rows(8, "watchdog_hang"),
-      via: rows(13, "a".repeat(62), 100_000_001), network: rows(13, "𠮷".repeat(62), 100_000_001),
+      platform: rows(7, "unknown", undefined, true), version: rows(11, "a".repeat(30), undefined, true), error_source: rows(8, "watchdog_hang"),
+      via: rows(13, "a".repeat(62), 100_000_001), network: rows(13, "𠮷".repeat(62), 100_000_001, true),
     },
   };
   const value = clientMetrics({ week }, "week", 0);

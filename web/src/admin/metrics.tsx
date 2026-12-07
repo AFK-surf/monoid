@@ -34,6 +34,7 @@ export function MetricsPage({ account }: { account: Account }) {
                 <div key={n.label} className={pagesCss.card}><dt>{n.label}</dt><dd>{n.value}</dd></div>
               ))}
             </dl>
+            {view.sync && <Section id="metrics-sync" title={word("sync")} note={word("syncNote")} section={view.sync} ticks={view.ticks} />}
             <Section id="metrics-local" title={word("local")} note={word("localNote")} section={view.local} ticks={view.ticks} />
             <Section id="metrics-network" title={word("network")} note={word("networkNote")} section={view.network} ticks={view.ticks} />
           </>

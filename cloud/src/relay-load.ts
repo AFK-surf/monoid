@@ -30,6 +30,9 @@ const CLIENT_REFRESH = 60;
 
 /** Every relay's samples, in one object ("primary"). */
 export class RelayLoad extends DurableObject<Env> {
+  #officialRelays: Set<string> | null = null;
+  #hasObservedRelays = false;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS samples (relay TEXT NOT NULL, at INTEGER NOT NULL, load TEXT NOT NULL, PRIMARY KEY (relay, at))");
@@ -72,14 +75,42 @@ export class RelayLoad extends DurableObject<Env> {
     const now = nowSeconds();
     const { sql } = this.ctx.storage;
     this.ctx.storage.transactionSync(() => {
-      putClientMetrics(sql, delta, now);
+      putClientMetrics(sql, delta, now, this.#officialRelayHosts(sql));
       this.#keepDue("client-metrics", slotOf(now, CLIENT_REFRESH) + CLIENT_REFRESH);
     });
     await this.#scheduleAlarm();
   }
 
+  /** Known official relay hostnames cached in DO memory (populated once from samples/probes, updated on record). */
+  #noteOfficialRelay(url: string): void {
+    try {
+      const host = new URL(url).hostname.toLowerCase();
+      if (!host) return;
+      if (this.#officialRelays) {
+        this.#officialRelays.add(host);
+        this.#hasObservedRelays = true;
+      }
+    } catch { /* ignore */ }
+  }
+
+  #officialRelayHosts(sql: SqlStorage): Set<string> | undefined {
+    if (this.#officialRelays === null) {
+      const hosts = new Set<string>();
+      const add = (url: string) => {
+        try { const h = new URL(url).hostname.toLowerCase(); if (h) hosts.add(h); } catch { /* ignore */ }
+      };
+      add(ownRelay(this.env));
+      const rows = sql.exec<{ relay: string }>("SELECT DISTINCT relay FROM samples UNION SELECT relay FROM probes").toArray();
+      for (const { relay } of rows) add(relay);
+      this.#officialRelays = hosts;
+      this.#hasObservedRelays = rows.length > 0;
+    }
+    return this.#hasObservedRelays ? this.#officialRelays : undefined;
+  }
+
   clientMetricsView(): ClientMetricsView {
-    return readClientMetrics(this.ctx.storage.sql, nowSeconds());
+    const { sql } = this.ctx.storage;
+    return readClientMetrics(sql, nowSeconds(), this.#officialRelayHosts(sql));
   }
 
   async alarm(): Promise<void> {
@@ -121,7 +152,10 @@ export class RelayLoad extends DurableObject<Env> {
   recordProbes(found: Record<string, ProbeLine[]>): void {
     const now = nowSeconds();
     for (const [relay, lines] of Object.entries(found)) {
-      if (lines.length > 0) this.ctx.storage.sql.exec("INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)", relay, now, JSON.stringify(lines));
+      if (lines.length > 0) {
+        this.#noteOfficialRelay(relay);
+        this.ctx.storage.sql.exec("INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)", relay, now, JSON.stringify(lines));
+      }
     }
     this.ctx.storage.sql.exec("DELETE FROM probes WHERE at < ?", now - KEEP);
   }
@@ -129,6 +163,7 @@ export class RelayLoad extends DurableObject<Env> {
   /** A relay's counters now; what it did since its sample before (relay-load-view.ts `relayMinute`). */
   record(relay: string, load: Load): RelayMinute | null {
     const now = nowSeconds();
+    this.#noteOfficialRelay(relay);
     const before = this.ctx.storage.sql.exec<{ at: number; load: string }>("SELECT at, load FROM samples WHERE relay = ? ORDER BY at DESC LIMIT 1", relay).toArray()[0];
     this.ctx.storage.sql.exec("INSERT OR REPLACE INTO samples (relay, at, load) VALUES (?, ?, ?)", relay, now, JSON.stringify(load));
     this.ctx.storage.sql.exec("DELETE FROM samples WHERE relay = ? AND at < ?", relay, now - KEEP);
