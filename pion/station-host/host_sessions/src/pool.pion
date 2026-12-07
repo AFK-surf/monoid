@@ -455,7 +455,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(CommaRouterTitle(job)) => job.run()
           Some(CommaCapabilities(job)) => job.run(w)
           Some(MemberPace(job)) => job.run(w)
-          Some(MemberHost(job)) => job.run(w)
+          Some(MemberHost(job)) => job.run(w, s)
           Some(ProfileCreate(job)) => job.run(w)
           Some(MemberMachineProfile(job)) => job.run(w)
           Some(CmftMcp(job)) => job.run(w, s)

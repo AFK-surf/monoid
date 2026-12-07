@@ -90,6 +90,10 @@ int sqlite3_changes(sqlite3 *db) {
     return db != NULL ? db->changes : 0;
 }
 
+int64_t sqlite3_total_changes64(sqlite3 *db) {
+    return db != NULL ? (int64_t)db->changes : 0;
+}
+
 int sqlite3_get_autocommit(sqlite3 *db) {
     return db != NULL ? db->autocommit : 1;
 }

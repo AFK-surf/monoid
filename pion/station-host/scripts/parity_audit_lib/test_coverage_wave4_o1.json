@@ -102,7 +102,7 @@
     },
     {
       "ts_file": "station/test/load.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/gpu_sample_test.pion",
@@ -125,17 +125,33 @@
           "test": "parity(load): Windows identifies discrete AMD controllers along with NVIDIA readings and skips integrated graphics"
         },
         {
+          "file": "pion/station-host/host_upkeep/src/gpu_sample_test.pion",
+          "test": "parity(load): probe_nvidia_with marks ENOENT permanently absent (probed once) while transient errors retry and recover"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/host_load_parity_test.pion",
+          "test": "parity(load): host_load 6-slot 60s ring window averages recent minute, evicts old half, and skips unreadable ticks"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/host_load_parity_test.pion",
+          "test": "parity(load): sample_member_gpus_cached reuses GPU reading for 10s and returns stale reading while slow probe refreshes"
+        },
+        {
+          "file": "pion/station-host/host_main/src/admin_ops_parity_test.pion",
+          "test": "parity(load): /admin-api/host reads plane.host_load().cpuBusy.share"
+        },
+        {
           "file": "pion/station-main/packages/station_jobs/src/station_jobs_test.pion",
           "test": "parity(load): unknown or out-of-range memory is never reported as available in parse_machine_stats or load_summary"
         }
       ],
       "bugs_fixed": [
-        "pion/station-main/packages/station_jobs/src/load.pion: fixed parse_machine_stats so unknown/out-of-range memory (totalmem<=0, freemem>totalmem, or memoryKnown:false) never reports available_bytes."
+        "pion/station-main/packages/station_jobs/src/load.pion: fixed parse_machine_stats so unknown/out-of-range memory (totalmem<=0, freemem>totalmem, or memoryKnown:false) never reports available_bytes.",
+        "pion/station-host/host_upkeep/{native/command.c,src/process.pion,src/gpu_sample.pion}: report ENOENT from upkeep_command and latch NVIDIA_SMI_ABSENT in probe_host_gpus so missing nvidia-smi is probed once while transient failures retry.",
+        "pion/station-host/host_main/src/admin_ops.pion: wired plane.host_load().cpuBusy.share into /admin-api/host host_sample_json."
       ],
-      "missing_assertions": [
-        "station/test/load.test.ts:10-35,47-108,229-271 (1-minute CpuWindow rolling average on host_load.pion 6-slot ring buffer and Gpus async 10s cache/nvidia-smi ENOENT permanent-absent & spawn-failure recovery)"
-      ],
-      "notes": "NVIDIA/Apple/Intel-Mac/Linux-DRM/Windows-AMD GPU parsers and unknown memory floor in parse_machine_stats/measure/load_summary are verified; 1-minute CpuWindow on host_load.pion and async Gpus 10s cache/ENOENT/spawn-failure harness remain."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: NVIDIA/Apple/Intel-Mac/Linux-DRM/Windows-AMD GPU parsers, ENOENT permanent nvidia-smi absence + transient retry, 10s stale-while-slow GPU cache, production 6-slot 60s ring window in host_load.pion, /admin-api/host reading plane.host_load().cpuBusy.share, and unknown memory floor are all verified."
     },
     {
       "ts_file": "station/test/local-status.test.ts",

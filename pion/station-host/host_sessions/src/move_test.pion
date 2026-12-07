@@ -107,6 +107,7 @@ test "MoveHandle peer_tool holds UpdateHold while executing both told and direct
     usage_stop: AtomicInt::new(0),
     usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
   }
   let plane = host_mesh::PlaneInbox::new()
   let base = host_runtime::update_holds_count()
@@ -220,6 +221,7 @@ test "MoveHandle page_from_held serves active-turn held_plan with 0 SQLite/RPC c
     usage_stop: AtomicInt::new(0),
     usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
   }
   h.held_plan.set("w1\nst-peer", snap)
   let moving = base_codec::json_obj([
@@ -308,6 +310,7 @@ test "MoveHandle turn_loop publishes held_plan on Go before run_scheduled_go and
     usage_stop: AtomicInt::new(0),
     usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
   }
   let snap = host_upkeep::MoveSnapshot::{
     to: "st-b",
