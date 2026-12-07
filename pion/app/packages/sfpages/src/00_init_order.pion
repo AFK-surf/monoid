@@ -18020,6 +18020,7 @@ let usage_pick : UsagePick = UsagePick::{
   day: signals::signal("", same=fn(a, b) { a == b }),
   all: signals::signal(false, same=fn(a, b) { a == b }),
   only: signals::signal(("", ""), same=fn(a, b) { a == b }),
+  auto_to_owner: signals::signal(false, same=fn(a, b) { a == b }),
   station: signals::signal("", same=fn(a, b) { a == b }),
   scrub: signals::signal(-1.0, same=fn(a, b) { a == b }),
 }

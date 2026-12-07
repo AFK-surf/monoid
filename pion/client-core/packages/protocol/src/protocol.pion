@@ -451,6 +451,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("day", ParamKind::PStr, ParamHow::HSkip),
       ("all", ParamKind::PBool, ParamHow::HSkip),
       ("prices", ParamKind::PBool, ParamHow::HSkip),
+      ("autoToOwner", ParamKind::PBool, ParamHow::HSkip),
     ])
   }
   if name == "usageWorkload" {
