@@ -90,42 +90,6 @@ test "syncing: a transfer cut short or a registry that cannot be written leaves 
   remove_tree(b)
 }
 
-test "mailbox: offers are coalesced per workspace and bounded however many come, the best kept" {
-  let box = SyncBox::new()
-  let text = big_text(1000000)
-  for i in 0..<200 {
-    let _ = box.offer(WS, Pending::{ peer: "p", text, epoch: (i % 7).to_int64(), body_sha256: rep("a", 64) })
-  }
-  ck(box.pending_bytes() == 1000000, "one copy kept for the workspace: " + box.pending_bytes().to_string())
-  let _ = box.offer(WS, Pending::{ peer: "q", text: "x", epoch: 6L, body_sha256: rep("b", 64) })
-  ck(!box.offer(WS, Pending::{ peer: "q", text: "y", epoch: 5L, body_sha256: rep("f", 64) }), "an older one is not kept")
-  // many workspaces: bounded by count and bytes, the rest flag the rosters' look
-  let mut kept = 0
-  for i in 0..<200 {
-    if box.offer("ws" + i.to_string(), Pending::{ peer: "p", text, epoch: 1L, body_sha256: rep("a", 64) }) {
-      kept = kept + 1
-    }
-  }
-  ck(box.pending_bytes() <= MAX_PENDING_BYTES, "bytes bounded: " + box.pending_bytes().to_string())
-  ck(kept < 200, "not all kept")
-  let t = box.drain()
-  ck(t.rosters, "those let go are looked at with the rosters")
-  ck(t.offers.length() <= MAX_PENDING_WORKSPACES, "workspaces bounded")
-  let mut best : Option[Pending] = None
-  for o in t.offers {
-    if o.0 == WS {
-      best = Some(o.1)
-    }
-  }
-  match best {
-    Some(p) => ck(p.epoch == 6L && p.peer == "q", "the best copy kept for the workspace")
-    None => panic("the workspace's offer was lost")
-  }
-  ck(box.pending_bytes() == 0 && !box.drain().rosters, "drained whole")
-  box.close()
-  ck(!box.wait(10L), "closed")
-}
-
 test "syncing: a lock being taken up, or a station gone from the workspace, refuses the commit at the last check" {
   let a = temp_data("la")
   let b = temp_data("lb")
@@ -210,24 +174,163 @@ test "syncing: a module rewritten in place under a warm cache never goes out wit
   remove_tree(b)
 }
 
-test "lanes: a workspace always has its lane, and a lane holding a slow workspace holds no other" {
-  let lanes = Lanes::new()
-  let mut slow = ""
-  let mut quick = ""
-  for i in 0..<20 {
-    let ws = "ws" + i.to_string()
-    if lane_of(ws) == 0 && slow == "" {
-      slow = ws
-    } else if lane_of(ws) != 0 && quick == "" {
-      quick = ws
+test "mailbox: offers coalesced per workspace, bounded exactly, the best kept, the rest left to the rosters' look" {
+  let box = SyncBox::new()
+  let text = rep("x", 1000)
+  for i in 0..<200 {
+    let _ = box.offer(WS, Pending::{ peer: "p", text, epoch: (i % 7).to_int64(), body_sha256: rep("a", 64) })
+  }
+  ck(box.pending() == (1, 1000), "one copy kept for the workspace")
+  ck(box.offer(WS, Pending::{ peer: "q", text: "x", epoch: 6L, body_sha256: rep("b", 64) }), "a better one replaces it")
+  ck(!box.offer(WS, Pending::{ peer: "q", text: "y", epoch: 5L, body_sha256: rep("f", 64) }), "an older one is not kept")
+  let _ = box.take_rosters()
+  let mut kept = 0
+  for i in 0..<65 {
+    if box.offer("ws" + i.to_string(), Pending::{ peer: "p", text: "{}", epoch: 1L, body_sha256: rep("a", 64) }) {
+      kept = kept + 1
     }
   }
-  ck(slow != "" && quick != "" && lane_of(slow) == lane_of(slow), "two workspaces on two lanes")
+  ck(box.pending().0 == MAX_PENDING_WORKSPACES && kept == 63, "exactly 64 workspaces wait: " + box.pending().0.to_string())
+  ck(box.take_rosters(), "the one let go is looked at with the rosters")
+  let big = rep("x", 3000000)
+  let mut held = 0
+  for i in 0..<5 {
+    if box.offer("big" + i.to_string(), Pending::{ peer: "p", text: big, epoch: 1L, body_sha256: rep("a", 64) }) {
+      held = held + 1
+    }
+  }
+  ck(box.pending().1 <= MAX_PENDING_BYTES && held == 0, "bytes bounded")
+  box.close()
+  ck(!box.wait(10L), "closed")
+}
+
+test "mailbox: threads claim any workspace not in flight; one held up holds no other" {
+  let box = SyncBox::new()
   let p = Pending::{ peer: "p", text: "{}", epoch: 1L, body_sha256: rep("a", 64) }
-  ck(lanes.of(slow).offer(slow, p) && lanes.of(quick).offer(quick, p), "offered")
-  // the slow lane is not drained (its thread busy pulling); the quick one is, at once
-  let t = lanes.of(quick).drain()
-  ck(t.offers.length() == 1 && t.offers[0].0 == quick, "the other workspace goes on")
-  ck(lanes.of(slow).pending_bytes() == 2, "the slow one waits in its own lane")
-  lanes.close()
+  let _ = box.offer("ws_a", p)
+  let _ = box.offer("ws_b", p)
+  let first = match box.claim(0L) {
+    Some(j) => j
+    None => panic("nothing claimed")
+  }
+  ck(first.offer is Some(_), "with its offer")
+  // the first workspace is held up; another thread takes the other at once
+  let second = match box.claim(0L) {
+    Some(j) => j
+    None => panic("the other workspace waits behind the first")
+  }
+  ck(second.ws != first.ws, "never the same workspace twice at once")
+  ck(box.claim(0L) is None, "nothing else")
+  // more for the first, while it is in flight: it waits for the release, nothing spins on it
+  let _ = box.offer(first.ws, Pending::{ ..p, epoch: 2L })
+  ck(box.claim(0L) is None && box.next_wait(0L) == -1L, "not claimable, not due, while in flight")
+  box.release(first.ws)
+  ck(box.next_wait(0L) == 0L, "due once released")
+  match box.claim(0L) {
+    Some(j) => ck(j.ws == first.ws && j.offer is Some(_), "taken up again")
+    None => panic("lost")
+  }
+  // a failure is due again after its backoff, for that station alone
+  ck(box.failed("ws_c", "st1", 1000L, false), "said the first time")
+  ck(!box.failed("ws_c", "st1", 1000L, false), "said once")
+  ck(box.claim(1000L) is None && box.next_wait(1000L) == 10000L, "the backoff doubled to 10 s")
+  match box.claim(11000L) {
+    Some(j) => ck(j.ws == "ws_c" && j.due == ["st1"] && !j.all && j.offer is None, "due again")
+    None => panic("the retry was lost")
+  }
+  ck(box.worked("ws_c", "st1"), "worked again, its failure had been said")
+  box.mark_dirty(["ws_d"])
+  match box.claim(0L) {
+    Some(j) => ck(j.ws == "ws_d" && j.all, "a rosters' look")
+    None => panic("lost")
+  }
+}
+
+test "mailbox: off the mesh a syncing thread waits for the plane, even with retries due, and wakes when told" {
+  let box = SyncBox::new()
+  let _ = box.failed("ws_a", "st1", 0L, false)
+  ck(box.next_wait(1000000L) == 0L, "a retry is due")
+  ck(box.wait_ms(false, 1000000L) == -1L, "off the mesh: no deadline, no spinning on what is due")
+  ck(box.wait_ms(true, 1000000L) == 0L, "on the mesh: due now")
+  // told the rosters changed (the plane, once on the mesh): woken at once
+  box.rosters()
+  ck(box.wait(-1L), "woken")
+  ck(box.take_rosters(), "the rosters' look")
+  box.close()
+}
+
+test "syncing: one look at the head decides; a station ahead is never taken for older" {
+  let a = temp_data("ha")
+  let b = temp_data("hb")
+  let w = plugin_module("vn", 64)
+  let _ = install_on(a, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 1)
+  // A moves ahead while B looks: B takes it, never offers its older copy
+  let mut heads = 0
+  let inner = ask_disk(a)
+  let counting = fn(rq : String, body : Option[Bytes]) -> Result[(String, Option[Bytes]), String] {
+    if rq.contains("plugin.registry.head") {
+      heads = heads + 1
+    }
+    ck(!rq.contains("plugin.registry.offer"), "B never offers its older copy")
+    inner(rq, body)
+  }
+  ck(must(sync_with(b, WS, policy_is(locked()), admitted(), BlobCache::new(), counting), "b") is SyncOutcome::Took(_), "took")
+  ck(heads == 1, "one head asked: " + heads.to_string())
+  remove_tree(a)
+  remove_tree(b)
+}
+
+test "syncing: an owner's new head over the same body reaches C through B's retry, no epoch spent" {
+  let a = temp_data("ra")
+  let b = temp_data("rb")
+  let c = temp_data("rc")
+  let w = plugin_module("vn", 64)
+  let r1 = install_on(a, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 1)
+  let _ = must(sync_with(b, WS, policy_is(locked()), admitted(), BlobCache::new(), ask_disk(a)), "b")
+  let _ = must(sync_with(c, WS, policy_is(locked()), admitted(), BlobCache::new(), ask_disk(b)), "c")
+  // owner 1's device is removed; owner 2 signs the same body again on A
+  let after = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: key_id_of(2), sub: sub_of(2) }])
+  let r2 = must(reg::sign_registry_head(seed(2), sub_of(2), r1), "re-sign")
+  must(save_registry(a, r2), "save")
+  let ask_a = fn(rq : String, body : Option[Bytes]) -> Result[(String, Option[Bytes]), String] {
+    let s = answer_here(a, WS, rq, body, after, BlobCache::new())?
+    Ok((reg::answer_text(s.answer), s.answer.body))
+  }
+  ck(must(sync_with(b, WS, policy_is(after), admitted(), BlobCache::new(), ask_a), "b takes it") is SyncOutcome::Took(_), "B took the new head")
+  // B's offer to C fails; then B's retry: same body, B's head good and C's stale: B offers it again
+  let down = fn(_rq : String, _b : Option[Bytes]) -> Result[(String, Option[Bytes]), String] { Err("unreachable") }
+  refused(offer_to(b, WS, down), "unreachable", "first offer onward failed")
+  let c_takes = fn(rq : String, body : Option[Bytes]) -> Result[(String, Option[Bytes]), String] {
+    let s = answer_here(c, WS, rq, body, after, BlobCache::new())?
+    match s.plan {
+      Some(plan) => {
+        let _ = commit_from(c, WS, plan.registry, policy_is(after), admitted(), BlobCache::new(), ask_disk(b))?
+      }
+      None => ()
+    }
+    Ok((reg::answer_text(s.answer), s.answer.body))
+  }
+  ck(must(sync_with(b, WS, policy_is(after), admitted(), BlobCache::new(), c_takes), "retry") is SyncOutcome::Newer, "offered again")
+  let rc = must(load_registry(c, WS), "c")
+  ck(reg::canonical_json(rc) == reg::canonical_json(r2) && rc.epoch == r1.epoch, "C has the new head, the epoch unchanged")
+  ck(load_plugin(c, WS, VN, reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: key_id_of(1), sub: sub_of(1) }, reg::OwnerKey::{ key_id: key_id_of(2), sub: sub_of(2) }])) is Ok(_), "C loads it")
+  remove_tree(a)
+  remove_tree(b)
+  remove_tree(c)
+}
+
+test "syncing: a module damaged in place under a warm cache is found and brought back by the repair" {
+  let a = temp_data("wa")
+  let b = temp_data("wb")
+  let w = plugin_module("vn", 300000)
+  let _ = install_on(a, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 1)
+  let cache = BlobCache::new()
+  let _ = must(sync_with(b, WS, policy_is(locked()), admitted(), cache, ask_disk(a)), "b")
+  let sha = crypto::sha256_hex(w)
+  ck(cache.intact(b, WS, sha), "warm")
+  ck(station_sys::write_at(blob_path(b, WS, sha), 1000L, Bytes::new(64), false, None, None, false) is Ok(_), "damaged in place")
+  ck(must(sync_with(b, WS, policy_is(locked()), admitted(), cache, ask_disk(a)), "repair") is SyncOutcome::Repaired(1), "found and repaired")
+  ck(load_plugin(b, WS, VN, locked()) is Ok(_), "loads")
+  remove_tree(a)
+  remove_tree(b)
 }

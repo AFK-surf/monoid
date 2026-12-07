@@ -81,8 +81,9 @@ fn pull_and_commit(
   Ok(r)
 }
 
-/// Brings back the modules the copy on disk names that are missing or damaged here, from a station whose copy has
-/// the same body (`body_sha256`). No epoch is spent and the registry is not written.
+/// Brings back the modules the copy on disk names that are missing or damaged here (each read and hashed now, never
+/// taken from `cache`), from a station whose copy has the same body (`body_sha256`). No epoch is spent and the
+/// registry is not written.
 pub fn repair_from(
   data : String,
   ws : String,
@@ -94,7 +95,15 @@ pub fn repair_from(
   if reg::body_sha256(local) != body_sha256 {
     return Ok(0)
   }
-  match reg::repair_plan(local, fn(sha) { cache.intact(data, ws, sha) }) {
+  let have = fn(sha : String) -> Bool {
+    if read_blob(data, ws, sha).is_some() {
+      true
+    } else {
+      cache.forget(blob_path(data, ws, sha))
+      false
+    }
+  }
+  match reg::repair_plan(local, have) {
     None => Ok(0)
     Some(plan) =>
     match reg::pull_missing(plan, ask, fn(sha, bytes) { write_blob(data, ws, sha, bytes) }) {
@@ -116,9 +125,11 @@ pub fn offer_to(data : String, ws : String, ask : (String, Option[Bytes]) -> Res
   Ok(accepted)
 }
 
-/// One exchange with a station of workspace `ws`: its head asked; its copy taken if it beats this one (or carries an
-/// owner's new signature over the same body), the modules missing here brought back from it if the copies are the
-/// same, or this copy offered to it if it is the older.
+/// One exchange with a station of workspace `ws`, decided on one look at its head: its copy taken if it beats this
+/// one (or has the same body under a head the policy takes where this one's it no longer takes); this copy offered
+/// to it if this one is newer, or has the same body under a head the policy takes where its head differs (an owner
+/// signed again here, and an offer of it onward failed); and the modules missing here brought back from it if the
+/// copies are the same.
 pub fn sync_with(
   data : String,
   ws : String,
@@ -128,19 +139,21 @@ pub fn sync_with(
   ask : (String, Option[Bytes]) -> Result[(String, Option[Bytes]), String],
 ) -> Result[SyncOutcome, String] {
   let local = load_registry(data, ws)?
-  match reg::fetch_newer(local, policy_now(), ask)? {
-    Some(theirs) =>
-    match commit_from(data, ws, theirs, policy_now, admitted_now, cache, ask)? {
-      Some(r) => return Ok(SyncOutcome::Took(r))
-      None => ()
-    }
-    None => ()
-  }
   let head = reg::fetch_head(ws, ask)?
-  if head.body_sha256 != reg::body_sha256(local) {
-    if !reg::head_wins(local, head.epoch, head.body_sha256) {
-      let _ = offer_to(data, ws, ask)?
+  let policy = policy_now()
+  let same_body = head.epoch == local.epoch && head.body_sha256 == reg::body_sha256(local)
+  let other_sig = same_body && head.sha256 != reg::registry_sha256(local)
+  let local_good = reg::verify_registry(local, policy) is Ok(_)
+  if reg::head_wins(local, head.epoch, head.body_sha256) || (other_sig && !local_good) {
+    let (g, body) = ask(reg::get_request(ws), None)?
+    let theirs = reg::decode_get(ws, g, body)?
+    return match commit_from(data, ws, theirs, policy_now, admitted_now, cache, ask)? {
+      Some(r) => Ok(SyncOutcome::Took(r))
+      None => Ok(SyncOutcome::Level)
     }
+  }
+  if !same_body || (other_sig && local_good) {
+    let _ = offer_to(data, ws, ask)?
     return Ok(SyncOutcome::Newer)
   }
   let n = repair_from(data, ws, head.body_sha256, cache, ask)?

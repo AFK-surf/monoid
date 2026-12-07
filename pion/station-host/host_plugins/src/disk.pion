@@ -169,7 +169,7 @@ pub fn prune_to_disk(data : String, ws : String) -> Unit {
 }
 
 /// Most bytes of verified modules one `BlobCache` holds in memory.
-pub let HELD_MOST : Int = 16777216
+pub let HELD_MOST : Int = 4194304
 
 /// Modules seen whole, and the bytes of those it holds: a module is hashed again only once what the file system says
 /// of its file (`lstat`: size, mtime, inode) changed, and every piece served is cut from bytes that were hashed, never
@@ -186,7 +186,7 @@ pub fn BlobCache::new() -> BlobCache {
   BlobCache::{ seen: Map::new(), held: Map::new(), held_bytes: 0 }
 }
 
-fn BlobCache::forget(self : BlobCache, path : String) -> Unit {
+pub fn BlobCache::forget(self : BlobCache, path : String) -> Unit {
   let _ = self.seen.remove(path)
   match self.held.get(path) {
     Some(b) => {

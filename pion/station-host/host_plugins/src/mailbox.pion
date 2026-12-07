@@ -1,15 +1,20 @@
-// What the serving thread and the rosters hand the syncing thread, coalesced and bounded: whether the rosters
-// changed (one flag however often), and for each workspace only the best copy offered while the syncing thread was
-// busy (by `(epoch, body_sha256)`, as copies settle). At most about `MAX_PENDING_WORKSPACES` workspaces and
-// `MAX_PENDING_BYTES` of offered text wait across the lanes; an offer past those is let go and the rosters flagged instead, so the
-// next look at every station brings the workspace level anyway. Nothing grows while a slow download holds the
-// syncing thread, and no workspace waits behind another's offers.
+// The work the syncing threads share (`SyncBox`), coalesced and bounded: whether the rosters changed (one flag
+// however often), each workspace's best copy offered while it waited (by `(epoch, body_sha256)`, as copies settle),
+// the workspaces to look at with every station, and each `(workspace, station)` exchange that failed and is due
+// again. `WORKERS` threads claim any workspace not in flight (`claim`): one workspace's exchanges stay in order,
+// and a slow workspace holds only the thread that has it. At most `MAX_PENDING_WORKSPACES` workspaces and
+// `MAX_PENDING_BYTES` of offered text wait; an offer past those is let go and the rosters flagged instead, so the
+// next look at every station brings the workspace level anyway.
 
 import "host_mesh"
 import "plugin_registry" as reg
 
 pub let MAX_PENDING_WORKSPACES : Int = 64
 pub let MAX_PENDING_BYTES : Int = 8388608
+/// Syncing threads.
+pub let WORKERS : Int = 3
+let RETRY_FIRST_MS : Int64 = 5000L
+let RETRY_MOST_MS : Int64 = 600000L
 
 /// An offered copy waiting: the station, the copy's text, its epoch and body hash.
 pub struct Pending {
@@ -19,42 +24,53 @@ pub struct Pending {
   pub body_sha256 : String
 }
 
+pub struct Retry {
+  pub wait : Int64
+  pub due : Int64
+}
+
+/// A workspace claimed: its offered copy, whether to look at every station, and the stations due again.
+pub struct Job {
+  pub ws : String
+  pub offer : Option[Pending]
+  pub all : Bool
+  pub due : Array[String]
+}
+
 pub struct SyncBox {
+  // (every compound step holds `offers`' lock; the other maps are only touched under it)
   offers : Mutex[Map[String, Pending]]
+  dirty : Mutex[Map[String, Bool]]
+  flight : Mutex[Map[String, Bool]]
+  retries : Mutex[Map[String, Retry]]
+  said : Mutex[Map[String, Bool]]
   rosters_flag : AtomicInt
   wake : host_mesh::RosterLatch
   closed : AtomicInt
-  most_workspaces : Int
-  most_bytes : Int
-}
-
-/// What the syncing thread takes at once.
-pub struct Taken {
-  pub rosters : Bool
-  pub offers : Array[(String, Pending)]
+  looked : AtomicInt
 }
 
 pub fn SyncBox::new() -> SyncBox {
-  SyncBox::bounded(MAX_PENDING_WORKSPACES, MAX_PENDING_BYTES)
-}
-
-/// A box holding at most `most_workspaces` workspaces' offers and `most_bytes` of their text (a lane's share).
-pub fn SyncBox::bounded(most_workspaces : Int, most_bytes : Int) -> SyncBox {
   SyncBox::{
     offers: Mutex::new(Map::new()),
+    dirty: Mutex::new(Map::new()),
+    flight: Mutex::new(Map::new()),
+    retries: Mutex::new(Map::new()),
+    said: Mutex::new(Map::new()),
     rosters_flag: AtomicInt::new(0),
     wake: host_mesh::RosterLatch::new(),
     closed: AtomicInt::new(0),
-    most_workspaces,
-    most_bytes,
+    looked: AtomicInt::new(0),
   }
 }
 
-pub fn SyncBox::rosters(self : SyncBox) -> Unit {
-  let _ = self.offers.lock()
-  self.rosters_flag.store(1)
-  self.offers.unlock()
-  self.wake.notify()
+/// True once, for the first look at the rosters (when what a stopped sync left behind is pruned).
+pub fn SyncBox::first_look(self : SyncBox) -> Bool {
+  self.looked.fetch_add(1) == 0
+}
+
+fn pair_key(ws : String, peer : String) -> String {
+  ws + "\n" + peer
 }
 
 fn bytes_of(m : Map[String, Pending]) -> Int {
@@ -68,6 +84,32 @@ fn bytes_of(m : Map[String, Pending]) -> Int {
   n
 }
 
+pub fn SyncBox::rosters(self : SyncBox) -> Unit {
+  self.rosters_flag.store(1)
+  self.wake.notify()
+}
+
+/// Whether the rosters changed since last asked (asked by the thread that marks the workspaces `dirty`).
+pub fn SyncBox::take_rosters(self : SyncBox) -> Bool {
+  let _ = self.offers.lock()
+  let was = self.rosters_flag.load() != 0
+  self.rosters_flag.store(0)
+  self.offers.unlock()
+  was
+}
+
+/// Each of `wss` to be looked at with every station of it.
+pub fn SyncBox::mark_dirty(self : SyncBox, wss : Array[String]) -> Unit {
+  let _ = self.offers.lock()
+  let d = self.dirty.lock()
+  for ws in wss {
+    d.set(ws, true)
+  }
+  self.dirty.unlock()
+  self.offers.unlock()
+  self.wake.notify()
+}
+
 /// Keeps the copy offered for workspace `ws` if it beats the one waiting (or none waits); returns whether it was kept.
 pub fn SyncBox::offer(self : SyncBox, ws : String, p : Pending) -> Bool {
   let m = self.offers.lock()
@@ -75,52 +117,189 @@ pub fn SyncBox::offer(self : SyncBox, ws : String, p : Pending) -> Bool {
   let kept = match m.get(ws) {
     Some(old) => {
       let better = p.epoch > old.epoch || (p.epoch == old.epoch && reg::str_lt(old.body_sha256, p.body_sha256))
-      if better && bytes - old.text.length() + p.text.length() <= self.most_bytes {
+      if better && bytes - old.text.length() + p.text.length() <= MAX_PENDING_BYTES {
         m.set(ws, p)
         true
       } else {
         false
       }
     }
-    None => if m.keys().length() < self.most_workspaces && bytes + p.text.length() <= self.most_bytes {
+    None =>
+    if m.keys().length() < MAX_PENDING_WORKSPACES && bytes + p.text.length() <= MAX_PENDING_BYTES {
       m.set(ws, p)
       true
     } else {
+      // (let go; the rosters' look brings the workspace level)
+      self.rosters_flag.store(1)
       false
     }
-  }
-  if !kept {
-    // (let go; the rosters' look brings the workspace level)
-    self.rosters_flag.store(1)
   }
   self.offers.unlock()
   self.wake.notify()
   kept
 }
 
-/// The bytes of offered text waiting now.
-pub fn SyncBox::pending_bytes(self : SyncBox) -> Int {
+/// The workspaces with an offered copy waiting, and its bytes.
+pub fn SyncBox::pending(self : SyncBox) -> (Int, Int) {
   let m = self.offers.lock()
-  let n = bytes_of(m)
+  let r = (m.keys().length(), bytes_of(m))
   self.offers.unlock()
-  n
+  r
 }
 
-/// Everything waiting, taken at once (nothing: an empty `Taken`).
-pub fn SyncBox::drain(self : SyncBox) -> Taken {
+/// Claims a workspace with something to do that no other thread has: its offer, whether it is dirty, and the
+/// stations of it due again at `now_ms` (each then not due again before its backoff).
+pub fn SyncBox::claim(self : SyncBox, now_ms : Int64) -> Option[Job] {
   let m = self.offers.lock()
-  let offers : Array[(String, Pending)] = []
+  let d = self.dirty.lock()
+  let f = self.flight.lock()
+  let r = self.retries.lock()
+  let candidates : Array[String] = []
   for ws in m.keys() {
-    match m.get(ws) {
-      Some(p) => offers.push((ws, p))
+    candidates.push(ws)
+  }
+  for ws in d.keys() {
+    candidates.push(ws)
+  }
+  for k in r.keys() {
+    match r.get(k) {
+      Some(x) if x.due <= now_ms => {
+        let parts = k.split("\n")
+        if parts.length() == 2 {
+          candidates.push(parts[0])
+        }
+      }
+      _ => ()
+    }
+  }
+  let mut job : Option[Job] = None
+  for ws in candidates {
+    if f.contains(ws) {
+      continue
+    }
+    let due : Array[String] = []
+    for k in r.keys() {
+      match r.get(k) {
+        Some(x) if x.due <= now_ms && k.starts_with(ws + "\n") => {
+          due.push(k.slice(ws.length() + 1, k.length()))
+          r.set(k, Retry::{ wait: x.wait, due: now_ms + x.wait })
+        }
+        _ => ()
+      }
+    }
+    let offer = m.get(ws)
+    let _ = m.remove(ws)
+    let all = d.contains(ws)
+    let _ = d.remove(ws)
+    f.set(ws, true)
+    job = Some(Job::{ ws, offer, all, due })
+    break
+  }
+  self.retries.unlock()
+  self.flight.unlock()
+  self.dirty.unlock()
+  self.offers.unlock()
+  job
+}
+
+/// A claimed workspace done: another thread may take it (and is woken for what waits).
+pub fn SyncBox::release(self : SyncBox, ws : String) -> Unit {
+  let _ = self.offers.lock()
+  let f = self.flight.lock()
+  let _ = f.remove(ws)
+  self.flight.unlock()
+  self.offers.unlock()
+  self.wake.notify()
+}
+
+/// An exchange with `peer` worked: no longer due; whether its failure had been said (to say it works again).
+pub fn SyncBox::worked(self : SyncBox, ws : String, peer : String) -> Bool {
+  let k = pair_key(ws, peer)
+  let _ = self.offers.lock()
+  let r = self.retries.lock()
+  let _ = r.remove(k)
+  self.retries.unlock()
+  let s = self.said.lock()
+  let was = s.contains(k)
+  let _ = s.remove(k)
+  self.said.unlock()
+  self.offers.unlock()
+  was
+}
+
+/// An exchange with `peer` failed at `now_ms`: due again after a backoff (the longest at once when `quiet`: a station
+/// from before plugins); whether to say it (only the first time, never when quiet).
+pub fn SyncBox::failed(self : SyncBox, ws : String, peer : String, now_ms : Int64, quiet : Bool) -> Bool {
+  let k = pair_key(ws, peer)
+  let _ = self.offers.lock()
+  let r = self.retries.lock()
+  let wait = if quiet {
+    RETRY_MOST_MS
+  } else {
+    match r.get(k) {
+      Some(x) => if x.wait * 2L > RETRY_MOST_MS { RETRY_MOST_MS } else { x.wait * 2L }
+      None => RETRY_FIRST_MS
+    }
+  }
+  // timer: a failure's retry with backoff
+  r.set(k, Retry::{ wait, due: now_ms + wait })
+  self.retries.unlock()
+  let s = self.said.lock()
+  let say = !quiet && !s.contains(k)
+  if say {
+    s.set(k, true)
+  }
+  self.said.unlock()
+  self.offers.unlock()
+  say
+}
+
+/// How long until something is due (0: now; -1: nothing is), what a workspace in flight has aside.
+pub fn SyncBox::next_wait(self : SyncBox, now_ms : Int64) -> Int64 {
+  let m = self.offers.lock()
+  let d = self.dirty.lock()
+  let f = self.flight.lock()
+  let r = self.retries.lock()
+  let mut wait = -1L
+  for ws in m.keys() {
+    if !f.contains(ws) {
+      wait = 0L
+    }
+  }
+  for ws in d.keys() {
+    if !f.contains(ws) {
+      wait = 0L
+    }
+  }
+  for k in r.keys() {
+    match r.get(k) {
+      Some(x) => {
+        let parts = k.split("\n")
+        if parts.length() == 2 && !f.contains(parts[0]) {
+          let w = if x.due > now_ms { x.due - now_ms } else { 0L }
+          if wait < 0L || w < wait {
+            wait = w
+          }
+        }
+      }
       None => ()
     }
   }
-  let rosters = self.rosters_flag.load() != 0
-  self.rosters_flag.store(0)
-  self.offers.set(Map::new())
+  self.retries.unlock()
+  self.flight.unlock()
+  self.dirty.unlock()
   self.offers.unlock()
-  Taken::{ rosters, offers }
+  wait
+}
+
+/// How long a syncing thread waits: however long while the station is off the mesh (the plane tells the rosters
+/// changed once it is on), else until something is due.
+pub fn SyncBox::wait_ms(self : SyncBox, on_mesh : Bool, now_ms : Int64) -> Int64 {
+  if on_mesh {
+    self.next_wait(now_ms)
+  } else {
+    -1L
+  }
 }
 
 /// Waits until something is handed over (or `timeout_ms` passed, -1: however long); false once closed.
@@ -136,59 +315,12 @@ pub fn SyncBox::wait(self : SyncBox, timeout_ms : Int64) -> Bool {
   }
 }
 
+/// Wakes one more waiting thread (after a claim, for what else waits).
+pub fn SyncBox::nudge(self : SyncBox) -> Unit {
+  self.wake.notify()
+}
+
 pub fn SyncBox::close(self : SyncBox) -> Unit {
   self.closed.store(1)
   self.wake.close()
-}
-
-/// Syncing lanes: each workspace always on the same one (`lane_of`), so one workspace's exchanges stay in order
-/// while a slow workspace holds only its own lane; the boxes together keep the limits above.
-pub let LANES : Int = 3
-
-pub fn lane_of(ws : String) -> Int {
-  let b = ws.to_bytes()
-  let mut h = 0
-  for i in 0..<b.length() {
-    h = (h * 31 + b[i].to_int()) % 1000003
-  }
-  h % LANES
-}
-
-/// One box a lane (a fixed set: an array is not shared between threads).
-pub struct Lanes {
-  l0 : SyncBox
-  l1 : SyncBox
-  l2 : SyncBox
-}
-
-pub fn Lanes::new() -> Lanes {
-  let b = fn() { SyncBox::bounded(MAX_PENDING_WORKSPACES / LANES + 1, MAX_PENDING_BYTES / LANES) }
-  Lanes::{ l0: b(), l1: b(), l2: b() }
-}
-
-pub fn Lanes::at(self : Lanes, lane : Int) -> SyncBox {
-  if lane == 0 {
-    self.l0
-  } else if lane == 1 {
-    self.l1
-  } else {
-    self.l2
-  }
-}
-
-/// The box of workspace `ws`'s lane.
-pub fn Lanes::of(self : Lanes, ws : String) -> SyncBox {
-  self.at(lane_of(ws))
-}
-
-pub fn Lanes::rosters(self : Lanes) -> Unit {
-  for i in 0..<LANES {
-    self.at(i).rosters()
-  }
-}
-
-pub fn Lanes::close(self : Lanes) -> Unit {
-  for i in 0..<LANES {
-    self.at(i).close()
-  }
 }
