@@ -148,10 +148,9 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
       }
     }, at_once=true, fn(b, k) {
       match k {
-        "" =>
-        b.box(fn(n) {
-          sf::style_node(n, fn() { fpane_none_at() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
-          sf::words_node(n, fn() {
+        "" => {
+          sf::style_node(b, fn() { fpane_none_at() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
+          sf::words_node(b, fn() {
             match shown() {
               .Many(n) => sf::t("web-pages.files.previewMany", args=[("n", n.to_string())])
               _ => sf::t("web-pages.files.previewNone")
@@ -159,8 +158,7 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
           }, fn() { fpane_none }, loc="src/sfpages/drive_pane_node.pion@stillfail")
           .words_centered(.Is(true), loc="src/sfpages/drive_pane_node.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/drive_pane_node.pion@stillfail")
-        |> ignore
+        }
         _ => {
           guard signals::untracked(shown) is .One(at, e) else { return }
           sf::style_node(b, fn() { fpane_item() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
