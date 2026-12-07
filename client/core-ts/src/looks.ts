@@ -68,9 +68,15 @@ export function doing(state: string, cause: unknown, overview: J): { running: nu
   return { running: 0, doing: t("core-views.station.offline_short") };
 }
 
-export function listNote(stations: J[], any: boolean, loading: boolean, unread: string[]): J {
+export function listNote(stations: J[], any: boolean, loading: boolean, unread: string[], filtered = false): J {
   const is = (s: J, w: string) => get(s, "state") === w;
   if (any) return { reading: false, failing: [], empty: false };
+  // A filtered list (unread, mine, watching, hidden, project, tag) with 0 matching rows once at least one station's
+  // chats have been read is empty: unreachable or retrying peer stations stay on `trouble` rather than turning the
+  // empty filtered state into error pills and skeleton rows.
+  if (filtered && stations.some((s) => typeof get(s, "station") === "string" && !unread.includes(s.station))) {
+    return { reading: false, text: t("core-logic.looks.reading"), failing: [], empty: true };
+  }
   const connecting = stations.some((s) => is(s, "connecting"));
   const failing = loading
     ? []
