@@ -408,6 +408,8 @@ fn runtime_attach_mesh_station(
   sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] { wrapped.way() })
   // (its figures, sampled while its connection's card is shown: `#sampleNet`'s `net`)
   sess.core.set_station_net_reader(target_st, fn() -> Option[base_codec::Json] { wrapped.net() })
+  // (whether its own P2P link is up, the Hub's aside: what is brought in the background never dials one, `wire.coldP2p`)
+  sess.core.set_station_p2p_reader(target_st, fn() -> Bool { ctrl.net().is_some() })
   sess.core.set_station_diag_reader(target_st, fn() -> Option[mesh::PeerDiag] { ctrl.diag() })
   // (a Hub-routed station's P2P link warmed and held while its detail or diagnostics page is open)
   sess.core.set_station_p2p_warmer(target_st, fn() -> (() -> Unit) { wrapped.warm_p2p() })
@@ -571,8 +573,26 @@ fn forget_dropped_stations(sess : RuntimeSession, stations : Array[String]) -> U
   }
 }
 
+/// After a credential refresh dropped station `st`'s link (or found none): admitted again at once, unless the Hub
+/// carries it (`hub_carried`, read now, after what moved: a workspace gone into safe mode is the Hub's no more and is
+/// admitted at once). One the Hub carries is not dialled for no one: its next real dial (`connect_k`) takes the
+/// workspace's credential epoch then and a credential fetched fresh (`invalidate_workspace_credential`), never the old.
+fn readmit_unless_hub_carried(
+  sess : RuntimeSession,
+  ws : String,
+  st : String,
+  ctrl : sync::MeshStationTransport,
+  req_session_gen : Int64,
+) -> Unit {
+  if sess.core.hub_carried(st) {
+    return
+  }
+  drive_mesh_admission(sess, ws, st, ctrl, req_session_gen)
+}
+
 /// Re-fetch the member credential of every live mesh link of `ws` after the cloud asked for a refresh,
-/// dropping and re-admitting the link when the credential, its epoch or the workspace changed meanwhile.
+/// dropping and re-admitting the link when the credential, its epoch or the workspace changed meanwhile (re-admitted at
+/// once only where the Hub does not carry the station: `readmit_unless_hub_carried`).
 fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Unit {
   reconcile_hub_routes(sess)
   match sess.cloud {
@@ -596,7 +616,7 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
                     fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
                       if sess.session_gen != req_session_gen || sess.core.membership.cred_epoch_of(ws) != captured_epoch || !sess.core.can_read_workspace(ws) {
                         ctrl.drop_link(reason="cred_epoch_changed")
-                        drive_mesh_admission(sess, ws, st, ctrl, req_session_gen)
+                        readmit_unless_hub_carried(sess, ws, st, ctrl, req_session_gen)
                         fk(effect::Exit::Succeeded(()))
                         return
                       }
@@ -608,7 +628,7 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
                             fn(rex : effect::Exit[sync::MeshAdmission]) -> Unit {
                               if sess.session_gen != req_session_gen || sess.core.membership.cred_epoch_of(ws) != captured_epoch || !sess.core.can_read_workspace(ws) {
                                 ctrl.drop_link(reason="cred_epoch_changed")
-                                drive_mesh_admission(sess, ws, st, ctrl, req_session_gen)
+                                readmit_unless_hub_carried(sess, ws, st, ctrl, req_session_gen)
                                 fk(effect::Exit::Succeeded(()))
                                 return
                               }
@@ -616,12 +636,12 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
                                 effect::Exit::Succeeded(adm) => {
                                   if adm.error_code.is_some() || adm.lock_unconfirmed {
                                     ctrl.drop_link(reason="cred_refresh_unadmitted")
-                                    drive_mesh_admission(sess, ws, st, ctrl, req_session_gen)
+                                    readmit_unless_hub_carried(sess, ws, st, ctrl, req_session_gen)
                                   }
                                 }
                                 _ => {
                                   ctrl.drop_link(reason="cred_refresh")
-                                  drive_mesh_admission(sess, ws, st, ctrl, req_session_gen)
+                                  readmit_unless_hub_carried(sess, ws, st, ctrl, req_session_gen)
                                 }
                               }
                               fk(effect::Exit::Succeeded(()))
@@ -631,7 +651,7 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
                         }
                         _ => {
                           ctrl.drop_link(reason="cred_refresh_failed")
-                          drive_mesh_admission(sess, ws, st, ctrl, req_session_gen)
+                          readmit_unless_hub_carried(sess, ws, st, ctrl, req_session_gen)
                           fk(effect::Exit::Succeeded(()))
                         }
                       }
@@ -645,7 +665,7 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
                 })
               } else {
                 ctrl.drop_link(reason="cred_refresh")
-                drive_mesh_admission(sess, ws, st, ctrl, req_session_gen)
+                readmit_unless_hub_carried(sess, ws, st, ctrl, req_session_gen)
               }
             }
             None => ()

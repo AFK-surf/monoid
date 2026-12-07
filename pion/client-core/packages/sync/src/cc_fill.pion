@@ -229,13 +229,23 @@ fn ClientCore::fill_reached(self : ClientCore, st : String) -> Bool {
   self.station_transport_of(st).is_some()
 }
 
-/// Whether a part of it can be asked now (`#ready`): its station reached and readable, it not waiting to be asked again.
+/// Whether bringing `f` would dial a P2P link no one waits on (`#cold`, `station_cold_p2p`): one not asked to load, of a
+/// station the Hub carries with no P2P link up (its parts go on P2P alone). It waits for one up for something else (and
+/// goes on it, keeping it up until it is done) or for the Hub to stop carrying the station; one asked to load dials as
+/// ever.
+fn ClientCore::fill_cold(self : ClientCore, f : Unfinished, st : String) -> Bool {
+  !f.wanted && self.station_cold_p2p(st)
+}
+
+/// Whether a part of it can be asked now (`#ready`): its station reached and readable, no P2P link dialled for no one,
+/// it not waiting to be asked again.
 fn ClientCore::fill_ready(self : ClientCore, f : Unfinished) -> Bool {
   match fill_part_of(f) {
     None => false
     Some(p) =>
     self.fill.away.get(p.station).is_none() &&
     self.fill_reached(p.station) &&
+    !self.fill_cold(f, p.station) &&
     self.station_read_open(p.station) &&
     self.fill.later.get(f.id).is_none()
   }
@@ -841,7 +851,8 @@ fn ClientCore::fill_shown(self : ClientCore) -> Array[base_codec::Json] {
     let loaded = if have < u.size { have } else { u.size }
     let state = if going.is_some() || u.id == next {
       if f.yielding && !u.wanted { "yielding" } else { "going" }
-    } else if f.away.get(station).is_some() || !self.fill_reached(station) || !self.station_read_open(station) {
+    } else if f.away.get(station).is_some() || !self.fill_reached(station) || !self.station_read_open(station)
+    || self.fill_cold(u, station) {
       "waiting"
     } else if f.yielding && rows.length() == 0 && !u.wanted {
       "yielding"

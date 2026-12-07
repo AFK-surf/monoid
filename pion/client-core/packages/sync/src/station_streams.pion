@@ -308,7 +308,7 @@ pub fn MeshStationTransport::streams(self : MeshStationTransport) -> StationStre
         effect::Exit::Failed(e) => fail(effect::Exit::Failed(e))
         effect::Exit::Succeeded(link) => f(StationStreams::from_link(link, trace=trace))
       }
-    }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace)
+    }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers))
   }
   StationStreams::{
     bulk_lanes: fn() -> Int { self.bulk_lanes() },

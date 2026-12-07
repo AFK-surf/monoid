@@ -21,7 +21,7 @@ import { route } from "../route.ts";
 import { utf8 } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
 import type { StationAddr } from "./addr.ts";
-import { BATCH_LINES, BULK, BULK_LANE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS, WAKE, wireHeaders } from "./requests.ts";
+import { BATCH_LINES, BULK, BULK_LANE, HUB_FALLBACK_CODE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS, WAKE, wireHeaders } from "./requests.ts";
 import { HubStationWire } from "./hub-wire.ts";
 import type { LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
 import { RECHECKING } from "./words.ts";
@@ -187,15 +187,18 @@ export class MeshWire implements StationWire {
       const noHedge = head.headers.some(([k]) => k.toLowerCase() === NO_HEDGE);
       const write = !["GET", "HEAD"].includes(head.method.toUpperCase()) && !onlyReads(head);
       if (!noHedge || write) self.#noteActive(key, mesh);
-      const sent: RequestHead = noHedge || bulk || laneHeader !== undefined || head.headers.some(([key]) => key.toLowerCase() === WAKE)
+      // (why the Hub handed it here, said on the dial's span: `stillfail.hub_fallback_code`)
+      const fallback = head.headers.find(([k]) => k.toLowerCase() === HUB_FALLBACK_CODE)?.[1];
+      const said = fallback !== undefined ? { hub_fallback_code: fallback } : undefined;
+      const sent: RequestHead = noHedge || bulk || laneHeader !== undefined || fallback !== undefined || head.headers.some(([key]) => key.toLowerCase() === WAKE)
         ? { ...head, headers: wireHeaders(head.headers) }
         : head;
       const pickLink = (attempt = 0) =>
         bulk && lane !== null && typeof mesh.bulkLinkAt === "function"
-          ? mesh.bulkLinkAt(key, lane + attempt, credentials, theirs, off, asker)
+          ? mesh.bulkLinkAt(key, lane + attempt, credentials, theirs, off, asker, said)
           : bulk && typeof mesh.bulkLink === "function"
-            ? mesh.bulkLink(key, credentials, theirs, off, asker)
-            : mesh.link(key, credentials, theirs, off, asker);
+            ? mesh.bulkLink(key, credentials, theirs, off, asker, said)
+            : mesh.link(key, credentials, theirs, off, asker, said);
       const checkGuard = (): Effect.Effect<void, CoreError> =>
         guard && !guard() ? Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale"))) : Effect.void;
       yield* checkGuard();

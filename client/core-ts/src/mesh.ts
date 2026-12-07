@@ -2435,10 +2435,14 @@ export class Mesh {
     }
     const closed = gone.length > 0 || curGone;
     if (redial && !this.#closed) {
-      if (curOff && this.current(addr) === cur) {
+      if (curOff && this.current(addr) === cur && this.#idleOnDemand(addr)) {
+        // None left to go on, and none waits on it (`#idleOnDemand`): let go of quietly into standby, dialled again on
+        // the ways it may go by the next to ask.
+        this.#env.runner.fork(this.#releaseLost(addr, cur, () => this.#again(addr, cur.credentials)));
+      } else if (curOff && this.current(addr) === cur) {
         // None left to go on: dialled again now on the ways it may go, not as the next request finds it gone; the relay
         // endpoints none goes on then let go.
-        this.#env.runner.fork(Effect.andThen(Effect.ignore(this.link(addr, cur.credentials, undefined, undefined, "again"), { log: "Unhandled", message: "link opened" }), this.#letGo()));
+        this.#env.runner.fork(this.#again(addr, cur.credentials));
       } else if (this.#links.get(addr)?.result === null) {
         // Being opened on the ways of before: tried beside on the ways it may go now (the first through on a way it may
         // not go is let go: `link`).
@@ -3208,6 +3212,18 @@ export class Mesh {
     return state !== undefined && (state.holds > 0 || state.activeStreams > 0);
   }
 
+  /// Dialled again at once (`again`) on the ways it may go, the relay endpoints none goes on then let go.
+  #again(addr: string, credentials: CredentialSource): Effect.Effect<void> {
+    return Effect.andThen(Effect.ignore(this.link(addr, credentials, undefined, undefined, "again"), { log: "Unhandled", message: "link opened" }), this.#letGo());
+  }
+
+  /// On demand (`setOnDemand`: reached another way meanwhile) with nothing holding it and no stream open on it: a link
+  /// of it that is lost is let go of into standby rather than dialled again (`again`) for no one; the next to ask
+  /// dials it. Off demand, held or streaming, it is dialled again at once as before.
+  #idleOnDemand(addr: string): boolean {
+    return !this.#closed && this.isOnDemand(addr) && !this.busy(addr);
+  }
+
   setOnDemand(addr: string, onDemand: boolean): void {
     if (!onDemand && !this.#reclaim.has(addr)) return;
     const state = this.#leaseState(addr);
@@ -3298,10 +3314,19 @@ export class Mesh {
 
   /// Close transport ways without reporting a logical station outage.
   release(addr: string): Effect.Effect<void> {
-    return this.#release(addr, this.#leaseState(addr));
+    return Effect.asVoid(this.#release(addr, this.#leaseState(addr)));
   }
 
-  #release(addr: string, state: ReclaimState, timer?: NonNullable<ReclaimState["timer"]>): Effect.Effect<void> {
+  /// A lost link of a place idle on demand let go of into standby (`#idleOnDemand`), looked at again under its lease's
+  /// lock (`#release`, as `lease.pion` `release` answers at once): one held or streaming meanwhile is not let go of, but
+  /// goes the way of any other (`otherwise`), never left on the dead link with no one dialling it.
+  #releaseLost(addr: string, cur: Link, otherwise: () => Effect.Effect<void>): Effect.Effect<void> {
+    return Effect.flatMap(this.#release(addr, this.#leaseState(addr)), (released) =>
+      released || this.#closed || this.current(addr) !== cur ? Effect.void : otherwise());
+  }
+
+  /// Whether it was let go of.
+  #release(addr: string, state: ReclaimState, timer?: NonNullable<ReclaimState["timer"]>): Effect.Effect<boolean> {
     return Effect.andThen(state.lock.withPermits(1)(Effect.sync(() => {
       if ((timer !== undefined && state.timer !== timer) || !this.#canRelease(addr, state)) return false;
       const opening = this.#links.get(addr);
@@ -3338,16 +3363,18 @@ export class Mesh {
       this.#keepDays();
       this.#keepQuality();
       return true;
-    })), (released) => released ? this.#letGo() : Effect.void);
+    })), (released) => released ? Effect.as(this.#letGo(), true) : Effect.succeed(false));
   }
 
+  /// `said`: what else its asker says of why it is dialled (a fallback's reason: `hub_fallback_code`), owned on the
+  /// dial's span as it is.
   /// `asker`: what waits on it (a request's method and route, `events`, `screen`; `again` when the mesh opens it
   /// itself), said on the dial's span: whether someone was waiting on a slow dial, or it came about in the background.
-  link(addr: string, credentials: CredentialSource, theirs?: readonly string[], off?: readonly string[], asker?: string): Effect.Effect<Link, CoreError> {
-    return Effect.scoped(Effect.andThen(this.hold(addr, "connect"), this.#link(addr, credentials, theirs, off, asker)));
+  link(addr: string, credentials: CredentialSource, theirs?: readonly string[], off?: readonly string[], asker?: string, said?: Readonly<Record<string, string>>): Effect.Effect<Link, CoreError> {
+    return Effect.scoped(Effect.andThen(this.hold(addr, "connect"), this.#link(addr, credentials, theirs, off, asker, said)));
   }
 
-  #link(addr: string, credentials: CredentialSource, theirs?: readonly string[], off?: readonly string[], asker?: string): Effect.Effect<Link, CoreError> {
+  #link(addr: string, credentials: CredentialSource, theirs?: readonly string[], off?: readonly string[], asker?: string, said?: Readonly<Record<string, string>>): Effect.Effect<Link, CoreError> {
     return Effect.gen({ self: this }, function* () {
       this.#setWays(addr, theirs, off, false);
       const existing = this.#links.get(addr);
@@ -3364,7 +3391,7 @@ export class Mesh {
           const ended = existing.result as Opening["result"];
           const unanswered = ended !== null && "err" in ended && ended.unanswered;
           if (!unanswered || this.now() - asked >= CONNECT_TIMEOUT_MS) return yield* Effect.fail(joined.failure);
-          return yield* this.link(addr, credentials, theirs, off, asker);
+          return yield* this.link(addr, credentials, theirs, off, asker, said);
         }
         if ("ok" in existing.result) {
           if (existing.result.ok.usable()) return existing.result.ok;
@@ -3384,6 +3411,7 @@ export class Mesh {
       const span = this.#env.tracer.span("mesh.connect", Kind.Internal);
       span.own("station", endpointId(addr));
       if (asker !== undefined) span.own("asker", asker);
+      for (const [name, value] of Object.entries(said ?? {})) span.own(name, value);
       let endpoint = this.#endpoint;
       if (this.#isStuck(endpoint) && !this.#anyOpen()) {
         span.own("rebound", true);
@@ -4605,9 +4633,18 @@ export class Mesh {
         // anew. iroh keeps the connection up across its paths, but not off one that only loses most of what goes: the
         // dial goes on each other relay's own endpoint too (`#dialAll`).
         const credentials = cur.credentials;
-        this.dropLink(addr);
         this.#lostMain.add(addr);
-        this.#env.runner.fork(Effect.ignore(this.link(addr, credentials, undefined, undefined, "again"), { log: "Unhandled", message: "link opened" }));
+        // On demand with nothing on it (reached another way meanwhile, no hold, no stream open): let go of quietly
+        // into standby, dialled again by the next to ask, never at once for no one (`#idleOnDemand`).
+        const redial = () => {
+          this.dropLink(addr);
+          return Effect.ignore(this.link(addr, credentials, undefined, undefined, "again"), { log: "Unhandled", message: "link opened" });
+        };
+        if (this.#idleOnDemand(addr)) {
+          this.#env.runner.fork(this.#releaseLost(addr, cur, () => Effect.suspend(redial)));
+          return;
+        }
+        this.#env.runner.fork(redial());
       }
       return;
     }
@@ -5107,8 +5144,8 @@ export class Mesh {
   }
 
   /// Best link for a bulk transfer, opening the primary link first and exploring pinned relays on demand if slow.
-  bulkLink(addr: string, credentials: CredentialSource, theirs?: readonly string[], off?: readonly string[], asker?: string): Effect.Effect<Link, CoreError> {
-    return Effect.map(this.link(addr, credentials, theirs, off, asker), (cur) => {
+  bulkLink(addr: string, credentials: CredentialSource, theirs?: readonly string[], off?: readonly string[], asker?: string, said?: Readonly<Record<string, string>>): Effect.Effect<Link, CoreError> {
+    return Effect.map(this.link(addr, credentials, theirs, off, asker, said), (cur) => {
       this.#bulkUsedAt.set(addr, this.now());
       this.#maybeExploreBulk(addr, credentials);
       return this.bulkLinks(addr)[0] ?? cur;
@@ -5116,8 +5153,8 @@ export class Mesh {
   }
 
   /// Bulk link for a striped lane, spreading concurrent parts across fast bulk ways (or alternate bulk ways on retry).
-  bulkLinkAt(addr: string, lane: number, credentials: CredentialSource, theirs?: readonly string[], off?: readonly string[], asker?: string): Effect.Effect<Link, CoreError> {
-    return Effect.map(this.link(addr, credentials, theirs, off, asker), (cur) => {
+  bulkLinkAt(addr: string, lane: number, credentials: CredentialSource, theirs?: readonly string[], off?: readonly string[], asker?: string, said?: Readonly<Record<string, string>>): Effect.Effect<Link, CoreError> {
+    return Effect.map(this.link(addr, credentials, theirs, off, asker, said), (cur) => {
       this.#bulkUsedAt.set(addr, this.now());
       this.#maybeExploreBulk(addr, credentials);
       const fast = this.fastBulkLinks(addr);
@@ -5555,7 +5592,8 @@ export class Mesh {
   /// alone, and is not dialled again for each.
   #suspect(addr: string): void {
     const cur = this.current(addr);
-    if (cur === null || this.#racing.has(addr)) return;
+    // (on demand with nothing on it, none waits on a new link: DEAD_PINGS lets it go into standby, `#idleOnDemand`)
+    if (cur === null || this.#racing.has(addr) || this.#idleOnDemand(addr)) return;
     const ways = this.#live(addr);
     const mine = ways.find((w) => w.link === cur);
     if (mine === undefined || mine.missed !== 1 || mine.answeredMs === null || mine.answeredMs >= PING_TIMEOUT_MS / 2) return;
