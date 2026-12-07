@@ -250,7 +250,7 @@ fn allowed_transcripts(files : builders_replica::Files, data : String, runtime_s
 }
 
 // What a hand-over's files are placed by: its index, read by the hash it was sent as, for the rooms of its own keys.
-pub fn place_carried(w : World, data : String, id : String, carry : String, keys : Array[String], runtime_sessions : base_codec::Json, from_data : String) -> Result[base_codec::Json,String] {
+pub fn place_carried(w : World, data : String, id : String, carry : String, keys : Array[String], runtime_sessions : base_codec::Json, from_data : String, stop : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,String] {
   let dir = handover_dir(data) + "/in/" + id
   with_files(data,fn(files : builders_replica::Files) -> Result[base_codec::Json,String] {
     let index_path = match files.safe_blob(in_files(data,id),carry)? { Some(p) => p; None => return Err("missing or unsafe copy index") }
@@ -267,7 +267,26 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
     let _ = from_data
     let allowed = authorized_transcripts(files,data,keys,runtime_sessions,workspaces)?
     let placed = builders_replica::carry_place(files,data,index_path,in_files(data,id),Some(dir + "/made.txt"),Some(dir + "/aside"),Some(dir + "/placed.txt"),true,allowed_rooms=Some(rooms),allowed_workspaces=Some(workspaces),allowed_transcripts=Some(allowed),skip_unallowed_transcripts=true)?
-    let _ = w
+    match jget(index, "gits") {
+      Arr(gs) if gs.length() > 0 => {
+        let room_list : Array[String] = []
+        for k in rooms.keys() { match rooms.get(k) { Some(r) => room_list.push(r); None => () } }
+        let tok = match stop { Some(t) => t; None => host_runtime::CancelToken::new() }
+        let _ = rebuild_gits(
+          files,
+          data,
+          data + "/repos",
+          if from_data != "" { from_data } else { jstr(index, "dataDir") },
+          gs,
+          in_files(data, id),
+          fn(repo : String, args : Array[String]) -> Result[String, String] { default_run_git(w, tok, repo, args) },
+          Some(room_list),
+          fn(m : MadeGit) -> Result[Unit, String] { record_made_git(data, id, m) },
+        )
+        if stop is None { host_runtime::cancel(tok) }
+      }
+      _ => ()
+    }
     let _ = flush_once(dir)?
     Ok(jv(placed))
   })
@@ -299,12 +318,26 @@ fn flush_once(dir : String) -> Result[Bool,String] {
 // What placing hand-over `id` made taken away again and what it set aside put back (handover.ts `#dropFiles`); a
 // path outside where a carry places is never touched. Any step that fails keeps the logs and what was set aside, for
 // the drop to be done again: nothing of them is let go before all of it is back.
-pub fn unplace_carried(w : World, data : String, id : String) -> Result[Unit,String] {
-  let _ = w
-  unplace_carried_inner(data, id)
+pub fn unplace_carried(w : World, data : String, id : String, stop : Option[host_runtime::CancelToken] = None) -> Result[Unit,String] {
+  let tok = match stop { Some(t) => t; None => host_runtime::CancelToken::new() }
+  let res = unplace_carried_with_git(data, id, fn(repo : String, args : Array[String]) -> Result[String, String] {
+    default_run_git(w, tok, repo, args)
+  })
+  if stop is None { host_runtime::cancel(tok) }
+  res
 }
 
 fn unplace_carried_inner(data : String, id : String) -> Result[Unit,String] {
+  unplace_carried_with_git(data, id, fn(_repo : String, _args : Array[String]) -> Result[String, String] {
+    Ok("")
+  })
+}
+
+fn unplace_carried_with_git(
+  data : String,
+  id : String,
+  run_git : (String, Array[String]) -> Result[String, String],
+) -> Result[Unit,String] {
   let dir = handover_dir(data) + "/in/" + id
   let read = fn(path : String) -> Result[String,String] {
     if file_size(path) < 0L { return Ok("") }
@@ -313,21 +346,38 @@ fn unplace_carried_inner(data : String, id : String) -> Result[Unit,String] {
   let made = read(dir + "/made.txt")?.split("\n")
   let aside = read(dir + "/aside/list.txt")?.split("\n")
   with_files(data,fn(files : builders_replica::Files) -> Result[Unit,String] {
+    // Never short-circuit before removing `made.txt` and restoring `aside`: record `first_err` and continue
+    // so originals set aside are always restored even when a git cleanup entry needs retry (`handover.ts:2640-2716`).
+    let mut first_err : Option[String] = match drop_made_gits(files, data, id, run_git) {
+      Ok(_) => None
+      Err(e) => Some(e)
+    }
     let mut i = made.length()
     while i > 0 {
       i -= 1
       if made[i] == "" { continue }
       let p = match base_codec::json_parse(made[i]) { Ok(j) => jstr(j,"path"); Err(_) => return Err("a hand-over's record of what it made is unreadable: kept") }
       if p == "" || !files.carried_place(data,p) { return Err("a hand-over's record names a path it could not have made: kept") }
-      files.remove(p,recursive=true)?
+      match files.remove(p,recursive=true) {
+        Ok(_) => ()
+        Err(e) => if first_err is None { first_err = Some(e) }
+      }
     }
     for line in aside {
       if line == "" { continue }
       let (p,name) = match base_codec::json_parse(line) { Ok(j) => (jstr(j,"path"),jstr(j,"name")); Err(_) => return Err("a hand-over's record of what it set aside is unreadable: kept") }
       if p == "" || name == "" || name == "." || name == ".." || name.contains("/") || name.contains("\\") || !files.carried_place(data,p) { return Err("a hand-over's record of what it set aside is not one it made: kept") }
-      if files.exists(dir + "/aside/" + name) { files.rename(dir + "/aside/" + name,p)? }
+      if files.exists(dir + "/aside/" + name) {
+        match files.rename(dir + "/aside/" + name,p) {
+          Ok(_) => ()
+          Err(e) => if first_err is None { first_err = Some(e) }
+        }
+      }
     }
-    Ok(())
+    match first_err {
+      Some(e) => Err(e)
+      None => Ok(())
+    }
   })?
   if upkeep_rm_rf_one_fs(handover_dir(data).as_cstr(),dir.as_cstr(),-1,30000) != 0 && file_size(dir + "/made.txt") >= 0L { return Err("what came for hand-over " + id + " could not be let go") }
   Ok(())

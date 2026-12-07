@@ -36,6 +36,7 @@ extern int sqlite3_exec(sqlite3 *db, const char *sql, void *callback, void *arg,
 extern const char *sqlite3_errmsg(sqlite3 *db);
 extern const char *sqlite3_errstr(int rc);
 extern int sqlite3_changes(sqlite3 *db);
+extern int64_t sqlite3_total_changes64(sqlite3 *db);
 extern int sqlite3_get_autocommit(sqlite3 *db);
 extern int sqlite3_wal_checkpoint_v2(sqlite3 *db, const char *zDb, int eMode, int *pnLog, int *pnCkpt);
 extern int sqlite3_prepare_v2(sqlite3 *db, const char *sql, int bytes, sqlite3_stmt **stmt, const char **tail);
@@ -243,6 +244,14 @@ int32_t stq_changes(int64_t db_h) {
         return 0;
     }
     return (int32_t)sqlite3_changes(db);
+}
+
+int64_t stq_total_changes(int64_t db_h) {
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return 0;
+    }
+    return sqlite3_total_changes64(db);
 }
 
 int32_t stq_autocommit(int64_t db_h) {

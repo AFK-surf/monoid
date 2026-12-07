@@ -67,7 +67,7 @@
   },
   {
     "ts_file": "station/test/replica-export-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_main/src/replica_test.pion",
@@ -94,15 +94,19 @@
         "test": "replica-export-bounded: main-thread write statement count and non-zero vm_steps identical with vs without Copies subscription"
       },
       {
+        "file": "pion/station-host/host_sessions/src/replica_export_watch_parity_test.pion",
+        "test": "parity(replica-export-bounded): StoreWatch::look adds zero SQL statements inside set_query_observer and fires on every live Store write"
+      },
+      {
         "file": "pion/station-host/host_upkeep/tests/integration.mjs",
         "test": "live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "live Store write subscription automatically driving CopiesHandle::told with zero extra SQLite statements (station/test/replica-export-bounded.test.ts:84-93; StoreWatch::look currently runs SELECT total_changes() per actor turn and integration.mjs copies-live invokes handle.told explicitly)"
+    "bugs_fixed": [
+      "pion/station/packages/{sqlite_ffi,sql_db} + pion/station-host/host_sessions/src/copies_told.pion: replaced StoreWatch::look's per-turn `SELECT total_changes()` SQL query with direct sqlite3_total_changes64 C API (Db::total_changes), eliminating extra SQL statements on the sessions actor write path."
     ],
-    "notes": "EXPLAIN QUERY PLAN index proof, <=12 row pass over 200 chats, reopen 0-write check, and live CopiesHandle::start consuming explicit handle.told with 0 extra SQLite statements are covered; automatic Store write subscription wiring (:84-93) remains partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: EXPLAIN QUERY PLAN index proof, <=12 row pass over 200 chats, reopen 0-write check, StoreWatch::look zero-extra-SQL / zero-extra-VM-step proof via Db::set_query_observer on live Store writes, and live Store writes driving CopiesHandle::poke/told -> Copies::gather/told are all verified (RED->GREEN mutation verified)."
   },
   {
     "ts_file": "station/test/replica-export.test.ts",
@@ -336,7 +340,7 @@
   },
   {
     "ts_file": "station/test/replica-node-hardening.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_upkeep/src/copies_parity_test.pion",
@@ -353,15 +357,22 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_stations_parity_test.pion",
         "test": "replica-node-hardening parity: read_verified_own rejects hash mismatch with 0 bytes and returns immutable snapshot against in-place disk mutation"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/handover_gits_parity_test.pion",
+        "test": "parity(replica-node-hardening): gits.jsonl rollback removes worktree registration, branch/ref, and safeBeside; retains failed entries, restores aside, and preserves bystander"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/handover_gits_parity_test.pion",
+        "test": "parity(replica-node-hardening): real git repo rollback handles already-deleted branch without wedging and restores aside"
       }
     ],
     "bugs_fixed": [
-      "Unified verified file snapshot reads into read_verified_own in host_upkeep/src/copies_place.pion (wired into copies_level.pion and copies_s3_level.pion)"
+      "Unified verified file snapshot reads into read_verified_own in host_upkeep/src/copies_place.pion (wired into copies_level.pion and copies_s3_level.pion)",
+      "pion/station-host/host_upkeep/src/{handover_gits,handover_files}.pion: implemented gits.jsonl write/rollback closure (worktree registration under <repo>/.git/worktrees, safeBeside, git branch -D, git update-ref -d, failed-entry retention for retry, and bystander <dir>.git-carrying preservation) wired into place_carried and unplace_carried."
     ],
-    "missing_assertions": [
-      "rebuildGits and #dropFiles full git worktree rollback (preserving bystander <dir>.git-carrying while cleaning worktree registration, git branch -D, git update-ref -d, and retaining failed entries for retry; station/test/replica-node-hardening.test.ts:223-275; POST /retire intentionally disabled via RETIRE_STARTS)"
-    ],
-    "notes": "FolderPlace corrupt head fail-closed, referenced-file drop protection, SHA-256 tamper rejection, and symlink checks covered; rebuildGits rollback & concurrent file mutation remain partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: FolderPlace corrupt head fail-closed, referenced-file drop protection, SHA-256 tamper rejection, immutable verified snapshot reads, and full gits.jsonl / rebuildGits rollback closure (verified with real git repo, aside recovery, bundle fallback, and bystander preservation) are all verified."
   },
   {
     "ts_file": "station/test/replica-pace.test.ts",
@@ -530,7 +541,7 @@
   },
   {
     "ts_file": "station/test/replica-stations.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_upkeep/src/copies_parity_test.pion",
@@ -557,15 +568,31 @@
         "test": "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Copies::targets dual-keeper failover while newcomer is unreachable"
       },
       {
+        "file": "pion/station-host/host_upkeep/src/replica_stations_convergence_test.pion",
+        "test": "parity(replica-stations:194): Keeper B away 30 days catches up via Copies::heard_on with zero new writes"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_stations_convergence_test.pion",
+        "test": "parity(replica-stations:227): dual-keeper convergence keeps >=2 holders while newcomer is offline, then newcomer catches up and displaced keeper drops"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_stations_convergence_test.pion",
+        "test": "parity(replica-stations:816): concurrent replica.put during handover aborts deletion via writeSeq and HANDOVER_QUIET_MS, then completes cleanly"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_stations_convergence_test.pion",
+        "test": "parity(replica-stations): handover fails closed on corrupt/missing head, never downgrades newer head, and strips transcriptManifest on wire"
+      },
+      {
         "file": "pion/station-host/host_upkeep/tests/integration.mjs",
         "test": "live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "live multi-station reconnect-only catch-up holding head.to/day 29 without new writes and on-disk dual-keeper holders retention/drop across newcomer arrival (station/test/replica-stations.test.ts:194,227; production Copies::on_level_error <=154 asks/day backoff bound and Copies::targets failover now covered)"
+    "bugs_fixed": [
+      "pion/station-host/host_upkeep/src/{copies_handover,copies_place,copies_serve,copies,copies_keep}.pion: implemented displaced-keeper Copies::run_hand_over_on with shared KeptWriteGate (activeWrites/writeSeq/HANDOVER_QUIET_MS/taking + atomic .dropping-* rename under gate), strict fail-closed kept_held_strict, should_put_head no-downgrade guard, D72a inline transcriptFiles wire head, and #retryHand exponential backoff; unified Copies::level_on/heard_on production paths."
     ],
-    "notes": "FolderPlace held/origins/read/drop/corrupt-head, keeper selection, workspace isolation, rollback-generation detection, live CopiesHandle::start offline catch-up + roster-change handover + lossless take_back, and production Copies::on_level_error <=154 asks/day backoff + Copies::targets failover are covered; live reconnect-only catch-up and on-disk dual-keeper holders retention (:194,:227) remain partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: FolderPlace held/origins/read/drop/corrupt-head, keeper selection, workspace isolation, rollback-generation detection, bounded <=154 asks/day offline backoff, live Copies::heard_on 30-day reconnect-only catch-up restoring day 29 with zero new writes (:194), dual-keeper convergence retaining >=2 holders while newcomer is offline then handing over and dropping displaced keeper (:227), concurrent replica.put aborting handover deletion via writeSeq and HANDOVER_QUIET_MS (:816), and fail-closed corrupt/missing head + no-downgrade + D72a wire head checks are all verified."
   },
   {
     "ts_file": "station/test/replica-transcript.test.ts",

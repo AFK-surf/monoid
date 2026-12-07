@@ -27,7 +27,7 @@ fn rw3_make_handle(data : String) -> CopiesHandle {
     stop: AtomicInt::new(0), stop_token: host_runtime::CancelToken::new(), disk_low: AtomicInt::new(0),
     peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(16),
     roster_latch: host_mesh::RosterLatch::new(), roster_dirty: AtomicInt::new(0),
-    chats: ChatReads::new(), history: history, restarts: Channel::new(1),
+    chats: ChatReads::new(), history: history, restarts: Channel::new(1), writes: kept_write_gate_new(),
   }
 }
 
@@ -73,7 +73,7 @@ test "w3 replica-low-disk: startup probe_disk and live serve_replica refusal pre
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L,
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0,
   }
   h.disk_low.store(1)
   debug_assert(c.probe_disk(1000L), "startup probe_disk returns true when paused on unreadable path")
@@ -83,21 +83,21 @@ test "w3 replica-low-disk: startup probe_disk and live serve_replica refusal pre
   // 2. Live serve_replica under low disk:
   //    (a) replica.hello answers acceptCopies: false
   let hello_req = host_mesh::PeerRequest::local("ws1", RW3_ORIGIN, "{\"method\":\"replica.hello\",\"workspace\":\"ws1\",\"formerly\":[],\"acceptCopies\":true}", inbox)
-  serve_replica(missing_data, root, hello_req, h)
+  serve_replica(missing_data, root, hello_req, h, fn() -> Int64 { 1000L })
   match rw3_recv_answer(inbox) {
     Ok(ans) => debug_assert(!jtrue(ans.json(), "acceptCopies"), "replica.hello announces acceptCopies: false")
     Err(e) => panic("hello failed: " + e)
   }
   //    (b) replica.put is explicitly refused with DISK_LOW_REFUSAL
   let put_req = host_mesh::PeerRequest::local("ws1", RW3_ORIGIN, "{\"method\":\"replica.put\",\"workspace\":\"ws1\",\"origin\":\"" + RW3_ORIGIN + "\",\"kind\":\"file\",\"name\":\"" + h1 + "\"}", inbox)
-  serve_replica(missing_data, root, put_req, h)
+  serve_replica(missing_data, root, put_req, h, fn() -> Int64 { 1000L })
   match rw3_recv_answer(inbox) {
     Err(e) => debug_assert(e == DISK_LOW_REFUSAL, "replica.put refused with exact DISK_LOW_REFUSAL, got: " + e)
     Ok(_) => panic("expected replica.put to be refused under low disk")
   }
   //    (c) Existing copy in `root` remains completely intact (replica.held still reports gen + head + file)
   let held_req = host_mesh::PeerRequest::local("ws1", RW3_ORIGIN, "{\"method\":\"replica.held\",\"workspace\":\"ws1\",\"origin\":\"" + RW3_ORIGIN + "\"}", inbox)
-  serve_replica(missing_data, root, held_req, h)
+  serve_replica(missing_data, root, held_req, h, fn() -> Int64 { 1000L })
   match rw3_recv_answer(inbox) {
     Ok(ans) => {
       let body = match ans.bytes() { Some(b) => b.to_string(); None => "" }
