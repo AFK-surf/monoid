@@ -358,9 +358,9 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
     let made = fn(b : view::View, room : () -> Double) {
       sf::style_node(b, fn() {
         match (roomy, press) {
-          (true, _) => usage_tile_roomy.then(ui::style(bg=.Data(sf::alpha(sf::theme().p.text, usage_roomy_ground))))
-          (false, Some(_)) => agent_card_tile_button
-          (false, None) => agent_card_tile
+          (true, _) => usage_tile_roomy().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.text, usage_roomy_ground))))
+          (false, Some(_)) => agent_card_tile_button()
+          (false, None) => agent_card_tile()
         }
       }, loc="src/sfpages/hover.pion@stillfail")
       if roomy {
@@ -377,7 +377,7 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
       match more {
         Some(m) =>
         b.box(fn(r) {
-          sf::style_node(r, fn() { agent_card_tile_more }, loc="src/sfpages/hover.pion@stillfail")
+          sf::style_node(r, fn() { agent_card_tile_more() }, loc="src/sfpages/hover.pion@stillfail")
           sf::words_node(r, name, name_look, loc="src/sfpages/hover.pion@stillfail") |> ignore
           m(r)
         }, loc="src/sfpages/hover.pion@stillfail")
@@ -410,7 +410,7 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
   // (each tile's share of the row: what shows it takes it)
   let across = fn(t : view::View) { t.grow(.Is(1.0), loc="src/sfpages/hover.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/hover.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/hover.pion@stillfail") |> ignore }
   parent.show(at_once=true, fn() { cost() != "" || cache() is Some(codec::Json::Object(_)) || ctx() is Some(codec::Json::Object(_)) }, fn(r) {
-    sf::style_node(r, fn() { if roomy { usage_tiles_roomy.then(ui::style(pt=sf::room_of(top))) } else { agent_card_tiles_row } }, loc="src/sfpages/hover.pion@stillfail")
+    sf::style_node(r, fn() { if roomy { usage_tiles_roomy().then(ui::style(pt=sf::room_of(top))) } else { agent_card_tiles_row() } }, loc="src/sfpages/hover.pion@stillfail")
     r.show(at_once=true, fn() { cost() != "" }, fn(t) {
       across(t)
       tile(t, cost, fn() { sf::t("web-main.chat.agentCard.cost") }, fn() { "" }, Option::None, Option::None) |> ignore

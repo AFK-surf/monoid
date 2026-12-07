@@ -48,6 +48,15 @@ struct VizMbuiStore {
 
 ///|
 pub fn viz_mbui_states_clear() -> Unit {
+  for s in viz_mbui_stores {
+    match s.wasm {
+      Some(inst) => {
+        viz_wasm_release_memory(inst)
+        s.wasm = Option::None
+      }
+      Option::None => ()
+    }
+  }
   viz_mbui_stores.clear()
   viz_mbui_meta_cache.clear()
 }
@@ -1505,7 +1514,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
     |> ignore
     codec::Json::Array(items) =>
     parent.box(fn(col) {
-      sf::style_node(col, fn() { viz_col_s2 }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+      sf::style_node(col, fn() { viz_col_s2() }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
       for let mut i = 0; i < items.length(); i = i + 1 {
         viz_render_node(col, store, hears, items[i], path + "/a\{i}", depth + 1, in_card=in_card)
       }
@@ -1614,14 +1623,14 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let badge = viz_json_str(obj, "badge", "")
           let badge_tone = viz_json_str(obj, "badge_tone", viz_json_str(obj, "tone", ""))
           let children = viz_children_of(obj)
-          let card_style = if in_card { viz_inner_card_box } else { viz_card_box }
+          let card_style = if in_card { viz_inner_card_box() } else { viz_card_box() }
           parent.box(fn(card) {
             sf::style_node(card, fn() { card_style }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
             if title != "" || subtitle != "" || badge != "" {
               card.box(fn(head) {
-                sf::style_node(head, fn() { viz_row_between_start_s2 }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+                sf::style_node(head, fn() { viz_row_between_start_s2() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                 head.box(fn(titles) {
-                  sf::style_node(titles, fn() { viz_col_s0_5.then(ui::style(w=sf::grow, min_w=viz_zero_len)) }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+                  sf::style_node(titles, fn() { viz_col_s0_5().then(ui::style(w=sf::grow, min_w=viz_zero_len)) }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                   if title != "" {
                     titles.box(fn(w) {
                       sf::read_words_node(w, fn() { viz_interp(store, title) }, fn() { sf::card_title }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
@@ -1638,7 +1647,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                 |> ignore
                 if badge != "" {
                   head.box(fn(pr) {
-                    sf::style_node(pr, fn() { viz_row_first_line }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+                    sf::style_node(pr, fn() { viz_row_first_line() }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                     sf::pill_node(pr, fn() { viz_interp(store, badge) }, tone=viz_pill_tone(badge_tone), read=true, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
                   }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                   |> ignore
@@ -1659,7 +1668,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let delta = viz_json_str(obj, "delta", viz_json_str(obj, "note", ""))
           let tone = viz_json_str(obj, "tone", "")
           let spark = viz_json_num_arr(obj, "spark")
-          let stat_style = if in_card { viz_inner_stat_box } else { viz_stat_box }
+          let stat_style = if in_card { viz_inner_stat_box() } else { viz_stat_box() }
           parent.box(fn(card) {
             sf::style_node(card, fn() { stat_style }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
             if label != "" {
@@ -1669,7 +1678,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
               |> ignore
             }
             card.box(fn(val_row) {
-              sf::style_node(val_row, fn() { viz_row_end_s1 }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+              sf::style_node(val_row, fn() { viz_row_end_s1() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
               val_row.box(fn(w) {
                 sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                 sf::read_words_node(w, fn() { viz_interp(store, val_raw) }, fn() { viz_stat_val }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
@@ -1695,7 +1704,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                 }
               }
               card.box(fn(foot_row) {
-                sf::style_node(foot_row, fn() { viz_row_between_s2 }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+                sf::style_node(foot_row, fn() { viz_row_between_s2() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                 if delta != "" {
                   foot_row.box(fn(w) {
                     sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
@@ -1725,7 +1734,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let raw = viz_json_str(obj, "text", viz_json_str(obj, "label", ""))
           let tone = viz_pill_tone(viz_json_str(obj, "tone", viz_json_str(obj, "color", "")))
           parent.box(fn(pr) {
-            sf::style_node(pr, fn() { if in_row { viz_row_first_line } else { viz_row_s1_5 } }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+            sf::style_node(pr, fn() { if in_row { viz_row_first_line() } else { viz_row_s1_5() } }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
             sf::pill_node(pr, fn() { viz_interp(store, raw) }, tone=tone, read=true, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
           }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
           |> ignore
@@ -1735,7 +1744,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let tone = viz_json_str(obj, "tone", viz_json_str(obj, "color", "green"))
           let dot_idx = 0
           parent.box(fn(r) {
-            sf::style_node(r, fn() { viz_row_s1_5 }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+            sf::style_node(r, fn() { viz_row_s1_5() }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
             r.box(fn(dot) {
               sf::style_node(dot, fn() {
                 let dc = viz_tone_color(tone, dot_idx)
@@ -1765,7 +1774,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
               _ => sf::card_title
             }
           }
-          let box_style = if in_card { viz_inner_card_box } else { viz_card_box }
+          let box_style = if in_card { viz_inner_card_box() } else { viz_card_box() }
           parent.box(fn(b) {
             sf::style_node(b, fn() { box_style }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
             if title != "" {
@@ -1785,7 +1794,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
         }
         "code" | "pre" => {
           let text = viz_json_str(obj, "text", viz_json_str(obj, "code", ""))
-          let box_style = if in_card { viz_inner_code_box } else { viz_code_box }
+          let box_style = if in_card { viz_inner_code_box() } else { viz_code_box() }
           parent.box(fn(b) {
             sf::style_node(b, fn() { box_style }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
             b.box(fn(w) {
@@ -1799,7 +1808,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
         "kv" | "descriptions" => {
           let items = viz_json_arr(obj, "items")
           parent.box(fn(col) {
-            sf::style_node(col, fn() { viz_col_s1 }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+            sf::style_node(col, fn() { viz_col_s1() }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
             for item in items {
               match item {
                 codec::Json::Object(iobj) => {
@@ -1809,7 +1818,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                   let tone = viz_json_str(iobj, "tone", "")
                   let is_mono = viz_json_bool(iobj, "mono", false)
                   col.box(fn(r) {
-                    sf::style_node(r, fn() { viz_row_between_start_s2 }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+                    sf::style_node(r, fn() { viz_row_between_start_s2() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                     r.box(fn(w) {
                       sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                       sf::read_words_node(w, fn() { viz_interp(store, k) }, fn() { sf::caption }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
@@ -1817,7 +1826,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                     |> ignore
                     if badge != "" {
                       r.box(fn(pr) {
-                        sf::style_node(pr, fn() { viz_row_first_line }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+                        sf::style_node(pr, fn() { viz_row_first_line() }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                         sf::pill_node(pr, fn() { viz_interp(store, badge) }, tone=viz_pill_tone(tone), read=true, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
                       }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                       |> ignore
@@ -1847,7 +1856,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }
           let rows = viz_json_arr(obj, "rows")
           parent.box(fn(tbl) {
-            sf::style_node(tbl, fn() { viz_table_box }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+            sf::style_node(tbl, fn() { viz_table_box() }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
             // (a cell's words picked from anywhere in it, copied with tabs between a row's: table_node's)
             let table_id = view::Scroll::new().serial()
             let cell_read = fn(cell : view::View, row : Int, col : Int, head : Bool) {
@@ -1856,7 +1865,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
             }
             if cols.length() > 0 {
               tbl.box(fn(head) {
-                sf::style_node(head, fn() { viz_row_between_s2 }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+                sf::style_node(head, fn() { viz_row_between_s2() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                 for c_idx, col_name in cols {
                   let cn = col_name
                   let at = c_idx
@@ -1869,13 +1878,13 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                 }
               }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
               |> ignore
-              tbl.box(fn(d) { sf::style_node(d, fn() { viz_divider_line }, loc="src/sfbase/viz_mbui_node.pion@stillfail") }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
+              tbl.box(fn(d) { sf::style_node(d, fn() { viz_divider_line() }, loc="src/sfbase/viz_mbui_node.pion@stillfail") }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
             }
             for let mut r_idx = 0; r_idx < rows.length(); r_idx = r_idx + 1 {
               match rows[r_idx] {
                 codec::Json::Array(cells) =>
                 tbl.box(fn(r) {
-                  sf::style_node(r, fn() { viz_row_between_s2 }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+                  sf::style_node(r, fn() { viz_row_between_s2() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                   for let mut c_idx = 0; c_idx < cells.length(); c_idx = c_idx + 1 {
                     let cell_json = cells[c_idx]
                     let cell_path = path + "/t\{r_idx}_\{c_idx}"
@@ -1890,7 +1899,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                             let b_txt = viz_json_str(cobj, "badge", viz_json_str(cobj, "text", viz_json_str(cobj, "label", "")))
                             let b_tone = viz_pill_tone(viz_json_str(cobj, "tone", ""))
                             cell.box(fn(pr) {
-                              sf::style_node(pr, fn() { viz_row_s1_5 }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+                              sf::style_node(pr, fn() { viz_row_s1_5() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                               sf::pill_node(pr, fn() { viz_interp(store, b_txt) }, tone=b_tone, read=true, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
                             }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                             |> ignore
@@ -1926,7 +1935,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           }
           parent.box(fn(row) {
             row.wraps(.Is(Some(ui::Space::px(.S2))), loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
-            sf::style_node(row, fn() { viz_row_wrap_s2 }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+            sf::style_node(row, fn() { viz_row_wrap_s2() }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
             for let mut i = 0; i < nodes.length(); i = i + 1 {
               if i > 0 {
                 row.box(fn(arr) {
@@ -1950,7 +1959,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                       _ => sf::body.then(sf::strong)
                     }
                   }
-                  let flow_style = if in_card { viz_inner_flow_node_box } else { viz_flow_node_box }
+                  let flow_style = if in_card { viz_inner_flow_node_box() } else { viz_flow_node_box() }
                   row.box(fn(nb) {
                     sf::style_node(nb, fn() { flow_style }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                     if title != "" {
@@ -1967,7 +1976,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
                     }
                     if badge != "" {
                       nb.box(fn(pr) {
-                        sf::style_node(pr, fn() { viz_row_s1_5 }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+                        sf::style_node(pr, fn() { viz_row_s1_5() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                         sf::pill_node(pr, fn() { viz_interp(store, badge) }, tone=viz_pill_tone(tone), read=true, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
                       }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                       |> ignore
@@ -2002,10 +2011,10 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
             }
           }
           parent.box(fn(col) {
-            sf::style_node(col, fn() { viz_col_s1 }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+            sf::style_node(col, fn() { viz_col_s1() }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
             if label != "" {
               col.box(fn(r) {
-                sf::style_node(r, fn() { viz_row_between_s2 }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+                sf::style_node(r, fn() { viz_row_between_s2() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                 r.box(fn(w) {
                   sf::style_node(w, fn() { ui::style() }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                   sf::read_words_node(w, fn() { viz_interp(store, label) }, fn() { sf::body }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
@@ -2063,12 +2072,12 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
             }
             let min_h = viz_json_num(obj, "min_height", viz_json_num(obj, "height", 0.0))
             let tb_style = if min_h > 0.0 {
-              viz_col_s2.then(ui::style(min_h=viz_fixed_len(min_h)))
+              viz_col_s2().then(ui::style(min_h=viz_fixed_len(min_h)))
             } else {
-              viz_col_s2
+              viz_col_s2()
             }
             parent.box(fn(col) {
-              sf::style_node(col, fn() { viz_col_s2_5 }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+              sf::style_node(col, fn() { viz_col_s2_5() }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
               sf::seg_node(col, fn() { collections::arr_map(labels, fn(l) { viz_interp(store, l) }) }, active_idx, fn(picked) {
                 if picked >= 0 && picked < ids.length() {
                   viz_state_set(store, hears, state_key, codec::Json::String(ids[picked]))
@@ -2098,9 +2107,9 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           let title = viz_json_str(obj, "title", viz_json_str(obj, "label", "详情"))
           let subtitle = viz_json_str(obj, "subtitle", viz_json_str(obj, "note", ""))
           let children = viz_children_of(obj)
-          let head_style = if in_card { viz_details_head_in_card } else { viz_details_head }
+          let head_style = if in_card { viz_details_head_in_card() } else { viz_details_head() }
           parent.box(fn(col) {
-            sf::style_node(col, fn() { viz_w_full }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+            sf::style_node(col, fn() { viz_w_full() }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
             let label_fn = fn() {
               let lbl = viz_interp(store, title)
               let note = viz_interp(store, subtitle)
@@ -2116,7 +2125,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
               |> ignore
               sf::hover_ground_node(head, on=fn() { !head.press_shown() })
               head.box(fn(titles) {
-                sf::style_node(titles, fn() { viz_col_s0_5.then(ui::style(w=sf::grow, min_w=viz_zero_len)) }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+                sf::style_node(titles, fn() { viz_col_s0_5().then(ui::style(w=sf::grow, min_w=viz_zero_len)) }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                 titles.box(fn(w) {
                   sf::words_node(w, fn() { viz_interp(store, title) }, fn() { sf::body.then(sf::strong) }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
                 }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
@@ -2130,7 +2139,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
               }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
               |> ignore
               head.box(fn(ic) {
-                sf::style_node(ic, fn() { viz_row_first_line }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+                sf::style_node(ic, fn() { viz_row_first_line() }, in_row=true, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                 sf::icon_node(ic, "chevron-down", 14.0, .By(fn() { ui::tree_theme().color(.Muted) }), name_now=fn() { if open() { "chevron-up" } else { "chevron-down" } }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
                 |> ignore
               }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
@@ -2139,7 +2148,7 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
             |> ignore
             col.show(open, fn(body) {
               body.fills_across(.Is(true), loc="src/sfbase/viz_mbui_node.pion@stillfail").cuts_softly(.Is(true), loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
-              sf::style_node(body, fn() { viz_details_body }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+              sf::style_node(body, fn() { viz_details_body() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
               body.each(at_once=true, fn() { collections::arr_mapi(children, fn(i, c) { (i, c) }) }, fn(p) { p.0 }, fn(slot, p) {
                 let (i, child) = p.untracked()
                 viz_render_node(slot, store, hears, child, path + "/d\{i}", depth + 1, in_card=in_card)
@@ -2186,12 +2195,12 @@ fn viz_render_node(parent : view::View, store : VizMbuiStore, hears : VizHears, 
           viz_svg_node(parent, path + "/svg", fn() { (viz_prepare_svg(viz_interp(store, raw), vb_w, vb_h), vb_w, vb_h) }, in_row=in_row)
         }
         "divider" | "sep" | "hr" =>
-        parent.box(fn(d) { sf::style_node(d, fn() { viz_divider_line }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail") }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
+        parent.box(fn(d) { sf::style_node(d, fn() { viz_divider_line() }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail") }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
         _ => {
           let children = viz_children_of(obj)
           if children.length() > 0 {
             parent.box(fn(col) {
-              sf::style_node(col, fn() { viz_col_s2 }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+              sf::style_node(col, fn() { viz_col_s2() }, in_row=in_row, loc="src/sfbase/viz_mbui_node.pion@stillfail")
               for let mut i = 0; i < children.length(); i = i + 1 {
                 viz_render_node(col, store, hears, children[i], path + "/u\{i}", depth + 1, in_card=in_card)
               }
@@ -2227,14 +2236,14 @@ pub fn viz_mbui_node(parent : view::View, place : String, widget : VizMbuiWidget
     })
     sf::style_node(root, fn() {
       let _ = viz_store_of(place, widget, state())
-      viz_root_col
+      viz_root_col()
     }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
     root.show(fn() {
       let t = if in_shell { "" } else { store.title_sig.get() }
       let sub = store.subtitle_sig.get()
       !viz_root_has_title(store.root_sig.get(), store.title_sig.get()) && (t != "" || sub != "")
     }, fn(head) {
-      sf::style_node(head, fn() { viz_col_s0_5 }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+      sf::style_node(head, fn() { viz_col_s0_5() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
       head.show(fn() { !in_shell && store.title_sig.get() != "" }, fn(w) {
         sf::read_words_node(w, fn() { viz_interp(store, store.title_sig.get()) }, fn() { sf::title }, loc="src/sfbase/viz_mbui_node.pion@stillfail") |> ignore
       }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
@@ -2243,12 +2252,12 @@ pub fn viz_mbui_node(parent : view::View, place : String, widget : VizMbuiWidget
       }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
     }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
     root.show(fn() { store.wasm_error.get() != "" }, fn(err_box) {
-      sf::style_node(err_box, fn() { viz_card_box }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+      sf::style_node(err_box, fn() { viz_card_box() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
       sf::read_words_node(err_box, fn() { "Wasm 沙箱拦截: " + store.wasm_error.get() }, fn() { sf::body.then(sf::bad) }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
     root.pick(fn() { store.tree_ver.get() }, fn(p, _) {
-      sf::style_node(p, fn() { viz_root_col }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
+      sf::style_node(p, fn() { viz_root_col() }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
       viz_render_node(p, store, hears, store.root_sig.untracked(), place, 0)
     }, loc="src/sfbase/viz_mbui_node.pion@stillfail")
   }, loc="src/sfbase/viz_mbui_node.pion@stillfail")

@@ -2,16 +2,17 @@
 // What the app carries of still.fail's other sources, held to them (the MoonBit app's scripts/strings and
 // scripts/webassets.py, retired with it):
 //   - the words: each package's five tables (packages/sfbase and packages/settings, src/00_init_order.pion), one
-//     string each beside the keys they share (`words_keys`, `\u{1e}` between keys): `zh_packed`, `en_packed`,
+//     string each beside the keys they share (`words_keys`, `\u{1e}` between keys, in their UTF-8 bytes' order: a key is
+//     found by halving them): `zh_packed`, `en_packed`,
 //     `zh_tw_packed`, `ja_packed`, `ko_packed` say each key's words in its order, `\u{1e}` between keys and a count's
 //     of one after `\u{1f}` where its language has one (each key written once for all five, unpacked only as its
 //     language is first said: sfbase's and settings' `lazy_words_table`). Each key's words are what
 //     client/i18n/catalog/<lang> says (a count's: its `other`, then its `one`). A word is added by adding its key to
 //     `words_keys` (this writes its words in the five), and changed in the catalog alone. A key of the catalog that the
 //     app's or pion/ui's sources name as a string and the tables it is looked up in lack fails it (the app would show
-//     the key itself): `sf::t` looks in both packages' tables, what settings' own `tr`, `fill`,
-//     `fill_named`, `said` and `localized` are given in settings' alone (a key they get by a name is held to both). A
-//     key put together as it runs is not seen here.
+//     the key itself): `sf::t` looks in both packages' tables, what settings' own `tr`, `fill`, `fill_named`, `said`,
+//     `said_in`, `localized` and `localized_in` are given in settings' alone (a key they get by a name is held to
+//     both). A key put together as it runs is not seen here.
 //   - the web's own files a page of the app's carries (packages/sfbase/src/00_init_order.pion, each as `#|` lines):
 //     viz_css web/src/viz/viz.css, viz_bridge web/src/viz/bridge.js, viz_components web/src/viz/components.js,
 //     page_js pion/app/assets/preview/page.js, viz_icons design/icons/*.svg (each one's inside by its name, as JSON).
@@ -115,6 +116,7 @@ const continues = (ls, at) => {
 };
 const writeString = (ident, text) => `let ${ident} : String = "${body(text)}"`;
 const split = (text, sep) => (text === "" ? [] : text.split(sep));
+const byBytes = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 
 const cats = new Map(LANGS.map(([, dir]) => [dir, catalog(dir)]));
 const files = new Map();
@@ -132,11 +134,18 @@ for (const pkg of PACKAGES) {
   if (keysText === undefined) { fatal.push(`${rel}: no words_keys`); continue; }
   if (!keysWhole) { fatal.push(`${rel}: words_keys is more than one string literal`); continue; }
   if (continues(ls, keysAt)) { fatal.push(`${rel}: words_keys continues on the next line`); continue; }
-  const keys = split(keysText, "\u{1e}");
+  let keys = split(keysText, "\u{1e}");
   const seen = new Set();
   for (const k of keys) {
     if (k === "" || /[\u{1e}\u{1f}]/u.test(k) || seen.has(k)) fatal.push(`${rel}: words_keys says ${JSON.stringify(k)} (each key once, not empty)`);
     seen.add(k);
+  }
+  // (in their UTF-8 bytes' order: lazy_words_table finds a key by halving, never by a table it builds)
+  const ordered = [...keys].sort(byBytes);
+  if (ordered.some((k, i) => k !== keys[i])) {
+    problems.push(`${rel}: words_keys is not in its keys' byte order`);
+    ls[keysAt] = writeString("words_keys", ordered.join("\u{1e}"));
+    keys = ordered;
   }
   tableKeys.set(pkg, seen);
   for (const [ident, dir] of LANGS) {
@@ -165,7 +174,7 @@ for (const pkg of PACKAGES) {
 }
 
 // what settings looks its own words up by (settings/src/strings.pion): its table alone, never sfbase's
-const OWN = new Set(["tr", "fill", "fill_named", "said", "localized"]);
+const OWN = new Set(["tr", "fill", "fill_named", "said", "said_in", "localized", "localized_in"]);
 
 // A Pion source's strings that could be a key, each [text, line, the innermost call it is in an argument of that looks
 // words up, or ""]: `"…"` (in another's `\{…}` too) and a `#|` line alone; nothing in a comment.
@@ -271,14 +280,14 @@ if (tableKeys.size === PACKAGES.length) {
 if (fatal.length) {
   for (const p of fatal) console.error(`gen-carried: ${p}`);
   console.error("gen-carried: nothing written");
-  process.exit(1);
-}
-if (problems.length) {
+  process.exitCode = 1;
+} else if (problems.length) {
   for (const p of problems) console.error(`gen-carried: ${p}`);
   if (check) {
     console.error("gen-carried: change the catalog or the web's file, then node pion/app/scripts/gen-carried.mjs");
-    process.exit(1);
+    process.exitCode = 1;
+  } else {
+    for (const [rel, ls] of files) fs.writeFileSync(path.join(A, rel), ls.join("\n"));
+    console.log("gen-carried: written");
   }
-  for (const [rel, ls] of files) fs.writeFileSync(path.join(A, rel), ls.join("\n"));
-  console.log("gen-carried: written");
 } else console.log("gen-carried: current");

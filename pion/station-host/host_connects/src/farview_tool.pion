@@ -94,6 +94,15 @@ fn next_farview_tab(data : String, session : String) -> Int {
   next
 }
 
+fn farview_how_to(agent : String, port : Int, tabs : Array[browser_proto::FarviewTabInfo]) -> String {
+  let drive = agent+" 127.0.0.1 "+port.to_string()+" <step>..."
+  "This chat's browser runs: Farview (a browser whose pages run on this station and draw on people's devices).\n"+
+  farview_tab_lines(tabs)+"\nDrive a tab with: `"+drive+"`.\n"+
+  "Steps: `look`, `go:<address>`, `click:<selector>`, `fill:<selector>=<words>`, `submit:<selector>`, `key:<key>`, `back`, `forward`, `reload`, `wait:<ms>`, `shot:<file.png>`, `eval:<js>`.\n"+
+  "Files: `upload:<selector>=<file>[,<file>...]` gives a file input those files of this machine, as if a person chose them (the page sees them chosen: its input and change events, input.files, a form's upload). What a page downloads is saved, not shown, in its tab's own `downloads/` directory; the step `downloads` lists each file saved there, its name, size and path.\n"+
+  "Use `browser` action `open` (with `url`) to open a tab and `close` (with `tab`) to close it."
+}
+
 fn BrowserManager::farview_tool(self : BrowserManager, w : World, s : Scope, install : FarviewInstall, req : browser_proto::BrowserToolRequest, action : String) -> Result[browser_proto::BrowserToolResponse,String] {
   let session = req.session
   let id = req.tab.unwrap_or("")
@@ -106,10 +115,7 @@ fn BrowserManager::farview_tool(self : BrowserManager, w : World, s : Scope, ins
       if self.farview_tab(session,"").is_none() { let _ = self.start_farview(w,s,install,session,0,"")? }
       if action == "endpoint" {
         let tab = match self.farview_tab(session,id) { Some(tab) => tab; None => return Err("no such tab in this chat's browser: "+id) }
-        "This chat's browser runs: Farview (a browser whose pages run on this station and draw on people's devices).\n"+
-        farview_tab_lines(self.tabs_info(session))+"\nDrive a tab with: `"+drive(tab.agent_port)+"`.\n"+
-        "Steps: `look`, `go:<address>`, `click:<selector>`, `fill:<selector>=<words>`, `submit:<selector>`, `key:<key>`, `back`, `forward`, `reload`, `wait:<ms>`, `shot:<file.png>`, `eval:<js>`.\n"+
-        "Use `browser` action `open` (with `url`) to open a tab and `close` (with `tab`) to close it."
+        farview_how_to(install.agent,tab.agent_port,self.tabs_info(session))
       } else {
         let number = next_farview_tab(self.data_dir,session)
         let tab = self.start_farview(w,s,install,session,number,req.url.unwrap_or(""))?

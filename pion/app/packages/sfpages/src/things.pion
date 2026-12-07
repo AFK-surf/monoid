@@ -483,7 +483,7 @@ pub fn things_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, th
 
   let key = r.station + "\u{1}" + r.session
   let at = things_of(key)
-  let side = fn() { if beside { things_side } else { sf::panel_words_in_node(v) } }
+  let side = fn() { if beside { things_side() } else { sf::panel_words_in_node(v) } }
   let sides = if beside { things_side_w } else { sf::panel_words_at_node(v) }
   let value = fn() {
     src.topic("chatThings", things_params(r.station, thread, q=at.field.text())).get().value
@@ -589,18 +589,18 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
       match signals::untracked(fn() { collections::ordered_map_get_mapkey(table.get().1, name) }) {
         Some(.RowHead) => things_head_node(row, at, value, has, kind, chosen, side, room)
         Some(.RowNoneFound) => {
-          sf::style_node(row, fn() { things_found_none.then(side()) }, loc="src/sfpages/things.pion@stillfail")
+          sf::style_node(row, fn() { things_found_none().then(side()) }, loc="src/sfpages/things.pion@stillfail")
           sf::words_node(row, fn() { sf::t("web-main.find.none") }, fn() { things_none }, loc="src/sfpages/things.pion@stillfail") |> ignore
         }
         Some(ThingsRow::RowDay(day)) => things_day_node(row, side, fn() { day })
         Some(ThingsRow::RowSaid(group)) => {
-          sf::style_node(row, fn() { things_said_line.then(side()) }, loc="src/sfpages/things.pion@stillfail")
+          sf::style_node(row, fn() { things_said_line().then(side()) }, loc="src/sfpages/things.pion@stillfail")
           media_said_node(row, Some(group))
         }
         Some(.RowTiles(tiles, high)) => {
-          sf::style_node(row, fn() { things_grid_line.then(side()) }, loc="src/sfpages/things.pion@stillfail")
+          sf::style_node(row, fn() { things_grid_line().then(side()) }, loc="src/sfpages/things.pion@stillfail")
           row.box(fn(line) {
-            sf::style_node(line, fn() { things_grid_row }, loc="src/sfpages/things.pion@stillfail")
+            sf::style_node(line, fn() { things_grid_row() }, loc="src/sfpages/things.pion@stillfail")
             for t in tiles {
               media_tile_node(line, src, r, thread, t, media_aspect(t) * high, high, away)
             }
@@ -608,7 +608,7 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
           |> ignore
         }
         Some(.RowThing(k, t)) => {
-          sf::style_node(row, fn() { things_line.then(side()) }, loc="src/sfpages/things.pion@stillfail")
+          sf::style_node(row, fn() { things_line().then(side()) }, loc="src/sfpages/things.pion@stillfail")
           // (as the core has it now: a pull request's card read, its title)
           let tv = fn() {
             match collections::ordered_map_get_mapkey(table.get().1, name) {
@@ -619,10 +619,10 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
           thing_row_node(row, src, r, k, tv, away)
         }
         Some(.RowMore) => {
-          sf::style_node(row, fn() { things_more }, loc="src/sfpages/things.pion@stillfail")
+          sf::style_node(row, fn() { things_more() }, loc="src/sfpages/things.pion@stillfail")
           sf::spinner_node(row, size=things_more_spin, loc="src/sfpages/things.pion@stillfail") |> ignore
         }
-        Some(.RowFoot) => sf::style_node(row, fn() { things_foot }, loc="src/sfpages/things.pion@stillfail")
+        Some(.RowFoot) => sf::style_node(row, fn() { things_foot() }, loc="src/sfpages/things.pion@stillfail")
         Option::None => ()
       }
     }, est=things_row_est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), reused=fn(name) {
@@ -653,7 +653,7 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
         })
         Some(kind_idx) if kind_idx >= 0 && kind_idx < thing_kinds.length() => {
           let k = thing_kinds[kind_idx]
-          sf::style_node(row, fn() { things_line.then(side()) }, loc="src/sfpages/things.pion@stillfail")
+          sf::style_node(row, fn() { things_line().then(side()) }, loc="src/sfpages/things.pion@stillfail")
           thing_row_node(row, src, r, k, fn() {
             match now() {
               Some(.RowThing(_, t)) => Some(t)
@@ -676,7 +676,7 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
 ///|
 /// A day's heading of the media in `row` (things_list_node's), `day` as it is now: `side`'s sides.
 fn things_day_node(row : view::View, side : () -> ui::Style, day : () -> String) -> Unit {
-  sf::style_node(row, fn() { things_day.then(side()) }, loc="src/sfpages/things.pion@stillfail")
+  sf::style_node(row, fn() { things_day().then(side()) }, loc="src/sfpages/things.pion@stillfail")
   // (as wide as they are, cut where the row has not the room (things_day_words' w=Cut), as an old view's words in a
   // column are: not stretched across it)
   row.lines_up(.Is(Some(view::Along::Start)), loc="src/sfpages/things.pion@stillfail") |> ignore
@@ -694,7 +694,7 @@ fn things_day_node(row : view::View, side : () -> ui::Style, day : () -> String)
 /// The kinds a chat has to choose from, each with how many, and the field finding among the chosen kind's (the list's
 /// first row) in `row`: their choice across the row as the field under it is (a single kind its name alone).
 fn things_head_node(row : view::View, at : ThingsAt, value : () -> Option[codec::Json], has : () -> Array[String], kind : () -> String, chosen : signals::Signal[String], side : () -> ui::Style, room : () -> Double) -> Unit {
-  sf::style_node(row, fn() { things_head.then(side()) }, loc="src/sfpages/things.pion@stillfail")
+  sf::style_node(row, fn() { things_head().then(side()) }, loc="src/sfpages/things.pion@stillfail")
   // (made again only as how many kinds it has changes, or how wide each is to be: their words as they are now; the
   // web's Segmented (drawn by its list, outside the sheet's narrow arrangement), each
   // option as wide as spans the row as the field under it does)
@@ -717,7 +717,7 @@ fn things_head_node(row : view::View, at : ThingsAt, value : () -> Option[codec:
     }
   }, loc="src/sfpages/things.pion@stillfail")
   row.box(fn(m) {
-    sf::style_node(m, fn() { things_measure }, loc="src/sfpages/things.pion@stillfail")
+    sf::style_node(m, fn() { things_measure() }, loc="src/sfpages/things.pion@stillfail")
     sf::input_node(m, at.field, placeholder=sf::t("web-main.things.find"), small=true) |> ignore
   }, loc="src/sfpages/things.pion@stillfail")
   |> ignore
@@ -729,7 +729,7 @@ fn things_head_node(row : view::View, at : ThingsAt, value : () -> Option[codec:
 fn media_said_node(row : view::View, group : Option[codec::Json]) -> Unit {
   let when = collections::arr_filter([settings::text(group, "clock"), settings::text(group, "by")], fn(s) { s != "" })
   row.box(fn(b) {
-    sf::style_node(b, fn() { things_said }, loc="src/sfpages/things.pion@stillfail")
+    sf::style_node(b, fn() { things_said() }, loc="src/sfpages/things.pion@stillfail")
     if when.length() > 0 {
       sf::words_node(b, fn() { when.join(" · ") }, fn() { things_said_when }, loc="src/sfpages/things.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/things.pion@stillfail") |> ignore
     }
@@ -775,7 +775,7 @@ fn media_tile_node(line : view::View, src : sfbase::Source, r : sfbase::ChatRef,
         }
       }
     }
-    sf::style_node(b, fn() { things_tile }, loc="src/sfpages/things.pion@stillfail")
+    sf::style_node(b, fn() { things_tile() }, loc="src/sfpages/things.pion@stillfail")
     b
     .width(.Is(Some(w)), loc="src/sfpages/things.pion@stillfail")
     .height(.Is(Some(h)), loc="src/sfpages/things.pion@stillfail")
@@ -807,7 +807,7 @@ fn media_tile_node(line : view::View, src : sfbase::Source, r : sfbase::ChatRef,
     // (none to show: its kind's mark in its middle)
     b.show(fn() { picture() == "!" && likeness() == "" }, fn(n) {
       n.over(.Is(true), loc="src/sfpages/things.pion@stillfail") |> ignore
-      sf::style_node(n, fn() { things_tile_none }, loc="src/sfpages/things.pion@stillfail")
+      sf::style_node(n, fn() { things_tile_none() }, loc="src/sfpages/things.pion@stillfail")
       sf::icon_node(n, if video { "file-video" } else { "photo" }, things_tile_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/things.pion@stillfail") |> ignore
     }, loc="src/sfpages/things.pion@stillfail")
     if video {
@@ -839,7 +839,7 @@ fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
   let words = fn() { thing_words(kind, t()) }
   let pressed = fn() { thing_open(r, kind, signals::untracked(t)) }
   sf::action_box_node(row, fn() { words().0 }, fn(_) { pressed() }, fn(b) {
-    sf::style_node(b, fn() { things_row }, loc="src/sfpages/things.pion@stillfail")
+    sf::style_node(b, fn() { things_row() }, loc="src/sfpages/things.pion@stillfail")
     b
     .on_menu(fn(m) {
       let tn = signals::untracked(t)
@@ -857,7 +857,7 @@ fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
       thing_held_at(d.wx, d.wy, settings::number(tn, "seq"), settings::text(tn, "url"), away, beside=thing_beside(r, kind, tn))
     })
     b.box(fn(m) {
-      sf::style_node(m, fn() { things_row_mark }, loc="src/sfpages/things.pion@stillfail")
+      sf::style_node(m, fn() { things_row_mark() }, loc="src/sfpages/things.pion@stillfail")
       match kind {
         "pulls" =>
         m.box(fn(g) {
@@ -881,7 +881,7 @@ fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
     }, loc="src/sfpages/things.pion@stillfail")
     |> ignore
     b.box(fn(w) {
-      sf::style_node(w, fn() { things_row_words }, in_row=true, loc="src/sfpages/things.pion@stillfail")
+      sf::style_node(w, fn() { things_row_words() }, in_row=true, loc="src/sfpages/things.pion@stillfail")
       // (its words as wide as they are, cut where it has not the room, as an old view's in a column are: not stretched
       // across it)
       w.lines_up(.Is(Some(view::Along::Start)), loc="src/sfpages/things.pion@stillfail") |> ignore
@@ -907,7 +907,7 @@ fn thing_row_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
 /// and a few rows, `side`'s sides.
 fn things_sample_node(v : view::View, side : () -> ui::Style) -> Unit {
   v.box(fn(h) {
-    sf::style_node(h, fn() { things_head.then(side()) }, loc="src/sfpages/things.pion@stillfail")
+    sf::style_node(h, fn() { things_head().then(side()) }, loc="src/sfpages/things.pion@stillfail")
     h.box(fn(line) {
       line.row(.Is(true), loc="src/sfpages/things.pion@stillfail") |> ignore
       line.box(fn(slot) {
@@ -920,16 +920,16 @@ fn things_sample_node(v : view::View, side : () -> ui::Style) -> Unit {
   |> ignore
   for n in things_sample_words {
     v.box(fn(l) {
-      sf::style_node(l, fn() { things_line.then(side()) }, loc="src/sfpages/things.pion@stillfail")
+      sf::style_node(l, fn() { things_line().then(side()) }, loc="src/sfpages/things.pion@stillfail")
       l.box(fn(b) {
-        sf::style_node(b, fn() { things_row }, loc="src/sfpages/things.pion@stillfail")
+        sf::style_node(b, fn() { things_row() }, loc="src/sfpages/things.pion@stillfail")
         b.box(fn(m) {
-          sf::style_node(m, fn() { things_row_mark }, loc="src/sfpages/things.pion@stillfail")
+          sf::style_node(m, fn() { things_row_mark() }, loc="src/sfpages/things.pion@stillfail")
           sf::icon_node(m, "link", things_mark_side, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/things.pion@stillfail") |> ignore
         }, loc="src/sfpages/things.pion@stillfail")
         |> ignore
         b.box(fn(w) {
-          sf::style_node(w, fn() { things_row_words }, in_row=true, loc="src/sfpages/things.pion@stillfail")
+          sf::style_node(w, fn() { things_row_words() }, in_row=true, loc="src/sfpages/things.pion@stillfail")
           sf::words_node(w, fn() { sf::sample_words(n) }, fn() { things_row_name }, loc="src/sfpages/things.pion@stillfail") |> ignore
           sf::words_node(w, fn() { sf::sample_words(things_sample_meta) }, fn() { things_row_meta }, loc="src/sfpages/things.pion@stillfail") |> ignore
         }, loc="src/sfpages/things.pion@stillfail")

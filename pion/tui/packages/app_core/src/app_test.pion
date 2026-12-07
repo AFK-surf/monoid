@@ -293,3 +293,42 @@ test "workbench calls, topics and Core answers pass their codec::Json on unchang
     panic("wire text changed: " + params.stringify())
   }
 }
+
+test "embedded history inspector aligns with sidebar header, uses panel ground, fills selection, and truncates with ellipsis" {
+  let app = demo_app()
+  let _ = app.resize(132, 34)
+  let side_owner = match app.side { Some(side) => side.owner; None => panic("missing embedded history side") }
+  let _ = app.topic(side_owner, "history", json("{\"station\":\"team/maple\",\"key\":\"layout\"}"), json(
+    "{\"items\":[{\"key\":\"0\",\"entries\":[42],\"body\":{\"kind\":\"group\",\"content\":{\"rows\":[{\"kind\":\"step\",\"content\":{\"name\":\"Bash\",\"hint\":\"very-long-command-name-that-overflows-inspector\",\"entries\":[42]}}]}}}],\"loaded\":true}"
+  ))
+  let screen = cellbuf::ScreenBuf::new(132, 34)
+  app.render(screen)
+  let insp = app.workbench.layout.layout(132, 34).inspector
+  let area = app.workbench.inspector_rect(screen)
+  if area.x != insp.x + 2 || area.y != insp.y + 1 {
+    panic("embedded inspector rect misaligned: x=" + area.x.to_string() + " y=" + area.y.to_string())
+  }
+  // Row 2 (y=area.y) holds both the sidebar header and the inspector header "执行历史" on panel ground.
+  let (glyph, _, header_style) = screen.cell(area.x, area.y)
+  if glyph != "执" || header_style.bg != app.workbench.theme.panel {
+    panic("inspector header misaligned or wrong bg: glyph=" + glyph + " bg=" + header_style.bg.to_string())
+  }
+  // Divider column and left padding cell stay intact with panel background.
+  let (div_glyph, _, _) = screen.cell(insp.x, area.y)
+  let (pad_glyph, _, pad_style) = screen.cell(insp.x + 1, area.y)
+  if div_glyph != "│" || pad_glyph != " " || pad_style.bg != app.workbench.theme.panel {
+    panic("inspector divider or padding clobbered")
+  }
+  // Selected history row fills the full inspector inner width with selection_bg and ends with ellipsis.
+  let sel_y = area.y + 2
+  let (_, _, sel_start) = screen.cell(area.x, sel_y)
+  let (sel_end_glyph, _, sel_end) = screen.cell(area.right() - 1, sel_y)
+  if sel_start.bg != app.workbench.theme.selection_bg || sel_end.bg != app.workbench.theme.selection_bg || sel_end_glyph != "…" {
+    panic("selected history row did not fill width or truncate with ellipsis: end=" + sel_end_glyph)
+  }
+  // Sidebar truncates long titles with ellipsis.
+  let trunc = widgets::truncate("排查本地设备绑定后新建 Task 失败", 12)
+  if !trunc.ends_with("…") || widgets::columns(trunc) > 12 {
+    panic("widgets::truncate overflowed or missed ellipsis: " + trunc)
+  }
+}

@@ -45,6 +45,7 @@ fn rd_json_int(j : base_codec::Json, key : String) -> Int64 {
 fn rd_err_str(e : readops_core::ReadError) -> String {
   match e {
     Refused(st, msg) => "refused(" + st.to_string() + "): " + msg
+    RefusedCoded(st, msg, _) => "refused(" + st.to_string() + "): " + msg
     Sql(se) => "sql: " + se.message
     App(msg) => "app: " + msg
   }
@@ -174,7 +175,7 @@ test "p3br: reader-data: moved ops exact JSON field parity and prepareUpJobs/pre
   debug_assert(rd_json_str(inner_s, "key") == "s1" && rd_json_str(inner_s, "runtime") == "claude", "session s1 exact fields")
 
   let s2_err = rd_ask_raw(reader, db, "session", base_codec::json_obj([("key", base_codec::json_str("s2")), ("viewer", viewer)]), readops_core::ReadSignals::new())
-  debug_assert(match s2_err { Err(readops_core::ReadError::Refused(st, _)) => st == 404; _ => false }, "cross-workspace session s2 returns 404")
+  debug_assert(match s2_err { Err(readops_core::ReadError::Refused(st, _)) => st == 404; Err(readops_core::ReadError::RefusedCoded(st, _, _)) => st == 404; _ => false }, "cross-workspace session s2 returns 404")
 
   // 3. internalJobsEnds: exact state for j1
   let je_raw = match rd_ask_raw(reader, db, "internalJobsEnds", base_codec::json_obj([("ids", base_codec::json_arr([base_codec::json_str("j1")]))]), readops_core::ReadSignals::new()) {

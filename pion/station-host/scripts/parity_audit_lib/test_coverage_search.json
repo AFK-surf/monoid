@@ -13,11 +13,15 @@
         {
           "file": "pion/station-host/host_upkeep/src/search_parity_bounded_handed_test.pion",
           "test": "parity(search-bounded): Pages excerpt retention, ActiveQuery mid-stream cancel, SEARCH_NEXT_MESSAGES EXPLAIN, and cross-workspace merged body skip"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/store_bounded_guardrails_parity_test.pion",
+          "test": "parity(search-bounded): builders_search Pages priority/ties/offset and SQLite covering index skipping other workspaces"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/search-bounded.test.ts:13-27,29-45: JS getter datesRead <= count+8 and body-only-read-while-scanning instrumentation (Pion Pages::add takes value struct Doc)"
+        "2,003-document date-read budget and 1,000-body lazy iteration-only read count assertions"
       ],
       "notes": "Verified builders_search::Pages top-k pagination & excerpt retention, ActiveQuery mid-stream cancellation (<=257 rows), SEARCH_NEXT_MESSAGES EXPLAIN QUERY PLAN (incl. SEARCH m USING INDEX), and real SQLite observer cross-workspace merged body skip & in-flight snapshot bound; JS getter datesRead/body timing remains partial."
     },

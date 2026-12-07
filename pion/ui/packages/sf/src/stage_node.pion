@@ -61,14 +61,14 @@ fn stage_node(parent : view::View, open : () -> Bool, x : PanelOf, close : () ->
       }
       // under it: what is chosen of it over 关闭 and its foot's buttons, on the night
       d.box(fn(u) {
-        style_node(u, fn() { stage_under }, loc="src/controls/stage_node.pion@ui")
+        style_node(u, fn() { stage_under() }, loc="src/controls/stage_node.pion@ui")
         u.alpha(.By(fn() { look().words }), loc="src/controls/stage_node.pion@ui") |> ignore
         match x.above {
           Some(f) => f(u)
           Option::None => ()
         }
         u.box(fn(f) {
-          style_node(f, fn() { stage_foot }, loc="src/controls/stage_node.pion@ui")
+          style_node(f, fn() { stage_foot() }, loc="src/controls/stage_node.pion@ui")
           button_node(f, fn() { t("common.close") }, cancel, on_night=true, loc="src/controls/stage_node.pion@ui") |> ignore
           match nodes.foot {
             Some(g) => g(f, close)
@@ -148,7 +148,7 @@ fn stage_scroll_node(parent : view::View, most : Double, scroll : view::Scroll, 
     held.shrink(.Is(1.0), loc="src/controls/stage_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/stage_node.pion@ui") |> ignore
     let whole_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     held.box(fn(slot) {
-      style_node(slot, fn() { stage_scroll_slot }, loc="src/controls/stage_node.pion@ui")
+      style_node(slot, fn() { stage_scroll_slot() }, loc="src/controls/stage_node.pion@ui")
       slot.shrink(.Is(1.0), loc="src/controls/stage_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/stage_node.pion@ui") |> ignore
       // Outer rounded viewport clips both top and bottom smoothly while scrolling; keeping `.scrolls` on an inner child
       // places the vertical scroll container strictly between scrolled cards and this rounded frame (corners.mbt).

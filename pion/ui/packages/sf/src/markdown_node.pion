@@ -64,7 +64,7 @@ pub fn MdTypography::default() -> MdTypography {
 /// piece of one block: View::scrolls_window's `reused`), which block it is read through it, the same nodes.
 /// The node.
 
-pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Option[codec::Json], size? : () -> Double, line? : () -> Double, apart? : Bool, ink? : () -> Int64, document? : Bool, bleed? : () -> Double, copy? : Bool, code_keys? : Bool, fit_tables? : Bool, paths? : Bool, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], on_link_shown? : (view::View, Array[(String, String, Int)]) -> Unit, link_cards? : (TipLayer, (LinkOf) -> Option[LinkCard]), one_line? : Bool, one_line_by? : () -> Bool, chat_title? : (String) -> Option[String], code? : (String) -> Option[(view::View, () -> String) -> Unit], files? : (String) -> Option[PlacedNode], screens? : ScreensNode, piece? : Option[MdPiece], piece_by? : () -> Option[MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], text_face? : () -> Option[Int], code_face? : () -> Option[Int], typography? : () -> MdTypography, serif? : () -> Bool, nodes? : () -> Array[codec::Json], loc~ : String = "") -> view::View {
+pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Option[codec::Json], size? : () -> Double, line? : () -> Double, apart? : Bool, ink? : () -> Int64, document? : Bool, bleed? : () -> Double, bleed_end? : () -> Double, copy? : Bool, code_keys? : Bool, fit_tables? : Bool, paths? : Bool, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], on_link_shown? : (view::View, Array[(String, String, Int)]) -> Unit, link_cards? : (TipLayer, (LinkOf) -> Option[LinkCard]), one_line? : Bool, one_line_by? : () -> Bool, chat_title? : (String) -> Option[String], code? : (String) -> Option[(view::View, () -> String) -> Unit], files? : (String) -> Option[PlacedNode], screens? : ScreensNode, piece? : Option[MdPiece], piece_by? : () -> Option[MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], text_face? : () -> Option[Int], code_face? : () -> Option[Int], typography? : () -> MdTypography, serif? : () -> Bool, nodes? : () -> Array[codec::Json], loc~ : String = "") -> view::View {
   let tree = match tree { Some(x) => x, None => fn() { Option::None } }
   let size = match size { Some(x) => x, None => fn() { 0.0 } }
   let line = match line { Some(x) => x, None => fn() { 0.0 } }
@@ -72,6 +72,7 @@ pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Opt
   let ink = match ink { Some(x) => x, None => fn() { 0L } }
   let document = match document { Some(x) => x, None => false }
   let bleed = match bleed { Some(x) => x, None => fn() { 0.0 } }
+  let bleed_end = match bleed_end { Some(x) => x, None => bleed }
   let copy = match copy { Some(x) => x, None => true }
   let code_keys = match code_keys { Some(x) => x, None => true }
   let fit_tables = match fit_tables { Some(x) => x, None => false }
@@ -123,6 +124,7 @@ pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Opt
       },
       document: document,
       bleed: bleed,
+      bleed_end: bleed_end,
       copy: copy,
       code_keys: code_keys,
       fit: fit_tables,
@@ -365,6 +367,7 @@ struct MdNode {
   ink : () -> Int64
   document : Bool
   bleed : () -> Double
+  bleed_end : () -> Double
   copy : Bool
   code_keys : Bool
   fit : Bool
@@ -751,7 +754,7 @@ fn md_block_node(p : view::View, md : MdNode, kind : Int, block : () -> Option[M
         inner.grow(view::Live::Is(1.0), loc="src/controls/markdown_node.pion@ui").basis(view::Live::Is(Some(0.0)), loc="src/controls/markdown_node.pion@ui").min_width(view::Live::Is(Some(0.0)), loc="src/controls/markdown_node.pion@ui").padding(view::Live::Is((md_quote_in, 0.0, 0.0, 0.0)), loc="src/controls/markdown_node.pion@ui") |> ignore
         // (its paragraphs copied as one quote: @ui.picked_html)
         ui::words_shaped(inner, fn() { ui::WordsShape::Quote(inner.id()) }) |> ignore
-        let quoted = MdNode::{ ..md, ink: fn() { web().muted }, bleed: fn() { 0.0 }, apart: false, table_rows: Option::None, rows_by: Option::None }
+        let quoted = MdNode::{ ..md, ink: fn() { web().muted }, bleed: fn() { 0.0 }, bleed_end: fn() { 0.0 }, apart: false, table_rows: Option::None, rows_by: Option::None }
         md_blocks_node(inner, quoted, fn() {
           match block() {
             Some(MdBlock::Quote(bs)) => bs
@@ -835,7 +838,7 @@ fn md_block_node(p : view::View, md : MdNode, kind : Int, block : () -> Option[M
         Some(MdBlock::Table(t)) => Some(t)
         _ => Option::None
       }
-    }, view::Live::By(md.bleed), md.copy, md.on_link, md.on_link_hold, fit=md.fit, rows=md.table_rows, rows_by?=md.rows_by, across=match md.table_rows {
+    }, view::Live::By(md.bleed), md.copy, md.on_link, md.on_link_hold, bleed_end=view::Live::By(md.bleed_end), fit=md.fit, rows=md.table_rows, rows_by?=md.rows_by, across=match md.table_rows {
       Some(_) => signals::untracked(fn() { (md.across_of)(md.block_at) })
       Option::None => view::Scroll::across()
     }, tracks_kept?=match md.table_rows {
@@ -1174,7 +1177,7 @@ fn md_line(md : MdNode, size : Double) -> Double {
 fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth : Int, items? : Option[(Int, Int)], items_by? : () -> Option[(Int, Int)]) -> Unit {
   let items = match items { Some(v) => v, None => Option::None }
 
-  let inner_md = MdNode::{ ..md, bleed: fn() { 0.0 }, apart: false, table_rows: Option::None, rows_by: Option::None }
+  let inner_md = MdNode::{ ..md, bleed: fn() { 0.0 }, bleed_end: fn() { 0.0 }, apart: false, table_rows: Option::None, rows_by: Option::None }
   let s = md.size
   // (the list's own, worked out once for all its items as what they are worked out of changes)
   let ordered_now = signals::computed(fn(_) { collections::opt_map(list(), fn(l) { l.ordered }).unwrap_or(false) }, loc="src/controls/markdown_node.pion@ui")
@@ -1631,7 +1634,7 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
         t.row(.Is(true), loc="src/controls/markdown_node.pion@ui").gap(.Is(code_keys_gap), loc="src/controls/markdown_node.pion@ui") |> ignore
         let key = fn(icon : String, said : () -> String, press : () -> Unit, icon_now : () -> String, on : () -> Bool) {
           t.box(fn(k) {
-            style_node(k, fn() { code_tray_key_look }, loc="src/controls/markdown_node.pion@ui")
+            style_node(k, fn() { code_tray_key_look() }, loc="src/controls/markdown_node.pion@ui")
             k.radius(.Is(small_corner), loc="src/controls/markdown_node.pion@ui") |> ignore
             icon_button_node(k, icon, said, press, size=side, icon_size=code_tray_icon, icon_now=icon_now, grounded=false, on=on, loc="src/controls/markdown_node.pion@ui") |> ignore
           }, loc="src/controls/markdown_node.pion@ui")

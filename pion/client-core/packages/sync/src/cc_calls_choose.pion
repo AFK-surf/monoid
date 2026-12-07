@@ -104,7 +104,6 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
   let headers : Array[(String, String)] = [
     ("accept", "application/json"),
     ("content-type", "application/json"),
-    ("stillfail-runtimes", "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro"),
   ]
   let finish = fn(ex : effect::Exit[HttpReply], fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if !still() {
@@ -177,7 +176,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
         if req.method != "GET" && req.effect.changes_archive() { self.archive_changed(canon) }
         k(Ok(parsed))
       } else {
-        k(Err(station_http_error(lang, reply.status, reply.body)))
+        k(Err(station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)))
       }
     }
     fk(effect::Exit::Succeeded(()))

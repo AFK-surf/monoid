@@ -26,6 +26,7 @@ import { gzipSync, zstdCompressSync } from "node:zlib";
 import { registerRestartTests } from "./live-contract-restart.mjs";
 import { registerBatchTest } from "./live-contract-batch.mjs";
 import { registerArchiveTest } from "./live-contract-archive.mjs";
+import { runtimeCompatible } from "../../../station/src/api/runtime-compat.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -54,9 +55,15 @@ function numberOf(source, file, name) {
   assert.ok(m, `${file}: no ${name}`);
   return Number(m[1]);
 }
-/// A `const NAME = [ "…", … ]` string list of a source.
+/// A `const NAME = [ "…", … ]` (or Pion `let NAME : Array[String] = […]`) string list of a source.
 function listOf(source, file, name) {
-  const m = new RegExp(`const ${name} = (\\[[^\\]]*\\])`).exec(source);
+  const m = new RegExp(`(?:const|let) ${name}(?:\\s*:\\s*[^=]+)?\\s*=\\s*(\\[[^\\]]*\\])`).exec(source);
+  assert.ok(m, `${file}: no ${name}`);
+  return JSON.parse(m[1]);
+}
+/// A `const NAME = "…"` string constant of a source.
+function stringOf(source, file, name) {
+  const m = new RegExp(`(?:const|let) ${name}(?:\\s*:\\s*[^=]+)?\\s*=\\s*("[^"]*")`).exec(source);
   assert.ok(m, `${file}: no ${name}`);
   return JSON.parse(m[1]);
 }
@@ -76,10 +83,20 @@ const CLOUD = {
   socketToken: regexAfter(apiTs, "cloud/src/api.ts", "/^stillfail-token"),
   eventsProtocols: listOf(read("cloud/src/directory/types.ts"), "cloud/src/directory/types.ts", "EVENTS_PROTOCOLS"),
 };
+const runtimeCompatTs = read("station/src/api/runtime-compat.ts");
+const agentRuntimeTs = read("station/src/agents/runtime.ts");
+const eventRoutesTs = read("station/src/api/routes/events.ts");
+const stationRequestsTs = read("client/core-ts/src/station/requests.ts");
+const stationLinkTs = read("client/core-ts/src/station/link.ts");
 const STATION = {
   oldestCore: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "OLDEST_CORE"),
   countedFrom: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "COUNTED_FROM"),
   buildOf: regexAfter(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "const m = /^"),
+  runtimesHeader: stringOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "RUNTIMES_HEADER"),
+  profileServicesHeader: stringOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "PROFILE_SERVICES_HEADER"),
+  legacyRuntimes: listOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "LEGACY"),
+  runtimeKinds: listOf(agentRuntimeTs, "station/src/agents/runtime.ts", "RUNTIME_KINDS"),
+  langHeader: stringOf(stationRequestsTs, "client/core-ts/src/station/requests.ts", "LANG_HEADER"),
 };
 const hubRoutes = read("station/src/api/routes/hub.ts");
 const sessionRoutes = read("station/src/api/routes/sessions.ts");
@@ -107,6 +124,28 @@ const SAID = [
     "export const CARRIED_MOST = 100;",
     "const BODY_MOST = 1_000_000;",
     "records: carried.records, refused: carried.refused",
+  ]],
+  ["station/src/api/runtime-compat.ts", runtimeCompatTs, [
+    'export const RUNTIMES_HEADER = "stillfail-runtimes";',
+    'export const PROFILE_SERVICES_HEADER = "stillfail-profile-services";',
+    'return new Set(value === undefined ? LEGACY : value.split(",").map(s => s.trim()).filter(s => /^[a-z][a-z0-9-]{0,39}$/.test(s)));',
+    'return value?.trim() === "1";',
+    'if (view === OMIT && event === "session") {',
+    'if (omitSession && evIdx >= 0) out[evIdx] = "event: session-removed";',
+    'if (RUNTIME_KINDS.every(k => supported.has(k)) && supportsServices) return answer;',
+  ]],
+  ["station/src/api/routes/events.ts", eventRoutesTs, [
+    'const running = param(r, "running") === "1";',
+    'const overviewPatch = param(r, "overviewPatch") === "1";',
+    'langOf(param(r, "lang") ?? r.lang)',
+  ]],
+  ["client/core-ts/src/station/requests.ts", stationRequestsTs, [
+    'export const LANG_HEADER = "stillfail-lang";',
+    'h.push(["stillfail-runtimes", RUNTIMES.join(",")]);',
+    'h.push(["stillfail-profile-services", "1"]);',
+  ]],
+  ["client/core-ts/src/station/link.ts", stationLinkTs, [
+    'const query: string[] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1"];',
   ]],
   ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
 
@@ -196,7 +235,7 @@ before(() => {
   let secureLibs = [];
   if (process.platform === "darwin") {
     cc("pion/client-core/packages/core_runtime/native/core_secure_apple.m", [...strict, "-fobjc-arc", ...host]);
-    secureLibs = ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication"];
+    secureLibs = ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-Wl,-U,_mb_perf_on", "-Wl,-U,_mb_perf_note"];
   } else {
     cc("pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict);
   }
@@ -305,8 +344,9 @@ class Loopback {
       need: { seq: 3 },
     }];
     this.stationMarks = { reads: {}, pins: {}, kept: [], dismissed: [], hidden: [], muted: [], selves: [] };
+    this.stationProfiles = [];
     this.chatResponses = new Map();
-    this.sse = new Set();
+    this.sse = new Set(); // { res, send }
     this.posted = [];
     this.sockets = new Set();
     this.server = http.createServer((req, res) => this.#take(req, res));
@@ -373,6 +413,18 @@ class Loopback {
   #json(res, status, body, headers = {}) {
     res.writeHead(status, { "content-type": "application/json", ...headers });
     res.end(JSON.stringify(body));
+  }
+  /// Station JSON answer projected through the real `station/src/api/runtime-compat.ts` (`runtimeCompatible`).
+  #stationJson(req, res, p, raw, status, body, headers = {}) {
+    const reqHeaders = Object.fromEntries(
+      Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v ?? "")]),
+    );
+    const adapted = runtimeCompatible(
+      { method: req.method, path: p, headers: reqHeaders, query: [], body: Buffer.from(raw, "utf8"), lang: "en" },
+      { status, headers: { "content-type": "application/json", ...headers }, body: Buffer.from(JSON.stringify(body)) },
+    );
+    res.writeHead(adapted.status, adapted.headers);
+    res.end(adapted.body);
   }
   /// `validRedirect` of `cloud/src/auth.ts`: the web app's callback on this cloud's origin, an app's, or a loopback
   /// listener of a command-line client.
@@ -643,10 +695,27 @@ class Loopback {
     }
     const headers = { "stillfail-build": this.stationBuild };
     if (method === "GET" && p === "/events") {
-      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", ...headers });
+      // Pipe `/events` frames through the real `station/src/api/runtime-compat.ts` (`runtimeCompatible`).
+      let emitRaw = (text) => res.write(text);
+      const inner = {
+        [Symbol.asyncIterator]() { return inner; },
+        next: async () => ({ done: true, value: undefined }),
+        return: async () => ({ done: true, value: undefined }),
+        relay(send) { emitRaw = send; },
+      };
+      const reqHeaders = Object.fromEntries(
+        Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v ?? "")]),
+      );
+      const adapted = runtimeCompatible(
+        { method: "GET", path: "/events", headers: reqHeaders, query: [], body: Buffer.alloc(0), lang: "en" },
+        { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache", ...headers }, body: inner },
+      );
+      adapted.body.relay((text) => res.write(text), () => {});
+      res.writeHead(200, adapted.headers);
       res.write(": connected\n\n");
-      this.sse.add(res);
-      res.on("close", () => this.sse.delete(res));
+      const entry = { res, send: (text) => emitRaw(text) };
+      this.sse.add(entry);
+      res.on("close", () => this.sse.delete(entry));
       return;
     }
     if (method === "GET" && movedRoute.test(p)) {
@@ -684,11 +753,15 @@ class Loopback {
       else res.end(reply.body);
       return;
     }
-    if (method === "GET" && p === "/overview") return this.#json(res, 200, { id: STATION_ID, name: "Contract Station", online: true }, headers);
+    if (method === "GET" && p === "/overview") {
+      const overview = { id: STATION_ID, name: "Contract Station", online: true };
+      if (this.stationProfiles.length > 0) overview.profiles = this.stationProfiles;
+      return this.#stationJson(req, res, p, raw, 200, overview, headers);
+    }
     if (method === "GET" && p === "/chats") {
       if (url.searchParams.get("archived") === "1" && this.archive) {
         this.archive(url.searchParams.get("page") ?? "").then(
-          page => this.#json(res, 200, page, headers),
+          page => this.#stationJson(req, res, p, raw, 200, page, headers),
           err => res.destroy(err),
         );
         return;
@@ -698,7 +771,7 @@ class Loopback {
       if (kind) {
         const answer = () => new Promise((resolve) => {
           res.once("finish", resolve);
-          this.#json(res, 200, kind === "shared" ? this.stationChats : this.stationMarks, headers);
+          this.#stationJson(req, res, p, raw, 200, kind === "shared" ? this.stationChats : this.stationMarks, headers);
         });
         if (this.chatResponses.has(kind)) this.chatResponses.set(kind, answer);
         else answer();
@@ -725,8 +798,8 @@ class Loopback {
     return this.#json(res, 404, { error: "no route" }, headers);
   }
   pushSse(event, data, id) {
-    const payload = `${id ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of this.sse) res.write(payload);
+    const frame = `${id ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const { send } of this.sse) send(frame);
   }
 }
 
@@ -774,6 +847,19 @@ test("live contract: the contract read from the cloud's and station's sources", 
   // The core keeps the same floor for stations as the TypeScript core (`station_build.pion` `OLDEST_STATION`).
   const pionOldest = numberOf(read("pion/client-core/packages/sync/src/station_build.pion"), "station_build.pion", "OLDEST_STATION");
   assert.equal(pionOldest, OLDEST_STATION, "pion/client-core OLDEST_STATION follows client/core-ts/src/station/oldest.ts");
+  // The core advertises every runtime the real station runs (`station/src/agents/runtime.ts` `RUNTIME_KINDS`),
+  // matching both Node and Pion stations (`runtime_compat.pion` `KNOWN_RUNTIME_KINDS`), never falling back to `LEGACY`.
+  const pionRuntimes = listOf(read("pion/client-core/packages/present/src/choose_words.pion"), "choose_words.pion", "CHOOSE_RUNTIMES");
+  assert.deepEqual(pionRuntimes, STATION.runtimeKinds, "pion/client-core CHOOSE_RUNTIMES matches station/src/agents/runtime.ts RUNTIME_KINDS");
+  const stationPionRuntimes = listOf(
+    read("pion/station-host/host_sessions/src/runtime_compat.pion").replace(/,\s*\]/g, "]"),
+    "runtime_compat.pion",
+    "KNOWN_RUNTIME_KINDS",
+  );
+  assert.deepEqual(stationPionRuntimes, STATION.runtimeKinds, "pion/station-host KNOWN_RUNTIME_KINDS matches station/src/agents/runtime.ts RUNTIME_KINDS");
+  for (const modern of ["hermes", "agy", "pi", "copilot", "kiro"]) {
+    assert.ok(STATION.runtimeKinds.includes(modern) && !STATION.legacyRuntimes.includes(modern), `${modern} requires stillfail-runtimes`);
+  }
 });
 
 /// What a test that ran out of time was at: its step, what the servers heard and the core said last; every wait of
@@ -1095,9 +1181,99 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     for (const ask of fileAsks) assert.equal(ask.headers["accept-encoding"], "zstd", "regular reads opt into station compression");
     const stationAsks = station.seen.filter((e) => !e.path.startsWith("/v1/"));
     assert.ok(stationAsks.length >= 4);
-    for (const e of stationAsks) assert.equal(e.headers["stillfail-build"], BUILD, `${e.method} ${e.path} said the app's build`);
-    assert.ok(stationAsks.some((e) => e.path === "/events") && stationAsks.some((e) => e.method === "POST"), "the stream, reads and a write each said it");
+    for (const e of stationAsks) {
+      assert.equal(e.headers["stillfail-build"], BUILD, `${e.method} ${e.path} said the app's build`);
+      assert.equal(e.headers[STATION.runtimesHeader], STATION.runtimeKinds.join(","), `${e.method} ${e.path} advertised every station runtime`);
+      assert.equal(e.headers[STATION.profileServicesHeader], "1", `${e.method} ${e.path} advertised service profiles`);
+      assert.ok(e.headers[STATION.langHeader], `${e.method} ${e.path} carried stillfail-lang`);
+    }
+    const eventsAsk = stationAsks.find((e) => e.path === "/events");
+    assert.ok(eventsAsk, "the stream opened");
+    for (const flag of ["running", "views", "rows", "shared", "overviewPatch"]) {
+      assert.equal(eventsAsk.url.searchParams.get(flag), "1", `/events carried ${flag}=1`);
+    }
+    assert.ok(stationAsks.some((e) => e.method === "POST"), "the stream, reads and a write each said it");
     assert.deepEqual(station.broken, [], "every request is one still.fail cloud and the station take");
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: station runtime-compat headers keep agy/hermes chats and service profiles alive", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  station.stationProfiles = [
+    { id: "p-svc", name: "Colab GPU", runtime: "claude", access: { kind: "service", service: "colab" } },
+    { id: "p-agy", name: "Antigravity", runtime: "agy", access: { kind: "subscription" } },
+  ];
+  station.stationChats.push(
+    {
+      id: "chat-agy", session: "s-agy", thread: 2, runtime: "agy", title: "", lastActiveAt: 1700000000020,
+      named: { thread: { title: "AGY 排障" }, firstText: null, channelName: null },
+      mineOf: [{ email: "lin@example.com" }],
+      said: { n: 2, other: 1, authorKind: "person", author: "lin@example.com" }, ws: null,
+    },
+    {
+      id: "chat-hermes", session: "s-hermes", thread: 3, runtime: "hermes", title: "", lastActiveAt: 1700000000030,
+      named: { thread: { title: "Hermes 调研" }, firstText: null, channelName: null },
+      mineOf: [{ email: "lin@example.com" }],
+      said: { n: 2, other: 1, authorKind: "person", author: "lin@example.com" }, ws: null,
+    },
+  );
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-runtime-compat-"));
+  signedIn(dataDir, station);
+  const core = new Core(dataDir, station.origin);
+  const state = { step: "runtime-compat" };
+  onAbort(t, core, station, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "zh" })).error);
+    assert.equal((await core.call(2, "station.connect", { station: STATION_ID })).ok?.connecting, true);
+    await Promise.all([
+      station.heard((e) => e.method === "GET" && e.path === "/events"),
+      station.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1"),
+    ]);
+    core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
+    const titlesOf = (v) => (v?.days ?? []).flatMap((d) => (d.items ?? []).map((item) => item.title));
+    await core.waitFor(
+      (m) => m.id === 10 && titlesOf(m.value).includes("AGY 排障") && titlesOf(m.value).includes("Hermes 调研"),
+      "initial agy and hermes chats loaded",
+    );
+    // Live `event: overview` + `event: session` updates for modern runtimes & `service` profiles must NOT be
+    // filtered or rewritten to `event: session-removed` (which deletes the chats from SQLite). A trailing
+    // `chat-shared` sentinel proves every preceding SSE frame was committed.
+    station.pushSse("overview", { id: STATION_ID, name: "Contract Station", online: true, profiles: station.stationProfiles }, "rc.0");
+    station.pushSse("session", { key: "s-agy", runtime: "agy", process: "running", thread: 2 }, "rc.1");
+    station.pushSse("session", { key: "s-hermes", runtime: "hermes", process: "running", thread: 3 }, "rc.2");
+    station.pushSse("chat-shared", {
+      id: "chat-after-sessions", session: "s-after", thread: 4, title: "After sessions", lastActiveAt: 1700000000040,
+    }, "rc.3");
+    const afterFrame = await core.waitFor(
+      (m) => m.id === 10 && titlesOf(m.value).includes("After sessions"),
+      "sentinel chat arrived after live agy/hermes session events",
+    );
+    const liveTitles = titlesOf(afterFrame.value);
+    assert.ok(liveTitles.includes("AGY 排障"), `agy chat deleted after live session event: ${JSON.stringify(liveTitles)}`);
+    assert.ok(liveTitles.includes("Hermes 调研"), `hermes chat deleted after live session event: ${JSON.stringify(liveTitles)}`);
+    // Changing UI language updates `stillfail-lang` on subsequent station requests.
+    assert.ok(!(await core.call(3, "prefs.set", { language: "en" })).error);
+    station.fileFixture = { path: "notes.md" };
+    const peek = await core.call(4, "file.peek", { station: STATION_ID, key: "s-1", path: "notes.md" });
+    assert.equal(peek.ok?.kind, "text", JSON.stringify(peek));
+    const peekAsk = station.seen.find((e) => e.path === "/sessions/s-1/peek");
+    assert.equal(peekAsk?.headers[STATION.langHeader], "en", "prefs.set updates outgoing stillfail-lang");
+    await core.stop();
+    readAccountDb(dataDir, (db) => {
+      const kept = db.prepare("SELECT id FROM chat WHERE archived = 0 ORDER BY id").all().map((r) => r.id);
+      assert.ok(kept.includes("chat-agy") && kept.includes("chat-hermes"), `SQLite kept agy/hermes chats: ${JSON.stringify(kept)}`);
+      const ov = db.prepare("SELECT json FROM station WHERE address = ? AND kind = 'overview'").get(STATION_ID);
+      assert.ok(ov?.json && JSON.parse(ov.json).profiles?.some((p) => p.id === "p-svc"), `service profile survived overview: ${ov?.json}`);
+      assert.ok(ov?.json && JSON.parse(ov.json).profiles?.some((p) => p.id === "p-agy"), `agy profile survived overview: ${ov?.json}`);
+    });
+    assert.deepEqual(station.broken, []);
   } finally {
     state.ended = true;
     await core.stop();

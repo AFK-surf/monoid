@@ -601,7 +601,7 @@ fn vault_timeout_open(request : String, minutes : Int, max_minutes : Int, scope_
   }
   sf::panel_nodes(tr("android-settings.vault.timeout.title"), from=.Unanchored, form=true, fn(v, _) {
     v.box(fn(b) {
-      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(vault_timeout_panel) }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(vault_timeout_panel()) }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
       sf::field_node(b, fn() { tr("android-settings.vault.timeout.duration") }, fn(f) {
         sf::select_node(f, fn() { duration.get() }, fn() { options }, fn(x) { duration.set(x) }, label=fn() {
           tr("android-settings.vault.timeout.duration")
@@ -786,7 +786,7 @@ fn vault_browse_picker_show(request : String, v : codec::Json) -> Unit {
   }
   sf::panel_nodes(tr("android-settings.vault.browse.title"), from=.Unanchored, form=true, fn(p, _) {
     p.box(fn(b) {
-      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(vault_browse_panel) }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(vault_browse_panel()) }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
       sf::words_node(b, fn() { tr("android-settings.vault.browse.lead") }, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask.pion@stillfail") |> ignore
       for w in workspaces {
         let ws_id = w.id
@@ -806,9 +806,9 @@ fn vault_browse_picker_show(request : String, v : codec::Json) -> Unit {
         let is_open = fn() { expanded.get(ws_id).unwrap_or(false) }
         let toggle_open = fn() { expanded.put(ws_id, !signals::untracked(is_open)) }
         b.box(fn(g) {
-          sf::style_node(g, fn() { vault_browse_group }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+          sf::style_node(g, fn() { vault_browse_group() }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
           g.box(fn(head) {
-            sf::style_node(head, fn() { vault_browse_head }, in_row=true, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+            sf::style_node(head, fn() { vault_browse_head() }, in_row=true, loc="src/sfapp/settings/vault_ask.pion@stillfail")
             sf::check_node(head, all_on, fn(on) {
               for it in ws_items {
                 picked.put(item_key(ws_id, it), on)
@@ -822,7 +822,7 @@ fn vault_browse_picker_show(request : String, v : codec::Json) -> Unit {
           }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
           |> ignore
           g.show(is_open, fn(list) {
-            sf::style_node(list, fn() { vault_browse_items }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
+            sf::style_node(list, fn() { vault_browse_items() }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
             list.each(fn() { collections::arr_mapi(ws_items, fn(i, _) { i }) }, fn(i) { i }, fn(row, idx) {
               let it = ws_items[idx.untracked()]
               let k = item_key(ws_id, it)

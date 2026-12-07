@@ -43,6 +43,7 @@ fn tvs_err_msg(e : readops_core::ReadError) -> String {
   match e {
     readops_core::ReadError::Sql(se) => "sql: " + se.message
     readops_core::ReadError::Refused(code, msg) => "refused(" + code.to_string() + "): " + msg
+    readops_core::ReadError::RefusedCoded(code, msg, _) => "refused(" + code.to_string() + "): " + msg
     readops_core::ReadError::App(m) => "app: " + m
   }
 }

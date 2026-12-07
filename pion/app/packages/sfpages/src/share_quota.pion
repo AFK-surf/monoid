@@ -207,7 +207,7 @@ pub fn accounts_share_open(core : settings::Core, scope_ : () -> String) -> Unit
     })
   }, above=fn(v) {
     v.box(fn(all) {
-      sf::style_node(all, fn() { groups_and_looks }, loc="src/sfpages/share_quota.pion@stillfail")
+      sf::style_node(all, fn() { groups_and_looks() }, loc="src/sfpages/share_quota.pion@stillfail")
       // Clear a vanished provider filter permanently so a later quota refresh cannot hijack the view back to it.
       all.reacts(fn() { all_groups.get() }, fn(gs) {
         let g = chosen_group.untracked()
@@ -329,17 +329,17 @@ fn share_account_row(r : view::View, ev : () -> Option[codec::Json], group : () 
   }
   let plan_tag = fn() { pl_plan_tag(p()) }
   r.box(fn(row) {
-    sf::style_node(row, fn() { pl_row_multi }, loc="src/sfpages/share_quota.pion@stillfail")
+    sf::style_node(row, fn() { pl_row_multi() }, loc="src/sfpages/share_quota.pion@stillfail")
     // Line 1: 20x20 mark box, masked single-line account name + droppable plan tag
     row.box(fn(head) {
-      sf::style_node(head, fn() { pl_head }, loc="src/sfpages/share_quota.pion@stillfail")
+      sf::style_node(head, fn() { pl_head() }, loc="src/sfpages/share_quota.pion@stillfail")
       head.box(fn(m) {
-        sf::style_node(m, fn() { pl_mark_box }, in_row=true, loc="src/sfpages/share_quota.pion@stillfail")
+        sf::style_node(m, fn() { pl_mark_box() }, in_row=true, loc="src/sfpages/share_quota.pion@stillfail")
         sfbase::provider_mark_node(m, fn() { (settings::text(p(), "runtime"), settings::text(settings::field(p(), "access"), "kind"), settings::text(p(), "providerMark")) }, pl_logo, loc="src/sfpages/share_quota.pion@stillfail")
       }, loc="src/sfpages/share_quota.pion@stillfail")
       |> ignore
       head.box(fn(n) {
-        sf::style_node(n, fn() { pl_name_row }, loc="src/sfpages/share_quota.pion@stillfail")
+        sf::style_node(n, fn() { pl_name_row() }, loc="src/sfpages/share_quota.pion@stillfail")
         n.grow(.Is(1.0), loc="src/sfpages/share_quota.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/share_quota.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/share_quota.pion@stillfail").fits(.Is(true), loc="src/sfpages/share_quota.pion@stillfail") |> ignore
         sf::masked_words_box(n, Some(fn() { share_mask_all.get() }), fn(w) {
           w.shrink(.Is(1.0), loc="src/sfpages/share_quota.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/share_quota.pion@stillfail") |> ignore

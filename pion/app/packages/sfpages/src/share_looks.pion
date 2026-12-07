@@ -83,7 +83,7 @@ fn share_looks_pick_node(v : view::View, src : sfbase::Source, w : sfbase::Works
     }
   }
   v.box(fn(all) {
-    sf::style_node(all, fn() { groups_and_looks }, loc="src/sfpages/share_looks.pion@stillfail")
+    sf::style_node(all, fn() { groups_and_looks() }, loc="src/sfpages/share_looks.pion@stillfail")
     sf::share_tabs_node(all, fn() { sf::t("web-main.stations.shareLook") }, share_groups, fn(group) { sf::t("web-main.stations.shareGroup." + group) }, shown, fn(g) { share_group_shown.set(g) }, loc="src/sfpages/share_looks.pion@stillfail")
     |> ignore
     // (as wide as the picture is laid out: more looks than that has the room for scrolled in it, not the stage made as
@@ -105,7 +105,7 @@ fn share_looks_strip(v : view::View, src : sfbase::Source, w : sfbase::Workspace
   v.box(fn(room) {
     room.width(.Is(Some(sf::share_w_most)), loc="src/sfpages/share_looks.pion@stillfail").max_width(.Is(Some(sf::share_w_most)), loc="src/sfpages/share_looks.pion@stillfail") |> ignore
     room.scrolls(s, slop=ui::touch_slop(), fn(row) {
-      sf::style_node(row, fn() { looks_row }, loc="src/sfpages/share_looks.pion@stillfail")
+      sf::style_node(row, fn() { looks_row() }, loc="src/sfpages/share_looks.pion@stillfail")
       for look in looks {
         share_look_item(row, src, w, look)
       }
@@ -139,9 +139,9 @@ fn share_look_item(v : view::View, src : sfbase::Source, w : sfbase::Workspace, 
       (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("shareLook", codec::Json::String(look.key))])), sfbase::answer_unread)
     }
   }, fn(item) {
-    sf::style_node(item, fn() { looks_item }, loc="src/sfpages/share_looks.pion@stillfail")
+    sf::style_node(item, fn() { looks_item() }, loc="src/sfpages/share_looks.pion@stillfail")
     item.box(fn(ring) {
-      sf::style_node(ring, fn() { if on() { looks_ring_on } else { looks_ring } }, loc="src/sfpages/share_looks.pion@stillfail")
+      sf::style_node(ring, fn() { if on() { looks_ring_on() } else { looks_ring() } }, loc="src/sfpages/share_looks.pion@stillfail")
       look_tile_node(ring, src, look, w)
     }, loc="src/sfpages/share_looks.pion@stillfail")
     |> ignore
@@ -192,7 +192,7 @@ fn look_tile_node(v : view::View, src : sfbase::Source, look : ShareLook, w : sf
     // file lays out nothing; whole once they are here, turning no more)
     tile.box(fn(wait) {
       wait.over(.Is(true), loc="src/sfpages/share_looks.pion@stillfail").alpha(.By(fn() { if coming() is Some(_) { 1.0 } else { 0.0 } }), loc="src/sfpages/share_looks.pion@stillfail") |> ignore
-      sf::style_node(wait, fn() { tile_waiting }, loc="src/sfpages/share_looks.pion@stillfail")
+      sf::style_node(wait, fn() { tile_waiting() }, loc="src/sfpages/share_looks.pion@stillfail")
       sf::progress_spinner_node(wait, fn() { coming().unwrap_or(Some(1.0)) }, size=sf::theme().round.glyph, loc="src/sfpages/share_looks.pion@stillfail") |> ignore
     }, loc="src/sfpages/share_looks.pion@stillfail")
     |> ignore
@@ -214,7 +214,7 @@ fn look_tile_file(look : ShareLook) -> String {
 ///|
 /// The card in `ground`: round as a card on the stage, or `flat` (handed out: its ground to its edges).
 fn look_box(c : Pen, flat : Bool, ground : Int64, inner : (Pen) -> Unit) -> Pen {
-  c.box(style=(if flat { pic_box_flat } else { pic_box }).then(ui::style(bg=.Data(ground))), inner)
+  c.box(style=(if flat { pic_box_flat() } else { pic_box() }).then(ui::style(bg=.Data(ground))), inner)
 }
 
 ///|
@@ -250,8 +250,8 @@ fn poster_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   let top = fn() { collections::arr_get(models(), 0) }
   let tasks = fn() { settings::text(fleet(), "tasksText") }
   look_box(c, flat, sf::share_poster_ground, fn(c) {
-    c.box(style=poster_inner, fn(c) {
-      c.box(style=poster_hero, fn(c) {
+    c.box(style=poster_inner(), fn(c) {
+      c.box(style=poster_hero(), fn(c) {
         c.show_rich(used, fn() { [text::span(settings::text(first(), "lead"))] }, style=poster_words)
         // (the first model's tokens, or with nothing used the chats at work)
         c.rich_by(fn() {
@@ -278,18 +278,18 @@ fn poster_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
         c.each_rich(fn() { if used() { placed(({ let xs = models(); collections::array_slice_clamp(xs, 1, xs.length()) })) } else { [] } }, fn(m) { m.0 }, fn(m) { [text::span(settings::text(Some(m().1), "name") + "  " + settings::text(Some(m().1), "lineText"))] }, style=poster_small)
       })
       |> ignore
-      c.box(style=poster_more, fn(c) {
+      c.box(style=poster_more(), fn(c) {
         let more = fn() { used() || tasks() != "" }
         c.show_rich(more, fn() { [text::span(if used() { settings::text(fleet(), "chatsText") } else { tasks() })] }, style=poster_big)
         c.show_rich(more, fn() { [text::span(settings::text(fleet(), if used() { "where" } else { "tasksPer" }))] }, style=poster_small)
       })
       |> ignore
       // (the foot at the picture's foot, however tall what is over it)
-      c.box(style=poster_rest, fn(_) { }) |> ignore
-      c.box(style=poster_foot, fn(c) {
+      c.box(style=poster_rest(), fn(_) { }) |> ignore
+      c.box(style=poster_foot(), fn(c) {
         c.text(sf::product(), style=poster_brand) |> ignore
-        c.box(style=pic_head, fn(c) {
-          c.box(style=pic_grow, fn(c) { c.text_by(fn() { sf::t("web-main.stations.shareTagline") }, style=poster_small) })
+        c.box(style=pic_head(), fn(c) {
+          c.box(style=pic_grow(), fn(c) { c.text_by(fn() { sf::t("web-main.stations.shareTagline") }, style=poster_small) })
           |> ignore
           c.text_by(fn() { settings::text(fleet(), "at") }, style=poster_small)
         })
@@ -354,15 +354,15 @@ fn receipt_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
   let has_days = fn() { days().length() > 0 }
   let total = fn() { collections::arr_last(stats()) }
   look_box(c, flat, sf::share_receipt_ground, fn(c) {
-    c.box(style=receipt_head, fn(c) {
+    c.box(style=receipt_head(), fn(c) {
       c.rich([text::span("still", mono=true), text::span(".", mono=true, color=sf::share_receipt_orange), text::span("fail", mono=true)], style=receipt_brand)
       |> ignore
       code_words(c, fn() { settings::text(fleet(), "at") }, receipt_dim)
     })
     |> ignore
-    c.box(style=receipt_dashes, dashes) |> ignore
-    c.show(has_days, style=receipt_items, fn(c) {
-      c.each(fn() { placed(days()) }, fn(d) { d.0 }, style_of=fn(_) { pic_other }, fn(c, d) {
+    c.box(style=receipt_dashes(), dashes) |> ignore
+    c.show(has_days, style=receipt_items(), fn(c) {
+      c.each(fn() { placed(days()) }, fn(d) { d.0 }, style_of=fn(_) { pic_other() }, fn(c, d) {
         let d = fn() { Some(d().1) }
         let today = fn() { settings::flag(d(), "today") }
         code_words(c, fn() { settings::text(d(), "label") }, receipt_code_line, style_by=fn() {
@@ -372,19 +372,19 @@ fn receipt_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
             receipt_code_line
           }
         })
-        c.box(style=pic_grow, fn(_) { }) |> ignore
+        c.box(style=pic_grow(), fn(_) { }) |> ignore
         code_words(c, fn() { settings::text(d(), "value") }, receipt_value)
       })
     })
-    c.show(has_days, style=receipt_dashes, dashes)
+    c.show(has_days, style=receipt_dashes(), dashes)
     // the subtotals: the week's figures but its spend (its total)
-    c.show(fn() { stats().length() > 1 }, style=receipt_items, fn(c) {
+    c.show(fn() { stats().length() > 1 }, style=receipt_items(), fn(c) {
       c.each(fn() {
         let s = stats()
         placed(collections::array_slice_clamp(s, 0, s.length() - 1))
-      }, fn(x) { x.0 }, style_of=fn(_) { pic_other }, fn(c, x) { receipt_item(c, fn() { x().1 .0 }, fn() { x().1 .1 }, true) })
+      }, fn(x) { x.0 }, style_of=fn(_) { pic_other() }, fn(c, x) { receipt_item(c, fn() { x().1 .0 }, fn() { x().1 .1 }, true) })
     })
-    c.show(fn() { spent().length() > 0 }, style=receipt_items, fn(c) {
+    c.show(fn() { spent().length() > 0 }, style=receipt_items(), fn(c) {
       // each kind a line, its models under it, each its own tokens and cost
       let lines = fn() {
         let out : Array[ReceiptLine] = []
@@ -398,18 +398,18 @@ fn receipt_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
       }
       c.each(lines, fn(l) { ({ let v : ReceiptLineKey = ReceiptLineKey::{ kind: l.kind, model: l.model }; v }) }, style_of=fn(l) {
         if l.model >= 0 {
-          receipt_model
+          receipt_model()
         } else if l.kind == 0 {
-          receipt_kind_first
+          receipt_kind_first()
         } else {
-          receipt_kind
+          receipt_kind()
         }
       }, fn(c, l) {
         let of = fn() { Some(l().of) }
         if signals::untracked(l).model < 0 {
           c.text_by(fn() { settings::text(of(), "name") + " ×" + sfbase::count(of(), "accounts").to_string() }, style=receipt_line)
         } else {
-          c.box(style=pic_other, fn(c) {
+          c.box(style=pic_other(), fn(c) {
             receipt_item(c, fn() { settings::text(of(), "name") }, fn() { settings::text(of(), "lineText") }, false)
           })
           |> ignore
@@ -418,18 +418,18 @@ fn receipt_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
     })
     let has_total = fn() { total() is Some(_) }
     let double = fn(c : Pen) {
-      c.box(style=receipt_dashes, dashes) |> ignore
-      c.box(style=receipt_dashes, dashes) |> ignore
+      c.box(style=receipt_dashes(), dashes) |> ignore
+      c.box(style=receipt_dashes(), dashes) |> ignore
     }
-    c.show(has_total, style=receipt_double, double)
-    c.show(has_total, style=pic_other, fn(c) {
+    c.show(has_total, style=receipt_double(), double)
+    c.show(has_total, style=pic_other(), fn(c) {
       c.text_by(fn() { collections::opt_map(total(), fn(t) { t.0 }).unwrap_or("") }, style=receipt_title)
-      c.box(style=pic_grow, fn(_) { }) |> ignore
+      c.box(style=pic_grow(), fn(_) { }) |> ignore
       code_words(c, fn() { collections::opt_map(total(), fn(t) { t.1 }).unwrap_or("") }, receipt_total)
     })
-    c.show(has_total, style=receipt_double, double)
-    c.box(style=receipt_foot, fn(c) {
-      c.box(style=receipt_code, fn(c) {
+    c.show(has_total, style=receipt_double(), double)
+    c.box(style=receipt_foot(), fn(c) {
+      c.box(style=receipt_code(), fn(c) {
         barcode(c, fn() { settings::text(fleet(), "at") + settings::text(fleet(), "chatsText") + settings::text(fleet(), "tasksText") })
       })
       |> ignore
@@ -444,7 +444,7 @@ fn receipt_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen 
 /// figure at the line's end.
 fn receipt_item(c : Pen, what : () -> String, value : () -> String, strong : Bool) -> Unit {
   c.text_by(what, style=if strong { receipt_name } else { receipt_line })
-  c.box(style=pic_grow, fn(_) { }) |> ignore
+  c.box(style=pic_grow(), fn(_) { }) |> ignore
   code_words(c, value, receipt_value)
 }
 
@@ -452,7 +452,7 @@ fn receipt_item(c : Pen, what : () -> String, value : () -> String, strong : Boo
 /// What a torn line of dashes across the receipt holds (`c`, its line: receipt_dashes).
 fn dashes(c : Pen) -> Unit {
   for _ in 0..<receipt_dash_count {
-    c.box(style=receipt_dash, fn(_) { }) |> ignore
+    c.box(style=receipt_dash(), fn(_) { }) |> ignore
   }
 }
 
@@ -475,7 +475,7 @@ fn barcode(c : Pen, words : () -> String) -> Unit {
     let w = (k % 3 + 1).to_double()
     // (as far from the next as its code says: a point or two)
     let gap : ui::Space = if k / 3 % 2 == 0 { .SPx } else { .S0_5 }
-    receipt_bar.then(ui::style(w=.Fixed(w), mr=gap))
+    receipt_bar().then(ui::style(w=.Fixed(w), mr=gap))
   }, fn(_, _) { })
 }
 
@@ -529,43 +529,43 @@ fn terminal_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen
     out
   }
   look_box(c, flat, sf::share_terminal_ground, fn(c) {
-    c.box(style=term_bar, fn(c) {
+    c.box(style=term_bar(), fn(c) {
       for _ in 0..<3 {
-        c.box(style=term_dot, fn(_) { }) |> ignore
+        c.box(style=term_dot(), fn(_) { }) |> ignore
       }
-      c.box(style=pic_grow, fn(c) { code_words(c, fn() { "still.fail — zsh" }, term_title) }) |> ignore
+      c.box(style=pic_grow(), fn(c) { code_words(c, fn() { "still.fail — zsh" }, term_title) }) |> ignore
     })
     |> ignore
     prompt(c, sf::product() + " fetch")
-    c.box(style=term_who, fn(c) {
+    c.box(style=term_who(), fn(c) {
       sf::drawable_node(c.v, "stillfail_mark_dark", term_mark, loc="src/sfpages/share_looks.pion@stillfail") |> ignore
-      c.box(style=term_who_words, fn(c) {
+      c.box(style=term_who_words(), fn(c) {
         c.rich([text::span("agents", mono=true, color=sf::share_orange), text::span("@", mono=true), text::span(sf::product(), mono=true, color=sf::share_orange)], style=term_line_bold)
         |> ignore
-        c.box(style=term_rule, fn(_) { }) |> ignore
+        c.box(style=term_rule(), fn(_) { }) |> ignore
         code_words(c, fn() { settings::text(fleet(), "at") }, term_dim)
       })
       |> ignore
     })
     |> ignore
-    c.box(style=term_block, fn(c) {
-      c.each(lines, fn(l) { l.id }, style_of=fn(_) { term_key_row }, fn(c, l) {
-        c.box(style=term_key_box, fn(c) { code_words(c, fn() { l().key }, term_key) }) |> ignore
-        c.box(style=term_value_box, fn(c) { c.text_by(fn() { l().words }, style=term_value) }) |> ignore
+    c.box(style=term_block(), fn(c) {
+      c.each(lines, fn(l) { l.id }, style_of=fn(_) { term_key_row() }, fn(c, l) {
+        c.box(style=term_key_box(), fn(c) { code_words(c, fn() { l().key }, term_key) }) |> ignore
+        c.box(style=term_value_box(), fn(c) { c.text_by(fn() { l().words }, style=term_value) }) |> ignore
       })
     })
     |> ignore
     // (a drawing of the terminal's colours, its swatches edge to edge as a terminal's palette shows them: read out as
     // one picture, its blocks what it draws, not the app's to stand apart)
-    let palette = c.box(style=term_palette, fn(c) {
+    let palette = c.box(style=term_palette(), fn(c) {
       for ink in sf::share_terminal_palette {
-        c.box(style=term_swatch.then(ui::style(bg=.Data(ink))), fn(_) { }) |> ignore
+        c.box(style=term_swatch().then(ui::style(bg=.Data(ink))), fn(_) { }) |> ignore
       }
     })
     palette.says(.Image, fn() { sf::t("web-main.stations.sharePalette") })
-    c.box(style=term_prompt_row, fn(c) {
+    c.box(style=term_prompt_row(), fn(c) {
       code_words(c, fn() { "~ $" }, term_prompt)
-      c.box(style=term_cursor, fn(_) { }) |> ignore
+      c.box(style=term_cursor(), fn(_) { }) |> ignore
     })
     |> ignore
   })

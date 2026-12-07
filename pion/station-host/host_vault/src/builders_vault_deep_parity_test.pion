@@ -292,3 +292,154 @@ test "builders-vault deep: SQLITE_BUSY across prepare/rebox/uses and trigger rep
   db1.close()
   p3_wal_cleanup(tmp_dir, db_path)
 }
+
+fn bvd_exec(db : sql_db::Db, sql : String, label : String) -> Unit {
+  match db.exec(sql) {
+    Ok(_) => ()
+    Err(e) => panic(label + ": " + e.message)
+  }
+}
+
+fn bvd_table_count(db : sql_db::Db, table : String) -> Int64 {
+  bv_count(db, "SELECT COUNT(*) AS n FROM " + table)
+}
+
+fn bvd_call(db : sql_db::Db, line : String) -> String {
+  builders_vault::format_vault_response(builders_vault::operate(db, line))
+}
+
+test "parity(builders-vault): step-by-step prepare/uses/rebox snapshots, lone surrogates, embedded NUL, and pending ready" {
+  let db = up_db()
+  let seed_tx = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<180 {
+        let id = "u-" + i.to_string()
+        let vault = if i == 0 {
+          "v"
+        } else if i == 1 {
+          "wrong"
+        } else if i == 2 {
+          "plain"
+        } else if i == 3 {
+          ""
+        } else {
+          "v"
+        }
+        let owner_json = if i == 2 { "\"a@x\"" } else if i == 3 { "\"\"" } else { "null" }
+        let body = "{\"id\":\"" + id + "\",\"ws\":\"w\",\"vault\":\"" + vault + "\",\"owner\":" + owner_json + ",\"at\":" + (1000 + i).to_string() + ",\"status\":\"granted\"}"
+        let _ = t.run(
+          "INSERT INTO vault_requests(ws, id, session, status, body) VALUES('w', ?1, 's', 'granted', ?2)",
+          [base_codec::json_str(id), base_codec::json_str(body)],
+        )?
+      }
+      let edges : Array[(String, String)] = [
+        ("edge-d800", "{\"id\":\"edge-d800\",\"ws\":\"w\",\"vault\":\"\\uD800\",\"owner\":null,\"at\":2001,\"status\":\"granted\"}"),
+        ("edge-dc00", "{\"id\":\"edge-dc00\",\"ws\":\"w\",\"vault\":\"\\uDC00\",\"owner\":null,\"at\":2002,\"status\":\"granted\"}"),
+        ("edge-fffd", "{\"id\":\"edge-fffd\",\"ws\":\"w\",\"vault\":\"\\uFFFD\",\"owner\":null,\"at\":2003,\"status\":\"granted\"}"),
+        ("edge-nul-v", "{\"id\":\"edge-nul-v\",\"ws\":\"w\",\"vault\":\"v\\u0000x\",\"owner\":null,\"at\":2004,\"status\":\"granted\"}"),
+        ("edge-nul-o", "{\"id\":\"edge-nul-o\",\"ws\":\"w\",\"vault\":\"plain\",\"owner\":\"a@x\\u0000y\",\"at\":2005,\"status\":\"granted\"}"),
+      ]
+      for edge in edges {
+        let (eid, ebody) = edge
+        let _ = t.run(
+          "INSERT INTO vault_requests(ws, id, session, status, body) VALUES('w', ?1, 's', 'granted', ?2)",
+          [base_codec::json_str(eid), base_codec::json_str(ebody)],
+        )?
+      }
+      for i in 0..<200 {
+        let pid = "p-" + i.to_string()
+        let pbody = "{\"id\":\"" + pid + "\",\"ws\":\"w\",\"kind\":\"use\",\"status\":\"pending\",\"at\":" + (3000 + i).to_string() + "}"
+        let _ = t.run(
+          "INSERT INTO vault_requests(ws, id, session, status, body) VALUES('w', ?1, 's', 'pending', ?2)",
+          [base_codec::json_str(pid), base_codec::json_str(pbody)],
+        )?
+        let rid = "r-" + i.to_string()
+        let rbody = "{\"id\":\"" + rid + "\",\"ws\":\"w\",\"kind\":\"rebox\",\"status\":\"pending\",\"at\":" + (4000 + i).to_string() + "}"
+        let _ = t.run(
+          "INSERT INTO vault_requests(ws, id, session, status, body) VALUES('w', ?1, 's', 'pending', ?2)",
+          [base_codec::json_str(rid), base_codec::json_str(rbody)],
+        )?
+      }
+      Ok(())
+    },
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+  )
+  debug_assert(seed_tx.is_ok(), "seed vault_requests")
+
+  let r1 = bvd_call(db, "{\"op\":\"ready\",\"q\":{\"id\":1,\"ws\":\"w\",\"vault\":\"v\",\"owner\":null,\"limit\":10}}")
+  debug_assert(r1 == "{\"unready\":true}", "use ready before prepare must be unready, got: " + r1)
+  let r2 = bvd_call(db, "{\"op\":\"ready\",\"q\":{\"kind\":\"custom-pending-kind\",\"id\":2,\"ws\":\"w\",\"members\":true,\"audit\":true}}")
+  debug_assert(r2 == "{\"unready\":true}", "pending ready before prepare must be unready, got: " + r2)
+
+  let use_q = "{\"op\":\"prepare\",\"q\":{\"id\":10,\"ws\":\"w\",\"vault\":\"v\",\"owner\":null,\"limit\":25}}"
+  let mut use_steps = 0
+  let mut prev_rows = -1L
+  let mut use_done = false
+  while !use_done && use_steps < 30 {
+    let ans = bvd_call(db, use_q)
+    use_steps += 1
+    let cur_rows = bvd_table_count(db, "vault_use_lookup")
+    debug_assert(cur_rows >= prev_rows, "vault_use_lookup must grow monotonically across prepare steps")
+    prev_rows = cur_rows
+    if ans.contains("\"complete\":true") {
+      use_done = true
+    } else {
+      debug_assert(ans.contains("\"complete\":false"), "intermediate prepare step must return complete:false, got: " + ans)
+    }
+  }
+  debug_assert(use_done && use_steps >= 2, "use prepare must complete in multiple batches")
+  debug_assert(prev_rows > 0L, "vault_use_lookup populated after prepare")
+
+  let ans_d800 = bvd_call(db, "{\"op\":\"ready\",\"q\":{\"id\":13,\"ws\":\"w\",\"vault\":\"\\uD800\",\"owner\":null,\"limit\":10}}")
+  debug_assert(ans_d800.contains("edge-d800") && !ans_d800.contains("edge-dc00") && !ans_d800.contains("edge-fffd"), "lone \\uD800 distinct")
+  let ans_dc00 = bvd_call(db, "{\"op\":\"ready\",\"q\":{\"id\":14,\"ws\":\"w\",\"vault\":\"\\uDC00\",\"owner\":null,\"limit\":10}}")
+  debug_assert(ans_dc00.contains("edge-dc00") && !ans_dc00.contains("edge-d800") && !ans_dc00.contains("edge-fffd"), "lone \\uDC00 distinct")
+  let ans_fffd = bvd_call(db, "{\"op\":\"ready\",\"q\":{\"id\":15,\"ws\":\"w\",\"vault\":\"\\uFFFD\",\"owner\":null,\"limit\":10}}")
+  debug_assert(ans_fffd.contains("edge-fffd") && !ans_fffd.contains("edge-d800"), "U+FFFD distinct")
+  let ans_nul_v = bvd_call(db, "{\"op\":\"ready\",\"q\":{\"id\":21,\"ws\":\"w\",\"vault\":\"v\\u0000x\",\"owner\":null,\"limit\":10}}")
+  debug_assert(ans_nul_v.contains("edge-nul-v") && !ans_nul_v.contains("u-0"), "embedded NUL vault distinct")
+  let ans_nul_o = bvd_call(db, "{\"op\":\"ready\",\"q\":{\"id\":20,\"ws\":\"w\",\"vault\":\"plain\",\"owner\":\"a@x\\u0000y\",\"limit\":10}}")
+  debug_assert(ans_nul_o.contains("edge-nul-o") && !ans_nul_o.contains("u-2"), "embedded NUL owner distinct")
+  let ans_empty_v = bvd_call(db, "{\"op\":\"ready\",\"q\":{\"id\":22,\"ws\":\"w\",\"vault\":\"\",\"owner\":null,\"limit\":10}}")
+  debug_assert(ans_empty_v.contains("u-3"), "empty vault read")
+
+  let pend_q = "{\"op\":\"prepare\",\"q\":{\"kind\":\"arbitrary-str\",\"id\":30,\"ws\":\"w\",\"members\":true,\"audit\":true}}"
+  let mut pend_steps = 0
+  let mut pend_done = false
+  while !pend_done && pend_steps < 30 {
+    let ans = bvd_call(db, pend_q)
+    pend_steps += 1
+    if ans.contains("\"complete\":true") { pend_done = true }
+  }
+  debug_assert(pend_done && pend_steps >= 1, "pending prepare completed")
+
+  let mut uses_bg_steps = 0
+  let mut uses_bg_done = false
+  while !uses_bg_done && uses_bg_steps < 30 {
+    let ans = bvd_call(db, "{\"op\":\"uses\"}")
+    uses_bg_steps += 1
+    if ans.contains("\"done\":true") { uses_bg_done = true }
+  }
+  debug_assert(uses_bg_done && uses_bg_steps >= 1, "uses background step completed")
+
+  bvd_exec(db, "DELETE FROM vault_rebox_lookup; UPDATE vault_rebox_backfill SET after_ws = NULL, after_id = NULL, done = 0;", "reset rebox backfill")
+  let mut rebox_steps = 0
+  let mut rebox_done = false
+  let mut prev_rebox = -1L
+  while !rebox_done && rebox_steps < 30 {
+    let ans = bvd_call(db, "{\"op\":\"rebox\"}")
+    rebox_steps += 1
+    let cur_rebox = bvd_table_count(db, "vault_rebox_lookup")
+    debug_assert(cur_rebox >= prev_rebox, "vault_rebox_lookup grows monotonically")
+    prev_rebox = cur_rebox
+    if ans.contains("\"done\":true") { rebox_done = true }
+  }
+  debug_assert(rebox_done && rebox_steps >= 2, "rebox completed in multiple steps")
+  debug_assert(bvd_table_count(db, "vault_pending_lookup") >= 200L, "vault_pending_lookup populated")
+  debug_assert(bvd_table_count(db, "vault_rebox_lookup") >= 200L, "vault_rebox_lookup populated")
+
+  let r_after = bvd_call(db, "{\"op\":\"ready\",\"q\":{\"kind\":\"any-string\",\"id\":31,\"ws\":\"w\",\"members\":true,\"audit\":true}}")
+  debug_assert(r_after == "{\"answered\":{\"id\":31,\"ready\":true}}", "pending ready after prepare: " + r_after)
+
+  db.close()
+}

@@ -37,6 +37,17 @@ import "view"
 // moved to 00_init_order.pion: screen_double_tap_ms
 
 ///|
+/// How far apart two taps of a finger driving it directly are still the same place (28: a finger comes down again some
+/// way off), the second then clicking just where the first did (DirectTap).
+// moved to 00_init_order.pion: screen_direct_double_tap_slop
+
+///|
+/// How far from the stage's edges a finger dragging directly on a picture zoomed in pans it on (44), and how fast at
+/// the edge itself (stage px per ms): EdgePan.
+// moved to 00_init_order.pion: screen_edge_pan_zone
+// moved to 00_init_order.pion: screen_edge_pan_speed
+
+///|
 /// How far from the stage's edges the pointer is kept while zoomed in (40).
 // moved to 00_init_order.pion: screen_keep_margin
 
@@ -246,7 +257,6 @@ fn screen_stage_node(p : view::View, pg : ScreenPage, pair? : () -> Bool) -> Uni
     .basis(.Is(Some(0.0)), loc="src/sfpages/screen_stage.pion@stillfail")
     .min_height(.Is(Some(0.0)), loc="src/sfpages/screen_stage.pion@stillfail")
     .min_width(.Is(Some(0.0)), loc="src/sfpages/screen_stage.pion@stillfail")
-    .clips(.By(fn() { !in_body() }), loc="src/sfpages/screen_stage.pion@stillfail")
     |> ignore
     if pg.in_tab && !s.simulator() {
       st.ground(.By(fn() { ui::tree_theme().color(.Faint) }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
@@ -269,9 +279,12 @@ fn screen_stage_node(p : view::View, pg : ScreenPage, pair? : () -> Bool) -> Uni
     .shrink(.Is(1.0), loc="src/sfpages/screen_stage.pion@stillfail")
     .basis(.Is(Some(0.0)), loc="src/sfpages/screen_stage.pion@stillfail")
     .min_height(.Is(Some(0.0)), loc="src/sfpages/screen_stage.pion@stillfail")
+    // (the picture alone cut to it, not what floats over its foot: its shadow on what is under that)
+    .clips(.By(fn() { !in_body() }), loc="src/sfpages/screen_stage.pion@stillfail")
     |> ignore
     // (over the stage, not in it: a press on what is pressed here is its alone, not the screen's under it too)
     screen_stage_foot(st, pg, pair)
+    keys_tray_node(st, pg)
   }, loc="src/sfpages/screen_stage.pion@stillfail")
   |> ignore
 }
@@ -345,7 +358,7 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
   // the picture's foot may be panned up clear of both, what the keyboard came over brought into sight over them, its
   // fit left as it was
   stage.reacts(fn() {
-    let keys = if u.keys_over.get() { keys_over_clear } else { 0.0 }
+    let keys = u.foot_over()
     // (the map's only while the picture, as it comes to rest, is taller than the stage over the row: one that fits in it
     // is never panned under what the map leaves, nor kept there by it)
     u.zoom.told()
@@ -357,7 +370,17 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
   }, fn(foot) {
     guard !pg.handed_to_window() else { return }
     match foot {
-      Some(f) => u.zoom.pan_under_bars(0.0, f, at=stage.cause_at())
+      Some(f) => {
+        let at = stage.cause_at()
+        u.zoom.pan_under_bars(0.0, f, at=at)
+        // (按键's tray come up over the pointer: the picture up by as little as shows it)
+        if u.tray_h.untracked() > 0.0 {
+          match signals::untracked(fn() { pointer_now(s, u) }) {
+            Some(p) => foot_keep(u, p, at)
+            Option::None => ()
+          }
+        }
+      }
       Option::None => ()
     }
   })
@@ -622,7 +645,7 @@ fn screen_over_node(o : view::View, pg : ScreenPage) -> Unit {
     .height(.By(fn() { Some(fit().h) }), loc="src/sfpages/screen_stage.pion@stillfail")
     |> ignore
     sf::glass_capsule_node(b, dark=true, sharing=false, solid=veil, tint=veil) |> ignore
-    sf::style_node(b, fn() { over_box }, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(b, fn() { over_box() }, loc="src/sfpages/screen_stage.pion@stillfail")
     screen_ended_node(b, pg)
   }, loc="src/sfpages/screen_stage.pion@stillfail")
   |> ignore
@@ -708,12 +731,12 @@ fn screen_stage_said(stage : view::View, pg : ScreenPage, phase : () -> String, 
   stage.pick(at_once=true, words, fn(c, said) {
     c.over(.Is(true), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     guard said is Some(w) else { return }
-    sf::style_node(c, fn() { stage_center }, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(c, fn() { stage_center() }, loc="src/sfpages/screen_stage.pion@stillfail")
     // (said once it has been a moment: its room kept till then)
     let later = signals::signal(false)
     c.at_moment_active(c.cause_at() + sf::later_ms, fn() { later.set(true) }, later=true, while_covered=true, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     c.box(fn(pill) {
-      sf::style_node(pill, fn() { wait_pill_box }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+      sf::style_node(pill, fn() { wait_pill_box() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
       floats_capsule_node(pill, active=fn() { later.get() })
       pill.alpha(.By(fn() { if later.get() { 1.0 } else { 0.0 } }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
       sf::spinner_node(pill, size=wait_spinner, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
@@ -729,7 +752,7 @@ fn screen_stage_said(stage : view::View, pg : ScreenPage, phase : () -> String, 
 fn screen_ended_node(b : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   b.box(fn(e) {
-    sf::style_node(e, fn() { ended_box }, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(e, fn() { ended_box() }, loc="src/sfpages/screen_stage.pion@stillfail")
     let headline = fn() { sf::t("android-misc.screen." + s.phase_now()) }
     sf::words_node(e, headline, fn() { ended_title }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     // why, as the core says it (and what to turn on where, macOS's grants)
@@ -768,7 +791,7 @@ fn screen_ended_node(b : view::View, pg : ScreenPage) -> Unit {
       ks
     }
     e.show(at_once=true, fn() { !keys().is_empty() }, fn(row) {
-      sf::style_node(row, fn() { ended_keys }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+      sf::style_node(row, fn() { ended_keys() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
       row.wraps(.Is(Some(ui::Space::S2.px())), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
       row.each(at_once=true, keys, fn(k) { k }, fn(slot, k) {
         match k.untracked() {
@@ -795,7 +818,7 @@ fn screen_ended_node(b : view::View, pg : ScreenPage) -> Unit {
 fn again_key_node(parent : view::View, words : String, press : () -> Unit) -> Unit {
   sf::action_box_node(parent, fn() { words }, fn(_) { press() }, fn(b) {
     let dark = fn() { ui::tree_theme().dark }
-    sf::style_node(b, fn() { if dark() { again_solid } else { again_soft } }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(b, fn() { if dark() { again_solid() } else { again_soft() } }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
     sf::hover_ground_node(b)
     sf::words_node(b, fn() { words }, fn() { if dark() { again_solid_words } else { again_soft_words } }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
   }, loc="src/sfpages/screen_stage.pion@stillfail")
@@ -812,9 +835,11 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
   let u = pg.u
   st.pick(at_once=true, pair, fn(f, paired) {
     f.over(.Is(true), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+    // (over 按键's tray, at once as it comes and goes)
+    f.padding(.By(fn() { (0.0, 0.0, 0.0, u.tray_over()) }), loc="src/sfpages/screen_stage.pion@stillfail").lays_anew(.By(fn() { u.tray_over() }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     let notes = fn(n : view::View) {
       n.box(fn(c) {
-        sf::style_node(c, fn() { stage_foot_column }, loc="src/sfpages/screen_stage.pion@stillfail")
+        sf::style_node(c, fn() { stage_foot_column() }, loc="src/sfpages/screen_stage.pion@stillfail")
         // (beside the device they are at the foot of what is done with it: nothing over the app being debugged)
         c.show(at_once=true, fn() { !(u.logs.beside_now() && u.logs.shown.get()) }, fn(d) {
           u.drops_card = Some(d)
@@ -829,7 +854,7 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
         }, fn(w, why) {
           guard why is Some(why) else { return }
           w.box(fn(b) {
-            sf::style_node(b, fn() { undriven_box }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+            sf::style_node(b, fn() { undriven_box() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
             floats_panel_node(b)
             sf::first_line_node(b, .Meta, leading=.L5, fn(l) {
               sf::icon_node(l, "info", undriven_icon, .By(fn() { ui::tree_theme().color(.Muted) }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
@@ -845,10 +870,10 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
     if paired {
       // (the mouse's buttons in the foot's corner, as far in as they float, what else is there before them)
       f.box(fn(row) {
-        sf::style_node(row, fn() { screen_corner_end(stage_foot_paired) }, loc="src/sfpages/screen_stage.pion@stillfail")
+        sf::style_node(row, fn() { screen_corner_end(stage_foot_paired()) }, loc="src/sfpages/screen_stage.pion@stillfail")
         row|> ignore
         row.box(fn(before) {
-          sf::style_node(before, fn() { stage_foot_before }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+          sf::style_node(before, fn() { stage_foot_before() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
           before|> ignore
           notes(before)
         }, loc="src/sfpages/screen_stage.pion@stillfail")
@@ -860,7 +885,7 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
       |> ignore
     } else {
       f.box(fn(c) {
-        sf::style_node(c, fn() { stage_foot }, loc="src/sfpages/screen_stage.pion@stillfail")
+        sf::style_node(c, fn() { stage_foot() }, loc="src/sfpages/screen_stage.pion@stillfail")
         c|> ignore
         notes(c)
         // (the screen's map at the foot's end, under what is said there, while the keys row is not over it)
@@ -880,7 +905,7 @@ fn drops_node(d : view::View, s : ScreenSess) -> Unit {
     !s.drops.is_empty()
   }, fn(card) {
     // a row's round key (34) at its top end, the first's in the panel's corner concentric with it (drop_row_box)
-    sf::style_node(card, fn() { drops_box }, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(card, fn() { drops_box() }, loc="src/sfpages/screen_stage.pion@stillfail")
     floats_panel_node(card)
     card.each(at_once=true, fn() {
       s.drops_told.get() |> ignore
@@ -894,11 +919,11 @@ fn drops_node(d : view::View, s : ScreenSess) -> Unit {
 /// what is done with it there, how far it has got or why it failed under them.
 fn drop_row_node(r : view::View, s : ScreenSess, d : ScreenDropItem) -> Unit {
   r.box(fn(row) {
-    sf::style_node(row, fn() { drop_row_box }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(row, fn() { drop_row_box() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
     let state = fn() { d.state.get() }
     // (by its first line, which its keys make as high as they are: across their middle)
     row.box(fn(l) {
-      sf::style_node(l, fn() { drop_icon_box }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+      sf::style_node(l, fn() { drop_icon_box() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
       l.lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_stage.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
       sf::icon_node(l, "upload", drop_icon, .By(fn() {
         ui::tree_theme().color(match state() {
@@ -918,7 +943,7 @@ fn drop_row_node(r : view::View, s : ScreenSess, d : ScreenDropItem) -> Unit {
     |> ignore
     sf::row_lines_node(row, fn(first) {
       first.box(fn(w) {
-        sf::style_node(w, fn() { drop_words }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+        sf::style_node(w, fn() { drop_words() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
         sf::words_node(w, fn() { d.name.get() }, fn() { drop_name }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
       }, loc="src/sfpages/screen_stage.pion@stillfail")
       |> ignore
@@ -947,7 +972,7 @@ fn drop_row_node(r : view::View, s : ScreenSess, d : ScreenDropItem) -> Unit {
             sf::words_node(u, fn() { d.path() }, fn() { drop_path_words }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
             // what is done with it there goes through the view: while driving it
             u.show(at_once=true, fn() { s.driving_now() }, fn(b) {
-              sf::style_node(b, fn() { drop_buttons }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+              sf::style_node(b, fn() { drop_buttons() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
               b.wraps(.Is(Some(8.0)), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
               b.show(at_once=true, fn() { s.pastes() }, fn(k) {
                 soft_button_node(k, fn() { sf::t("android-misc.screen.pastePath") }, fn() {
@@ -978,11 +1003,11 @@ fn drop_row_node(r : view::View, s : ScreenSess, d : ScreenDropItem) -> Unit {
             }, fn() { drop_going_words }, loc="src/sfpages/screen_stage.pion@stillfail")
             |> ignore
             u.box(fn(place) {
-              sf::style_node(place, fn() { drop_track_place }, loc="src/sfpages/screen_stage.pion@stillfail")
+              sf::style_node(place, fn() { drop_track_place() }, loc="src/sfpages/screen_stage.pion@stillfail")
               place.box(fn(track) {
-                sf::style_node(track, fn() { drop_track }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+                sf::style_node(track, fn() { drop_track() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
                 track.box(fn(fill) {
-                  sf::style_node(fill, fn() { drop_track_fill }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+                  sf::style_node(fill, fn() { drop_track_fill() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
                   fill.grow(.By(fn() { if size > 0 { clamp01(d.sent.get().to_double() / size.to_double()) } else { 0.0 } }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
                 }, loc="src/sfpages/screen_stage.pion@stillfail")
                 |> ignore
@@ -1007,7 +1032,7 @@ fn drop_row_node(r : view::View, s : ScreenSess, d : ScreenDropItem) -> Unit {
 /// pressed, `press`.
 fn soft_button_node(parent : view::View, label : () -> String, press : () -> Unit) -> Unit {
   sf::action_box_node(parent, label, fn(_) { press() }, fn(b) {
-    sf::style_node(b, fn() { soft_button_box }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+    sf::style_node(b, fn() { soft_button_box() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
     sf::hover_ground_node(b)
     sf::words_node(b, label, fn() { soft_button_words }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
   }, loc="src/sfpages/screen_stage.pion@stillfail")
@@ -1075,6 +1100,117 @@ fn TwoFingers::went(self : TwoFingers, cx : Double, cy : Double, s : Double) -> 
 }
 
 ///|
+/// A finger's last tap driving it directly: where it came down on the stage, where that clicked (0..1 of the frame),
+/// when it was let go of and where the picture was then.
+struct DirectTap {
+  sx : Double
+  sy : Double
+  p : (Double, Double)
+  at : Double
+  shown : SRect
+}
+
+///|
+/// Whether a tap come down at (`sx`, `sy`) and let go of at `at`, the picture at `shown`, is this one again: soon after
+/// it, near it, and the picture where it was.
+fn DirectTap::again(self : DirectTap, sx : Double, sy : Double, at : Double, shown : SRect) -> Bool {
+  let (dx, dy) = (sx - self.sx, sy - self.sy)
+  let same = fn(a : Double, b : Double) { (a - b).abs() <= 0.5 }
+  at - self.at <= screen_double_tap_ms &&
+  (dx * dx + dy * dy).sqrt() <= screen_direct_double_tap_slop &&
+  same(shown.x, self.shown.x) &&
+  same(shown.y, self.shown.y) &&
+  same(shown.w, self.shown.w) &&
+  same(shown.h, self.shown.h)
+}
+
+///|
+/// A picture zoomed in panned on by a finger dragging directly near the stage's edge, what is past the edge coming
+/// under it: how fast each way (stage px per ms, the way the finger goes) since `last`, as far as it was panned by
+/// then; none while `on` is not. How fast is only told as the finger moves, and the way gone is by the time passed
+/// alone, so it is as far at any frame rate.
+struct EdgePan {
+  mut on : Bool
+  mut vx : Double
+  mut vy : Double
+  mut last : Double
+  told : signals::Signal[Int]
+}
+
+///|
+fn edge_pan_new() -> EdgePan {
+  EdgePan::{ on: false, vx: 0.0, vy: 0.0, last: 0.0, told: signals::signal(0) }
+}
+
+///|
+/// How fast a finger at `x` along a stage `len` long pans it on (stage px per ms, past the far edge more than 0): none
+/// screen_edge_pan_zone in from either edge, eased up to screen_edge_pan_speed at it and past it.
+fn edge_pan_speed(x : Double, len : Double) -> Double {
+  let toward = fn(dist : Double) {
+    let d = clamp01((screen_edge_pan_zone - dist) / screen_edge_pan_zone)
+    d * d * screen_edge_pan_speed
+  }
+  toward(len - x) - toward(x)
+}
+
+///|
+fn EdgePan::stop(self : EdgePan) -> Unit {
+  if self.on {
+    self.on = false
+    self.told.set(self.told.untracked() + 1)
+  }
+}
+
+///|
+/// Going (`vx`, `vy`) from `at`, or stopped where that is nowhere.
+fn EdgePan::go(self : EdgePan, vx : Double, vy : Double, at : Double) -> Unit {
+  if vx == 0.0 && vy == 0.0 {
+    self.stop()
+    return
+  }
+  self.vx = vx
+  self.vy = vy
+  if !self.on {
+    self.on = true
+    self.last = at
+    self.told.set(self.told.untracked() + 1)
+  }
+}
+
+///|
+/// The picture panned as far as `u`'s edge pan goes by `t`; stopped once the picture's own edges let it go no further
+/// (nothing drawn for it then till the finger moves again). Whether it moved.
+fn edge_panned(u : ScreenUi, t : Double) -> Bool {
+  let e = u.edge_pan
+  if !e.on || t <= e.last {
+    return false
+  }
+  let dt = t - e.last
+  e.last = t
+  let was = u.shown_at(t)
+  u.zoom.pan(-e.vx * dt, -e.vy * dt, at=t)
+  let moved = u.shown_at(t) != was
+  if !moved {
+    e.stop()
+  }
+  moved
+}
+
+///|
+/// The edge pan as the finger is now, at `at`: while it alone drags directly on a picture zoomed in, or part of it under
+/// what floats over the stage's foot, as near the edges of what is in sight as it is; else none. (The stage ends over the
+/// keyboard: none of it is under that.)
+fn edge_pan_follows(u : ScreenUi, at : Double) -> Unit {
+  let g = u.gesture
+  let foot = u.tray_h.untracked()
+  if !g.pad && g.drives && g.mode == 1 && (u.zoom.zoomed_at(at) || foot > 0.0) {
+    u.edge_pan.go(edge_pan_speed(g.lx, u.box_w.untracked()), edge_pan_speed(g.ly, u.box_h.untracked() - foot), at)
+  } else {
+    u.edge_pan.stop()
+  }
+}
+
+///|
 /// A press on the stage, followed event by event.
 struct Gesture {
   fingers : collections::OrderedMap[Int, (Double, Double)]
@@ -1111,6 +1247,7 @@ struct Gesture {
   mut second_off : () -> Unit
   mut menu_off : () -> Unit
   mut menu_moved : Bool
+  mut direct_tap : Option[DirectTap]
 }
 
 ///|
@@ -1150,16 +1287,17 @@ fn gesture_new() -> Gesture {
     second_off: fn() { },
     menu_off: fn() { },
     menu_moved: false,
+    direct_tap: Option::None,
   }
 }
 
 ///|
 /// The press's first button going down: the modifiers the keys row holds taken, their keys sent down before it.
-fn Gesture::mods_take(self : Gesture, held : HeldKeys, send : (codec::Json) -> Unit) -> Unit {
+fn Gesture::mods_take(self : Gesture, held : sf::KeyPadMods, send : (codec::Json) -> Unit) -> Unit {
   if self.mods_down {
     return
   }
-  self.mods = held.take()
+  self.mods = held.consume_once()
   self.mods_down = true
   mods_round(send, self.mods, "down")
 }
@@ -1175,15 +1313,16 @@ fn Gesture::mods_give(self : Gesture, send : (codec::Json) -> Unit) -> Unit {
 }
 
 ///|
-/// What a hand does on `stage`, each at its moment. A mouse is itself: the screen's pointer where it is (screen_mouse_at).
-/// A finger: driving it as a trackpad, one finger moves the pointer, a tap clicks where it points, tapped again and moved
-/// (or held still) it drags, two fingers tapped click the right button, two moving together scroll. Driving it directly:
-/// a tap is a click where it is (down and up, the primary button), a press held a right click, a drag a drag (down,
-/// moves, up), two fingers moving together a wheel while the frame is fitted, and zoomed in they pan it here instead
-/// (pengxiao, 2026-11-12: 「放大时双指平移画面」). Either way two fingers spreading zoom the frame here (it is not sent);
-/// only looking, moving together pan it when zoomed, one finger too, and a double tap zooms in where it is (or back to
-/// fitted). A modifier held on the keys row goes round what a press clicks or drags, its key down before the first
-/// button and up after the last.
+/// What a hand does on `stage`, each at its moment. A mouse is itself: the screen's pointer where it is
+/// (screen_mouse_at). A finger: driving it as a trackpad, one finger moves the pointer, a tap clicks where it points,
+/// tapped again and moved (or held still) it drags, two fingers tapped click the right button, two moving together
+/// scroll. Driving it directly: a tap is a click where it is (down and up, the primary button; tapped again near it
+/// just after, where the first one was: DirectTap), a press held a right click, a drag a drag (down, moves, up; zoomed
+/// in and near the stage's edge, the picture panned on under it: EdgePan), two fingers moving together a wheel while
+/// the frame is fitted, and zoomed in they pan it here instead (pengxiao, 2026-11-12: 「放大时双指平移画面」). Either way two
+/// fingers spreading zoom the frame here (it is not sent); only looking, moving together pan it when zoomed, one finger
+/// too, and a double tap zooms in where it is (or back to fitted). A modifier held on the keys row goes round what a
+/// press clicks or drags, its key down before the first button and up after the last.
 fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
@@ -1248,11 +1387,23 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
       scroll_by(fn(j) { s.input(s.src, j) }, dx, dy, u.fling.where_, shown, s.frame_size())
     }
   }, at_start=false)
+  // a finger dragging directly at the stage's edge, zoomed in: the picture panned on as each frame is drawn, what the
+  // finger drags then where it is on the picture now (once each place)
+  stage.reacts(fn() {
+    u.edge_pan.told.get() |> ignore
+    stage.drawn_while(fn(_) { u.edge_pan.on })
+  }, fn(t) {
+    if u.edge_pan.on && s.driving() && edge_panned(u, t) {
+      direct_dragged(u, u.gesture.lx, u.gesture.ly, u.shown_at(t), fn(j) { s.input(s.src, j) })
+    }
+  }, at_start=false)
   // not driving it any more (only looking, ended, taken by another): 左键 held from its button let go of, the scroll
   // going on stopped; the stage let go of, the same
   stage.reacts(fn() { s.driving_now() }, fn(driving) {
     if !driving {
       u.fling.stop()
+      u.edge_pan.stop()
+      u.gesture.direct_tap = Option::None
       left_let_go(s, u, Option::None)
       // (a hold under way on the trackpad: nothing more of it, its menu's moment let go, the pointer set down)
       let g = u.gesture
@@ -1266,6 +1417,7 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
   })
   stage.owns(fn() {
     u.fling.stop()
+    u.edge_pan.stop()
     left_let_go(s, u, Option::None)
     screen_buttons_let_go(s, u.mouse)
     screen_lock_give(u.mouse)
@@ -1303,6 +1455,8 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
   let shown = fn() { u.shown_at(at) }
   let fitted = fn() { u.fit().w > 0.0 }
   u.mouse.over.set(false)
+  // (panned on at the stage's edge till this moment, as the finger was: the picture where it is now for what follows)
+  edge_panned(u, at) |> ignore
   match d.kind {
     view::DragIs::Down =>
     if g.fingers.is_empty() {
@@ -1365,6 +1519,8 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         return
       }
       // a second finger: what the first was doing ends where it is
+      u.edge_pan.stop()
+      g.direct_tap = Option::None
       (g.menu_off)()
       g.menu_off = fn() { }
       grab_to(u, false, at)
@@ -1474,6 +1630,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
       g.lx = x
       g.ly = y
       g.last_at = at
+      edge_pan_follows(u, at)
     }
     view::DragIs::Up | view::DragIs::Off => {
       g.fingers.remove(d.finger)
@@ -1532,8 +1689,12 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         g.lx = x
         g.ly = y
       }
+      u.edge_pan.stop()
       let called_off = d.kind is view::DragIs::Off
       let locked = u.left_locked.untracked()
+      // (a tap's alone to follow: whatever else this comes to, the one before it is no first tap of a double one)
+      let tapped = g.direct_tap
+      g.direct_tap = Option::None
       match g.mode {
         // 左键 held from its button: a tap lets it go (where the trackpad points, or where it is)
         // 左键 held from its button: a tap lets it go (where the trackpad points, or where it is)
@@ -1555,14 +1716,25 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
           ui::haptic(.KeyboardTap)
           screen_tap_open(stage, g, at)
         } else if g.drives {
-          match screen_frame_at(g.sx, g.sy, shown(), false) {
-            Some(p) => {
+          // (tapped again just after, near it: where the first clicked, to the pixel, so the screen takes it for a double
+          // click, and a third after it; measured from the first, never wandering off tap by tap)
+          let shown = shown()
+          // (off the picture, on what is round it: no click, however near the first)
+          let tap = match (screen_frame_at(g.sx, g.sy, shown, false), tapped) {
+            (Some(_), Some(t)) if t.again(g.sx, g.sy, at, shown) => Some(DirectTap::{ ..t, at: at })
+            (Some(p), _) => Some(DirectTap::{ sx: g.sx, sy: g.sy, p: p, at: at, shown: shown })
+            (Option::None, _) => Option::None
+          }
+          g.direct_tap = tap
+          match tap {
+            Some(t) => {
+              let p = t.p
               g.mods_take(u.held, send)
               send(pointer_input("down", p, btn_primary))
               send(pointer_input("up", p, btn_primary))
               u.tapped_at = Some(p)
               // (where it clicked shown under the finger a moment: screen_tap_ripple_node)
-              u.ripple.set(Some((g.sx, g.sy, at)))
+              u.ripple.set(Some((t.sx, t.sy, at)))
               ui::haptic(.KeyboardTap)
             }
             Option::None => ()
@@ -1907,25 +2079,35 @@ fn screen_one_finger(stage : view::View, u : ScreenUi, x : Double, y : Double, a
         if u.zoom.zoomed_at(at) {
           u.zoom.keep(u.pad.at(), screen_keep_margin, when=at)
         }
-      }
-    }
-    // (where it is on the picture, once each: held still, no move again)
-    // (where it is on the picture, once each: held still, no move again)
-    1 =>
-    match screen_frame_at(x, y, shown, true) {
-      Some(p) if g.moved_to != Some(p) => {
-        g.moved_to = Some(p)
-        send(pointer_input("move", p, btn_primary))
-        if locked {
-          u.lock_at = p
+        if u.tray_h.untracked() > 0.0 {
+          foot_keep(u, u.pad.at(), at)
         }
       }
-      _ => ()
     }
+    // (where it is on the picture, once each: held still, no move again)
+    // (where it is on the picture, once each: held still, no move again)
+    1 => direct_dragged(u, x, y, shown, send)
     2 => if u.fit().w > 0.0 { u.zoom.pan(x - g.lx, y - g.ly, at=at) }
     _ => ()
   }
   ignore(stage)
+}
+
+///|
+/// A finger dragging directly, at (`x`, `y`) on the stage, the picture at `shown`: the drag moved to where that is on
+/// it, once each place (左键 held from its button let go of there).
+fn direct_dragged(u : ScreenUi, x : Double, y : Double, shown : SRect, send : (codec::Json) -> Unit) -> Unit {
+  let g = u.gesture
+  match screen_frame_at(x, y, shown, true) {
+    Some(p) if g.moved_to != Some(p) => {
+      g.moved_to = Some(p)
+      send(pointer_input("move", p, btn_primary))
+      if u.left_locked.untracked() {
+        u.lock_at = p
+      }
+    }
+    _ => ()
+  }
 }
 
 ///|

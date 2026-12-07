@@ -291,7 +291,7 @@ fn sl_first_node(b : view::View, core : settings::Core, here : () -> settings::H
   }, fn(a0) {
     // (30 in from the screen's sides, as the page's first_station was: its steps' words and field off its edges)
     a0.box(fn(a) {
-      sf::style_node(a, fn() { sl_first_in }, loc="src/sfpages/stations_list.pion@stillfail")
+      sf::style_node(a, fn() { sl_first_in() }, loc="src/sfpages/stations_list.pion@stillfail")
       // (its managers add it here, step by step; a member one that only runs tasks, in 添加 station's panel; else they
       // wait for those who may, said on a warm ground)
       a.pick(fn() { if ws().value is Option::None { None } else { Some((settings::manages(core, here()) == Some(true), add())) } }, fn(e, can) {
@@ -301,7 +301,7 @@ fn sl_first_node(b : view::View, core : settings::Core, here : () -> settings::H
           sf::button_opens_node(e, fn() { sf::t("web-pages.settings.stations.add") }, adding, tone=.Primary, icon="plus", loc="src/sfpages/stations_list.pion@stillfail") |> ignore
           Some((false, false)) =>
           e.box(fn(w) {
-            sf::style_node(w, fn() { sl_wait_box }, loc="src/sfpages/stations_list.pion@stillfail")
+            sf::style_node(w, fn() { sl_wait_box() }, loc="src/sfpages/stations_list.pion@stillfail")
             w.ground(.By(fn() { sf::alpha(sl_warn, 0.12) }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
             sf::words_node(w, fn() { sf::t("android-settings.station.wait") }, fn() { sl_wait_words }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
           }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -369,7 +369,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
     sf::card_sep_node(card, piece, lit?=lit, key=key, prev_key=prev_key, loc="src/sfpages/stations_list.pion@stillfail")
     card.box(fn(row) {
       row.transitions_only() |> ignore
-      sf::style_node(row, fn() { sl_row_multi }, loc="src/sfpages/stations_list.pion@stillfail")
+      sf::style_node(row, fn() { sl_row_multi() }, loc="src/sfpages/stations_list.pion@stillfail")
       row.radius(.Is(sf::row_corner), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       if !sample {
         match lit {
@@ -392,16 +392,16 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
       }
       // Line 1: mark, name, optional 本机 tag, and right-aligned status
       row.box(fn(head) {
-        sf::style_node(head, fn() { sl_head }, loc="src/sfpages/stations_list.pion@stillfail")
+        sf::style_node(head, fn() { sl_head() }, loc="src/sfpages/stations_list.pion@stillfail")
         head.box(fn(m) {
-          sf::style_node(m, fn() { sl_mark_box }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
+          sf::style_node(m, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
           // (in its name's ink: the name's softer one while up, so neither outshines what the row says of it)
           let ink = fn() { if online() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } }
           sfbase::station_mark_at_node(m, fn() { settings::text(s(), "station") }, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, sfbase::StationMarkAt::Row, words=ink, loc="src/sfpages/stations_list.pion@stillfail")
         }, loc="src/sfpages/stations_list.pion@stillfail")
         |> ignore
         head.box(fn(n) {
-          sf::style_node(n, fn() { sl_name_row }, loc="src/sfpages/stations_list.pion@stillfail")
+          sf::style_node(n, fn() { sl_name_row() }, loc="src/sfpages/stations_list.pion@stillfail")
           n.grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
           sf::words_node(n, fn() { settings::text(s(), "name") }, fn() {
             if online() { sl_name } else { sl_name_off }
@@ -427,7 +427,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
             match kind {
               0 => sf::state_dot_node(x, fn() { "offline" }, size=station_dot_side, loc="src/sfpages/stations_list.pion@stillfail")
               1 => {
-                sf::style_node(x, fn() { sl_reconnecting }, loc="src/sfpages/stations_list.pion@stillfail")
+                sf::style_node(x, fn() { sl_reconnecting() }, loc="src/sfpages/stations_list.pion@stillfail")
                 sf::spinner_node(x, size=12.0, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
                 sf::words_node(x, fn() { sf::t("common.reconnecting") }, fn() { sl_reconnecting_words }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
               }
@@ -463,7 +463,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           }
           3 => {
             sub.alpha(.By(fn() { if settings::flag(s(), "reconnecting") { 0.45 } else { 1.0 } }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
-            sf::style_node(sub, fn() { sl_sub_row }, loc="src/sfpages/stations_list.pion@stillfail")
+            sf::style_node(sub, fn() { sl_sub_row() }, loc="src/sfpages/stations_list.pion@stillfail")
             sf::words_node(sub, fn() { settings::text(s(), "summary") }, fn() { sl_meta_muted_cut }, loc="src/sfpages/stations_list.pion@stillfail")
             .grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
             .shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
@@ -522,7 +522,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
         settings::join_dialog(core, signals::untracked(ws), settings::text(sv, "id"), settings::text(sv, "name"))
       }, fn(btn, live) {
         btn.transitions_only() |> ignore
-        sf::style_node(btn, fn() { sl_protect_row }, loc="src/sfpages/stations_list.pion@stillfail")
+        sf::style_node(btn, fn() { sl_protect_row() }, loc="src/sfpages/stations_list.pion@stillfail")
         btn.radius(.Is(sf::row_corner), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         match lit {
           Some(g) => g.bind_bot(key, btn, live)
@@ -532,7 +532,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           sf::hover_ground_node(btn)
         }
         btn.box(fn(m) {
-          sf::style_node(m, fn() { sl_mark_box }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
+          sf::style_node(m, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
           if !live {
             sf::spinner_node(m, size=14.0, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
           } else {
@@ -662,7 +662,7 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[codec::Json], n
       .drops(view::Live::By(fn() { if (match net_level() { "amber" | "red" => true, _ => false }) { 5 } else { 2 } }), loc="src/sfpages/stations_list.pion@stillfail")
       |> ignore
       Some(mw) => {
-        sf::style_node(x, fn() { sl_signal_end }, loc="src/sfpages/stations_list.pion@stillfail")
+        sf::style_node(x, fn() { sl_signal_end() }, loc="src/sfpages/stations_list.pion@stillfail")
         x.min_width(view::Live::Is(Some(mw)), loc="src/sfpages/stations_list.pion@stillfail").shrink(view::Live::Is(0.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       }
     }
@@ -796,7 +796,7 @@ fn sl_net_tail_node(r : view::View, net : () -> Option[codec::Json], waiting? : 
     match kind {
       1 => {
         nb.shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail").fit_whole(.Is(true), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
-        sf::style_node(nb, fn() { sl_net_tail }, loc="src/sfpages/stations_list.pion@stillfail")
+        sf::style_node(nb, fn() { sl_net_tail() }, loc="src/sfpages/stations_list.pion@stillfail")
         // (a station the Hub carries: its one figure alone, `sl_net_figure`; the Hub's way and round trip are the Hub's
         // own row's)
         let hub = fn() { settings::flag(net(), "hub") }
@@ -828,7 +828,7 @@ fn sl_net_tail_node(r : view::View, net : () -> Option[codec::Json], waiting? : 
       2 => {
         nb.shrink(.Is(0.0), loc="src/sfpages/stations_list.pion@stillfail").fit_whole(.Is(true), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         sf::waiting_node(nb, fn(w) {
-          sf::style_node(w, fn() { sl_net_tail }, loc="src/sfpages/stations_list.pion@stillfail")
+          sf::style_node(w, fn() { sl_net_tail() }, loc="src/sfpages/stations_list.pion@stillfail")
           sf::words_node(w, fn() { sf::sample_words(2) }, fn() { sl_meta_muted }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
           sf::words_node(w, fn() { sf::sample_words(3) }, fn() { sl_meta_fig }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -849,7 +849,7 @@ fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> 
     sf::card_sep_node(card, piece, lit?=lit, key=key, prev_key=prev_key, loc="src/sfpages/stations_list.pion@stillfail")
     card.box(fn(row) {
       row.transitions_only() |> ignore
-      sf::style_node(row, fn() { sl_row_multi }, loc="src/sfpages/stations_list.pion@stillfail")
+      sf::style_node(row, fn() { sl_row_multi() }, loc="src/sfpages/stations_list.pion@stillfail")
       row.radius(.Is(sf::row_corner), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       match lit {
         Some(g) => g.bind_top(key, row)
@@ -858,9 +858,9 @@ fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> 
       sf::hover_ground_node(row)
       sf::rippled_node(row, press, sf::row_corner, fn() { settings::text(r(), "name") }, loc="src/sfpages/stations_list.pion@stillfail")
       row.box(fn(head) {
-        sf::style_node(head, fn() { sl_head }, loc="src/sfpages/stations_list.pion@stillfail")
+        sf::style_node(head, fn() { sl_head() }, loc="src/sfpages/stations_list.pion@stillfail")
         head.box(fn(m) {
-          sf::style_node(m, fn() { sl_mark_box }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
+          sf::style_node(m, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
           sf::icon_node(m, "boxes", sl_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         }, loc="src/sfpages/stations_list.pion@stillfail")
         |> ignore
@@ -895,7 +895,7 @@ fn sl_device_row_node(b : view::View, d : () -> Option[codec::Json], piece : () 
     sf::card_sep_node(card, piece, lit?=lit, key=key, prev_key=prev_key, loc="src/sfpages/stations_list.pion@stillfail")
     card.box(fn(row) {
       row.transitions_only() |> ignore
-      sf::style_node(row, fn() { sl_row_multi }, loc="src/sfpages/stations_list.pion@stillfail")
+      sf::style_node(row, fn() { sl_row_multi() }, loc="src/sfpages/stations_list.pion@stillfail")
       row.radius(.Is(sf::row_corner), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       match lit {
         Some(g) => g.bind_top(key, row)
@@ -904,9 +904,9 @@ fn sl_device_row_node(b : view::View, d : () -> Option[codec::Json], piece : () 
       sf::hover_ground_node(row)
       sf::rippled_node(row, press, sf::row_corner, fn() { settings::text(d(), "name") }, loc="src/sfpages/stations_list.pion@stillfail")
       row.box(fn(head) {
-        sf::style_node(head, fn() { sl_head }, loc="src/sfpages/stations_list.pion@stillfail")
+        sf::style_node(head, fn() { sl_head() }, loc="src/sfpages/stations_list.pion@stillfail")
         head.box(fn(m) {
-          sf::style_node(m, fn() { sl_mark_box }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
+          sf::style_node(m, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
           // (in its name's ink: the name's softer one while up, so neither outshines what the row says of it)
           let ink = fn() { if online() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } }
           sf::icon_node(m, "", sl_mark_side, .By(ink), name_now=fn() { settings::device_icon(d()) }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore

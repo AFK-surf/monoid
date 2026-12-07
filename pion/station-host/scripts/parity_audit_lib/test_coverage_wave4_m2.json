@@ -298,6 +298,10 @@
         {
           "file": "pion/station-host/host_connects/src/browser_farview_parity_test.pion",
           "test": "parity(colab-cdp): run_login_passkeys_tab captures Page.frameNavigated arriving before WebAuthn reply"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/colab_full_parity_test.pion",
+          "test": "parity(colab-service): drain_login_page_urls rejects wrong state and dispatches valid callback into WaitPool LoginFinish"
         }
       ],
       "bugs_fixed": [
@@ -306,9 +310,9 @@
         "host_connects/src/chrome_login_passkeys.pion: passed navigation event callback as heard to chrome_cdp_exchange so Page.frameNavigated/Page.navigatedWithinDocument arriving before WebAuthn command replies are never dropped."
       ],
       "missing_assertions": [
-        "Live World actor loop drain_login_page_urls + WaitPool ProfileJob::run(LoginFinish) dispatch end-to-end (unit tests drive run_login_passkeys_tab and run_interactive_finish_and_settle_with directly)"
+        "Live host_sessions actor loop waking WaitPool to exchange OAuth code and close login page end-to-end (drain_login_page_urls dispatch and run_interactive_finish_and_settle_with verified in unit tests)"
       ],
-      "notes": "Colab OAuth2 PKCE start_login, state-mismatch 400 without abort, submit_code WaitPool settle, 0600 colab-auth.json, refresh-vs-relogin and deleted-file CAS guard, non-ENOENT fail-closed read error, check/quota, existing profile login_profile, CDP nav-before-reply capture, and stillfail-profile-services overview compat are all fixed and verified; kept partial only for live World actor/WaitPool loop wiring."
+      "notes": "Colab OAuth2 PKCE start_login, state-mismatch 400 without abort, submit_code, drain_login_page_urls WaitPool queueing, run_interactive_finish_and_settle_with, 0600 colab-auth.json, refresh-vs-relogin and deleted-file CAS guard, non-ENOENT fail-closed read error, check/quota, existing profile login_profile, CDP nav-before-reply capture, and stillfail-profile-services overview compat verified; live host_sessions actor loop waking WaitPool to exchange OAuth code and close login page remains partial."
     },
     {
       "ts_file": "station/test/compress.test.ts",

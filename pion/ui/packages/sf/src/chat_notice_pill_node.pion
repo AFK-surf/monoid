@@ -19,10 +19,10 @@ import "view"
 
 pub fn labeled_rule_node(parent : view::View, words : () -> String, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(r) {
-    style_node(r, fn() { labeled_rule_row }, loc="src/controls/chat_notice_pill_node.pion@ui")
-    r.box(made_for=loc, fn(x) { style_node(x, fn() { labeled_rule_line }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui") }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+    style_node(r, fn() { labeled_rule_row() }, loc="src/controls/chat_notice_pill_node.pion@ui")
+    r.box(made_for=loc, fn(x) { style_node(x, fn() { labeled_rule_line() }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui") }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
     words_node(r, words, fn() { labeled_rule_words }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
-    r.box(made_for=loc, fn(x) { style_node(x, fn() { labeled_rule_line }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui") }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+    r.box(made_for=loc, fn(x) { style_node(x, fn() { labeled_rule_line() }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui") }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
   }, loc="src/controls/chat_notice_pill_node.pion@ui")
 }
 
@@ -47,7 +47,7 @@ pub fn labeled_rule_node(parent : view::View, words : () -> String, loc~ : Strin
 
 pub fn list_coming_node(parent : view::View, older : () -> Bool, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(r) {
-    style_node(r, fn() { if older() { list_older_row } else { list_newer_row } }, loc="src/controls/chat_notice_pill_node.pion@ui")
+    style_node(r, fn() { if older() { list_older_row() } else { list_newer_row() } }, loc="src/controls/chat_notice_pill_node.pion@ui")
     spinner_node(r, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
   }, loc="src/controls/chat_notice_pill_node.pion@ui")
 }
@@ -58,7 +58,7 @@ pub fn list_coming_node(parent : view::View, older : () -> Bool, loc~ : String =
 
 pub fn list_failed_node(parent : view::View, words : () -> String, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(r) {
-    style_node(r, fn() { list_older_row }, loc="src/controls/chat_notice_pill_node.pion@ui")
+    style_node(r, fn() { list_older_row() }, loc="src/controls/chat_notice_pill_node.pion@ui")
     words_node(r, words, fn() { list_failed_words }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
   }, loc="src/controls/chat_notice_pill_node.pion@ui")
 }
@@ -68,7 +68,7 @@ pub fn list_failed_node(parent : view::View, words : () -> String, loc~ : String
 
 pub fn list_none_node(parent : view::View, words : () -> String, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(r) {
-    style_node(r, fn() { list_none_row }, loc="src/controls/chat_notice_pill_node.pion@ui")
+    style_node(r, fn() { list_none_row() }, loc="src/controls/chat_notice_pill_node.pion@ui")
     words_node(r, words, fn() { list_none_words }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
   }, loc="src/controls/chat_notice_pill_node.pion@ui")
 }
@@ -162,14 +162,14 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
     // (what it holds cut to its ground as that is drawn on its way: its words and what more there is never past it)
     p.clips(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
     p.box(made_for=loc, fn(line) {
-      style_node(line, fn() { if open() { notice_pill_line_open } else { notice_pill_line } }, loc="src/controls/chat_notice_pill_node.pion@ui")
+      style_node(line, fn() { if open() { notice_pill_line_open() } else { notice_pill_line() } }, loc="src/controls/chat_notice_pill_node.pion@ui")
       line
       .fits(.By(fn() { !open() }), loc="src/controls/chat_notice_pill_node.pion@ui")
       .shrink(.By(fn() { if open() { 0.0 } else { 1.0 } }), loc="src/controls/chat_notice_pill_node.pion@ui")
       .min_width(.By(fn() { if open() { Option::None } else { Some(0.0) } }), loc="src/controls/chat_notice_pill_node.pion@ui")
       |> ignore
       line.box(made_for=loc, fn(room) {
-        style_node(room, fn() { notice_pill_words_room }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
+        style_node(room, fn() { notice_pill_words_room() }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
         // (giving way along the line to what it ends in, its words cut short in it: an old view's box's;
         // closed, a nested fits row so a stepped one_of short label shrinks the pill tightly with no dead space)
         room.row(.By(fn() { !open() }), loc="src/controls/chat_notice_pill_node.pion@ui").fits(.By(fn() { !open() }), loc="src/controls/chat_notice_pill_node.pion@ui").shrink(.Is(1.0), loc="src/controls/chat_notice_pill_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
@@ -186,7 +186,7 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
       }
       // (how many it folds, after its words, never cut short with them)
       line.show(fn() { count() > 1 }, along_row=true, fn(n) {
-        style_node(n, fn() { notice_pill_count_room.then(ui::style(min_h=.Fixed(strut()))) }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
+        style_node(n, fn() { notice_pill_count_room().then(ui::style(min_h=.Fixed(strut()))) }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
         words_node(n, fn() { "×\{count()}" }, fn() { notice_pill_count_words.then(ui::text_style(color=ink())) }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
       }, loc="src/controls/chat_notice_pill_node.pion@ui")
       end(line, strut)
@@ -195,7 +195,7 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
     // (what more there is of it: open only)
     // (closed, faded where it stood as the pill closes round it, out of the flow: pop_leave)
     p.show(fn() { open() && detailed() }, leave=leave_ms, pop_leave=true, fn(d) {
-      style_node(d, fn() { notice_pill_detail_room }, loc="src/controls/chat_notice_pill_node.pion@ui")
+      style_node(d, fn() { notice_pill_detail_room() }, loc="src/controls/chat_notice_pill_node.pion@ui")
       detail(d)
     }, loc="src/controls/chat_notice_pill_node.pion@ui")
   })
@@ -210,9 +210,9 @@ pub fn notice_end_action_node(parent : view::View, action : () -> String, failed
   let strut = match strut { Some(v) => v, None => fn() { 0.0 } }
 
   parent.box(made_for=loc, fn(e) {
-    style_node(e, fn() { notice_pill_end.then(ui::style(min_h=.Fixed(strut()))) }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
+    style_node(e, fn() { notice_pill_end().then(ui::style(min_h=.Fixed(strut()))) }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
     e.box(made_for=loc, fn(d) {
-      style_node(d, fn() { notice_pill_dot_room }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
+      style_node(d, fn() { notice_pill_dot_room() }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
       words_node(d, fn() { "·" }, fn() { if failed() { notice_pill_dot_failed } else { notice_pill_dot } }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
     }, loc="src/controls/chat_notice_pill_node.pion@ui")
     |> ignore
@@ -244,10 +244,10 @@ pub fn notice_end_action_node(parent : view::View, action : () -> String, failed
 /// ground, a failure's red ground.
 fn notice_pill_of(failed : Bool, open : Bool) -> ui::Style {
   match (failed, open) {
-    (false, false) => notice_pill
-    (false, true) => notice_pill_open
-    (true, false) => notice_pill_failed
-    (true, true) => notice_pill_failed_open
+    (false, false) => notice_pill()
+    (false, true) => notice_pill_open()
+    (true, false) => notice_pill_failed()
+    (true, true) => notice_pill_failed_open()
   }
 }
 
@@ -404,14 +404,14 @@ pub fn color_swatches_node(row : view::View, label : () -> String, colors : Arra
 
 pub fn news_card_node(parent : view::View, icon : String, title : () -> String, label : () -> String, press : () -> Unit, body : (view::View) -> Unit, close? : (TipLayer, () -> String, () -> Unit), loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(room) {
-    style_node(room, fn() { news_card_room.then(ui::style(px=room_of(theme().chat_list.band_in))) }, loc="src/controls/chat_notice_pill_node.pion@ui")
+    style_node(room, fn() { news_card_room().then(ui::style(px=room_of(theme().chat_list.band_in))) }, loc="src/controls/chat_notice_pill_node.pion@ui")
     room.box(made_for=loc, fn(card) {
-      style_node(card, fn() { news_card_ground }, loc="src/controls/chat_notice_pill_node.pion@ui")
+      style_node(card, fn() { news_card_ground() }, loc="src/controls/chat_notice_pill_node.pion@ui")
       card.box(made_for=loc, fn(words) {
-        style_node(words, fn() { if close is Some(_) { news_card_words_by_close } else { news_card_words } }, loc="src/controls/chat_notice_pill_node.pion@ui")
+        style_node(words, fn() { if close is Some(_) { news_card_words_by_close() } else { news_card_words() } }, loc="src/controls/chat_notice_pill_node.pion@ui")
         rippled_node(loc=loc, words, press, 0.0, label)
         words.box(made_for=loc, fn(head) {
-          style_node(head, fn() { news_card_head }, loc="src/controls/chat_notice_pill_node.pion@ui")
+          style_node(head, fn() { news_card_head() }, loc="src/controls/chat_notice_pill_node.pion@ui")
           icon_node(head, icon, 16.0, .By(fn() { theme().p.text }), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
           words_node(head, title, fn() { news_card_title }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
         }, loc="src/controls/chat_notice_pill_node.pion@ui")
@@ -422,10 +422,10 @@ pub fn news_card_node(parent : view::View, icon : String, title : () -> String, 
       match close {
         Some((tips, said, gone)) =>
         card.box(made_for=loc, fn(place) {
-          style_node(place, fn() { news_card_close_place }, loc="src/controls/chat_notice_pill_node.pion@ui")
+          style_node(place, fn() { news_card_close_place() }, loc="src/controls/chat_notice_pill_node.pion@ui")
           place.over(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
           place.box(made_for=loc, fn(x) {
-            style_node(x, fn() { news_card_close }, loc="src/controls/chat_notice_pill_node.pion@ui")
+            style_node(x, fn() { news_card_close() }, loc="src/controls/chat_notice_pill_node.pion@ui")
             rippled_node(loc=loc, x, gone, news_card_close_side / 2.0, said)
             icon_node(x, "close", 16.0, .By(fn() { theme().p.muted }), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
             // (over it)

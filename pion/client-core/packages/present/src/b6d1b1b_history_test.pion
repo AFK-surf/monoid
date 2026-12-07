@@ -141,3 +141,101 @@ test "history-activity: idle turn skips full scan, active call resolves station_
   let rep_now = base_codec::json_get(rep_out, "now").unwrap_or(base_codec::Json::Null)
   if hw_s(rep_now, "key") != "reply" { panic("expected reply to beat non-important Read") }
 }
+
+test "history-scan: TimelineScan scans only newly appended entries and matches uncached present_history and history_activity" {
+  let timeline : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("kind", base_codec::json_str("tool_call")),
+      ("callId", base_codec::json_str("p1")),
+      ("tool", base_codec::json_str("mcp__stillfail__station_task")),
+      ("text", base_codec::json_str("{\"station\":\"st1\",\"action\":\"prepare\",\"key\":\"k1\",\"name\":\"Build app\"}")),
+    ]),
+    base_codec::json_obj([("kind", base_codec::json_str("tool_result")), ("callId", base_codec::json_str("p1")), ("text", base_codec::json_str("ok"))]),
+    base_codec::json_obj([
+      ("kind", base_codec::json_str("tool_call")),
+      ("callId", base_codec::json_str("a1")),
+      ("tool", base_codec::json_str("Agent")),
+      ("text", base_codec::json_str("{\"Role\":\"Verifier\",\"description\":\"check\"}")),
+    ]),
+    base_codec::json_obj([("kind", base_codec::json_str("tool_result")), ("callId", base_codec::json_str("a1")), ("text", base_codec::json_str("agentId: ag-1"))]),
+  ]
+  for i in 0..<40 {
+    let cid = "c" + i.to_string()
+    timeline.push(base_codec::json_obj([
+      ("kind", base_codec::json_str("tool_call")),
+      ("callId", base_codec::json_str(cid)),
+      ("tool", base_codec::json_str("Read")),
+      ("text", base_codec::json_str("{\"file_path\":\"/f" + i.to_string() + ".pion\"}")),
+    ]))
+    timeline.push(base_codec::json_obj([("kind", base_codec::json_str("tool_result")), ("callId", base_codec::json_str(cid)), ("text", base_codec::json_str("content " + i.to_string()))]))
+  }
+  timeline.push(base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str("go"))]))
+  let memo = HistoryMemo::new(fixed_markdown=true)
+  let act_scan = TimelineScan::new()
+  let stations = [("st1", "Tokyo")]
+  let make_cx = fn() -> HistoryContext {
+    HistoryContext::{
+      ..stream_context(),
+      lang: "en",
+      stations,
+      threads: [base_codec::json_obj([("key", base_codec::json_str("chat:c-99")), ("title", base_codec::json_str("Thread Title"))])],
+    }
+  }
+  let check = fn(tag : String) -> Unit {
+    let live = base_codec::json_obj([
+      ("first", base_codec::json_int(0)),
+      ("loaded", base_codec::json_bool(true)),
+      ("timeline", base_codec::json_arr(timeline.copy())),
+    ])
+    let cached_hist = present_history(live, make_cx(), memo=Some(memo))
+    let plain_hist = present_history(live, make_cx())
+    if !base_codec::json_eq(cached_hist, plain_hist) {
+      panic("present_history mismatch at " + tag)
+    }
+    let base = history_activity_timeline(timeline, stations, "en", scan=Some(act_scan))
+    let cached_act = history_activity_with(live, base, "en")
+    let plain_act = history_activity(live, stations, "en")
+    if !base_codec::json_eq(cached_act, plain_act) {
+      panic("history_activity mismatch at " + tag)
+    }
+  }
+  check("initial")
+  let base_scanned = memo.scan.entries_scanned
+  if base_scanned != timeline.length() {
+    panic("expected initial scan of " + timeline.length().to_string() + ", got " + base_scanned.to_string())
+  }
+  // Tail append 5 entries (active station_task start + send_message + results): each append scans only 1 entry
+  let appends : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("kind", base_codec::json_str("tool_call")),
+      ("callId", base_codec::json_str("s1")),
+      ("tool", base_codec::json_str("mcp__stillfail__station_task")),
+      ("text", base_codec::json_str("{\"station\":\"st1\",\"action\":\"start\",\"key\":\"k1\"}")),
+    ]),
+    base_codec::json_obj([("kind", base_codec::json_str("tool_result")), ("callId", base_codec::json_str("s1")), ("text", base_codec::json_str("done"))]),
+    base_codec::json_obj([
+      ("kind", base_codec::json_str("tool_call")),
+      ("callId", base_codec::json_str("m1")),
+      ("tool", base_codec::json_str("send_message")),
+      ("text", base_codec::json_str("{\"Recipient\":\"ag-1\",\"Message\":\"hi\"}")),
+    ]),
+    base_codec::json_obj([("kind", base_codec::json_str("tool_result")), ("callId", base_codec::json_str("m1")), ("text", base_codec::json_str("ok"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("assistant")), ("text", base_codec::json_str("all good"))]),
+  ]
+  for i in 0..<appends.length() {
+    let prev_scanned = memo.scan.entries_scanned
+    timeline.push(appends[i])
+    check("append-" + i.to_string())
+    if memo.scan.entries_scanned != prev_scanned + 1 {
+      panic("expected incremental +1 scan at append-" + i.to_string() + ", got +" + (memo.scan.entries_scanned - prev_scanned).to_string())
+    }
+  }
+  // In-place replacement in the middle resets cleanly and matches uncached
+  timeline[0] = base_codec::json_obj([
+    ("kind", base_codec::json_str("tool_call")),
+    ("callId", base_codec::json_str("p1")),
+    ("tool", base_codec::json_str("mcp__stillfail__station_task")),
+    ("text", base_codec::json_str("{\"station\":\"st1\",\"action\":\"prepare\",\"key\":\"k1\",\"name\":\"Build app v2\"}")),
+  ])
+  check("mid-replace")
+}

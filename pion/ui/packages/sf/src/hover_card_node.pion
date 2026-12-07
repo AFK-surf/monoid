@@ -529,7 +529,7 @@ fn hover_panel_surface(t : view::View, holder : view::View, anchor : view::View,
         style_node(h, fn() { panel_part_in(panel_pad, 0.0) }, loc="src/controls/hover_card_node.pion@ui")
         h.margin(.Is((-panel_pad, -panel_pad, -panel_pad, 0.0)), loc="src/controls/hover_card_node.pion@ui").alpha(.By(fn() { look().words }), loc="src/controls/hover_card_node.pion@ui") |> ignore
         h.box(fn(b) {
-          style_node(b, fn() { panel_head_box }, loc="src/controls/hover_card_node.pion@ui")
+          style_node(b, fn() { panel_head_box() }, loc="src/controls/hover_card_node.pion@ui")
           words_node(b, fn() { title }, fn() { panel_title }, loc="src/controls/hover_card_node.pion@ui") |> ignore
         }, loc="src/controls/hover_card_node.pion@ui")
         |> ignore
@@ -545,7 +545,7 @@ fn hover_panel_surface(t : view::View, holder : view::View, anchor : view::View,
       .margin(.Is((-panel_pad, -over, -panel_pad, -panel_pad)), loc="src/controls/hover_card_node.pion@ui")
       |> ignore
       b.box(fn(col) {
-        style_node(col, fn() { panel_grows.then(panel_part_in(over, panel_pad)) }, loc="src/controls/hover_card_node.pion@ui")
+        style_node(col, fn() { panel_grows().then(panel_part_in(over, panel_pad)) }, loc="src/controls/hover_card_node.pion@ui")
         col.grow(.Is(1.0), loc="src/controls/hover_card_node.pion@ui").alpha(.By(fn() { look().words }), loc="src/controls/hover_card_node.pion@ui") |> ignore
         panel_in_lend(col, Look::Wide, text_in, sides=panel_pad, small=true)
         body(col, close)

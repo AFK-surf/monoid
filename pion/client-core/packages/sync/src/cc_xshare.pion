@@ -468,7 +468,7 @@ fn ClientCore::xshare_request_k(self : ClientCore, station : String, method : St
             }
             k(XshareAnswer::Answered(data))
           } else {
-            k(XshareAnswer::Refused(reply.status, station_http_error(lang, reply.status, reply.body)))
+            k(XshareAnswer::Refused(reply.status, station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)))
           }
         }
       }

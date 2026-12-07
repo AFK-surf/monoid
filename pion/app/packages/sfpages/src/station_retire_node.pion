@@ -102,8 +102,8 @@ fn retire_step_mark(l : view::View, state : String) -> Unit {
     // (a hollow circle in the muted ink, in the icons' square, as round as theirs)
     _ =>
     l.box(fn(sq) {
-      sf::style_node(sq, fn() { retire_todo_square }, loc="src/sfpages/station_retire_node.pion@stillfail")
-      sq.box(fn(ring) { sf::style_node(ring, fn() { retire_todo_ring }, loc="src/sfpages/station_retire_node.pion@stillfail") }, loc="src/sfpages/station_retire_node.pion@stillfail") |> ignore
+      sf::style_node(sq, fn() { retire_todo_square() }, loc="src/sfpages/station_retire_node.pion@stillfail")
+      sq.box(fn(ring) { sf::style_node(ring, fn() { retire_todo_ring() }, loc="src/sfpages/station_retire_node.pion@stillfail") }, loc="src/sfpages/station_retire_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_retire_node.pion@stillfail")
     |> ignore
   }
@@ -266,7 +266,7 @@ pub fn station_retire_panel(core : settings::Core, here : settings::Here, s : Op
     }
     // (what cannot be shown as a row, quiet, on the rows' line)
     v.box(fn(f) {
-      sf::style_node(f, fn() { sf::panel_words_in_node(f).then(ws_way_label_at) }, loc="src/sfpages/station_retire_node.pion@stillfail")
+      sf::style_node(f, fn() { sf::panel_words_in_node(f).then(ws_way_label_at()) }, loc="src/sfpages/station_retire_node.pion@stillfail")
       sf::words_node(f, fn() { sf::t("web-pages.stations.retire.foot") }, fn() { sf::meta }, loc="src/sfpages/station_retire_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_retire_node.pion@stillfail")
     |> ignore
@@ -289,9 +289,9 @@ pub fn station_retire_panel(core : settings::Core, here : settings::Here, s : Op
 /// they cannot share a line), and which they are (`note`) under it, quiet, as wide as the row.
 fn retire_kind_node(parent : view::View, title : String, value : String, note : String) -> Unit {
   parent.box(fn(r) {
-    sf::style_node(r, fn() { sf::panel_words_in_node(r).then(retire_kind_box) }, loc="src/sfpages/station_retire_node.pion@stillfail")
+    sf::style_node(r, fn() { sf::panel_words_in_node(r).then(retire_kind_box()) }, loc="src/sfpages/station_retire_node.pion@stillfail")
     r.box(fn(line) {
-      sf::style_node(line, fn() { retire_kind_line }, loc="src/sfpages/station_retire_node.pion@stillfail")
+      sf::style_node(line, fn() { retire_kind_line() }, loc="src/sfpages/station_retire_node.pion@stillfail")
       line.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfpages/station_retire_node.pion@stillfail") |> ignore
       sf::words_node(line, fn() { title }, fn() { ws_way_title }, loc="src/sfpages/station_retire_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_retire_node.pion@stillfail") |> ignore
       sf::words_node(line, fn() { value }, fn() { sf::meta }, loc="src/sfpages/station_retire_node.pion@stillfail") |> ignore

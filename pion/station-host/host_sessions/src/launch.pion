@@ -306,7 +306,7 @@ pub fn agy_proxy_for_profile(w : World, data : String, assets : String, profile_
   Ok(agy_proxy_eligible(w, data, assets, "/", profile, agent_env, false, false).is_some())
 }
 
-fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
+fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
   let profile = profile_config(w,data,profile_id,runtime)?
@@ -374,7 +374,9 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let base_path = env_get(w, "PATH").unwrap_or("")
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
-  apply_own_node_path_to_launch(spec, runtime, base_path, data, os, arch)?
+  if !in_process_runner {
+    apply_own_node_path_to_launch(spec, runtime, base_path, data, os, arch)?
+  }
   if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" {
     let effective_path = host_upkeep::path_with_own_nodes_for(base_path, data, os, arch)
     if !host_upkeep::program_on_path_for_os(effective_path, "agy", os) {

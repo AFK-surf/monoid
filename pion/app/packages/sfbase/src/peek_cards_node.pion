@@ -92,9 +92,9 @@ pub fn peek_page_tile_node(parent : view::View, title : () -> String, url : () -
   // (its thumb in the card's corner, or, under its picture, beside its title's first line: pictured)
   let tile = fn(holder : view::View, pictured : Bool) {
     holder.box(made_for=loc, fn(t) {
-      sf::style_node(t, fn() { peek_tile }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(t, fn() { peek_tile() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       t.box(fn(th) {
-        sf::style_node(th, fn() { if pictured { peek_thumb_under } else { peek_thumb } }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+        sf::style_node(th, fn() { if pictured { peek_thumb_under() } else { peek_thumb() } }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
         th.pick(fn() { (icon(), github()) }, fn(m, k) {
           match k {
             ("", true) => peek_github_mark_node(m, peek_thumb_mark, fn() { sf::theme().p.muted }, loc="src/sfbase/peek_cards_node.pion@stillfail")
@@ -112,7 +112,7 @@ pub fn peek_page_tile_node(parent : view::View, title : () -> String, url : () -
       }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       |> ignore
       t.box(fn(body) {
-        sf::style_node(body, fn() { peek_tile_body }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+        sf::style_node(body, fn() { peek_tile_body() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
         sf::words_node(body, title, fn() { peek_tile_title }, loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
         // (as wide as its words, as the old view's (w=Cut): cut where it is longer, not stretched across)
         body.box(fn(u) {
@@ -131,9 +131,9 @@ pub fn peek_page_tile_node(parent : view::View, title : () -> String, url : () -
     sf::corner_card_node(b, fn() { sf::r_menu }, inset=fn() { sf::panel_pad + peek_words_in })
     if pictured {
       // (its picture over it, 16:9, in the card's top corners as the thumb is in its corner without one)
-      sf::style_node(b, fn() { peek_with_picture }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(b, fn() { peek_with_picture() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       b.box(fn(i) {
-        sf::style_node(i, fn() { peek_picture }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+        sf::style_node(i, fn() { peek_picture() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
         i
         .aspect(.Is(peek_picture_aspect), loc="src/sfbase/peek_cards_node.pion@stillfail")
         |> ignore
@@ -150,8 +150,8 @@ pub fn peek_page_tile_node(parent : view::View, title : () -> String, url : () -
   }, loc="src/sfbase/peek_cards_node.pion@stillfail")
   // (its copy in its foot's end corner, as a file's card's is: file_foot)
   parent.box(made_for=loc, fn(f) {
-    sf::style_node(f, fn() { peek_file_foot }, loc="src/sfbase/peek_cards_node.pion@stillfail")
-    f.box(fn(r) { sf::style_node(r, fn() { peek_ref }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail") }, loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
+    sf::style_node(f, fn() { peek_file_foot() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+    f.box(fn(r) { sf::style_node(r, fn() { peek_ref() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail") }, loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
     copy(f)
   }, loc="src/sfbase/peek_cards_node.pion@stillfail")
   |> ignore
@@ -166,13 +166,13 @@ pub fn peek_page_tile_node(parent : view::View, title : () -> String, url : () -
 pub fn peek_change_node(parent : view::View, pr : Bool, state : () -> String, state_words : () -> String, where_ : () -> String, ago : () -> String, title : () -> String, facts : () -> Array[PeekFact], copy : (view::View) -> Unit, glyph? : (String) -> Option[String], loc~ : String = "") -> Unit {
   let glyph = match glyph { Some(g) => g, None => fn(st : String) { if pr { peek_pr_glyph(st) } else { peek_issue_glyph(st) } } }
   parent.box(made_for=loc, fn(rich) {
-    sf::style_node(rich, fn() { peek_rich }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+    sf::style_node(rich, fn() { peek_rich() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
     rich.box(fn(meta) {
-      sf::style_node(meta, fn() { peek_change_meta }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(meta, fn() { peek_change_meta() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       // (none while it says no state: no empty pill)
       meta.show(fn() { state_words() != "" }, fn(p) { peek_state_pill_node(p, state, fn() { glyph(state()) }, state_words, own=true) })
       meta.box(fn(r) {
-        sf::style_node(r, fn() { peek_ref }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+        sf::style_node(r, fn() { peek_ref() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
         // (its words as wide as they are, cut where it has not the room, as an old view's in a column are)
         r.lines_up(.Is(Some(view::Along::Start)), loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
         sf::words_node(r, where_, fn() { peek_meta_words }, loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
@@ -190,9 +190,9 @@ pub fn peek_change_node(parent : view::View, pr : Bool, state : () -> String, st
     |> ignore
     // its facts, and at their line's end what is pressed to copy it (in the card's bottom end corner, as a file's is)
     rich.box(fn(line) {
-      sf::style_node(line, fn() { peek_facts_line }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(line, fn() { peek_facts_line() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       line.box(fn(fs) {
-        sf::style_node(fs, fn() { peek_facts }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+        sf::style_node(fs, fn() { peek_facts() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
         // (what the copy at the line's end leaves of it, from none, its facts wrapping in that: not as wide as they all
         // are in a line)
         fs.wraps(.Is(Some(ui::Space::S2.px())), loc="src/sfbase/peek_cards_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfbase/peek_cards_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
@@ -202,7 +202,7 @@ pub fn peek_change_node(parent : view::View, pr : Bool, state : () -> String, st
       }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       |> ignore
       line.box(fn(e) {
-        sf::style_node(e, fn() { peek_copy_end }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+        sf::style_node(e, fn() { peek_copy_end() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
         copy(e)
       }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       |> ignore
@@ -220,10 +220,10 @@ pub fn peek_change_node(parent : view::View, pr : Bool, state : () -> String, st
 fn peek_fact_node(cell : view::View, f : PeekFact, loc~ : String = "") -> Unit {
   match f {
     .Person(login, avatar) => {
-      sf::style_node(cell, fn() { peek_person }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(cell, fn() { peek_person() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
       cell.box(made_for=loc, fn(a) {
         if avatar == "" {
-          sf::style_node(a, fn() { peek_avatar }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+          sf::style_node(a, fn() { peek_avatar() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
         } else {
           a
           .width(.Is(Some(peek_avatar_d)), loc="src/sfbase/peek_cards_node.pion@stillfail")
@@ -239,7 +239,7 @@ fn peek_fact_node(cell : view::View, f : PeekFact, loc~ : String = "") -> Unit {
       sf::words_node(cell, fn() { login }, fn() { peek_person_words }, loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
     }
     PeekFact::Size(add, del) => {
-      sf::style_node(cell, fn() { peek_chip }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(cell, fn() { peek_chip() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
       // (in the green states' ink: Positive is a badge's fill, too light to read on the hover's ground)
       sf::words_node(cell, fn() { "+" + add.to_string() }, fn() { peek_add }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       .ink(.By(fn() { sf::theme().p.green_ink }), loc="src/sfbase/peek_cards_node.pion@stillfail")
@@ -247,7 +247,7 @@ fn peek_fact_node(cell : view::View, f : PeekFact, loc~ : String = "") -> Unit {
       sf::words_node(cell, fn() { "\u{2212}" + del.to_string() }, fn() { peek_del }, loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
     }
     PeekFact::Chip(words) => {
-      sf::style_node(cell, fn() { peek_chip }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(cell, fn() { peek_chip() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
       sf::words_node(cell, fn() { words }, fn() { peek_meta_words }, loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
     }
     .Checks(how, said) => peek_state_pill_node(cell, fn() { how }, fn() { Option::None }, fn() { said }, own=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
@@ -266,7 +266,7 @@ pub fn peek_state_pill_node(parent : view::View, state : () -> String, glyph : (
 
   let pill = fn(p : view::View) {
     // (the glyph's 6 in is for a glyph alone: words alone stand as far in from both ends)
-    sf::style_node(p, fn() { if physical_equal(style, peek_state) && glyph() is Option::None { peek_state_words_only } else { style } }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+    sf::style_node(p, fn() { if physical_equal(style, peek_state) && glyph() is Option::None { peek_state_words_only() } else { style } }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
     p.ground(.By(fn() { peek_state_colours(state()).1 }), loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
     p.show(fn() { glyph() is Some(_) }, fn(g) {
       g
@@ -409,7 +409,7 @@ fn peek_glyph_of(d : String, ink : Int64) -> pixels::Vector {
 
 pub fn peek_rich_node(parent : view::View, body : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(rich) {
-    sf::style_node(rich, fn() { peek_rich }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+    sf::style_node(rich, fn() { peek_rich() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
     body(rich)
   }, loc="src/sfbase/peek_cards_node.pion@stillfail")
   |> ignore
@@ -422,9 +422,9 @@ pub fn peek_rich_node(parent : view::View, body : (view::View) -> Unit, loc~ : S
 
 pub fn peek_file_head_node(parent : view::View, name : () -> String, dir : () -> Bool, path : () -> String, ago : () -> String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(h) {
-    sf::style_node(h, fn() { peek_file_head }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+    sf::style_node(h, fn() { peek_file_head() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
     h.box(fn(t) {
-      sf::style_node(t, fn() { peek_chat_title }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(t, fn() { peek_chat_title() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       sf::icon_node(t, "file", peek_file_icon, .By(fn() { sf::theme().p.muted }), name_now=fn() {
         if dir() {
           "folder"
@@ -434,7 +434,7 @@ pub fn peek_file_head_node(parent : view::View, name : () -> String, dir : () ->
       }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       |> ignore
       t.box(fn(r) {
-        sf::style_node(r, fn() { peek_ref }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+        sf::style_node(r, fn() { peek_ref() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
         r.lines_up(.Is(Some(view::Along::Start)), loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
         sf::words_node(r, fn() { if dir() { name() + "/" } else { name() } }, fn() { peek_title }, loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
       }, loc="src/sfbase/peek_cards_node.pion@stillfail")
@@ -453,14 +453,14 @@ pub fn peek_file_head_node(parent : view::View, name : () -> String, dir : () ->
 /// the runs `colored` says of it where it says some (a language's colours), plain else.
 
 pub fn peek_file_lines_node(parent : view::View, start : () -> Int, words : () -> Array[String], at : () -> Option[Int], colored : () -> Array[Array[text::Run]], loc~ : String = "") -> Unit {
-  sf::style_node(parent, fn() { peek_file_lines }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+  sf::style_node(parent, fn() { peek_file_lines() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
   parent.scrolls(view::Scroll::across(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(held) {
     held.grow(.Is(1.0), loc="src/sfbase/peek_cards_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfbase/peek_cards_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
     held.each(fn() { collections::arr_makei(words().length(), fn(k) { k }) }, fn(k) { k }, fn(row, k) {
       let n = fn() { start() + k.get() }
-      sf::style_node(row, fn() { if at() == Some(n()) { peek_file_line_at } else { peek_file_line } }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(row, fn() { if at() == Some(n()) { peek_file_line_at() } else { peek_file_line() } }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       row.box(fn(no) {
-        sf::style_node(no, fn() { peek_file_line_no }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+        sf::style_node(no, fn() { peek_file_line_no() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
         peek_mono_node(no, fn() { [text::span(n().to_string(), mono=true)] }, peek_file_no, loc=loc)
       }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       |> ignore
@@ -515,16 +515,16 @@ pub fn peek_file_picture_node(parent : view::View, picture : () -> String) -> Un
 /// ending in `/`) and its name in the code face (without its `/`), cut.
 
 pub fn peek_file_entries_node(parent : view::View, entries : () -> Array[String], loc~ : String = "") -> Unit {
-  sf::style_node(parent, fn() { peek_file_entries }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+  sf::style_node(parent, fn() { peek_file_entries() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
   let name = fn(k : Int) { collections::arr_get(entries(), k).unwrap_or("") }
   parent.each(fn() { collections::arr_makei((entries().length() + 1) / 2, fn(r) { r }) }, fn(r) { r }, fn(row, r) {
-    sf::style_node(row, fn() { peek_file_entry_row }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+    sf::style_node(row, fn() { peek_file_entry_row() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
     row.each(fn() {
       let r = r.get()
       collections::arr_makei(if 2 * r + 2 <= entries().length() { 2 } else { entries().length() - 2 * r }, fn(i) { 2 * r + i })
     }, fn(k) { k }, fn(e, k) {
       let dir = fn() { name(k.get()).ends_with("/") }
-      sf::style_node(e, fn() { peek_file_entry }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(e, fn() { peek_file_entry() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
       sf::icon_node(e, "file", peek_file_entry_icon, .By(fn() { sf::theme().p.muted }), name_now=fn() {
         if dir() {
           "folder"
@@ -534,7 +534,7 @@ pub fn peek_file_entries_node(parent : view::View, entries : () -> Array[String]
       }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       |> ignore
       e.box(fn(b) {
-        sf::style_node(b, fn() { peek_ref }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+        sf::style_node(b, fn() { peek_ref() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
         peek_mono_node(b, fn() {
           let n = name(k.get())
           [text::span(if dir() { utf16::exact_view(n, end=utf16::len(n) - 1) } else { n }, mono=true)]
@@ -551,9 +551,9 @@ pub fn peek_file_entries_node(parent : view::View, entries : () -> Array[String]
 
 pub fn peek_file_foot_node(parent : view::View, what : () -> String, copy : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(f) {
-    sf::style_node(f, fn() { peek_file_foot }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+    sf::style_node(f, fn() { peek_file_foot() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
     f.box(fn(r) {
-      sf::style_node(r, fn() { peek_ref }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(r, fn() { peek_ref() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
       r.lines_up(.Is(Some(view::Along::Start)), loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
       sf::words_node(r, what, fn() { peek_meta_words }, loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
     }, loc="src/sfbase/peek_cards_node.pion@stillfail")
@@ -601,10 +601,10 @@ pub fn peek_chat_head_node(parent : view::View, title : () -> String, marked? : 
   let ago = match ago { Some(v) => v, None => fn() { "" } }
 
   parent.box(made_for=loc, fn(t) {
-    sf::style_node(t, fn() { peek_chat_title }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+    sf::style_node(t, fn() { peek_chat_title() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
     t.show(marked, mark, loc="src/sfbase/peek_cards_node.pion@stillfail")
     t.box(fn(r) {
-      sf::style_node(r, fn() { peek_ref }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(r, fn() { peek_ref() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
       r.lines_up(.Is(Some(view::Along::Start)), loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
       sf::words_node(r, title, fn() { peek_title }, loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
     }, loc="src/sfbase/peek_cards_node.pion@stillfail")
@@ -626,12 +626,12 @@ pub fn peek_chat_where_node(parent : view::View, shows : () -> Bool, elsewhere :
   let at_bottom = match at_bottom { Some(v) => v, None => fn() { false } }
 
   parent.show(shows, fn(m) {
-    sf::style_node(m, fn() { if archived() && at_bottom() { peek_meta_capsule_bottom } else { peek_meta } }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+    sf::style_node(m, fn() { if archived() && at_bottom() { peek_meta_capsule_bottom() } else { peek_meta() } }, loc="src/sfbase/peek_cards_node.pion@stillfail")
     m.show(archived, fn(p) {
       peek_state_pill_node(p, fn() { "archived" }, fn() { Option::None }, archived_words, own=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
     }, loc="src/sfbase/peek_cards_node.pion@stillfail")
     m.show(fn() { elsewhere() || words() != "" }, fn(w) {
-      sf::style_node(w, fn() { peek_chat_where }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(w, fn() { peek_chat_where() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
       w.show(elsewhere, fn(s) {
         station_mark_at_node(s, fn() { "" }, emoji, icon, StationMarkAt::Inline, loc="src/sfbase/peek_cards_node.pion@stillfail")
       }, loc="src/sfbase/peek_cards_node.pion@stillfail")
@@ -689,7 +689,7 @@ pub fn peek_note_node(parent : view::View, words : () -> String, loc~ : String =
 
 pub fn link_card_node(v : view::View, mark : () -> Option[String], title : () -> String, line : () -> String, gone : () -> Bool, press : () -> Unit, loc~ : String = "") -> Unit {
   v.box(made_for=loc, fn(b) {
-    sf::style_node(b, fn() { link_card_box }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+    sf::style_node(b, fn() { link_card_box() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
     sf::presses_node(b, press)
     b.says(.By(fn() { Some(view::said(.Link, label=title())) }), loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
     link_mark_node(b, mark, loc="src/sfbase/peek_cards_node.pion@stillfail")
@@ -705,17 +705,17 @@ pub fn link_card_node(v : view::View, mark : () -> Option[String], title : () ->
 
 pub fn link_words_node(v : view::View, title : () -> String, line : () -> String, gone : () -> Bool, in_row? : Bool, look? : ui::Style, loc~ : String = "") -> Unit {
   let in_row = match in_row { Some(x) => x, None => false }
-  let look = match look { Some(x) => x, None => link_card_words }
+  let look = match look { Some(x) => x, None => link_card_words() }
 
   v.box(made_for=loc, fn(w) {
     sf::style_node(w, fn() { look }, in_row=in_row, loc="src/sfbase/peek_cards_node.pion@stillfail")
     w.box(fn(l) {
-      sf::style_node(l, fn() { link_title_line_node }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(l, fn() { link_title_line_node() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       sf::words_node(l, title, fn() { if gone() { link_card_title_gone } else { link_card_title } }, loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
     }, loc="src/sfbase/peek_cards_node.pion@stillfail")
     |> ignore
     w.box(fn(l) {
-      sf::style_node(l, fn() { link_line_line_node }, loc="src/sfbase/peek_cards_node.pion@stillfail")
+      sf::style_node(l, fn() { link_line_line_node() }, loc="src/sfbase/peek_cards_node.pion@stillfail")
       sf::words_node(l, line, fn() { link_card_line }, loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
     }, loc="src/sfbase/peek_cards_node.pion@stillfail")
     |> ignore
@@ -729,7 +729,7 @@ pub fn link_words_node(v : view::View, title : () -> String, line : () -> String
 
 pub fn link_mark_node(v : view::View, mark : () -> Option[String], loc~ : String = "") -> Unit {
   v.box(made_for=loc, fn(r) {
-    sf::style_node(r, fn() { link_card_mark_box }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
+    sf::style_node(r, fn() { link_card_mark_box() }, in_row=true, loc="src/sfbase/peek_cards_node.pion@stillfail")
     r.pick(mark, fn(i, name) {
       match name {
         Some(n) => sf::icon_node(i, n, 24.0, .By(fn() { sf::theme().p.muted }), loc="src/sfbase/peek_cards_node.pion@stillfail") |> ignore
@@ -852,7 +852,7 @@ pub fn link_mark_node(v : view::View, mark : () -> Option[String], loc~ : String
 /// way (peek_ref, from nothing), cut short itself only where it alone is longer than the line.
 
 fn peek_ago_node(a : view::View, ago : () -> String, loc~ : String = "") -> Unit {
-  sf::style_node(a, fn() { peek_ago_cut }, in_row=true, loc=loc)
+  sf::style_node(a, fn() { peek_ago_cut() }, in_row=true, loc=loc)
   sf::words_node(a, ago, fn() { peek_meta_words }, loc=loc) |> ignore
 }
 

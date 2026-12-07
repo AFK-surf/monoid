@@ -38,7 +38,7 @@ fn warm_runner_id(runtime : String, key : String) -> Option[String] {
 // process could follow that turn), and the process let go (`left`: left running for the next station, nothing of it
 // ended; what is said of it then, Node's agent snapshot, "" for none).
 struct WarmAgent {
-  turn : (WarmTurn) -> Result[Unit,String]
+  turn : (WarmTurn, Array[TurnFailKind]) -> Result[Unit,String]
   leavable : () -> Bool
   close : (Bool) -> String
 }
@@ -67,7 +67,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         if p.session != "" && AcpRun::of(spec,input).keeps { p.kept.named(p.session,spec.cwd,false) }
       }
       Ok(WarmAgent::{
-        turn: fn(t : WarmTurn) -> Result[Unit,String] {
+        turn: fn(t : WarmTurn, _fk : Array[TurnFailKind]) -> Result[Unit,String] {
           let result = acp_exchange(Some(w),p,spec,t.prompt,t.input,stop,retry_open=retry_open)
           // (one let go as the station stops goes on under the next process: its transcript not cut)
           match result { Err(e) if !host_runtime::cancelled(leave) => p.kept.cut_short(host_runtime::cancelled(stop),e,on_live=acp_emit_live(t.input,AcpRun::of(spec,t.input).secrets)); _ => () }
@@ -80,7 +80,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
     Dsh => {
       let p = DshProcess::new(io,taken)
       Ok(WarmAgent::{
-        turn: fn(t : WarmTurn) -> Result[Unit,String] { dsh_exchange(p,spec,t.prompt,stop,t.input) },
+        turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { dsh_exchange(p,spec,t.prompt,stop,t.input,fail_kind=fk) },
         leavable: fn() -> Bool { p.opened && !p.opening },
         close: fn(_ : Bool) -> String { "" },
       })
@@ -98,7 +98,7 @@ fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, l
   let credential = ActiveCredential::{token:token,known:known}
   let parts = pieces::Pieces::new()
   WarmAgent::{
-    turn: fn(t : WarmTurn) -> Result[Unit,String] { stream_turn(w,t.prompt,t.input,credential,launched_id,io.write,io.read,parts,io.consumed) },
+    turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { stream_turn(w,t.prompt,t.input,credential,launched_id,io.write,io.read,parts,io.consumed,fail_kind=fk) },
     leavable: fn() -> Bool { true },
     close: fn(_ : Bool) -> String { "" },
   }

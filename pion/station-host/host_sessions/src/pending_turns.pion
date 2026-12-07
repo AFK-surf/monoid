@@ -766,7 +766,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     },
     fn(tids : Array[Int64]) -> Unit { start_widget_sources_prep(w, s, owner.data + "/stillfail.db", tids, owner.stop, owner.box) },
     fn(batch : InputBatch, row : Map[String, base_codec::Json], key : String, keyarg : base_codec::Json, thawing : Option[String], prompt : String, pending : PendingInput, newest : String) -> Result[Bool, String] {
-      let cmft_prep = match deliver_pending_cmft_prepare(db, owner, key, clock_monotonic_us() / 1000L) {
+      let cmft_prep = match deliver_pending_cmft_prepare(db, owner, key, owner.mono_ms()) {
         Err(err) => { io_eprintln(w, "cmft: deferring turn start (" + key + "): " + err); return Ok(false) }
         Ok(p) => p
       }

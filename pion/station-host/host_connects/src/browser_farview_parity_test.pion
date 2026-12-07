@@ -203,3 +203,49 @@ test "parity(colab-cdp): run_login_passkeys_tab captures Page.frameNavigated arr
   let _ = station_sys::unlink(port_path)
   let _ = station_sys::rmdir(dir)
 }
+
+test "parity(farview): host.json validation, target id format, tab events, and chunked frame line parsing" {
+  // 1. valid_host_file requires positive pid, open state, and 3 valid ports.
+  let good_hf = browser_proto::FarviewHostFile::{ pid: 12, port: 4000, agent: 4001, frame: 4002, closed: None }
+  debug_assert(valid_host_file(good_hf), "valid 3-port host.json accepted")
+  debug_assert(!valid_host_file(browser_proto::FarviewHostFile::{ ..good_hf, pid: 0 }), "pid=0 rejected")
+  debug_assert(!valid_host_file(browser_proto::FarviewHostFile::{ ..good_hf, closed: Some(true) }), "closed=true rejected")
+  debug_assert(!valid_host_file(browser_proto::FarviewHostFile::{ ..good_hf, port: 70000 }), "port>65535 rejected")
+  debug_assert(!valid_host_file(browser_proto::FarviewHostFile::{ ..good_hf, agent: 0 }), "agent=0 rejected")
+
+  // 2. farview_tab_id & valid_farview_target.
+  let tab0 = farview_tab_id("chat:c-1/2", 0)
+  let tab1 = farview_tab_id("chat:c-1/2", 1)
+  debug_assert(tab0.starts_with("fv_") && tab0.length() == 27 && valid_farview_target(tab0), "tab 0 id valid 24-hex")
+  debug_assert(tab1 == tab0 + "_1" && valid_farview_target(tab1), "tab 1 id valid suffix")
+  debug_assert(farview_tab_id("chat:a", 0) != farview_tab_id("chat:b", 0), "distinct sessions get distinct dirs/ids")
+  debug_assert(!valid_farview_target("fv_short") && !valid_farview_target("chrome_123456789012345678901234"), "bad targets rejected")
+
+  // 3. farview_tab_event handles openTab (HTTP & about:blank), closeTab, page, and rejects bad URLs/NUL.
+  match farview_tab_event("{\"openTab\":\"https://example.com/pop\",\"window\":\"w2\",\"opener\":\"fv_0\",\"origin\":\"https://example.com\"}") {
+    Some(PageOpened(u, win)) => debug_assert(u == "https://example.com/pop" && win.id == "w2" && win.opener == "fv_0" && win.origin == "https://example.com", "openTab parsed")
+    _ => panic("expected PageOpened")
+  }
+  debug_assert(farview_tab_event("{\"openTab\":\"about:blank\"}") is Some(PageOpened("about:blank", _)), "about:blank openTab accepted")
+  debug_assert(farview_tab_event("{\"openTab\":\"javascript:alert(1)\"}") is None, "javascript: openTab rejected")
+  debug_assert(farview_tab_event("{\"closeTab\":true}") is Some(PageClosed), "closeTab parsed")
+  debug_assert(farview_tab_event("{\"page\":{\"url\":\"https://a.test/\",\"title\":\"A\"}}") is Some(PageChanged), "page change parsed")
+
+  // 4. farview_line_from handles partial chunks, multi-line chunks, and keeps trailing partial bytes.
+  let mut buf = "{\"frame\":"
+  debug_assert(farview_line_from(buf) is Ok(None), "incomplete line yields None")
+  buf = buf + "{\"seq\":3}}\n{\"page\":{\"url\":\"https://a.test/\"}}\nrest"
+  match farview_line_from(buf) {
+    Ok(Some((l1, r1))) => {
+      debug_assert(l1 == "{\"frame\":{\"seq\":3}}", "first complete line extracted")
+      match farview_line_from(r1) {
+        Ok(Some((l2, r2))) => {
+          debug_assert(l2 == "{\"page\":{\"url\":\"https://a.test/\"}}", "second line extracted")
+          debug_assert(farview_line_from(r2) is Ok(None) && r2 == "rest", "trailing partial kept")
+        }
+        _ => panic("expected second line")
+      }
+    }
+    _ => panic("expected first line")
+  }
+}

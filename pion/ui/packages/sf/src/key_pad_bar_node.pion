@@ -47,6 +47,13 @@ pub fn KeyPadMods::holds(self : KeyPadMods, bit : Int) -> Bool {
 }
 
 ///|
+/// Whether modifier `bit` is locked: held till it is pressed again, not for the next key alone (followed where a
+/// binding reads it).
+pub fn KeyPadMods::is_locked(self : KeyPadMods, bit : Int) -> Bool {
+  (self.locked.get() & bit) != 0
+}
+
+///|
 /// What is held now, for the next key and locked, read once (not followed).
 pub fn KeyPadMods::held_now(self : KeyPadMods) -> Int {
   self.once.untracked() | self.locked.untracked()
@@ -56,31 +63,51 @@ pub fn KeyPadMods::held_now(self : KeyPadMods) -> Int {
 /// What is held for a key going down now (KeyPadMods::held_now's), those held for the next key alone let go after it.
 pub fn KeyPadMods::consume_once(self : KeyPadMods) -> Int {
   let held = self.held_now()
-  self.once.set(0)
+  if self.once.untracked() != 0 {
+    self.once.set(0)
+  }
   held
+}
+
+///|
+/// All let go of, those locked too (what the bar types into gone, or no longer typed into).
+pub fn KeyPadMods::clear(self : KeyPadMods) -> Unit {
+  if self.once.untracked() != 0 {
+    self.once.set(0)
+  }
+  self.unlock()
+}
+
+///|
+/// Those locked let go of, what is held for the next key alone kept (the bar put away: nothing locked on where nothing
+/// shows it).
+pub fn KeyPadMods::unlock(self : KeyPadMods) -> Unit {
+  if self.locked.untracked() != 0 {
+    self.locked.set(0)
+  }
 }
 
 ///|
 /// A key of a keyboard's bar in `parent` (key_cap_node's `Tile`): `cap` (its words: Esc, Tab, ⌃) or the mark `icon`
 /// names, named `label`, `press` done as it is pressed; `width` wide (none: its share of the row), `height` high, solid
-/// where `primary` (the key that sends), and while `held` says (a modifier held, read out pressed). Pressed, the
-/// keyboard's focus stays on what is typed in, never taken by the key; felt as it goes down; `repeat`, it goes on
-/// pressing as it is held (the arrows, ⌫). The node.
+/// where `primary` (the key that sends), and while `held` says (a modifier held, read out pressed; `locked`, till it is
+/// let go of). Pressed, the keyboard's focus stays on what is typed in, never taken by the key; felt as it goes down;
+/// `repeat`, it goes on pressing as it is held (the arrows, ⌫). The node.
 
-pub fn key_pad_key_node(parent : view::View, cap : String, label : String, press : () -> Unit, width? : Double, height~ : Double, primary? : Bool, held? : () -> Bool, icon? : String, repeat? : Bool, loc~ : String = "") -> view::View {
+pub fn key_pad_key_node(parent : view::View, cap : String, label : String, press : () -> Unit, width? : Double, height~ : Double, primary? : Bool, held? : () -> Bool, locked? : () -> Bool, icon? : String, repeat? : Bool, loc~ : String = "") -> view::View {
   let primary = match primary { Some(v) => v, None => false }
   let icon = match icon { Some(v) => v, None => "" }
   let repeat = match repeat { Some(v) => v, None => false }
 
-  pad_key_node(parent, cap, fn() { label }, press, width?=width, height=height, primary=primary, held?=held, icon=icon, repeat=repeat, loc=loc)
+  pad_key_node(parent, cap, fn() { label }, press, width?=width, height=height, primary=primary, held?=held, locked?=locked, icon=icon, repeat=repeat, loc=loc)
 }
 
 ///|
 /// key_pad_key_node's key, its name `label` read as it is drawn (the app's words as they are now, a language changed
 /// followed).
 
-fn pad_key_node(parent : view::View, cap : String, label : () -> String, press : () -> Unit, width? : Double, height~ : Double, primary~ : Bool, held? : () -> Bool, icon~ : String, repeat~ : Bool, loc~ : String = "") -> view::View {
-  key_cap_node(loc=loc, parent, cap, label, press, look=.Tile, icon=icon, width?=width, height=height, primary=primary, held?=held, steals_focus=false, repeat=repeat, felt=.KeyboardTap)
+fn pad_key_node(parent : view::View, cap : String, label : () -> String, press : () -> Unit, width? : Double, height~ : Double, primary~ : Bool, held? : () -> Bool, locked? : () -> Bool, icon~ : String, repeat~ : Bool, loc~ : String = "") -> view::View {
+  key_cap_node(loc=loc, parent, cap, label, press, look=.Tile, icon=icon, width?=width, height=height, primary=primary, held?=held, locked?=locked, steals_focus=false, repeat=repeat, felt=.KeyboardTap)
 }
 
 ///|
@@ -122,7 +149,8 @@ pub fn key_pad_dpad_node(parent : view::View, key_w : Double, key_h : Double, en
 ///|
 /// A key of key_pad_row_node's row: `cap` (its words) or the mark `icon` names, named `name` (also its key in the row:
 /// one name a key); `drop`, where the row has not the room for every key, the k-th to leave it for its ⋯ (0: never);
-/// `held`, a modifier's, solid while it is held, read out pressed, and never leaving the row then; `felt`, the feel of
+/// `held`, a modifier's, solid while it is held, read out pressed, and never leaving the row then; `locked`,
+/// whether it is held till it is let go of, not for the next key alone, shown so; `felt`, the feel of
 /// a press as it goes down (a mouse's button); `press` done as it is pressed; `hold`, a key that acts while a finger or
 /// the pointer holds it (key_cap_node's `hold`: told as that press goes down and as it ends, `press` then only the
 /// keyboard's and a screen reader's).
@@ -132,6 +160,7 @@ pub struct KeyPadKey {
   pub icon : String
   pub drop : Int
   pub held : Option[() -> Bool]
+  pub locked : Option[() -> Bool]
   pub felt : Option[ui::Haptic]
   pub press : () -> Unit
   pub hold : Option[(Bool) -> Unit]
@@ -146,7 +175,7 @@ pub struct KeyPadKey {
 /// The node.
 
 pub fn key_pad_row_node(parent : view::View, keys : Array[KeyPadKey], turned : signals::Signal[Array[String]], look? : () -> ui::Style, loc~ : String = "") -> view::View {
-  let look = match look { Some(x) => x, None => fn() { key_pad_row_look } }
+  let look = match look { Some(x) => x, None => fn() { key_pad_row_look() } }
 
   let held = fn(k : KeyPadKey) {
     match k.held {
@@ -171,7 +200,7 @@ pub fn key_pad_row_node(parent : view::View, keys : Array[KeyPadKey], turned : s
             hold_moves.moves_with(slot)
             slots.set(k.name, slot)
             slot.drops(.By(fn() { leaves(k) }), loc="src/controls/key_pad_bar_node.pion@ui") |> ignore
-            key_cap_node(slot, k.cap, fn() { k.name }, k.press, icon=k.icon, held?=k.held, felt?=k.felt, hold?=k.hold, loc="src/controls/key_pad_bar_node.pion@ui") |> ignore
+            key_cap_node(slot, k.cap, fn() { k.name }, k.press, icon=k.icon, held?=k.held, locked?=k.locked, felt?=k.felt, hold?=k.hold, loc="src/controls/key_pad_bar_node.pion@ui") |> ignore
           }, loc="src/controls/key_pad_bar_node.pion@ui")
           |> ignore
         }

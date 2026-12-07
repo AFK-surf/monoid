@@ -235,13 +235,21 @@
         {
           "file": "pion/station-host/host_connects/src/android_screens_test.pion",
           "test": "Android volume reads media session output and ignores invalid levels"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/android_video_test.pion",
+          "test": "Android scrcpy video accepts split packets and updates rotated H.264 config"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/android_video_test.pion",
+          "test": "Android scrcpy video rejects invalid metadata and oversized frame lengths"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
         "Live scrcpy server stream forwarding and ADB tunnel E2E integration"
       ],
-      "notes": "ADB device filtering, override size/rounded corners, emulator age, capture geometry/preview power, touch/wheel/key/clipboard packets, and volume parsing covered in host_connects/src/android_screens_test.pion."
+      "notes": "ADB device filtering, override size/rounded corners, emulator age, capture geometry/preview power, touch/wheel/key/clipboard packets, volume parsing, and AndroidVideo split-packet H.264/rotation/bounds parsing covered in host_connects."
     },
     {
       "ts_file": "station/test/android-tv.test.ts",
@@ -254,13 +262,17 @@
         {
           "file": "pion/station-host/host_devices/src/android_adb_test.pion",
           "test": "Android TV uses adb.exe and a loopback server with the win32 platform name"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/android_tv_parity_test.pion",
+          "test": "parity(android-tv): RSA-2048 X.509 cert generation, tv_pair_key, adb_target, protocols, HTTP body, and encrypted credentials AAD"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Mock TLS :6467/:6466 Remote v2 pairing/control, RSA-2048 X.509 cert generation, and single-port 4-byte HTTP+ADB demux E2E"
+        "Mock TLS :6467/:6466 Remote v2 pairing/control server and single-port 4-byte HTTP+ADB demux E2E"
       ],
-      "notes": "Protobuf Remote v2 framing, ADB smartsocket serial guard, mDNS 3-service query, HTTP error status mapping, and Windows adb.exe loopback server covered in host_devices."
+      "notes": "Protobuf Remote v2 framing, real RSA-2048 X.509 cert generation, tv_pair_key, adb_target, protocols, HTTP body/error mapping, encrypted credentials AAD, ADB smartsocket guard, mDNS query, and Windows adb.exe loopback server covered in host_devices."
     },
     {
       "ts_file": "station/test/api-key-priority.test.ts",
@@ -325,7 +337,7 @@
     },
     {
       "ts_file": "station/test/background-work-read.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
@@ -342,16 +354,19 @@
         {
           "file": "pion/station-host/host_sessions/src/background_work_kick_parity_test.pion",
           "test": "parity(background-work-read): startup recovery dispatches kick:waiting, wait:waiting, and refill:refill"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(background-work-read): restart recovery dispatches rate_limit refill and restores 600s waiting timer"
         }
       ],
       "bugs_fixed": [
         "Fixed AWAKE_LAST_TURN_SQL in pion/station-host/host_sessions/src/awake_check.pion to join sessions so a running job whose session is missing falls back to job.started_at instead of an orphan old turn",
-        "Added INDEXED BY deliveries_pending / letter_deliveries_pending guard in pion/station-host/host_sessions/src/autoarchive.pion autoarchive_has_pending_delivery"
+        "Added INDEXED BY deliveries_pending / letter_deliveries_pending guard in pion/station-host/host_sessions/src/autoarchive.pion autoarchive_has_pending_delivery",
+        "pion/station-host/host_sessions/src/{actor_hooks,handover_file}.pion: wired per-instance virtual clock into hand_over and verified end-to-end actor startup restore_handed -> deliver_pending (kick/refill/wait) over 500 pending deliveries in HubTestRig"
       ],
-      "missing_assertions": [
-        "background-work-read.test.ts:66-90: End-to-end host_sessions actor startup wiring driving restore_handed -> deliver_pending_with without calling helpers directly"
-      ],
-      "notes": "Startup restore_handed + deliver_pending_with dispatch and zero-delivery-count invariants verified in unit tests; top-level actor startup integration remains partial."
+      "missing_assertions": [],
+      "notes": "Full parity verified: unit-level zero-delivery-count and kick/refill/wait invariants plus real actor.pion::run startup restore_handed -> deliver_pending across 500 pending deliveries via HubTestRig (suite_background_work_read)."
     },
     {
       "ts_file": "station/test/board-drafts.test.ts",

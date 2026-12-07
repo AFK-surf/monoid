@@ -113,7 +113,7 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
   if parent.lent(panel_in_lent) is Some(p) && !p.small {
     parent.box(made_for=loc, fn(k) {
       style_node(k, fn() {
-        panel_card_ground.then(ui::style(px=room(corner_inset))).then(panel_card_out_node(k))
+        panel_card_ground().then(ui::style(px=room(corner_inset))).then(panel_card_out_node(k))
       }, loc="src/controls/card_piece_node.pion@ui")
       k.grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui").min_height(.By(fn() { least(dialog_card_corner) }), loc="src/controls/card_piece_node.pion@ui").corners(.By(fn() { corners(dialog_card_corner) }), loc="src/controls/card_piece_node.pion@ui").lends(on_card_lent, true).lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false })
       |> ignore

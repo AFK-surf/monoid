@@ -16,6 +16,63 @@ struct HistoryShown {
   out : base_codec::Json
 }
 
+/// Incremental prefix scanner for `tasks_of` and timeline-derived `agents_of`, avoiding repeated full-timeline
+/// JSON/regex scans when entries are appended to the tail of a live transcript.
+pub struct TimelineScan {
+  mut entries : Array[base_codec::Json]
+  mut tasks : Array[(String, String)]
+  mut by_call : Array[(String, String)]
+  mut last_label : String
+  mut timeline_agents : Array[(String, String)]
+  pub mut entries_scanned : Int
+}
+
+pub fn TimelineScan::new() -> TimelineScan {
+  TimelineScan::{ entries: [], tasks: [], by_call: [], last_label: "", timeline_agents: [], entries_scanned: 0 }
+}
+
+pub fn TimelineScan::advance(self : TimelineScan, timeline : Array[base_codec::Json]) -> Unit {
+  let mut prefix = self.entries.length() <= timeline.length()
+  if prefix {
+    for i in 0..<self.entries.length() {
+      if !physical_equal(self.entries[i], timeline[i]) {
+        prefix = false
+        break
+      }
+    }
+  }
+  if !prefix {
+    self.entries = []
+    self.tasks = []
+    self.by_call = []
+    self.last_label = ""
+    self.timeline_agents = []
+  }
+  let start = self.entries.length()
+  for i in start..<timeline.length() {
+    let e = timeline[i]
+    self.entries.push(e)
+    tasks_of_entry(e, self.tasks)
+    self.last_label = agents_of_entry(e, self.by_call, self.last_label, self.timeline_agents)
+    self.entries_scanned += 1
+  }
+}
+
+fn TimelineScan::tasks(self : TimelineScan) -> Array[(String, String)] {
+  self.tasks
+}
+
+fn TimelineScan::agents(self : TimelineScan, threads : Array[base_codec::Json]) -> Array[(String, String)] {
+  if threads.length() == 0 {
+    return self.timeline_agents
+  }
+  let out = agents_of_threads(threads)
+  for pair in self.timeline_agents {
+    hw_map_set(out, pair.0, pair.1)
+  }
+  out
+}
+
 pub struct HistoryMemo {
   mut signature : base_codec::Json
   mut items : Map[Int, HistoryShown]
@@ -26,10 +83,21 @@ pub struct HistoryMemo {
   pub mut made : Int
   // The native history topic parses Markdown from source, without a mutable Markdown store.
   fixed_markdown : Bool
+  pub scan : TimelineScan
 }
 
 pub fn HistoryMemo::new(fixed_markdown : Bool = false) -> HistoryMemo {
-  HistoryMemo::{ signature: base_codec::Json::Null, items: Map::new(), held: [], from: 0, day: None, page: None, made: 0, fixed_markdown }
+  HistoryMemo::{
+    signature: base_codec::Json::Null,
+    items: Map::new(),
+    held: [],
+    from: 0,
+    day: None,
+    page: None,
+    made: 0,
+    fixed_markdown,
+    scan: TimelineScan::new(),
+  }
 }
 
 fn hi_pairs(pairs : Array[(String, String)]) -> base_codec::Json {
@@ -122,6 +190,7 @@ fn history_deps(it : ItemAt, base : Int, timeline : Array[base_codec::Json], ste
 }
 
 fn hi_inputs_equal(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Bool {
+  if physical_equal(a, b) { return true }
   if a.length() != b.length() { return false }
   for i in 0..<a.length() {
     if !physical_equal(a[i], b[i]) && !base_codec::json_eq(a[i], b[i]) { return false }

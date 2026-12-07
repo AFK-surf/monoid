@@ -108,7 +108,7 @@ pub fn page_find_node(parent : view::View, said : () -> String, step : (Int) -> 
     }
     // which of how many, or none, while it says so
     b.show(fn() { said() != "" }, fn(n) {
-      style_node(n, fn() { page_find_said_box }, in_row=true, loc="src/controls/page_find_node.pion@ui")
+      style_node(n, fn() { page_find_said_box() }, in_row=true, loc="src/controls/page_find_node.pion@ui")
       n.shrink(.Is(1.0), loc="src/controls/page_find_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_find_node.pion@ui") |> ignore
       words_node(n, said, said_look, loc="src/controls/page_find_node.pion@ui") |> ignore
     }, loc="src/controls/page_find_node.pion@ui")

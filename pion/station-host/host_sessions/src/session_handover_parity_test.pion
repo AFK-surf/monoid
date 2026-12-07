@@ -144,7 +144,7 @@ test "parity(sessions-handover): double handover within one turn preserves turn 
     stopping: Map::new(),
     progress_reminded: Map::new(),
     interrupted: Map::new(),
-    read_back: Map::new(),
+    read_back: Map::new(), long_chat_pending: Map::new(), hooks: None,
     waiting: Map::new(),
     archived: [],
     borrow: Borrowing::new(None),
@@ -177,8 +177,8 @@ test "parity(sessions-handover): double handover within one turn preserves turn 
       idle_at: -1L,
     },
   )
-  let out_req = followed_taken(owner, Some(Request::FollowedEnded(key, "turn-orig", true, false, None)))
-  debug_assert(match out_req { Some(Ended(k, t, None)) => k == key && t == "turn-orig"; _ => false }, "followed_taken yields Ended(key, turn-orig, None)")
+  let out_req = followed_taken(owner, Some(Request::FollowedEnded(key, "turn-orig", true, false, None, TurnFailKind::Other)))
+  debug_assert(match out_req { Some(Ended(k, t, None, _)) => k == key && t == "turn-orig"; _ => false }, "followed_taken yields Ended(key, turn-orig, None)")
   debug_assert(!owner.warm.contains(key), "warm slot released after followed turn completes")
   match owner.left.get(rid) {
     Some(l) => debug_assert(l.key == key && l.agent == "{\"runtime\":\"agy\",\"id\":\"conv-double\"}", "runner kept in owner.left with agent snapshot")

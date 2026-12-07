@@ -104,7 +104,7 @@ pub fn Jobs::handle(self : Jobs, event : input::Event, cols : Int, rows : Int) -
   self.list.handle(event, rows, cols < 85)
 }
 
-pub fn Jobs::render(self : Jobs, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
+pub fn Jobs::render(self : Jobs, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false, embedded : Bool = false) -> Unit {
   let title = match self.page {
     JobsPage::Station(_) => "Station jobs"
     JobsPage::Chat(_, _, _) => "Chat jobs"
@@ -113,7 +113,7 @@ pub fn Jobs::render(self : Jobs, buf : cellbuf::ScreenBuf, area : cellbuf::Rect,
     JobsPage::Downloads => "Downloads"
   }
   let help = if self.download_note == "" { "↑↓ select   Enter details   Esc back" } else { self.download_note }
-  self.list.render(buf, area, title, help, "No items", light=light)
+  self.list.render(buf, area, title, help, "No items", light=light, embedded=embedded)
 }
 
 pub struct JobLog {

@@ -77,16 +77,16 @@ pub fn count_badge_node(parent : view::View, count? : () -> Int, look? : CountLo
 ///|
 fn count_dot_look(tone : CountTone) -> ui::Style {
   match tone {
-    .CountRed => count_dot_danger
-    .CountAccent => count_dot_accent
+    .CountRed => count_dot_danger()
+    .CountAccent => count_dot_accent()
   }
 }
 
 ///|
 fn count_mark_look(tone : CountTone) -> ui::Style {
   match tone {
-    .CountRed => count_mark_danger
-    .CountAccent => count_mark_accent
+    .CountRed => count_mark_danger()
+    .CountAccent => count_mark_accent()
   }
 }
 
@@ -101,8 +101,8 @@ fn count_mark_words(tone : CountTone) -> ui::TextStyle {
 ///|
 fn count_inline_look(tone : CountTone) -> ui::Style {
   match tone {
-    .CountRed => count_inline_danger
-    .CountAccent => count_inline_accent
+    .CountRed => count_inline_danger()
+    .CountAccent => count_inline_accent()
   }
 }
 

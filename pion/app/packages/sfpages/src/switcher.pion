@@ -1012,7 +1012,7 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
     sf::style_node(row, fn() {
       (if two.get() { f().two } else { f().row }).then(match at {
         sf::ListAt::Whole => sf::found_row_in(.Whole)
-        .Side | sf::ListAt::Tape => found_side_in_node
+        .Side | sf::ListAt::Tape => found_side_in_node()
       })
     }, loc="src/sfpages/switcher.pion@stillfail")
     if !(at is sf::ListAt::Whole) {
@@ -1123,7 +1123,7 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
         p.box(fn(s) {
           // (as wide as they are; beside where it is as far apart as what its line holds, at the first line's end one
           // line of words, a space after each `·`, as the old view said them joined: @sf.join_meta)
-          sf::style_node(s, fn() { f().second.then(if under_meta() { said_hug } else { said_joined }) }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
+          sf::style_node(s, fn() { f().second.then(if under_meta() { said_hug() } else { said_joined() }) }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
           s.fits(.Is(true), loc="src/sfpages/switcher.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
           s.each(fn() { collections::arr_makei(parts.get().length(), fn(i) { i }) }, fn(i) { i }, at_once=true, fn(e, i) {
             let i = i.untracked()

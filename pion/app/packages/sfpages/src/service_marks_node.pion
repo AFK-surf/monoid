@@ -32,14 +32,14 @@ fn page_mark_mode_node(parent : view::View, src : sfbase::Source, p : sfbase::Se
     m.error
   }
   parent.box(fn(bar) {
-    sf::style_node(bar, fn() { mark_mode_bar }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
+    sf::style_node(bar, fn() { mark_mode_bar() }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
     bar.box(fn(ring) {
-      sf::style_node(ring, fn() { if marking() { mark_dot_ring } else { mark_dot_box } }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
-      ring.box(fn(dot) { sf::style_node(dot, fn() { if marking() { mark_dot_on } else { mark_dot } }, loc="src/sfpages/service_marks_node.pion@stillfail") }, loc="src/sfpages/service_marks_node.pion@stillfail") |> ignore
+      sf::style_node(ring, fn() { if marking() { mark_dot_ring() } else { mark_dot_box() } }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
+      ring.box(fn(dot) { sf::style_node(dot, fn() { if marking() { mark_dot_on() } else { mark_dot() } }, loc="src/sfpages/service_marks_node.pion@stillfail") }, loc="src/sfpages/service_marks_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/service_marks_node.pion@stillfail")
     |> ignore
     bar.box(fn(w) {
-      sf::style_node(w, fn() { mark_words_box }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
+      sf::style_node(w, fn() { mark_words_box() }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
       w.shrink(.Is(1.0), loc="src/sfpages/service_marks_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/service_marks_node.pion@stillfail") |> ignore
       w.pick(at_once=true, fn() { error() != "" }, fn(k, failed) {
         k.row(.Is(true), loc="src/sfpages/service_marks_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/service_marks_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/service_marks_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/service_marks_node.pion@stillfail") |> ignore
@@ -66,7 +66,7 @@ fn page_mark_mode_node(parent : view::View, src : sfbase::Source, p : sfbase::Se
     |> ignore
     // ×: marking left
     sf::action_box_node(bar, fn() { sf::t("common.close") }, fn(_) { sfbase::page_marks_leave(p, site) }, disabled=busy, fn(v) {
-      sf::style_node(v, fn() { mark_close }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
+      sf::style_node(v, fn() { mark_close() }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
       sf::hover_ground_node(v, on=fn() { !busy() }, lit=Some(fn() { v.pointed() || v.press_shown() || v.focus_shown() }))
       sf::icon_node(v, "close", mark_small_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/service_marks_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/service_marks_node.pion@stillfail")
@@ -74,7 +74,7 @@ fn page_mark_mode_node(parent : view::View, src : sfbase::Source, p : sfbase::Se
     // 添加到对话
     let able = fn() { !busy() && n() > 0 }
     sf::action_box_node(bar, fn() { sfbase::svc(if busy() { "android-chat.preview.shooting" } else { "android-chat.preview.put" }) }, fn(_) { sfbase::page_marks_put(p, site, src) }, disabled=fn() { !able() }, fn(v) {
-      sf::style_node(v, fn() { if able() { mark_put_pill } else { mark_put_off } }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
+      sf::style_node(v, fn() { if able() { mark_put_pill() } else { mark_put_off() } }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
       sf::icon_node(v, "send", mark_small_icon, .By(fn() {
         let t = sf::theme()
         if t.dark {
@@ -240,7 +240,7 @@ fn service_marks_over_node(parent : view::View, p : sfbase::ServicePage, site : 
                 m.note.focus()
                 p.tell()
               }, fn(v) {
-                sf::style_node(v, fn() { mark_said }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
+                sf::style_node(v, fn() { mark_said() }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
                 mark_bubble_node(v)
                 v.max_width(.By(fn() { Some(side(r).1) }), loc="src/sfpages/service_marks_node.pion@stillfail") |> ignore
                 sf::words_node(v, comment, fn() { mark_said_words }, loc="src/sfpages/service_marks_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/service_marks_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/service_marks_node.pion@stillfail") |> ignore
@@ -264,7 +264,7 @@ fn service_marks_over_node(parent : view::View, p : sfbase::ServicePage, site : 
 fn mark_note_node(parent : view::View, p : sfbase::ServicePage, site : ui::NativeView, n : Int, kind : String, pin_at : (view::View) -> (Double, Double), size : () -> (Double, Double)) -> Unit {
   let m = p.marks
   parent.box(fn(b) {
-    sf::style_node(b, fn() { mark_note }, loc="src/sfpages/service_marks_node.pion@stillfail")
+    sf::style_node(b, fn() { mark_note() }, loc="src/sfpages/service_marks_node.pion@stillfail")
     mark_bubble_node(b)
     let width = fn() { sf::dmin(note_most, size().0 - 2.0 * note_clear) }
     b
@@ -277,7 +277,7 @@ fn mark_note_node(parent : view::View, p : sfbase::ServicePage, site : ui::Nativ
     }), loc="src/sfpages/service_marks_node.pion@stillfail")
     |> ignore
     b.box(fn(f) {
-      sf::style_node(f, fn() { mark_note_field }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
+      sf::style_node(f, fn() { mark_note_field() }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
       f.shrink(.Is(1.0), loc="src/sfpages/service_marks_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/service_marks_node.pion@stillfail") |> ignore
       // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
       ui::field_backdrop(f, m.note)
@@ -303,7 +303,7 @@ fn mark_note_node(parent : view::View, p : sfbase::ServicePage, site : ui::Nativ
       sfbase::page_marks_remove(p, site, n)
       m.note.let_go()
     }, fn(v) {
-      sf::style_node(v, fn() { mark_note_remove }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
+      sf::style_node(v, fn() { mark_note_remove() }, in_row=true, loc="src/sfpages/service_marks_node.pion@stillfail")
       sf::hover_ground_node(v, lit=Some(fn() { v.pointed() || v.press_shown() || v.focus_shown() }))
       sf::icon_node(v, "trash", note_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/service_marks_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/service_marks_node.pion@stillfail")

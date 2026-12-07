@@ -32,7 +32,7 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
     // (a chat's as high as its lines are at the system's size of words: list_looks)
     let look = (if high { list_looks(row).row } else { theme().chat_list.item }).then(list_row_in(at))
     if slotted {
-      look.then(list_row_square)
+      look.then(list_row_square())
     } else {
       look
     }
@@ -69,16 +69,16 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
     match mark {
       Some(m) =>
       text.box(made_for=loc, fn(marked) {
-        style_node(marked, fn() { list_row_marked }, loc="src/controls/list_row_node.pion@ui")
+        style_node(marked, fn() { list_row_marked() }, loc="src/controls/list_row_node.pion@ui")
         marked.box(fn(k) {
-          style_node(k, fn() { list_row_mark }, in_row=true, loc="src/controls/list_row_node.pion@ui")
+          style_node(k, fn() { list_row_mark() }, in_row=true, loc="src/controls/list_row_node.pion@ui")
           // (as high as its first line: list_looks)
           k.height(view::Live::By(fn() { Some(list_looks(k).head_h) }), loc="src/controls/list_row_node.pion@ui") |> ignore
           m(k)
         }, loc="src/controls/list_row_node.pion@ui")
         |> ignore
         marked.box(fn(u) {
-          style_node(u, fn() { list_row_under }, in_row=true, loc="src/controls/list_row_node.pion@ui")
+          style_node(u, fn() { list_row_under() }, in_row=true, loc="src/controls/list_row_node.pion@ui")
           head_box(u)
         }, loc="src/controls/list_row_node.pion@ui")
         |> ignore

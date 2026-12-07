@@ -195,7 +195,7 @@ fn lock_off_node(parent : view::View, core : settings::Core, ws : () -> String, 
         1 =>
         q.box(fn(a) {
           // (last on the card, its button reaching into the card's foot corner, concentric with it, as 4's)
-          sf::style_node(a, fn() { sec_actions.then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
+          sf::style_node(a, fn() { sec_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
           a.wraps(.Is(Some(sec_actions_gap)), loc="src/sfpages/security.pion@stillfail") |> ignore
           sf::button_node(a, fn() { sf::t("web-pages.security.turnOn") }, fn() { (core.push)(.SecurityOpen) }, tone=.Primary, loc="src/sfpages/security.pion@stillfail")
           |> ignore
@@ -207,7 +207,7 @@ fn lock_off_node(parent : view::View, core : settings::Core, ws : () -> String, 
           let label = fn() { settings::text(lock(), "onAgainText") }
           q.box(fn(a) {
             // (last on the card, reaching into its foot corner, concentric with it)
-            sf::style_node(a, fn() { sec_actions.then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
+            sf::style_node(a, fn() { sec_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
             sf::button_node(a, label, fn() {
               settings::lock_call(core, signals::untracked(ws), "open", signals::untracked(label), [], done=sf::t("web-pages.security.turnedOn"))
             }, tone=.Primary, busy=fn() { settings::is_doing(core, ["lock.open"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/security.pion@stillfail")
@@ -292,7 +292,7 @@ fn confirm_signer_node(parent : view::View, core : settings::Core, ws : () -> St
       lock_steps_node(v, true)
       lock_note_node(v, fn() { settings::text(me(), "stateText") }, in_card=true)
       v.box(fn(a) {
-        sf::style_node(a, fn() { lock_actions.then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
+        sf::style_node(a, fn() { lock_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
         sf::button_node(a, label, fn() { settings::lock_call(core, signals::untracked(ws), "confirmSigner", signals::untracked(label), []) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["lock.confirmSigner"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/security.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/security.pion@stillfail")
@@ -336,7 +336,7 @@ fn replaced_node(parent : view::View, core : settings::Core, ws : () -> String, 
       lock_steps_node(v, true)
       lock_note_node(v, fn() { settings::text(me(), "replacedNoteText") }, in_card=true)
       v.box(fn(a) {
-        sf::style_node(a, fn() { lock_actions.then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
+        sf::style_node(a, fn() { lock_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
         sf::button_node(a, label, fn() { settings::lock_call(core, signals::untracked(ws), "forgetOwn", signals::untracked(label), []) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["lock.forgetOwn"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/security.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/security.pion@stillfail")
@@ -547,7 +547,7 @@ fn mixed_brands_node(parent : view::View) -> Unit {
     }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail")
     |> ignore
     k.show(at_once=true, fn() { sf::product() != "monoid" }, fn(a) {
-      sf::style_node(a, fn() { sec_actions.then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
+      sf::style_node(a, fn() { sec_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
       sf::button_node(a, fn() { sf::t("web-pages.security.mixedBrandsGuide") }, monoid_hint_dialog, tone=.Primary, loc="src/sfpages/security.pion@stillfail") |> ignore
     }, loc="src/sfpages/security.pion@stillfail")
   }, loc="src/sfpages/security.pion@stillfail")
@@ -899,7 +899,7 @@ fn sec_station_row_node(row : view::View, core : settings::Core, ws : () -> Stri
 fn sec_station_lead(guarded : () -> Bool, emoji : () -> String, icon : () -> String, stint : () -> Int) -> sf::RowLead {
   .LeadLine(fn(l) {
     l.box(fn(r) {
-      sf::style_node(r, fn() { sec_station_lead_row }, loc="src/sfpages/security.pion@stillfail")
+      sf::style_node(r, fn() { sec_station_lead_row() }, loc="src/sfpages/security.pion@stillfail")
       sf::state_dot_node(r, fn() { if guarded() { "up" } else { "restart" } }, loc="src/sfpages/security.pion@stillfail")
       r.show(fn() { sf::has_station_mark(emoji(), icon()) }, fn(m) {
         sf::station_mark_node(m, emoji, icon, sf::row_mark, fn() { sf::theme().p.text }, stint, loc="src/sfpages/security.pion@stillfail")
@@ -1018,7 +1018,7 @@ fn open_block_node(parent : view::View, core : settings::Core, ws : () -> String
         sf::words_node(f, fn() { sf::t(if settings::flag(draft(), "canSign") { "web-pages.security.webExpiry" } else { "web-pages.security.webCannotSign" }) }, fn() { sec_open_foot_note }, loc="src/sfpages/security.pion@stillfail")
         |> ignore
         f.box(fn(a) {
-          sf::style_node(a, fn() { sec_actions }, loc="src/sfpages/security.pion@stillfail")
+          sf::style_node(a, fn() { sec_actions() }, loc="src/sfpages/security.pion@stillfail")
           sf::button_node(a, fn() { sf::t("common.cancel") }, fn() { (core.pop)() }, tone=.Ghost, loc="src/sfpages/security.pion@stillfail") |> ignore
           sf::button_node(a, fn() { sf::t("web-pages.security.signAndTurnOn") }, fn() {
             settings::act(core, sf::t("web-pages.security.turnOn"), "lock.open", settings::obj([("workspace", settings::str(signals::untracked(ws)))]), done=sf::t("web-pages.security.turnedOn"), then=fn(_) { (core.pop)() })

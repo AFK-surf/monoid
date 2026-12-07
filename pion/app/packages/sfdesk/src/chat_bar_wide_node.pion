@@ -498,7 +498,7 @@ fn wide_bar_title(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, v
   row.box(fn(t) {
     // (42% of the bar at most, 80 at least; giving way with ⌘F's field once the people have left, down to 4 of its
     // letters)
-    sf::style_node(t, fn() { chat_title_room.then(ui::style(max_w=.Fixed(sf::dmax(chat_title_least, across() * chat_title_part)))) }, in_row=true, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    sf::style_node(t, fn() { chat_title_room().then(ui::style(max_w=.Fixed(sf::dmax(chat_title_least, across() * chat_title_part)))) }, in_row=true, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     t.shrink(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     sf::words_node(t, title, fn() { chat_title_words }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
@@ -658,7 +658,7 @@ fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase
       sf::hover_ground_node(t)
       hand.v = Some(sf::hover_card_node(tips, t, fn(c) {
         c.box(fn(o) {
-          sf::style_node(o, fn() { tile_card_agent }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          sf::style_node(o, fn() { tile_card_agent() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           held.v = sfpages::agent_card_node(o, src, r, a.key, tips, card, across=true)
         }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
         |> ignore
@@ -786,7 +786,7 @@ fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase
           hand.v = Some(sf::hover_card_node(tips, g, fn(c) {
             if touch_multi {
               c.box(fn(o) {
-                sf::style_node(o, fn() { tile_card_agent }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+                sf::style_node(o, fn() { tile_card_agent() }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
                 held.v = sfpages::agent_card_node(o, src, r, a.key, tips, card, across=true)
               }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
               |> ignore

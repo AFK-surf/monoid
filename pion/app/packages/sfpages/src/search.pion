@@ -191,7 +191,7 @@ pub fn search_over_on() -> Bool {
 /// The search's page over another page than the lists in `v` (search_over_on's): on the page's ground, nothing of the
 /// page under it seen.
 pub fn search_over_ground_node(v : view::View) -> Unit {
-  sf::style_node(v, fn() { search_over_box }, loc="src/sfpages/search.pion@stillfail")
+  sf::style_node(v, fn() { search_over_box() }, loc="src/sfpages/search.pion@stillfail")
 }
 
 ///|
@@ -266,8 +266,8 @@ fn search_field_node(line : view::View, at : sf::ListAt, reveal? : () -> Double)
     sf::style_node(l, fn() {
       let band = sf::theme().chat_list
       match at {
-        .Side | sf::ListAt::Tape => search_field_line
-        sf::ListAt::Whole => search_field_line.then(ui::style(px=sf::room_of(band.band_in)))
+        .Side | sf::ListAt::Tape => search_field_line()
+        sf::ListAt::Whole => search_field_line().then(ui::style(px=sf::room_of(band.band_in)))
       }
     }, loc="src/sfpages/search.pion@stillfail")
     sf::action_box_node(l, fn() { sf::t("android-chat.search.field") }, fn(f) {
@@ -277,12 +277,12 @@ fn search_field_node(line : view::View, at : sf::ListAt, reveal? : () -> Double)
       field.v = Some(f)
       match at {
         sf::ListAt::Whole => {
-          sf::style_node(f, fn() { search_field_box.then(search_field_room(sf::theme().chat_list, at)) }, loc="src/sfpages/search.pion@stillfail")
+          sf::style_node(f, fn() { search_field_box().then(search_field_room(sf::theme().chat_list, at)) }, loc="src/sfpages/search.pion@stillfail")
           sf::search_capsule_decorate(f, active=fn() { !search_read().open && reveal() > 0.001 }) |> ignore
         }
         .Side | sf::ListAt::Tape =>
         sf::style_node(f, fn() {
-          search_field_box.then(ui::style(bg=sf::search_ground)).then(search_field_room(sf::theme().chat_list, at))
+          search_field_box().then(ui::style(bg=sf::search_ground)).then(search_field_room(sf::theme().chat_list, at))
         }, loc="src/sfpages/search.pion@stillfail")
       }
       f
@@ -389,7 +389,7 @@ pub fn search_page_node(v : view::View, src : sfbase::Source, workspace : () -> 
   v.box(fn(top) { top.height(.By(fn() { Some(inset()) }), loc="src/sfpages/search.pion@stillfail") |> ignore }, loc="src/sfpages/search.pion@stillfail") |> ignore
   let combo : signals::Ref[Option[sf::SearchCombo]] = signals::ref_new(Option::None)
   v.box(fn(bar) {
-    sf::style_node(bar, fn() { search_bar_row }, loc="src/sfpages/search.pion@stillfail")
+    sf::style_node(bar, fn() { search_bar_row() }, loc="src/sfpages/search.pion@stillfail")
     // (取消's room beside the field as it comes in: its words' width and the room before them)
     let cancel_w = fn() {
       ui::text_advance(sf::t("android-chat.search.cancel"), size=sf::node_sp(bar, sf::theme().t.title)) + 12.0

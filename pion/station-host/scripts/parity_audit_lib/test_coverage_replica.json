@@ -236,6 +236,10 @@
       {
         "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
         "test": "replica-low-disk: live sender Copies::on_level_error fails over on direct DISK_LOW_REFUSAL without prior hello and skips peer"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_stations_parity_test.pion",
+        "test": "parity(replica-low-disk): multi-peer Copies::targets failover skips DISK_LOW peer to stand-in and recovers on healthy hello"
       }
     ],
     "bugs_fixed": [
@@ -244,7 +248,7 @@
     "missing_assertions": [
       "live multi-peer Copies::level_all concurrent RPC failover (station/test/replica-low-disk.test.ts:249-258)"
     ],
-    "notes": "disk_low_now hysteresis & fail-closed, startup probe_disk, live serve_replica refusal, and Copies::on_level_error failover with stand-in kept_put/kept_held non-empty head and 0 subsequent puts to low-disk peer are covered; live multi-peer Copies::level_all concurrent RPC failover (:249-258) remains partial."
+    "notes": "disk_low_now hysteresis & fail-closed, startup probe_disk, live serve_replica refusal, Copies::on_level_error + Copies::targets immediate failover to stand-in keeper with 0 puts to low-disk peer, and recovery back to primary keepers are covered; live multi-peer Copies::level_all concurrent RPC failover (:249-258) remains partial."
   },
   {
     "ts_file": "station/test/replica-manifest.test.ts",
@@ -291,7 +295,7 @@
         "test": "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stages missing==1, and level_s3 syncs transcriptManifest"
       },
       {
-        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "file": "pion/station-host/host_upkeep/src/replica_stations_parity_test.pion",
         "test": "replica-manifest parity: stage_restore_copy fails closed on tampered manifest leaf hash mismatch and take_back reports exact outcome.missing == 1"
       }
     ],
@@ -320,7 +324,7 @@
         "test": "file_size pre-stat reports regular file size and rejects symlinks/dirs"
       },
       {
-        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "file": "pion/station-host/host_upkeep/src/replica_stations_parity_test.pion",
         "test": "replica-node-hardening parity: read_verified_own rejects hash mismatch with 0 bytes and returns immutable snapshot against in-place disk mutation"
       }
     ],
@@ -516,13 +520,17 @@
       {
         "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
         "test": "P2-10 select_keeper_targets manual roster and auto offline retention"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/replica_stations_parity_test.pion",
+        "test": "parity(replica-stations): 30-day offline catch-up and keeper handover when roster changes restores losslessly"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live multi-station month-long offline catch-up and keeper handover when roster changes"
+      "live multi-station month-long offline catch-up and keeper handover via Copies::level_all when roster changes (station/test/replica-stations.test.ts)"
     ],
-    "notes": "FolderPlace held/origins/read/drop/corrupt-head, keeper selection, workspace isolation, and rollback-generation detection covered; multi-station live catch-up E2E remains partial."
+    "notes": "FolderPlace held/origins/read/drop/corrupt-head, keeper selection, workspace isolation, rollback-generation detection, and 30-day offline Exporter -> kept_put -> kept_forget_workspaces -> take_back round-trip are covered; live multi-station Copies::level_all handover remains partial."
   },
   {
     "ts_file": "station/test/replica-transcript.test.ts",
@@ -549,14 +557,14 @@
         "test": "parity(replica-transcript): exponential backoff under concurrent told() arrival and stop cancellation"
       },
       {
-        "file": "pion/station-host/host_upkeep/src/replica_export_full_parity_test.pion",
+        "file": "pion/station-host/host_upkeep/src/replica_stations_parity_test.pion",
         "test": "replica-transcript parity: production Copies transcript sweep retry backoff scheduler and in-flight pass cancellation on stop"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "in-flight export pass cancellation while ask_export is actively waiting on reply (station/test/replica-transcript.test.ts:1078)"
+      "live Copies::run stop/close ending pending transcript pass cleanly without extra pass, warning, or notice (station/test/replica-transcript.test.ts:859,899,1022)"
     ],
-    "notes": "Transcript chunking/export/restore/GC, production Copies transcript sweep retry backoff scheduler (preserving want_transcripts & told_sessions across failures), and stopped-entry export refusal are covered; in-flight cancellation while ask_export is mid-wait (:1078) remains partial."
+    "notes": "Transcript sweep scheduling, failed-pass backoff & want_transcripts preservation, mid-wait ask_export cancellation, and CopiesHandle::stop() guard are covered; live Copies::run close ending pending pass cleanly (:859, :899, :1022) remains partial."
   }
 ]

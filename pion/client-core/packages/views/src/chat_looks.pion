@@ -363,7 +363,7 @@ pub fn outbox_held(outbox : Array[base_codec::Json], kept : OutboxKept, lang : S
       out.push(e)
       continue
     }
-    let left = cl_without(e, ["error", "unsure"])
+    let left = cl_without(e, ["error", "errorCode", "unsure"])
     let sending = cl_with(left, "state", base_codec::json_str("sending"))
     let waits = cl_with(sending, "waits", base_codec::json_str(i18n::tr(lang, "core-logic.looks.outbox.held")))
     out.push(if !outbox_unsure(e, kept) { cl_with(waits, "held", base_codec::json_bool(true)) } else { waits })

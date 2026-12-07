@@ -91,13 +91,13 @@ fn which_station(v : view::View, src : sfbase::Source, ws : String, stations : A
   // (in a dialog, round rows out to its corners, the last concentric with them: @sf.dialog_rows_node)
   let (list, row) = sf::dialog_rows_node(v, pick_row_h)
   v.box(fn(l) {
-    sf::style_node(l, fn() { roots_list.then(list) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
+    sf::style_node(l, fn() { roots_list().then(list) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     for s in stations {
       sf::action_box_node(l, fn() { s.name }, fn(_) {
         close()
         picker_open(src, ws, s, picked)
       }, fn(r) {
-        sf::style_node(r, fn() { pick_row.then(row) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
+        sf::style_node(r, fn() { pick_row().then(row) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
         // (the list's ground under the hand: pick_row's hovered)
         sf::hover_ground_node(r)
         sfbase::station_mark_at_node(r, fn() { s.station }, fn() { s.emoji }, fn() { s.icon }, sfbase::StationMarkAt::Row, faint=fn() { !s.online }, loc="src/sfpages/drive_dialogs.pion@stillfail")
@@ -380,7 +380,7 @@ fn picker_list_node(v : view::View, src : sfbase::Source) -> Unit {
 /// its ground under the hand out to the panel's sides as the panel's rows' are.
 fn picker_row_node(v : view::View, e : PickerEntry, name : () -> String, note : () -> String, press : () -> Unit) -> Unit {
   sf::action_box_node(v, name, fn(_) { press() }, fn(r) {
-    sf::style_node(r, fn() { picker_row_at.then(sf::panel_row_in_node(r)) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
+    sf::style_node(r, fn() { picker_row_at().then(sf::panel_row_in_node(r)) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     r.lines_up(.By(fn() { Some(if note() != "" { .Start } else { .Middle }) }), loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore
     sf::hover_ground_node(r)
     if e.git {
@@ -454,7 +454,7 @@ fn picker_where(v : view::View, src : sfbase::Source, p : sfbase::FolderPick) ->
     }
   }
   v.box(fn(line) {
-    sf::style_node(line, fn() { sf::panel_words_out_by_node(v, pick_crumb_in).then(picker_where_row) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
+    sf::style_node(line, fn() { sf::panel_words_out_by_node(v, pick_crumb_in).then(picker_where_row()) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     sfbase::station_choice_node(line, fn() { p.stations }, // (the one pressed from the press; what is under it the one shown till its home is answered)
       fn() { dialogs.picked.get() }, // (another station: at its home)
       fn(at) { picker_go(src, at, Option::None) }, title=sf::t("android-misc.files.lendOn"), label=fn(name) { sf::t("android-misc.files.lendOn") + ": " + name }, loc="src/sfpages/drive_dialogs.pion@stillfail")
@@ -483,7 +483,7 @@ fn picker_where(v : view::View, src : sfbase::Source, p : sfbase::FolderPick) ->
 /// something; on the panel's words' line, a row's room under it.
 fn picker_filter_node(v : view::View) -> Unit {
   v.box(fn(fb) {
-    sf::style_node(fb, fn() { picker_filter_at.then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
+    sf::style_node(fb, fn() { picker_filter_at().then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     sf::input_node(fb, dialogs.filter, placeholder=sf::t("web-pages.drive.pickFilter"), small=true, lead=fn(l) { sf::icon_node(l, "search", picker_search_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/drive_dialogs.pion@stillfail") |> ignore }, end=fn(e) {
       e.show(fn() { dialogs.filter.text() != "" }, at_once=true, fn(x) {
         sf::icon_button_node(x, "close", fn() { sf::t("web-pages.drive.pickClear") }, fn() { dialogs.filter.set("") }, size=picker_clear, icon_size=picker_clear_icon, loc="src/sfpages/drive_dialogs.pion@stillfail")
@@ -656,7 +656,7 @@ fn way_of(here : codec::Json) -> Array[(String, String)] {
 /// The way's look: its steps muted, the one shown in the words' colour and semibold, the chevrons subtle (way_line:
 /// those between in its … where the line is short).
 fn picker_way() -> sf::WayLook {
-  sf::WayLook::{ line: picker_trail, step: crumb_box, words: crumb_words, here: crumb_last, chevron: crumb_icon, chevron_ink: sf::theme().p.subtle }
+  sf::WayLook::{ line: picker_trail(), step: crumb_box(), words: crumb_words, here: crumb_last, chevron: crumb_icon, chevron_ink: sf::theme().p.subtle }
 }
 
 ///|

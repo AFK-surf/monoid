@@ -443,10 +443,10 @@ fn select_cross_runtime_profile(
 
 fn post_account_switch_notice(w : Option[World], db : sql_db::Db, data : String, key : String, from_label : String, to_label : String, now_ms : Int64) -> Unit {
   let lang = failover_words(w, data)
-  let said = lang.tr("station.notice.accountSwitched", [("from", from_label), ("to", to_label)])
+  let said = lang.tr("station.notice.runAccountChanged", [("was", from_label), ("now", to_label)])
   let code = station_ops::notice_code(
-    "station.notice.accountSwitched",
-    args=[("from", base_codec::json_str(from_label)), ("to", base_codec::json_str(to_label))],
+    "station.notice.runAccountChanged",
+    args=[("was", base_codec::json_str(from_label)), ("now", base_codec::json_str(to_label))],
   )
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let thread = match session_notice_thread(t, key)? { Some(id) => id; None => return Ok(false) }
@@ -572,7 +572,7 @@ fn switch_unsupported_with(
   match switch_unsupported_target(w_opt, db, owner, key, run.profile, run.tried, now_ms) {
     None => false
     Some((_from_label, next_label, next)) => {
-      let (updated, next_prompt) = match apply_account_switch(db, owner, key, run, next, now_ms) {
+      let (updated, _) = match commit_account_switch_tx(db, owner, key, run.profile, next, now_ms) {
         Some(pair) => pair
         None => return false
       }
@@ -581,9 +581,9 @@ fn switch_unsupported_with(
       if failover_needs_borrowed_handoff(w_opt, owner, key, next, text_column(updated, "runtime"), text_column(updated, "ws")) { return false }
       let _ = turn_notice_at(db, key, run.turn, "The account does not support this model. Retrying on " + next_label + ".", now_ms)
       let res = match on_start {
-        Some(cb) => cb(updated, run.turn, next_prompt, run.tried)
+        Some(cb) => cb(updated, run.turn, run.prompt, run.tried)
         None => match (w_opt, group_opt) {
-          (Some(w), Some(group)) => start_runner(w, group, engine, db, owner, updated, key, run.turn, next_prompt, false, run.tried)
+          (Some(w), Some(group)) => start_runner(w, group, engine, db, owner, updated, key, run.turn, run.prompt, false, run.tried)
           _ => Ok(())
         }
       }
@@ -734,6 +734,7 @@ fn commit_account_switch_tx(
     Err(_) => return None
   }
   told_session(owner, key)
+  owner.read_back.set(key, true)
   match next_runtime {
     Some(rt) if rt != "" => row.set("runtime", base_codec::json_str(rt))
     _ => ()
@@ -823,11 +824,17 @@ fn handle_turn_ended_failover_with(
   now_ms : Int64,
   now_mono_ms : Int64,
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
+  fail_kind~ : TurnFailKind = TurnFailKind::Other,
 ) -> Bool {
   if error_msg == "model_unsupported" || error_msg.starts_with("model_unsupported:") {
     return switch_unsupported_with(w_opt, group_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start)
   }
-  let reason = station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
+  let reason = match fail_kind {
+    TurnFailKind::ModelUnsupported => station_drivers::FailureReason::Model
+    TurnFailKind::RateLimit => station_drivers::FailureReason::RateLimit
+    TurnFailKind::Auth => station_drivers::FailureReason::Auth
+    _ => station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
+  }
   match reason {
     station_drivers::FailureReason::Model => {
       return switch_unsupported_with(w_opt, group_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start)
@@ -840,17 +847,16 @@ fn handle_turn_ended_failover_with(
           schedule_overloaded_wait(engine, owner, key, run.turn, now_ms, now_mono_ms, secs.to_int64(), "overloaded:credit_grace")
         }
         Switched(_from, _to, _next_rt, next_prof) => {
-          let (row, afresh_note) = match committed {
+          let (row, _) = match committed {
             Some(pair) => pair
             None => return false
           }
-          let next_prompt = match afresh_note { Some(note) => noted_prompt(run.prompt, note); None => run.prompt }
           owner.borrow.release_slot(key)
           if failover_needs_borrowed_handoff(w_opt, owner, key, next_prof, text_column(row, "runtime"), text_column(row, "ws")) { return false }
           let res = match on_start {
-            Some(cb) => cb(row, run.turn, next_prompt, run.tried)
+            Some(cb) => cb(row, run.turn, run.prompt, run.tried)
             None => match (w_opt, group_opt) {
-              (Some(w), Some(group)) => start_runner(w, group, engine, db, owner, row, key, run.turn, next_prompt, false, run.tried)
+              (Some(w), Some(group)) => start_runner(w, group, engine, db, owner, row, key, run.turn, run.prompt, false, run.tried)
               _ => Ok(())
             }
           }
@@ -865,14 +871,13 @@ fn handle_turn_ended_failover_with(
     station_drivers::FailureReason::Auth => {
       let turn_kind = match db.first("SELECT kind FROM turns WHERE id=?", [base_codec::json_str(run.turn)]) { Ok(Some(r)) => text_column(r, "kind"); _ => "input" }
       match auth_failure_commit(w_opt, db, owner, key, run.profile, turn_kind, error_msg, now_ms, tried=run.tried) {
-        Some((next_prof, row, afresh_note)) => {
-          let next_prompt = match afresh_note { Some(note) => noted_prompt(run.prompt, note); None => run.prompt }
+        Some((next_prof, row, _)) => {
           owner.borrow.release_slot(key)
           if failover_needs_borrowed_handoff(w_opt, owner, key, next_prof, text_column(row, "runtime"), text_column(row, "ws")) { return false }
           let res = match on_start {
-            Some(cb) => cb(row, run.turn, next_prompt, run.tried)
+            Some(cb) => cb(row, run.turn, run.prompt, run.tried)
             None => match (w_opt, group_opt) {
-              (Some(w), Some(group)) => start_runner(w, group, engine, db, owner, row, key, run.turn, next_prompt, false, run.tried)
+              (Some(w), Some(group)) => start_runner(w, group, engine, db, owner, row, key, run.turn, run.prompt, false, run.tried)
               _ => Ok(())
             }
           }

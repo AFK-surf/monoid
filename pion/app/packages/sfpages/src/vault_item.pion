@@ -298,7 +298,7 @@ fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, ins
     "content" =>
     section("web-pages.vault.content", fn(k) {
       k.box(fn(fs) {
-        sf::style_node(fs, fn() { vi_fields }, loc="src/sfpages/vault_item.pion@stillfail")
+        sf::style_node(fs, fn() { vi_fields() }, loc="src/sfpages/vault_item.pion@stillfail")
         fs.pick(fn() { settings::opened_plain(inst_id) is Some(_) }, fn(p, is_open) {
           if is_open {
             // (by key once: each field's row reads its own field, told only as that one changes)
@@ -330,7 +330,7 @@ fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, ins
           return
         }
         p.box(fn(fs) {
-          sf::style_node(fs, fn() { vi_facts }, loc="src/sfpages/vault_item.pion@stillfail")
+          sf::style_node(fs, fn() { vi_facts() }, loc="src/sfpages/vault_item.pion@stillfail")
           // (its terms' column 96 wide, or as wide as the widest of them in this language at the system's size of
           // words: words of a length known, whole)
           let term_w = fn() {
@@ -340,7 +340,7 @@ fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, ins
           }
           let fact = fn(at : view::View, term : String, value : (view::View) -> Unit) {
             at.box(fn(r) {
-              sf::style_node(r, fn() { vi_fact }, loc="src/sfpages/vault_item.pion@stillfail")
+              sf::style_node(r, fn() { vi_fact() }, loc="src/sfpages/vault_item.pion@stillfail")
               // (its term on the baseline of how it stands' first line: a Meta line beside a Ui one)
               r.lines_up_baseline(.Is(true), loc="src/sfpages/vault_item.pion@stillfail") |> ignore
               r.box(fn(t) {

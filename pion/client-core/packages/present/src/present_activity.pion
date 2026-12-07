@@ -411,51 +411,56 @@ fn act_task_of(a : base_codec::Json) -> String {
   }
 }
 
+/// Extract one transcript entry's prepared task (`station_task` `prepare`) into `out`.
+fn tasks_of_entry(e : base_codec::Json, out : Array[(String, String)]) -> Unit {
+  if act_str(e, "kind") != Some("tool_call") {
+    return
+  }
+  let tool = match act_str(e, "tool") {
+    Some(t) => t
+    None => return
+  }
+  let text = match act_str(e, "text") {
+    Some(t) => t
+    None => return
+  }
+  if tool_name(tool) != "station_task" {
+    return
+  }
+  let a = match act_args(text) {
+    Some(x) => x
+    None => return
+  }
+  if !act_is(a, "action", "prepare") {
+    return
+  }
+  let (station, key) = match (act_str(a, "station"), act_str(a, "key")) {
+    (Some(s), Some(k)) => (s, k)
+    _ => return
+  }
+  let what = act_task_of(a)
+  if what.length() == 0 {
+    return
+  }
+  let id = station + "/" + key
+  let mut found = false
+  for i in 0..<out.length() {
+    if out[i].0 == id {
+      out[i] = (id, what)
+      found = true
+    }
+  }
+  if !found {
+    out.push((id, what))
+  }
+}
+
 /// `tasksOf`: the tasks a transcript prepares on other stations (`station_task` `prepare`), by `<station>/<key>`, each
 /// once, the last said of it kept in the place it was first said.
 pub fn tasks_of(timeline : Array[base_codec::Json]) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   for e in timeline {
-    if act_str(e, "kind") != Some("tool_call") {
-      continue
-    }
-    let tool = match act_str(e, "tool") {
-      Some(t) => t
-      None => continue
-    }
-    let text = match act_str(e, "text") {
-      Some(t) => t
-      None => continue
-    }
-    if tool_name(tool) != "station_task" {
-      continue
-    }
-    let a = match act_args(text) {
-      Some(x) => x
-      None => continue
-    }
-    if !act_is(a, "action", "prepare") {
-      continue
-    }
-    let (station, key) = match (act_str(a, "station"), act_str(a, "key")) {
-      (Some(s), Some(k)) => (s, k)
-      _ => continue
-    }
-    let what = act_task_of(a)
-    if what.length() == 0 {
-      continue
-    }
-    let id = station + "/" + key
-    let mut found = false
-    for i in 0..<out.length() {
-      if out[i].0 == id {
-        out[i] = (id, what)
-        found = true
-      }
-    }
-    if !found {
-      out.push((id, what))
-    }
+    tasks_of_entry(e, out)
   }
   out
 }

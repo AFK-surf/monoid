@@ -366,43 +366,6 @@ fn cursor_of_shape(shape : String) -> view::Cursor {
 }
 
 ///|
-/// The modifiers tapped on the keys row (⌘ ⌃ ⌥ ⇧, which a phone's keyboard has not): held for the next key or
-/// character, then let go, as a phone's own shift is.
-struct HeldKeys {
-  mut mods : Int
-  told : signals::Signal[Int]
-}
-
-///|
-fn held_keys_new() -> HeldKeys {
-  HeldKeys::{ mods: 0, told: signals::signal(0) }
-}
-
-///|
-fn HeldKeys::toggle(self : HeldKeys, bit : Int) -> Unit {
-  self.mods = self.mods ^ bit
-  self.told.set(self.told.untracked() + 1)
-}
-
-///|
-/// What is held, for a key now: let go of after it.
-fn HeldKeys::take(self : HeldKeys) -> Int {
-  let m = self.mods
-  if m != 0 {
-    self.mods = 0
-    self.told.set(self.told.untracked() + 1)
-  }
-  m
-}
-
-///|
-/// What is held now, as it is told (what shows a modifier held reads it).
-fn HeldKeys::held_said(self : HeldKeys) -> Int {
-  self.told.get() |> ignore
-  self.mods
-}
-
-///|
 /// The DOM's `code` of a character typed with a modifier held (⌘ then c: KeyC); "" for one with no key of its own.
 fn code_of(ch : Char) -> String {
   let c = if ch >= 'A' && ch <= 'Z' { (ch.to_int() + 32).unsafe_to_char() } else { ch }
@@ -432,8 +395,8 @@ fn code_of(ch : Char) -> String {
 ///|
 /// Words typed (committed by the keyboard: KeyCatcher.type): lines as text, Enter between them; with a modifier held
 /// on the keys row, each character as its key with it (⌘ then c: ⌘C).
-fn type_words(send : (codec::Json) -> Unit, held : HeldKeys, words : String) -> Unit {
-  let mods = held.take()
+fn type_words(send : (codec::Json) -> Unit, held : sf::KeyPadMods, words : String) -> Unit {
+  let mods = held.consume_once()
   if mods != 0 {
     { let s = words; let n = s.length(); let mut at = 0; while at < n { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
       if ch == '\n' {

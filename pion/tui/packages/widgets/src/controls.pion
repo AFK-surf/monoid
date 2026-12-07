@@ -13,6 +13,24 @@ pub fn columns(text : String) -> Int {
   count
 }
 
+/// Truncate text to at most `max_cols` terminal cells, appending "…" when clipped.
+pub fn truncate(text : String, max_cols : Int) -> String {
+  if max_cols <= 0 { return "" }
+  if columns(text) <= max_cols { return text }
+  if max_cols == 1 { return "…" }
+  let out = StringBuilder::new()
+  let mut used = 0
+  let limit = max_cols - 1
+  for glyph in unicode_segment::graphemes(text) {
+    let w = cellbuf::width(glyph)
+    if used + w > limit { break }
+    out.write_string(glyph)
+    used = used + w
+  }
+  out.write_string("…")
+  out.to_string()
+}
+
 fn fold_ascii(glyph : String) -> String {
   if glyph.length() == 1 {
     let c = glyph.code_unit_at(0)

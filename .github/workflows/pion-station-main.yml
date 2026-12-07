@@ -13,6 +13,8 @@ on:
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/rules/packages/**"
       - "pion/base/packages/base_codec/**"
+      - "pion/plugin_registry/packages/plugin_registry/**"
+      - "pion/plugin_sdk/packages/plugin_proto/**"
       - "client/shell/**"
       - "client/Cargo.toml"
       - "client/Cargo.lock"
@@ -23,6 +25,11 @@ on:
       - "client/i18n/catalog/en/station.json"
       - "client/i18n/catalog/ja/station.json"
       - "client/i18n/catalog/ko/station.json"
+      - "client/i18n/catalog/zh/station.refused.json"
+      - "client/i18n/catalog/zh-TW/station.refused.json"
+      - "client/i18n/catalog/en/station.refused.json"
+      - "client/i18n/catalog/ja/station.refused.json"
+      - "client/i18n/catalog/ko/station.refused.json"
       - "client/i18n/brand.ts"
       - "station/native/launcher/**"
       - "station/test/sessions-host-ops.json"
@@ -150,6 +157,7 @@ jobs:
             "$RUNNER_TEMP/station-slab-rss"
           ) & p_rss=$!
           pionc run pion/station-host/tests/streams & p_st=$!
+          pionc run pion/station-host/tests/hub_rig & p_hr=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           bin_ok=1
@@ -215,6 +223,7 @@ jobs:
           wait "$p_rt" || rc=1
           wait "$p_rss" || rc=1
           wait "$p_st" || rc=1
+          wait "$p_hr" || rc=1
           if [ "$bin_ok" -eq 1 ]; then
             wait "$p_ev" || rc=1
             wait "$p_cd" || rc=1
@@ -493,15 +502,17 @@ jobs:
               pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts
               pion/station-host/tests/e2e/group-worker.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
           - shard: copies
-            pass: 5
-            files: pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
+            pass: 6
+            files: >-
+              pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
+              pion/station-host/tests/e2e/plugins-hub-sync.test.ts
           # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 3.
           # Recompute suites/pass by counting top-level test() per file or running all shards locally.
           - shard: blackbox-0
             mode: blackbox
             blackbox_shard: "0/3"
             suites: 42
-            pass: 61
+            pass: 64
           - shard: blackbox-1
             mode: blackbox
             blackbox_shard: "1/3"
@@ -510,8 +521,8 @@ jobs:
           - shard: blackbox-2
             mode: blackbox
             blackbox_shard: "2/3"
-            suites: 41
-            pass: 52
+            suites: 42
+            pass: 50
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time

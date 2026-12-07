@@ -1252,7 +1252,7 @@ pub struct MenuEnd {
 
 fn menu_end_node(into : view::View, row : view::View, e : MenuEnd, loc~ : String = "") -> Unit {
   headless::button(made_for=loc, into, fn() { e.label }, fn(_) { (e.press)() }, fn(k, _) {
-    style_node(k, fn() { menu_end_box }, in_row=true, loc="src/controls/menu_node.pion@ui")
+    style_node(k, fn() { menu_end_box() }, in_row=true, loc="src/controls/menu_node.pion@ui")
     let reveal = headless::hover_reveal(row, k, always=fn() { !pointer_rests() || (row.focused() && row.focus_shown()) })
     let way = motion::NodeWay::new(if signals::untracked(fn() { reveal.shown() }) { 1.0 } else { 0.0 })
     k.reacts(fn() { reveal.shown() }, at_start=false, fn(on) { way.go(k, if on { 1.0 } else { 0.0 }, nav_fade, loc="src/controls/menu_node.pion@ui") })
@@ -1439,7 +1439,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
             }
             if ex.end is Some(_) {
               into.box(fn(sp) { sp.grow(view::Live::Is(1.0), loc="src/controls/menu_node.pion@ui") |> ignore }, loc="src/controls/menu_node.pion@ui") |> ignore
-              into.box(fn(k) { style_node(k, fn() { menu_end_box }, in_row=true, loc="src/controls/menu_node.pion@ui") }, loc="src/controls/menu_node.pion@ui") |> ignore
+              into.box(fn(k) { style_node(k, fn() { menu_end_box() }, in_row=true, loc="src/controls/menu_node.pion@ui") }, loc="src/controls/menu_node.pion@ui") |> ignore
             }
             if check_end && item.chosen == Some(true) {
               into.box(fn(at) {

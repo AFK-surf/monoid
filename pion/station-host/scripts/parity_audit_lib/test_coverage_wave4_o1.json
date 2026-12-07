@@ -17,13 +17,18 @@
         {
           "file": "pion/station-host/host_connects/src/linux_x11_mic_parity_test.pion",
           "test": "parity(linux-mic): virtual mic demand epoch, share toggle, 9600B (100ms) backpressure drop, and 3840B chunk drain"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/linux_x11_mic_parity_test.pion",
+          "test": "parity(linux-mic): pactl load/unload ordering, rollback on source failure, JSON/text fallback, and missing-source error"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live PulseAudio pactl/pacat virtual sink/source lifecycle and linux_mic_port adapter wiring (requires running PulseAudio/PipeWire daemon)"
+        "Opening-failure rollback unload in pulse_serve_mic (unloading loaded sink when source load fails)",
+        "Live PulseAudio daemon STILLFAIL_MIC_LIVE=1 with real pactl/pacat/parecord (station/test/linux-mic.test.ts:242-264)"
       ],
-      "notes": "PulseAudio JSON/text recorder selection, exact station module cleanup, demand epoch transitions, share toggle, 9600B (100ms) backpressure cap, and 3840B chunk drain are verified; live pactl/pacat adapter lifecycle remains partial."
+      "notes": "PulseAudio JSON/text recorder selection, pactl load/unload ordering, JSON-to-text fallback, missing-source error, demand epoch transitions, share toggle, 9600B backpressure cap, and 3840B chunk drain verified; pulse_serve_mic opening-failure rollback unload and live PulseAudio daemon STILLFAIL_MIC_LIVE=1 test remain partial."
     },
     {
       "ts_file": "station/test/linux-portal.test.ts",
@@ -44,15 +49,19 @@
         {
           "file": "pion/station-host/host_connects/src/linux_x11_mic_parity_test.pion",
           "test": "parity(linux-portal): resolve_linux_display_env strips stale XAUTHORITY on DISPLAY change and isolates Wayland vs X11"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/linux_portal_parity_test.pion",
+          "test": "parity(linux-portal): DesktopFrames video() drives full consent->ready->start->picture->JPEG, input_error refusal, and LinuxNative H.264 stream"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_connects/src/desktop_linux_session.pion: added linux_access_help parity for Linux desktop failure vs pending consent."
       ],
       "missing_assertions": [
-        "Live Python portal helper subprocess consent/refusal/teardown, desktopEnvironment command adapter wiring, and LinuxNativeDesktop H264 helper spawn (requires Linux desktop session)"
+        "Live Python portal helper subprocess consent/refusal/teardown and desktopEnvironment loginctl/systemctl command wiring (requires Linux desktop session)"
       ],
-      "notes": "Logind graphical session discovery, resolve_linux_display_env stale XAUTHORITY stripping and Wayland/X11 isolation, and DesktopFrames LinuxPortal framed protocol are verified; live helper subprocesses remain partial."
+      "notes": "Logind discovery, resolve_linux_display_env, DesktopFrames LinuxPortal consent->ready->start->picture->JPEG & input_error refusal, and LinuxNative H.264 stream verified; live Linux desktop session subprocesses remain partial."
     },
     {
       "ts_file": "station/test/linux-screen-tools.test.ts",
@@ -313,15 +322,20 @@
         {
           "file": "pion/station-host/host_sessions/src/long_chat_parity_test.pion",
           "test": "parity(long-chat): compacted mid-turn in long chat steers once; unsteerable/idle injects one-shot next prompt; short chat silent"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(long-chat): mid-turn compaction steer, unsteerable one-shot prompt, short chat skip, cleared long chat"
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/{routes,codex,bridge_common,actor,session_context,turns}.pion: wired Codex item/completed contextCompaction and bridge compacted events into Request::Compacted -> handle_compacted (mid-turn steer or one-shot next-prompt injection via build_turn_prompt)"
+        "host_sessions/src/{routes,codex,bridge_common,actor,session_context,turns}.pion: wired Codex item/completed contextCompaction and bridge compacted events into Request::Compacted -> handle_compacted (mid-turn steer or one-shot next-prompt injection via build_turn_prompt)",
+        "pion/station-host/host_sessions/src/{codex,runner,session_context,actor,turns}.pion: fixed Codex id-before-notification dispatch (-32601 preserved) and strict non-empty threadId+turnId matching, Claude auto compact_boundary ingress, non-blocking try_send steer backpressure, and Written-gated long_chat_pending consumption"
       ],
       "missing_assertions": [
-        "live World/Child codex_frame wrapper invocation in pionc test (codex_handle_notification and handle_compacted are verified directly; live codex_frame(w, child, ...) requires a World/Child process)"
+        "long-chat.test.ts: live runner.pion::stream_turn / codex.pion::codex_frame process-loop ingress, post-steer next-turn suppression, auto-reminder toggle off, and input token threshold"
       ],
-      "notes": "codex_handle_notification compaction dispatch, handle_compacted mid-turn steer/next-prompt injection, and short-chat silence are verified; live codex_frame(w, child, ...) process wrapper remains partial."
+      "notes": "Real actor.pion::run + HubTestRig (suite_long_chat) covers Claude compact_boundary, Codex item/completed contextCompaction (+ -32601 id rejection), bridge compacted, non-blocking try_send steer backpressure, Written-gated pending consumption across start failure & pre-Written crash, short-chat skip, and cleared long chat; live driver process-loop wrapper, post-steer next-turn suppression, toggle-off, and input-token threshold remain partial."
     },
     {
       "ts_file": "station/test/loopback.test.ts",
@@ -757,47 +771,6 @@
         "Managed child-process server lifecycle (station/test/model-servers.test.ts:111-1157: 5-minute idle teardown, 3x crash restart backoff, memory-pressure eviction, and runner handover adoption)"
       ],
       "notes": "In-process mock HTTP probe (Ollama /api/version + /api/tags, OpenAI /v1/models, LM Studio greeting + real config file read, 302 redirect/500 error rejection, model merge), platform discovery, real loopback stalled-socket timeout, apiProviders overview projection, and Portato served-source rules verified; managed child-process server lifecycle remains partial."
-    },
-    {
-      "ts_file": "station/test/multi-account.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_drivers/src/multi_account_parity_test.pion",
-          "test": "parity(multi-account): pick_profile subset selection rotates on cap/spent, pins single profile, and selects healthy full-pool account"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/multi_account_hub_parity_test.pion",
-          "test": "parity(multi-account): configure persists profile subset, preserves subset on repick, pins single profile, and resets on null"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/multi_account_hub_parity_test.pion",
-          "test": "parity(multi-account): handle_connect_inbound local connect.bind.profiles honors normalized runtime and enabled intersection (hub.ts:3044-3057,3076)"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/multi_account_deep_parity_test.pion",
-          "test": "parity(multi-account): subset spend rotation, non-leakage to cc3, and subset/pinned/withheld session_refills_at isolation"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/multi_account_deep_parity_test.pion",
-          "test": "parity(multi-account): cross-runtime failover on spend and pre-turn exhaustion, subset/non-matching guard, and cross-runtime refillsAt"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
-          "test": "R2 top-level: deliver_pending_with + preturn_prepare_turn fails over exhausted unpinned profile before turn start"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
-          "test": "R2 top-level: resolve_due_refill honors spent, enabled:false, and ws=NULL home workspace filtering"
-        }
-      ],
-      "bugs_fixed": [
-        "pion/station-host/host_sessions/src/{configure,connects_live,model_tiers,failover,session_actions,waiting_timers,pending_turns}.pion: aligned repick/subset isolation, local connect.bind.profiles, subset/pinned/withheld session_refills_at_with_config, cross-runtime select_profile_across, and pre-turn maybe_failover_before_turn_with_config."
-      ],
-      "missing_assertions": [
-        "Live multi-station concurrent borrowed-account failover and live runner subprocess refill E2E (subset selection/rotation/non-leakage, configure subset/repick/pin/null, local connect.bind.profiles, cross-runtime spend & deliver_pending pre-turn exhaustion failover, and spent/disabled/withheld/home resolve_due_refill are covered)"
-      ],
-      "notes": "Subset selection/rotation/non-leakage, configure subset/repick/pin/null, local connect.bind.profiles, cross-runtime spend & deliver_pending pre-turn exhaustion failover, and spent/disabled/withheld/home resolve_due_refill verified; live multi-station borrowed-account concurrency E2E remains partial."
     }
   ]
 }

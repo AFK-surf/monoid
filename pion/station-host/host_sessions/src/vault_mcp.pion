@@ -96,9 +96,8 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
     Ask(caller,home,session,args,rid,done,browser) => {
       let available = fn() -> Bool { match browser { Some(browser) => browser.available(session); None => false } }
       let parsed = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }
-      let prepared = self.with_resolved_station(caller.workspace, parsed)
-      let asked = match prepared {
-        Ok(p) => self.door.ask(w,caller,home,p,browser=available)
+      let asked = match self.resolve_station_in_place(caller.workspace, parsed) {
+        Ok(_) => self.door.ask(w,caller,home,parsed,browser=available)
         Err(e) => Err(e)
       }
       answer(rid,match asked { Ok(a) => self.use_card(w,caller,a); Err(e) => Err(e) },done)

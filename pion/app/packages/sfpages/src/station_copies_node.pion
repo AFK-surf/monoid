@@ -596,7 +596,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
                 s.note(fn() { copies_s3_workspace_note(sv(), x.get().1, online_targets().length(), x.get().3) })
                 s.tail(fn(c) {
                   c.show(manager, fn(btns) {
-                    sf::style_node(btns, fn() { copies_s3_actions }, loc="src/sfpages/station_copies_node.pion@stillfail")
+                    sf::style_node(btns, fn() { copies_s3_actions() }, loc="src/sfpages/station_copies_node.pion@stillfail")
                     sf::button_node(btns, fn() { sf::t("web-pages.stations.copies.s3Edit") }, fn() {
                       let cur = signals::untracked(fn() { x.get() })
                       copies_s3_form_dialog(core, cur.2, Option::None, Some(cur.0), on_save=Some(fn(entry, shut) { apply_s3_upsert(entry, true, item_key, shut) }))
@@ -1088,7 +1088,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
               s.note(fn() { copies_s3_note(sv()) })
               s.tail(fn(c) {
                 c.box(fn(btns) {
-                  sf::style_node(btns, fn() { copies_s3_actions }, loc="src/sfpages/station_copies_node.pion@stillfail")
+                  sf::style_node(btns, fn() { copies_s3_actions() }, loc="src/sfpages/station_copies_node.pion@stillfail")
                   sf::button_node(btns, fn() { sf::t("web-pages.stations.copies.s3Edit") }, fn() {
                     copies_s3_form_dialog(core, station, signals::untracked(backup), Some(signals::untracked(fn() { x.get() })), on_saved=Some(load_history))
                   }, tone=.Ghost, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
@@ -1182,7 +1182,7 @@ pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : O
   }
   open_dialog_nodes(title, fn(v, _) {
     v.box(fn(pair) {
-      sf::style_node(pair, fn() { copies_form_pair }, loc="src/sfpages/station_copies_node.pion@stillfail")
+      sf::style_node(pair, fn() { copies_form_pair() }, loc="src/sfpages/station_copies_node.pion@stillfail")
       pair.box(fn(col) {
         col.grow(.Is(1.0), loc="src/sfpages/station_copies_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_copies_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
         sf::field_node(col, fn() { sf::t("web-pages.stations.copies.s3FieldName") }, fn(f) {
@@ -1206,7 +1206,7 @@ pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : O
       |> ignore
     }, loc="src/sfpages/station_copies_node.pion@stillfail")
     v.box(fn(pair) {
-      sf::style_node(pair, fn() { copies_form_pair }, loc="src/sfpages/station_copies_node.pion@stillfail")
+      sf::style_node(pair, fn() { copies_form_pair() }, loc="src/sfpages/station_copies_node.pion@stillfail")
       pair.box(fn(col) {
         col.grow(.Is(1.0), loc="src/sfpages/station_copies_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_copies_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
         sf::field_node(col, fn() { sf::t("web-pages.stations.copies.s3FieldRegion") }, fn(f) {
@@ -1372,7 +1372,7 @@ fn copies_generated_key_dialog(core : settings::Core, keys : Array[(String, Stri
   open_dialog_nodes(sf::t("web-pages.stations.copies.keyTitle"), fn(v, _) {
     sf::words_node(v, fn() { sf::t("web-pages.stations.copies.keyBody") }, fn() { st_memory }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
     v.box(fn(card) {
-      sf::style_node(card, fn() { copies_key_card }, loc="src/sfpages/station_copies_node.pion@stillfail")
+      sf::style_node(card, fn() { copies_key_card() }, loc="src/sfpages/station_copies_node.pion@stillfail")
       sf::words_node(card, fn() { all_text }, fn() { copies_key_words }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_copies_node.pion@stillfail")
     |> ignore

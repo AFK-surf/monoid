@@ -63,7 +63,7 @@ fn static_tag_in(b : view::View, kind : TagKind, words : () -> String, ink : () 
 /// budget's more).
 
 pub fn tag_node(tag : view::View, words : () -> String, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
-  style_node(tag, fn() { box_at(tag_kept, tag_box, tag_h, tag_words, tag.words_scale()) }, loc=loc)
+  style_node(tag, fn() { box_at(tag_kept, tag_box(), tag_h, tag_words, tag.words_scale()) }, loc=loc)
   match lead {
     Some(f) => f(tag)
     Option::None => ()

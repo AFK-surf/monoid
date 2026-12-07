@@ -19,7 +19,7 @@ pub fn page_bar_node(parent : view::View, body : (view::View) -> Unit, corners? 
   parent.box(made_for=loc, fn(row) {
     style_node(row, fn() {
       let key = theme().bars.key
-      let look = page_bar_box.then(ui::style(gap=keys_gap(size=key)))
+      let look = page_bar_box().then(ui::style(gap=keys_gap(size=key)))
       match corners {
         Some((left, right)) => {
           let base_pr = paint::capsule_in(dmax(right, tape_corner), key)
@@ -106,20 +106,20 @@ pub fn bar_field_node(parent : view::View, editing : () -> Bool, body : (view::V
   let framed = match framed { Some(v) => v, None => false }
 
   parent.box(made_for=loc, fn(room) {
-    style_node(room, fn() { if least == bar_field_least { bar_field_room } else { bar_field_room.then(ui::style(min_w=.Fixed(least))) } }, in_row=true, loc="src/controls/page_bar_node.pion@ui")
+    style_node(room, fn() { if least == bar_field_least { bar_field_room() } else { bar_field_room().then(ui::style(min_w=.Fixed(least))) } }, in_row=true, loc="src/controls/page_bar_node.pion@ui")
     room.box(fn(cap) {
       style_node(cap, fn() {
         let look = (
           if editing() {
-            bar_field_editing
+            bar_field_editing()
           } else if framed {
-            bar_field_framed
+            bar_field_framed()
           } else {
-            bar_field_box
+            bar_field_box()
           }
         ).then(ui::style(h=.Fixed(theme().bars.field)))
         if end is Some(_) {
-          look.then(bar_field_ended)
+          look.then(bar_field_ended())
         } else {
           look
         }
@@ -128,12 +128,12 @@ pub fn bar_field_node(parent : view::View, editing : () -> Bool, body : (view::V
         Option::None => body(cap)
         Some(e) => {
           cap.box(fn(w) {
-            style_node(w, fn() { bar_field_words }, in_row=true, loc="src/controls/page_bar_node.pion@ui")
+            style_node(w, fn() { bar_field_words() }, in_row=true, loc="src/controls/page_bar_node.pion@ui")
             body(w)
           }, loc="src/controls/page_bar_node.pion@ui")
           |> ignore
           cap.box(fn(k) {
-            style_node(k, fn() { bar_field_end.then(ui::style(w=ui::Len::Fixed(ui::room_least()))) }, in_row=true, loc="src/controls/page_bar_node.pion@ui")
+            style_node(k, fn() { bar_field_end().then(ui::style(w=ui::Len::Fixed(ui::room_least()))) }, in_row=true, loc="src/controls/page_bar_node.pion@ui")
             e(k)
           }, loc="src/controls/page_bar_node.pion@ui")
           |> ignore

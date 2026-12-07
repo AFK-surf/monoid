@@ -11,10 +11,10 @@ test "at the default size of words a fill chip's, a tag's and a video capsule's 
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=200.0, tree=fn(root) { root.box(fn(_b) { }, loc="src/controls/words_box_wbtest.mbt:6:74-6:95@ui") |> ignore }, loc="src/controls/words_box_wbtest.mbt:6:11-6:108@ui")
   t.draw()
   for _ in 0..<2 {
-    if !(physical_equal(chip_box_at(1.0, false), chip_box)) { panic("assertion failed at words_box_wbtest.mbt:9: expected true") }
-    if !(physical_equal(chip_box_at(1.0, true), chip_box_small)) { panic("assertion failed at words_box_wbtest.mbt:10: expected true") }
-    if !(physical_equal(box_at(tag_kept, tag_box, tag_h, tag_words, 1.0), tag_box)) { panic("assertion failed at words_box_wbtest.mbt:11: expected true") }
-    if !(physical_equal(box_at(video_capsule_kept, video_capsule_box, video_capsule_h, video_capsule_words, 1.0), video_capsule_box)) { panic("assertion failed at words_box_wbtest.mbt:12: expected true") }
+    if !(physical_equal(chip_box_at(1.0, false), chip_box())) { panic("assertion failed at words_box_wbtest.mbt:9: expected true") }
+    if !(physical_equal(chip_box_at(1.0, true), chip_box_small())) { panic("assertion failed at words_box_wbtest.mbt:10: expected true") }
+    if !(physical_equal(box_at(tag_kept, tag_box(), tag_h, tag_words, 1.0), tag_box())) { panic("assertion failed at words_box_wbtest.mbt:11: expected true") }
+    if !(physical_equal(box_at(video_capsule_kept, video_capsule_box(), video_capsule_h, video_capsule_words, 1.0), video_capsule_box())) { panic("assertion failed at words_box_wbtest.mbt:12: expected true") }
   }
 }
 
@@ -22,10 +22,10 @@ test "at the default size of words a fill chip's, a tag's and a video capsule's 
 test "at 1.3 a tag's box is another, the same one asked again; at 1 its own again" {
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=200.0, tree=fn(root) { root.box(fn(_b) { }, loc="src/controls/words_box_wbtest.mbt:23:74-23:95@ui") |> ignore }, loc="src/controls/words_box_wbtest.mbt:23:11-23:108@ui")
   t.draw()
-  let large = box_at(tag_kept, tag_box, tag_h, tag_words, 1.3)
-  if !(!physical_equal(large, tag_box)) { panic("assertion failed at words_box_wbtest.mbt:26: expected true") }
-  if !(physical_equal(box_at(tag_kept, tag_box, tag_h, tag_words, 1.3), large)) { panic("assertion failed at words_box_wbtest.mbt:27: expected true") }
-  if !(physical_equal(box_at(tag_kept, tag_box, tag_h, tag_words, 1.0), tag_box)) { panic("assertion failed at words_box_wbtest.mbt:28: expected true") }
+  let large = box_at(tag_kept, tag_box(), tag_h, tag_words, 1.3)
+  if !(!physical_equal(large, tag_box())) { panic("assertion failed at words_box_wbtest.mbt:26: expected true") }
+  if !(physical_equal(box_at(tag_kept, tag_box(), tag_h, tag_words, 1.3), large)) { panic("assertion failed at words_box_wbtest.mbt:27: expected true") }
+  if !(physical_equal(box_at(tag_kept, tag_box(), tag_h, tag_words, 1.0), tag_box())) { panic("assertion failed at words_box_wbtest.mbt:28: expected true") }
 }
 
 ///|

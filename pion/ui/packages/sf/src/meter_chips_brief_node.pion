@@ -59,7 +59,7 @@ pub fn meter_chips_brief_node(parent : view::View, meters : () -> Array[codec::J
       n
     }
     held.box(fn(r) {
-      style_node(r, fn() { meter_chips_line }, loc="src/controls/meter_chips_brief_node.pion@ui")
+      style_node(r, fn() { meter_chips_line() }, loc="src/controls/meter_chips_brief_node.pion@ui")
       // (its chips left out of it where it has not the room for all, as the old line's `drop`s)
       r.fits(.Is(true), loc="src/controls/meter_chips_brief_node.pion@ui") |> ignore
       r.each(fn() {
@@ -122,7 +122,7 @@ pub fn meter_chips_brief_node(parent : view::View, meters : () -> Array[codec::J
     }, loc="src/controls/meter_chips_brief_node.pion@ui")
     |> ignore
   })
-  style_node(line, fn() { meter_brief_room }, in_row=true, loc="src/controls/meter_chips_brief_node.pion@ui")
+  style_node(line, fn() { meter_brief_room() }, in_row=true, loc="src/controls/meter_chips_brief_node.pion@ui")
 }
 
 ///|

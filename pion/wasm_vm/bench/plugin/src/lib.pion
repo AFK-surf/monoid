@@ -1,7 +1,7 @@
 ///| Benchmark plugin for `pion/wasm_vm`: one `.wasm` with six workloads, built with
 ///|   PION_WASM_OPT=<binaryen version_125 wasm-opt> pionc build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o bench.wasm
-///| It imports nothing, so the old `viz_wasm_vm` (which only admits `mbui`/`env`
-///| imports) runs the very same binary as `pion/wasm_vm` and `wasmi`.
+///| It imports nothing, so `pion/wasm_vm` and `wasmi` run the very same binary
+///| with no host of their own.
 ///|
 ///| Result buffers are `[i32 len][bytes]`, allocated with `ptr_alloc`; the host
 ///| frees them with `pion_plugin_free`. Input buffers come from the host's

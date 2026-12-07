@@ -31,8 +31,9 @@ env:
   # Bound stalled Git HTTPS pack transfers so actions/checkout@v5 retries instead of hanging until 5m cancel (46936425596).
   GIT_HTTP_LOW_SPEED_LIMIT: '1024'
   GIT_HTTP_LOW_SPEED_TIME: '20'
-  # The parts a branch consumes, split between GitHub Linux and the Apple runners.
-  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 pdf-wasm:wasm32 shell:android-arm64 engine:android-arm64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
+  # The parts a branch consumes on Linux x64 + wasm32 (plus conditional cross/Apple lists below).
+  BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64
+  BRANCH_WIN_NATIVES: mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
   BRANCH_WIN_READER: pion-reader:win32-x64 station-pion:win32-x64
   # Windows on ARM64's station, cross-built on Linux (aarch64-pc-windows-gnullvm, zig's aarch64-windows-gnu) as x64's
   # is, its readers too: a branch that changes the station builds it all, for station-win-arm64 to run on that machine.
@@ -77,6 +78,8 @@ jobs:
       natives_harness: ${{ steps.natives.outputs.natives_harness }}
       natives_mac_runner: ${{ steps.natives.outputs.natives_mac_runner }}
       natives_mac_reader_runner: ${{ steps.natives.outputs.natives_mac_reader_runner }}
+      linux_host_matrix: ${{ steps.natives.outputs.linux_host_matrix }}
+      linux_host_readers_matrix: ${{ steps.natives.outputs.linux_host_readers_matrix }}
       linux_matrix: ${{ steps.natives.outputs.linux_matrix }}
       linux_readers_matrix: ${{ steps.natives.outputs.linux_readers_matrix }}
       missing_mac_list: ${{ steps.natives.outputs.missing_mac_list }}
@@ -142,11 +145,20 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             all=$(node scripts/native.ts missing --linux --mac)
           else
-            want="$BRANCH_NATIVES $BRANCH_WIN_READER $BRANCH_HARNESS"
+            want="$BRANCH_NATIVES $BRANCH_HARNESS"
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
-              want="$want screen-linux:linux-x64 rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
+              want="$want screen-linux:linux-x64 rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
             elif grep -qE '^(mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then
               want="$want screen-linux:linux-x64 station-pion:linux-x64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
+            fi
+            if grep -qE '^station_windows_test=true$' "$RUNNER_TEMP/plan"; then
+              want="$want shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64"
+            fi
+            if grep -qE '^release_smoke=true$' "$RUNNER_TEMP/plan"; then
+              want="$want pdf-wasm:wasm32"
+            fi
+            if grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
+              want="$want $BRANCH_MAC_SHELL_STATION"
             fi
             if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then want="$want --mac"; fi
             all=$(node scripts/native.ts missing $want)
@@ -164,20 +176,28 @@ jobs:
             missing_mac_main=""
           else
             missing_want="$BRANCH_NATIVES"
+            missing_win=""
+            missing_mac_shell_station=""
+            missing_mac_station_pion=""
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
-              missing_want="$missing_want screen-linux:linux-x64 rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_ARM64"
+              missing_want="$missing_want screen-linux:linux-x64 rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_ARM64"
               missing_win=$(pick $BRANCH_WIN_READER)
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
               missing_mac_station_pion=$(pick $BRANCH_MAC_STATION_PION)
             elif grep -qE '^(mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then
               missing_want="$missing_want screen-linux:linux-x64 station-pion:linux-x64"
-              missing_win=""
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
               missing_mac_station_pion=$(pick $BRANCH_MAC_STATION_PION)
-            else
-              missing_win=""
-              missing_mac_shell_station=""
-              missing_mac_station_pion=""
+            fi
+            if grep -qE '^station_windows_test=true$' "$RUNNER_TEMP/plan"; then
+              missing_want="$missing_want shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_ARM64"
+              [ -n "$missing_win" ] || missing_win=$(pick $BRANCH_WIN_READER)
+            fi
+            if grep -qE '^release_smoke=true$' "$RUNNER_TEMP/plan"; then
+              missing_want="$missing_want pdf-wasm:wasm32"
+            fi
+            if [ -z "$missing_mac_shell_station" ] && grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
+              missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
             fi
             missing=$(pick $missing_want)
             missing_harness=""
@@ -200,66 +220,86 @@ jobs:
             fi
           fi
           # Separate heavy independent Rust builds (shell-station and mesh) onto their own VMs so a Cargo.lock bump
-          # never compiles two 200-crate iroh trees on one 4-core runner. When shell-station:<target> is built here,
-          # defer that target's Linux readers to natives-linux-readers (stage 2) so shell-station gets the full
-          # 5-minute budget even on a cold build. When shell-station is already prebuilt, readers stay in natives-build.
+          # never compiles two 200-crate iroh trees on one 4-core runner, and separate Linux x64 + wasm32 host targets
+          # (natives-build-linux / natives-readers-linux) from cross-targets (natives-build / natives-linux-readers) so
+          # Linux check/bundle/web jobs never wait on win32/arm64/android cross-builds or the natives barrier.
+          host_matrix_entries=()
+          host_reader_entries=()
           matrix_entries=()
           reader_entries=()
           for target in $(printf '%s\n' $missing | cut -d: -f2 | sort -u); do
+            t_entries=()
+            t_readers=()
             target_parts=$(printf '%s\n' $missing | awk -F: -v target="$target" '$2 == target')
             has_shell=$(printf '%s\n' "$target_parts" | grep -x "shell-station:$target" || true)
             has_mesh=$(printf '%s\n' "$target_parts" | grep -x "mesh:$target" || true)
             has_rescue=$(printf '%s\n' "$target_parts" | grep -x "rescue:$target" || true)
             if [ -n "$has_shell" ]; then
-              matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "shell" --arg label "$target · shell" --arg parts "$has_shell" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+              t_entries+=("$(jq -cn --arg target "$target" --arg slot "shell" --arg label "$target · shell" --arg parts "$has_shell" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
               if [ -n "$has_mesh" ]; then
-                matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                t_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
               fi
               if [ -n "$has_rescue" ]; then
-                matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                t_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
               fi
               readers=$({ printf '%s\n' "$target_parts" | grep -E '^pion-reader:|^station-pion:' || true; } | xargs)
               if [ -n "$readers" ]; then
-                reader_entries+=("$(jq -cn --arg target "$target" --arg parts "$readers" '{target: $target, parts: $parts}')")
+                t_readers+=("$(jq -cn --arg target "$target" --arg parts "$readers" '{target: $target, parts: $parts}')")
               fi
               other=$({ printf '%s\n' "$target_parts" | grep -vE '^(shell-station|mesh|rescue|pion-reader|station-pion):' || true; } | xargs)
               if [ -n "$other" ]; then
-                matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "other" --arg label "$target · other" --arg parts "$other" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                t_entries+=("$(jq -cn --arg target "$target" --arg slot "other" --arg label "$target · other" --arg parts "$other" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
               fi
             elif [ -n "$has_mesh" ] || [ -n "$has_rescue" ]; then
               rest=$({ printf '%s\n' "$target_parts" | grep -vE '^(mesh|rescue):' || true; } | xargs)
               if [ -n "$has_mesh" ] && [ -n "$has_rescue" ]; then
-                matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
-                matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                t_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                t_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
                 if [ -n "$rest" ]; then
-                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
                 fi
               elif [ -n "$has_mesh" ]; then
                 if [ -n "$rest" ]; then
-                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
-                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
                 else
-                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
                 fi
               else
                 if [ -n "$rest" ]; then
-                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
-                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
                 else
-                  matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
                 fi
               fi
             else
               parts=$(printf '%s\n' "$target_parts" | xargs)
-              matrix_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$parts" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+              t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$parts" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
             fi
+            case "$target" in
+              linux-x64|wasm32)
+                host_matrix_entries+=("${t_entries[@]+"${t_entries[@]}"}")
+                host_reader_entries+=("${t_readers[@]+"${t_readers[@]}"}")
+                ;;
+              *)
+                matrix_entries+=("${t_entries[@]+"${t_entries[@]}"}")
+                reader_entries+=("${t_readers[@]+"${t_readers[@]}"}")
+                ;;
+            esac
           done
+          host_matrix=$(printf '%s\n' "${host_matrix_entries[@]+"${host_matrix_entries[@]}"}" | jq -cs '{include: .}')
+          host_readers_matrix=$(printf '%s\n' "${host_reader_entries[@]+"${host_reader_entries[@]}"}" | jq -cs '{include: .}')
           matrix=$(printf '%s\n' "${matrix_entries[@]+"${matrix_entries[@]}"}" | jq -cs '{include: .}')
           readers_matrix=$(printf '%s\n' "${reader_entries[@]+"${reader_entries[@]}"}" | jq -cs '{include: .}')
+          echo "linux_host_matrix=$host_matrix" >> "$GITHUB_OUTPUT"
+          echo "linux_host_readers_matrix=$host_readers_matrix" >> "$GITHUB_OUTPUT"
           echo "linux_matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "linux_readers_matrix=$readers_matrix" >> "$GITHUB_OUTPUT"
-          echo "missing (linux jobs): $matrix"
-          echo "missing (linux readers): $readers_matrix"
+          echo "missing (linux host jobs): $host_matrix"
+          echo "missing (linux host readers): $host_readers_matrix"
+          echo "missing (cross jobs): $matrix"
+          echo "missing (cross readers): $readers_matrix"
           for kind in mac mac_reader mac_shell_station mac_station_pion mac_main win_reader harness; do
             case "$kind" in
               mac) list=$missing_mac; list_output=missing_mac_list ;;
@@ -278,6 +318,8 @@ jobs:
           branch_manifests=()
           if [ "$GITHUB_REF" != refs/heads/main ]; then
             while IFS= read -r m; do [ -n "$m" ] && branch_manifests+=("$m"); done < <(
+              printf '%s' "$host_matrix" | jq -r '.include[] | if .slot == "default" then "natives-\(.target)" else "natives-\(.target)-\(.slot)" end'
+              printf '%s' "$host_readers_matrix" | jq -r '.include[] | "natives-\(.target)-readers"'
               printf '%s' "$matrix" | jq -r '.include[] | if .slot == "default" then "natives-\(.target)" else "natives-\(.target)-\(.slot)" end'
               printf '%s' "$readers_matrix" | jq -r '.include[] | "natives-\(.target)-readers"'
             )
@@ -344,10 +386,11 @@ jobs:
           fi
 
   # Native artifacts remain private to the branch run. Main publishes by source key.
-  natives-build:
-    name: natives-build (${{ matrix.label }})
+  # Linux x64 + wasm32 host targets run in natives-build-linux so Linux check/bundle/web jobs never wait on cross-targets.
+  natives-build-linux:
+    name: natives-build-linux (${{ matrix.label }})
     needs: plan
-    if: needs.plan.outputs.linux_matrix != '{"include":[]}'
+    if: needs.plan.outputs.linux_host_matrix != '{"include":[]}'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -355,12 +398,12 @@ jobs:
       id-token: write
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.linux_matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.linux_host_matrix) }}
     env:
       PARTS: ${{ matrix.parts }}
       TARGET: ${{ matrix.target }}
       MANIFEST: ${{ matrix.slot == 'default' && format('natives-{0}', matrix.target) || format('natives-{0}-{1}', matrix.target, matrix.slot) }}
-    steps:
+    steps: &hosted-build-steps
       - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
@@ -565,11 +608,30 @@ jobs:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
           key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/rescue/Cargo.lock') || format('{0}-{1}', github.run_id, github.run_attempt) }}
 
-  # Linux readers deferred from natives-build when shell-station was rebuilt in the same run.
-  natives-linux-readers:
-    name: natives-linux-readers (${{ matrix.target }})
-    needs: [plan, natives-build]
-    if: ${{ !cancelled() && needs.natives-build.result == 'success' && needs.plan.outputs.linux_readers_matrix != '{"include":[]}' }}
+  # Cross-platform native targets (linux-arm64, win32-x64, win32-arm64, android-arm64) run alongside natives-build-linux.
+  natives-build:
+    name: natives-build (${{ matrix.label }})
+    needs: plan
+    if: needs.plan.outputs.linux_matrix != '{"include":[]}'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # the release native-artifacts' assets, on main only
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.linux_matrix) }}
+    env:
+      PARTS: ${{ matrix.parts }}
+      TARGET: ${{ matrix.target }}
+      MANIFEST: ${{ matrix.slot == 'default' && format('natives-{0}', matrix.target) || format('natives-{0}-{1}', matrix.target, matrix.slot) }}
+    steps: *hosted-build-steps
+
+  # Linux x64 readers deferred from natives-build-linux when shell-station:linux-x64 was rebuilt in the same run.
+  natives-readers-linux:
+    name: natives-readers-linux (${{ matrix.target }})
+    needs: [plan, natives-build-linux]
+    if: ${{ !cancelled() && needs.natives-build-linux.result == 'success' && needs.plan.outputs.linux_host_readers_matrix != '{"include":[]}' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -578,11 +640,12 @@ jobs:
       id-token: write
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.linux_readers_matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.linux_host_readers_matrix) }}
     env:
       PARTS: ${{ matrix.parts }}
       MANIFEST: natives-${{ matrix.target }}-readers
       TARGET: ${{ matrix.target }}
+      STAGE1_OK: ${{ needs.natives-build-linux.result }}
     steps: &hosted-reader-steps
       - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
@@ -606,7 +669,7 @@ jobs:
           key: native-zig-cache-v1-${{ env.TARGET }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: native-zig-cache-v1-${{ env.TARGET }}-reader-
       - uses: ./.github/actions/natives
-        with: { targets: "${{ env.TARGET }}", manifests: "${{ needs.natives-build.result == 'success' && needs.plan.outputs.branch_manifests || '' }}" }
+        with: { targets: "${{ env.TARGET }}", manifests: "${{ env.STAGE1_OK == 'success' && needs.plan.outputs.branch_manifests || '' }}" }
       - id: build
         name: Build reader programs
         env:
@@ -637,17 +700,42 @@ jobs:
         timeout-minutes: 1
         with: { mode: save, slot: "natives-${{ env.TARGET }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '30' }
 
-  # Keep the single dependency and status used by the pipeline and the Windows preview.
+  # Cross-target Linux readers deferred from natives-build when shell-station was rebuilt in the same run.
+  natives-linux-readers:
+    name: natives-linux-readers (${{ matrix.target }})
+    needs: [plan, natives-build]
+    if: ${{ !cancelled() && needs.natives-build.result == 'success' && needs.plan.outputs.linux_readers_matrix != '{"include":[]}' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # the release native-artifacts' assets, on main only
+      actions: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.linux_readers_matrix) }}
+    env:
+      PARTS: ${{ matrix.parts }}
+      MANIFEST: natives-${{ matrix.target }}-readers
+      TARGET: ${{ matrix.target }}
+      STAGE1_OK: ${{ needs.natives-build.result }}
+    steps: *hosted-reader-steps
+
+  # Keep the single dependency and status used by station, natives-store, done, and the Windows preview.
   natives:
-    needs: [plan, natives-build, natives-linux-readers]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.natives-build.result != 'skipped' || needs.natives-linux-readers.result != 'skipped') }}
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.natives-build-linux.result != 'skipped' || needs.natives-readers-linux.result != 'skipped' || needs.natives-build.result != 'skipped' || needs.natives-linux-readers.result != 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - env:
+          HOST_BUILD: ${{ needs.natives-build-linux.result }}
+          HOST_READERS: ${{ needs.natives-readers-linux.result }}
           BUILD: ${{ needs.natives-build.result }}
           READERS: ${{ needs.natives-linux-readers.result }}
         run: |
+          test "$HOST_BUILD" = success || test "$HOST_BUILD" = skipped
+          test "$HOST_READERS" = success || test "$HOST_READERS" = skipped
           test "$BUILD" = success || test "$BUILD" = skipped
           test "$READERS" = success || test "$READERS" = skipped
 
@@ -665,6 +753,7 @@ jobs:
       PARTS: ${{ needs.plan.outputs.missing_win_list }}
       MANIFEST: natives-win-reader
       TARGET: win32-x64
+      STAGE1_OK: ${{ needs.natives-build.result }}
     steps: *hosted-reader-steps
 
   natives-win-reader-main:
@@ -678,11 +767,12 @@ jobs:
       PARTS: ${{ needs.plan.outputs.missing_win_list }}
       MANIFEST: natives-win-reader
       TARGET: win32-x64
+      STAGE1_OK: ${{ needs.natives-build.result }}
     steps: *hosted-reader-steps
 
   natives-harness:
-    needs: [plan, natives-build]
-    if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && needs.plan.outputs.natives_harness == 'needed' }}
+    needs: [plan, natives-build-linux]
+    if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.plan.outputs.natives_harness == 'needed' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -693,6 +783,7 @@ jobs:
       PARTS: ${{ needs.plan.outputs.missing_harness_list }}
       MANIFEST: natives-harness
       TARGET: linux-x64
+      STAGE1_OK: ${{ needs.natives-build-linux.result }}
     steps: *hosted-reader-steps
 
   # The Apple native parts (darwin-arm64, ios-arm64, ios-sim-arm64: scripts/native.ts --mac) but the Mac's reader
@@ -1119,8 +1210,8 @@ jobs:
   # carries (the native part agent-desktop) driving Notepad through the agents' computer tool, on GitHub's Windows,
   # whose runner has a signed-in person's session as a station's machine does. For a change to the station.
   ui-windows:
-    needs: [plan, natives, natives-win-reader, natives-win-reader-main]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') }}
+    needs: [plan, natives-build, natives-win-reader, natives-win-reader-main]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') }}
     runs-on: windows-2025
     timeout-minutes: 5
     defaults:
@@ -1193,8 +1284,8 @@ jobs:
   # ARM64's and needs no Visual C++ redistributable, agent-desktop.exe apart), each of its programs started from there
   # (the runner's ghostty-vt.dll found beside it, and missed without it). For a change to the station.
   station-win-arm64:
-    needs: [plan, natives]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') }}
+    needs: [plan, natives-build, natives-linux-readers]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
@@ -1289,8 +1380,8 @@ jobs:
   # The same machine's tests beside it, each set a job of its own (each job its 5 minutes: a PowerShell takes 20-30 s to
   # start there, WMI as long): agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
   station-win-arm64-tests:
-    needs: [plan, natives]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
+    needs: [plan, natives-build, natives-linux-readers]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
@@ -1357,8 +1448,8 @@ jobs:
   # that need macOS/Xcode on macos-ci only when their inputs changed (check-mac), the station's tests in slices on Linux
   # runners of their own (check-station), and the rest beside them on Linux (check-linux).
   check-base:
-    needs: [plan, natives]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) }}
+    needs: [plan, natives-build-linux, natives-readers-linux]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) }}
     runs-on: ubuntu-24.04
     # Usually under 2 minutes, all of it with Rust built anew a few: a test that hangs (one waiting on what never comes,
     # up to its 10 minutes each) held one of macos-ci's four runners for most of an hour, and every run behind it waited
@@ -1559,8 +1650,8 @@ jobs:
   # use come from the release or this run's natives job (mesh and iroh's relay for linux-x64, Android's shell and
   # engine); what passed before at the same inputs is kept in the Actions cache (scripts/check.sh, `remembered`).
   check-linux:
-    needs: [plan, natives]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) }}
+    needs: [plan, natives-build-linux, natives-readers-linux]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -1626,8 +1717,8 @@ jobs:
   # 2026-12-02: at 981 test files (138–141 per slice), seven slices hit 255–278 s on main and cut check-station (3) at
   # 5m0s with 4 files left when setup took 54 s.
   check-station:
-    needs: [plan, natives, natives-harness]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && needs.plan.outputs.station_tests == 'true' }}
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-harness]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && needs.plan.outputs.station_tests == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1664,8 +1755,8 @@ jobs:
   # web's and cloud's beside them: 180 to 250 s, then past the job's five minutes as files were added (179 files; main
   # 6045382883, 43272321433, 2026-11-12). More files: more slices (here, in `shard` and STILLFAIL_CORE_SHARD).
   check-core:
-    needs: [plan, natives, natives-harness]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && needs.plan.outputs.core_tests == 'true' }}
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-harness]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && needs.plan.outputs.core_tests == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1694,8 +1785,8 @@ jobs:
   # A branch: what main would deploy, built and bundled beside the check (not after it: the build is most of the run);
   # nothing sent, no secrets.
   bundle:
-    needs: [plan, natives]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.api == 'true' || needs.plan.outputs.static == 'true') }}
+    needs: [plan, natives-build-linux]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.api == 'true' || needs.plan.outputs.static == 'true') }}
     # On GitHub's runners, not macos-ci: a dry run of half a minute that queued there behind the builds (2026-10-16).
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1726,8 +1817,8 @@ jobs:
   # (natives-mac-reader) or changed macOS-specific startup/packaging inputs (plan.outputs.mac_build_macos), in which
   # case it runs on macos-15 to execute the Darwin bundle directly without burning hosted macOS slots on routine PRs.
   mac-build:
-    needs: [plan, natives, natives-win-reader, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.mac_build_macos == 'true' || needs.plan.outputs.release_smoke == 'true') }}
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.mac_build_macos == 'true' || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: ${{ (needs.natives-mac-reader.result == 'success' || needs.plan.outputs.mac_build_macos == 'true') && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
@@ -1836,8 +1927,8 @@ jobs:
   # (rigs ~90s, locks-moved ~160-185s on ubuntu-24.04, well within the 5-minute PR budget; full `locks` takes 303-361s
   # and stays on side.yml's 10-minute schedule.)
   check-side-core:
-    needs: [plan, natives, natives-harness]
-    if: ${{ !cancelled() && !failure() && github.ref != 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && needs.plan.outputs.side_core == 'true' }}
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-harness]
+    if: ${{ !cancelled() && !failure() && github.ref != 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && needs.plan.outputs.side_core == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1864,8 +1955,8 @@ jobs:
   # Linux x64 host_sessions unit test shard (1,150+ tests), wired directly into gate.needs so failure,
   # cancellation, or unexpected skip blocks branch merges while keeping Linux station-host under 3m.
   station-host-sessions:
-    needs: [plan, natives]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && needs.plan.outputs.station_host_sessions == 'true' }}
+    needs: [plan, natives-build-linux]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.plan.outputs.station_host_sessions == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -2109,6 +2200,7 @@ jobs:
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
           pionc run pion/station-host/tests/runtime & p_rt=$!
           pionc run pion/station-host/tests/streams & p_st=$!
+          pionc run pion/station-host/tests/hub_rig & p_hr=$!
           pionc run pion/station-host/host_connects/tests -- --terminal-hub & p_hc=$!
           pionc run pion/station-host/host_mesh/integration -- --presence-tools & p_pt=$!
           # (the release build, which refuses a binary linking anything but Apple's own: otool -L)
@@ -2117,6 +2209,7 @@ jobs:
           rc=0
           wait "$p_rt" || { echo "FAILED: tests/runtime"; rc=1; }
           wait "$p_st" || { echo "FAILED: tests/streams"; rc=1; }
+          wait "$p_hr" || { echo "FAILED: tests/hub_rig"; rc=1; }
           wait "$p_hc" || { echo "FAILED: host_connects/tests"; rc=1; }
           wait "$p_pt" || { echo "FAILED: host_mesh presence tools"; rc=1; }
           wait "$p_bin" || { echo "FAILED: build host_main"; rc=1; }
@@ -2132,7 +2225,7 @@ jobs:
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-core, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-core, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
     if: always() && github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -2220,8 +2313,8 @@ jobs:
   # pion/app/TOOLCHAIN, binaryen's wasm-opt and esbuild, the web CAS pion-ui.yml keeps, and scripts/assets reading the
   # Pion asset packages; zero MoonBit/pnpm).
   mbui-web:
-    needs: [plan, natives]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true') || needs.plan.outputs.release_smoke == 'true') }}
+    needs: [plan, natives-build-linux]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true') || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -2238,11 +2331,13 @@ jobs:
             client/pdf-wasm
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules
       - uses: ./.github/actions/node
       - uses: ./.github/actions/natives
+        with: { targets: wasm32, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - id: pin
         run: |
           sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
@@ -2367,9 +2462,9 @@ jobs:
         with: { name: "mbui-web-${{ github.sha }}", path: web/public/mbui, retention-days: 7 }
 
   static:
-    needs: [plan, natives, api, mbui-web]
+    needs: [plan, natives-build-linux, api, mbui-web]
     # After the API (a page may need what it adds), or without it when it did not change.
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && needs.mbui-web.result == 'success' && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true' && contains(fromJSON('["success","skipped"]'), needs.api.result)) || needs.plan.outputs.release_smoke == 'true') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.mbui-web.result == 'success' && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true' && contains(fromJSON('["success","skipped"]'), needs.api.result)) || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: ubuntu-24.04
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: 5
@@ -2381,6 +2476,7 @@ jobs:
       - run: bash scripts/git-history.sh main # __BUILD__/build.json count and website/build.mjs origin/main release notes without full blob history
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
+        with: { targets: wasm32, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       # (the app's page, each of the web app's pages: the app as mbui-web built it, which deploy.py takes as it is. Asked again once when
       # GitHub's artifact service is not reached: macos-ci's connection to it reset, the web's deploy failed with the page
       # there, 2026-10-31, 41207363758)
@@ -2545,8 +2641,8 @@ jobs:
 
   # TUI builds go straight to the shared releases bucket. Only the signed feed is published after all three.
   tui-linux:
-    needs: [plan, natives]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.tui == 'true' && contains(fromJSON('["success","skipped"]'), needs.natives.result) }}
+    needs: [plan, natives-build-linux, natives-build]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.tui == 'true' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -2668,8 +2764,8 @@ jobs:
   # Kotlin one, on the same core, identity and key, updating an installed beta in place), on android/beta/latest.json,
   # monoid's beta's with it; stable.yml's android builds the stable one so.
   android:
-    needs: [plan, natives]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.android_beta == 'true' }}
+    needs: [plan, natives-build]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.android_beta == 'true' }}
     runs-on: [self-hosted, macos-ci]
     outputs:
       hand: ${{ steps.hand.outputs.key }}
@@ -4435,7 +4531,7 @@ jobs:
   # How long this run took against its budget (scripts/ci-time.ts): in the run's summary, and a warning when over. A
   # station's watch reads the same of every run and has an agent find why one went over.
   timing:
-    needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, check-core, check-side-core, bundle, mac-build, mbui-web, api, static, monoid-api, monoid-static, monoid-desktop, monoid-desktop-put, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-updater-win, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done, tui-linux, tui-mac, tui-put]
+    needs: [plan, natives-build-linux, natives-readers-linux, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, check-core, check-side-core, bundle, mac-build, mbui-web, api, static, monoid-api, monoid-static, monoid-desktop, monoid-desktop-put, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-updater-win, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done, tui-linux, tui-mac, tui-put]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

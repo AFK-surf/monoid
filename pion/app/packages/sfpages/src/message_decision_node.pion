@@ -97,7 +97,7 @@ fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNod
     match (asks, core) {
       (Alone, _) =>
       p.box(fn(b) {
-        sf::style_node(b, fn() { decision_box }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        sf::style_node(b, fn() { decision_box() }, loc="src/sfpages/message_decision_node.pion@stillfail")
         ask_dismiss_node(b, src, here, fn() { m().seq }, fn() { m().asked }, fn() { false }, fn() { true }, false)
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
@@ -127,7 +127,7 @@ fn decision_login_node(v : view::View, src : sfbase::Source, here : MessageNodeH
     (sfbase::card_login_station(here.station, other), id)
   }
   v.box(fn(b) {
-    sf::style_node(b, fn() { decision_box }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    sf::style_node(b, fn() { decision_box() }, loc="src/sfpages/message_decision_node.pion@stillfail")
     // (who is to finish it goes with the card as the login ends, as the old view's does (decision.mbt): not left over
     // its line till the post is settled)
     let ended = fn() {
@@ -175,10 +175,10 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
   // 2026-11-09). What the open side shows does not ask again whether it is settled: it leaves as it was at the press.
   v.box(fn(rooms) {
     // (its place across all of it: the pick's place is stretched across, each side laid as the rooms were)
-    sf::style_node(rooms, fn() { under_post_room }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    sf::style_node(rooms, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
     ends_on_way(rooms, settled)
     rooms.pick(settled, leave=msg_part_leave_ms, fn(side, is_settled) {
-      sf::style_node(side, fn() { decision_rooms }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      sf::style_node(side, fn() { decision_rooms() }, loc="src/sfpages/message_decision_node.pion@stillfail")
       if !is_settled {
         // (what it shows as it was while open, held so as it leaves: the press settles the message, and what the open
         // side reads of it (who decides, its options, whether it is asked, 忽略) is not read again till it is gone, so it
@@ -195,9 +195,9 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
           }
         }
         side.box(fn(s) {
-          sf::style_node(s, fn() { under_post_room }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          sf::style_node(s, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
           s.box(fn(b) {
-            sf::style_node(b, fn() { decision_box }, loc="src/sfpages/message_decision_node.pion@stillfail")
+            sf::style_node(b, fn() { decision_box() }, loc="src/sfpages/message_decision_node.pion@stillfail")
             // (who decides)
             b.show(fn() { (match open_m().card { Option::Some(at) if ((match at.assignee_text { Some(_) => true, _ => false })) => true, _ => false }) }, fn(w) {
               sf::words_node(w, fn() {
@@ -236,7 +236,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
             match core {
               Some(core) =>
               b.show(fn() { vault() != "" }, fn(a) {
-                sf::style_node(a, fn() { vault_actions_room }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                sf::style_node(a, fn() { vault_actions_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
                 a.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
                 settings::vault_actions_node(a, core, fn() { settings::workspace_of(here.station) }, vault, fn() {
                   mine_to_node(here, collections::opt_map(open_m().card, fn(c) { c.assignee }).unwrap_or(""))
@@ -253,19 +253,19 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
       } else {
         // (in their place: how it went, where the core says it)
         side.show(fn() { outcome() is Some(_) }, fn(s) {
-          sf::style_node(s, fn() { under_post_room }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          sf::style_node(s, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
           s.pick(fn() { decision_choices(m()).length() > 0 }, fn(o, with_options) {
             let words = fn() { outcome().unwrap_or("") }
             if with_options {
               o.box(fn(r) {
-                sf::style_node(r, fn() { outcome_room }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                sf::style_node(r, fn() { outcome_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
                 sf::ask_history_trigger_node(r, fn() { [text::span(words())] }, fn() { settled_line }, sf::ui_theme().leading(settled_leading).unwrap_or(settled_line_h), fn(from) { decision_history(m, from) }, loc="src/sfpages/message_decision_node.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/message_decision_node.pion@stillfail")
               |> ignore
             } else {
               o.box(fn(r) {
-                sf::style_node(r, fn() { outcome_room }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                sf::style_node(r, fn() { outcome_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
                 sf::words_node(r, words, fn() { settled_line }, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
               }, loc="src/sfpages/message_decision_node.pion@stillfail")
               |> ignore
@@ -364,7 +364,7 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
     }
   }
   // (as wide as what it says, as wide as where it is at most)
-  sf::style_node(v, fn() { options_room }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  sf::style_node(v, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
   sf::options_card_node(v, fn() { collections::arr_map(list(), fn(o) { (o.label, o.detail, o.recommended) }) }, fn() { !settled() }, busy, chosen=chosen, wide=true, on_pick=fn(i) {
     let now = signals::untracked(m)
     guard decision_thread(here) is Some(thread) && collections::arr_get(signals::untracked(list), i) is Some(o) else { return }
@@ -399,7 +399,7 @@ fn decision_reply_reset() -> Unit {
 /// `v`, its room. Who may answer and when are the options' (decision_rooms_node shows it only where the chat's thread
 /// can be sent to); once the core says it is settled, how it went comes in its place.
 fn decision_reply_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message) -> Unit {
-  sf::style_node(v, fn() { options_room }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  sf::style_node(v, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
   // (as wide as an agent's card that is written on in a chat may be, 560, never wider than where it is: as wide all the
   // while what is written in it grows; on the ground a post's options' card is on, under the post as they are)
   v.box(fn(r) {
@@ -491,7 +491,7 @@ fn ask_dismiss_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
   }
   let live = fn() { shown() && !resolved() }
   v.show(shown, fn(s) {
-    sf::style_node(s, fn() { if lead { under_post_room_lead } else { under_post_room } }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    sf::style_node(s, fn() { if lead { under_post_room_lead() } else { under_post_room() } }, loc="src/sfpages/message_decision_node.pion@stillfail")
     // (忽略 as wide as its words at the start, not drawn across the column)
     s.lines_up(.Is(Some(.Start)), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
     sf::action_box_node(s, fn() { sf::t("web-main.chat.asks.dismiss") }, disabled=fn() { !live() }, fn(_) {
@@ -499,7 +499,7 @@ fn ask_dismiss_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         let_go(src, here, signals::untracked(seq))
       }
     }, fn(b) {
-      sf::style_node(b, fn() { dismiss_room }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      sf::style_node(b, fn() { dismiss_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
       let hot = fn() { live() && sf::hovered_node(b) }
       b.box(fn(w) {
         let style = fn() { if hot() { dismiss_words_hot } else { dismiss_words } }
@@ -559,7 +559,7 @@ fn chat_state_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
       p.box(fn(s) {
         chat_state_line_node(s, words, lead, rest) |> ignore
         s.show(fn() { ask() is Some(_) }, fn(d) {
-          sf::style_node(d, fn() { decision_box }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          sf::style_node(d, fn() { decision_box() }, loc="src/sfpages/message_decision_node.pion@stillfail")
           ask_dismiss_node(d, src, here, fn() { ask().unwrap_or(0.0) }, fn() { true }, fn() { false }, fn() { true }, false)
         }, loc="src/sfpages/message_decision_node.pion@stillfail")
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -579,7 +579,7 @@ fn need_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // width is no motion)
   sf::ask_line_card_node(v, fn() { (here.width)() <= chat_narrow_w }, fn(card, stacked) {
     card.box(fn(w) {
-      sf::style_node(w, fn() { need_card_words }, in_row=!stacked, loc="src/sfpages/message_decision_node.pion@stillfail")
+      sf::style_node(w, fn() { need_card_words() }, in_row=!stacked, loc="src/sfpages/message_decision_node.pion@stillfail")
       w.says(.By(fn() { Some(view::said(view::Role::Text, label=words())) }), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
       // (the bell where an option's number is, in the middle of its disc: concentric with the row's corner as it is)
       sf::ask_line_mark_node(w, fn(m) { lead_icon_node(m, "need", fn() { sf::theme().p.text }, centred=true) }, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -594,7 +594,7 @@ fn need_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     // (忽略 the library's button ending the row, concentric with its end corner)
     card.show(fn() { decision_thread(here) is Some(_) }, fn(e) {
       if stacked {
-        sf::style_node(e, fn() { need_card_actions }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        sf::style_node(e, fn() { need_card_actions() }, loc="src/sfpages/message_decision_node.pion@stillfail")
       }
       sf::ask_line_button_node(e, fn() { sf::t("web-main.chat.asks.dismiss") }, state_icon, fn() {
         match decision_thread(here) {
@@ -629,7 +629,7 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
   let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
   let head = fn(b : view::View) { sf::dmax(meta_line(b), chooser_h(b)) }
   v.box(fn(card) {
-    sf::style_node(card, fn() { cache_cold_card }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    sf::style_node(card, fn() { cache_cold_card() }, loc="src/sfpages/message_decision_node.pion@stillfail")
     let end_pad = fn() { sf::dmax(4.0, paint::capsule_in(sf::row_corner, head(card))) }
     let start_pad = fn() { paint::capsule_in(sf::row_corner, sf::theme().items.mark) }
     card
@@ -763,7 +763,7 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
     }
   }
   v.box(fn(card) {
-    sf::style_node(card, fn() { move_failed_card }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    sf::style_node(card, fn() { move_failed_card() }, loc="src/sfpages/message_decision_node.pion@stillfail")
     let end_pad = fn() { sf::dmax(4.0, paint::capsule_in(sf::row_corner, head(card))) }
     let start_pad = fn() { paint::capsule_in(sf::row_corner, sf::theme().items.mark) }
     card
@@ -849,7 +849,7 @@ fn chat_archived_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
   let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
   let line_h = fn(b : view::View) { sf::dmax(meta_line(b), sf::theme().items.mark) }
   v.box(fn(card) {
-    sf::style_node(card, fn() { cache_cold_card }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    sf::style_node(card, fn() { cache_cold_card() }, loc="src/sfpages/message_decision_node.pion@stillfail")
     let pad_in = fn() { paint::capsule_in(sf::row_corner, sf::theme().items.mark) }
     card
     .radius(.Is(sf::row_corner), loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -924,7 +924,7 @@ fn chat_feedback_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
     }
   }
   v.box(fn(card) {
-    sf::style_node(card, fn() { cache_cold_card }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    sf::style_node(card, fn() { cache_cold_card() }, loc="src/sfpages/message_decision_node.pion@stillfail")
     let end_pad = fn() { sf::dmax(4.0, paint::capsule_in(sf::row_corner, head(card))) }
     let start_pad = fn() { paint::capsule_in(sf::row_corner, sf::theme().items.mark) }
     card

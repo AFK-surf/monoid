@@ -24,7 +24,7 @@ let MAX_OUTGOING_EXCHANGES : Int = MAX_EXCHANGES - MAX_INCOMING_EXCHANGES
 let MAX_NORMAL_OUTGOING : Int = MAX_OUTGOING_EXCHANGES - 8
 let MAX_NORMAL_PER_PEER : Int = 4
 // What keeps the stations level by itself (locks, persons' logs and bodies, ways, marks, the mesh's directory, the
-// memory) goes on with this many exchanges a station at most, apart from the ordinary ones: as a station comes on the
+// memory, the plugins) goes on with this many exchanges a station at most, apart from the ordinary ones: as a station comes on the
 // mesh every one of them asks at once, and a person's or an agent's request (a move, a login, a task) must never find
 // its station's ordinary slots taken by them.
 let MAX_BACKGROUND_PER_PEER : Int = 2
@@ -385,7 +385,7 @@ fn PeerTransport::new() -> PeerTransport {
 // What keeps the stations level by itself, asked again after a backoff when refused: never in the ordinary slots.
 fn background_peer_method(method : String) -> Bool {
   method.starts_with("lock.") || method.starts_with("memory.") || method.starts_with("ways.") || method.starts_with("stationMarks.") ||
-  method == "meshScopes.exchange" || method == "meshRelays.exchange" || method == "sched.policy"
+  method == "meshScopes.exchange" || method == "meshRelays.exchange" || method == "sched.policy" || method.starts_with("plugin.")
 }
 
 fn priority_peer_method(method : String) -> Bool {
@@ -676,9 +676,8 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   if !self.net.below_capacity(id,priority,background=background) { return Err((PEER_TRANSPORT_BUSY,true)) }
   let env=station_mesh::PeerRequestEnvelope::{workspace:ws,request:request,has_bytes:has_bytes}
   let head=match station_mesh::encode_peer_request(env,true) { Ok(b) => b; Err(e) => return Err((e,false)) }
-  let ips : Array[String]=[]
-  match base_codec::json_get(peer,"ips") { Some(Arr(values)) => { for v in values { match v { Str(s) => ips.push(s); _ => () } } }; _ => () }
-  if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => { for s in xs { ips.push(s) } }; None => () } }
+  let mut ips = collect_peer_ips(store, wanted, id, secs)
+  if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => ips = filter_peer_ips(xs); None => () } }
   let addr=self.dial_addr(ws,id,secs)
   let q=exchange_for(id,ws,head,body,listed,Some(answer),-1L,Connect,now+(if listed.is_some() { LIST_MS } else { CONNECT_MS }))
   q.method=method

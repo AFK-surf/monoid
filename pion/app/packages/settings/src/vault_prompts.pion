@@ -142,16 +142,16 @@ fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
     let item_count = count(rv, "vaultItems")
     let is_ws_vault = text(rv, "vaultScope") == "workspace"
     v.box(fn(col) {
-      sf::style_node(col, fn() { key_ask_column }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+      sf::style_node(col, fn() { key_ask_column() }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
       // Prominent verification card at top of body: variable-length device name & verification code stand out clearly
       // for careful human inspection rather than wrapping inside the header title.
       if has_info {
         col.box(fn(info) {
-          sf::style_node(info, fn() { key_ask_info.then(sf::panel_card_out_node(info)) }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+          sf::style_node(info, fn() { key_ask_info().then(sf::panel_card_out_node(info)) }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
           info.radius(.Is(sf::quiet_card_corner), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
           if device_text != "" {
             info.box(fn(block) {
-              sf::style_node(block, fn() { key_ask_field }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+              sf::style_node(block, fn() { key_ask_field() }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
               sf::words_node(block, fn() { tr("web-pages.vault.promptDevice") }, fn() { key_ask_label }, loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
               sf::words_node(block, fn() { device_text }, fn() { key_ask_device }, loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
             }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
@@ -159,10 +159,10 @@ fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
           }
           if dev_code != "" {
             info.box(fn(block) {
-              sf::style_node(block, fn() { key_ask_field }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+              sf::style_node(block, fn() { key_ask_field() }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
               sf::words_node(block, fn() { tr("web-pages.vault.promptDeviceCode") }, fn() { key_ask_label }, loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
               block.box(fn(code_line) {
-                sf::style_node(code_line, fn() { key_ask_line }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+                sf::style_node(code_line, fn() { key_ask_line() }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
                 code_line
                 .words_runs(.By(fn() { [text::span(dev_code, mono=true, bold=true, color=sf::theme().p.text)] }), look=ui::style_words(key_ask_code), loc="src/sfapp/settings/vault_prompts.pion@stillfail")
                 |> ignore
@@ -185,7 +185,7 @@ fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
               }
             }
             info.box(fn(line) {
-              sf::style_node(line, fn() { key_ask_kv }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+              sf::style_node(line, fn() { key_ask_kv() }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
               line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
               sf::words_node(line, fn() { tr("web-pages.vault.promptOwner") }, fn() { key_ask_kv_key }, loc="src/sfapp/settings/vault_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
               sf::words_node(line, owner_text, fn() { key_ask_kv_val }, loc="src/sfapp/settings/vault_prompts.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/vault_prompts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
@@ -194,7 +194,7 @@ fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
           }
           if at_text != "" {
             info.box(fn(line) {
-              sf::style_node(line, fn() { key_ask_kv }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+              sf::style_node(line, fn() { key_ask_kv() }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
               line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
               sf::words_node(line, fn() { tr("web-pages.vault.promptAskedAt") }, fn() { key_ask_kv_key }, loc="src/sfapp/settings/vault_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
               sf::words_node(line, fn() { at_text }, fn() { key_ask_kv_val }, loc="src/sfapp/settings/vault_prompts.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/vault_prompts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
@@ -209,7 +209,7 @@ fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
       }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
       |> ignore
       col.box(fn(scope_) {
-        sf::style_node(scope_, fn() { key_ask_scope }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+        sf::style_node(scope_, fn() { key_ask_scope() }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
         sf::words_node(scope_, fn() { text(rv, "workspaceName") + " · " + text(rv, "vaultName") }, fn() { key_ask_where }, loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
         sf::words_node(scope_, fn() {
           match (is_ws_vault, has_items) {

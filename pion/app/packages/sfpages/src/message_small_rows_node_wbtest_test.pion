@@ -123,7 +123,7 @@ test "the line under a message waiting for a runtime: a red mark while it is mis
   let b = signals::signal(small_rows_install("missing"))
   let t = small_rows_new(390.0, fn(v, tips) {
     v.box(fn(m) {
-      sf::style_node(m, fn() { mine_column }, loc="src/sfpages/message_small_rows_node_wbtest.mbt:124:7-124:46@stillfail")
+      sf::style_node(m, fn() { mine_column() }, loc="src/sfpages/message_small_rows_node_wbtest.mbt:124:7-124:46@stillfail")
       blocked_line_node(m, src, tips, fn() { "st" }, fn() { b.get() }) |> ignore
     }, loc="src/sfpages/message_small_rows_node_wbtest.mbt:123:5-126:7@stillfail")
     |> ignore
@@ -159,7 +159,7 @@ test "the line under a message waiting for a runtime: a red mark while it is mis
 test "the line under a message its agents have yet to take: a small spinner and its words at the column's end" {
   let t = small_rows_new(390.0, fn(v, _) {
     v.box(fn(m) {
-      sf::style_node(m, fn() { mine_column }, loc="src/sfpages/message_small_rows_node_wbtest.mbt:160:7-160:46@stillfail")
+      sf::style_node(m, fn() { mine_column() }, loc="src/sfpages/message_small_rows_node_wbtest.mbt:160:7-160:46@stillfail")
       agent_waiting_node(m) |> ignore
     }, loc="src/sfpages/message_small_rows_node_wbtest.mbt:159:5-162:7@stillfail")
     |> ignore
@@ -181,7 +181,7 @@ test "正在发送 shows sending_shows_ms after it was sent, not before; a line 
     since.set(v.cause_at())
     v.show(fn() { on.get() }, fn(s) {
       s.box(fn(m) {
-        sf::style_node(m, fn() { mine_column }, loc="src/sfpages/message_small_rows_node_wbtest.mbt:182:9-182:48@stillfail")
+        sf::style_node(m, fn() { mine_column() }, loc="src/sfpages/message_small_rows_node_wbtest.mbt:182:9-182:48@stillfail")
         sending_line_node(m, fn() { sf::t("web-main.chat.sending") }, fn() { Option::None }, fn() { since.get() }, fn() {
           flying.get()
         })

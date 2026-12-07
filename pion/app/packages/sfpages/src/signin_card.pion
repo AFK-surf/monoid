@@ -466,7 +466,7 @@ fn signin_manual_open(core : settings::Core, station : String, ask : sfbase::Sig
     pv.reacts(fn() { r.choices.get().is_empty() || !still() || !signin_manual_waits(id) || signin_cards_here.get(id).unwrap_or(0) == 0 || signin_bitwarden_held(core, station, id) != SignInHeld::Fresh }, fn(gone) { if gone { close() } })
   }, from=.Unanchored, foot=fn(f, close) {
     f.show(fn() { chosen.get() is Some(_) }, fn(row) {
-      sf::style_node(row, fn() { signin_confirm_foot }, in_row=true)
+      sf::style_node(row, fn() { signin_confirm_foot() }, in_row=true)
       sf::foot_part_node(row)
       sf::button_node(row, fn() { sf::t("android-misc.signin.pickAgain") }, fn() { chosen.set(Option::None) }, tone=.Ghost) |> ignore
       sf::button_node(row, fn() { sf::t("android-misc.signin.confirmFill") }, fn() {
@@ -1113,7 +1113,7 @@ fn signin_person_words(ask : sfbase::SignInAsk) -> String {
 fn signin_choice_box() -> ui::Style {
   let h = sf::button_height()
   let padx = sf::card_pad - sf::card_foot_in(h)
-  signin_choice_base.then(ui::style(h=.Fixed(h), pl=sf::room_of(padx), pr=sf::room_of(padx)))
+  signin_choice_base().then(ui::style(h=.Fixed(h), pl=sf::room_of(padx), pr=sf::room_of(padx)))
 }
 
 ///|

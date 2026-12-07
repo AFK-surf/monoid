@@ -111,7 +111,7 @@ fn side_bar_look_node(on_tape : Bool) -> ui::Style {
   } else {
     let over = sf::window_keys_bar_over_now()
     let bar_h = ui::Space::px(.S11) + over
-    side_bar_look.then(ui::style(h=.Fixed(bar_h), pt=sf::room_of(over), pr=sf::room_of(sf::window_end_in(side_bar_end, roots=ui::tree_corner_roots_now()))))
+    side_bar_look().then(ui::style(h=.Fixed(bar_h), pt=sf::room_of(over), pr=sf::room_of(sf::window_end_in(side_bar_end, roots=ui::tree_corner_roots_now()))))
   }
 }
 
@@ -234,7 +234,7 @@ fn side_mark_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
       .Maker(maker, runtime) => sf::maker_mark_node(m, maker, runtime, side_tab_mark_side, loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
       SideMark::Dot(job) =>
       m.box(fn(d) {
-        sf::style_node(d, fn() { side_tab_mark }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
+        sf::style_node(d, fn() { side_tab_mark() }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
         let job_held = sfbase::topic_value_held(src, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
         jobs_pop_dot(d, fn() { settings::text(job_held.get(), "tone") })
       }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
@@ -447,7 +447,7 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
 /// The one tab of a panel of its own on the tape as its title in `n` (side_title's): its mark and its name as the page's
 /// bar has its title, read out a heading; what closes the panel at the bar's end the only close.
 fn side_title_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], tab : () -> String) -> Unit {
-  sf::style_node(n, fn() { side_title_row }, in_row=true, loc="src/sfdesk/panel_bar_node.pion@stillfail")
+  sf::style_node(n, fn() { side_title_row() }, in_row=true, loc="src/sfdesk/panel_bar_node.pion@stillfail")
   n.says(.By(fn() { Some(view::said(.Heading, label=side_tab_names(src, r, view(), tab()).0)) }), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
   n.pick(tab, at_once=true, fn(m, tab) {
     m.row(.Is(true), loc="src/sfdesk/panel_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/panel_bar_node.pion@stillfail").gap(.Is(8.0), loc="src/sfdesk/panel_bar_node.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/panel_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore

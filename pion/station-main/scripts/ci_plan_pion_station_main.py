@@ -85,6 +85,13 @@ SHARED_STATION_PREFIXES = (
     "pion/base/packages/base_codec/",
 )
 
+# Packages only the station host links (host_plugins): a change runs the host's jobs, as its own source does; their
+# tests run in their own workspace's workflow.
+HOST_ONLY_SHARED_PREFIXES = (
+    "pion/plugin_registry/packages/plugin_registry/",
+    "pion/plugin_sdk/packages/plugin_proto/",
+)
+
 SHELL_NATIVE_PREFIXES = (
     "client/shell/",
     "libs/mesh-transport/",
@@ -105,6 +112,11 @@ STATION_I18N_EXACT = frozenset({
     "client/i18n/catalog/en/station.json",
     "client/i18n/catalog/ja/station.json",
     "client/i18n/catalog/ko/station.json",
+    "client/i18n/catalog/zh/station.refused.json",
+    "client/i18n/catalog/zh-TW/station.refused.json",
+    "client/i18n/catalog/en/station.refused.json",
+    "client/i18n/catalog/ja/station.refused.json",
+    "client/i18n/catalog/ko/station.refused.json",
     "client/i18n/brand.ts",
 })
 
@@ -230,6 +242,12 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
             out["main_unit"] = True
             if not is_test_source(p):
                 out["test_harness"] = True
+                for k in HOST_RUNTIME_KEYS:
+                    out[k] = True
+            continue
+
+        if p.startswith(HOST_ONLY_SHARED_PREFIXES):
+            if not is_test_source(p):
                 for k in HOST_RUNTIME_KEYS:
                     out[k] = True
             continue

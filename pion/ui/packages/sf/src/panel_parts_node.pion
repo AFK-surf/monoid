@@ -252,7 +252,7 @@ fn panel_in_of(v : view::View) -> PanelIn {
 
 pub fn panel_group_node(parent : view::View, label : () -> String, body : (view::View) -> Unit, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(g) {
-    style_node(g, fn() { panel_group_box }, loc="src/controls/panel_parts_node.pion@ui")
+    style_node(g, fn() { panel_group_box() }, loc="src/controls/panel_parts_node.pion@ui")
     g.show(fn() { label() != "" }, fn(l) { panel_label_in(l, label, lead?=lead, loc=loc) }, loc="src/controls/panel_parts_node.pion@ui")
     body(g)
   }, loc="src/controls/panel_parts_node.pion@ui")
@@ -272,11 +272,11 @@ pub fn panel_heading_node(parent : view::View, label : () -> String, loc~ : Stri
 fn panel_label_in(l : view::View, label : () -> String, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   // (on the panel's words' line, whatever presents it: its rows', its switches' and its notes'; a row's padding in
   // outside a panel)
-  style_node(l, fn() { panel_label_at.then(panel_words_in_or_node(l, text_in)) }, loc="src/controls/panel_parts_node.pion@ui")
+  style_node(l, fn() { panel_label_at().then(panel_words_in_or_node(l, text_in)) }, loc="src/controls/panel_parts_node.pion@ui")
   match lead {
     Some(draw) =>
     l.box(made_for=loc, fn(r) {
-      style_node(r, fn() { panel_label_led }, loc="src/controls/panel_parts_node.pion@ui")
+      style_node(r, fn() { panel_label_led() }, loc="src/controls/panel_parts_node.pion@ui")
       draw(r)
       words_node(r, label, fn() { panel_note_words }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
     }, loc="src/controls/panel_parts_node.pion@ui")
@@ -311,14 +311,14 @@ fn panel_drawer_out(at : PanelIn) -> Double {
 pub fn panel_row_last_node(v : view::View) -> ui::Style {
   match v.lent(panel_in_lent) {
     Some(p) if panel_drawer_out(p) > 0.0 => ui::style(mb=room(-panel_drawer_out(p) * (p.round_foot)()))
-    _ => no_card_out
+    _ => no_card_out()
   }
 }
 
 pub fn panel_note_node(parent : view::View, words : () -> String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(n) {
     // (on the panel's words' line, as its label and its rows' words are)
-    style_node(n, fn() { panel_text_box.then(panel_words_in_or_node(n, text_in)) }, loc="src/controls/panel_parts_node.pion@ui")
+    style_node(n, fn() { panel_text_box().then(panel_words_in_or_node(n, text_in)) }, loc="src/controls/panel_parts_node.pion@ui")
     words_node(n, words, fn() { panel_note_words }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
   }, loc="src/controls/panel_parts_node.pion@ui")
   |> ignore
@@ -476,7 +476,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
       dialog_row_corner
     }
     if foot is Some(_) {
-      style_node(r, fn() { menu_row_capsule }, loc="src/controls/panel_parts_node.pion@ui")
+      style_node(r, fn() { menu_row_capsule() }, loc="src/controls/panel_parts_node.pion@ui")
     } else {
       r.radius(.Is(corner), loc="src/controls/panel_parts_node.pion@ui") |> ignore
     }
@@ -532,7 +532,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     match face {
       Some((face_size, fill)) =>
       r.box(fn(col) {
-        style_node(col, fn() { panel_row_face.then(ui::style(w=.Fixed(dmax(face_size, panel_row_icon_w + words_at() - face_in())))) }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
+        style_node(col, fn() { panel_row_face().then(ui::style(w=.Fixed(dmax(face_size, panel_row_icon_w + words_at() - face_in())))) }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
         if top_face {
           col
           .height(.By(fn() {
@@ -552,7 +552,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
         icon_node(col, "", menu_item_icon, .By(fn() { if danger { t().p.red } else { t().p.muted } }), name_now=icon, loc="src/controls/panel_parts_node.pion@ui")
         |> ignore
       } else {
-        style_node(col, fn() { panel_row_icon }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
+        style_node(col, fn() { panel_row_icon() }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
         icon_node(col, "", panel_icon, .By(fn() { t().p.muted }), name_now=icon, loc="src/controls/panel_parts_node.pion@ui") |> ignore
       }
     }, loc="src/controls/panel_parts_node.pion@ui")
@@ -717,7 +717,7 @@ pub fn panel_switch_row_node(parent : view::View, title : () -> String, on : () 
   }
   parent.box(made_for=loc, fn(r) {
     // (the row as tall as a row at least, what it holds in its middle; in that, the switch on the title's first line)
-    style_node(r, fn() { pg_said_row_square.then(ui::style(min_h=.Fixed(theme().items.least))).then(panel_row_in_node(r)) }, loc="src/controls/panel_parts_node.pion@ui")
+    style_node(r, fn() { pg_said_row_square().then(ui::style(min_h=.Fixed(theme().items.least))).then(panel_row_in_node(r)) }, loc="src/controls/panel_parts_node.pion@ui")
     r.box(fn(line) {
       line
       .grow(.Is(1.0), loc="src/controls/panel_parts_node.pion@ui")
@@ -753,17 +753,17 @@ pub fn panel_head_node(parent : view::View, title : () -> String, end? : (view::
       Some(f) => {
         style_node(h, fn() {
           let r = menu_row_reach(theme().rows.pick)
-          panel_head_line.then(ui::style(mt=room(-r), mr=room(-r)))
+          panel_head_line().then(ui::style(mt=room(-r), mr=room(-r)))
         }, loc="src/controls/panel_parts_node.pion@ui")
         words_node(h, title, fn() { panel_title }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
         h.box(fn(e) {
-          style_node(e, fn() { panel_head_end }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
+          style_node(e, fn() { panel_head_end() }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
           f(e)
         }, loc="src/controls/panel_parts_node.pion@ui")
         |> ignore
       }
       Option::None => {
-        style_node(h, fn() { panel_head_box }, loc="src/controls/panel_parts_node.pion@ui")
+        style_node(h, fn() { panel_head_box() }, loc="src/controls/panel_parts_node.pion@ui")
         words_node(h, title, fn() { panel_title }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
       }
     }

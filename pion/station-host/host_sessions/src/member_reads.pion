@@ -1,3 +1,4 @@
+import "station_ops"
 import "base_codec"
 import "builders_core"
 import "host_connects"
@@ -64,11 +65,10 @@ fn member_read_view_at(db : sql_db::Db, data : String, names : Map[String, Strin
     Some(body) => reader_serve::changed_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang, body.to_bytes(), client_runtimes(heads))
     None => reader_serve::route_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang)
   }
+  match routed_refusal(routed) { Some(r) => return Some(r); None => () }
   let (op, args) = match routed {
     Read(op, args) => (op, args)
-    Missing(m) => return Some(said(404, m))
-    Refuse(status, m) => return Some(said(status, m))
-    Not => return None
+    _ => return None
   }
   let fields = match args { Obj(fs) => fs; _ => return None }
   Some(answer_read_at(db, data, names, lang, op, fields, now_ms, cancel=cancel))
@@ -113,7 +113,7 @@ pub fn answer_read_at_with_cancel(
   // (a read refused for what it needs is asked again once that is brought on, as read/pool.ts `saidRead` does)
   for _ in 0..<4 {
     if host_runtime::cancelled(cancel) {
-      return said(503, "read cancelled")
+      return generic(503, "read cancelled")
     }
     signals = readops_core::ReadSignals::new()
     got = db.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[reader_data::ReadResult, readops_core::ReadError] {
@@ -132,14 +132,14 @@ pub fn answer_read_at_with_cancel(
         match active_read_index_builder_for(path) {
           Some(b) => match b.prepare_recent_chat(ws_opt, home_opt, cancel) {
             Ok(_) => continue
-            Err(e) if e == "read cancelled" => return said(503, "read cancelled")
+            Err(e) if e == "read cancelled" => return generic(503, "read cancelled")
             Err(e) => { got = Err(readops_core::ReadError::Refused(503, e)); break }
           }
           None => {
             if !legacy_edits_handover_ready() { got = Err(readops_core::ReadError::Refused(503, m)); break }
             let mut ready = false
             for _ in 0..<4096 {
-              if host_runtime::cancelled(cancel) { return said(503, "read cancelled") }
+              if host_runtime::cancelled(cancel) { return generic(503, "read cancelled") }
               match step_recent_chat_key(db, recent_chat_scope_key(ws_opt, home_opt).slice(KEY_RECENT_CHAT_PREFIX.length(), recent_chat_scope_key(ws_opt, home_opt).length())) {
                 Ok(true) => { ready = true; break }
                 Ok(false) => ()
@@ -156,7 +156,7 @@ pub fn answer_read_at_with_cancel(
         match active_read_index_builder_for(path) {
           Some(b) => match b.prepare_outflow_chats(scopes, cancel) {
             Ok(_) => continue
-            Err(e) if e == "read cancelled" => return said(503, "read cancelled")
+            Err(e) if e == "read cancelled" => return generic(503, "read cancelled")
             Err(e) => { got = Err(readops_core::ReadError::App(e)); break }
           }
           None => {
@@ -165,7 +165,7 @@ pub fn answer_read_at_with_cancel(
             for sc in scopes {
               let mut ready = false
               for _ in 0..<4096 {
-                if host_runtime::cancelled(cancel) { return said(503, "read cancelled") }
+                if host_runtime::cancelled(cancel) { return generic(503, "read cancelled") }
                 match step_outflow_chats(db, sc) {
                   Ok(true) => { ready = true; break }
                   Ok(false) => ()
@@ -188,7 +188,7 @@ pub fn answer_read_at_with_cancel(
             }
             match prep {
               Ok(_) => continue
-              Err(e) if e == "read cancelled" => return said(503, "read cancelled")
+              Err(e) if e == "read cancelled" => return generic(503, "read cancelled")
               Err(e) => { got = Err(readops_core::ReadError::App(e)); break }
             }
           }
@@ -208,8 +208,27 @@ pub fn answer_read_at_with_cancel(
   match got {
     Ok(reader_data::ReadResult::PreSerialized(text)) => reply(200, text)
     Ok(reader_data::ReadResult::JsonVal(j)) => reply(200, sql_db::stringify_json(j))
-    Err(readops_core::ReadError::Refused(status, m)) => said(status, m)
-    Err(e) => said(500, readops_core::read_error_message(e))
+    Err(e) => read_refusal(e)
+  }
+}
+
+// What the reader refused a route with: a chat that is not there is `chat.gone` and a request the reader will not take
+// (`request too large`, `held: …`) is generic, as the Node routes say them; `Read` and `Not` are no refusal.
+fn routed_refusal(routed : reader_serve::Route) -> Option[host_http::Reply] {
+  match routed {
+    Missing(m) => Some(coded(404, m, "station.refused.chat.gone"))
+    Refuse(status, m) => Some(generic(status, m))
+    _ => None
+  }
+}
+
+// What a read that failed answers: a refusal the reader coded keeps its status and its code (the catch-all would make
+// it a 500), any other failure says its words alone.
+fn read_refusal(e : readops_core::ReadError) -> host_http::Reply {
+  match e {
+    readops_core::ReadError::Refused(status, m) => said(status, m)
+    readops_core::ReadError::RefusedCoded(status, m, c) => reply(status, station_ops::refusal_body(m, Some(c)))
+    _ => said(500, readops_core::read_error_message(e))
   }
 }
 
@@ -412,7 +431,7 @@ fn unseen_path(db : sql_db::Db, viewer : host_mesh::Viewer, method : String, pat
     }
     _ => return None
   }
-  if method == "GET" || method == "HEAD" { return Some(said(404, why)) }
+  if method == "GET" || method == "HEAD" { return Some(coded(404, why, "station.refused.chat.gone")) }
   for key in keys {
     match db.first("SELECT h.station,h.ws,h.thread,h.there FROM handed_over h JOIN sessions s ON s.key=h.session WHERE h.session=?1 AND s.ws LIKE 'handed:%'", [base_codec::json_str(key)]) {
       Ok(Some(h)) if sees_ws(viewer, sql_db::row_val(h, "ws")) => {
@@ -422,7 +441,7 @@ fn unseen_path(db : sql_db::Db, viewer : host_mesh::Viewer, method : String, pat
       _ => ()
     }
   }
-  Some(said(404, why))
+  Some(coded(404, why, "station.refused.chat.gone"))
 }
 
 // seen.ts `threadSeen`, of a thread here: one of its sessions is the viewer's (one with none: the home workspace's).

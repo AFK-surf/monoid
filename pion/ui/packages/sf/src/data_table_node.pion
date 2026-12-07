@@ -211,11 +211,11 @@ pub fn sort_head_button_node(parent : view::View, label : () -> String, sort_key
   action_box_node(loc=loc, parent, btn_label, fn(_) { on_sort(sort_key) }, fn(btn) {
     style_node(btn, fn() {
       if plain {
-        if align is ColAlign::End { dt_sort_btn_plain_end } else { dt_sort_btn_plain_start }
+        if align is ColAlign::End { dt_sort_btn_plain_end() } else { dt_sort_btn_plain_start() }
       } else if align is ColAlign::End {
-        dt_sort_btn_card_end
+        dt_sort_btn_card_end()
       } else {
-        dt_sort_btn_card_start
+        dt_sort_btn_card_start()
       }
     }, in_row=true, loc="src/controls/data_table_node.pion@ui")
     btn.shrink(.Is(1.0), loc="src/controls/data_table_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/data_table_node.pion@ui") |> ignore
@@ -393,9 +393,9 @@ pub fn data_table_node(parent : view::View, build : (DataTableScope) -> Unit, su
             hdr.shrink(view::Live::Is(0.0), loc="src/controls/data_table_node.pion@ui") |> ignore
             style_node(hdr, fn() {
               if is_card {
-                dt_head_row_card.then(ui::style(min_h=ui::Len::Fixed(dt_head_card_min_h + card_ends)))
+                dt_head_row_card().then(ui::style(min_h=ui::Len::Fixed(dt_head_card_min_h + card_ends)))
               } else {
-                dt_head_row_plain
+                dt_head_row_plain()
               }
             }, loc="src/controls/data_table_node.pion@ui")
             if is_card {
@@ -409,7 +409,7 @@ pub fn data_table_node(parent : view::View, build : (DataTableScope) -> Unit, su
             if is_card {
               div.padding(view::Live::Is((card_pad_x, 0.0, card_pad_x, 4.0)), loc="src/controls/data_table_node.pion@ui") |> ignore
             } else {
-              style_node(div, fn() { dt_head_rule_plain }, loc="src/controls/data_table_node.pion@ui")
+              style_node(div, fn() { dt_head_rule_plain() }, loc="src/controls/data_table_node.pion@ui")
             }
             div.box(fn(ln) { style_node(ln, fn() { rule_line }, loc="src/controls/data_table_node.pion@ui") }, loc="src/controls/data_table_node.pion@ui") |> ignore
           }, loc="src/controls/data_table_node.pion@ui")
@@ -491,9 +491,9 @@ pub fn data_table_node(parent : view::View, build : (DataTableScope) -> Unit, su
               tb.row(loc=body_loc, slot, fn(rv, gr) {
                 style_node(rv, fn() {
                   if is_card {
-                    dt_body_row_card.then(ui::style(min_h=.Fixed(theme().items.least)))
+                    dt_body_row_card().then(ui::style(min_h=.Fixed(theme().items.least)))
                   } else {
-                    dt_body_row_plain
+                    dt_body_row_plain()
                   }
                 }, loc="src/controls/data_table_node.pion@ui")
                 if is_card {

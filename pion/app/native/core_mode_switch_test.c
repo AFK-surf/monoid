@@ -126,27 +126,37 @@ static void test_format(void) {
 
 static void test_decide(void) {
   int forced = -1;
-  /* a beta's default: Pion, `pending` written first */
+  /* both channels' default: Hermes, nothing written */
   const char *d = fresh_dir();
-  assert(core_mode_decide(d, "8123", 1, NULL, &forced) == CORE_ENGINE_PION && forced == 0);
+  assert(core_mode_decide(d, "8123", 1, NULL, &forced) == CORE_ENGINE_TS && forced == 0);
+  assert(!file_exists(d));
+  assert(core_mode_decide(d, "8123", 0, NULL, &forced) == CORE_ENGINE_TS && forced == 0);
+  assert(!file_exists(d));
+  /* a beta upgrade from a build that left `want=default` falls straight back to Hermes (and clears any stale pending) */
+  put(d, CORE_WANT_DEFAULT, 1, "", CORE_REASON_NONE, 0);
+  assert(core_mode_decide(d, "8124", 1, NULL, &forced) == CORE_ENGINE_TS && forced == 0);
   core_mode_state s = kept(d);
-  assert(s.pending == 1 && strcmp(s.pending_ver, "8123") == 0 && s.want == CORE_WANT_DEFAULT && s.fallback_ver[0] == '\0');
-  /* the process died before healthy: the next falls back for this build (crash), the person to be told */
+  assert(s.want == CORE_WANT_DEFAULT && s.pending == 0 && s.fallback_ver[0] == '\0');
+
+  /* switched on by the person (`want=pion`): Pion, `pending` written first */
+  d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_decide(d, "8123", 1, NULL, &forced) == CORE_ENGINE_PION && forced == 0);
+  s = kept(d);
+  assert(s.pending == 1 && strcmp(s.pending_ver, "8123") == 0 && s.want == CORE_WANT_PION && s.fallback_ver[0] == '\0');
+  /* the process died before healthy: the next falls back for this build (crash), switch shown off, person to be told */
   assert(core_mode_decide(d, "8123", 1, NULL, &forced) == CORE_ENGINE_TS);
   s = kept(d);
   assert(s.pending == 0 && strcmp(s.fallback_ver, "8123") == 0 && s.fallback_reason == CORE_REASON_CRASH && s.notice_shown == 0);
-  assert(s.want == CORE_WANT_DEFAULT);
-  /* this build stays on Hermes, and writes nothing */
+  assert(s.want == CORE_WANT_TS);
+  /* this build and a newer build stay on Hermes until turned on again, writing nothing */
   assert(core_mode_decide(d, "8123", 1, NULL, NULL) == CORE_ENGINE_TS);
+  assert(core_mode_decide(d, "8124", 1, NULL, NULL) == CORE_ENGINE_TS);
   assert(kept(d).pending == 0);
-  /* a new build of a beta tries again */
-  assert(core_mode_decide(d, "8124", 1, NULL, NULL) == CORE_ENGINE_PION);
-  s = kept(d);
-  assert(s.pending == 1 && strcmp(s.pending_ver, "8124") == 0 && strcmp(s.fallback_ver, "8123") == 0);
 
   /* 8123's Pion core died, then the app was updated to 8124 before it started again: 8124 tries, never blamed */
   d = fresh_dir();
-  put(d, CORE_WANT_DEFAULT, 1, "", CORE_REASON_NONE, 0);
+  put(d, CORE_WANT_PION, 1, "", CORE_REASON_NONE, 0);
   {
     core_mode_state p = kept(d);
     snprintf(p.pending_ver, sizeof p.pending_ver, "8123");
@@ -157,15 +167,12 @@ static void test_decide(void) {
   assert(s.pending == 1 && strcmp(s.pending_ver, "8124") == 0 && s.fallback_ver[0] == '\0' && s.fallback_reason == CORE_REASON_NONE);
   /* (a `pending` kept before its build was: taken as this build's) */
   d = fresh_dir();
-  put_raw(d, "want=default\npending=1\nfallback_ver=\nfallback_reason=none\nnotice_shown=0\n");
+  put_raw(d, "want=pion\npending=1\nfallback_ver=\nfallback_reason=none\nnotice_shown=0\n");
   assert(core_mode_decide(d, "8124", 1, NULL, NULL) == CORE_ENGINE_TS);
   assert(kept(d).fallback_reason == CORE_REASON_CRASH);
 
-  /* stable's default: Hermes, nothing written */
+  /* stable opted in (`want=pion`): Pion; its crash turns the switch off, and a new build stays off */
   d = fresh_dir();
-  assert(core_mode_decide(d, "8123", 0, NULL, NULL) == CORE_ENGINE_TS);
-  assert(!file_exists(d));
-  /* switched on by the person: Pion; its crash turns the switch off (shown off), and a new build stays off */
   put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_decide(d, "8123", 0, NULL, NULL) == CORE_ENGINE_PION);
   assert(core_mode_decide(d, "8123", 0, NULL, NULL) == CORE_ENGINE_TS);
@@ -187,15 +194,16 @@ static void test_decide(void) {
   assert(core_mode_decide(d, "8124", 0, "pion", NULL) == CORE_ENGINE_PION);
   /* (anything else is no override) */
   d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_decide(d, "8123", 1, "", &forced) == CORE_ENGINE_PION && forced == 0);
 
-  /* a file this did not write: Hermes this time, the defaults kept in its place, then the default again */
+  /* a file this did not write: Hermes this time, the defaults kept in its place, then default (Hermes) again */
   d = fresh_dir();
   put_raw(d, "garbage without equals\n");
   assert(core_mode_decide(d, "8123", 1, NULL, NULL) == CORE_ENGINE_TS);
   s = kept(d);
   assert(s.want == CORE_WANT_DEFAULT && s.pending == 0);
-  assert(core_mode_decide(d, "8123", 1, NULL, NULL) == CORE_ENGINE_PION);
+  assert(core_mode_decide(d, "8123", 1, NULL, NULL) == CORE_ENGINE_TS);
 
   /* no directory, no build, a build's name that cannot be kept: Hermes */
   assert(core_mode_decide(NULL, "8123", 1, NULL, NULL) == CORE_ENGINE_TS);
@@ -208,10 +216,11 @@ static void test_decide(void) {
   /* a directory that refuses writes: `pending` cannot be kept, so Hermes (never a Pion core no crash would be seen of) */
   if (geteuid() != 0) {
     d = fresh_dir();
+    put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
     assert(chmod(d, 0500) == 0);
     assert(core_mode_decide(d, "8123", 1, NULL, NULL) == CORE_ENGINE_TS);
-    assert(!file_exists(d));
     assert(chmod(d, 0700) == 0);
+    assert(kept(d).pending == 0);
     /* (a missing directory is the same) */
     char gone[600];
     snprintf(gone, sizeof gone, "%s/missing/core", g_base);
@@ -223,6 +232,7 @@ static void test_watchdog(void) {
   /* 8 s with no `boot_ready` while in front: a hang, this build falls back */
   new_process();
   const char *d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
   assert(core_mode_rt_engine() == CORE_ENGINE_PION);
   assert(core_mode_rt_tick(0) == -1); /* (nothing armed yet) */
@@ -246,6 +256,7 @@ static void test_watchdog(void) {
   /* behind when its 8 s are up: counted again from then, a hang only once in front */
   new_process();
   d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
   core_mode_rt_pion_started(1);
   g_front = 0;
@@ -260,7 +271,7 @@ static void test_watchdog(void) {
   /* boot_ready, then 10 s alive: healthy, `pending` and an older build's fallback cleared */
   new_process();
   d = fresh_dir();
-  put(d, CORE_WANT_DEFAULT, 0, "8122", CORE_REASON_CRASH, 1);
+  put(d, CORE_WANT_PION, 0, "8122", CORE_REASON_CRASH, 1);
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
   core_mode_rt_pion_started(1);
   g_now = 3000;
@@ -293,6 +304,7 @@ static void test_watchdog(void) {
   /* a push's core (not the app's: nothing armed) stopped cleanly: no fallback after, however long it ran */
   new_process();
   d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
   core_mode_rt_pion_started(0);
   assert(core_mode_rt_tick(60000) == -1);
@@ -314,6 +326,7 @@ static void test_watchdog(void) {
   /* the app's quick exit before boot_ready: stopped cleanly, no hang counted after */
   new_process();
   d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
   core_mode_rt_pion_started(1);
   g_now = 1000;
@@ -325,6 +338,7 @@ static void test_watchdog(void) {
   /* boot_ready said before the app's start was seen: counted from the start */
   new_process();
   d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
   core_mode_rt_boot_ready();
   g_now = 500;
@@ -356,9 +370,10 @@ static void test_watchdog(void) {
 }
 
 static void test_switch(void) {
-  /* a beta's default, on and running Pion */
+  /* opted in (`want=pion`), on and running Pion */
   new_process();
   const char *d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
   assert(core_mode_rt_status() == (CORE_MODE_SUPPORTED | CORE_MODE_ACTIVE_PION | CORE_MODE_ON));
   char buf[128];
@@ -373,7 +388,7 @@ static void test_switch(void) {
   /* fallen back: shown with its notice once, its reason and build said; the notice seen, kept so */
   new_process();
   d = fresh_dir();
-  put(d, CORE_WANT_DEFAULT, 1, "", CORE_REASON_NONE, 0);
+  put(d, CORE_WANT_PION, 1, "", CORE_REASON_NONE, 0);
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_TS);
   assert(core_mode_rt_status() == (CORE_MODE_SUPPORTED | CORE_MODE_FELL_BACK | CORE_MODE_NOTICE));
   assert(core_mode_rt_fallback(buf, sizeof buf) > 0);
@@ -390,13 +405,15 @@ static void test_switch(void) {
   new_process();
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
 
-  /* stable, off by default; switched on */
-  new_process();
-  d = fresh_dir();
-  assert(core_mode_rt_choose(d, "8123", 0, NULL) == CORE_ENGINE_TS);
-  assert(core_mode_rt_status() == CORE_MODE_SUPPORTED);
-  assert(core_mode_rt_set(1) == 0);
-  assert(core_mode_rt_status() == (CORE_MODE_SUPPORTED | CORE_MODE_ON));
+  /* beta and stable both off by default; switched on */
+  for (int beta = 0; beta <= 1; beta++) {
+    new_process();
+    d = fresh_dir();
+    assert(core_mode_rt_choose(d, "8123", beta, NULL) == CORE_ENGINE_TS);
+    assert(core_mode_rt_status() == CORE_MODE_SUPPORTED);
+    assert(core_mode_rt_set(1) == 0);
+    assert(core_mode_rt_status() == (CORE_MODE_SUPPORTED | CORE_MODE_ON));
+  }
 
   /* a kept file that cannot be read: the switch is not written over it */
   new_process();
@@ -426,6 +443,7 @@ static void test_switch(void) {
 static void test_off_killed_on(void) {
   new_process();
   const char *d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
   core_mode_rt_pion_started(1);
   g_now = 2000;
@@ -462,6 +480,7 @@ static void test_off_killed_on(void) {
    * no notice (no toast while Pion runs); the next process, on Hermes, does */
   new_process();
   d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
   core_mode_rt_pion_started(1);
   assert(core_mode_rt_tick(8000) == -1);
@@ -477,6 +496,7 @@ static void test_thread(void) {
   core_mode_rt_reset();
   core_mode_rt_test_clock(NULL);
   const char *d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
   core_mode_rt_pion_started(1);
   core_mode_rt_boot_ready();
@@ -486,6 +506,7 @@ static void test_thread(void) {
   assert(s.fallback_ver[0] == '\0');
   /* done (a fatal here): the thread goes of itself, detached, and the reset after joins nothing */
   d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
   core_mode_rt_pion_started(1);
   core_mode_rt_fatal();

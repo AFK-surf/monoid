@@ -312,6 +312,7 @@ fn ClientCore::transcript_keep_step(
     Some(n) => Some(n - store::transcript_bytes(self.db, st, key))
     None => None
   }
+  self.transcripts.timelines.remove(k)
   store::transcript_evict(self.db, st, key)
   self.transcript_room_evicted_loaded()
   self.transcripts.room.evicted.set(k, true)

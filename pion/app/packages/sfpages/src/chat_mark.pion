@@ -88,7 +88,7 @@ fn lead_lit(f : Double) -> Double {
 ///|
 /// The line led by an icon: its words begin where a marked title's do, using the same gap for either native input.
 fn state_lead_line() -> ui::Style {
-  state_lead_line_base.then(ui::style(gap=sf::theme().chat_list.head.base.gap.unwrap_or(.S0)))
+  state_lead_line_base().then(ui::style(gap=sf::theme().chat_list.head.base.gap.unwrap_or(.S0)))
 }
 
 ///|

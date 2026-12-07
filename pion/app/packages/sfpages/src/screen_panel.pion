@@ -15,8 +15,8 @@ import "view"
 // pressed, its figures under the round trip, 复制诊断), 控制中心 (a round button, or one of the bar's tools), what can be
 // done with the view and how its picture is asked (screen_center_node.mbt: 全屏, pasting, sending files, the sound, the
 // trackpad; 画质, 帧率, 缩放, 分辨率; 连接, 断开), and 按键 by the keyboard: 组合键 (the keys a phone has none of, or its own
-// system would keep: ⌘Tab, Alt+Tab, the Windows key…), F1–F12 and the keys the keys row has not. Each opens through the
-// library's presenters: a sheet from a phone's foot, a small panel beside its button with keyboard and mouse; what this
+// system would keep: ⌘Tab, Alt+Tab, the Windows key…), F1–F12 and the keys the keys row has not, with touch a tray over
+// the stage's foot (screen_keys_tray_node.pion). Each other opens through the library's presenters: a sheet from a phone's foot, a small panel beside its button with keyboard and mouse; what this
 // page opened is one at a time, its own (screen_panel_toggle).
 
 ///|
@@ -40,11 +40,46 @@ fn combos_for(os : String) -> Array[Combo] {
   let c = fn(name : String, keys : String, key : String, code : String, mods : Int, icon : String) -> Combo {
     Combo::{ name: sf::t(name), keys: keys, key: key, code: code, mods: mods, icon: icon }
   }
-  let low = utf16::to_lower(os)
-  if low.starts_with("mac") || low.starts_with("darwin") {
+  if combos_mac(os) {
     [c("web-pages.screen.combo.switchApp", "⌘ Tab", "Tab", "Tab", mod_meta, "view-columns"), c("web-pages.screen.combo.spotlight", "⌘ Space", " ", "Space", mod_meta, "search"), c("web-pages.screen.combo.missionControl", "⌃ ↑", "ArrowUp", "ArrowUp", mod_ctrl, "boxes"), c("web-pages.screen.combo.forceQuit", "⌘ ⌥ Esc", "Escape", "Escape", mod_meta | mod_alt, "stop"), c("web-pages.screen.combo.quit", "⌘ Q", "q", "KeyQ", mod_meta, "close"), c("web-pages.screen.combo.screenshot", "⌘ ⇧ 4", "4", "Digit4", mod_meta | mod_shift, "camera")]
   } else {
     [c("web-pages.screen.combo.start", "Win", "Meta", "MetaLeft", 0, "boxes"), c("web-pages.screen.combo.switchWindow", "Alt Tab", "Tab", "Tab", mod_alt, "view-columns"), c("web-pages.screen.combo.desktop", "Win D", "d", "KeyD", mod_meta, "monitor"), c("web-pages.screen.combo.taskManager", "Ctrl Shift Esc", "Escape", "Escape", mod_ctrl | mod_shift, "chart"), c("web-pages.screen.combo.close", "Alt F4", "F4", "F4", mod_alt, "close"), c("web-pages.screen.combo.snip", "Win Shift S", "s", "KeyS", mod_meta | mod_shift, "camera")]
+  }
+}
+
+///|
+/// Whether a station's system (combos_for's `os`) has a Mac's keys.
+fn combos_mac(os : String) -> Bool {
+  let low = utf16::to_lower(os)
+  low.starts_with("mac") || low.starts_with("darwin")
+}
+
+///|
+/// What is done to words and what is chosen in any app (复制, 粘贴, 撤销…), as combos_for's: a Mac's with ⌘, else Ctrl.
+fn combos_edit_for(os : String) -> Array[Combo] {
+  let mac = combos_mac(os)
+  let c = fn(name : String, key : String, code : String, icon : String) -> Combo {
+    Combo::{ name: sf::t(name), keys: (if mac { "⌘ " } else { "Ctrl " }) + utf16::to_upper(key), key: key, code: code, mods: if mac { mod_meta } else { mod_ctrl }, icon: icon }
+  }
+  let redo = if mac {
+    Combo::{ name: sf::t("web-pages.screen.combo.redo"), keys: "⌘ ⇧ Z", key: "z", code: "KeyZ", mods: mod_meta | mod_shift, icon: "redo" }
+  } else {
+    c("web-pages.screen.combo.redo", "y", "KeyY", "redo")
+  }
+  [c("web-pages.screen.combo.copy", "c", "KeyC", "copy"), c("web-pages.screen.combo.paste", "v", "KeyV", "paste"), c("web-pages.screen.combo.undo", "z", "KeyZ", "retry"), redo, c("web-pages.screen.combo.selectAll", "a", "KeyA", "select-all"), c("web-pages.screen.combo.find", "f", "KeyF", "search")]
+}
+
+///|
+/// What is done to an app's windows and tabs, as combos_for's; a Mac's has 锁屏 where the others have 最大化 (Windows takes
+/// no Win+L that is not its own keyboard's).
+fn combos_window_for(os : String) -> Array[Combo] {
+  let c = fn(name : String, keys : String, key : String, code : String, mods : Int, icon : String) -> Combo {
+    Combo::{ name: sf::t("web-pages.screen.combo." + name), keys: keys, key: key, code: code, mods: mods, icon: icon }
+  }
+  if combos_mac(os) {
+    [c("newTab", "⌘ T", "t", "KeyT", mod_meta, "plus"), c("closeTab", "⌘ W", "w", "KeyW", mod_meta, "close"), c("nextWindow", "⌘ `", "`", "Backquote", mod_meta, "key-swap"), c("minimize", "⌘ M", "m", "KeyM", mod_meta, "minus"), c("reload", "⌘ R", "r", "KeyR", mod_meta, "refresh"), c("lock", "⌃ ⌘ Q", "q", "KeyQ", mod_ctrl | mod_meta, "shield-check")]
+  } else {
+    [c("newTab", "Ctrl T", "t", "KeyT", mod_ctrl, "plus"), c("closeTab", "Ctrl W", "w", "KeyW", mod_ctrl, "close"), c("nextWindow", "Alt Esc", "Escape", "Escape", mod_alt, "key-swap"), c("minimize", "Win ↓", "ArrowDown", "ArrowDown", mod_meta, "minus"), c("reload", "Ctrl R", "r", "KeyR", mod_ctrl, "refresh"), c("maximize", "Win ↑", "ArrowUp", "ArrowUp", mod_meta, "square")]
   }
 }
 
@@ -364,8 +399,8 @@ fn screen_panel_side() -> view::Side {
 /// Three bars (signal_bars') as nodes in `parent`, as the round trip's `level` is now.
 fn signal_bars_node(parent : view::View, level : () -> String) -> Unit {
   parent.box(fn(row) {
-    sf::style_node(row, fn() { bars_row }, in_row=true, loc="src/sfpages/screen_panel.pion@stillfail")
-    for i, bar in [bar_low, bar_mid, bar_high] {
+    sf::style_node(row, fn() { bars_row() }, in_row=true, loc="src/sfpages/screen_panel.pion@stillfail")
+    for i, bar in [bar_low(), bar_mid(), bar_high()] {
       row.box(fn(b) {
         sf::style_node(b, fn() {
           let ink = level_color(level(), .Muted)
@@ -407,9 +442,9 @@ fn net_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let copied = signals::signal(false, same=fn(a, b) { a == b })
   let due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   v.box(fn(b) {
-    sf::style_node(b, fn() { net_panel_box }, loc="src/sfpages/screen_panel.pion@stillfail")
+    sf::style_node(b, fn() { net_panel_box() }, loc="src/sfpages/screen_panel.pion@stillfail")
     b.box(fn(head) {
-      sf::style_node(head, fn() { net_head_box }, loc="src/sfpages/screen_panel.pion@stillfail")
+      sf::style_node(head, fn() { net_head_box() }, loc="src/sfpages/screen_panel.pion@stillfail")
       signal_bars_node(head, fn() { screen_link_level(st(), net()) })
       sf::words_node(head, fn() {
         sf::t("web-pages.screen.stat.rttHead").replace("{rtt}", or_dash(settings::text(settings::field(net(), "rtt"), "text")))
@@ -419,15 +454,15 @@ fn net_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     |> ignore
     let group = fn(rows : Array[(String, () -> String, () -> String)]) {
       b.box(fn(g) {
-        sf::style_node(g, fn() { net_group_box }, loc="src/sfpages/screen_panel.pion@stillfail")
+        sf::style_node(g, fn() { net_group_box() }, loc="src/sfpages/screen_panel.pion@stillfail")
         g.box(fn(col) {
-          sf::style_node(col, fn() { net_rows }, loc="src/sfpages/screen_panel.pion@stillfail")
+          sf::style_node(col, fn() { net_rows() }, loc="src/sfpages/screen_panel.pion@stillfail")
           for r in rows {
             let (name, value, level) = r
             col.box(fn(row) {
-              sf::style_node(row, fn() { net_row_box }, loc="src/sfpages/screen_panel.pion@stillfail")
+              sf::style_node(row, fn() { net_row_box() }, loc="src/sfpages/screen_panel.pion@stillfail")
               row.box(fn(n) {
-                sf::style_node(n, fn() { net_row_name }, in_row=true, loc="src/sfpages/screen_panel.pion@stillfail")
+                sf::style_node(n, fn() { net_row_name() }, in_row=true, loc="src/sfpages/screen_panel.pion@stillfail")
                 sf::words_node(n, fn() { sf::t(name) }, fn() { net_name_words }, loc="src/sfpages/screen_panel.pion@stillfail") |> ignore
               }, loc="src/sfpages/screen_panel.pion@stillfail")
               |> ignore
@@ -478,7 +513,7 @@ fn net_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     }, plain)])
     // everything above as figures (no screen, no names), for a report; 已复制 for a moment after
     b.box(fn(at) {
-      sf::style_node(at, fn() { net_diag_place }, loc="src/sfpages/screen_panel.pion@stillfail")
+      sf::style_node(at, fn() { net_diag_place() }, loc="src/sfpages/screen_panel.pion@stillfail")
       sf::panel_button_node(at, fn() { sf::t(if copied.get() { "web-pages.screen.stat.copied" } else { "web-pages.screen.stat.copy" }) }, fn() {
         let n = signals::untracked(net)
         ui::clipboard_set(diagnosis(s, u, n, screen_os(s.src, s.station)).stringify(), label=sf::product())
@@ -539,14 +574,11 @@ fn diagnosis(s : ScreenSess, u : ScreenUi, net : Option[codec::Json], os : Strin
 // moved to 00_init_order.pion: keys_panel_w
 
 ///|
-/// 按键 (the combos, then F1–F12 and the keys the keys row has not) beside what opened it (`from`), or with keyboard and
-/// mouse (`combos_only`: its keyboard has the rest) 组合键 alone; this page's panel of its own (screen_panel_toggle).
-fn keys_open(s : ScreenSess, u : ScreenUi, from : sf::Anchor, combos_only? : Bool) -> Unit {
-  let combos_only = match combos_only { Some(x) => x, None => false }
-
-  let title = sf::t(if combos_only { "web-pages.screen.combos" } else { "web-pages.screen.keysPanel" })
+/// 组合键 beside what opened it (`from`), with keyboard and mouse (the keyboard has the rest): the system's combos; this
+/// page's panel of its own (screen_panel_toggle). With touch 按键 is a tray (keys_tray_toggled).
+fn keys_open(s : ScreenSess, u : ScreenUi, from : sf::Anchor) -> Unit {
   screen_panel_toggle(u, "keys", fn() {
-    sf::panel_nodes(title, fn(v, _) { keys_node(v, s, u, combos_only) }, from=from, w=keys_panel_w, side=screen_panel_side(), focus=false)
+    sf::panel_nodes(sf::t("web-pages.screen.combos"), fn(v, _) { keys_node(v, s, u) }, from=from, w=keys_panel_w, side=screen_panel_side(), focus=false)
   })
 }
 
@@ -593,8 +625,8 @@ fn full_asked(u : ScreenUi) -> Unit {
 }
 
 ///|
-/// The keys a phone's keyboard and the keys row have not (F1–F12, Delete, Home, End, Page Up and Down), as on a
-/// keyboard: its name, what it sends.
+/// The keys a phone's keyboard and the keys row have not (F1–F12, Delete, Home, End, Page Up and Down, Insert: whole
+/// rows of six), as on a keyboard: its name, what it sends.
 // kept across runs: a value (nothing of it changes)
 // moved to 00_init_order.pion: screen_panel_keys
 

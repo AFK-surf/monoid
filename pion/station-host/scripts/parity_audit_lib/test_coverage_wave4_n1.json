@@ -331,7 +331,7 @@
     },
     {
       "ts_file": "station/test/efforts-upgrade-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/efforts_upgrade_bounded_parity_test.pion",
@@ -348,14 +348,16 @@
         {
           "file": "pion/station-host/host_sessions/src/efforts_upgrade_bounded_parity_test.pion",
           "test": "parity(efforts-upgrade-bounded): fallback and installed effort index agree across interleaved changes and EXPLAIN QUERY PLAN uses sessions_models"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/store_bounded_guardrails_parity_test.pion",
+          "test": "parity(efforts-upgrade-bounded): concurrent 65-row writer race before BEGIN IMMEDIATE and fault rollback/retry"
         }
       ],
       "bugs_fixed": [
         "pion/station-main/packages/station_store/src/schema.pion + store.pion + host_sessions/src/model_choice.pion + chats.pion + peer_chat_writes.pion: ported bounded small-store sessions_efforts installation (add_effort_index <=64 rows), EFFORTS_USED_BY / EFFORTS_USED_BY_BEFORE_INDEX fallback, Store::efforts_used_by, and wired usual_effort into chat_create/peer_create."
       ],
-      "missing_assertions": [
-        "station/test/efforts-upgrade-bounded.test.ts:66-106 JS Proxy mid-BEGIN IMMEDIATE 65-row race injection and mid-CREATE INDEX exception rollback injection"
-      ],
+      "missing_assertions": [],
       "notes": "Bounded sessions_efforts install (Db::set_query_observer vm_steps across 40/400/1000 proving 400==1000 skip invariance < 40-row create), multi-connection fallback parity, fallback Db::set_query_observer vm_steps invariance across 40 vs 400 unrelated sessions, randomized 160-step equivalence, EXPLAIN QUERY PLAN on sessions_models/sessions_efforts, and production usual_effort wiring verified on real SQLite; JS Proxy race/rollback injection (lines 66-106) remains partial."
     },
     {
@@ -523,11 +525,13 @@
           "test": "parity(farview-release): manifest rev/sha256, gh repo validation, and archive SHA-256 verification"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Live single-flight concurrent download deduplication, multi-source HTTP fallback unpack, and agent file-transfer prompt instructions"
+      "bugs_fixed": [
+        "pion/station-host/host_connects/src/farview_tool.pion: added missing Files upload:<selector>=<file>[,<file>...] and downloads/ instructions to farview_how_to so endpoint matches Node farviewHowTo"
       ],
-      "notes": "FARVIEW_REV 12-hex, 3 platform 64-hex SHA-256 manifest entries, farview_gh_name validation, and O_NOFOLLOW verified_farview_archive SHA-256 acceptance/rejection verified in host_connects."
+      "missing_assertions": [
+        "Production tar -xzf unpack and concurrent FarviewInstall::ready single-flight download deduplication (farview_how_to upload/downloads fix and install_farview_release_with multi-source SHA-256 fallback verified)"
+      ],
+      "notes": "FARVIEW_REV 12-hex, 3 platform 64-hex SHA-256 manifest entries, farview_gh_name, O_NOFOLLOW verified_farview_archive, install_farview_release_with multi-source SHA-256 fallback & atomic publish, and farview_how_to upload/downloads instructions verified; production tar -xzf unpack and concurrent FarviewInstall::ready single-flight deduplication remain partial."
     },
     {
       "ts_file": "station/test/farview.test.ts",
@@ -536,15 +540,19 @@
         {
           "file": "pion/station-host/host_connects/src/browser_farview_parity_test.pion",
           "test": "parity(farview): browser_engine honors install presence, saved per-chat engine with session verification, and config engine/sessions allowlist"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_farview_parity_test.pion",
+          "test": "parity(farview): host.json validation, target id format, tab events, and chunked frame line parsing"
         }
       ],
       "bugs_fixed": [
         "host_connects/src/farview_config.pion: replaced broken Array[Json]::contains with explicit Str match loop in browser_engine so config.sessions allowlist no longer leaks Farview to unlisted chats."
       ],
       "missing_assertions": [
-        "Fake-host chunked IPC reading, per-chat Farview tab layout per viewer, browser tool/screen bridge, and full 24-case lifecycle (station/test/farview.test.ts)"
+        "Full per-viewer frame-port screen bridge, popup adoption across handover, and remaining 24-case lifecycle (station/test/farview.test.ts)"
       ],
-      "notes": "Farview FV_STATE_DIR, URL pass-through, host.json port startup, and browser_engine config.sessions allowlist + per-chat persisted engine are verified; fake-host chunked reading, per-viewer tab layout, and screen bridge remain partial."
+      "notes": "Farview FV_STATE_DIR, URL pass-through, host.json validation, target IDs, tab events, chunked frame line parsing, endpoint how-to, tab close rules, and browser_engine config/persisted engine verified; full per-viewer frame-port screen bridge and handover E2E remain partial."
     },
     {
       "ts_file": "station/test/fb39-warm-auth-concurrency.test.ts",
@@ -747,13 +755,17 @@
         {
           "file": "pion/station/packages/front/src/front_test.pion",
           "test": "mesh: wrong-key refusal keeps endpoint alive; fixed_port rebind closes old first; old accept end silent"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_alpns_parity_test.pion",
+          "test": "parity(front-alpns): live iroh.setAlpns updates ALPNs on existing bound endpoint without rebind and accepts added ALPN"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live iroh.setAlpns dynamic ALPN update on existing bound front endpoint without rebind"
+        "two-client MeshRunner / stillfail-pion --builder mesh bind handover closing first client and connecting with added ALPN (station/test/front-alpns.test.ts)"
       ],
-      "notes": "Front endpoint lifecycle and rebind semantics covered in pion/station/packages/front; live iroh.setAlpns requires native iroh integration."
+      "notes": "Front endpoint lifecycle, rebind semantics, and live native iroh.setAlpns dynamic ALPN update on existing bound endpoint are covered; two-client MeshRunner bind handover remains partial."
     }
   ]
 }

@@ -54,7 +54,7 @@ fn ClientCore::call_widget_state(self : ClientCore, id : Int64, name : String, p
         }
       }
       StationGot::Answered(status, answer) => if state.is_none() {
-        self.reply_later(protocol::CoreEvent::Err(id, station_http_error(self.lang, status, base_codec::json_stringify(answer).to_bytes())))
+        self.reply_later(protocol::CoreEvent::Err(id, station_http_error(self.lang, status, base_codec::json_stringify(answer).to_bytes(), origin=self.cloud_origin)))
       }
       StationGot::NotAnswered("bad_response") => if state.is_none() {
         self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }))

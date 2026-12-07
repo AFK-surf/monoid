@@ -560,6 +560,9 @@ test "sessions_remote: remote_called_k listLocal, sync.manifest/base, mirror col
     if f == "store.getJob" {
       return base_codec::json_null()
     }
+    if f == "store.jobsEnds" {
+      return base_codec::json_obj([])
+    }
     if f == "node.seen" {
       let ws = match sessions_core::str_of(Some(args[0])) { Some(s) => s; None => "" }
       let peer = match sessions_core::str_of(Some(args[1])) { Some(s) => s; None => "" }
@@ -986,6 +989,17 @@ test "sessions_remote: remote_called_k listLocal, sync.manifest/base, mirror col
   let rpc_handler_exited = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
     if f == "store.getJob" {
       return base_codec::json_obj([("state", sessions_core::jstr("exited"))])
+    }
+    if f == "store.jobsEnds" {
+      let arr = match args[0] { base_codec::Json::Arr(a) => a; _ => [] }
+      let pairs : Array[(String, base_codec::Json)] = []
+      for i in 0..<arr.length() {
+        let jid = sessions_core::str_of(Some(arr[i])).unwrap_or("")
+        if jid != "" {
+          pairs.push((jid, base_codec::json_obj([("state", sessions_core::jstr("exited")), ("endedAt", base_codec::json_null())])))
+        }
+      }
+      return base_codec::json_obj(pairs)
     }
     rpc_handler(f, args)
   }
@@ -1599,6 +1613,9 @@ test "sessions_remote: remote_files in_turn_k finalizer and HubGen rotation isol
   let sc_rpc = fn(f : String, _a : Array[base_codec::Json]) -> base_codec::Json {
     if f == "store.now" {
       return sessions_core::jnum(20000.0)
+    }
+    if f == "store.jobsEnds" {
+      return base_codec::json_obj([])
     }
     base_codec::json_null()
   }

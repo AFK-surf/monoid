@@ -4843,6 +4843,24 @@ export class Store {
     ).map((r) => ({ channel: r.channel as string, threadTs: r.thread_ts as string }));
   }
 
+  /// Whether `connect` already participates in `(channel, threadTs)` in workspace `ws` (indexed via `threads_at`).
+  hasConnectThread(connect: string, ws: string, home: boolean, channel: string, threadTs: string): boolean {
+    return (
+      this.#one(
+        `SELECT 1 FROM threads t INDEXED BY threads_at
+         JOIN thread_sessions s ON s.thread = t.id
+         JOIN sessions x ON x.key = s.session
+         WHERE t.channel = ?1 AND t.thread_ts = ?2 AND s.connect = ?3 AND (x.ws = ?4 OR (?5 AND x.ws IS NULL))
+         LIMIT 1`,
+        channel,
+        threadTs,
+        connect,
+        ws,
+        home ? 1 : 0,
+      ) !== undefined
+    );
+  }
+
   /// Chats kept instead of offered for archiving. Null selects every viewer, for automatic archiving.
   keptChats(viewer: string | null): Set<number> {
     const rows = viewer === null ? this.#all("SELECT DISTINCT thread FROM kept_chats")

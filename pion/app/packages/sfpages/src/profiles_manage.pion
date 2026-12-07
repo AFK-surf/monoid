@@ -947,7 +947,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
   }
   let build_controls = fn(b : view::View, narrow : Bool) {
     b.box(fn(bar) {
-      sf::style_node(bar, fn() { if narrow { pm_narrow_controls_bar } else { pm_controls_bar } }, loc="src/sfpages/profiles_manage.pion@stillfail")
+      sf::style_node(bar, fn() { if narrow { pm_narrow_controls_bar() } else { pm_controls_bar() } }, loc="src/sfpages/profiles_manage.pion@stillfail")
       bar.wraps(.Is(Some(8.0)), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
       let bar_moves = motion::moves_for(bar, fn() {
         (station_filter.get(), group_filter.get(), status_filter.get(), share_filter.get())
@@ -977,7 +977,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
             }
             sf::menu(items, from=sf::Beside::Node(at))
           }, fn(btn) {
-            sf::style_node(btn, fn() { pm_station_btn.then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
+            sf::style_node(btn, fn() { pm_station_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
             sf::hover_ground_node(btn)
             sf::words_node(btn, st_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
             sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
@@ -1010,7 +1010,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
           }
           sf::menu(items, from=sf::Beside::Node(at))
         }, fn(btn) {
-          sf::style_node(btn, fn() { pm_station_btn.then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
+          sf::style_node(btn, fn() { pm_station_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
           sf::hover_ground_node(btn)
           sf::words_node(btn, grp_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
           sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
@@ -1032,7 +1032,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
           let cur = signals::untracked(fn() { status_filter.get() })
           sf::menu([Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.allStatus"), fn() { status_filter.set(0) }, checked=cur == 0),), Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.statusOk"), fn() { status_filter.set(1) }, checked=cur == 1),), Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.statusIssue"), fn() { status_filter.set(2) }, checked=cur == 2),)], from=sf::Beside::Node(at))
         }, fn(btn) {
-          sf::style_node(btn, fn() { pm_station_btn.then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
+          sf::style_node(btn, fn() { pm_station_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
           sf::hover_ground_node(btn)
           sf::words_node(btn, flt_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
           sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
@@ -1055,7 +1055,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
           let cur = signals::untracked(fn() { share_filter.get() })
           sf::menu([Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.allSharing"), fn() { share_filter.set(0) }, checked=cur == 0),), Some(sf::menu_item_of(sf::t("web-pages.profiles.sharing.filter.unshared"), fn() { share_filter.set(1) }, checked=cur == 1),), Some(sf::menu_item_of(sf::t("web-pages.profiles.sharing.filter.whitelist"), fn() { share_filter.set(2) }, checked=cur == 2),), Some(sf::menu_item_of(sf::t("web-pages.profiles.sharing.filter.custom"), fn() { share_filter.set(3) }, checked=cur == 3),)], from=sf::Beside::Node(at))
         }, fn(btn) {
-          sf::style_node(btn, fn() { pm_station_btn.then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
+          sf::style_node(btn, fn() { pm_station_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
           sf::hover_ground_node(btn)
           sf::words_node(btn, sh_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
           sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
@@ -1266,7 +1266,7 @@ fn pm_build_share_action(parent : view::View, core : settings::Core, row_val : (
   let compact = match compact { Some(v) => v, None => false }
 
   let btn_style = fn() {
-    (if compact { pm_narrow_policy_btn } else { pm_policy_btn }).then(ui::style(min_h=.Fixed(sf::button_height())))
+    (if compact { pm_narrow_policy_btn() } else { pm_policy_btn() }).then(ui::style(min_h=.Fixed(sf::button_height())))
   }
   let words_style = fn() { if compact { pm_narrow_policy_words } else { pm_policy_words } }
   parent.pick(fn() {
@@ -1513,7 +1513,7 @@ fn pm_narrow_head_block(b : view::View, all_selected : () -> Bool, on_toggle_all
   b.grow(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
   sf::card_piece_node(b, fn() { sf::CardPiece::CardTop }, wide_group=true, fn(card) {
     card.box(fn(row) {
-      sf::style_node(row, fn() { pm_head_row_style.then(ui::style(min_h=.Fixed(sf::theme().items.least))) }, loc="src/sfpages/profiles_manage.pion@stillfail")
+      sf::style_node(row, fn() { pm_head_row_style().then(ui::style(min_h=.Fixed(sf::theme().items.least))) }, loc="src/sfpages/profiles_manage.pion@stillfail")
       row.row(.Is(true), loc="src/sfpages/profiles_manage.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/profiles_manage.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
       row.box(fn(l) {
         l.shrink(.Is(0.0), loc="src/sfpages/profiles_manage.pion@stillfail").row(.Is(true), loc="src/sfpages/profiles_manage.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
@@ -1567,7 +1567,7 @@ fn pm_narrow_group_block(b : view::View, table_items : signals::KeyedList[String
   let inset = ui::Space::S3_5.px()
   sf::card_piece_node(b, fn() { sf::CardPiece::CardBetween }, wide_group=true, fn(card) {
     card.show(at_once=true, fn() { !first_group() }, fn(sep) {
-      sf::style_node(sep, fn() { pm_narrow_rule }, loc="src/sfpages/profiles_manage.pion@stillfail")
+      sf::style_node(sep, fn() { pm_narrow_rule() }, loc="src/sfpages/profiles_manage.pion@stillfail")
       sep.margin(.Is((inset, 0.0, inset, 0.0)), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
     }, loc="src/sfpages/profiles_manage.pion@stillfail")
     card.box(fn(row) {
@@ -1663,11 +1663,11 @@ fn pm_narrow_row_block(b : view::View, core : settings::Core, show_station : Boo
   let inset = ui::Space::S3_5.px()
   sf::card_piece_node(b, fn() { piece_c.get() }, wide_group=true, fn(card) {
     card.show(at_once=true, fn() { !first_in_group_c.get() }, fn(sep) {
-      sf::style_node(sep, fn() { pm_narrow_rule }, loc="src/sfpages/profiles_manage.pion@stillfail")
+      sf::style_node(sep, fn() { pm_narrow_rule() }, loc="src/sfpages/profiles_manage.pion@stillfail")
       sep.margin(.Is((inset, 0.0, inset, 0.0)), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
     }, loc="src/sfpages/profiles_manage.pion@stillfail")
     card.box(fn(row) {
-      sf::style_node(row, fn() { pm_row_style.then(ui::style(min_h=.Fixed(sf::theme().items.least))) }, loc="src/sfpages/profiles_manage.pion@stillfail")
+      sf::style_node(row, fn() { pm_row_style().then(ui::style(min_h=.Fixed(sf::theme().items.least))) }, loc="src/sfpages/profiles_manage.pion@stillfail")
       row.row(.Is(true), loc="src/sfpages/profiles_manage.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/profiles_manage.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
       // Col 1: row checkbox vertically centered on Line 1 (Tab stop #1)
       let cb = sf::check_node_of(row, fn() { selectable() && batch.picked(row_key()) }, fn(on) {

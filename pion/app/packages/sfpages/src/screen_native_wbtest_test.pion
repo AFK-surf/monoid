@@ -268,10 +268,11 @@ test "控制中心 open by the system bar: its keyboard, 只看/控制 and 按�
   native_pressed(r, "over/screen-center")
   native_pressed(r, "over/screen-keys")
   if !(r.t.find(tr("web-pages.screen.panel")) is Option::None) { panic("assertion failed at screen_native_wbtest.mbt:257: expected true") }
-  if !(r.t.find(tr("web-pages.screen.combos")) is Some(_)) { panic("assertion failed at screen_native_wbtest.mbt:258: expected true") }
-  if !(collections::arr_filter(r.t.semantics(), fn(s) { !s.hidden && s.role is view::Role::Dialog }).length() == 1) { panic("assertion failed at screen_native_wbtest.mbt:259: expected true") }
+  if !(r.t.find(tr("web-pages.screen.combos.system")) is Some(_)) { panic("assertion failed at screen_native_wbtest.mbt:258: expected true") }
+  if !(tray_up(r) && !native_panel_up(r)) { panic("assertion failed at screen_native_wbtest.mbt:259: expected true") }
+  if !(collections::opt_map(native_act("screen-keys"), fn(a) { a.2 }) == Some(true)) { panic("按键 lit in the bar") }
   native_pressed(r, "over/screen-keys")
-  if native_panel_up(r) { panic("assertion failed at screen_native_wbtest.mbt:261: expected false") }
+  if tray_up(r) || native_panel_up(r) { panic("assertion failed at screen_native_wbtest.mbt:261: expected false") }
   // 只看/控制: closed as it is changed
   native_pressed(r, "over/screen-center")
   native_pressed(r, "over/screen-mode")
@@ -294,7 +295,7 @@ test "控制中心 open by the system bar: 全屏's tile leaves nothing of it up
   r.tap_label(tr("android-misc.screen.unfull"))
   r.t.run_for(ui::move_most_ms)
   native_pressed(r, "over/screen-keys")
-  if !(native_panel_up(r)) { panic("assertion failed at screen_native_wbtest.mbt:284: expected true") }
+  if !(tray_up(r)) { panic("assertion failed at screen_native_wbtest.mbt:284: expected true") }
   match collections::arr_iter(sf::native_over.acts).find_first(fn(a) { a.0 == "lead/over/screen-close" }) {
     Some(a) => (a.3)()
     None => halt::saying("no close", loc="src/sfpages/screen_native_wbtest.mbt:287:13-287:37@stillfail")

@@ -30,9 +30,9 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
     if embedded {
       style_node(card, fn() {
         if retry() || remove() {
-          card_box_embedded_end
+          card_box_embedded_end()
         } else {
-          card_box_embedded
+          card_box_embedded()
         }
       }, loc="src/controls/file_card_node.pion@ui")
       card.ground(.By(fn() { if glass::is_dark() { embedded_ground_dark } else { embedded_ground_light } }), loc="src/controls/file_card_node.pion@ui") |> ignore
@@ -43,9 +43,9 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
     } else {
       style_node(card, fn() {
         if retry() || remove() {
-          card_box.then(card_box_round).then(card_end_justified)
+          card_box().then(card_box_round()).then(card_end_justified())
         } else {
-          card_box.then(card_box_round)
+          card_box().then(card_box_round())
         }
       }, loc="src/controls/file_card_node.pion@ui")
       hover_ground_node(card, on=open)
@@ -99,7 +99,7 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
     |> ignore
     // (as wide as what it says, cut short where the card is at its widest)
     card.box(fn(w) {
-      style_node(w, fn() { card_words_hug }, in_row=true, loc="src/controls/file_card_node.pion@ui")
+      style_node(w, fn() { card_words_hug() }, in_row=true, loc="src/controls/file_card_node.pion@ui")
       file_name_node(w, name, loc="src/controls/file_card_node.pion@ui")
       words_node(w, meta, fn() { if failed() { card_failed } else { card_meta } }, loc="src/controls/file_card_node.pion@ui") |> ignore
     }, loc="src/controls/file_card_node.pion@ui")
@@ -158,10 +158,10 @@ pub fn file_name_node(parent : view::View, name : () -> String, loc~ : String = 
 
 pub fn card_end_node(parent : view::View, tips : TipLayer, icon : String, label : () -> String, press : () -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(room) {
-    style_node(room, fn() { card_end_room }, in_row=true, loc="src/controls/file_card_node.pion@ui")
+    style_node(room, fn() { card_end_room() }, in_row=true, loc="src/controls/file_card_node.pion@ui")
     headless::button(room, label, fn(_) { press() }, fn(b, _) {
       b.focus_ring_theme(loc="src/controls/file_card_node.pion@ui") |> ignore
-      style_node(b, fn() { if lit_node(b) { card_button_hot } else { card_button_box } }, loc="src/controls/file_card_node.pion@ui")
+      style_node(b, fn() { if lit_node(b) { card_button_hot() } else { card_button_box() } }, loc="src/controls/file_card_node.pion@ui")
       icon_node(b, icon, if icon == "close" { card_close_icon } else { card_button_icon }, .By(fn() {
         let p = theme().p
         if lit_node(b) {
