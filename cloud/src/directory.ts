@@ -31,7 +31,7 @@ import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
 import { DirectoryLocks } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryRelays } from "./directory/relays";
-import { initSchema, migrateFreePlan, migrateStationMembers } from "./directory/schema";
+import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
 import { DirectoryStations } from "./directory/stations";
 import { FAMILIES, UNCOUNTED, sockets, type AddedMail, type Delivery, type DirectoryLoad, type PushDevice, type PushRegistration, type Row } from "./directory/types";
@@ -95,6 +95,8 @@ export class Directory extends DurableObject<Env> {
       removeWorkspace: (id) => this.#workspaces.remove(id),
       standard: (sub) => this.#workspaces.standard(sub),
       memberCap: (workspace) => this.#workspaces.memberCap(workspace),
+      stationCap: (workspace) => this.#workspaces.stationCap(workspace),
+      rigCap: (workspace) => this.#workspaces.rigCap(workspace),
       seats: (workspace, invited) => this.#workspaces.seats(workspace, invited),
       addEmails: (by, workspace, role, wanted) => this.#members.addEmails(by, workspace, role, wanted),
       toMail: (by, workspace, joined, added, already, reportsSent) => this.#members.toMail(by, workspace, joined, added, already, reportsSent),
@@ -129,7 +131,7 @@ export class Directory extends DurableObject<Env> {
     this.#feedback = new DirectoryFeedback(this.#db, host);
     this.#hub = new DirectoryHub(this.#db, host);
 
-    initSchema(this.#db, { freePlan: () => this.migrateFreePlan(), stationMembers: () => this.migrateStationMembers() });
+    initSchema(this.#db, { freePlan: () => this.migrateFreePlan(), stationMembers: () => this.migrateStationMembers(), stationCapFloor: () => this.migrateStationCapFloor() });
     if (sockets.where(env) === "objects") this.handOff();
     // What deliveries a restart cut short still owe.
     if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1")) void ctx.blockConcurrencyWhile(() => this.#sockets.arm());
@@ -147,6 +149,10 @@ export class Directory extends DurableObject<Env> {
 
   protected migrateFreePlan(): void {
     migrateFreePlan(this.#db);
+  }
+
+  protected migrateStationCapFloor(): void {
+    migrateStationCapFloor(this.#db);
   }
 
   /** One delivery to an object (a test makes it fail). */
