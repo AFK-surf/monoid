@@ -26,8 +26,12 @@ matches; `packages/sched_cli` (`stillfail-sched`) is a thin native CLI over it.
   rows, the client core's) into the world a decision takes; every side calls it or matches `vectors/projection.json`
   byte for byte (`stillfail-sched projection <file> [--update]`, embedded as
   `packages/sched_core/projection_vectors_test.pion` by `embed-vectors`). A fact a station does not say stays
-  unsaid (never a 0 turns, sessions or cap), and an account is never made up wider than its own station: a missing
-  `accountSummary` gets a host-only `legacy:` account only where the caller allows it, `[]` gets none.
+  unsaid (never a 0 turns, sessions or cap, never the station's egress group for an account), a delivery in flight
+  is a turn and only `inflightNewSessions` a session, and an account is never made up wider than its own station: a
+  missing `accountSummary` gets a host-only `legacy:` account only where the caller allows it, `[]` gets none. Which
+  stations' accounts are all given is said (`fullAccountStations`), never guessed from a lent copy's host.
+- An `accountSummary` carries no profile id, so `accountPolicies` cannot reach its buckets here: the station folds
+  the workspace's policy into each account (`apply_account_policy`) before it sums them.
 - Selectors fail closed: a share selector that names no label, expression or egress group, an unknown operator or a
   value not a string selects no station.
 - A policy record's canonical bytes, SHA-256, size bound and which of two stands are

@@ -23,16 +23,18 @@ fn expression_holds(e : form::Json, labels : form::Json) -> Bool {
     return false
   }
   let have = label_of(labels, key)
-  let op = jstr(e, "operator", "")
-  if op == "Exists" {
-    return have is Some(_)
-  }
-  if op == "DoesNotExist" {
-    return have is None
-  }
   let values = match jget(e, "values") {
+    None | Some(form::Json::Null) => []
     Some(form::Json::Arr(xs)) => xs
     _ => return false
+  }
+  let op = jstr(e, "operator", "")
+  if op == "Exists" || op == "DoesNotExist" {
+    // (one that names values is not well formed: validation refuses it, and so does this)
+    if values.length() > 0 {
+      return false
+    }
+    return if op == "Exists" { have is Some(_) } else { have is None }
   }
   if values.length() == 0 {
     return false
@@ -40,9 +42,12 @@ fn expression_holds(e : form::Json, labels : form::Json) -> Bool {
   let mut found = false
   let mut i = 0
   while i < values.length() {
-    match (values[i], have) {
-      (form::Json::Str(v), Some(h)) => if v == h { found = true }
-      (form::Json::Str(_), None) => ()
+    match values[i] {
+      form::Json::Str(v) =>
+      match have {
+        Some(h) => if v == h { found = true }
+        None => ()
+      }
       _ => return false
     }
     i = i + 1
@@ -94,22 +99,32 @@ pub fn label_selector_matches(selector : form::Json, labels : form::Json) -> Boo
   true
 }
 
-///| The share selector of a `shareScope` as one object `{matchLabels, matchExpressions, egressGroup?}`, or `Null`
-///| when it has none: `{selector: {...}}` (its `egressGroup` beside the wrapper or inside it) or `matchLabels` /
-///| `matchExpressions` given directly. Parts of the wrong type are kept as they came, so matching refuses them.
+///| The share selector of a `shareScope` as one object `{matchLabels, matchExpressions, egressGroup?, invalid?}`, or
+///| `Null` when it has none: `{selector: {...}}` (its `egressGroup` beside the wrapper or inside it), or
+///| `matchLabels`, `matchExpressions` or `egressGroup` given directly. Parts of the wrong type are kept as they came
+///| and a shape that is not one (a wrapper not an object, a selector given both ways, two egress groups) is marked
+///| `invalid`, so matching refuses them; an object this gave back reads the same again.
 pub fn share_selector_of(share_scope : form::Json) -> form::Json {
   match share_scope {
     form::Json::Obj(_) => ()
     _ => return form::Json::Null
   }
-  let (sel, inner) = match jget(share_scope, "selector") {
-    Some(form::Json::Null) | None =>
-    if jget(share_scope, "matchLabels") is Some(_) || jget(share_scope, "matchExpressions") is Some(_) {
-      (share_scope, false)
-    } else {
-      return form::Json::Null
+  let given = fn(v : form::Json, key : String) -> Bool {
+    match jget(v, key) {
+      None | Some(form::Json::Null) => false
+      Some(_) => true
     }
-    Some(s) => (s, true)
+  }
+  let wrapped = given(share_scope, "selector")
+  let direct = given(share_scope, "matchLabels") || given(share_scope, "matchExpressions")
+  if !wrapped && !direct && !given(share_scope, "egressGroup") {
+    return form::Json::Null
+  }
+  let sel = if wrapped { jfield(share_scope, "selector") } else { share_scope }
+  let mut invalid = jbool(share_scope, "invalid", false) || (wrapped && direct)
+  match sel {
+    form::Json::Obj(_) => ()
+    _ => invalid = true
   }
   let labels = match jget(sel, "matchLabels") {
     None | Some(form::Json::Null) => form::Json::Obj([])
@@ -120,45 +135,57 @@ pub fn share_selector_of(share_scope : form::Json) -> form::Json {
     Some(x) => x
   }
   let e : Array[(String, form::Json)] = [("matchLabels", labels), ("matchExpressions", exprs)]
-  // (a wrapper that is not an object is said as such: it can select nothing)
-  match sel {
-    form::Json::Obj(_) => ()
-    _ => e.push(("invalid", form::Json::Bool(true)))
-  }
-  let egress = match jget(share_scope, "egressGroup") {
-    Some(g) => g
-    None => if inner { jfield(sel, "egressGroup") } else { form::Json::Null }
+  let outer = jfield(share_scope, "egressGroup")
+  let inner = if wrapped { jfield(sel, "egressGroup") } else { form::Json::Null }
+  let egress = match (outer, inner) {
+    (form::Json::Null, x) => x
+    (x, form::Json::Null) => x
+    (x, _) => {
+      invalid = true
+      x
+    }
   }
   match egress {
     form::Json::Null => ()
     g => e.push(("egressGroup", g))
   }
+  if invalid {
+    e.push(("invalid", form::Json::Bool(true)))
+  }
   form::Json::Obj(e)
 }
 
-///| Whether a share selector (a `shareScope`, raw or as `share_selector_of` gives it) lends to a target with these
-///| labels and egress group: it names at least one label, expression or egress group, and all of them hold.
-pub fn matches_share_selector_json(selector : form::Json, target_labels : form::Json, target_egress : String) -> Bool {
-  let sel = share_selector_of(selector)
-  if sel is form::Json::Null || jbool(sel, "invalid", false) {
+///| Whether a share selector as `share_selector_of` gives it lends to a target with these labels and egress group: it
+///| is well formed, names at least one label, expression or egress group (a non-empty one), and all of them hold.
+pub fn matches_normalized_share_selector(sel : form::Json, target_labels : form::Json, target_egress : String) -> Bool {
+  match sel {
+    form::Json::Obj(_) => ()
+    _ => return false
+  }
+  if jbool(sel, "invalid", false) {
     return false
   }
-  let named = jarr(sel, "matchExpressions").length() +
-  (match jget(sel, "matchLabels") {
+  let labels = match jget(sel, "matchLabels") {
     Some(form::Json::Obj(e)) => e.length()
-    _ => 1
-  }) +
-  (match jget(sel, "egressGroup") {
-    Some(_) => 1
-    None => 0
-  })
-  if named == 0 {
-    return false
+    _ => return false
   }
-  match jget(sel, "egressGroup") {
-    None => ()
-    Some(form::Json::Str(g)) => if g == "" || g != target_egress { return false }
+  let exprs = match jget(sel, "matchExpressions") {
+    Some(form::Json::Arr(xs)) => xs.length()
+    _ => return false
+  }
+  let egress = match jget(sel, "egressGroup") {
+    None => 0
+    Some(form::Json::Str(g)) => if g != "" && g == target_egress { 1 } else { return false }
     Some(_) => return false
   }
+  if labels + exprs + egress == 0 {
+    return false
+  }
   label_selector_matches(sel, target_labels)
+}
+
+///| Whether a share selector (a `shareScope`, raw or as `share_selector_of` gives it) lends to a target with these
+///| labels and egress group (`matches_normalized_share_selector`).
+pub fn matches_share_selector_json(selector : form::Json, target_labels : form::Json, target_egress : String) -> Bool {
+  matches_normalized_share_selector(share_selector_of(selector), target_labels, target_egress)
 }

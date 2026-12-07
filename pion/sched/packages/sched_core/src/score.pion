@@ -95,7 +95,8 @@ fn Ctx::scorer_value(self : Ctx, name : String, t : Target, a : Option[Account])
     }
   }
   if name == "least_turns_per_core" {
-    return 1.0 / (1.0 + t.turns / t.cores)
+    // (a station that says no count is scored halfway: never above one it knows to be idle or lightly loaded)
+    return if t.has_turns { 1.0 / (1.0 + t.turns / t.cores) } else { 0.5 }
   }
   if name == "least_load5m_per_core" {
     return 1.0 / (1.0 + t.load5m / t.cores)

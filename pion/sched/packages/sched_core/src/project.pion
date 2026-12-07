@@ -1,24 +1,29 @@
 ///| `project_world_json`: the one projection of what stations say of themselves into the world `decide_json` takes.
 ///|
-///| Input `{stations, accounts?, requestRuntime?, allowLegacyFallback?}`. Each station is one row as the Pion station's
-///| directory, Monoid Hub (its `describe` with `online` and `inflight`) or the client core holds it: `{id, here?,
-///| online?, offline?, unanswered?, wakeState?, mode?, rig?, acceptAutoChats?, os?, arch?, pressure?, inflight?, load?,
-///| scheduling?}`, `load` and `scheduling` as `describe` says them. The output `{targets, accounts}` is the same bytes
+///| Input `{stations, accounts?, fullAccountStations?, requestRuntime?, allowLegacyFallback?}`. Each station is one row
+///| as the Pion station's directory, Monoid Hub (its `describe` with `online` and `inflight`) or the client core (a
+///| `host` event's load) holds it: `{id, here?, online?, offline?, unanswered?, wakeState?, mode?, rig?,
+///| acceptAutoChats?, os?, arch?, pressure?, inflight?, inflightNewSessions?, load?, scheduling?}`, `load` and
+///| `scheduling` as `describe` says them. The output `{targets, accounts}` is the same bytes
 ///| whoever projects, so a station, the Hub and an app explaining a placement decide over the same world:
 ///|
+///| - `os`, `arch` and the pressure word are the row's, else its load's.
 ///| - `wakeState`: "offline" when the row says `offline` or `unanswered`, `online: false` (or "sleeping" where it
 ///|   also says `wakeState: "sleeping"`: asleep and wakeable), or, for another station, no `load` and no `online:
 ///|   true`; else "hot".
 ///| - `usage.memPressure` from `pressure`, else `load.memoryPressure` ("normal"/"ok", "high"/"warn", "critical"),
 ///|   else from `load.memory` (under 5% available "critical", under 15% "warn"), else left out.
 ///| - `usage.turns` is `load.running.turns` plus the `inflight` deliveries; left out when neither says any (an
-///|   unknown count is never 0). `usage.activeSessions` likewise from `scheduling.activeSessions` (else
-///|   `load.running.sessions`) plus `inflight`; `capacity.maxSessions` and `capacity.cpuSlots` from `scheduling`.
+///|   unknown count is never 0). `usage.activeSessions` is `scheduling.activeSessions` (else `load.running.sessions`)
+///|   plus `inflightNewSessions` alone: a delivery in flight may be a thread's next message, never a session of its
+///|   own. `capacity.maxSessions` and `capacity.cpuSlots` from `scheduling`.
 ///| - `usage.cpu` from `load.cpuBusy` (a share, or `{share}`), `gpu` where `load.gpus` lists one; taints as given,
 ///|   but an `expiresAtMs` of 0 (in force for good) said as none.
-///| - Accounts: those given (`accounts`, a station's own profiles) stand for their host (`hostStationId`); every other
+///| - Accounts: those given (`accounts`: a station's own profiles and copies lent to it) are kept as they are, and the
+///|   stations named in `fullAccountStations` (whose every account is among them) are read no further. Every other
 ///|   station's `scheduling.accountSummary` buckets with a usable account become one account each, scoped to that
-///|   station alone (`summary:<station>:<index>`; `[]`: it has none). A station from before that says no summary
+///|   station alone (`summary:<station>:<index>`, its egress group the bucket's alone; `[]`: it has none). A summary
+///|   carries no profile, so the station folds the workspace's `accountPolicies` into its buckets before it says them. A station from before that says no summary
 ///|   gets one account of its own (`legacy:<station>`, the request's runtime) only with `allowLegacyFallback`.
 ///|   Nothing is ever shared with every station on a station's behalf.
 
@@ -43,13 +48,14 @@ fn pressure_word(v : form::Json) -> Option[String] {
 }
 
 fn mem_pressure_of(row : form::Json, load : form::Json) -> Option[String] {
-  match pressure_word(jfield(row, "pressure")) {
-    Some(p) => return Some(p)
-    None => ()
-  }
-  match pressure_word(jfield(load, "memoryPressure")) {
-    Some(p) => return Some(p)
-    None => ()
+  let words = [jfield(row, "pressure"), jfield(load, "pressure"), jfield(load, "memoryPressure")]
+  let mut i = 0
+  while i < words.length() {
+    match pressure_word(words[i]) {
+      Some(p) => return Some(p)
+      None => ()
+    }
+    i = i + 1
   }
   let memory = jfield(load, "memory")
   match (num_of(jfield(memory, "availableBytes")), num_of(jfield(memory, "totalBytes"))) {
@@ -93,6 +99,13 @@ pub fn project_taints(v : form::Json) -> form::Json {
   form::Json::Arr(out)
 }
 
+fn nonneg_of(v : form::Json) -> Double {
+  match num_of(v) {
+    Some(n) => if n > 0.0 { n } else { 0.0 }
+    None => 0.0
+  }
+}
+
 fn wake_of(row : form::Json, load : form::Json) -> String {
   if !(jfield(row, "offline") is form::Json::Null) || !(jfield(row, "unanswered") is form::Json::Null) {
     return "offline"
@@ -113,10 +126,8 @@ fn wake_of(row : form::Json, load : form::Json) -> String {
 pub fn project_target(row : form::Json) -> form::Json {
   let load = jfield(row, "load")
   let sched = jfield(row, "scheduling")
-  let inflight = match num_of(jfield(row, "inflight")) {
-    Some(n) => if n > 0.0 { n } else { 0.0 }
-    None => 0.0
-  }
+  let inflight = nonneg_of(jfield(row, "inflight"))
+  let new_sessions = nonneg_of(jfield(row, "inflightNewSessions"))
   let rig = jstr(row, "mode", "") == "tasks" || !(jfield(row, "rig") is form::Json::Null)
   let fields : Array[(String, form::Json)] = [
     ("id", form::Json::Str(jstr(row, "id", ""))),
@@ -127,13 +138,18 @@ pub fn project_target(row : form::Json) -> form::Json {
     Some(form::Json::Bool(b)) => fields.push(("acceptAutoChats", form::Json::Bool(b)))
     _ => ()
   }
-  match jget(row, "os") {
-    Some(form::Json::Str(s)) => fields.push(("os", form::Json::Str(s)))
-    _ => ()
-  }
-  match jget(row, "arch") {
-    Some(form::Json::Str(s)) => fields.push(("arch", form::Json::Str(s)))
-    _ => ()
+  // (a client's `host` event says them in the load alone)
+  let mut k = 0
+  while k < 2 {
+    let key = if k == 0 { "os" } else { "arch" }
+    match jget(row, key) {
+      Some(form::Json::Str(s)) => fields.push((key, form::Json::Str(s)))
+      _ => match jget(load, key) {
+        Some(form::Json::Str(s)) => fields.push((key, form::Json::Str(s)))
+        _ => ()
+      }
+    }
+    k = k + 1
   }
   let usage : Array[(String, form::Json)] = []
   match num_of(jfield(load, "cpus")) {
@@ -179,8 +195,8 @@ pub fn project_target(row : form::Json) -> form::Json {
     None => num_of(jfield(running, "sessions"))
   }
   match active {
-    Some(n) => usage.push(("activeSessions", form::Json::Num(n + inflight)))
-    None => if inflight > 0.0 { usage.push(("activeSessions", form::Json::Num(inflight))) }
+    Some(n) => usage.push(("activeSessions", form::Json::Num(n + new_sessions)))
+    None => if new_sessions > 0.0 { usage.push(("activeSessions", form::Json::Num(new_sessions))) }
   }
   match mem_pressure_of(row, load) {
     Some(p) => usage.push(("memPressure", form::Json::Str(p)))
@@ -217,7 +233,7 @@ pub fn project_target(row : form::Json) -> form::Json {
 }
 
 ///| One `accountSummary` bucket of a station as an account of that station alone.
-pub fn project_summary_account(station : String, station_egress : String, index : Int, b : form::Json) -> form::Json {
+pub fn project_summary_account(station : String, index : Int, b : form::Json) -> form::Json {
   let id = "summary:" + station + ":" + index.to_string()
   let fields : Array[(String, form::Json)] = [("id", form::Json::Str(id)), ("profileId", form::Json::Str(id))]
   match jget(b, "runtime") {
@@ -227,7 +243,8 @@ pub fn project_summary_account(station : String, station_egress : String, index 
   fields.push(("billing", form::Json::Str(jstr(b, "billing", "prepaid"))))
   fields.push(("hostStationId", form::Json::Str(station)))
   fields.push(("shareScope", form::Json::Str("host")))
-  let egress = jstr(b, "egressGroup", station_egress)
+  // (never the station's: an account that says no egress group is not bound to one)
+  let egress = jstr(b, "egressGroup", "")
   if egress != "" {
     fields.push(("egressGroup", form::Json::Str(egress)))
   }
@@ -284,21 +301,11 @@ pub fn project_legacy_account(station : String, runtime : String) -> form::Json 
   form::Json::Obj(fields)
 }
 
-fn hosts_given(accounts : Array[form::Json], station : String) -> Bool {
-  let mut i = 0
-  while i < accounts.length() {
-    if jstr(accounts[i], "hostStationId", "") == station {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 ///| The world `{targets, accounts}` of the stations' rows (a row with no id, or a sandbox's, is left out).
 pub fn project_world_json(input : form::Json) -> form::Json {
   let rows = jarr(input, "stations")
   let given = jarr(input, "accounts")
+  let full = jstrs(input, "fullAccountStations")
   let runtime = jstr(input, "requestRuntime", "")
   let legacy = jbool(input, "allowLegacyFallback", false)
   let targets : Array[form::Json] = []
@@ -317,17 +324,16 @@ pub fn project_world_json(input : form::Json) -> form::Json {
       continue
     }
     targets.push(project_target(row))
-    if hosts_given(given, id) {
+    if has_str(full, id) {
       continue
     }
     let sched = jfield(row, "scheduling")
     match jget(sched, "accountSummary") {
       Some(form::Json::Arr(buckets)) => {
-        let egress = jstr(sched, "egressGroup", "")
         let mut k = 0
         while k < buckets.length() {
           if jnum(buckets[k], "usableCount", 0.0) > 0.0 {
-            accounts.push(project_summary_account(id, egress, k, buckets[k]))
+            accounts.push(project_summary_account(id, k, buckets[k]))
           }
           k = k + 1
         }

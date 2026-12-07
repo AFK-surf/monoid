@@ -22771,6 +22771,12 @@
                 }
               ]
             }
+          },
+          {
+            "profileId": "pool-claude-c",
+            "shareScope": {
+              "egressGroup": "edge"
+            }
           }
         ]
       },
@@ -22786,6 +22792,10 @@
         {
           "path": "policy.accountPolicies.1.shareScope.selector.matchExpressions.0.operator",
           "eq": "Exists"
+        },
+        {
+          "path": "policy.accountPolicies.2.shareScope.selector.egressGroup",
+          "eq": "edge"
         }
       ],
       "expect": {
@@ -22843,6 +22853,20 @@
                 }
               },
               "noBorrow": false
+            },
+            {
+              "profileId": "pool-claude-c",
+              "shareScope": {
+                "all": false,
+                "auto": false,
+                "stations": [],
+                "selector": {
+                  "matchLabels": {},
+                  "matchExpressions": [],
+                  "egressGroup": "edge"
+                }
+              },
+              "noBorrow": false
             }
           ]
         }
@@ -22888,7 +22912,10 @@
           {
             "profileId": "d",
             "shareScope": {
-              "egressGroup": "edge"
+              "matchLabels": {
+                "pool": "gpu"
+              },
+              "egressGroup": ""
             }
           },
           {
@@ -22902,6 +22929,29 @@
               "matchLabels": {
                 "pool": "gpu"
               }
+            }
+          },
+          {
+            "profileId": "f",
+            "shareScope": {
+              "matchExpressions": [
+                {
+                  "key": "tier",
+                  "operator": "Exists",
+                  "values": [
+                    "x"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "profileId": "g",
+            "shareScope": {
+              "selector": {
+                "egressGroup": "edge"
+              },
+              "egressGroup": "edge"
             }
           }
         ]
@@ -22917,7 +22967,7 @@
         },
         {
           "path": "errors.*.code",
-          "count": 5
+          "count": 7
         }
       ],
       "expect": {
@@ -22941,12 +22991,22 @@
           {
             "path": "accountPolicies[3].shareScope.egressGroup",
             "code": "E_SELECTOR",
-            "message": "egressGroup goes with a label selector"
+            "message": "egressGroup names a group"
           },
           {
             "path": "accountPolicies[4].shareScope",
             "code": "E_SELECTOR",
             "message": "a share selector is given directly or as selector, not both"
+          },
+          {
+            "path": "accountPolicies[5].shareScope.matchExpressions[0].values",
+            "code": "E_SELECTOR",
+            "message": "Exists takes no values"
+          },
+          {
+            "path": "accountPolicies[6].shareScope.selector.egressGroup",
+            "code": "E_SELECTOR",
+            "message": "egressGroup is given once"
           }
         ]
       }

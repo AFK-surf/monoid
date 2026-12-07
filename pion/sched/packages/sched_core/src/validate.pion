@@ -531,35 +531,36 @@ let share_scope_keys : Array[String] = [
   "all", "auto", "stations", "selector", "matchLabels", "matchExpressions", "egressGroup",
 ]
 
-///| A share selector's parts (`selector.pion`): a label selector, given directly or as `selector`, and an egress
-///| group; one given names at least one label, expression or egress group, so it never selects every station.
+///| A share selector's parts (`selector.pion`): a label selector and an egress group, given directly or as
+///| `selector`; one given names at least one label, expression or egress group, so it never selects every station,
+///| and is refused here for whatever `matches_normalized_share_selector` would refuse at run time.
 fn Checker::share_selector(self : Checker, s : form::Json, sp : String) -> Unit {
-  let wrapped = match jget(s, "selector") {
-    None | Some(form::Json::Null) => false
-    Some(_) => true
+  let given = fn(v : form::Json, key : String) -> Bool {
+    match jget(v, key) {
+      None | Some(form::Json::Null) => false
+      Some(_) => true
+    }
   }
-  let direct = jget(s, "matchLabels") is Some(_) || jget(s, "matchExpressions") is Some(_)
+  let wrapped = given(s, "selector")
+  let direct = given(s, "matchLabels") || given(s, "matchExpressions")
+  if !wrapped && !direct && !given(s, "egressGroup") {
+    return
+  }
   if wrapped && direct {
     self.err(sp, "E_SELECTOR", "a share selector is given directly or as selector, not both")
-  }
-  if !wrapped && !direct {
-    if jget(s, "egressGroup") is Some(_) {
-      self.err(at(sp, "egressGroup"), "E_SELECTOR", "egressGroup goes with a label selector")
-    }
-    return
   }
   let sel = if wrapped { jfield(s, "selector") } else { s }
   let path = if wrapped { at(sp, "selector") } else { sp }
   if wrapped {
-    let _ = self.object(sel, path, "selector", ["matchLabels", "matchExpressions", "egressGroup"])
-    if jget(s, "egressGroup") is Some(_) && jget(sel, "egressGroup") is Some(_) {
+    if !self.object(sel, path, "selector", ["matchLabels", "matchExpressions", "egressGroup"]) {
+      return
+    }
+    if given(s, "egressGroup") && given(sel, "egressGroup") {
       self.err(at(path, "egressGroup"), "E_SELECTOR", "egressGroup is given once")
     }
+    self.selector_egress(sel, path)
   }
-  let _ = self.str_field(s, sp, "egressGroup", "")
-  if wrapped {
-    let _ = self.str_field(sel, path, "egressGroup", "")
-  }
+  self.selector_egress(s, sp)
   match jget(sel, "matchLabels") {
     None | Some(form::Json::Null) => ()
     Some(x) => {
@@ -590,6 +591,16 @@ fn Checker::share_selector(self : Checker, s : form::Json, sp : String) -> Unit 
   })
   if named == 0 {
     self.err(path, "E_SELECTOR", "a share selector names a label, an expression or an egress group")
+  }
+}
+
+///| A selector's `egressGroup`, where given: a group's name, not empty.
+fn Checker::selector_egress(self : Checker, v : form::Json, path : String) -> Unit {
+  match jget(v, "egressGroup") {
+    None | Some(form::Json::Null) => ()
+    Some(form::Json::Str("")) => self.err(at(path, "egressGroup"), "E_SELECTOR", "egressGroup names a group")
+    Some(form::Json::Str(_)) => ()
+    Some(_) => self.err(at(path, "egressGroup"), "E_TYPE", "egressGroup is a string")
   }
 }
 

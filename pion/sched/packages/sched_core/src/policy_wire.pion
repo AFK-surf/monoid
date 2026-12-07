@@ -71,10 +71,15 @@ pub struct PolicyWire {
   text : String
 }
 
-///| A `{epoch, policyHash, policy}` record: `Ok(None)` when it says none is kept (none of the three, or epoch 0, an
-///| empty hash and no policy), `Ok(Some)` when its epoch is a whole number from 1 to 2^53 - 1, its policy valid, its
+///| A `{epoch, policyHash, policy}` record: `Ok(None)` when it says none is kept (`null`, none of the three, or epoch
+///| 0, an empty hash and no policy), `Ok(Some)` when its epoch is a whole number from 1 to 2^53 - 1, its policy valid, its
 ///| canonical bytes at most `policy_canonical_most` and its `policyHash` their hash; anything else is refused whole.
 pub fn validate_policy_wire(wire : form::Json) -> Result[Option[PolicyWire], String] {
+  match wire {
+    form::Json::Null => return Ok(None)
+    form::Json::Obj(_) => ()
+    _ => return Err("sched.policy: a record is an object")
+  }
   let epoch = jget(wire, "epoch")
   let hash = jget(wire, "policyHash")
   let policy = jget(wire, "policy")

@@ -416,7 +416,7 @@ test "projection: accounts of a summary stay on their station" {
   ))
   sched_must(
     form::json_stringify(jfield(world, "accounts")) ==
-    "[{\"id\":\"summary:s1:1\",\"profileId\":\"summary:s1:1\",\"runtime\":\"codex\",\"billing\":\"metered\",\"hostStationId\":\"s1\",\"shareScope\":\"host\",\"egressGroup\":\"e1\",\"health\":{\"circuit\":\"open\",\"quotaExhausted\":true}}]",
+    "[{\"id\":\"summary:s1:1\",\"profileId\":\"summary:s1:1\",\"runtime\":\"codex\",\"billing\":\"metered\",\"hostStationId\":\"s1\",\"shareScope\":\"host\",\"health\":{\"circuit\":\"open\",\"quotaExhausted\":true}}]",
     form::json_stringify(world),
   )
   sched_must(jarr(world, "targets").length() == 2, "no id and a sandbox are left out")
@@ -488,6 +488,10 @@ test "a policy record is read whole or refused whole" {
     Err(_) => panic("refused")
   }
   sched_must(validate_policy_wire(parse("{}")) is Ok(None), "nothing is none")
+  sched_must(validate_policy_wire(form::Json::Null) is Ok(None), "null is none")
+  sched_must(validate_policy_wire(parse("[]")) is Err(_), "an array is refused")
+  sched_must(validate_policy_wire(parse("\"x\"")) is Err(_), "a string is refused")
+  sched_must(validate_policy_wire(parse("1")) is Err(_), "a number is refused")
   sched_must(validate_policy_wire(parse("{\"epoch\":0,\"policyHash\":\"\",\"policy\":null}")) is Ok(None), "epoch 0 is none")
   match validate_policy_wire(wire("7", h, p)) {
     Ok(Some(w)) => sched_must(w.epoch == 7L && w.hash == h && w.text == text, "kept as normalized")
@@ -566,6 +570,8 @@ test "label and share selectors fail closed" {
     "{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"Near\",\"values\":[\"reserved\"]}]}",
     "{\"matchExpressions\":[{\"operator\":\"Exists\"}]}",
     "{\"matchExpressions\":{}}",
+    "{\"matchExpressions\":[{\"key\":\"pool\",\"operator\":\"Exists\",\"values\":[\"gpu\"]}]}",
+    "{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"DoesNotExist\",\"values\":\"a\"}]}",
   ]
   let mut i = 0
   while i < holds.length() {
@@ -585,6 +591,18 @@ test "label and share selectors fail closed" {
   sched_must(!matches_share_selector_json(parse("{\"selector\":{},\"egressGroup\":\"edge\"}"), labels, "global"), "egress differs")
   sched_must(!matches_share_selector_json(parse("{\"selector\":{},\"egressGroup\":\"\"}"), labels, ""), "an empty egress")
   sched_must(matches_share_selector_json(parse("{\"matchLabels\":{\"pool\":\"gpu\"}}"), labels, ""), "given directly")
+  sched_must(matches_share_selector_json(parse("{\"egressGroup\":\"edge\"}"), labels, "edge"), "egress alone, directly")
+  sched_must(!matches_share_selector_json(parse("{\"selector\":\"bad\",\"egressGroup\":\"edge\"}"), labels, "edge"), "a bad wrapper")
+  sched_must(
+    !matches_share_selector_json(parse("{\"selector\":{\"egressGroup\":\"edge\"},\"egressGroup\":\"edge\"}"), labels, "edge"),
+    "two egress groups",
+  )
+  sched_must(
+    !matches_share_selector_json(parse("{\"selector\":{\"egressGroup\":\"edge\"},\"matchLabels\":{\"pool\":\"gpu\"}}"), labels, "edge"),
+    "given both ways",
+  )
+  let bad = share_selector_of(parse("{\"selector\":\"bad\",\"egressGroup\":\"edge\"}"))
+  sched_must(jbool(share_selector_of(bad), "invalid", false), "invalid stays invalid read again")
   // (as `share_selector_of` gives it back, it reads the same)
   let n = share_selector_of(parse("{\"selector\":{\"matchLabels\":{\"pool\":\"gpu\"}},\"egressGroup\":\"edge\"}"))
   sched_must(matches_share_selector_json(n, labels, "edge") && !matches_share_selector_json(n, labels, "x"), "normalized")
@@ -606,4 +624,44 @@ test "an account policy's share selector replaces the account's" {
     )),
   ])
   sched_must(path_str(decide_json(constrained), "decision.action") == "admit_now", "CEL reads the selector in force")
+}
+
+test "a bad share selector is refused by validation and at run time alike" {
+  let scopes = [
+    "{\"selector\":\"bad\",\"egressGroup\":\"gpu-net\"}",
+    "{\"matchLabels\":{\"pool\":\"gpu\"},\"egressGroup\":\"\"}",
+    "{\"matchExpressions\":[{\"key\":\"pool\",\"operator\":\"Exists\",\"values\":[\"gpu\"]}]}",
+    "{\"selector\":{}}",
+    "{\"selector\":{\"matchLabels\":{\"pool\":\"gpu\"}},\"matchLabels\":{\"pool\":\"gpu\"}}",
+  ]
+  let mut i = 0
+  while i < scopes.length() {
+    let policy = parse("{\"version\":1,\"accountPolicies\":[{\"profileId\":\"lent\",\"shareScope\":" + scopes[i] + "}]}")
+    sched_must(jbool(validate_policy_json(policy), "ok", true) == false, "validation refuses " + scopes[i])
+    let world = parse(
+      "{\"targets\":[{\"id\":\"gpu-1\",\"labels\":{\"pool\":\"gpu\"},\"egressGroup\":\"gpu-net\"}],\"accounts\":[{\"id\":\"lent\",\"hostStationId\":\"node-a\",\"shareScope\":" +
+      scopes[i] +
+      "}]}",
+    )
+    let out = decide_json(form::Json::Obj([
+      ("policy", parse("{\"version\":1}")),
+      ("world", world),
+      ("request", parse("{\"kind\":\"chat_placement\"}")),
+    ]))
+    sched_must(path_str(out, "decision.action") == "reject", "the run refuses " + scopes[i] + ": " + form::json_stringify(out))
+    i = i + 1
+  }
+}
+
+test "a station that says no turns scores halfway, never as idle" {
+  let world = parse(
+    "{\"targets\":[{\"id\":\"known\",\"usage\":{\"turns\":1,\"cores\":4}},{\"id\":\"unknown\",\"usage\":{\"cores\":4}}],\"accounts\":[{\"id\":\"a\",\"hostStationId\":\"x\",\"shareScope\":\"all\"}]}",
+  )
+  let out = decide_json(form::Json::Obj([
+    ("policy", parse("{\"version\":1}")),
+    ("world", world),
+    ("request", parse("{\"kind\":\"chat_placement\"}")),
+  ]))
+  sched_must(path_str(out, "decision.selected.targetId") == "known", form::json_stringify(out))
+  sched_must(path_str(out, "trace.scored.1.breakdown.least_turns_per_core") == "5", form::json_stringify(out))
 }

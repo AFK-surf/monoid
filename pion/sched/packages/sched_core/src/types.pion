@@ -361,6 +361,8 @@ pub struct Target {
   max_sessions : Double
   active_sessions : Double
   turns : Double
+  ///| Whether `usage.turns` was given: an unknown count scores as neither busy nor idle.
+  has_turns : Bool
   load5m : Double
   cores : Double
   mem_pressure : String
@@ -407,6 +409,7 @@ pub fn target_of(v : form::Json) -> Target {
     max_sessions: jnum(cap, "maxSessions", 0.0),
     active_sessions: jnum(usage, "activeSessions", 0.0),
     turns: jnum(usage, "turns", 0.0),
+    has_turns: jget(usage, "turns") is Some(form::Json::Num(_)),
     load5m: jnum(usage, "load5m", 0.0),
     cores: if cores > 0.0 { cores } else { 1.0 },
     mem_pressure: jstr(usage, "memPressure", "ok"),
@@ -524,7 +527,7 @@ pub fn share_scope_selector_json(all : Bool, auto : Bool, stations : Array[Strin
 pub fn share_selector_holds(a : Account, t : Target) -> Bool {
   match a.share_selector {
     form::Json::Null => false
-    s => matches_share_selector_json(s, t.labels, t.egress)
+    s => matches_normalized_share_selector(s, t.labels, t.egress)
   }
 }
 
