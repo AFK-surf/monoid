@@ -1760,6 +1760,38 @@ test("an archive window walks chat_station_archive for ten of 1000 and 2000 equa
   }
 });
 
+test("archive search matches json last.text-only ASCII/CJK rows via chat_station_archive and handles >256-char queries", async () => {
+  const { sql } = await listFixture("archive-search-sql", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,json) VALUES (?,1,?,?,?,?,?,1,?,?)");
+    sql.exec("BEGIN");
+    put.run(station, "k-ascii-last", 1, 101, "k-ascii-last", "Ordinary title", now - 1000, JSON.stringify({ title: "Ordinary title", last: { text: "Recovered WARP stall" }, archived: { at: now - 1000, by: "lin@example.com" } }));
+    put.run(station, "k-cjk-last", 2, 102, "k-cjk-last", "Daily log", now - 2000, JSON.stringify({ title: "Daily log", last: { text: "完成性能排查闭环" }, archived: { at: now - 2000, by: "lin@example.com" } }));
+    put.run(station, "k-wild-hit", 3, 103, "k-wild-hit", "100%_test", now - 3000, JSON.stringify({ title: "100%_test", archived: { at: now - 3000, by: "lin@example.com" } }));
+    put.run(station, "k-wild-miss", 4, 104, "k-wild-miss", "100Xtest", now - 4000, JSON.stringify({ title: "100Xtest", archived: { at: now - 4000, by: "lin@example.com" } }));
+    sql.exec("COMMIT");
+    const searchPlans = [];
+    const host = { ...sql, all(q, args) {
+      if (/^SELECT id, thread, archived_at/.test(q) && q.includes("LIKE")) {
+        assertArchiveSeek(sql, q, args);
+        sql.exec("ANALYZE");
+        assertArchiveSeek(sql, q, args);
+        searchPlans.push(args);
+      }
+      return sql.all(q, args);
+    } };
+    const r1 = await pion.call(host, "core.wire", { msg: { id: 31, subscribe: { topic: "archive", scope: workspace, q: "warp", limit: 10 } } });
+    assert.deepEqual(listItems(r1.ok.value).map(r => r.id), ["k-ascii-last"]);
+    const r2 = await pion.call(host, "core.wire", { msg: { id: 32, subscribe: { topic: "archive", scope: workspace, q: "性能排查", limit: 10 } } });
+    assert.deepEqual(listItems(r2.ok.value).map(r => r.id), ["k-cjk-last"]);
+    const r3 = await pion.call(host, "core.wire", { msg: { id: 33, subscribe: { topic: "archive", scope: workspace, q: "100%_test", limit: 10 } } });
+    assert.deepEqual(listItems(r3.ok.value).map(r => r.id), ["k-wild-hit"]);
+    assert.equal(searchPlans.length, 3, "ASCII, CJK, and wildcard queries all used LIKE prefilter on chat_station_archive");
+    const r4 = await pion.call(host, "core.wire", { msg: { id: 34, subscribe: { topic: "archive", scope: workspace, q: "长".repeat(300), limit: 10 } } });
+    assert.equal(r4.ok.value?.total, 0, ">256-char query safely falls back without SQLite LIKE complexity error");
+  } finally { sql.close(); }
+});
+
 test("ten archived chats take the same SQLite work with 1000 or 2000 newer chats on another station", async () => {
   const steps = [];
   const expected = Array.from({ length: 10 }, (_, i) => "k" + (i + 1));

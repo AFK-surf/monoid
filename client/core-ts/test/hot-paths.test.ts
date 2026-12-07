@@ -849,6 +849,8 @@ test("archive_search_scans_only_changed_station_resolves_remote_message_hits_and
     archivedOf("ws/a", "a-4", 104, "100%_test coverage", "ok", now - 40_000),
     archivedOf("ws/a", "a-5", 105, "100Xtest false wildcard", "ok", now - 50_000),
     archivedOf("ws/a", "a-6", 106, "Café latency notes", "done", now - 60_000),
+    archivedOf("ws/a", "a-8", 108, "Generic log", "Recovered from WARP queue stall", now - 22_000),
+    archivedOf("ws/a", "a-9", 109, "Daily notes", "完成性能排查闭环", now - 32_000),
   ];
   const baseB = [
     archivedOf("ws/b", "b-1", 201, "Another warp chat", "checked", now - 15_000),
@@ -873,16 +875,16 @@ test("archive_search_scans_only_changed_station_resolves_remote_message_hits_and
   t.set({ topic: "stationSearch", station: "ws/c", q: "warp", kind: "chat,message", limit: 200, archived: true }, { groups: [] });
   await t.read(u, 10);
   const initial = value(t, ARCH);
-  assert.equal(initial.total, 4, "matches local title/last hits + remote chat id hit + remote thread hit");
-  assert.equal(initial.more, true, "limit 2 < total 4 sets more=true");
+  assert.equal(initial.total, 5, "matches local title + last.text-only + remote chat id + remote thread hits");
+  assert.equal(initial.more, true, "limit 2 < total 5 sets more=true");
   assert.deepEqual(initial.days.flatMap((d: J) => d.items).map((x: J) => x.id), ["a-1", "b-1"]);
 
-  // Expanding limit shows the remote message hits fetched via stationArchivedByIds / stationArchivedByThreads with excerpts.
+  // Expanding limit shows the last.text-only hit (via json LIKE) and remote hits (with excerpts).
   const ARCH_ALL = { topic: "archive", scope: "ws", q: "warp", limit: 10 };
   t.subscribe(11, ARCH_ALL);
   await t.read(u, 11);
   const allItems = value(t, ARCH_ALL).days.flatMap((d: J) => d.items);
-  assert.deepEqual(allItems.map((x: J) => x.id), ["a-1", "b-1", "a-2", "b-2"]);
+  assert.deepEqual(allItems.map((x: J) => x.id), ["a-1", "b-1", "a-2", "a-8", "b-2"]);
   assert.ok(allItems.find((x: J) => x.id === "a-2").last.includes("warp timeout"));
   assert.ok(allItems.find((x: J) => x.id === "b-2").last.includes("warp fallback"));
 
@@ -898,7 +900,7 @@ test("archive_search_scans_only_changed_station_resolves_remote_message_hits_and
     ["$chat-station-archived-search ws/a"],
     "single-station archive pagination must scan ONLY the changed station",
   );
-  assert.equal(value(t, ARCH_ALL).total, 5);
+  assert.equal(value(t, ARCH_ALL).total, 6);
   runs.clear();
 
   // Unrelated link updates (catching, way, ping) must NOT recompute archive or touch SQLite.
@@ -915,12 +917,13 @@ test("archive_search_scans_only_changed_station_resolves_remote_message_hits_and
   assert.equal(value(t, ARCH_ALL).wait.reading, true);
   assert.equal(value(t, ARCH_ALL).errors.length, 1);
 
-  // Verify CJK, LIKE wildcard escaping (`%`, `_`), and Unicode accented fallback (`Café`).
+  // Verify CJK (title + last.text-only), LIKE wildcard escaping (`%`, `_`), accented fallback (`Café`), and >256-char word safety.
   let subId = 20;
   for (const [q, expected] of [
-    ["性能排查", ["a-3"]],
+    ["性能排查", ["a-3", "a-9"]],
     ["100%_test", ["a-4"]],
     ["café", ["a-6"]],
+    ["长".repeat(300), []],
   ] as const) {
     subId++;
     const topic = { topic: "archive", scope: "ws", q, limit: 10 };

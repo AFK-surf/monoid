@@ -462,15 +462,21 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
 }
 
 test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy limit formatting" {
-  // Verify LIKE-safe word detection and escaping (ASCII, CJK, %/_ wildcards, accented fallback, top-3 longest).
+  // Verify LIKE-safe word detection, UTF-16 length sorting (matching JS), escaping, and >256-unit rejection.
   let (p1, p2, p3) = archive_like_patterns_ssv(["a", "warp", "100%_test", "性能排查", "café"])
-  assert_eq(p1, "%性能排查%")
-  assert_eq(p2, "%100\\%\\_test%")
-  assert_eq(p3, "%warp%")
+  assert_eq(p1, "%100\\%\\_test%")
+  assert_eq(p2, "%warp%")
+  assert_eq(p3, "%性能排查%")
   let (u1, u2, u3) = archive_like_patterns_ssv(["café"])
   assert_eq(u1, "")
   assert_eq(u2, "")
   assert_eq(u3, "")
+  let long_sb = StringBuilder::new()
+  for _ in 0..<300 {
+    long_sb.write_string("a")
+  }
+  let (l1, _, _) = archive_like_patterns_ssv([long_sb.to_string()])
+  assert_eq(l1, "")
 
   let fake = Batch3FakeDb::new()
   let now_ms = 10000000.to_int64()
@@ -546,6 +552,13 @@ test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy l
   assert_eq(j_str(items2[0], "id"), "a1")
   assert_eq(j_str(items2[1], "id"), "b1")
   assert_eq(j_str(items2[2], "id"), "a2")
+
+  // Clearing the query releases retained search_cache entries.
+  let _ = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="", limit=5) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => panic("archive clear failed")
+  }
+  assert_eq(sc.length(), 0)
 }
 
 test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {

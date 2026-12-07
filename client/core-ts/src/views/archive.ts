@@ -25,9 +25,10 @@ const FOUND = 200;
 export const archiveSearch = (station: string, q: string): Topic => ({ topic: "stationSearch", station, q: q.trim(), kind: "chat,message", limit: FOUND, archived: true });
 
 /// Whether `word` (already lowercased) can be safely pushed as a SQLite ASCII-case-insensitive `LIKE` prefilter
-/// against raw `title` and `json` columns without ever missing a match due to JSON escaping or Unicode case-folding.
+/// against raw `title` and `json` columns without ever missing a match due to JSON escaping, Unicode case-folding,
+/// or SQLite's 50,000-byte LIKE pattern complexity limit.
 function isLikeSafeWord(word: string): boolean {
-  if (word.length === 0) return false;
+  if (word.length === 0 || word.length > 256) return false;
   for (let i = 0; i < word.length; i++) {
     const code = word.charCodeAt(i);
     if (code < 0x20 || code === 0x22 || code === 0x5c) return false;

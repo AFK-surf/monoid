@@ -793,7 +793,7 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
     Some(base_codec::Json::Str(s)) => s
     _ => self.workspace
   }
-  let q = match topic.param("query") {
+  let q = match topic.param("q") {
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
