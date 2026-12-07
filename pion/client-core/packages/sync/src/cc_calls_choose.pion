@@ -532,13 +532,47 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
       }
     }
     self.choose_keep_choice(scope_ws, id, final_next)
+    if station.is_none() {
+      self.sched_carry_pick(scope_ws, id, final_next)
+    }
   }
   if any_field { self.choose_changed() }
   Ok(())
 }
 
+/// A model picked on the page assigning automatically by an enforced scheduling policy (`id`: the station it showed,
+/// `choice`: what it now runs there): where the policy places a chat that runs it on another station that runs it too,
+/// that station runs it as well, so the page moves there with it and a chat made there is placed there (its runtime
+/// and model alone: the rest of a choice is its own station's).
+fn ClientCore::sched_carry_pick(self : ClientCore, scope_ws : String, id : String, choice : base_codec::Json) -> Unit {
+  if !self.sched_places_now(scope_ws) {
+    return
+  }
+  let online = match self.choose_online(scope_ws) {
+    Ok((up, _)) => up
+    Err(_) => return
+  }
+  let (runtime, model) = (present::cj_text(choice, "runtime").unwrap_or(""), present::cj_text(choice, "model").unwrap_or(""))
+  let binds = match self.choose_picked_one(scope_ws) { Some((p, _, _)) => present::preset_binds(p).0; None => None }
+  let to = match self.choose_pick_auto(choose_allowlisted(online), scope_ws, binds, ask=Some((runtime, model))) {
+    Some(r) => match (cj_string(r, "id"), cj_string(r, "station")) {
+      (Some(x), Some(addr)) if x != id => (x, addr)
+      _ => return
+    }
+    None => return
+  }
+  let (options, _) = self.choose_on_station(to.1)
+  if model.length() == 0 || present::option_of(options, Some(model), self.lang).is_none() {
+    return
+  }
+  let kept = self.choose_choice(scope_ws, to.0)
+  let carried = present::cj_with(present::cj_with(kept, "model", base_codec::json_str(model)), "runtime", present::cj_opt_str(if runtime.length() > 0 { Some(runtime) } else { None }))
+  let same_runtime = present::cj_text(kept, "runtime") == present::cj_text(choice, "runtime")
+  self.choose_keep_choice(scope_ws, to.0, if same_runtime { carried } else { present::cj_with(carried, "effort", base_codec::Json::Null) })
+}
+
 /// `assertCreateStation`: in automatic assignment, a station no longer on the workspace's allowlist up now is refused,
-/// never silently swapped; so is one its enforced scheduling policy no longer places the chat on.
+/// never silently swapped (one the enforced scheduling policy no longer places the chat on: `choose_assert_sched`).
 fn ClientCore::choose_assert_create_station(self : ClientCore, station : String, of_name : String) -> Result[Unit, protocol::CoreError] {
   if of_name != "new" {
     return Ok(())
@@ -563,20 +597,36 @@ fn ClientCore::choose_assert_create_station(self : ClientCore, station : String,
   if !listed {
     return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty")))
   }
-  // (the workspace's scheduling policy enforced: the station it places the chat on now, never one a page showed
-  // before the policy changed; the page is told again)
-  if self.sched_enforced(scope_ws).is_some() {
-    let binds = match picked { Some((p, _, _)) => present::preset_binds(p).0; None => None }
-    let placed = match self.choose_pick_auto(allowlisted, scope_ws, binds) {
-      Some(r) => cj_string(r, "id") == Some(sid)
-      None => false
-    }
-    if !placed {
-      self.choose_changed()
-      return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.sched_moved")))
-    }
-  }
   Ok(())
+}
+
+/// In automatic assignment under the workspace's enforced scheduling policy, a new chat (`new`) made with `ask` (what
+/// `create` resolved: its runtime and model) is made only on the station the policy places it on now, never one a page
+/// showed before the policy or the choice moved; the page is told again.
+fn ClientCore::choose_assert_sched(self : ClientCore, station : String, of_name : String, ask : base_codec::Json) -> Result[Unit, protocol::CoreError] {
+  let scope_ws = choose_scope_of(station)
+  if of_name != "new" || self.sched_enforced(scope_ws).is_none() {
+    return Ok(())
+  }
+  let online = match self.choose_online(scope_ws) {
+    Ok((up, _)) => up
+    Err(_) => return Ok(())
+  }
+  let picked = self.choose_picked_one(scope_ws)
+  if !self.choose_is_auto_mode(scope_ws, online, picked) {
+    return Ok(())
+  }
+  let binds = match picked { Some((p, _, _)) => present::preset_binds(p).0; None => None }
+  let wanted = (present::cj_text(ask, "runtime").unwrap_or(""), present::cj_text(ask, "model").unwrap_or(""))
+  let placed = match self.choose_pick_auto(choose_allowlisted(online), scope_ws, binds, ask=Some(wanted)) {
+    Some(r) => cj_string(r, "id") == Some(present::choose_station_id(station))
+    None => false
+  }
+  if placed {
+    return Ok(())
+  }
+  self.choose_changed()
+  Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.sched_moved")))
 }
 
 /// `create` (`newChat.create`): what a new chat on `station` is asked to be made with, as picked in the new chat's own

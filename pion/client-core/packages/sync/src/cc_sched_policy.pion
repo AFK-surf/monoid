@@ -57,6 +57,18 @@ fn ClientCore::sched_enforced(self : ClientCore, ws : String) -> Option[form::Js
   }
 }
 
+/// Whether workspace `ws`'s new chats are placed by its scheduling policy now: one enforced, and the page assigning
+/// automatically.
+fn ClientCore::sched_places_now(self : ClientCore, ws : String) -> Bool {
+  if self.sched_enforced(ws).is_none() {
+    return false
+  }
+  match self.choose_online(ws) {
+    Ok((online, _)) => self.choose_is_auto_mode(ws, online, self.choose_picked_one(ws))
+    Err(_) => false
+  }
+}
+
 /// The new chat page of `ws` assigns automatically: each of its full stations up now (`online`, as `#online` lists them;
 /// not only those taking automatic chats, which may all be from before the endpoint) not asked yet is asked for the
 /// workspace's policy, once (asked again only as its stream opens again).

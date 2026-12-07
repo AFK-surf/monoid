@@ -634,3 +634,121 @@ test "sched policy: an answer growing past its size is let go of at once, before
   let _ = rt.run_ready()
   sq_must(pieces.length() == 2, "its stream opening again asks again")
 }
+
+test "sched placement: the overview's count of agents running stands over a reading's" {
+  // (a Pion station's `host` event says `running` with turns 0 whatever runs: its overview counts five)
+  let host = "{\"cpus\":8,\"running\":{\"turns\":0,\"jobs\":1}}"
+  let edge = sq_sched_ov("{\"labels\":{\"role\":\"edge\"}}").replace("{\"scheduling\"", "{\"counts\":{\"running\":5},\"scheduling\"")
+  let w = sq_world([(sq_row("e", true, 0), host, edge)])
+  sq_must(w.contains("\"usage\":{\"cores\":8,\"turns\":5}"), w)
+  let row = base_codec::json_stringify(sq_rows([(sq_row("e", true, 0), host, edge)])[0])
+  sq_must(row.contains("\"running\":{\"turns\":5,\"jobs\":1}"), "its other counts kept: " + row)
+  // (five agents: not fewer than four, the edge refused, spilled)
+  sq_must(sq_picked(sq_place(SQ_EDGE_LADDER, [(sq_row("a", true, 0), "", ""), (sq_row("e", true, 0), host, edge)])) == "a", "busy edge: spilled")
+}
+
+test "sched placement: a rule matches a chat started in the app" {
+  let by_source = fn(source : String) -> String {
+    "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"b\",\"members\":[\"b\"]}],\"rules\":[{\"id\":\"src\",\"match\":{\"kind\":\"chat_placement\",\"source\":[\"" + source + "\"]},\"tiers\":[{\"name\":\"b\",\"pool\":\"b\"}]}]}"
+  }
+  let rows = [(sq_row("a", true, 0), "", ""), (sq_row("b", true, 3), "", "")]
+  sq_must(sq_picked(sq_place(by_source("app"), rows)) == "b", "source app: its rule")
+  sq_must(sq_picked(sq_place(by_source("connect"), rows)) == "a", "source connect: not this chat's, the built-in rule")
+}
+
+test "sched policy: a tier of allowlisted stations all down spills as offline, through the page and its station shown" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let st3 = ChStation::new()
+  let core = sq_core(rt, st1, st2, st3)
+  let _ = sq_shown(core, 1)
+  st1.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  st2.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  let only_offline = SQ_EDGE_OAK.replace("\"spilloverOn\":[\"any\"]", "\"spilloverOn\":[\"offline\"]")
+  st3.answer("GET", SQ_POLICY_PATH, 200, sq_answer(1, only_offline))
+  sq_must(sq_shown(core, 2) == "st3", "Oak, the edge")
+  // Oak down: its tier spills as offline, Elm placed (the page and its station shown alike)
+  core.set_choose_host(fn(a : String) -> Bool { a != ch_st("st3") }, fn() -> Int64 { 1000000L })
+  sq_must(sq_shown(core, 3) == "st2", "spilled to Elm")
+  sq_must(core.choose_shown(CH_WS) == Ok("st2"), "its station shown: Elm")
+  // a policy that spills only past a full tier: Oak down refuses it all, nothing in its place
+  core.sched_policy_keep(CH_WS, sq_some(sq_kept(sq_answer(2, SQ_EDGE_OAK.replace("\"spilloverOn\":[\"any\"]", "\"spilloverOn\":[\"capacity\"]")))))
+  let v = ch_new_chat(core, 4)
+  sq_must(ch_s(v, "blocked") == "auto_empty" && ch_s(v, "station") == "absent", "refused: " + base_codec::json_stringify(v))
+}
+
+/// An allowlisted station's overview offering Claude Code and Codex.
+fn sq_ov_two(running : Int) -> String {
+  sq_ov(running, "").replace("\"profiles\":[{\"id\":\"q1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]",
+    "\"profiles\":[{\"id\":\"q1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]},{\"id\":\"q2\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"]}]")
+}
+
+test "sched policy: a model picked by hand is placed as it runs, the page and a chat made alike" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let st3 = ChStation::new()
+  let core = sq_core(rt, st1, st2, st3)
+  ch_overview(core, "st2", sq_ov_two(0))
+  ch_overview(core, "st3", sq_ov_two(0))
+  let _ = sq_shown(core, 1)
+  st1.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  st3.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  // Codex on Oak, everything else on Elm
+  let by_runtime = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"a\",\"members\":[\"st2\"]},{\"name\":\"b\",\"members\":[\"st3\"]}],\"rules\":[{\"id\":\"codex\",\"match\":{\"kind\":\"chat_placement\",\"runtime\":\"codex\"},\"tiers\":[{\"name\":\"b\",\"pool\":\"b\"}]},{\"id\":\"rest\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"a\",\"pool\":\"a\"}]}]}"
+  st2.answer("GET", SQ_POLICY_PATH, 200, sq_answer(1, by_runtime))
+  sq_must(sq_shown(core, 2) == "st2", "Claude Code: Elm")
+  // Codex picked on the page: placed on Oak, the page there with it
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}")
+  let v = ch_new_chat(core, 4)
+  let _ = rt.run_ready()
+  sq_must(ch_text(v, ["station", "id"]) == "st3" && ch_s(v, "runtime") == "codex", "Codex on Oak: " + base_codec::json_stringify(v))
+  // a page still on Elm makes nothing there; Oak makes it, as Codex
+  let (code, words) = ch_refused(core, 5, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\"}")
+  sq_must(code == "invalid_params" && words == i18n::tr("zh", "core-logic.choose.error.sched_moved"), "Elm refused: " + words)
+  sq_must(st2.count("POST", "/sessions") == 0, "nothing asked of Elm")
+  let made = ch_ok(core, 6, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\"}")
+  sq_must(ch_s(made, "station") == ch_st("st3") && ch_s(made, "runtime") == "codex", "made on Oak as Codex: " + base_codec::json_stringify(made))
+}
+
+test "sched policy: a preset's own stations are never placed by the policy" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let st3 = ChStation::new()
+  let core = sq_core(rt, st1, st2, st3)
+  let _ = sq_shown(core, 1)
+  st1.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  st3.answer("GET", SQ_POLICY_PATH, 404, "{}")
+  // Elm alone, nothing else
+  let elm_only = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"a\",\"members\":[\"st2\"]}],\"rules\":[{\"id\":\"a\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"a\",\"pool\":\"a\"}]}]}"
+  st2.answer("GET", SQ_POLICY_PATH, 200, sq_answer(1, elm_only))
+  sq_must(sq_shown(core, 2) == "st2", "Elm")
+  // a preset of Maple and Oak: one of them, made there
+  let records = "{\"records\":{\"pr2\":{\"id\":\"pr2\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Pair\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st3\"],\"model\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"}}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr2\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let v = ch_new_chat(core, 4)
+  let at = ch_text(v, ["station", "id"])
+  sq_must((at == "st1" || at == "st3") && ch_s(v, "blocked") == "absent", "one of the preset's: " + base_codec::json_stringify(v))
+  let made = ch_ok(core, 5, "newChat.create", "{\"station\":\"" + ch_st(at) + "\"}")
+  sq_must(ch_s(made, "station") == ch_st(at), "made there")
+}
+
+test "sched policy: the stations' machines are asked for only while the page assigns automatically" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let st3 = ChStation::new()
+  let core = sq_core(rt, st1, st2, st3)
+  let sub = ch_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + CH_WS + "\"}}")
+  sq_must(sub.is_some(), "subscribed")
+  let _ = rt.run_ready()
+  sq_must(!core.host_wanted(ch_st("st2")), "no policy: not asked for")
+  core.sched_policy_keep(CH_WS, sq_some(sq_kept(sq_answer(1, SQ_EDGE_OAK))))
+  sq_must(core.host_wanted(ch_st("st2")) && core.host_wanted(ch_st("st3")), "enforced, automatic: asked for")
+  // a station picked by hand: not any more
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st2\"}")
+  sq_must(!core.host_wanted(ch_st("st2")) && !core.host_wanted(ch_st("st3")), "a station picked: not asked for")
+}

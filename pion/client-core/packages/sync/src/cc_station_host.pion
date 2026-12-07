@@ -138,8 +138,8 @@ pub fn ClientCore::host_wanted(self : ClientCore, st : String) -> Bool {
     if n == "fleet" && self.host_topic_names(t, st) {
       return true
     }
-    // (a new chat's page assigning by an enforced scheduling policy, which reads each station's machine)
-    if n == "newChat" && self.host_topic_names(t, st) && self.sched_enforced(present::choose_scope_of(st)).is_some() {
+    // (a new chat's page assigning automatically by an enforced scheduling policy, which reads each station's machine)
+    if n == "newChat" && self.host_topic_names(t, st) && self.sched_places_now(present::choose_scope_of(st)) {
       return true
     }
     if (n == "stations" || n == "stationsWhole") && self.host_topic_names(t, st) {
@@ -202,7 +202,7 @@ pub fn ClientCore::host_topics_moved(self : ClientCore, topic : protocol::Topic)
       Some(base_codec::Json::Str(s)) => s
       _ => self.workspace
     }
-    if self.sched_enforced(ws).is_some() {
+    if self.sched_places_now(ws) {
       self.host_wants_again_of(ws)
     }
   }

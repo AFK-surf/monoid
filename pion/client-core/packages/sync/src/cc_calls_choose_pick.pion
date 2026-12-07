@@ -883,6 +883,10 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         Ok(a) => a
         Err(e) => return err(e)
       }
+      match self.choose_assert_sched(station, of_name, ask) {
+        Ok(_) => ()
+        Err(e) => return err(e)
+      }
       // (by the key the page named it by as its first words were sent: the topic's `next`)
       let key = field("key")
       let made_key = if key.length() > 0 { key } else { self.pending_key_made() }

@@ -114,9 +114,11 @@ fn ClientCore::choose_keep_choice(self : ClientCore, scope_ws : String, id : Str
 }
 
 /// `#pickBest`: the least busy station of `pool` (`station-busy.ts`) that runs `pm` (any, where none), held while
-/// another is not a step and a half less busy, the one just used last among equals; where the workspace's scheduling
-/// policy is enforced, the one it places the chat on of them (none where it refuses each: `cc_choose_sched.pion`).
-fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json], scope_ws : String, pm : Option[base_codec::Json]) -> Option[base_codec::Json] {
+/// another is not a step and a half less busy, the one just used last among equals; in automatic assignment (`auto`)
+/// where the workspace's scheduling policy is enforced, the one it places the chat on of them (none where it refuses
+/// each; `ask`: the runtime and model it is asked for, else those of the station shown: `cc_choose_sched.pion`). A
+/// preset's own stations are never placed by the policy.
+fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json], scope_ws : String, pm : Option[base_codec::Json], auto : Bool = false, ask : Option[(String, String)] = None) -> Option[base_codec::Json] {
   let list : Array[base_codec::Json] = []
   for i in 0..<pool.length() {
     let ok = match pm {
@@ -134,7 +136,7 @@ fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json
   if list.length() == 0 {
     return None
   }
-  match self.choose_pick_sched(list, scope_ws, pm) {
+  match if auto { self.choose_pick_sched(list, scope_ws, ask) } else { SchedPick::Legacy } {
     SchedPick::Picked(id) => {
       for r in list {
         if cj_string(r, "id") == Some(id) {
@@ -192,8 +194,8 @@ fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json
 
 /// `#pickAuto`: the best allowlisted station; one that says the resolved runtime is not installed gives way to one
 /// that has it.
-fn ClientCore::choose_pick_auto(self : ClientCore, allowlisted : Array[base_codec::Json], scope_ws : String, pm : Option[base_codec::Json]) -> Option[base_codec::Json] {
-  let station = match self.choose_pick_best(allowlisted, scope_ws, pm) {
+fn ClientCore::choose_pick_auto(self : ClientCore, allowlisted : Array[base_codec::Json], scope_ws : String, pm : Option[base_codec::Json], ask : Option[(String, String)] = None) -> Option[base_codec::Json] {
+  let station = match self.choose_pick_best(allowlisted, scope_ws, pm, auto=true, ask=ask) {
     Some(s) => s
     None => return None
   }
@@ -231,7 +233,7 @@ fn ClientCore::choose_pick_auto(self : ClientCore, allowlisted : Array[base_code
       None => ()
     }
   }
-  match self.choose_pick_best(pool, scope_ws, pm) {
+  match self.choose_pick_best(pool, scope_ws, pm, auto=true, ask=ask) {
     Some(s) => Some(s)
     None => Some(station)
   }
@@ -426,7 +428,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   if auto_mode {
     // (the workspace's scheduling policy asked of its stations where it was not: `cc_sched_policy.pion`)
     self.sched_policy_wanted(scope_ws, online)
-    station = self.choose_pick_best(allowlisted, scope_ws, binds_model)
+    station = self.choose_pick_best(allowlisted, scope_ws, binds_model, auto=true)
     set("down", base_codec::json_bool(false))
     stations_shown = online
   } else {
@@ -500,7 +502,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
           None => ()
         }
       }
-      match self.choose_pick_best(pool, scope_ws, binds_model) {
+      match self.choose_pick_best(pool, scope_ws, binds_model, auto=true) {
         Some(alt) => {
           st = alt
           id = row_text(st, "id")

@@ -39,8 +39,8 @@ fn sched_said(row : base_codec::Json, overview : base_codec::Json) -> base_codec
 
 /// One allowlisted station as `project_world_json` takes a row: its row of the `stations` topic (id, up or not, taking
 /// automatic chats, task-only, its pressure word), its reading as its stream said it (`host`, raw; null where none
-/// came) as `load`, with its overview's count of agents running where the reading says none, and what it says of itself
-/// to the scheduler.
+/// came) as `load`, its count of agents running its overview's (the station's own word on its chats, over a reading's
+/// `running`, which may count none), and what it says of itself to the scheduler.
 fn sched_station_row(row : base_codec::Json, host : base_codec::Json, overview : base_codec::Json) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(present::cj_text(row, "id").unwrap_or(""))),
@@ -64,8 +64,12 @@ fn sched_station_row(row : base_codec::Json, host : base_codec::Json, overview :
     _ => host
   }
   let load = match (host, running) {
-    (base_codec::Json::Obj(_), Some(n)) if present::cj_get(host, "running").is_none() =>
-    present::cj_with(host, "running", base_codec::json_obj([("turns", base_codec::json_num(n))]))
+    (base_codec::Json::Obj(_), Some(n)) =>
+    present::cj_with(host, "running", present::cj_with(
+      if present::cj_is_obj(present::cj_at(host, "running")) { present::cj_at(host, "running") } else { base_codec::json_obj([]) },
+      "turns",
+      base_codec::json_num(n),
+    ))
     (base_codec::Json::Obj(_), _) => host
     (_, Some(n)) => base_codec::json_obj([("running", base_codec::json_obj([("turns", base_codec::json_num(n))]))])
     _ => base_codec::Json::Null
@@ -108,7 +112,8 @@ struct SchedAsk {
 
 /// `policy`'s `chat_placement` among the stations of `rows` (`sched_station_row`): the station it places a chat on.
 fn sched_choose(policy : form::Json, rows : Array[base_codec::Json], ask : SchedAsk) -> SchedPick {
-  let req : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("chat_placement"))]
+  // (a new chat started in the app: `source` "app", as a rule matches it)
+  let req : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("chat_placement")), ("source", base_codec::json_str("app"))]
   for f in [("key", ask.key), ("presetId", ask.preset), ("requester", ask.requester), ("runtime", ask.runtime), ("model", ask.model)] {
     if f.1 != "" {
       req.push((f.0, base_codec::json_str(f.1)))
@@ -134,41 +139,103 @@ fn sched_choose(policy : form::Json, rows : Array[base_codec::Json], ask : Sched
   }
 }
 
-/// `list` (allowlisted stations that run what a preset binds) placed by workspace `scope_ws`'s policy where it holds
-/// one in `enforce` mode; `Legacy` where it holds none.
-fn ClientCore::choose_pick_sched(self : ClientCore, list : Array[base_codec::Json], scope_ws : String, pm : Option[base_codec::Json]) -> SchedPick {
+/// `list` (allowlisted stations up that run what a preset binds) placed by workspace `scope_ws`'s policy where it holds
+/// one in `enforce` mode; `Legacy` where it holds none. The allowlisted stations down are placed among them too, as
+/// down, so a tier of them alone spills as `offline`; never chosen. What the chat is asked to run (`ask`: a create's own),
+/// else what the station shown runs as it would be made there, settled: placed again as the station it lands on runs it,
+/// at most three times, so the page shows the station a create on it is placed on.
+fn ClientCore::choose_pick_sched(self : ClientCore, list : Array[base_codec::Json], scope_ws : String, ask : Option[(String, String)]) -> SchedPick {
   let policy = match self.sched_enforced(scope_ws) {
     Some(p) => p
     None => return SchedPick::Legacy
   }
   let rows : Array[base_codec::Json] = []
+  let ids : Array[String] = []
   for r in list {
-    let (host, overview) = match cj_string(r, "station") {
-      Some(st) => (self.host_value(st).unwrap_or(base_codec::Json::Null), self.overview_raw_cached(st).unwrap_or(base_codec::Json::Null))
-      None => (base_codec::Json::Null, base_codec::Json::Null)
+    rows.push(self.sched_row_of(r))
+    ids.push(present::cj_text(r, "id").unwrap_or(""))
+  }
+  for r in choose_allowlisted(self.choose_listed(scope_ws)) {
+    let id = present::cj_text(r, "id").unwrap_or("")
+    if !present::cj_true(r, "online") && !ids.contains(id) {
+      rows.push(self.sched_row_of(present::cj_with(r, "online", base_codec::json_bool(false))))
     }
-    rows.push(sched_station_row(r, host, overview))
   }
   let recent = self.choose.auto_recent.get(scope_ws)
-  let sticky = match self.choose.auto_shown.get(scope_ws) {
+  let shown = self.choose.auto_shown.get(scope_ws)
+  let sticky = match shown {
     Some(id) if Some(id) != recent => id
     _ => ""
-  }
-  let (runtime, model) = match pm {
-    Some(m) => (present::cj_text(m, "runtime").unwrap_or(""), present::cj_text(m, "model").unwrap_or(""))
-    None => ("", "")
   }
   let preset = match self.choose_picked_one(scope_ws) {
     Some((p, _, _)) => present::cj_text(p, "id").unwrap_or("")
     None => ""
   }
-  sched_choose(policy, rows, SchedAsk::{
-    key: match self.choose.next.get(scope_ws) { Some(p) => p.key; None => "" },
-    preset,
-    runtime,
-    model,
-    requester: self.viewer_marks.me,
-    sticky,
-    now_ms: self.choose_now().to_double(),
-  })
+  let place = fn(wanted : (String, String)) -> SchedPick {
+    sched_choose(policy, rows, SchedAsk::{
+      key: match self.choose.next.get(scope_ws) { Some(p) => p.key; None => "" },
+      preset,
+      runtime: wanted.0,
+      model: wanted.1,
+      requester: self.viewer_marks.me,
+      sticky,
+      now_ms: self.choose_now().to_double(),
+    })
+  }
+  match ask {
+    Some(a) => return place(a)
+    None => ()
+  }
+  let mut at = match shown {
+    Some(id) if ids.contains(id) => Some(id)
+    _ => None
+  }
+  let mut pick = SchedPick::Legacy
+  for _ in 0..<3 {
+    pick = place(self.sched_runs_on(list, at))
+    match pick {
+      SchedPick::Picked(id) => {
+        if at == Some(id) {
+          return pick
+        }
+        at = Some(id)
+      }
+      _ => return pick
+    }
+  }
+  pick
+}
+
+/// A row of the `stations` topic as `sched_station_row` takes it, with its station's reading and overview.
+fn ClientCore::sched_row_of(self : ClientCore, r : base_codec::Json) -> base_codec::Json {
+  let (host, overview) = match cj_string(r, "station") {
+    Some(st) => (self.host_value(st).unwrap_or(base_codec::Json::Null), self.overview_raw_cached(st).unwrap_or(base_codec::Json::Null))
+    None => (base_codec::Json::Null, base_codec::Json::Null)
+  }
+  sched_station_row(r, host, overview)
+}
+
+/// What a new chat runs made on station `at` of `list` (its choice resolved there, a preset's binding in it): its
+/// runtime and model ("" where none or no station).
+fn ClientCore::sched_runs_on(self : ClientCore, list : Array[base_codec::Json], at : Option[String]) -> (String, String) {
+  let id = match at {
+    Some(x) => x
+    None => return ("", "")
+  }
+  for r in list {
+    if present::cj_text(r, "id") == Some(id) {
+      match cj_string(r, "station") {
+        Some(addr) => {
+          let (_, resolved) = self.choose_on_station(addr)
+          let model = match resolved.entry {
+            Some(e) => present::cj_text(e, "model").unwrap_or("")
+            None => ""
+          }
+          return (resolved.runtime.unwrap_or(""), model)
+        }
+        None => ()
+      }
+    }
+  }
+  ("", "")
 }

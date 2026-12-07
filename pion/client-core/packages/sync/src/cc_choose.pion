@@ -376,6 +376,10 @@ fn ClientCore::choose_record_changed(self : ClientCore, key : String) -> Unit {
 fn ClientCore::choose_changed(self : ClientCore) -> Unit {
   self.router.invalidate_first_reads(fn(t) { t.name == "newChat" || t.name == "pick" })
   self.choose.touched = true
+  // (assigning automatically or not may have changed: the stations' machines asked for as a page placing by them wants)
+  for ws in self.choose.sched.keys() {
+    self.host_wants_again_of(ws)
+  }
 }
 
 /// `host.nowMs()`.
