@@ -123,7 +123,10 @@ struct TurnOwner {
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
   match self.app.actors.current.local_store(name,args) {
-    Ok(Some(_)) => Ok(())
+    Ok(Some(_)) => {
+      self.hooks.stored(name,args,self.app.gen().counters.now.to_int64())
+      Ok(())
+    }
     Ok(None) => Err("sessions store unavailable")
     Err(e) => Err(e.message)
   }

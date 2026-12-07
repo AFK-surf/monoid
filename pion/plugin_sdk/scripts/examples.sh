@@ -17,7 +17,7 @@ out="${1:?usage: scripts/examples.sh [--stamp] <out-dir>}"
 here="$(cd "$(dirname "$0")/.." && pwd)"
 pionc="${PIONC:-pionc}"
 max_bytes=81920
-examples="sched_vn_affinity tool_linear_demo connect_echo_demo kv_counter"
+examples="sched_vn_affinity tool_linear_demo connect_echo_demo kv_counter hook_audit"
 
 mkdir -p "$out"
 export PION_WASM_OPT="${PION_WASM_OPT:-$(bash "$here/scripts/wasm-opt.sh")}"

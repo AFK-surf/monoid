@@ -162,6 +162,7 @@ fn jobs_store_dispatch_op(
   jobs : station_jobs::JobManager,
   job_sandboxes : Map[String, base_codec::Json],
   args : Array[base_codec::Json],
+  hooks : Option[HookFeed] = None,
 ) -> Option[Result[base_codec::Json, String]] {
   match op {
     "getJob" => {
@@ -194,7 +195,14 @@ fn jobs_store_dispatch_op(
             Some(ended_at),
             queued=Some(0L),
           ) {
-            Ok(_) => Some(Ok(base_codec::json_null()))
+            Ok(written) => {
+              // (the manager holds it no more: its end, kept in the store alone, told from there)
+              match hooks {
+                Some(h) if written => h.job_stored(id, next_state, match exit_code { Some(c) => Some(c.to_int64()); None => None }, ended_at)
+                _ => ()
+              }
+              Some(Ok(base_codec::json_null()))
+            }
             Err(e) => Some(Err(e.message))
           }
         }
@@ -205,7 +213,7 @@ fn jobs_store_dispatch_op(
 }
 
 fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-  match jobs_store_dispatch_op(op, self.db, self.jobs, self.job_sandboxes, args) {
+  match jobs_store_dispatch_op(op, self.db, self.jobs, self.job_sandboxes, args, hooks=Some(self.hooks)) {
     Some(Ok(v)) => {
       if op == "jobEnded" {
         let id = arg_str(args, 0)

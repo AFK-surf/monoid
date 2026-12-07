@@ -87,14 +87,22 @@ struct Named {
   name : String
 }
 
+// Entry `e`'s manifest cut to its grants (None: either cannot be read).
+fn effective_of(e : reg::InstalledPlugin) -> Option[proto::Manifest] {
+  match (proto::parse_manifest(e.manifest_json), reg::granted_keys(e.granted_caps)) {
+    (Ok(m), Ok(keys)) => Some(reg::effective_manifest(m, keys))
+    _ => None
+  }
+}
+
 // Every granted tool of registry `r` under its name, the first in the registry's order owning a name (no module read).
 fn named(r : reg::PluginRegistry) -> Array[Named] {
   let out : Array[Named] = []
   let seen : Map[String, Bool] = Map::new()
   for e in r.entries {
-    let m = match (proto::parse_manifest(e.manifest_json), reg::granted_keys(e.granted_caps)) {
-      (Ok(m), Ok(keys)) => reg::effective_manifest(m, keys)
-      _ => continue
+    let m = match effective_of(e) {
+      Some(m) => m
+      None => continue
     }
     for t in m.contributes.tools {
       let name = tool_name(e.id, t.name)
@@ -197,24 +205,31 @@ pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeMode
     Err(e) => return said("bad_args: " + e, true)
   }
   let id = n.entry.id
-  let run = Run::{ tools: self, ws, n, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS }
-  let ran = run.go(wasm, a)
-  // (kept at the time the call ended, so calls ending in another order are counted as they ended)
+  let run = Run::{ tools: self, ws, id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS }
+  match self.kept(ws, id, n.entry.wasm_sha256, run.go(wasm, proto::obj([("tool", proto::js(n.tool.name)), ("args", a)]))) {
+    Ran::Trapped(why) => said("the plugin " + id + " failed: " + why, true)
+    Ran::Answered(r) =>
+    match r {
+      proto::InvokeResult::Done(j) => said(proto::json_text(j), false)
+      proto::InvokeResult::Err(code, msg) => said(code + ": " + msg, true)
+      proto::InvokeResult::Pending(_, _) => said("the plugin did not answer", true)
+    }
+  }
+}
+
+// What a run of plugin `id` (its module `sha`) came to, handed to the `SyncBox` for the thread holding `ws` to keep: a
+// trap, or a clean run (kept at the time it ended, so runs ending in another order are counted as they ended).
+fn PluginTools::kept(self : PluginTools, ws : String, id : String, sha : String, ran : Ran) -> Ran {
   let end = host_shim::wall_ms()
   match ran {
     Ran::Trapped(why) => {
-      let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: n.entry.wasm_sha256, at_ms: end, reason: why, ok: false })
-      said("the plugin " + id + " failed: " + why, true)
+      let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: sha, at_ms: end, reason: why, ok: false })
     }
-    Ran::Answered(r) => {
-      let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: n.entry.wasm_sha256, at_ms: end, reason: "", ok: true })
-      match r {
-        proto::InvokeResult::Done(j) => said(proto::json_text(j), false)
-        proto::InvokeResult::Err(code, msg) => said(code + ": " + msg, true)
-        proto::InvokeResult::Pending(_, _) => said("the plugin did not answer", true)
-      }
+    Ran::Answered(_) => {
+      let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: sha, at_ms: end, reason: "", ok: true })
     }
   }
+  ran
 }
 
 /// Writes what calls saw into `local-state.json`; only the syncing thread holding `ws` calls it. What was seen of a
@@ -256,7 +271,7 @@ fn answered(code : String, msg : String) -> Ran {
 
 // The `monoid` imports a module may name, each answering without effect: logs dropped, the clock, any other refused
 // (a status of 1). Network, KV and the rest are effects.
-fn linker(m : proto::Manifest, now_ms : Int64) -> wasm_vm::HostLinker {
+fn linker(m : proto::Manifest, cls : proto::OpClass, now_ms : Int64) -> wasm_vm::HostLinker {
   let l = wasm_vm::HostLinker::new()
   for h in proto::HOST_IMPORTS {
     let ty = fn(s : String) -> Array[Int] {
@@ -268,7 +283,7 @@ fn linker(m : proto::Manifest, now_ms : Int64) -> wasm_vm::HostLinker {
     }
     let name = h.name
     let results = h.results
-    let ok = proto::import_allowed_in(m, proto::OpClass::Tool, name).is_ok()
+    let ok = proto::import_allowed_in(m, cls, name).is_ok()
     l.define_func(proto::HOST_MODULE, name, ty(h.params), ty(results), fn(_i, _a) {
       if results == "" {
         Ok([])
@@ -282,23 +297,28 @@ fn linker(m : proto::Manifest, now_ms : Int64) -> wasm_vm::HostLinker {
   l
 }
 
-// One call under way.
+// One run of plugin `id` under way: op `op` of class `cls` (a tool's call, a hook's event), its effects checked
+// against `m`, the plugin's effective manifest.
 struct Run {
   tools : PluginTools
   ws : String
-  n : Named
+  id : String
+  m : proto::Manifest
+  cls : proto::OpClass
+  op : Int
   env : CallEnv
   given : Array[String]
   deadline : Int64
 }
 
 fn Run::fuel(self : Run) -> Int64 {
-  least(self.n.m.limits.fuel_per_call, HOST_FUEL_MOST)
+  least(self.m.limits.fuel_per_call, HOST_FUEL_MOST)
 }
 
-fn Run::go(self : Run, wasm : Bytes, args : proto::Json) -> Ran {
+// `req` is the op's own request (`tool`/`args`, `event`/`body`); the clock and configuration are added here.
+fn Run::go(self : Run, wasm : Bytes, req : proto::Json) -> Ran {
   match self.start(wasm) {
-    Ok(inst) => release(inst, self.drive(inst, args))
+    Ok(inst) => release(inst, self.drive(inst, req))
     Err(r) => r
   }
 }
@@ -306,12 +326,12 @@ fn Run::go(self : Run, wasm : Bytes, args : proto::Json) -> Ran {
 // The call's own instance of the module.
 fn Run::start(self : Run, wasm : Bytes) -> Result[wasm_vm::WasmInstance, Ran] {
   // (the VM holds memory to the sandbox's 4 or 16 MiB; the manifest's own limit is held after every invoke)
-  let cfg = if self.n.m.limits.max_memory_pages <= 64L { wasm_vm::WasmConfig::sandbox_4mib() } else { wasm_vm::WasmConfig::sandbox_16mib() }
+  let cfg = if self.m.limits.max_memory_pages <= 64L { wasm_vm::WasmConfig::sandbox_4mib() } else { wasm_vm::WasmConfig::sandbox_16mib() }
   let module = match wasm_vm::compile(wasm, cfg) {
     Ok(m) => m
     Err(e) => return Err(Ran::Trapped("the module does not load: " + e))
   }
-  match wasm_vm::instantiate(module, linker(self.n.m, self.env.now_ms), cfg) {
+  match wasm_vm::instantiate(module, linker(self.m, self.cls, self.env.now_ms), cfg) {
     Ok(i) => Ok(i)
     Err(e) => Err(Ran::Trapped("the module does not start: " + e))
   }
@@ -325,7 +345,7 @@ fn release(inst : wasm_vm::WasmInstance, out : Ran) -> Ran {
   }
 }
 
-fn Run::drive(self : Run, inst : wasm_vm::WasmInstance, args : proto::Json) -> Ran {
+fn Run::drive(self : Run, inst : wasm_vm::WasmInstance, op_req : proto::Json) -> Ran {
   inst.set_fuel(self.fuel())
   match inst.call("monoid_plugin_abi", []) {
     Ok(r) if r == [1L] => ()
@@ -341,12 +361,20 @@ fn Run::drive(self : Run, inst : wasm_vm::WasmInstance, args : proto::Json) -> R
     }
     Err(r) => return r
   }
-  let req = proto::obj([("tool", proto::js(self.n.tool.name)), ("args", args), ("nowMs", proto::ji(self.env.now_ms)), ("config", proto::obj([]))])
-  let mut answer = match self.invoke(inst, "monoid_plugin_invoke", [proto::OP_TOOL_CALL.to_int64()], req) {
+  let req = match op_req {
+    proto::Json::Obj(fs) => {
+      let all = fs.copy()
+      all.push(("nowMs", proto::ji(self.env.now_ms)))
+      all.push(("config", proto::obj([])))
+      proto::Json::Obj(all)
+    }
+    j => j
+  }
+  let mut answer = match self.invoke(inst, "monoid_plugin_invoke", [self.op.to_int64()], req) {
     Ok(a) => a
     Err(r) => return r
   }
-  let steps_most = least(self.n.m.limits.max_async_steps, HOST_STEPS_MOST)
+  let steps_most = least(self.m.limits.max_async_steps, HOST_STEPS_MOST)
   let mut steps = 0L
   while true {
     let (effects, state) = match proto::parse_result(answer) {
@@ -412,8 +440,8 @@ fn Run::invoke(self : Run, inst : wasm_vm::WasmInstance, name : String, args : A
     Ok(r) => r
     Err(t) => return Err(Ran::Trapped(t.to_string()))
   }
-  if inst.memory_size() > self.n.m.limits.max_memory_pages * 65536L {
-    return Err(Ran::Trapped("memory grew past the manifest's " + self.n.m.limits.max_memory_pages.to_string() + " pages"))
+  if inst.memory_size() > self.m.limits.max_memory_pages * 65536L {
+    return Err(Ran::Trapped("memory grew past the manifest's " + self.m.limits.max_memory_pages.to_string() + " pages"))
   }
   if r.length() != 1 {
     return Err(Ran::Trapped(name + " answered no value"))
@@ -432,16 +460,23 @@ fn Run::invoke(self : Run, inst : wasm_vm::WasmInstance, name : String, args : A
 }
 
 fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::AsyncResult] {
-  let m = self.n.m
+  let m = self.m
   let results : Array[proto::AsyncResult] = []
   let mut awaiting = 0L
-  let id_of = self.n.entry.id
+  let id_of = self.id
   let secret = fn(key : String, host : String) { (self.env.secret)(id_of, key, host) }
   for e in effects {
     let id = proto::effect_id(e)
     let checked = match self.over() {
       Some(_) => Err(proto::policy_err("stopped", "the call is over"))
-      None => proto::check_effect(m, proto::OpClass::Tool, e)
+      None => proto::check_effect(m, self.cls, e)
+    }
+    // (a hook has no session behind it, so no lease a secret could be read under: one asked for is refused before
+    // anything is resolved or dialed)
+    let checked = match (checked, e) {
+      (Ok(_), proto::Effect::HttpRequest(_, _, _, _, _, secret_ref)) if self.cls == proto::OpClass::Hook && secret_ref != "" =>
+      Err(proto::policy_err("secret_forbidden", "a hook is given no secret"))
+      _ => checked
     }
     let refused = match checked {
       Err(pe) => Some(pe)
@@ -461,7 +496,7 @@ fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::
         Err(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
       }
       (None, proto::Effect::KvGet(_, _)) | (None, proto::Effect::KvPut(_, _, _)) | (None, proto::Effect::KvDel(_, _)) => kv_effect(self.tools.kv, self.tools.data, self.ws, m, e)
-      _ => proto::AsyncResult::Failed(id, "effect_forbidden", "a tool may not ask for `" + proto::effect_kind(e) + "`")
+      _ => proto::AsyncResult::Failed(id, "effect_forbidden", "a " + proto::op_class_name(self.cls) + " may not ask for `" + proto::effect_kind(e) + "`")
     }
     if id != 0L {
       results.push(r)

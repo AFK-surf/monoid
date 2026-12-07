@@ -35,6 +35,68 @@ pub struct Db {
   mut changed : Int
   mut closed : Bool
   mut observer : Option[(String, Array[base_codec::Json], Int, Int) -> Unit]
+  mut snapshot_depth : Int
+  mut schema_cache : Option[Map[String, Option[String]]]
+}
+
+fn is_tx_control_sql(sql : String) -> Bool {
+  if sql.contains(";") {
+    return false
+  }
+  sql == "BEGIN" ||
+  sql == "BEGIN DEFERRED" ||
+  sql == "BEGIN IMMEDIATE" ||
+  sql == "COMMIT" ||
+  sql.starts_with("SAVEPOINT ") ||
+  sql.starts_with("RELEASE ")
+}
+
+fn Db::enter_schema_snapshot(self : Db) -> Unit {
+  if self.snapshot_depth == 0 {
+    self.schema_cache = Some(Map::new())
+  }
+  self.snapshot_depth = self.snapshot_depth + 1
+}
+
+fn Db::leave_schema_snapshot(self : Db) -> Unit {
+  if self.snapshot_depth > 0 {
+    self.snapshot_depth = self.snapshot_depth - 1
+  }
+  if self.snapshot_depth == 0 {
+    self.schema_cache = None
+  }
+}
+
+fn is_pure_read_sql(sql : String) -> Bool {
+  if sql.contains(";") {
+    return false
+  }
+  if sql.starts_with("SELECT ") || sql.starts_with("WITH ") {
+    return true
+  }
+  let head = sql.trim()
+  head.starts_with("SELECT ") ||
+  head.starts_with("SELECT\n") ||
+  head.starts_with("SELECT\t") ||
+  head.starts_with("select ") ||
+  head.starts_with("WITH ") ||
+  head.starts_with("WITH\n") ||
+  head.starts_with("with ") ||
+  head.starts_with("VALUES ") ||
+  head.starts_with("VALUES(") ||
+  head.starts_with("EXPLAIN ")
+}
+
+fn Db::invalidate_schema_cache_for_prepared(self : Db, sql : String, reads_only : Bool) -> Unit {
+  if self.schema_cache is Some(_) && (!reads_only || !is_pure_read_sql(sql)) {
+    self.schema_cache = Some(Map::new())
+  }
+}
+
+fn Db::invalidate_schema_cache_if_needed(self : Db, sql : String) -> Unit {
+  if self.schema_cache is Some(_) && !is_tx_control_sql(sql) {
+    self.schema_cache = Some(Map::new())
+  }
 }
 
 pub fn Db::set_query_observer(
@@ -400,7 +462,16 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
       return Err(SqlError::{ code: e.code, message: msg })
     }
   }
-  let db = Db::{ raw: raw, kept: Map::new(), kept_list: [], changed: 0, closed: false, observer: None }
+  let db = Db::{
+    raw: raw,
+    kept: Map::new(),
+    kept_list: [],
+    changed: 0,
+    closed: false,
+    observer: None,
+    snapshot_depth: 0,
+    schema_cache: None,
+  }
   match db.exec("PRAGMA synchronous = NORMAL;") {
     Ok(_) => Ok(db)
     Err(e) => {
@@ -423,7 +494,16 @@ pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 /// Pure-Pion sentinel `Db` handle for unit tests that inject a custom `close_db` transport
 /// without linking `sqlite_ffi` C FFI symbols.
 pub fn Db::mock_for_test(handle : Int64) -> Db {
-  Db::{ raw: sqlite_ffi::Db::{ handle: handle }, kept: Map::new(), kept_list: [], changed: 0, closed: false, observer: None }
+  Db::{
+    raw: sqlite_ffi::Db::{ handle: handle },
+    kept: Map::new(),
+    kept_list: [],
+    changed: 0,
+    closed: false,
+    observer: None,
+    snapshot_depth: 0,
+    schema_cache: None,
+  }
 }
 
 pub fn Db::is_closed(self : Db) -> Bool {
@@ -440,6 +520,8 @@ pub fn Db::close(self : Db) -> Unit {
   }
   self.kept = Map::new()
   self.kept_list = []
+  self.snapshot_depth = 0
+  self.schema_cache = None
   let _ = self.raw.close()
 }
 
@@ -453,6 +535,7 @@ pub fn Db::autocommit(self : Db) -> Bool {
 
 pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   self.changed = self.changed + 1
+  self.invalidate_schema_cache_if_needed(sql)
   match self.observer {
     Some(cb) => cb(sql, [], 0, 0)
     None => ()
@@ -573,6 +656,7 @@ fn read_column_value(stmt : sqlite_ffi::Stmt, index : Int, len_buf : Ptr) -> bas
 /// Execute a non-query statement with parameters; returns number of changed rows.
 pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[Int, SqlError] {
   self.changed = self.changed + 1
+  self.invalidate_schema_cache_if_needed(sql)
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
@@ -631,6 +715,7 @@ pub fn Db::all(
   if !kept.reads_only {
     self.changed = self.changed + 1
   }
+  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
   if self.observer.is_some() {
     let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
   }
@@ -703,7 +788,10 @@ pub fn RowCursor::str(self : RowCursor, index : Int) -> String {
 /// The callback must not re-execute the same `sql` string on `self` while iterating.
 pub fn Db::each_row(self : Db, sql : String, params : Array[base_codec::Json], on_row : (RowCursor) -> Unit) -> Result[Unit, SqlError] {
   let kept = match self.prepared(sql, params) { Ok(k) => k; Err(e) => return Err(e) }
-  if !kept.reads_only { self.changed = self.changed + 1 }
+  if !kept.reads_only {
+    self.changed = self.changed + 1
+  }
+  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
   let len_buf = sqlite_ffi::alloc_len_buf()
   let cur = RowCursor::{ stmt: kept.stmt, len_buf: len_buf }
   while true {
@@ -744,6 +832,7 @@ pub fn Db::all_rows(
   if !kept.reads_only {
     self.changed = self.changed + 1
   }
+  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
   if self.observer.is_some() {
     let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
   }
@@ -801,6 +890,7 @@ pub fn Db::all_ordered(
   if !kept.reads_only {
     self.changed = self.changed + 1
   }
+  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
   if self.observer.is_some() {
     let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
   }
@@ -912,7 +1002,10 @@ pub fn Db::deferred_tx_err[T, E](
     Ok(_) => ()
     Err(e) => return Err(map_sql(e))
   }
-  match f() {
+  self.enter_schema_snapshot()
+  let res = f()
+  self.leave_schema_snapshot()
+  match res {
     Ok(v) => {
       match self.exec("COMMIT") {
         Ok(_) => Ok(v)
@@ -962,7 +1055,9 @@ pub fn Db::read_snapshot_err[T, E](
     Ok(_) => ()
     Err(e) => return Err(map_sql(e))
   }
+  self.enter_schema_snapshot()
   let res = f()
+  self.leave_schema_snapshot()
   match self.exec("COMMIT") {
     Ok(_) => ()
     Err(_) => {
@@ -1111,10 +1206,7 @@ pub fn Db::schema_version(self : Db) -> Result[base_codec::Json, SqlError] {
 }
 
 pub fn Db::has_schema(self : Db, kind : String, name : String) -> Result[Bool, SqlError] {
-  match self.first(
-    "SELECT 1 FROM sqlite_master WHERE type=? AND name=?",
-    [base_codec::json_str(kind), base_codec::json_str(name)],
-  ) {
+  match self.sqlite_master_sql(kind, name) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
     Err(e) => Err(e)
@@ -1122,19 +1214,34 @@ pub fn Db::has_schema(self : Db, kind : String, name : String) -> Result[Bool, S
 }
 
 pub fn Db::sqlite_master_sql(self : Db, kind : String, name : String) -> Result[Option[String], SqlError] {
-  match self.first(
+  let cache_key = kind + ":" + name
+  match self.schema_cache {
+    Some(cache) => {
+      match cache.get(cache_key) {
+        Some(cached) => return Ok(cached)
+        None => ()
+      }
+    }
+    None => ()
+  }
+  let res = match self.first(
     "SELECT sql FROM sqlite_master WHERE type=? AND name=?",
     [base_codec::json_str(kind), base_codec::json_str(name)],
   ) {
     Ok(Some(r)) => {
       match r.get("sql") {
-        Some(base_codec::Json::Str(s)) => Ok(Some(s))
-        _ => Ok(Some(""))
+        Some(base_codec::Json::Str(s)) => Some(s)
+        _ => Some("")
       }
     }
-    Ok(None) => Ok(None)
-    Err(e) => Err(e)
+    Ok(None) => None
+    Err(e) => return Err(e)
   }
+  match self.schema_cache {
+    Some(cache) => cache.set(cache_key, res)
+    None => ()
+  }
+  Ok(res)
 }
 
 /// Whether `entries_target` is a valid BINARY `(thread, target)` index usable with `INDEXED BY entries_target`.

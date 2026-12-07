@@ -276,6 +276,61 @@ test "replica-transcript parity: production Copies transcript sweep retry backof
     Err(e) => debug_assert(e == "station stopping", "stop cancels export immediately: " + e)
     Ok(_) => panic("stopped Copies must not run export")
   }
+
+  // 5. In-flight pass resolving with Ok(non-empty heads, more:true) after stop() must NOT update heads,
+  // notify S3, return workspaces to level, or schedule another pass (copies_pass.pion:122).
+  c.workspaces.push("ws-stop")
+  c.backup.s3.push(station_replica::NormalizedS3Target::{
+    id: "s3-1",
+    name: "s3-1",
+    endpoint: "https://s3.example.com",
+    region: "auto",
+    bucket: "bk",
+    prefix: "",
+    force_path_style: true,
+    access_key_id: "ak",
+    secret_access_key: "sk",
+    encryption_key: "",
+    include_transcripts: false,
+  })
+  let stop_head = station_replica::Head::{
+    v: station_replica::replica_version,
+    origin: "orig-stop",
+    workspace: "ws-stop",
+    gen: "1000-abcdef01",
+    name: "Stop WS",
+    data_dir: "/d",
+    made: 1L,
+    to: 1L,
+    batches: ["0000000001-0000000001-abcdef01.ndjson.zst"],
+    files: Map::new(),
+    transcript_files: None,
+    transcript_manifest: None,
+    partial: false,
+    chats: 1,
+    messages: 1,
+    bytes: 10L,
+    runs: [],
+  }
+  let stop_head_json = station_replica::head_to_json(stop_head)
+  debug_assert(station_replica::as_head(stop_head_json).is_some(), "mock stop head must be accepted by as_head")
+  let non_empty_after_stop = base_codec::json_obj([
+    ("heads", base_codec::json_obj([("ws-stop", stop_head_json)])),
+    ("more", base_codec::json_bool(true)),
+  ])
+  let res5 = c.pass_export_with(
+    fn() -> Int64 { now_ms + 1000L },
+    fn(_ask : base_codec::Json) -> Result[base_codec::Json, String] { Ok(non_empty_after_stop) },
+    fn(_msg : String) -> Unit { () },
+  )
+  debug_assert(res5.is_none(), "post-stop Ok pass must return None")
+  debug_assert(c.heads.get("ws-stop").is_none(), "post-stop Ok pass must not update heads")
+  debug_assert(c.gather_at == -1L, "post-stop Ok pass with more:true must not schedule another pass")
+  let s3_pending = c.handle.s3.pending.lock()
+  let s3_count = s3_pending.length()
+  c.handle.s3.pending.unlock()
+  debug_assert(s3_count == 0, "post-stop Ok pass must not notify S3")
+
   let _ = remove_tree_under_root(parent, data)
 }
 

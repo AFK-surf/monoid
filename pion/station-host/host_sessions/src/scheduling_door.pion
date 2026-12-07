@@ -49,6 +49,7 @@ fn Remoting::scheduling_route(self : Remoting, w : World, owner : TurnOwner, poo
       SettingsAnswered(sched_station_put(update,self.plane,a,fn() -> Unit { sched_station_changed(owner) }))
     }
     ("POST","/scheduling/explain") | ("POST","/scheduling/simulate") => self.sched_evaluate(w,owner,pool,ask,path == "/scheduling/simulate")
+    ("POST","/scheduling/place") => self.sched_place(w,owner,pool,ask)
     _ => SettingsNot
   }
 }
