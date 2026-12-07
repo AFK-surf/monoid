@@ -194,7 +194,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
       restore_arrived_holds(db,jobs,owner,data,fn(m : String) -> Unit { io_eprintln(w,m) })
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
-      waits.start(w,s,runs,devices=devices)
+      waits.start(w,s,runs,devices=devices,with_put_fwd=true)
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs)
       connect_pool.start(w,s,runs)
@@ -993,7 +993,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Titled(done)) => keep_title(w,db,owner,remoting.events,done)
               Some(LoginRelayed(id,by)) => { remoting.logins.mark_relayed(id,by); remoting.logins_said() }
               Some(ProfileCreated(id,ask,reserved)) => { let live = if reserved { profiles.pending_overviews.finish_reserved(ask.token()) } else { true }; if id != "" { profiles.pending_overviews.answer_or_detach(ask, WithField("id", id), overview_for(Some(ask.viewer)), live); publish() } }
-              Some(HandoffOpen(raw,back)) => { let _ = back.send(handoff_open(w,db,owner,remoting.events,raw)) }
+              Some(HandoffOpen(raw,back)) => {
+                let _ = back.send(handoff_open(w,db,owner,remoting.events,raw))
+                publish()
+                match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+              }
               Some(GoingOn(ticket,going)) => machine.going_on(w,s,db,owner,waits,remoting.events,ticket,going)
               Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
               Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text,hooks=owner.hooks) }

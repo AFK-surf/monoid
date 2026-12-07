@@ -30,6 +30,17 @@ test("the copies kept of other stations: heads only over what is here, files by 
   await run(root, "copies", root);
 });
 
+test("live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS", async (t) => {
+  const root = await sandbox(t);
+  const { stderr } = await exec(binary, ["copies-live", root], { env: { ...process.env, TMPDIR: root }, timeout: 90000 });
+  assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
+});
+
+test("handover: share.borrow failure rollback, lent_undo reclaim, and 3-hop borrowed-profile guard", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "handover", root, "lend-rollback-3hop");
+});
+
 test("a move's repositories, settings and sizes as the station taking them answers: what it lacks taken, its own kept, back as it was", async (t) => {
   const root = await sandbox(t);
   await run(root, "move-items", root);

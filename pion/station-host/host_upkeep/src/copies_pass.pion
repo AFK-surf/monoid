@@ -119,6 +119,7 @@ fn Copies::pass_export_with(
   self.told_clear()
   match do_export(base_codec::json_obj([("type", base_codec::json_str("pass")), ("told", told)])) {
     Ok(passed) => {
+      if self.stop.load() != 0 { return None }
       self.retry_at = -1L
       self.export_tries = 0
       let wss : Array[String] = []
@@ -137,6 +138,7 @@ fn Copies::pass_export_with(
       Some(wss)
     }
     Err(e) => {
+      if self.stop.load() != 0 { return None }
       log_err("copies: an export failed: " + e)
       // (what was told goes with the next one, a while from now)
       self.merge(told)
