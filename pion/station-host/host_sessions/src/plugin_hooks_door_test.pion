@@ -182,12 +182,14 @@ test "plugin hooks: a job's end is told once from where every local job's end is
     Some(Ok(_)) => ()
     _ => panic("jobEnded")
   }
+  let evs = hk_take(feed, keys)
+  hk_ck(evs.length() == 2, "two ends: " + evs.length().to_string())
   match jobs.get("job-2") {
     Some(j) => (jobs.on_job_changed)(j)
     None => panic("held")
   }
-  let evs = hk_take(feed, keys)
-  hk_ck(evs.length() == 2, "two ends, each once: " + evs.length().to_string())
+  hk_ck(jobs.stop("job-1", 6500L, force_kill=true) is Ok(_), "stopped again")
+  hk_ck(keys.length() == 0, "each told once, kept again or not")
   hk_ck(evs[0].job == "job-1" && evs[0].job_state == "stopped" && evs[0].session == "CHAT/hk" && evs[0].at_ms == 6000L, "stopped told")
   hk_ck(evs[1].job == "job-2" && evs[1].job_state == "exited" && evs[1].exit_code == Some(2L), "exited told")
   hk_ck(!proto::json_text(evs[1].payload("ws1", None)).contains("make test"), "not its command")
@@ -202,6 +204,14 @@ test "plugin hooks: a job's end is told once from where every local job's end is
   }
   let stored = hk_take(feed, keys)
   hk_ck(stored.length() == 2 && stored[0].session == "" && stored[0].subject() == "j:job-3", "put with no chat known")
+  // (ended again, or a job no row names: nothing more)
+  for id in ["job-3", "job-none"] {
+    match jobs_store_dispatch_op("jobEnded", store.db, jobs, Map::new(), [base_codec::json_str(id), base_codec::json_str("exited"), base_codec::json_null()], hooks=Some(feed)) {
+      Some(Ok(_)) => ()
+      _ => panic("jobEnded again " + id)
+    }
+  }
+  hk_ck(keys.length() == 0, "not told again, nor for no row")
   match hook_found(dir, stored[0], "ws1") {
     Some((e, ws, _)) => hk_ck(e.session == "CHAT/hk" && ws == "ws1", "its chat found off the actor")
     None => panic("found")
@@ -211,30 +221,35 @@ test "plugin hooks: a job's end is told once from where every local job's end is
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "plugin hooks: a chat of no workspace of its own is the home's only while the home is the one its event was put under" {
+test "plugin hooks: a chat of no workspace of its own is the home's only while the home is the one the station started with" {
   let dir = hk_dir("home")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
-  hk_seed_session(store.db, "CHAT/home", ws=base_codec::json_null())
+  hk_seed_session(store.db, "CHAT/old", ws=base_codec::json_null())
+  hk_seed_session(store.db, "CHAT/new", ws=base_codec::json_str("ws-b"), thread=2)
   let keys : Array[String] = []
   let feed = HookFeed::new()
   feed.arm(fn(k : String) -> Bool { keys.push(k); true }, "ws-a")
-  feed.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 1L), session: "CHAT/home", turn: "t1" })
-  let before = hk_take(feed, keys)
-  hk_ck(before.length() == 1 && before[0].home == "ws-a", "stamped with the home known")
-  match hook_found(dir, before[0], "ws-a") {
-    Some((_, ws, _)) => hk_ck(ws == "ws-a", "the home's while it stands")
-    None => panic("found")
+  let put = fn(session : String, turn : String) -> host_plugins::HookEvent {
+    feed.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 1L), session, turn })
+    let evs = hk_take(feed, keys)
+    hk_ck(evs.length() == 1 && evs[0].home == "ws-a", "stamped with the home the station started with")
+    evs[0]
   }
-  // (the home changed before the pool took it: told to neither workspace's plugins)
-  hk_ck(hook_found(dir, before[0], "ws-b") is None && hook_found(dir, before[0], "") is None, "never the new home's")
-  // (once the pool read the new home, what is put after is the new home's)
-  feed.set_home("ws-b")
-  feed.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 2L), session: "CHAT/home", turn: "t2" })
-  let after = hk_take(feed, keys)
-  match hook_found(dir, after[0], "ws-b") {
-    Some((_, ws, _)) => hk_ck(ws == "ws-b", "the new home's")
-    None => panic("found")
+  let ws_of = fn(e : host_plugins::HookEvent, home : String) -> String {
+    match hook_found(dir, e, home) {
+      Some((_, ws, _)) => ws
+      None => ""
+    }
   }
+  let before = put("CHAT/old", "t1")
+  hk_ck(ws_of(before, "ws-a") == "ws-a", "the home's while it stands")
+  // (the home now ws-b on disk: no chat of no workspace of its own is told to anyone, put before or after)
+  let after = put("CHAT/old", "t2")
+  hk_ck(ws_of(before, "ws-b") == "" && ws_of(after, "ws-b") == "" && ws_of(after, "") == "", "never ws-b's")
+  // (moved to its own workspace, as the home changing moves it: that one's; a chat of ws-b: ws-b's)
+  hk_ck(store.db.run("UPDATE sessions SET ws='ws-a' WHERE key='CHAT/old'", []).is_ok(), "moved")
+  hk_ck(ws_of(after, "ws-b") == "ws-a", "its own workspace's")
+  hk_ck(ws_of(put("CHAT/new", "t3"), "ws-b") == "ws-b", "a chat of ws-b")
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

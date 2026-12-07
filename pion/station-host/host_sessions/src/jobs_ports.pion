@@ -195,11 +195,11 @@ fn jobs_store_dispatch_op(
             Some(ended_at),
             queued=Some(0L),
           ) {
-            Ok(_) => {
+            Ok(written) => {
               // (the manager holds it no more: its end, kept in the store alone, told from there)
               match hooks {
-                Some(h) => h.job_stored(id, next_state, match exit_code { Some(c) => Some(c.to_int64()); None => None }, ended_at)
-                None => ()
+                Some(h) if written => h.job_stored(id, next_state, match exit_code { Some(c) => Some(c.to_int64()); None => None }, ended_at)
+                _ => ()
               }
               Some(Ok(base_codec::json_null()))
             }

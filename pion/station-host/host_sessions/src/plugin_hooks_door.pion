@@ -14,7 +14,7 @@ import "station_jobs"
 // the event is taken as the store kept it (`hook_found`): its chat where the writer did not know it, a turn's
 // outcome and declared state as committed (an `endTurn` the store turned to `final`, a card having been answered),
 // and its workspace, which must be one this station is a full station of; a chat of no workspace of its own is the
-// home's only while the home is the one the writer knew. A hook's outcome never changes the write it followed.
+// home's only while the home is the one the station started with. A hook's outcome never changes the write it followed.
 // `chat.created` is not fed yet.
 
 struct HookFeed {
@@ -22,10 +22,11 @@ struct HookFeed {
   // (the chats of the turns started in this process, so their ends merge by chat; one started before is found off
   // the actor)
   turns : Map[String, String]
-  // (the jobs' ends told, by id and end, so a job kept again after it ended is told once)
+  // (the jobs whose end was told: a job kept again, or ended again by a peer, is told once)
   jobs_told : Map[String, Bool]
-  // The home workspace as last read off the actor (by the pool), stamped on each event.
-  home : Mutex[Array[String]]
+  // The home workspace as the station started, stamped on each event: once the home changes, a chat of no workspace
+  // of its own is told to no one.
+  mut home : String
   // How a key is handed to the hooks' pool (None: no plugins here, or the station stopping).
   mut submit : Option[(String) -> Bool]
 }
@@ -33,33 +34,20 @@ struct HookFeed {
 let HOOK_TURNS_MOST : Int = 4096
 
 fn HookFeed::new() -> HookFeed {
-  HookFeed::{ queue: host_plugins::HookQueue::new(), turns: Map::new(), jobs_told: Map::new(), home: Mutex::new([""]), submit: None }
+  HookFeed::{ queue: host_plugins::HookQueue::new(), turns: Map::new(), jobs_told: Map::new(), home: "", submit: None }
 }
 
 // Arms the feed with its pool and the home workspace as the station starts.
 fn HookFeed::arm(self : HookFeed, submit : (String) -> Bool, home : String) -> Unit {
-  self.set_home(home)
+  self.home = home
   self.submit = Some(submit)
-}
-
-fn HookFeed::set_home(self : HookFeed, home : String) -> Unit {
-  let h = self.home.lock()
-  h[0] = home
-  self.home.unlock()
-}
-
-fn HookFeed::home_now(self : HookFeed) -> String {
-  let h = self.home.lock()
-  let home = h[0]
-  self.home.unlock()
-  home
 }
 
 // Puts `e` in the queue and hands a new key to the pool; a key the pool refuses is dropped and counted.
 fn HookFeed::emit(self : HookFeed, e : host_plugins::HookEvent) -> Unit {
   match self.submit {
     Some(submit) =>
-    match self.queue.put(host_plugins::HookEvent::{ ..e, home: self.home_now() }, e.at_ms) {
+    match self.queue.put(host_plugins::HookEvent::{ ..e, home: self.home }, e.at_ms) {
       host_plugins::Queued::Fresh(key) => if !submit(key) { self.queue.forget(key) }
       _ => ()
     }
@@ -98,23 +86,30 @@ fn HookFeed::job_kept(self : HookFeed, j : station_jobs::JobRecord) -> Unit {
   if self.submit is None || !job_is_over(j) {
     return
   }
-  let at = j.ended_at.unwrap_or(0L)
-  let told = j.id + "@" + at.to_string()
-  if self.jobs_told.contains(told) {
+  if !self.first_end(j.id) {
     return
+  }
+  let at = j.ended_at.unwrap_or(0L)
+  let code = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+  self.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("job.ended", at), session: j.session, job: j.id, job_state: station_jobs::job_state_to_str(j.state), exit_code: code })
+}
+
+// Whether job `id`'s end is not told yet (a job that is not a service ends once; a service started again is not over).
+fn HookFeed::first_end(self : HookFeed, id : String) -> Bool {
+  if self.jobs_told.contains(id) {
+    return false
   }
   if self.jobs_told.length() >= HOOK_TURNS_MOST {
     self.jobs_told.clear()
   }
-  self.jobs_told.set(told, true)
-  let code = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
-  self.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("job.ended", at), session: j.session, job: j.id, job_state: station_jobs::job_state_to_str(j.state), exit_code: code })
+  self.jobs_told.set(id, true)
+  true
 }
 
 // A job the manager does not hold whose end `jobEnded` kept in the store alone (its chat, and whether it is a service
 // started again, found off the actor).
 fn HookFeed::job_stored(self : HookFeed, id : String, state : String, exit_code : Option[Int64], at : Int64) -> Unit {
-  if self.submit is None || (state != "exited" && state != "stopped" && state != "failed") {
+  if self.submit is None || (state != "exited" && state != "stopped" && state != "failed") || !self.first_end(id) {
     return
   }
   self.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("job.ended", at), job: id, job_state: state, exit_code })
@@ -196,9 +191,7 @@ fn PluginHookJob::run(self : PluginHookJob, w : World, stop : host_runtime::Canc
     Some(e) => e
     None => return
   }
-  let home = home_workspace(w, self.data).unwrap_or("")
-  self.feed.set_home(home)
-  let (e, ws, title) = match hook_found(self.data, e, home) {
+  let (e, ws, title) = match hook_found(self.data, e, home_workspace(w, self.data).unwrap_or("")) {
     Some(f) => f
     None => return
   }
