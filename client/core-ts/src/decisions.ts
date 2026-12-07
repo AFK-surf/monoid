@@ -497,11 +497,12 @@ export function startedBy(row: J, me: J): boolean {
 /// What a row asks of its viewer, the one rule the sidebar's mark (`tone`, presentRow) and the bell's 待处理
 /// (views/marks.ts rowMade, the workspace's mark) both read, so neither shows what the other does not:
 /// - `wait`: a card or need they decide, not let go (forViewer). An agent asking with no card or need its station
-///   names (an orphan `block`) waits for no one the viewer can find: never `wait`.
+///   names (an orphan `block`, e.g. an external-connect thread with no still.fail chat thread) waits for no one the
+///   viewer can answer here and is not running: neither `wait` nor `busy` (null).
 /// - `alert`: it went wrong in a chat they take part in and started (chat-stage.ts failedForViewer); another's failure
 ///   is not theirs to see to (one they take part in is read or unread as any other).
-/// - `busy` (the sidebar's alone; the bell counts nothing of it): its agents at work, an agent asking that the viewer
-///   did not let go, or a colleague deciding what it asks.
+/// - `busy` (the sidebar's alone; the bell counts nothing of it): its agents at work, or a colleague/leader deciding
+///   an open card or need (`undecided(row).length > 0`).
 /// - `done`: unread, of a chat they take part in (`mine`): one of someone else's read by no one is not theirs to read.
 /// `state` is its agents' (present.rowState), before a let-go ask is taken off it. With `asks` false what it asks is
 /// left out, as though let go (the bell's after an answer from here; the `chat.tone` column, made with no viewer).
@@ -509,7 +510,7 @@ export function attention(row: J, me: J, state: string | null = present.rowState
   if (asks && forViewer(row, me) !== null) return "wait";
   const mine = get(row, "mine") === true;
   if (state === "failed" && mine && startedBy(row, me)) return "alert";
-  if (state === "block") return asks && !letGo(row) ? "busy" : null;
+  if (state === "block") return asks && undecided(row).length > 0 ? "busy" : null;
   if (state === "run" || (asks && undecided(row).length > 0)) return "busy";
   return mine && get(row, "unread") === true ? "done" : null;
 }
