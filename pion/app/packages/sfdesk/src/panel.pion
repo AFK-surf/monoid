@@ -496,12 +496,12 @@ fn side_tab_asks(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Arr
 // moved to 00_init_order.pion: panel_max
 
 ///|
-/// How wide the panel is (else 38% of the page and at least 360; opened for a page of the open web 48% and at least
-/// 460, a page's room to read beside the chat: side_front_web), the chat keeping 360 at least.
+/// How wide the panel is (else 38% of the page and at least 360; opened for a page of the open web 52% and at least
+/// 520, a page's room to read beside the chat: side_front_web), the chat keeping 360 at least.
 pub fn side_width(pane : Double) -> Double {
   let wanted = match panel_own.width.get() {
     Some(w) => w
-    Option::None => if side_front_web_now() { sf::dmax(460.0, (pane * 0.48).floor()) } else { sf::dmax(360.0, (pane * 0.38).floor()) }
+    Option::None => if side_front_web_now() { sf::dmax(520.0, (pane * 0.52).floor()) } else { sf::dmax(360.0, (pane * 0.38).floor()) }
   }
   sf::dmax(0.0, sf::dmin(wanted, pane - 360.0))
 }

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "crypto"
 import "settings"
 import "sf"
 import "signals"
@@ -145,8 +146,73 @@ fn web_owner_holds(owner : String, epoch : Int) -> Bool {
 
 ///|
 /// The browser's store an account's pages keep their cookies and storage in (NativeView::browser's `partition`).
-fn web_partition(owner : String) -> String {
-  "account:" + owner
+pub fn web_partition(owner : String) -> String {
+  "web:" + owner + ":" + web_partition_nonce(owner)
+}
+
+///|
+/// Each account's browser's store's name in this run (web_partition_nonce's), by account: what the prefs' `webPartitions`
+/// says, else made now.
+// kept across runs: put back by web_pages_reset
+let web_nonces : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+///|
+/// How many names were made in this run (web_nonce_new's): what keeps two made in one moment apart.
+// kept across runs: put back by web_pages_reset
+let web_nonce_count : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// The name of account `owner`'s browser's store on this device (its pages' sign-ins kept from one run to the next):
+/// the prefs' `webPartitions`'s, else one made now and kept there. Made anew (web_partition_rotated) as the account
+/// signs out, is switched from or its browser's data is cleared, so a store let go of is never taken up again, even
+/// where its deletion did not end (a full disk, the app killed).
+fn web_partition_nonce(owner : String) -> String {
+  match web_nonces.get(owner) {
+    Some(n) => n
+    Option::None => {
+      let kept = match link_src.v {
+        Some(src) => settings::text(settings::field(signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value }), "webPartitions"), owner)
+        Option::None => ""
+      }
+      if web_nonce_ok(kept) {
+        web_nonces.set(owner, kept)
+        kept
+      } else {
+        web_partition_rotated(owner)
+      }
+    }
+  }
+}
+
+///|
+/// Whether `n` is a store's name as web_nonce_new makes them (32 lower-case hex digits).
+fn web_nonce_ok(n : String) -> Bool {
+  utf16::len(n) == 32 && collections::arr_all(utf16::scalars(n), fn(c : Char) { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') })
+}
+
+///|
+/// A new name for account `owner`'s browser's store, kept (the prefs' `webPartitions`, this device's alone): never one
+/// given before (the account, the moment, how many were made in this run, hashed).
+fn web_partition_rotated(owner : String) -> String {
+  web_nonce_count.v = web_nonce_count.v + 1
+  let seed = owner + "\u{1}" + ui::wall_ms().to_string() + "\u{1}" + ui::clock_now().to_string() + "\u{1}" + web_nonce_count.v.to_string() + "\u{1}" + web_owner_epoch(owner).to_string()
+  let n = utf16::slice(crypto::sha256_hex(utf16::encode_utf8(seed)), 0, 32)
+  web_nonces.set(owner, n)
+  match link_src.v {
+    Some(src) =>
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("webPartitions", codec::Json::Object(collections::ordered_map_from_array([(owner, codec::Json::String(n))])))])), answer_unread)
+    Option::None => ()
+  }
+  n
+}
+
+///|
+/// The ground the page's web view shows before and around its page, the app's page's (`0xRRGGBBAA`): never a white
+/// flash in a dark app as a page loads.
+pub fn web_ground() -> Int64 {
+  // (the app's colours are 0xRRGGBBAA already: opaque)
+  let c = sf::theme().p.bg
+  (c / 256L) * 256L + 255L
 }
 
 ///|
@@ -539,6 +605,11 @@ pub struct WebSession {
   leave_held : signals::Ref[Bool]
   /// How large its page is drawn (web_zoom_steps'), 1 as it is.
   pub zoom : signals::Signal[Double]
+  /// The link the pointer is over in its page, as its host says it ("" none).
+  pub hover : signals::Signal[String]
+  /// Whether its page's find bar is open (⌘F), and what is looked for in it.
+  pub find_open : signals::Signal[Bool]
+  pub find_field : ui::Field
 }
 
 ///|
@@ -584,14 +655,15 @@ pub fn web_session(at : WebPageAt) -> Option[WebSession] {
         Some(u) if web_link(u) is WebLink::Inside(_) => u
         _ => at.url
       }
-      let view = ui::NativeView::browser(start, leave_gesture=fn(url, gesture) { web_leave(at, url, gesture) }, partition=web_partition(at.owner), leave_zones=zones)
+      let hover : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+      let view = ui::NativeView::browser(start, leave_gesture=fn(url, gesture) { web_leave(at, url, gesture) }, partition=web_partition(at.owner), leave_zones=zones, persistent=true, open_tab=fn(url, gesture) { web_open_tab(at, url, gesture) }, hover_url=fn(url) { hover.set(url) }, background=signals::untracked(web_ground))
       if !view.here() {
         view.close()
         return Option::None
       }
       web_last_urls.remove(at.id)
       web_owners.set(at.id, at.owner)
-      let s = WebSession::{ at: at, view: view, field: ui::Field::new(), leave_held: signals::ref_new(false), zoom: signals::signal(1.0) }
+      let s = WebSession::{ at: at, view: view, field: ui::Field::new(), leave_held: signals::ref_new(false), zoom: signals::signal(1.0), hover: hover, find_open: signals::signal(false), find_field: ui::Field::new() }
       web_sessions.set(at.id, s)
       web_used(at.id)
       web_sessions_trim()
@@ -773,8 +845,55 @@ pub fn web_sessions_owner_left(who : String) -> Unit {
       web_side_put(k, [], "")
     }
   }
-  ui::browser_drop_partition(web_partition(who))
+  // (its store dropped, and named anew: one let go of never taken up again)
+  if who != "" {
+    ui::browser_drop_partition(web_partition(who))
+    web_partition_rotated(who) |> ignore
+  }
   web_sessions_changed()
+}
+
+///|
+/// Account `owner`'s built-in browser's data cleared, as 设置 asks: each of its pages closed (its windows too, its tabs
+/// gone), its store dropped and named anew, as its sign-out does.
+pub fn web_browser_data_clear(owner : String) -> Unit {
+  guard owner != "" else { return }
+  web_sessions_owner_left(owner)
+}
+
+///|
+/// Where each page's new windows go (`target="_blank"`, `window.open`), by its id, as the place drawing it last says
+/// (web_tab_opener): beside its chat, in its window of its own; none, a page of its own on the stack.
+let web_openers : collections::OrderedMap[String, (String) -> Unit] = collections::ordered_map_new()
+
+///|
+/// Page `id`'s new windows opened by `open` while node `n` (the place drawing it) lives.
+pub fn web_tab_opener(n : view::View, id : String, open : (String) -> Unit) -> Unit {
+  web_openers.set(id, open)
+  n.owns(fn() {
+    match web_openers.get(id) {
+      Some(f) if physical_equal(f, open) => web_openers.remove(id)
+      _ => ()
+    }
+  })
+  |> ignore
+}
+
+///|
+/// A new window page `at` asks for (its host's `open_tab`: an http(s) address, `gesture` whether a person set it off),
+/// of a sign-in that holds: where the place drawing it opens one (web_tab_opener), else a page of its own for the same
+/// account; one of the clouds' own sites the system's, asked first (web_leave); any other nowhere.
+fn web_open_tab(at : WebPageAt, url : String, gesture : Bool) -> Unit {
+  guard web_signed_in(at) else { return }
+  match web_link(url) {
+    WebLink::Inside(u) =>
+    match web_openers.get(at.id) {
+      Some(open) => open(u)
+      Option::None => open_web_page(u, at.owner, epoch=at.epoch) |> ignore
+    }
+    WebLink::Outside => web_leave(at, url, gesture)
+    WebLink::Refused => ()
+  }
 }
 
 ///|
@@ -998,6 +1117,9 @@ pub fn web_pages_reset() -> Unit {
   web_last_urls.clear()
   web_chats.clear()
   web_owners.clear()
+  web_nonces.clear()
+  web_nonce_count.v = 0
+  web_openers.clear()
   for k in web_side_held.keys() {
     web_side_put(k, [], "")
   }

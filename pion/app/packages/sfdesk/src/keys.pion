@@ -82,7 +82,7 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
   })
   // ⌘L its address picked to be written over, ⌘R loaded again: the page of the open web drawn last in this window
   // (sfpages' web_act; where the keyboard's focus is in one, that one's own: web_page_node's `Web` keys)
-  for action in ["web.address", "web.reload", "web.close"] {
+  for action in ["web.address", "web.reload", "web.find", "web.close"] {
     v.on_action(action, fn(_) { if action == "web.close" { web_close(src) } else { sfpages::web_act(action) } }) |> ignore
   }
   // ⌥↑ / ⌥↓ the chat before or after, in the list beside

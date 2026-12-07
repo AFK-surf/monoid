@@ -3,6 +3,7 @@ import "sf"
 import "sfbase"
 import "sfpages"
 import "signals"
+import "hostapi"
 import "ui"
 import "utf16"
 import "view"
@@ -97,17 +98,38 @@ pub fn web_page_beside(src : sfbase::Source, r : sfbase::ChatRef, url : String, 
 /// (`beside`).
 fn web_tab_keys(src : sfbase::Source, r : sfbase::ChatRef, tab : String, way : sfpages::WebPageIn, back : () -> Unit) -> sfpages::WebKeys {
   let quote : Option[(sfbase::WebSession) -> Unit] = Some(fn(s) { sfbase::web_quote(s, r) })
+  let window = Some((fn() { tab_window_offered(r, tab) }, fn() { tab_window_open(src, r, tab) |> ignore }))
   match way {
-    sfpages::WebPageIn::Side => sfpages::WebKeys::{ ..sfpages::web_keys(), full: full_of(r, tab), quote: quote }
+    // (its new windows: tabs of the same chat's beside it, over the whole window there too where it is)
+    sfpages::WebPageIn::Side => sfpages::WebKeys::{ ..sfpages::web_keys(), full: full_of(r, tab), quote: quote, window: window, open_tab: Some(fn(url) { web_open_beside(src, r, tab, url, false) }) }
     sfpages::WebPageIn::Wide =>
     sfpages::WebKeys::{
       ..sfpages::web_keys(),
       close: Some(back),
       beside: Some(fn() { side_put_beside(r) }),
-      window: Some((fn() { tab_window_offered(r, tab) }, fn() { tab_window_open(src, r, tab) |> ignore })),
+      window: window,
       quote: quote,
+      open_tab: Some(fn(url) { web_open_beside(src, r, tab, url, true) }),
     }
     _ => sfpages::WebKeys::{ ..sfpages::web_keys(), beside: Some(back), quote: quote }
+  }
+}
+
+///|
+/// A new window page `from` (a tab of chat `r`) asked for, at `url`: a tab of its own beside the same chat, of the same
+/// account, in front; over the whole window where `full` (the one it was asked from was).
+fn web_open_beside(src : sfbase::Source, r : sfbase::ChatRef, from : String, url : String, full : Bool) -> Unit {
+  guard web_tab(from) is Some((_, _, owner)) && owner == web_tab_owner(r) else { return }
+  let at = sfbase::web_page_new_at(url, owner)
+  sfbase::web_tab_adopt(at)
+  guard sfbase::web_session(at) is Some(_) else {
+    sfbase::web_tab_left(at.id)
+    return
+  }
+  let tab = sfbase::web_tab_key(at)
+  side_change(src, r, "open", Some(tab))
+  if full {
+    sfbase::tab_full_open(r, tab)
   }
 }
 
@@ -115,10 +137,182 @@ fn web_tab_keys(src : sfbase::Source, r : sfbase::ChatRef, tab : String, way : s
 /// Web tab `tab` of chat `r` in node `q` drawn as `way` has it (web_tab_keys's), `back` what closes its place (over the
 /// whole window back to the panel; a window of its own's 移到侧边), `on_back` what closes a window of its own once its
 /// page was let go of.
-fn web_tab_page_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String, way : sfpages::WebPageIn, back : () -> Unit, on_back : () -> Unit) -> Unit {
+fn web_tab_page_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String, way : sfpages::WebPageIn, back : () -> Unit, on_back : () -> Unit, keys? : sfpages::WebKeys) -> Unit {
   guard web_tab(tab) is Some((id, url, owner)) else { return }
+  let keys = keys.unwrap_or(web_tab_keys(src, r, tab, way, back))
   // (its account's alone: the chat's workspace's owner now, else none opens)
-  sfpages::web_tab_node(q, id, url, fn() { if web_tab_owner(r) == owner { owner } else { "" } }, way, web_tab_keys(src, r, tab, way, back), on_back, fn() { 0.0 })
+  sfpages::web_tab_node(q, id, url, fn() { if web_tab_owner(r) == owner { owner } else { "" } }, way, keys, on_back, fn() { 0.0 })
+}
+
+///|
+/// How far in from a Mac window's left its tabs start, past its own buttons.
+let web_window_keys_in : Double = 84.0
+
+///|
+/// The tabs of a window of its own that a chat's page of the open web went to (in memory, the window's alone), the one
+/// in front: its pages' new windows (`target="_blank"`) and ⌘T tabs of it too.
+struct WebWindowTabs {
+  tabs : signals::Signal[Array[String]]
+  front : signals::Signal[String]
+}
+
+///|
+/// Chat `r`'s page of the open web `first` in a window of its own `n` (tab_window_node's): its tabs over the page (a
+/// strip once it has more than one, the page's ⌘T, `target="_blank"` new ones in it), the one in front under the bar
+/// every page of the open web has (`Lone`), each its own view, never loaded again as they change; 移到侧边 sends the
+/// one in front back beside its chat, the window closed with its last; ⌘W closes the one in front, the window with
+/// its last; its account leaving closes the window (each tab's page registered with it: sfbase's web_tab_window_is).
+fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::Source, r : sfbase::ChatRef, first : String, on_close : () -> Unit) -> Unit {
+  let w = WebWindowTabs::{ tabs: signals::signal([first], same=fn(a, b) { a == b }), front: signals::signal(first) }
+  let wid = ui::current_window_id()
+  let add = fn(tab : String) {
+    match web_tab(tab) {
+      Some((id, _, _)) if wid > 0 => sfbase::web_tab_window_is(n, id, wid, tabs_key(r))
+      _ => ()
+    }
+    let now = w.tabs.untracked()
+    if !now.contains(tab) {
+      w.tabs.set(collections::arr_concat(now, [tab]))
+    }
+    w.front.set(tab)
+  }
+  let drop = fn(tab : String) {
+    let now = w.tabs.untracked()
+    guard collections::arr_search(now, tab) is Some(i) else { return }
+    let next = collections::arr_filter(now, fn(t) { t != tab })
+    // (off its tabs first: the window closing with its last lets go of those still in it alone, never one sent back
+    // beside its chat)
+    w.tabs.set(next)
+    if next.is_empty() {
+      on_close()
+      return
+    }
+    if w.front.untracked() == tab {
+      w.front.set(next[if i < next.length() { i } else { i - 1 }])
+    }
+  }
+  // (a page of its own for one of its tabs' new windows, or ⌘T's, of the same account)
+  let open_here = fn(url : String) {
+    guard web_tab(first) is Some((_, _, owner)) && owner == web_tab_owner(r) else { return }
+    let at = sfbase::web_page_new_at(url, owner)
+    sfbase::web_tab_adopt(at)
+    if sfbase::web_session(at) is Some(_) {
+      add(sfbase::web_tab_key(at))
+    } else {
+      sfbase::web_tab_left(at.id)
+    }
+  }
+  let close_tab = fn(tab : String) {
+    match web_tab(tab) {
+      Some((id, _, _)) => sfbase::web_tab_left(id)
+      None => ()
+    }
+    drop(tab)
+  }
+  let step = fn(by : Int) {
+    let now = w.tabs.untracked()
+    guard now.length() > 1 else { return false }
+    let i = collections::arr_search(now, w.front.untracked()).unwrap_or(0)
+    w.front.set(now[(i + by + now.length()) % now.length()])
+    true
+  }
+  add(first)
+  // (its tabs its own from here, not the window's one tab: as it closes, those still in it let go of, never one put
+  // back beside its chat, sfbase's window_gives_back)
+  if wid > 0 {
+    sfbase::window_gives_back(wid, told=false)
+  }
+  n.owns(fn() {
+    for t in w.tabs.untracked() {
+      match web_tab(t) {
+        Some((id, _, _)) => sfbase::web_tab_left(id)
+        None => ()
+      }
+    }
+  })
+  |> ignore
+  n
+  .key_context("WebWindow")
+  .on_action("web.tab_new", fn(_) {
+    match web_tab(w.front.untracked()) {
+      Some((id, url, _)) => open_here(sfbase::web_tab_url_now(id, url))
+      None => ()
+    }
+    true
+  })
+  // (a Mac's ⌘W, offered here before the system closes the window: the one in front alone, the window with its last)
+  .on_action("window.close_panel", fn(_) {
+    close_tab(w.front.untracked())
+    true
+  })
+  .on_action("web.tab_next", fn(_) { step(1) })
+  .on_action("web.tab_prev", fn(_) { step(-1) })
+  |> ignore
+  let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let tips = sf::TipLayer::new(fn() { tips_at.v })
+  n.owns(fn() { tips_at.v = Option::None }) |> ignore
+  n.box(fn(col) {
+    col.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+    // (its tabs, once more than one: the window's top row, clear of its buttons as its bar is)
+    col.show(at_once=true, fn() { w.tabs.get().length() > 1 }, fn(row) {
+      row
+      .row(.Is(true))
+      .lines_up(.Is(Some(view::Along::Middle)))
+      .shrink(.Is(0.0))
+      .moves_window(.By(ui::window_inset_now))
+      .padding(.By(fn() {
+        let start = if ui::window_keys_left_now() { web_window_keys_in } else { 8.0 }
+        let end = if ui::window_keys_own_now() { sf::window_keys_room(roots=ui::tree_corner_roots_now()) } else { 8.0 }
+        (start, sf::window_keys_bar_over_now() + 4.0, end, 0.0)
+      }))
+      |> ignore
+      sf::tab_strip_node(row, sf::TabStripSpec::{
+        group_label: fn() { sf::t("web-pages.screen.tabs") },
+        more_label: fn() { sf::t("web-pages.chat.moreTabs") },
+        tabs: fn() { w.tabs.get() },
+        front: fn() { w.front.get() },
+        names: fn(t) {
+          let label = match web_tab_names(t) { Some((name, _)) => name; None => "" }
+          (label, sf::t("web-pages.chat.close", args=[("name", label)]))
+        },
+        mark: fn(v, _, bright) {
+          sf::icon_node(v, "web", side_tab_mark_side, .By(fn() { if bright() { sf::theme().p.text } else { sf::theme().p.muted } })) |> ignore
+        },
+        on_select: fn(t) { w.front.set(t) },
+        on_close: close_tab,
+        on_move: fn(t, to) {
+          let rest = collections::arr_filter(w.tabs.untracked(), fn(x) { x != t })
+          let to = if to < 0 { 0 } else if to > rest.length() { rest.length() } else { to }
+          w.tabs.set(collections::arr_concat(collections::arr_concat(collections::array_slice_clamp(rest, 0, to), [t]), collections::array_slice_clamp(rest, to, rest.length())))
+        },
+        on_menu: fn(_, _, _) { },
+        on_overflow: fn(_) { },
+        tips: tips,
+        strip_h: 36.0,
+        panel_w: fn() { Option::None },
+        words_front: side_tab_front,
+        words_lit: side_tab_words_lit,
+        words_rest: side_tab_words,
+      })
+      sf::bar_key_node(row, fn() { "plus" }, fn() { sf::t("web-pages.webPage.newTab") }, fn() { ui::view_action("web.tab_new") |> ignore }, tips=tips) |> ignore
+    })
+    col.pick(at_once=true, fn() { w.front.get() }, fn(b, tab) {
+      b.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+      // 移到侧边: the one in front back beside its chat, in front there; the window closed with its last
+      let beside = fn() {
+        drop(tab)
+        side_change(app_src, r, "open", Some(tab))
+        if w.tabs.untracked().is_empty() || !w.tabs.untracked().contains(w.front.untracked()) {
+          hostapi::window_front_id(0) |> ignore
+        }
+      }
+      // (⌘W: the one in front closed, the window with its last)
+      let keys = sfpages::WebKeys::{ ..sfpages::web_keys(), close: Some(fn() { close_tab(tab) }), beside: Some(beside), quote: Some(fn(s) { sfbase::web_quote(s, r) }), open_tab: Some(open_here) }
+      web_tab_page_node(b, src, r, tab, sfpages::WebPageIn::Lone, beside, fn() { close_tab(tab) }, keys=keys)
+    })
+  })
+  |> ignore
+  tips_at.v = Some(n.box(fn(l) { l.over(.Is(true)).stacked(.Is(1)) |> ignore }))
 }
 
 ///|

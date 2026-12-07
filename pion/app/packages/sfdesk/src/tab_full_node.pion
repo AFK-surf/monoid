@@ -481,11 +481,7 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
   // (a page of the open web: its own one bar the window's, its 移到侧边 at its end, the window's title its page's:
   // sfpages' web_tab_node, `Lone`)
   if web_tab(tab) is Some(_) {
-    n.box(fn(body) {
-      body.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
-      web_tab_page_node(body, src, r, tab, sfpages::WebPageIn::Lone, back, on_close)
-    }, loc="src/sfdesk/tab_full_node.pion@stillfail")
-    |> ignore
+    web_window_tabs_node(n, app_src, src, r, tab, on_close)
     return
   }
   n.reacts(title_now, fn(t) { if t != "" { ui::set_window_title_of(wid, t) } })

@@ -117,6 +117,7 @@ fn web_window_key(src : sfbase::Source, binding : String) -> Bool {
   match binding {
     "Mod+L" => sfpages::web_act("web.address")
     "Mod+R" => sfpages::web_act("web.reload")
+    "Mod+F" => sfpages::web_act("web.find")
     "Mod+W" => sfpages::web_act("web.close") || (sfpages::web_shown_here() && web_close(src))
     "Alt+Left" => sfpages::web_act("nav.back")
     "Alt+Right" => sfpages::web_act("nav.forward")

@@ -121,6 +121,36 @@ fn wpt_tap_in(t : ui::Tester, wid : Int, label : String) -> Bool {
 }
 
 ///|
+/// 在新窗口打开 pressed: a key where its place has one (a side panel's bar), else its ⋯'s.
+fn wpt_window(t : ui::Tester) -> Unit {
+  match t.query(.Button, label=sf::t("web-pages.screen.window")) {
+    Some(_) => t.click(.Button, label=sf::t("web-pages.screen.window"))
+    Option::None => {
+      t.click(.Button, label=sf::t("web-main.menu.more"))
+      t.frame()
+      t.run_for(ui::move_most_ms)
+      t.click(.MenuItem, label=sf::t("web-pages.screen.window"))
+    }
+  }
+}
+
+///|
+/// Whether 在新窗口打开 is offered: a key, or a line of its ⋯ (that menu closed again).
+fn wpt_offers_window(t : ui::Tester) -> Bool {
+  if t.query(.Button, label=sf::t("web-pages.screen.window")) is Some(_) {
+    return true
+  }
+  guard t.query(.Button, label=sf::t("web-main.menu.more")) is Some(_) else { return false }
+  t.click(.Button, label=sf::t("web-main.menu.more"))
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let there = t.query(.MenuItem, label=sf::t("web-pages.screen.window")) is Some(_)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  there
+}
+
+///|
 fn wpt_holes_in(t : ui::Tester, wid : Int) -> Int {
   let n = signals::ref_new(0)
   t.in_window(wid, fn() { n.v = t.holes().length() })
@@ -225,7 +255,7 @@ test "web page: its address goes as typed (a bare site over https), refuses othe
     wpt_check(t.opened().contains("https://app.youdid.wtf/w/ws1?web=1"), at + ": the system's: " + t.opened().join(","))
     wpt_check(collections::arr_filter(t.views(), fn(v) { v.starts_with("site load") && v.contains("still.fail") }).is_empty(), at + ": never loaded here: " + collections::arr_filter(t.views(), fn(v) { v.contains("still.fail") }).join(" | "))
     // its title, as its page says it: the window of its own's
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
     t.browser_page(id, title="Example Domain")
@@ -247,7 +277,7 @@ test "web page: one view handed whole to a window of its own and back, its place
     wpt_took()
     let id = wpt_view_id()
     // to a window of its own
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     wpt_check(t.windows_beside().length() == 1, at + ": a window of this run")
     let wid = t.windows_beside()[0].0
@@ -282,7 +312,7 @@ test "web page: one view handed whole to a window of its own and back, its place
     t.run_for(ui::move_most_ms)
     wpt_check(t.audit() == [], at + ": audit " + t.audit().join("; "))
     // again, and 移回此处 from its place
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     wpt_check(t.windows_beside().length() == 1, at + ": a window again")
     t.click(.Button, label=sf::t("web-pages.window.takeBack"))
@@ -290,7 +320,7 @@ test "web page: one view handed whole to a window of its own and back, its place
     wpt_check(t.windows_beside().length() == 0 && t.holes().length() > 0, at + ": 移回此处")
     wpt_check(wpt_view_id() == id && wpt_opened(t) == 1 && !t.views().contains("close \{id}"), at + ": still the same view")
     // its window closed by the person while the stack holds it: drawn here again, kept
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid2 = t.windows_beside()[0].0
     t.close_window_beside(wid2)
@@ -298,7 +328,7 @@ test "web page: one view handed whole to a window of its own and back, its place
     wpt_check(t.windows_beside().length() == 0 && t.holes().length() > 0, at + ": its window closed, here again")
     wpt_check(!t.views().contains("close \{id}") && sfbase::web_sessions_held() == 1, at + ": kept")
     // its page left while a window of its own holds it: kept till that window closes
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid3 = t.windows_beside()[0].0
     sfbase::close_page(.WebPage(wpt_at())) |> ignore
@@ -330,7 +360,7 @@ test "web page: moved back from its window while other pages cover it, it comes 
     wpt_settle(t)
     wpt_took()
     let id = wpt_view_id()
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
     // another page over it on the stack
@@ -369,6 +399,10 @@ test "web page: on a phone, one bar at its foot in a thumb's reach (its way back
       wpt_took()
       wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": on top")
       wpt_check(t.holes().length() > 0, at + ": its view drawn")
+      // (its page from the window's top, under the status bar: no strip of the app's over it; down to its bar of glass,
+      // which a system's web view drawn over the app's would hide under it)
+      let hole = t.holes()[0]
+      wpt_check(hole.1 <= 0.5 && hole.1 + hole.3 >= h - 120.0, at + ": its page from the window's top: \{hole.1} \{hole.3}")
       wpt_check(t.query(.Button, label=sf::t("web-pages.screen.window")) is Option::None, at + ": no window on a phone")
       // (one bar, at the foot: its address and its keys under the page's middle; nothing of a nav bar's over it, its
       // title nowhere above the page)
@@ -391,7 +425,7 @@ test "web page: on a phone, one bar at its foot in a thumb's reach (its way back
       // its ⋯: ⟳, 在系统浏览器中打开, 复制链接, 引用到对话 (tapped in a chat)
       t.click(.Button, label=sf::t("web-main.menu.more"))
       wpt_settle(t)
-      for label in [sf::t("web-main.preview.reload"), sf::t("web-pages.webPage.openInSystem"), sf::t("common.link.copy"), sf::t("web-pages.webPage.quote")] {
+      for label in [sf::t("web-pages.webPage.openInSystem"), sf::t("common.link.copy"), sf::t("web-pages.webPage.find"), sf::t("web-pages.webPage.quote")] {
         // (a phone's menu a sheet of buttons)
         wpt_check(t.query(.Button, label=label) is Some(_), at + ": ⋯ offers " + label)
       }
@@ -415,7 +449,7 @@ test "web page: 移回主窗口 brings the app's window to the front where the p
     sfbase::open_link(wpt_url)
     wpt_settle(t)
     wpt_took()
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
     t.set_window_state(0, false, false)
@@ -473,7 +507,7 @@ test "web page: two accounts signed in, one signs out: its page's window closes 
     wpt_took()
     wpt_check(wpt_at().owner == "acct-b", at + ": B's page: " + wpt_at().owner)
     let id_b = wpt_view_id()
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     wpt_check(t.windows_beside().length() == 1, at + ": a window of its own")
     // A's page, from the same workspace now A's
@@ -539,7 +573,7 @@ test "web page: its window's page asks to leave in that window; not taken, it as
     wpt_settle(t)
     wpt_took()
     let id = wpt_view_id()
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
     t.browser_follows(id, "mailto:a@example.com")
@@ -591,7 +625,7 @@ test "web page: the same page by another spelling finds it; one gone elsewhere s
     wpt_took()
     let first = wpt_at()
     let id = wpt_view_id()
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
     // its host in capitals, its scheme's own port: the same page, its window to the front
@@ -655,14 +689,17 @@ test "web page: its account's own store and the clouds' sites never loaded in it
     wpt_settle(t)
     wpt_took()
     let id = wpt_view_id()
-    wpt_check(t.browser_partition(id) == Some("account:acct-a"), at + ": its account's store")
+    let store = t.browser_partition(id).unwrap_or("")
+    wpt_check(store.starts_with("web:acct-a:") && store.length() > "web:acct-a:".length(), at + ": its account's store: " + store)
+    wpt_check(t.browser_persistent(id), at + ": its sign-ins kept from one run to the next")
     let zones = t.browser_zones(id)
     wpt_check(zones.contains("still.fail") && zones.contains("monoid.build") && zones.contains("ember.3720.org"), at + ": the clouds' sites left by: " + zones.join(","))
     sfbase::go_back() |> ignore
     wpt_settle(t)
     sfbase::accounts_subs_sync([])
     wpt_settle(t)
-    wpt_check(t.browser_drops().contains("account:acct-a"), at + ": its store dropped: " + t.browser_drops().join(","))
+    wpt_check(t.browser_drops().contains(store), at + ": its store dropped: " + t.browser_drops().join(","))
+    wpt_check(sfbase::web_partition("acct-a") != store && sfbase::web_partition("acct-a").starts_with("web:acct-a:"), at + ": named anew, never taken up again")
     // signed in again: its page come back to by the app's history is closed still
     sfbase::accounts_subs_sync(["acct-a"])
     sfbase::workspace_owner_set("ws1", "acct-a")
@@ -768,7 +805,7 @@ test "web page: on Windows, a page's script leaving by another scheme asks nothi
     wpt_check(sf::presenting(), at + ": a person's click asks")
     t.key(ui::key_escape)
     wpt_settle(t)
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
     t.set_window_inset_of(wid, true)
@@ -851,13 +888,13 @@ test "web page: inline browser close button sits beside window controls (left on
       let faults = t_win.window_keys_faults()
       wpt_check(faults == [], at + ": \{p_name} inline browser window_keys_faults: " + faults.join("; "))
       match (
-        t_win.query(.Button, label=sf::t("web-pages.screen.window")),
+        t_win.query(.Button, label=sf::t("web-main.menu.more")),
         t_win.query(.Button, label=close_lbl),
         t_win.query(.Button, label=sf::t("desktop.menu.minimize")),
         t_win.query(.Button, label=sf::t("desktop.menu.close")),
       ) {
         (Some(pop_btn), Some(close_btn), Some(min_btn), Some(_win_close)) => {
-          wpt_check(close_btn.rect.0 > pop_btn.rect.0, at + ": \{p_name} close key sits right of pop-out (\{close_btn.rect.0} vs \{pop_btn.rect.0})")
+          wpt_check(close_btn.rect.0 > pop_btn.rect.0, at + ": \{p_name} close key sits right of its ⋯ (\{close_btn.rect.0} vs \{pop_btn.rect.0})")
           wpt_check(close_btn.rect.0 + close_btn.rect.2 < min_btn.rect.0, at + ": \{p_name} close key clears window keys pill (\{close_btn.rect.0 + close_btn.rect.2} vs \{min_btn.rect.0})")
         }
         _ => wpt_check(false, at + ": \{p_name} inline browser bar or window keys missing")
@@ -988,9 +1025,12 @@ test "web page: tapped in the chat in view on the wide frame, beside it in its s
     wpt_check(wpt_opened(t) == 1 && t.holes().length() > 0, at + ": one browser's view, drawn")
     wpt_check(wpt_fields(t) == 1, at + ": one address")
     // its bar: ← → ⟳, its address, 引用到对话, 在系统浏览器中打开, ⋯, 全屏; the panel's bar 在新窗口打开; no × of its own
-    for label in [sf::t("web-main.keymap.nav.back"), sf::t("web-main.preview.reload"), sf::t("web-pages.webPage.quote"), sf::t("web-pages.webPage.openInSystem"), sf::t("web-main.menu.more"), sf::t("web-main.preview.fullWindow"), sf::t("web-pages.screen.window")] {
+    // its bar: ← →, its address with ⟳ at its end, 引用, ⋯, ⤢ (three at most past its address); the panel's bar 在新窗口打开
+    for label in [sf::t("web-main.keymap.nav.back"), sf::t("web-main.preview.reload"), sf::t("web-pages.webPage.quote"), sf::t("web-main.menu.more"), sf::t("web-main.preview.fullWindow"), sf::t("web-pages.screen.window")] {
       wpt_check(t.all(.Button, label=label).length() == 1, at + ": one " + label)
     }
+    wpt_check(t.query(.Button, label=sf::t("web-pages.webPage.openInSystem")) is Option::None, at + ": 在系统浏览器中打开 in its ⋯")
+    wpt_check(t.find(sf::t("web-pages.webPage.quoteShort")) is Some(_), at + ": 引用 said in words")
     wpt_check(t.query(.Button, label=sf::t("web-pages.chat.closePanel"), disabled=false) is Some(_), at + ": the panel's own switch")
     // its address at a glance: its site and path
     let field = match t.query(.TextField, label=sf::t("web-pages.webPage.address")) { Some(f) => f; Option::None => panic("no address") }
@@ -1052,7 +1092,7 @@ test "web page: a side tab over the whole window with one bar (移到侧边, 在
     wpt_check(sfbase::tab_full_is("ws1/st1", "s-c1", tab), at + ": over the whole window")
     wpt_check(wpt_fields(t) == 1 && t.all(.Button, label=sf::t("web-main.keymap.nav.back")).length() == 1, at + ": one bar, never two")
     wpt_check(t.query(.Button, label=sf::t("web-main.preview.moveBeside")) is Some(_), at + ": 移到侧边")
-    wpt_check(t.query(.Button, label=sf::t("web-pages.screen.window")) is Some(_), at + ": 在新窗口打开")
+    wpt_check(wpt_offers_window(t), at + ": 在新窗口打开")
     let full_w = collections::arr_fold(t.holes(), 0.0, fn(m, h) { if h.2 > m { h.2 } else { m } })
     wpt_check(full_w > 1300.0, at + ": its page across the window: \{full_w}")
     wpt_check(wpt_web_faults(t) == [], at + ": audit " + wpt_web_faults(t).join("; "))
@@ -1067,7 +1107,7 @@ test "web page: a side tab over the whole window with one bar (移到侧边, 在
     wpt_settle(t)
     wpt_check(!sfbase::tab_full_is("ws1/st1", "s-c1", tab) && wpt_tabs().1 == tab, at + ": 移到侧边")
     // a window of its own: from the panel's bar
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     wpt_check(t.windows_beside().length() == 1, at + ": a window of this run")
     let wid = t.windows_beside()[0].0
@@ -1098,7 +1138,7 @@ test "web page: a side tab's window on Windows and Linux keeps clear of the wind
       wpt_settle(t)
       let full_faults = t.window_keys_faults()
       wpt_check(full_faults == [], at + ": over the whole window: window_keys_faults: " + full_faults.join("; "))
-      t.click(.Button, label=sf::t("web-pages.screen.window"))
+      wpt_window(t)
       wpt_settle(t)
       let wid = t.windows_beside()[0].0
       let in_faults = signals::ref_new([])
@@ -1210,7 +1250,7 @@ test "web page: a side tab's page in a window of its own, tapped again in the ch
   sfbase::open_link(wpt_url)
   wpt_settle(t)
   let tab = wpt_tab_took()
-  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  wpt_window(t)
   wpt_settle(t)
   wpt_check(t.windows_beside().length() == 1 && !wpt_tabs().0.contains(tab), "in a window of its own")
   sfbase::open_link(wpt_url)
@@ -1308,7 +1348,7 @@ test "web page: on Windows with the page's focus its own, Ctrl+L, Ctrl+R and Ctr
   t.key(ui::key_of_char('r'), mods=ui::mod_ctrl)
   wpt_settle(t)
   wpt_check(t.browser_reloads(id) == 1, "Ctrl+R: loaded again")
-  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  wpt_window(t)
   wpt_settle(t)
   let wid = t.windows_beside()[0].0
   // (its page's leave asked in its own window)
@@ -1342,7 +1382,7 @@ test "web page: one chat's tab in a window of its own; another chat tapping the 
   wpt_settle(t)
   let _ = wpt_tab_took()
   let a_id = wpt_at().id
-  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  wpt_window(t)
   wpt_settle(t)
   let wid = t.windows_beside()[0].0
   let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" }
@@ -1446,7 +1486,7 @@ test "web page: a page opened off a chat in a window of its own never takes a li
   sfbase::open_link(wpt_url)
   wpt_settle(t)
   wpt_took()
-  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  wpt_window(t)
   wpt_settle(t)
   wpt_check(t.windows_beside().length() == 1, "the page in a window of its own")
   sfbase::open_chat(wpt_chat)
@@ -1466,7 +1506,7 @@ test "web page: its workspace's owner told gone before its account leaves: its t
     wpt_settle(t)
     let tab = wpt_tab_took()
     if place == "window" {
-      t.click(.Button, label=sf::t("web-pages.screen.window"))
+      wpt_window(t)
     } else {
       t.click(.Button, label=sf::t("web-main.preview.fullWindow"))
     }
