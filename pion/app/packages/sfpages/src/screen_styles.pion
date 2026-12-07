@@ -170,30 +170,37 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 // ── the foot and the keys row ─────────────────────────────────────────────
 
 ///|
-/// Upright, under the frame: 56 high, 8 from the sides, 6 between.
+/// Upright, under the frame: its capsules (52 high) 8 from the sides and the foot, 4 from the picture, at its two ends.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: screen_foot
 
 ///|
-/// The foot's large actions (not typing): a row of them, each its share of it.
+/// The same with one capsule, in its middle.
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: screen_foot_actions
+// moved to 00_init_order.pion: screen_foot_middle
 
 ///|
-/// One of them: its mark over its name, 56 high at least, its share of the row, lit pressed and while it is on.
+/// A capsule of it: 4 round its buttons, 4 between (22 + 4: as round as 按键's tray over it).
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: foot_action_box
+// moved to 00_init_order.pion: foot_capsule
 
 ///|
+/// The one across it while typing.
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: foot_action_words
+// moved to 00_init_order.pion: foot_capsule_wide
 
 ///|
+/// A mouse's button of it: 52 by 44.
+// kept across runs: a value (no field of it changes)
+// moved to 00_init_order.pion: foot_mouse_round
+
+///|
+/// The keys row: 44 high, room for a finger over and under its keys (36).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: keys_row_box
 
 ///|
-/// The keys row floating over the frame: a capsule 4 round it.
+/// The keys row floating over the frame: a capsule 4 round its keys (over and under them, the row's own).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: keys_capsule_box
 

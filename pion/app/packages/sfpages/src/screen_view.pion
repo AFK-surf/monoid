@@ -35,20 +35,22 @@ import "view"
 ///|
 /// What the viewer keeps of a view beside the session: the frame's zoom, the trackpad's pointer, the modifiers held,
 /// 全屏 and its folded tools, the press under way. What its nodes read of it is a signal, told as it changes.
-// (address_field, stage_node, drops_card and mouse_pair: its tests alone read them, what the address bar holds and where
+// (address_field, stage_node, drops_card, tray_node and mouse_pair: its tests alone read them, what the address bar holds and where
 // the stage, the files' panel and the mouse's buttons are)
 // mbt-attr: #warnings("-unused_field")
 
 struct ScreenUi {
   zoom : motion::Zoom
   pad : PadPointer
-  held : HeldKeys
+  held : sf::KeyPadMods
   full : signals::Signal[Bool]
   mut full_from_tab : Bool
   mut fulled : Bool
   mut in_tab : Bool
   tools_open : signals::Signal[Bool]
   tools_moved : Afloat
+  tools_active_at : signals::Signal[Double]
+  tools_fades : signals::Signal[Bool]
   mouse_moved : Afloat
   box_w : signals::Signal[Double]
   box_h : signals::Signal[Double]
@@ -69,7 +71,6 @@ struct ScreenUi {
   mut awake : Bool
   mut sideways_told : Bool
   mut turnable : Bool
-  keys_turned : signals::Signal[Array[String]]
   seen : signals::Signal[Int]
   mut rate_frames : Int
   mut rate_bytes : Int
@@ -94,11 +95,16 @@ struct ScreenUi {
   mut lock_at : (Double, Double)
   mut lock_mods : Int
   fling : ScrollFling
+  edge_pan : EdgePan
   ripple : signals::Signal[Option[(Double, Double, Double)]]
   grab : signals::Signal[(Bool, Double, Double)]
   mut grab_live : Bool
   mut kb_was : Double
   keys_over : signals::Signal[Bool]
+  keys_tray : signals::Signal[Bool]
+  keys_tab : signals::Signal[Int]
+  tray_h : signals::Signal[Double]
+  mut tray_node : Option[view::View]
   mut arrow_stop : () -> Unit
   mut arrow_mods : Int
   map_reach : signals::Signal[(Int, Double)]
@@ -117,13 +123,15 @@ fn screen_ui(key : String) -> ScreenUi {
       let u : ScreenUi = ScreenUi::{
         zoom: screen_zoom(),
         pad: pad_pointer_new(),
-        held: held_keys_new(),
+        held: sf::KeyPadMods::new(),
         full: signals::signal(false),
         full_from_tab: false,
         fulled: false,
         in_tab: false,
         tools_open: signals::signal(false),
         tools_moved: afloat_new(),
+        tools_active_at: signals::signal(0.0, same=fn(a, b) { a == b }),
+        tools_fades: signals::signal(false, same=fn(a, b) { a == b }),
         mouse_moved: afloat_new(),
         box_w: signals::signal(0.0, same=fn(a, b) { a == b }),
         box_h: signals::signal(0.0, same=fn(a, b) { a == b }),
@@ -136,6 +144,7 @@ fn screen_ui(key : String) -> ScreenUi {
         lock_at: (0.5, 0.5),
         lock_mods: 0,
         fling: scroll_fling_new(),
+        edge_pan: edge_pan_new(),
         ripple: signals::signal(Option::None),
         grab: signals::signal((false, -1.0e9, 0.0)),
         grab_live: false,
@@ -151,7 +160,6 @@ fn screen_ui(key : String) -> ScreenUi {
         awake: false,
         sideways_told: false,
         turnable: false,
-        keys_turned: signals::signal([]),
         seen: signals::signal(0, same=fn(a, b) { a == b }),
         rate_frames: 0,
         rate_bytes: 0,
@@ -174,6 +182,10 @@ fn screen_ui(key : String) -> ScreenUi {
         held_nudge: signals::signal(0),
         kb_was: 0.0,
         keys_over: signals::signal(false, same=fn(a, b) { a == b }),
+        keys_tray: signals::signal(false, same=fn(a, b) { a == b }),
+        keys_tab: signals::signal(0, same=fn(a, b) { a == b }),
+        tray_h: signals::signal(0.0, same=fn(a, b) { a == b }),
+        tray_node: Option::None,
         arrow_stop: fn() { },
         arrow_mods: 0,
         map_reach: signals::signal((0, 0.0), same=fn(a, b) { a == b }),
@@ -260,6 +272,13 @@ fn ScreenPage::catching(self : ScreenPage) -> Bool {
     Some(k) => ui::key_catcher_focused(k)
     Option::None => false
   }
+}
+
+///|
+/// Whether the person types on the screen now, followed: the keyboard's input goes to it, or its row is up till put away
+/// (what every 键盘 button shows and turns, the foot's row and the tray's leave go by).
+fn ScreenPage::typing_on(self : ScreenPage) -> Bool {
+  self.catching() || self.u.typing.get()
 }
 
 ///|
@@ -540,11 +559,17 @@ fn screen_sideways_look(p : view::View, pg : ScreenPage) -> Unit {
 /// and buttons of its own under the picture) the foot's actions or the keyboard's row.
 fn screen_upright_look(p : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
-  let u = pg.u
   screen_top_bar_node(p, pg)
   p.show(at_once=true, fn() { s.taking_over_now() }, fn(t) { take_over_node(t, pg, in_bar=false, placed=true) }, loc="src/sfpages/screen_view.pion@stillfail")
   screen_content_node(p, pg)
-  p.show(at_once=true, fn() { s.driving_now() && (!s.simulator() || u.typing.get() || pg.catching()) }, fn(f) { foot_node(f, pg) }, loc="src/sfpages/screen_view.pion@stillfail")
+  p.show(at_once=true, fn() { s.driving_now() && (!s.simulator() || pg.typing_on()) }, fn(f) { foot_node(f, pg) }, loc="src/sfpages/screen_view.pion@stillfail")
+}
+
+///|
+/// Whether the page `v` is in is upright with touch (screen_upright_look: the foot's capsules under the picture), followed.
+fn screen_upright(v : view::View, pg : ScreenPage) -> Bool {
+  let (ww, wh) = v.window()
+  !pg.u.full.get() && sf::soft_keyboard() && (pg.in_tab || !sf::native_on()) && ww <= wh
 }
 
 ///|
@@ -597,6 +622,26 @@ fn screen_catcher_node(root : view::View, pg : ScreenPage) -> Unit {
     ui::key_catcher_node(o, sf::t("android-misc.screen.title"), fn(k) { screen_keys_in(pg, k) }, on=.By(fn() { s.driving_now() }), catch_close=true, fn(k) {
       k.width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
       u.catcher = Some(k)
+      // (the focus gone elsewhere (another field, the system's own): nothing typed here any more, its row away)
+      let was_focused : signals::Ref[Bool] = signals::ref_new(false)
+      k.reacts(fn() { ui::key_catcher_focused(k) }, fn(focused) {
+        if was_focused.v && !focused {
+          u.typing.set(false)
+        }
+        was_focused.v = focused
+      })
+      // (the soft keyboard risen, whoever asked for it: 按键's tray away from over it; put away by the system (its own
+      // key, a swipe, back), the focus maybe still here: let go of as by 键盘)
+      let was_up : signals::Ref[Bool] = signals::ref_new(false)
+      k.reacts(fn() { sf::soft_keyboard() && typing_now(root) }, fn(up) {
+        if up && !was_up.v {
+          u.keys_tray.set(false)
+        } else if was_up.v && !up {
+          ui::key_catcher_focus_set(k, false)
+          u.typing.set(false)
+        }
+        was_up.v = up
+      })
       // the input method by what is being typed on: where the mouse last pressed, the screen's own caret not being
       // known here (screen_mouse)
       k.owns(fn() {
@@ -617,7 +662,7 @@ fn screen_catcher_node(root : view::View, pg : ScreenPage) -> Unit {
         Some(k) => ui::key_catcher_focus_set(k, false)
         Option::None => ()
       }
-      u.held.take() |> ignore
+      u.held.clear()
       u.down_with.clear()
       u.typing.set(false)
     } else {
@@ -867,8 +912,11 @@ fn screen_panel_open_from(root : Int) -> Int {
 }
 
 ///|
-/// Whether the panel this page opened as `id` is up, or one a step further in from it.
+/// Whether the panel this page opened as `id` is up, or one a step further in from it; 按键's tray too (keys_tray_node).
 fn screen_panel_on(u : ScreenUi, id : String) -> Bool {
+  if id == "keys" && u.keys_tray.untracked() {
+    return true
+  }
   match u.native_panel {
     Some((key, root, _)) => key == id && screen_panel_open_from(root) > 0
     Option::None => false
@@ -881,6 +929,7 @@ fn screen_panel_on(u : ScreenUi, id : String) -> Bool {
 fn screen_panel_on_now(u : ScreenUi, id : String) -> Bool {
   sf::presenting() |> ignore
   u.panels_told.get() |> ignore
+  u.keys_tray.get() |> ignore
   screen_panel_on(u, id)
 }
 
@@ -890,6 +939,7 @@ fn screen_panel_on_now(u : ScreenUi, id : String) -> Bool {
 /// actions pressed: the reviewer with pengxiao, 2026-11-12; the system's bars turned to another edge, where the item it
 /// was opened at is no longer: screen_native_acts).
 fn screen_panels_close(u : ScreenUi) -> Unit {
+  u.keys_tray.set(false)
   center_wait_give_up()
   match u.native_panel {
     Some((_, root, _)) => {
@@ -958,7 +1008,7 @@ fn screen_native_acts(root : view::View, pg : ScreenPage, alive : () -> Bool) ->
         s.choosable(),
         s.controlling(),
         s.driving_now(),
-        pg.catching(),
+        pg.typing_on(),
         s.open_said(),
         s.simulator(),
         screen_panel_on_now(u, "center"),
@@ -999,8 +1049,7 @@ fn screen_native_acts(root : view::View, pg : ScreenPage, alive : () -> Bool) ->
     }
     if driving && !simulator {
       sf::native_over_act("screen-keys", sf::t("web-pages.screen.keysPanel"), "keycap", fn() {
-        let (w, h) = root.window()
-        keys_open(s, u, screen_native_anchor(w, h))
+        keys_tray_toggled(u)
       }, active=keys_on)
     }
   })
@@ -1264,7 +1313,7 @@ fn screen_revoke_keys(drop_keys : Array[String]) -> Unit {
           Some(k) => ui::key_catcher_focus_set(k, false)
           Option::None => ()
         }
-        u.held.take() |> ignore
+        u.held.clear()
         u.down_with.clear()
         screen_panels_close(u)
         if u.fulled && ui::full_screen() {
@@ -1757,7 +1806,7 @@ fn screen_keys_in(pg : ScreenPage, k : ui::KeyIn) -> Unit {
       if (down && is_paste_key(s, mapped_code, mods, mapped_mods)) || (!down && u.pasted_v && code == "KeyV") {
         if down {
           u.pasted_v = true
-          let held_mods = mapped_mods | u.held.take()
+          let held_mods = mapped_mods | u.held.consume_once()
           paste_asked(s, u, from_key=if s.pastes() { Option::None } else { Some((mapped_key, held_mods)) })
         } else {
           u.pasted_v = false
@@ -1765,7 +1814,7 @@ fn screen_keys_in(pg : ScreenPage, k : ui::KeyIn) -> Unit {
         return
       }
       if down {
-        let extra = u.held.take()
+        let extra = u.held.consume_once()
         u.down_with.set(code, (mapped_key, mapped_code, mapped_mods, extra))
         send(key_input("down", mapped_key, mapped_code, mapped_mods | extra))
       } else {
@@ -1783,20 +1832,20 @@ fn screen_keys_in(pg : ScreenPage, k : ui::KeyIn) -> Unit {
 }
 
 ///|
-/// The keyboard taken or let go (ScreenViewer.kt keyboard()): by whether the keys go to the screen (`catching`), not
-/// whether the soft keyboard is up (none with a keyboard plugged in, or put away by the system with the keys still
-/// here).
+/// The keyboard taken or let go (ScreenViewer.kt keyboard()): by whether the person types on the screen (typing_on), not
+/// whether the soft keyboard is up (none with a keyboard plugged in). Put away by the system, it is let go there
+/// (screen_catcher_node).
 fn keyboard_toggled(pg : ScreenPage) -> Unit {
   let u = pg.u
   screen_panels_close(u)
-  let catching = signals::untracked(fn() { pg.catching() })
+  let on = signals::untracked(fn() { pg.typing_on() })
   match u.catcher {
-    Some(k) => ui::key_catcher_focus_set(k, !catching)
+    Some(k) => ui::key_catcher_focus_set(k, !on)
     Option::None => ()
   }
   // (upright, the foot is the keyboard's row from now till it is put away again: a key of it pressed takes nothing
   // from it)
-  u.typing.set(!catching)
+  u.typing.set(!on)
 }
 
 ///|

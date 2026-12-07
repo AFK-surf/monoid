@@ -30,7 +30,7 @@ fn stories_u9() -> Array[Story] {
         sf::key_pad_key_node(r, "Esc", "Esc", fn() { typed_key("Esc") }, width=56.0, height=41.0, loc="src/sfstorybook/stories_u9.mbt:34:15-34:104@stillfail") |> ignore
         sf::key_pad_key_node(r, "Ctrl", "Control", fn() { mods.press(ui::key_in_ctrl) }, width=56.0, height=41.0, held=fn() {
           mods.holds(ui::key_in_ctrl)
-        }, loc="src/sfstorybook/stories_u9.mbt:35:15-37:17@stillfail")
+        }, locked=fn() { mods.is_locked(ui::key_in_ctrl) }, loc="src/sfstorybook/stories_u9.mbt:35:15-37:17@stillfail")
         |> ignore
         sf::key_pad_dpad_node(r, 38.0, 41.0, 44.0, 86.0, typed_key, loc="src/sfstorybook/stories_u9.mbt:39:15-39:74@stillfail") |> ignore
       })
@@ -39,7 +39,7 @@ fn stories_u9() -> Array[Story] {
       let turned : signals::Signal[Array[String]] = kept([])
       let shift = kept(false)
       let key = fn(cap : String, name : String, icon : String, drop : Int) -> sf::KeyPadKey {
-        sf::KeyPadKey::{ cap: cap, name: name, icon: icon, drop: drop, held: Option::None, felt: Option::None, press: fn() { }, hold: Option::None }
+        sf::KeyPadKey::{ cap: cap, name: name, icon: icon, drop: drop, held: Option::None, locked: Option::None, felt: Option::None, press: fn() { }, hold: Option::None }
       }
       card.box(fn(narrow) {
         narrow.width(.Is(Some(260.0)), loc="src/sfstorybook/stories_u9.mbt:53:15-53:44@stillfail") |> ignore
@@ -49,6 +49,7 @@ fn stories_u9() -> Array[Story] {
           icon: "",
           drop: 2,
           held: Some(fn() { shift.get() }),
+          locked: Option::None,
           felt: Option::None,
           press: fn() { shift.set(!shift.get()) },
           hold: Option::None,
