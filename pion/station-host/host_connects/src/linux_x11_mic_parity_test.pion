@@ -244,4 +244,23 @@ test "parity(x11-desktop-lifecycle): DesktopFrames close/EOF idempotency suppres
   inp.release(cap)
   inp.release(cap)
   debug_assert(written.length() == 0, "double release after close writes nothing to closed pipe")
+
+  // Double-close idempotency on the production ScreenViews view registry (leave & leave_with_curtain).
+  let views = ScreenViews::new()
+  let reader = ScreenReader::{ name: "Alice", device: "dev-1", client: "c-1", app: "web", self_id: "u-1" }
+  let v = views.join("desktop", reader, true, false, 100L)
+  let ver_after_join = views.version()
+  debug_assert(views.acting("desktop", false) == Some("Alice"), "joined view is active driver")
+  views.leave(v.id)
+  let ver_after_first_leave = views.version()
+  debug_assert(ver_after_first_leave == ver_after_join + 1, "first leave removes view and bumps version")
+  debug_assert(views.acting("desktop", false).is_none(), "no active driver after first leave")
+  views.leave(v.id)
+  debug_assert(views.version() == ver_after_first_leave, "second leave on same view is an idempotent no-op")
+  let v2 = views.join("desktop", reader, true, false, 200L)
+  let ver_after_join2 = views.version()
+  let c1 = views.leave_with_curtain(v2.id, 0)
+  let ver_after_c1 = views.version()
+  let c2 = views.leave_with_curtain(v2.id, 0)
+  debug_assert(c1 == 0 && c2 == 0 && ver_after_c1 == ver_after_join2 + 1 && views.version() == ver_after_c1, "double leave_with_curtain is idempotent")
 }
