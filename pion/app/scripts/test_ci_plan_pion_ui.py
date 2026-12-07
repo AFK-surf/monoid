@@ -353,6 +353,35 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertEqual(parsed["ui_suites"], "true", f"non-ASCII path missed ui_suites: {parsed}")
             self.assertEqual(parsed["client_core_test"], "false", f"unexpected client_core_test: {parsed}")
 
+    def test_l4es_linux_runner_routing_guards(self) -> None:
+        """Pure-Pion Linux jobs support optional L4ES runner routing with safe ubuntu-24.04 fallback;
+        Android SDK/JDK jobs stay pinned to ubuntu-24.04."""
+        expected_expr = (
+            "${{ github.repository == 'AFK-surf/monoid' "
+            "&& (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) "
+            "&& (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' "
+            "&& (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' "
+            "&& (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}"
+        )
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            wf_text = fh.read()
+        job_blocks = re.findall(r"^  ([a-z0-9_-]+):\n([\s\S]*?)(?=^  [a-z0-9_-]+:|\Z)", wf_text, re.M)
+        runs_on = {}
+        for name, body in job_blocks:
+            m = re.search(r"^    runs-on:\s*(.+?)\s*$", body, re.M)
+            if m:
+                runs_on[name] = m.group(1)
+        for hosted in ("pion-ui-check", "pion-app-host-build"):
+            self.assertEqual(runs_on.get(hosted), "ubuntu-24.04", f"{hosted} must stay on ubuntu-24.04")
+        routed = {
+            "plan", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
+            "pion-app-sfapp-smoke", "pion-app-ui-motion", "pion-app-pages-motion",
+            "pion-app-replay-motion", "pion-app-realsize", "pion-app-replay-flows",
+            "pion-client-core-test", "pion-client-core-contract",
+        }
+        for name in routed:
+            self.assertEqual(runs_on.get(name), expected_expr, f"{name} missing safe L4ES runner routing")
+
 
 if __name__ == "__main__":
     unittest.main()

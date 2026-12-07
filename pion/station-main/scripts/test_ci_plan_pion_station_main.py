@@ -454,6 +454,36 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertIn("station-host-sessions", gate_block)
         self.assertIn("STATION_HOST_SESSIONS_REQUIRED", gate_block)
 
+    def test_l4es_linux_runner_routing_and_sqlite_guard(self) -> None:
+        """All Linux jobs in pion-station-main.yml support optional L4ES runner routing with safe
+        ubuntu-24.04 fallback, and all station-host building jobs ensure libsqlite3-dev."""
+        expected_expr = (
+            "${{ github.repository == 'AFK-surf/monoid' "
+            "&& (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) "
+            "&& (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' "
+            "&& (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' "
+            "&& (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}"
+        )
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        job_blocks = dict(re.findall(r"^  ([a-z0-9_-]+):\n([\s\S]*?)(?=^  [a-z0-9_-]+:|\Z)", wf_text, re.M))
+        linux_jobs = {
+            "station-host", "station-host-sessions", "station-host-portable",
+            "station-host-e2e", "station-host-token", "station-host-upkeep",
+            "station-host-engines", "pion-main-unit", "wait-shell",
+            "station-test-harness", "launcher-and-guards",
+        }
+        sqlite_jobs = {
+            "station-host", "station-host-sessions", "station-host-e2e",
+            "station-host-token", "station-host-upkeep", "station-host-engines",
+        }
+        for name in linux_jobs:
+            body = job_blocks.get(name, "")
+            m = re.search(r"^    runs-on:\s*(.+?)\s*$", body, re.M)
+            self.assertIsNotNone(m, f"{name} missing runs-on")
+            self.assertEqual(m.group(1), expected_expr, f"{name} missing safe L4ES runner routing")
+            if name in sqlite_jobs:
+                self.assertIn("libsqlite3-dev", body, f"{name} missing minimal-runner libsqlite3-dev guard")
+
 
 if __name__ == "__main__":
     unittest.main()
