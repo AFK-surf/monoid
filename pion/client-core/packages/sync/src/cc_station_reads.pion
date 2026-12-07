@@ -279,10 +279,18 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     for s in list_workspace_stations(self.db, ws) {
       self.vault_read_station(ws + "/" + s.id, false)
     }
-  } else if topic.name == "lock" {
-    // (the devices that came to its stations, each one's last use shown there: `readSeen`)
+  } else if topic.name == "lockLive" {
+    // (a page deciding of the lock shown: read of its stations always, `views/lock.ts` `readShown`)
     let ws = topic_text(topic, "workspace")
-    self.read_seen_k(if ws.length() > 0 { ws } else { self.workspace }, fn(_ : Option[Array[base_codec::Json]]) -> Unit { () })
+    self.lock_live_shown(if ws.length() > 0 { ws } else { self.workspace })
+  } else if topic.name == "lock" {
+    // (as every frame of the app shows it: behind a Hub with nothing saying there is a lock, nothing read, `lockQuiet`;
+    // else the devices that came to its stations, each one's last use shown there: `readSeen`)
+    let w = topic_text(topic, "workspace")
+    let ws = if w.length() > 0 { w } else { self.workspace }
+    if !self.lock_quiet(ws) {
+      self.read_seen_k(ws, fn(_ : Option[Array[base_codec::Json]]) -> Unit { () })
+    }
   } else if topic.name == "job" {
     // (a job's card none of which is held: read now, `jobUnheld`)
     self.job_topic_shown(topic)

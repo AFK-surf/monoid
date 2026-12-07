@@ -196,7 +196,9 @@ pub fn projects_page_node(v : view::View, src : sfbase::Source, core : settings:
           row.show(fn() {
             collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(r) { r.name == pname }), false, fn(r) { r.asking_count > 0 || r.unread_count > 0 })
           }, along_row=true, fn(dot) {
-            dot.width(.Is(Some(6.0)), loc="src/sfpages/projects_page.pion@stillfail").height(.Is(Some(6.0)), loc="src/sfpages/projects_page.pion@stillfail").radius(.Is(3.0), loc="src/sfpages/projects_page.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(sf::mark_blue) }), loc="src/sfpages/projects_page.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+            // (waiting on the viewer a solid dot; unread alone a ring, as the sidebar's folded group says it)
+            let asking = fn() { collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(r) { r.name == pname }), false, fn(r) { r.asking_count > 0 }) }
+            dot.width(.Is(Some(6.0)), loc="src/sfpages/projects_page.pion@stillfail").height(.Is(Some(6.0)), loc="src/sfpages/projects_page.pion@stillfail").radius(.Is(3.0), loc="src/sfpages/projects_page.pion@stillfail").ground(.By(fn() { if asking() { ui::tree_theme().color(sf::mark_blue) } else { 0L } }), loc="src/sfpages/projects_page.pion@stillfail").edge(.By(fn() { if asking() { (0.0, 0L) } else { (proj_mark_ring, ui::tree_theme().color(sf::mark_blue)) } }), loc="src/sfpages/projects_page.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/projects_page.pion@stillfail") |> ignore
           }, loc="src/sfpages/projects_page.pion@stillfail")
           sf::words_node(row, fn() {
             collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(r) { r.name == pname }), "0", fn(r) { r.chat_count.to_string() })

@@ -78,3 +78,27 @@ test "the bell lit by the chats in 待处理 as they come, go and are let go her
     panic(steps.join("\n"))
   }
 }
+
+///|
+test "a chat of 待处理 waiting on them opens at what waits, an unread one where it was left" {
+  attention_reset()
+  sfbase::reset()
+  let src = sfbase::made_source(topic=fn(_, _) { Option::None })
+  let w : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "W", emoji: "", icon: "", email: "" }
+  let item = fn(kind : String, session : String, seq : Double) {
+    codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String(kind)), ("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String(session)), ("thread", codec::Json::Number(1.0, Option::None)), ("seq", codec::Json::Number(seq, Option::None))]))
+  }
+  let goes = fn(session : String) { collections::ordered_map_get_mapkey(sfbase::go_tos, "ws1/st1\u{1}" + session) }
+  attention_go(src, w, "ws1", item("wait", "sW", 42.0), fn() { })
+  if !(goes("sW") == Some(42.0)) {
+    panic("waiting on them: gone to its post")
+  }
+  attention_go(src, w, "ws1", item("done", "sD", 50.0), fn() { })
+  if !(goes("sD") == Option::None) {
+    panic("unread: where it was left, its unread line kept")
+  }
+  attention_go(src, w, "ws1", item("alert", "sA", 60.0), fn() { })
+  if !(goes("sA") == Option::None) {
+    panic("gone wrong: where it was left")
+  }
+}

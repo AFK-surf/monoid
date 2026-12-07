@@ -22,6 +22,7 @@
 
 - With Hub enabled and safe mode off, a known sleeping station serves cached browsing without dialing iroh. Writes and explicit foreground reads can ask the Hub to wake it. The `stillfail-wake` header is consumed by the client wire. Automatic read receipts and catch-up stay passive.
 - The Hub WebSocket is never closed on silence alone (`hub-wire.ts` `#keepalive`, `hub_wire.pion` `heartbeat_k`): a background tab or a machine asleep wakes its timer long after anything could be heard, so a wake sends a probe and only two wakes in a row with nothing heard close it.
+- A stream the Hub carries asks `noping=1` and is quiet while nothing changes: whether it is handed over (`link.ts` `openEvents`, `station_events_reconnect.pion` `wants_moved`) is the Hub's word (`wire.hubAlive`: heard, not under suspicion), never `STREAM_QUIET_MS`, and a Hub pong is never taken as the stream heard.
 - Work no one waits on never dials a P2P link to a station the Hub carries (`wire.coldP2p`: background fill, a credential refresh's re-admission, a lost idle on-demand link's `again`); it goes on a link already up, and what a person asks for (`fill.want`, downloads) dials as ever.
 
 ## A chat on another station now

@@ -24,7 +24,7 @@ fn jf_fence(dir : String, ok : Bool) -> station_jobs::JobFence {
   }
   jl_must(station_sys::write_file_atomic(path, script.to_bytes(), mode=493), "write the stand-in 0755")
   let limits = station_jobs::JobMemoryLimits::{ max: 1073741824L, high: None }
-  station_jobs::JobFence::{ argv: station_jobs::job_scope_argv(path, limits, sliced=true), limits: limits, total: Some(3221225472L) }
+  station_jobs::JobFence::{ argv: station_jobs::job_scope_argv(path, limits, sliced=true), limits: limits, total: Some(3221225472L), cpu_most: 0 }
 }
 
 // Runs `command` as a fenced lasting job in a group of its own, to its end: its exit code.
